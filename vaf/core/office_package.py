@@ -36,34 +36,48 @@ worksheet part named by 20 sheets loaded 20 times. In order:
    ``EncryptedPackage`` stream) or an Excel 97-2003 .xls;
 3. the sizes the zip members declare must add up to `XLSX_MAX_UNPACKED_BYTES` at most
    (zipfile stops a member's output at its declared size, so the sum bounds the raw bytes);
-4. one pass of expat over every member that is XML (`_Inspection`), in every mode. It
-   refuses a document type (so no entity is ever declared or expanded, below expat's own
-   amplification limit too), XML in any encoding but UTF-8 (a UTF-16 sheet hid every cell
-   from a byte pattern), and a row of more than 16,384 cells. It counts cells and rows, the
-   area of every merge, range hyperlink and comment (a full load fills each range cell by
-   cell), shared strings and every other element, against their caps;
-5. a part openpyxl would parse once per reference (a sheet per <sheet> entry, a drawing,
-   comment, table or pivot table per relationship of its sheet, a chart per frame) must be
-   named once; a picture named more than once is counted once per use against the
-   unpacked cap.
+4. one pass of expat over every member of the package (`_Inspection`), in every mode,
+   whatever the member's name, the relationships naming it or its root element say. A
+   member is XML by its bytes: "<" first after an optional byte order mark and white
+   space; XML in another encoding (a byte order mark, or a NUL in the first two bytes next
+   to "<", white space or another NUL, which is how expat detects UTF-16) is refused; any
+   other member (a picture, a printer setting, an OLE2 container) is not XML and is not
+   parsed. It refuses a document type, so no entity is ever declared or expanded, and a
+   row of more than 16,384 cells. It counts every start tag at any depth, each in exactly
+   one budget chosen by its local name alone (openpyxl decides what a tag builds by the
+   same name): cells and rows, and the area of every merge, range hyperlink and comment
+   reference, which a full load fills cell by cell; shared strings; values, formulas and
+   texts; everything else, an sqref list counting one per range. A legacy VML drawing may
+   be HTML-like: its parse error is ignored, its counts and its document type refusal are
+   kept. The calculation chain, which openpyxl never reads, is left out of the totals
+   while nothing but its own relationship and content type name it;
+5. each part counts once per time openpyxl reaches it: along every relationship from the
+   package root, whatever its type, as often as its source names the relationship (a sheet
+   named by twenty <sheet> entries counts twenty times), never around a cycle. Only a target
+   mode of exactly "External", as openpyxl compares it, leaves the package. The unpacked
+   cap counts each member's bytes once per time it is reached as well.
 
 The caps, with what a file at each one measured (shipped state, one probe at a time):
 
 - `XLSX_MAX_CELLS` (500,000) for the styled modes: cells, rows (each counts twice, a row
   with a height costing about two cells) and range areas together. 476,000 cells cost
   226 MB and 4.8 s; 250,000 rows with a height about 244 MB.
-- `XLSX_MAX_STREAM_CELLS` (5,000,000) for ``stream``, which builds one row at a time; it
-  bounds the inspection itself (4.6 s at the cap).
+- `XLSX_MAX_STREAM_CELLS` (2,000,000) for ``stream``, which builds one row at a time; it
+  bounds the inspection itself (4.2 s at the cap).
 - `XLSX_MAX_STRINGS` (1,000,000) in every mode: openpyxl reads the whole shared string table
   even when it streams (120 MB of short texts cost 829 MB uncapped; at the cap 190 MB, 11 s).
+- `XLSX_MAX_VALUES` (1,500,000; the stream cap in ``stream``) for values, formulas and
+  texts, a shared string's text included (4,000,000 empty elements in one cell cost 386 MB
+  uncapped; 1,490,000 values outside any cell 160 MB).
 - `XLSX_MAX_ELEMENTS` (100,000) in every mode for everything else (a style, a name, a rule,
-  a chart part): each becomes an object of 0.6 to 1.5 KB (200,000 styles cost 287 MB
-  uncapped, in the streamed mode too; at the cap 181 MB).
+  a run of rich text, a chart part, a range of an sqref list): each becomes an object of
+  0.4 to 1.5 KB (200,000 styles cost 287 MB uncapped, in the streamed mode too; at the cap
+  181 MB).
 
-Each cap bounds its own share; a file built to sit at all of them at once peaked at 433 MB
-in the styled modes (250,000 rows with a height, 100,000 styles, 1,000,000 texts; 392 MB with
-the cells spent on cells), pinned by a test at a tenth of the caps. The inspection is linear:
-about 2 us per element, 1 s at the cell cap.
+Each cap bounds its own share; a file built to sit at all of them at once peaked at 432 MB
+in the styled modes (250,000 rows with a height, 99,000 styles, 990,000 texts and 499,000
+more values; 366 MB with the values spent outside any cell), pinned by a test at a tenth of
+the caps. The inspection is linear: about 1 us per tag, 1.1 s at the cell cap.
 
 Three modes, one per kind of caller:
 
@@ -102,14 +116,16 @@ from xml.parsers import expat
 
 __all__ = ["OFFICE_OPEN_MAX_BYTES", "OfficeFileUnreadable", "XLSX_MAX_CELLS",
            "XLSX_MAX_ELEMENTS", "XLSX_MAX_STREAM_CELLS", "XLSX_MAX_STRINGS",
-           "XLSX_MAX_UNPACKED_BYTES", "open_powerpoint", "open_word", "open_workbook"]
+           "XLSX_MAX_UNPACKED_BYTES", "XLSX_MAX_VALUES", "open_powerpoint", "open_word",
+           "open_workbook"]
 
 OFFICE_OPEN_MAX_BYTES = 100 * 1024 * 1024
 XLSX_MAX_UNPACKED_BYTES = 128 * 1024 * 1024
 XLSX_MAX_CELLS = 500_000
-XLSX_MAX_STREAM_CELLS = 5_000_000
+XLSX_MAX_STREAM_CELLS = 2_000_000
 XLSX_MAX_STRINGS = 1_000_000
 XLSX_MAX_ELEMENTS = 100_000
+XLSX_MAX_VALUES = 1_500_000
 # A row with a height costs a full load about twice what a cell does (885 against 420 bytes),
 # so it counts twice against the cell cap: a file at every cap then peaks at 433 MB in the
 # styled modes, 638 MB when a row counted once.
@@ -133,11 +149,15 @@ _XML_ENCODINGS = frozenset(("utf-8", "utf8", "us-ascii", "ascii"))
 _REL_NAMESPACES = frozenset((
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
     "http://purl.oclc.org/ooxml/officeDocument/relationships"))
-# The relationship types whose target openpyxl parses once per reference: a sheet per
-# <sheet> entry, a drawing, comment, table or pivot table per relationship of its sheet, a
-# chart per frame of its drawing.
-_PER_REFERENCE = ("/worksheet", "/chartsheet", "/comments", "/drawing", "/chart", "/table",
-                  "/pivotTable")
+# Paths from the package root are followed as deep as openpyxl follows relationships
+# (package, workbook, sheet, drawing, chart, picture, and a margin); a factor past this is
+# over every cap anyway.
+_MAX_DEPTH = 8
+_MAX_FACTOR = 10 ** 9
+# An Excel package has one path per part or so; a package with more is not one.
+_MAX_PATHS = 100_000
+_VALUE_ELEMENTS = frozenset(("v", "f", "is", "t"))
+_CALC_CHAIN_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.calcChain+xml"
 # Elements whose range openpyxl fills cell by cell in a full load: a merge makes a
 # MergedCell, a hyperlink and a comment a cell, for every position of the range.
 _AREA_ELEMENTS = frozenset(("mergeCell", "hyperlink", "comment"))
@@ -243,53 +263,75 @@ class _Refused(Exception):
         self.reason = reason
 
 
+class _Counts:
+    __slots__ = ("cells", "strings", "values", "elements")
+
+    def __init__(self):
+        self.cells = self.strings = self.values = self.elements = 0
+
+
+def _not_utf8(head: bytes) -> bool:
+    """True for XML in another encoding than UTF-8, decided by the bytes, never by the name:
+    a byte order mark, EBCDIC, or a NUL in the first two bytes next to "<", white space or
+    another NUL, which is how expat detects UTF-16 and UTF-32 without a byte order mark. A
+    printer setting starts with its device name in UTF-16 ("M" then a NUL) and is not XML."""
+    if head.startswith(_NOT_UTF8):
+        return True
+    first = head[:2]
+    return b"\x00" in first and all(byte in b"\x00< \t\r\n" for byte in first)
+
+
 class _Inspection:
-    """One pass of expat over the package's XML, before openpyxl sees any of it. It refuses
-    what Excel never writes and what would let a small file cost a large load, and counts
-    what the load would build:
+    """One pass of expat over every member of the package that is XML, whatever its name,
+    its relationships or its root say, before openpyxl sees any of it. Every start tag is
+    counted, at any depth and in any member, in exactly one budget chosen by its local name
+    alone, the way openpyxl itself decides what a tag builds:
 
-    - a document type (and with it every entity, so nothing is ever expanded) or an XML
-      encoding other than UTF-8: "not a valid Excel file";
-    - a row of more than 16,384 cells (Excel's column count): "not a valid Excel file";
-    - cells (each ``c`` start tag, each ``row`` twice, and the area of every merge,
-      hyperlink and comment range, which a full load fills cell by cell) against the cell
-      cap;
-    - shared strings (each ``si``) against `XLSX_MAX_STRINGS`, in every mode: openpyxl reads
-      the whole table even when it streams;
-    - every other element (a style, a name, a rule, a chart part) against
-      `XLSX_MAX_ELEMENTS`, in every mode: each one becomes an object of about 0.6 to 1.5 KB;
-    - the references to each part, so a part openpyxl would parse once per reference is
-      parsed by it once only (see `_PER_REFERENCE`).
+    - ``c`` (a cell) and ``row`` (twice: a row with a height costs about two cells) and the
+      area of every ``mergeCell``, ``hyperlink`` and ``comment`` reference, which a full load
+      fills cell by cell, against the cell cap;
+    - ``si`` (a shared string) against `XLSX_MAX_STRINGS`;
+    - ``v``, ``f``, ``is`` and ``t`` (a value, a formula, a text) against `XLSX_MAX_VALUES`;
+    - every other tag, and every range of an ``sqref`` list beyond the first, against
+      `XLSX_MAX_ELEMENTS`: each becomes an object of about 0.4 to 1.5 KB.
 
-    Elements inside a cell (its value, formula, inline text) are part of the cell. A member
-    that does not start with "<" (a picture, a printer setting) and a legacy VML drawing are
-    not XML openpyxl parses and are skipped; a member that is XML in another encoding is
-    refused."""
+    It refuses a document type (so no entity is ever declared or expanded), XML in any
+    encoding but UTF-8, and a row of more than 16,384 cells. A member that is not XML (a
+    picture, a printer setting, an OLE2 container) is not parsed. A legacy VML drawing is
+    HTML-like where older writers made it: its parse error is ignored, its counts so far and
+    its document type refusal are kept. Each member's counts are kept, so `_inspect` can
+    count a part once per time openpyxl reaches it."""
 
     def __init__(self, mode: str, max_cells: int):
-        self.cell_limit = XLSX_MAX_STREAM_CELLS if mode == "stream" else max_cells
-        self.areas = mode != "stream"
-        self.cells = 0
-        self.strings = 0
-        self.elements = 0
+        stream = mode == "stream"
+        self.cell_limit = XLSX_MAX_STREAM_CELLS if stream else max_cells
+        self.value_limit = XLSX_MAX_STREAM_CELLS if stream else XLSX_MAX_VALUES
+        self.total = _Counts()
+        self.members: dict = {}
         self.references: Counter = Counter()
         self.relationships: list = []
+        self.overrides: dict = {}
 
-    def _cells_up(self, amount: int) -> None:
-        self.cells += amount
-        if self.cells > self.cell_limit:
+    def check(self, counts: _Counts, factor: int = 1) -> None:
+        if counts.cells * factor > self.cell_limit:
             raise _Refused(f"too large to open here (over {self.cell_limit:,} cells)",
                            "too_many_cells")
-
-    def _element_up(self) -> None:
-        self.elements += 1
-        if self.elements > XLSX_MAX_ELEMENTS:
+        if counts.strings * factor > XLSX_MAX_STRINGS:
+            raise _Refused(f"too large to open here (over {XLSX_MAX_STRINGS:,} different "
+                           "texts)", "too_large")
+        if counts.values * factor > self.value_limit:
+            raise _Refused(f"too large to open here (over {self.value_limit:,} values and "
+                           "formulas)", "too_large")
+        if counts.elements * factor > XLSX_MAX_ELEMENTS:
             raise _Refused(f"too large to open here (over {XLSX_MAX_ELEMENTS:,} styles, "
                            "names and other entries)", "too_large")
 
-    def member(self, zf: zipfile.ZipFile, info: zipfile.ZipInfo, rels: bool) -> None:
+    def member(self, zf: zipfile.ZipFile, info: zipfile.ZipInfo, counted: bool = True) -> None:
         name = info.filename
-        state = {"root": None, "cell": 0, "row": None}
+        own = _Counts()
+        self.members[name] = own
+        total = self.total if counted else _Counts()
+        rows: list = []
         parser = expat.ParserCreate(namespace_separator=" ")
         parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
 
@@ -300,50 +342,70 @@ class _Inspection:
             if encoding and encoding.lower() not in _XML_ENCODINGS:
                 invalid()
 
+        tick = [0]
+
+        def checked() -> None:
+            # Every 1,024 tags: the totals overshoot a cap by at most that much before the
+            # refusal. A member left out of the totals is held to the caps on its own, which
+            # bounds the time its inspection takes.
+            tick[0] += 1
+            if tick[0] >= 1024:
+                tick[0] = 0
+                self.check(total)
+
         def start(tag, attrs):
-            if state["cell"]:
-                state["cell"] += 1
-                return
             local = tag.rpartition(" ")[2]
-            if state["root"] is None:
-                state["root"] = local
-            if state["root"] == "sst":
-                if local == "si":
-                    self.strings += 1
-                    if self.strings > XLSX_MAX_STRINGS:
-                        raise _Refused(f"too large to open here (over {XLSX_MAX_STRINGS:,} "
-                                       "different texts)", "too_large")
-                return
             if local == "c":
-                state["cell"] = 1
-                if state["row"] is not None:
-                    state["row"] += 1
-                    if state["row"] > _MAX_ROW_CELLS:
+                own.cells += 1
+                total.cells += 1
+                if rows:
+                    rows[-1] += 1
+                    if rows[-1] > _MAX_ROW_CELLS:
                         invalid()
-                self._cells_up(1)
+                checked()
+                return
+            if local in _VALUE_ELEMENTS:
+                own.values += 1
+                total.values += 1
+                checked()
                 return
             if local == "row":
-                state["row"] = 0
-                self._cells_up(_ROW_WEIGHT)
+                own.cells += _ROW_WEIGHT
+                total.cells += _ROW_WEIGHT
+                rows.append(0)
+                checked()
                 return
-            if self.areas and local in _AREA_ELEMENTS and "ref" in attrs:
-                self._cells_up(_area(attrs["ref"]))
+            if local == "si":
+                own.strings += 1
+                total.strings += 1
+                checked()
+                return
+            if local in _AREA_ELEMENTS and "ref" in attrs:
+                area = _area(attrs["ref"])
+                own.cells += area
+                total.cells += area
+                self.check(total)
             else:
-                self._element_up()
+                ranges = len(attrs["sqref"].split()) if "sqref" in attrs else 1
+                own.elements += max(1, ranges)
+                total.elements += max(1, ranges)
+                checked()
+            # openpyxl follows a relationship id on structural elements (a sheet, a drawing,
+            # a chart, a picture, a table), never on a cell, a value or a text.
             for key, value in attrs.items():
-                namespace, _, _local = key.rpartition(" ")
-                if namespace in _REL_NAMESPACES:
+                if key.rpartition(" ")[0] in _REL_NAMESPACES:
                     self.references[(name, value)] += 1
-            if rels and local == "Relationship":
+            if local == "Relationship" and name.endswith(".rels"):
                 self.relationships.append((name, attrs.get("Id", ""), attrs.get("Type", ""),
                                            attrs.get("Target", ""),
                                            attrs.get("TargetMode", "")))
+            elif local == "Override" and name == "[Content_Types].xml":
+                self.overrides[attrs.get("PartName", "").lstrip("/")] = attrs.get(
+                    "ContentType", "")
 
         def end(tag):
-            if state["cell"]:
-                state["cell"] -= 1
-            elif tag.rpartition(" ")[2] == "row":
-                state["row"] = None
+            if rows and tag.rpartition(" ")[2] == "row":
+                rows.pop()
 
         parser.StartDoctypeDeclHandler = invalid
         parser.EntityDeclHandler = invalid
@@ -352,11 +414,13 @@ class _Inspection:
         parser.EndElementHandler = end
         with zf.open(info) as fh:
             first = True
-            decided = rels
+            decided = False
             while True:
                 block = fh.read(_CHUNK)
                 if first:
-                    if block.startswith(_NOT_UTF8):
+                    if not block:
+                        return
+                    if _not_utf8(block):
                         invalid()
                     first = False
                 if not decided and block:
@@ -366,8 +430,15 @@ class _Inspection:
                         if head[:1] != b"<":
                             return
                         decided = True
-                parser.Parse(block, not block)
+                try:
+                    parser.Parse(block, not block)
+                except expat.ExpatError:
+                    if name.lower().endswith(".vml"):
+                        self.check(total)
+                        return
+                    raise
                 if not block:
+                    self.check(total)
                     return
 
 
@@ -385,43 +456,79 @@ def _resolve(source: str, target: str) -> str:
     return posixpath.normpath(posixpath.join(posixpath.dirname(source), target))
 
 
-def _inspect(zf: zipfile.ZipFile, mode: str, max_cells: int, max_unpacked: int) -> None:
-    """Run `_Inspection` over the package, then refuse a part openpyxl would parse more than
-    once and count each picture once per reference against the unpacked cap."""
+def _calc_chain_only(name: str, links, overrides) -> bool:
+    """True for the calculation chain when nothing but its own relationship and content type
+    names it: openpyxl never reads that part, and it holds a ``c`` per formula cell."""
+    if name != "xl/calcChain.xml":
+        return False
+    if overrides.get(name, _CALC_CHAIN_TYPE) != _CALC_CHAIN_TYPE:
+        return False
+    return all(kind.endswith("/calcChain") for _s, _r, kind, target in links if target == name)
+
+
+def _inspect(zf: zipfile.ZipFile, mode: str, max_cells: int, max_unpacked: int) -> _Counts:
+    """Run `_Inspection` over every member, then count each part once per time openpyxl
+    reaches it: through every relationship that names it, whatever its type (an
+    ``External`` target excepted, compared as openpyxl compares it), as often as its source
+    part names that relationship, and as often as the source is itself reached. A sheet named
+    by twenty <sheet> entries counts twenty times; a pivot cache named by the workbook and
+    each pivot table counts once per name, which openpyxl reads once."""
     inspection = _Inspection(mode, max_cells)
-    infos = [info for info in zf.infolist() if not info.is_dir()]
-    for info in infos:
-        if info.filename.endswith(".rels"):
-            inspection.member(zf, info, rels=True)
-    pictures: Counter = Counter()
-    targets: Counter = Counter()
+    infos = zf.infolist()
+    first = [i for i in infos if i.filename.endswith(".rels") or i.filename == "[Content_Types].xml"]
+    for info in first:
+        inspection.member(zf, info)
     links = []
     for source_rels, rid, kind, target, target_mode in inspection.relationships:
-        if target_mode.lower() == "external" or not target:
+        if target_mode == "External" or not target:
             continue
         source = _rels_source(source_rels)
         links.append((source, rid, kind, _resolve(source, target)))
-    image_parts = {t for _s, _r, kind, t in links if kind.endswith("/image")}
-    other_parts = {t for _s, _r, kind, t in links if not kind.endswith("/image")}
-    skipped = (image_parts - other_parts)
     for info in infos:
-        name = info.filename
-        if name.endswith(".rels") or name in skipped or name.lower().endswith(".vml"):
+        if info in first:
             continue
-        inspection.member(zf, info, rels=False)
-    for source, rid, kind, target in links:
-        uses = max(1, inspection.references[(source, rid)])
-        if kind.endswith("/image"):
-            pictures[target] += uses
-        elif kind.endswith(_PER_REFERENCE):
-            targets[target] += uses
-    if any(count > 1 for count in targets.values()):
-        # A sheet, drawing, chart, comment, table or pivot table named twice: Excel never
-        # writes that, and openpyxl would parse the part once per name.
-        raise _Refused("not a valid Excel file", "invalid")
+        counted = not _calc_chain_only(info.filename, links, inspection.overrides)
+        inspection.member(zf, info, counted=counted)
+    uses: dict = {}
+    for source, rid, _kind, target in links:
+        uses.setdefault(source, []).append(
+            (target, max(1, inspection.references[(source, rid)])))
+    # Paths from the package root that visit no part twice, as deep as openpyxl follows
+    # them (package, workbook, sheet, drawing, chart, picture): openpyxl follows no cycle,
+    # and a part reached on no path counts once.
+    reached: Counter = Counter()
+    steps = [0]
+
+    def walk(source: str, times: int, depth: int, path: frozenset) -> None:
+        for target, count in uses.get(source, ()):
+            if target in path:
+                continue
+            steps[0] += 1
+            if steps[0] > _MAX_PATHS:
+                raise _Refused("not a valid Excel file", "invalid")
+            factor = min(times * count, _MAX_FACTOR)
+            reached[target] = min(reached[target] + factor, _MAX_FACTOR)
+            if depth < _MAX_DEPTH:
+                walk(target, factor, depth + 1, path | {target})
+
+    walk("", 1, 1, frozenset({""}))
+    calc_chain = {name for name in inspection.members
+                  if _calc_chain_only(name, links, inspection.overrides)}
+    total = _Counts()
+    unpacked = 0
     sizes = {info.filename: info.file_size for info in infos}
-    extra = sum(sizes.get(part, 0) * (count - 1) for part, count in pictures.items())
-    _refuse_unpacked(sum(sizes.values()) + extra, max_unpacked)
+    for name, counts in inspection.members.items():
+        factor = max(1, reached.get(name, 0))
+        unpacked += sizes.get(name, 0) * factor
+        if name in calc_chain:
+            continue
+        total.cells += counts.cells * factor
+        total.strings += counts.strings * factor
+        total.values += counts.values * factor
+        total.elements += counts.elements * factor
+    inspection.check(total)
+    _refuse_unpacked(unpacked, max_unpacked)
+    return total
 
 
 def _workbook_package(path, mode: str, max_bytes: int, max_unpacked_bytes: int,

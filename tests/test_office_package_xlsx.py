@@ -282,6 +282,8 @@ def test_a_document_type_is_refused_in_any_member_and_mode(tmp_path):
         with_shared_strings(_small(), b"&a;" * 50, expansion),
         rewrite(_small(), {"docProps/core.xml": lambda x: expansion + x}),
         rewrite(_small(), {"xl/theme/theme1.xml": lambda x: expansion + x}),
+        # A legacy VML drawing may be HTML-like, but its document type is still refused.
+        rewrite(_small(), add={"xl/drawings/vmlDrawing9.vml": expansion + b"<xml><br></xml>"}),
     ]
     for k, data in enumerate(cases):
         target = _write(tmp_path, data, f"doctype{k}.xlsx")
@@ -370,20 +372,235 @@ def _named_twice(kind: str) -> bytes:
     return rewrite(data, {drawing: lambda x: x[:end] + x[start:end] + x[end:]})
 
 
+def _totals(data: bytes, mode: str = "read"):
+    """What the inspection counts for a package, with no cap in the way."""
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        return office_package._inspect(zf, mode, 10 ** 12, 1 << 40)
+
+
 @pytest.mark.parametrize("kind", ["sheet_entries", "sheet_relationships",
                                   "drawing_relationships", "chart_frames"])
-def test_a_part_named_twice_is_refused(tmp_path, monkeypatch, kind):
+def test_a_part_named_twice_counts_twice(tmp_path, monkeypatch, kind):
     """openpyxl parses a sheet once per <sheet> entry, a drawing once per relationship of
-    its sheet and a chart once per frame of its drawing, so one part named N times was N
-    loads that neither cap saw (measured: 20 entries on one 20,000-cell part loaded
-    400,000 cells). Excel never names a part twice. MUTATION: drop the check - red."""
-    target = _write(tmp_path, _named_twice(kind))
+    its sheet and a chart once per frame of its drawing (measured: 20 entries on one
+    20,000-cell part loaded 400,000 cells). So a part counts once per time it is reached,
+    whatever the relationship's type. MUTATION: count every part once - red."""
+    once = _small() if kind.startswith("sheet") else _charted()
+    twice = _named_twice(kind)
+    single, double = _totals(once), _totals(twice)
+    if kind.startswith("sheet"):
+        assert double.cells >= single.cells + 2 * (single.cells - 0) // 2
+        assert double.cells > single.cells
+    else:
+        assert double.elements > single.elements + 10
+    if kind == "sheet_entries":
+        # Three entries on one sheet: three times its cells, against a cap one copy fits.
+        target = _write(tmp_path, twice)
+        spy = _Spy(monkeypatch)
+        with pytest.raises(OfficeFileUnreadable) as refused:
+            open_workbook(target, mode="read", max_cells=single.cells * 2)
+        assert refused.value.reason == "too_many_cells"
+        assert spy.calls == []
+        assert open_workbook(_write(tmp_path, once, "once.xlsx"), mode="read",
+                             max_cells=single.cells * 2) is not None
+
+
+_WS_TYPE = (b"http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+            b"worksheet")
+_IMAGE_TYPE = b"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
+
+
+def _relabelled(new_name: str, kind: bytes = _WS_TYPE, mode: bytes = b"") -> bytes:
+    """The 10 x 10 grid's sheet under another name, relationship type or target mode."""
+    data = grid(openpyxl, 10, 10)
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        sheet = zf.read(SHEET1)
+    extra = b' TargetMode="' + mode + b'"' if mode else b""
+    return rewrite(data, {
+        SHEET1: None,
+        "xl/_rels/workbook.xml.rels": lambda x: x.replace(
+            b"/xl/worksheets/sheet1.xml", b"/" + new_name.encode()).replace(
+            _WS_TYPE, kind).replace(b'Id="rId1"', b'Id="rId1"' + extra, 1),
+        "[Content_Types].xml": replace(b"/xl/worksheets/sheet1.xml", b"/" + new_name.encode()),
+    }, add={new_name: sheet})
+
+
+def _five_sheets_on_one_part(kind: bytes = _IMAGE_TYPE, mode: bytes = b"") -> bytes:
+    """Five more <sheet> entries, each on its own relationship to the grid's one sheet."""
+    data = grid(openpyxl, 10, 10)
+    extra = b' TargetMode="' + mode + b'"' if mode else b""
+    rels = b"".join(b'<Relationship Type="' + kind + b'" Target="/xl/worksheets/'
+                    b'sheet1.xml" Id="rX%d"' % k + extra + b"/>" for k in range(5))
+    sheets = b"".join(b'<sheet ' + _R_NS + b' name="T%d" sheetId="%d" r:id="rX%d"/>'
+                      % (k, k + 9, k) for k in range(5))
+    return rewrite(data, {
+        "xl/_rels/workbook.xml.rels": replace(b"</Relationships>", rels + b"</Relationships>"),
+        "xl/workbook.xml": replace(b"</sheets>", sheets + b"</sheets>")})
+
+
+def _grid_sheet() -> bytes:
+    with zipfile.ZipFile(io.BytesIO(grid(openpyxl, 10, 10))) as zf:
+        return zf.read(SHEET1)
+
+
+def _sheet_wrapped(head: bytes, tail: bytes) -> bytes:
+    return rewrite(grid(openpyxl, 10, 10), {SHEET1: lambda x: head + x + tail})
+
+
+# Each is a measured way round the first inspection, which went by names the file controls
+# (a member's name, a relationship's type, the letter case of its target mode, a root's or
+# a parent's name); here a 10 x 10 grid (120 units) against max_cells=119.
+_NAME_TRICKS = {
+    "vml_name": lambda: _relabelled("xl/worksheets/sheet1.vml"),
+    "image_relationship": lambda: _relabelled("xl/media/sheet.xml", _IMAGE_TYPE),
+    "lower_case_external": lambda: _relabelled("xl/media/sheet.xml", _IMAGE_TYPE,
+                                               b"external"),
+    "upper_case_external": lambda: _relabelled("xl/worksheets/s.xml", _WS_TYPE, b"EXTERNAL"),
+    "name_ending_in_slash": lambda: _relabelled("xl/worksheets/sheet1.xml/"),
+    "sst_root": lambda: _sheet_wrapped(b'<z:sst xmlns:z="urn:z">', b"</z:sst>"),
+    "c_root": lambda: _sheet_wrapped(b'<z:c xmlns:z="urn:z">', b"</z:c>"),
+    "rows_inside_a_cell": lambda: _sheet_body(b'<row r="1"><c r="A1">' + b"".join(
+        b'<row r="%d"/>' % r for r in range(2, 62)) + b"</c></row>"),
+    "merge_inside_a_cell": lambda: _sheet_body(
+        b'<row r="1"><c r="A1"><mergeCells><mergeCell ref="A1:Z10"/></mergeCells></c></row>'),
+}
+
+
+@pytest.mark.parametrize("trick", sorted(_NAME_TRICKS))
+def test_no_name_the_file_controls_hides_a_part(tmp_path, monkeypatch, trick):
+    """Every member is read and every tag counted at any depth; a relationship counts
+    whatever its type, and only "External" exactly, as openpyxl compares it, is outside the
+    package. MUTATION: skip members named .vml, skip image targets, compare the target mode
+    without case, skip directory entries, skip what lies inside a cell, or go by the
+    root's name - its row turns red."""
+    target = _write(tmp_path, _NAME_TRICKS[trick]())
     spy = _Spy(monkeypatch)
+    with pytest.raises(OfficeFileUnreadable) as refused:
+        open_workbook(target, mode="read", max_cells=119)
+    assert refused.value.reason == "too_many_cells", str(refused.value)
+    assert spy.calls == []
+
+
+def _five_entries_on_one_id() -> bytes:
+    sheet = b'<sheet ' + _R_NS + b' name="Sheet" sheetId="1" state="visible" r:id="rId1"/>'
+    return rewrite(grid(openpyxl, 10, 10), {"xl/workbook.xml": replace(sheet, sheet + b"".join(
+        sheet.replace(b'"Sheet"', b'"S%d"' % k).replace(b'sheetId="1"', b'sheetId="%d"'
+                                                         % (k + 2)) for k in range(5)))})
+
+
+_MANY_TIMES = {
+    "entries_on_one_id": _five_entries_on_one_id,
+    "image_relationships": _five_sheets_on_one_part,
+    "upper_case_external": lambda: _five_sheets_on_one_part(_WS_TYPE, b"EXTERNAL"),
+    "lower_case_external": lambda: _five_sheets_on_one_part(_IMAGE_TYPE, b"external"),
+}
+
+
+@pytest.mark.parametrize("trick", sorted(_MANY_TIMES))
+def test_a_part_reached_many_times_counts_each_time(tmp_path, monkeypatch, trick):
+    """The grid's sheet (120 units) fits max_cells=300 once; six <sheet> entries on it do
+    not, whatever type their relationships carry and however their target mode is spelled
+    (openpyxl leaves the package only for exactly "External"). MUTATION: compare the target
+    mode without case, or follow only worksheet relationships - its row turns red."""
+    once = _write(tmp_path, grid(openpyxl, 10, 10), "once.xlsx")
+    assert open_workbook(once, mode="read", max_cells=300) is not None
+    target = _write(tmp_path, _MANY_TIMES[trick]())
+    spy = _Spy(monkeypatch)
+    with pytest.raises(OfficeFileUnreadable) as refused:
+        open_workbook(target, mode="read", max_cells=300)
+    assert refused.value.reason == "too_many_cells", str(refused.value)
+    assert spy.calls == []
+
+
+@pytest.mark.parametrize("encoding, lead", [("utf-16-be", " "), ("utf-16-le", " "),
+                                            ("utf-16-le", "\n"), ("utf-16-be", "<")])
+def test_utf16_without_a_byte_order_mark_is_refused(tmp_path, encoding, lead):
+    """expat detects UTF-16 by a NUL beside "<" or white space in the first two bytes, with
+    no byte order mark. MUTATION: check "<" only - the white space rows turn red."""
+    xml = _grid_sheet().decode()
+    if lead != "<":
+        xml = lead + xml
+    target = _write(tmp_path, rewrite(_small(), {SHEET1: lambda _: xml.encode(encoding)}))
     for mode in ("stream", "read"):
         with pytest.raises(OfficeFileUnreadable) as refused:
             open_workbook(target, mode=mode)
         assert refused.value.reason == "invalid"
-    assert spy.calls == []
+
+
+def test_a_printer_setting_is_not_read_as_xml(tmp_path):
+    """A printer setting starts with its device name in UTF-16 ("M" then a NUL): not XML,
+    not refused. MUTATION: refuse any NUL in the first two bytes - red."""
+    devmode = "Microsoft Print to PDF".encode("utf-16-le").ljust(64, b"\0") + b"\x01\x04" * 40
+    data = rewrite(_small(), add={"xl/printerSettings/printerSettings1.bin": devmode})
+    for mode in ("stream", "read"):
+        assert open_workbook(_write(tmp_path, data), mode=mode) is not None
+
+
+def test_range_lists_and_runs_count_as_entries(tmp_path, monkeypatch):
+    """openpyxl makes an object of every range of an sqref list (1,000,000 ranges in one
+    attribute: 382 MB) and of every run of a shared string. MUTATION: count an sqref as one
+    entry, or skip what lies below a shared string - red."""
+    ranges = _sheet_tail(b'<conditionalFormatting sqref="' + b" ".join(
+        b"A%d" % r for r in range(1, 300)) + b'"><cfRule type="expression" priority="1">'
+        b"<formula>1</formula></cfRule></conditionalFormatting>")
+    runs = with_shared_strings(_small())
+    runs = rewrite(runs, {"xl/sharedStrings.xml": replace(
+        b"<si><t>hello</t></si>", b"<si>" + b"<r><t>a</t></r>" * 300 + b"</si>")})
+    # The cap sits 50 entries over what each package holds besides the list or the runs.
+    base = max(_totals(_small()).elements, _totals(with_shared_strings(_small())).elements)
+    monkeypatch.setattr(office_package, "XLSX_MAX_ELEMENTS", base + 50)
+    for k, data in enumerate((ranges, runs)):
+        target = _write(tmp_path, data, f"list{k}.xlsx")
+        for mode in ("stream", "read"):
+            with pytest.raises(OfficeFileUnreadable) as refused:
+                open_workbook(target, mode=mode)
+            assert refused.value.reason == "too_large"
+
+
+def test_values_and_texts_have_their_own_budget(tmp_path, monkeypatch):
+    """A value, a formula or a text inside a cell is counted too (4,000,000 empty elements
+    in one cell cost 386 MB), in a budget sized for real cells. MUTATION: drop the values
+    count - red."""
+    monkeypatch.setattr(office_package, "XLSX_MAX_VALUES", 150)
+    target = _write(tmp_path, _sheet_body(b'<row r="1"><c r="A1">' + b"<v/>" * 200
+                                          + b"</c></row>"))
+    with pytest.raises(OfficeFileUnreadable, match="over 150 values"):
+        open_workbook(target, mode="read")
+
+
+def test_the_calculation_chain_does_not_count(tmp_path):
+    """Excel writes a ``c`` per formula cell into xl/calcChain.xml, which openpyxl never
+    reads; counted, a formula-heavy workbook was refused at half the cap. Named by anything
+    but its own relationship it counts. MUTATION: count the calculation chain - red."""
+    chain = (b'<calcChain xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+             + b"".join(b'<c r="A%d" i="1"/>' % r for r in range(1, 61)) + b"</calcChain>")
+    chain_rel = (b'<Relationship Type="http://schemas.openxmlformats.org/officeDocument/'
+                 b'2006/relationships/calcChain" Target="calcChain.xml" Id="rId99"/>')
+    data = rewrite(_small(), {"xl/_rels/workbook.xml.rels": replace(
+        b"</Relationships>", chain_rel + b"</Relationships>")},
+        add={"xl/calcChain.xml": chain})
+    assert _totals(data).cells == _totals(_small()).cells
+    # The chain's 60 entries and the sheet's 4 units would not fit 60 together.
+    assert open_workbook(_write(tmp_path, data), mode="read", max_cells=60) is not None
+    named = rewrite(data, {"xl/_rels/workbook.xml.rels": replace(
+        b"</Relationships>", chain_rel.replace(b'calcChain" Target', b'worksheet" Target')
+        .replace(b"rId99", b"rId98") + b"</Relationships>")})
+    assert _totals(named).cells >= 60
+
+
+def test_nested_elements_are_refused_fast(tmp_path):
+    """128 MB of nested empty elements (a 130 KB file) took the first inspection 19 s and
+    then passed; every tag is counted now, and the count stops at the cap. MUTATION: skip
+    what lies below a cell - red on the refusal."""
+    body = b'<row r="1"><c r="A1">' + b"<x>" * (16 << 20) + b"</x>" * (16 << 20)
+    data = _sheet_body(body + b"</c></row>")
+    target = _write(tmp_path, data, "nested.xlsx")
+    start = time.perf_counter()
+    for mode in ("stream", "read"):
+        with pytest.raises(OfficeFileUnreadable) as refused:
+            open_workbook(target, mode=mode)
+        assert refused.value.reason == "too_large"
+    assert time.perf_counter() - start < 5.0
 
 
 def _shared_picture() -> bytes:
@@ -768,12 +985,12 @@ def test_fuzz_the_inspection(tmp_path):
         inspection = office_package._Inspection("read", 10 ** 9)
         with zipfile.ZipFile(target) as zf:
             try:
-                inspection.member(zf, zf.getinfo(SHEET1), rels=False)
+                inspection.member(zf, zf.getinfo(SHEET1))
             except Exception as e:  # noqa: BLE001 - the oracle is the class
                 failures.append((draw, repr(e)[:120]))
                 continue
-        if inspection.cells < parsed + len(body):
-            failures.append((draw, inspection.cells, parsed, len(body)))
+        if inspection.total.cells < parsed + len(body):
+            failures.append((draw, inspection.total.cells, parsed, len(body)))
     assert failures == []
 
 

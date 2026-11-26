@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import io
+import re
 import zipfile
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal, Optional
@@ -473,18 +474,29 @@ def read_workbook(path, *, sheet=None, first_row: int = 1, first_col: int = 1,
             if unknown:
                 warnings.append(("unknown_locale", "info",
                                  "Number formats name a locale not covered here ("
-                                 + ", ".join(sorted(unknown)[:10])
-                                 + "); they are shown in " + locale_key + ".", ws.title))
+                                 + _quoted_tags(unknown) + "); they are shown in "
+                                 + locale_key + ".", ws.title))
         if not known:
             warnings.append(("unknown_locale", "info",
-                             f"The locale {str(locale)[:40]!r} is not covered here; the display "
-                             "text is shown in en.", ""))
+                             f"The locale {_quoted_tags([str(locale)])} is not covered here; "
+                             f"the display text is shown in {locale_key}.", ""))
         model.warnings = [WorkbookWarning(id=f"w{k + 1}", code=code, message=message,
                                           severity=severity, sheet=sheet_name)
                           for k, (code, severity, message, sheet_name) in enumerate(warnings)]
         return model
     finally:
         wb.close()
+
+
+_LOCALE_TAG = re.compile(r"[0-9A-Za-z-]{1,16}")
+
+
+def _quoted_tags(tags) -> str:
+    """The tags a warning may name: a locale tag is short letters, digits and hyphens. Any
+    other text came from the file and could read as an instruction once a model sees the
+    warning, so it is reported only as an unknown tag."""
+    shown = sorted({tag if _LOCALE_TAG.fullmatch(tag) else "an unknown tag" for tag in tags})
+    return ", ".join(shown[:10])
 
 
 def _frozen(ws) -> tuple[int, int]:

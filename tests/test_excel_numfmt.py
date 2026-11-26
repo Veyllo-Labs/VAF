@@ -9,8 +9,8 @@ one workbook of these values and formats. `EXCEL_NOT_LIBREOFFICE` holds the cell
 built behaviour is not LibreOffice's; each row names the reason. Those rows were not measured
 against Excel (no Excel oracle here): they follow Excel's documented behaviour.
 `LOCALE_PINNED` repeats the measurement in each of VAF's seven interface languages
-(LANG=de_DE.UTF-8 and so on); `OWNER_RULE` holds the locale tags LibreOffice ignores and
-the display honours.
+(LANG=de_DE.UTF-8 and so on); `LOCALE_TAG_ROWS` holds the locale tags LibreOffice ignores and
+the display honours (a tag in the code sets the locale of that code).
 `test_differential_against_libreoffice` repeats the measurement on grammar draws, outside the
 suite (``VAF_FUZZ_DRAWS`` set and ``soffice`` on the machine).
 """
@@ -894,7 +894,7 @@ LOCALE_PINNED = [
 # A locale tag in the code wins for that code, also where LibreOffice ignores it: a currency
 # tag ([$€-407], LibreOffice keeps the document's separators) and a language tag
 # ([$-de-DE], which LibreOffice does not read).
-OWNER_RULE = [
+LOCALE_TAG_ROWS = [
     ("en", 1798.25, '#,##0.00\\ [$€-407]', "1.798,25 €"),
     ("en", 1798.25, "[$-de-DE]#,##0.00", "1.798,25"),
     ("en", 46082, "[$-de-DE]mmmm", "März"),
@@ -926,7 +926,7 @@ def test_pinned_locale_tables():
     assert wrong == []
 
 
-@pytest.mark.parametrize("locale, value, code, want", OWNER_RULE)
+@pytest.mark.parametrize("locale, value, code, want", LOCALE_TAG_ROWS)
 def test_a_locale_tag_wins_for_its_code(locale, value, code, want):
     """MUTATION: ignore the tag of a currency bracket - red."""
     unknown = set()
@@ -956,7 +956,9 @@ def test_the_screenshot_amount_in_every_locale():
 def test_locale_names_and_the_default():
     assert resolve_locale(None) == ("en", True)
     assert resolve_locale("de-DE") == ("de", True)
-    assert resolve_locale("de_AT") == ("de", True)
+    # A regional variant that is not covered renders in its language and is reported.
+    assert resolve_locale("de_AT") == ("de", False)
+    assert resolve_locale("de-CH") == ("de", False)
     assert resolve_locale("TR") == ("tr", True)
     assert resolve_locale("fr") == ("en", False)
     assert format_value(0.5, "General", locale="fr")[0] == "0.5"
@@ -974,6 +976,29 @@ def test_the_slash_by_its_place():
     assert format_value(46082, "dd/mm/yyyy", locale="de")[0] == "01.03.2026"
     assert format_value(46082, "dd\\/mm", locale="de")[0] == "01/03"
     assert format_value(46082, 'dd"/"mm', locale="de")[0] == "01/03"
+
+
+def test_only_a_bracket_the_code_opens_is_a_tag():
+    """Quoted or escaped, "[$-407]" is text. MUTATION: scan the whole code for tags - red."""
+    unknown = set()
+    assert format_value(1798.25, '0.00 "[$-407]"', unknown_locales=unknown)[0] == (
+        "1798.25 [$-407]")
+    assert format_value(1798.25, '0.00 "[$-999]"', unknown_locales=unknown)[0] == (
+        "1798.25 [$-999]")
+    assert unknown == set()
+    assert format_value(1798.25, "[$-407]0.00")[0] == "1798,25"
+
+
+def test_a_slash_in_a_text_section_is_kept():
+    """MUTATION: drop the slash token from the text renderer - red."""
+    assert format_value("abc", "@/")[0] == "abc/"
+    assert format_value("a", "0;0;0;@/@")[0] == "a/a"
+
+
+def test_a_negative_buddhist_year_is_hashes():
+    """MUTATION: leave the Buddhist year out of the date fields - red (-2447)."""
+    assert format_value(-1, "bbbb", date1904=True)[0] == "########"
+    assert format_value(-0.5, "[h]:mm", date1904=True)[0] == "-12:00"
 
 
 def test_the_system_dates_and_the_buddhist_year():
@@ -1310,7 +1335,7 @@ def test_differential_against_libreoffice(tmp_path, lang, locale):
         # The classes of EXCEL_NOT_LIBREOFFICE and codes LibreOffice refuses.
         if code.count("%") > 1 or ("[$" in code and "%" in code):
             continue
-        # A currency tag sets the locale here (OWNER_RULE); LibreOffice ignores it.
+        # A currency tag sets the locale here (LOCALE_TAG_ROWS); LibreOffice ignores it.
         if "[$€-" in code:
             continue
         if "E" in code and ("%" in code or "[$" in code or re.search(r"E[-+]0+,", code)

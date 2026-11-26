@@ -215,12 +215,13 @@ _LANGUAGE_TAGS = {"de": "de", "de-de": "de", "en": "en", "en-us": "en", "en-gb":
                   "th-th": "th", "tr": "tr", "tr-tr": "tr", "zh": "zh", "zh-cn": "zh",
                   "zh-tw": "zh", "zh-hans": "zh", "zh-hant": "zh"}
 _HEX_LCID = re.compile(r"^[0-9A-Fa-f]{1,8}$")
-_TAG_IN_CODE = re.compile(r"\[\$[^\]-]*-([^\]]+)\]")
 
 
 def resolve_locale(name) -> tuple[str, bool]:
-    """``(locale, known)`` for a caller's locale ("de", "de-DE", "de_DE"): one of `LOCALES`,
-    or `DEFAULT_LOCALE` with ``known`` False for None-like or unknown values."""
+    """``(locale, known)`` for a caller's locale ("de", "de-DE", "de_DE"): one of `LOCALES`
+    with ``known`` True for a covered tag. A regional variant that is not covered ("de-CH",
+    whose grouping is 1'798.25) renders in its language with ``known`` False, anything else
+    in `DEFAULT_LOCALE` with ``known`` False, so the caller can say so."""
     if not name or not isinstance(name, str):
         return DEFAULT_LOCALE, not name
     key = name.strip().replace("_", "-").lower()
@@ -228,7 +229,7 @@ def resolve_locale(name) -> tuple[str, bool]:
         return _LANGUAGE_TAGS[key], True
     base = key.split("-")[0]
     if base in _LOCALES:
-        return base, True
+        return base, False
     return DEFAULT_LOCALE, False
 
 
@@ -247,13 +248,33 @@ _SYSTEM_TAGS = {"F800": "long", "X-SYSDATE": "long", "F400": "time", "X-SYSTIME"
 
 @lru_cache(maxsize=2048)
 def _code_tag(code: str) -> Optional[str]:
-    """The first locale tag of a format code, without the system date and time tags."""
-    for match in _TAG_IN_CODE.finditer(code):
-        tag = match.group(1).strip()
-        upper = tag.upper()
-        if upper in _SYSTEM_TAGS or (_HEX_LCID.match(tag) and upper.endswith(("F800", "F400"))):
+    """The first locale tag of a format code, without the system date and time tags. Only
+    a bracket the code itself opens counts: one inside quotes or behind an escape is text."""
+    i, n = 0, len(code)
+    while i < n:
+        c = code[i]
+        if c == '"':
+            end = code.find('"', i + 1)
+            i = n if end < 0 else end + 1
             continue
-        return tag
+        if c in "\\_*":
+            i += 2
+            continue
+        if c == "[":
+            end = code.find("]", i + 1)
+            if end < 0:
+                return None
+            inner = code[i + 1:end]
+            i = end + 1
+            if inner.startswith("$") and "-" in inner:
+                tag = inner.partition("-")[2].strip()
+                upper = tag.upper()
+                if upper in _SYSTEM_TAGS or (_HEX_LCID.match(tag)
+                                             and upper.endswith(("F800", "F400"))):
+                    continue
+                return tag
+            continue
+        i += 1
     return None
 
 
@@ -811,7 +832,7 @@ def _render_date(section: _Section, serial: float, date1904: bool, loc: _Locale)
         # Excel shows a negative date or time as hashes, except a pure time in the 1904
         # system, which keeps its minus.
         minutes_at = _minute_positions(tokens)
-        has_date = any(t[0] == "date" and (t[1] in "yd" or (t[1] == "m" and k not in minutes_at))
+        has_date = any(t[0] == "date" and (t[1] in "ybd" or (t[1] == "m" and k not in minutes_at))
                        for k, t in enumerate(tokens))
         if date1904 and not has_date:
             return "-" + _render_date(section, -serial, date1904, loc)
@@ -940,6 +961,8 @@ def _render_text_section(section: _Section, text: str) -> str:
             out.append(text)
         elif t[0] == "lit":
             out.append(t[1])
+        elif t[0] == "slash":
+            out.append("/")
     return "".join(out)
 
 

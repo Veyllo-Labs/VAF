@@ -4912,7 +4912,7 @@ async def save_file_as_xlsx(body: FileSaveRequest, request: Request):
     try:
         data = await asyncio.to_thread(lambda: _render_xlsx(_html_body(body.content)))
     except ImportError:
-        raise HTTPException(status_code=503, detail="Excel support not installed. Run: pip install 'vaf[docs]'")
+        raise HTTPException(status_code=503, detail="Excel support not installed. Run: pip install \"vaf[docs]\"")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to save xlsx: {describe_error(e)}")
     return await asyncio.to_thread(_save_editor_file, target, data, body.base_revision, request,

@@ -1759,7 +1759,7 @@ Remove duplicates and ensure smooth flow.
                     return f"### Excel File: {file_path.name}\n{full_text}"
                     
                 except ImportError:
-                    return "[ERROR] Excel support not installed. Run: pip install 'vaf[docs]'"
+                    return "[ERROR] Excel support not installed. Run: pip install \"vaf[docs]\""
                 except Exception as e:
                     return f"[ERROR] Failed to read Excel file: {describe_error(e)}"
             

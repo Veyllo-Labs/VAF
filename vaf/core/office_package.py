@@ -524,7 +524,7 @@ def _import_openpyxl():
         import openpyxl
     except ImportError as e:
         raise ImportError(
-            "Excel support is not installed: pip install 'vaf[docs]' (openpyxl)") from e
+            "Excel support is not installed: pip install \"vaf[docs]\" (openpyxl)") from e
     return openpyxl
 
 

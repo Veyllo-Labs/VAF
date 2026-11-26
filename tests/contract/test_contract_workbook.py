@@ -34,23 +34,27 @@ def test_the_signatures_are_the_documented_ones():
 
     reader = inspect.signature(vaf.read_workbook).parameters
     assert list(reader) == ["path", "sheet", "first_row", "first_col", "max_rows", "max_cols",
-                            "max_bytes", "max_unpacked_bytes", "max_cells"]
+                            "max_bytes", "max_unpacked_bytes", "max_cells", "locale"]
     assert all(reader[name].kind is inspect.Parameter.KEYWORD_ONLY for name in list(reader)[1:])
     assert reader["sheet"].default is None
     assert (reader["first_row"].default, reader["first_col"].default) == (1, 1)
     assert (reader["max_rows"].default, reader["max_cols"].default) == (500, 50)
+    assert reader["locale"].default is None
 
 
 def test_the_model_fields_are_the_documented_ones():
     fields = {f.name for f in dataclasses.fields(vaf.WorkbookModel)}
-    assert fields == {"schema_version", "source_format", "date1904", "active_sheet", "sheets",
-                      "sheet", "styles", "warnings"}
+    assert fields == {"schema_version", "source_format", "locale", "date1904", "active_sheet",
+                      "sheets", "sheet", "styles", "warnings"}
     assert callable(vaf.WorkbookModel.to_dict)
     assert vaf.WorkbookModel().schema_version == 1
 
 
-def test_the_refusal_is_a_value_error():
+def test_the_refusal_is_a_value_error_with_a_reason():
     assert issubclass(vaf.OfficeFileUnreadable, ValueError)
+    assert set(vaf.OfficeFileUnreadable.REASONS) == {"invalid", "xls", "encrypted",
+                                                     "too_large", "too_many_cells"}
+    assert vaf.OfficeFileUnreadable("not a valid Excel file").reason == "invalid"
 
 
 def test_the_facade_names_are_the_engine_objects_themselves():
@@ -74,6 +78,9 @@ def test_a_workbook_reads_with_its_display_text(tmp_path):
     (cell,) = model.sheet.cells
     assert (cell.ref, cell.kind, cell.value, cell.display) == ("A1", "number", 1798.25,
                                                                "1,798.25 €")
+    assert model.locale == "en"
+    german = vaf.read_workbook(target, locale="de")
+    assert (german.locale, german.sheet.cells[0].display) == ("de", "1.798,25 €")
     assert model.to_dict()["sheet"]["cells"][0]["display"] == "1,798.25 €"
     for mode in ("stream", "read", "edit"):
         assert vaf.open_workbook(target, mode=mode) is not None
@@ -88,6 +95,7 @@ def test_a_file_that_is_no_workbook_is_refused_without_its_path(tmp_path):
     with pytest.raises(vaf.OfficeFileUnreadable) as refused:
         vaf.read_workbook(target)
     assert str(refused.value) == "not a valid Excel file"
+    assert refused.value.reason == "invalid"
     assert str(tmp_path) not in str(refused.value)
 
 

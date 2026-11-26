@@ -4588,7 +4588,7 @@ def _office_loss_report(target) -> list:
             except OfficeFileUnreadable as e:
                 # Over the package caps: lossy whatever it holds. Any other refusal is
                 # "unreadable" below.
-                if str(e).startswith("too large"):
+                if e.reason in ("too_large", "too_many_cells"):
                     return ["too_large"]
                 raise
             try:

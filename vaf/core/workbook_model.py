@@ -41,11 +41,11 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Literal, Optional
 
 from vaf.core.docx_native_model import dataclass_to_dict
-from vaf.core.excel_numfmt import (DEFAULT_PALETTE, format_value, resolve_color,
-                                   theme_colors)
+from vaf.core.excel_numfmt import (DEFAULT_PALETTE, builtin_format, format_value,
+                                   resolve_color, resolve_locale, theme_colors)
 from vaf.core.office_package import (OFFICE_OPEN_MAX_BYTES, XLSX_MAX_CELLS,
-                                     XLSX_MAX_UNPACKED_BYTES, _import_openpyxl,
-                                     _load_workbook, _workbook_package)
+                                     XLSX_MAX_UNPACKED_BYTES, OfficeFileUnreadable,
+                                     _import_openpyxl, _load_workbook, _workbook_package)
 
 __all__ = ["CellModel", "CellStyle", "ColumnInfo", "MergedRange", "RowInfo", "SheetInfo",
            "SheetWindow", "WINDOW_MAX_CELLS", "WINDOW_MAX_COLS", "WINDOW_MAX_ROWS",
@@ -168,6 +168,7 @@ class SheetWindow:
 class WorkbookModel:
     schema_version: int = 1
     source_format: Literal["xlsx", "xlsm"] = "xlsx"
+    locale: str = "en"
     date1904: bool = False
     active_sheet: int = 0
     sheets: list[SheetInfo] = field(default_factory=list)
@@ -349,14 +350,18 @@ def _formula_text(value) -> str:
     return ""
 
 
-def _sheet_window_bounds(first_row, first_col, max_rows, max_cols):
+def _sheet_window_bounds(first_row, first_col, max_rows, max_cols, used_cols=None):
     first_row = max(1, int(first_row))
     first_col = max(1, int(first_col))
     max_cols = max(1, min(int(max_cols), WINDOW_MAX_COLS))
     max_rows = max(1, min(int(max_rows), WINDOW_MAX_ROWS))
+    # The cell cap counts the columns the window really holds: a 10-column sheet asked for
+    # 200 columns keeps its 500 rows.
+    shown_cols = max_cols if used_cols is None else max(1, min(max_cols,
+                                                               int(used_cols) - first_col + 1))
     # Rows give way first: a wide sheet keeps its columns.
-    if max_rows * max_cols > WINDOW_MAX_CELLS:
-        max_rows = max(1, WINDOW_MAX_CELLS // max_cols)
+    if max_rows * shown_cols > WINDOW_MAX_CELLS:
+        max_rows = max(1, WINDOW_MAX_CELLS // shown_cols)
     return first_row, first_col, max_rows, max_cols
 
 
@@ -397,17 +402,20 @@ def read_workbook(path, *, sheet=None, first_row: int = 1, first_col: int = 1,
                   max_rows: int = 500, max_cols: int = 50,
                   max_bytes: int = OFFICE_OPEN_MAX_BYTES,
                   max_unpacked_bytes: int = XLSX_MAX_UNPACKED_BYTES,
-                  max_cells: int = XLSX_MAX_CELLS) -> WorkbookModel:
+                  max_cells: int = XLSX_MAX_CELLS, locale=None) -> WorkbookModel:
     """The `WorkbookModel` of the workbook at ``path``: all sheets, and one window of the
     chosen ``sheet`` (a name, an index from 0, or None for the active sheet) starting at
     ``first_row`` / ``first_col``. The window is clipped to ``max_rows`` (at most 5,000)
     by ``max_cols`` (at most 200) and to `WINDOW_MAX_CELLS` cells, rows first; it never
     raises for that, and ``truncated`` says the window is smaller than the used range.
-    Raises KeyError for a sheet the workbook does not have, and whatever `open_workbook`
+    ``locale`` ("de", "de-DE", one of `vaf.core.excel_numfmt.LOCALES`) renders the display
+    text of codes without a locale tag and the locale-dependent built-in formats; None
+    means en. A locale outside that list, and a tag in a code naming one, fall back to it
+    (or to en) with an ``unknown_locale`` warning. Raises KeyError for a sheet the workbook does not have, and whatever `open_workbook`
     raises (ImportError naming ``vaf[docs]``, OfficeFileUnreadable, the OSError of reading)."""
     openpyxl = _import_openpyxl()
     from openpyxl.chartsheet import Chartsheet
-    from openpyxl.utils.cell import coordinate_to_tuple, get_column_letter
+    from openpyxl.utils.cell import get_column_letter
     from openpyxl.utils.datetime import MAC_EPOCH
 
     data, names = _workbook_package(path, "read", max_bytes, max_unpacked_bytes, max_cells)
@@ -417,7 +425,9 @@ def read_workbook(path, *, sheet=None, first_row: int = 1, first_col: int = 1,
         palette = tuple(resolve_color("rgb", c) or "#000000"
                         for c in (getattr(wb, "_colors", None) or DEFAULT_PALETTE))
         date1904 = getattr(wb, "epoch", None) == MAC_EPOCH
-        model = WorkbookModel(source_format=_source_format(data, names), date1904=date1904)
+        locale_key, known = resolve_locale(locale)
+        model = WorkbookModel(source_format=_source_format(data, names), locale=locale_key,
+                              date1904=date1904)
 
         sheetnames = list(wb.sheetnames)
         sheets = [wb[name] for name in sheetnames]
@@ -446,13 +456,29 @@ def read_workbook(path, *, sheet=None, first_row: int = 1, first_col: int = 1,
             warnings.append(("chartsheet", "warning",
                              "This sheet is a chart, which is not shown.", ws.title))
         else:
-            window, styles, sheet_warnings = _read_window(
-                openpyxl, data, names, ws, chosen, theme, palette, date1904,
-                _sheet_window_bounds(first_row, first_col, max_rows, max_cols),
-                coordinate_to_tuple, get_column_letter)
+            unknown: set = set()
+            try:
+                window, styles, sheet_warnings = _read_window(
+                    openpyxl, data, names, ws, chosen, theme, palette, date1904,
+                    (first_row, first_col, max_rows, max_cols), get_column_letter,
+                    locale_key, unknown)
+            except (MemoryError, OfficeFileUnreadable):
+                raise
+            except Exception as e:
+                # A cached value the read-only pass cannot parse, raised while it iterates.
+                raise OfficeFileUnreadable("not a valid Excel file") from e
             model.sheet = window
             model.styles = styles
             warnings.extend(sheet_warnings)
+            if unknown:
+                warnings.append(("unknown_locale", "info",
+                                 "Number formats name a locale not covered here ("
+                                 + ", ".join(sorted(unknown)[:10])
+                                 + "); they are shown in " + locale_key + ".", ws.title))
+        if not known:
+            warnings.append(("unknown_locale", "info",
+                             f"The locale {str(locale)[:40]!r} is not covered here; the display "
+                             "text is shown in en.", ""))
         model.warnings = [WorkbookWarning(id=f"w{k + 1}", code=code, message=message,
                                           severity=severity, sheet=sheet_name)
                           for k, (code, severity, message, sheet_name) in enumerate(warnings)]
@@ -461,21 +487,29 @@ def read_workbook(path, *, sheet=None, first_row: int = 1, first_col: int = 1,
         wb.close()
 
 
-def _read_window(openpyxl, data, names, ws, index, theme, palette, date1904, bounds,
-                 coordinate_to_tuple, get_column_letter):
-    first_row, first_col, max_rows, max_cols = bounds
+def _frozen(ws) -> tuple[int, int]:
+    """Frozen rows and columns from the pane's split, only when the pane is frozen: its
+    top-left cell is where the lower pane was scrolled to, and an unfrozen split freezes
+    nothing."""
+    pane = getattr(getattr(ws, "sheet_view", None), "pane", None)
+    if pane is None or getattr(pane, "state", None) not in ("frozen", "frozenSplit"):
+        return 0, 0
+    try:
+        return max(0, int(pane.ySplit or 0)), max(0, int(pane.xSplit or 0))
+    except (TypeError, ValueError):
+        return 0, 0
+
+
+def _read_window(openpyxl, data, names, ws, index, theme, palette, date1904, request,
+                 get_column_letter, locale, unknown):
     used_rows, used_cols = int(ws.max_row), int(ws.max_column)
+    first_row, first_col, max_rows, max_cols = _sheet_window_bounds(*request,
+                                                                    used_cols=used_cols)
     last_row = min(first_row + max_rows - 1, used_rows)
     last_col = min(first_col + max_cols - 1, used_cols)
     truncated = first_row > 1 or first_col > 1 or last_row < used_rows or last_col < used_cols
 
-    frozen_rows = frozen_cols = 0
-    if ws.freeze_panes:
-        try:
-            pane_row, pane_col = coordinate_to_tuple(ws.freeze_panes)
-            frozen_rows, frozen_cols = pane_row - 1, pane_col - 1
-        except Exception:
-            pass
+    frozen_rows, frozen_cols = _frozen(ws)
     view = getattr(ws, "sheet_view", None)
     gridlines = getattr(view, "showGridLines", None)
     sheet_format = getattr(ws, "sheet_format", None)
@@ -584,11 +618,15 @@ def _read_window(openpyxl, data, names, ws, index, theme, palette, date1904, bou
         kind = _kind(value, data_type)
         style = style_of(cell)
         number_format = styles[style].number_format
+        # A locale-dependent built-in (ids 14 to 22) has no code in the file: the locale's.
+        builtin = builtin_format(getattr(getattr(cell, "_style", None), "numFmtId", None),
+                                 locale)
         if kind == "error":
             display, color = str(value), ""
         else:
-            display, color = format_value(value, number_format, date1904=date1904,
-                                          palette=palette)
+            display, color = format_value(value, builtin or number_format, date1904=date1904,
+                                          palette=palette, locale=locale,
+                                          unknown_locales=unknown)
         link = getattr(cell, "hyperlink", None)
         target = ""
         if link is not None:

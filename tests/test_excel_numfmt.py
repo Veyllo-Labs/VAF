@@ -6,7 +6,11 @@
 `PINNED` was measured with LibreOffice headless, en-US, "save cell contents as shown"
 (``soffice --convert-to 'csv:Text - txt - csv (StarCalc):44,34,76,1,,1033,false,true,true'``),
 one workbook of these values and formats. `EXCEL_NOT_LIBREOFFICE` holds the cells where the
-oracle and Excel differ and the Excel behaviour is the one built; each row names the reason.
+built behaviour is not LibreOffice's; each row names the reason. Those rows were not measured
+against Excel (no Excel oracle here): they follow Excel's documented behaviour.
+`LOCALE_PINNED` repeats the measurement in each of VAF's seven interface languages
+(LANG=de_DE.UTF-8 and so on); `OWNER_RULE` holds the locale tags LibreOffice ignores and
+the display honours.
 `test_differential_against_libreoffice` repeats the measurement on grammar draws, outside the
 suite (``VAF_FUZZ_DRAWS`` set and ``soffice`` on the machine).
 """
@@ -21,13 +25,14 @@ import time
 
 import pytest
 
-from vaf.core.excel_numfmt import (DEFAULT_PALETTE, format_value, general_text,
-                                   resolve_color, theme_colors)
+from vaf.core import excel_numfmt
+from vaf.core.excel_numfmt import (DEFAULT_PALETTE, DEFAULT_THEME, LOCALES, builtin_format,
+                                   format_value, general_text, resolve_color, resolve_locale,
+                                   theme_colors)
 
 # (value, format, what LibreOffice en-US shows)
 PINNED = [
     (1798.25, '#,##0.00\\ "€"', '1,798.25 €'),
-    (1798.25, '#,##0.00\\ [$€-407]', '1,798.25 €'),
     (0.125, '0.0%', '12.5%'),
     (12345.678, '0.00E+00', '1.23E+04'),
     (46082, 'DD.MM.YYYY', '01.03.2026'),
@@ -298,11 +303,604 @@ EXCEL_NOT_LIBREOFFICE = [
     (25011.6, "h:mm AM/PM", "2:24 PM", "rounded to the microsecond first; LibreOffice shows "
      "the float's 2:23"),
     (0.75, "000.000E-0", "750.000E-3", "engineering for several 0s too; LibreOffice keeps E-0"),
-    (0.65, "[$€-407]0.0%", "€65.0%", "each % multiplies; LibreOffice drops it beside a "
+    (0.65, "[$€-407]0.0%", "€65,0%", "each % multiplies; LibreOffice drops it beside a "
      "currency tag"),
     (21009.5211, "####.0#E+00", "2.1E+04", "E+00 is two digits; LibreOffice shows one "
      "beside # decimals"),
     (0, "###0E+00", "0E+00", "E+00 is two digits; LibreOffice shows one for zero"),
+]
+
+
+# (locale, value, code, built-in id or None, what LibreOffice shows in that locale). A
+# built-in id (14 to 22) carries no code in a file; the locale's code is used.
+LOCALE_PINNED = [
+    ('de', 1798.25, '#,##0.00', None, '1.798,25'),
+    ('de', -1234.5, '0.00', None, '-1234,50'),
+    ('de', 0.125, '0.0%', None, '12,5%'),
+    ('de', 12345.678, '0.00E+00', None, '1,23E+04'),
+    ('de', 1234567.891, 'General', None, '1234567,891'),
+    ('de', 0.5, 'General', None, '0,5'),
+    ('de', 46082.75, 'mmmm', None, 'März'),
+    ('de', 46082.75, 'mmm', None, 'Mär'),
+    ('de', 46082.75, 'dddd', None, 'Sonntag'),
+    ('de', 46082.75, 'ddd', None, 'So'),
+    ('de', 46082.75, 'mmmmm', None, 'M'),
+    ('de', 0.25, 'h:mm AM/PM', 18, '6:00 vorm.'),
+    ('de', 0.75, 'h:mm AM/PM', 18, '6:00 nachm.'),
+    ('de', 46082.75, 'mm-dd-yy', 14, '01.03.2026'),
+    ('de', 46082.75, 'd-mmm-yy', 15, '01. Mär 26'),
+    ('de', 46082.75, 'd-mmm', 16, '01. Mär'),
+    ('de', 46082.75, 'mmm-yy', 17, 'Mär 26'),
+    ('de', 46082.75, 'h:mm AM/PM', 18, '6:00 nachm.'),
+    ('de', 46082.75, 'h:mm:ss AM/PM', 19, '6:00:00 nachm.'),
+    ('de', 46082.75, 'h:mm', 20, '18:00'),
+    ('de', 46082.75, 'h:mm:ss', 21, '18:00:00'),
+    ('de', 46082.75, 'm/d/yy h:mm', 22, '01.03.2026 18:00'),
+    ('de', 46023, 'mmmm', None, 'Januar'),
+    ('de', 46054, 'mmmm', None, 'Februar'),
+    ('de', 46113, 'mmmm', None, 'April'),
+    ('de', 46143, 'mmmm', None, 'Mai'),
+    ('de', 46174, 'mmmm', None, 'Juni'),
+    ('de', 46204, 'mmmm', None, 'Juli'),
+    ('de', 46235, 'mmmm', None, 'August'),
+    ('de', 46266, 'mmmm', None, 'September'),
+    ('de', 46296, 'mmmm', None, 'Oktober'),
+    ('de', 46327, 'mmmm', None, 'November'),
+    ('de', 46357, 'mmmm', None, 'Dezember'),
+    ('de', 46023, 'mmm', None, 'Jan'),
+    ('de', 46054, 'mmm', None, 'Feb'),
+    ('de', 46113, 'mmm', None, 'Apr'),
+    ('de', 46143, 'mmm', None, 'Mai'),
+    ('de', 46174, 'mmm', None, 'Jun'),
+    ('de', 46204, 'mmm', None, 'Jul'),
+    ('de', 46235, 'mmm', None, 'Aug'),
+    ('de', 46266, 'mmm', None, 'Sep'),
+    ('de', 46296, 'mmm', None, 'Okt'),
+    ('de', 46327, 'mmm', None, 'Nov'),
+    ('de', 46357, 'mmm', None, 'Dez'),
+    ('de', 46083, 'dddd', None, 'Montag'),
+    ('de', 46084, 'dddd', None, 'Dienstag'),
+    ('de', 46085, 'dddd', None, 'Mittwoch'),
+    ('de', 46086, 'dddd', None, 'Donnerstag'),
+    ('de', 46087, 'dddd', None, 'Freitag'),
+    ('de', 46088, 'dddd', None, 'Samstag'),
+    ('de', 46083, 'ddd', None, 'Mo'),
+    ('de', 46084, 'ddd', None, 'Di'),
+    ('de', 46085, 'ddd', None, 'Mi'),
+    ('de', 46086, 'ddd', None, 'Do'),
+    ('de', 46087, 'ddd', None, 'Fr'),
+    ('de', 46088, 'ddd', None, 'Sa'),
+    ('de', 1798.25, '[$-407]#,##0.00', None, '1.798,25'),
+    ('de', 1798.25, '[$-409]#,##0.00', None, '1,798.25'),
+    ('de', 1798.25, '[$-411]#,##0.00', None, '1,798.25'),
+    ('de', 1798.25, '[$-41F]#,##0.00', None, '1.798,25'),
+    ('de', 46082, '[$-407]mmmm', None, 'März'),
+    ('de', 46082, '[$-41F]mmmm', None, 'Mart'),
+    ('de', 46082, '[$-411]mmmm', None, '三月'),
+    ('de', 46082, '[$-412]mmmm', None, 'March'),
+    ('de', 46082, '[$-41E]mmmm', None, 'มีนาคม'),
+    ('de', 46082, '[$-804]mmmm', None, '三月'),
+    ('de', 46082, '[$-409]mmmm', None, 'March'),
+    ('de', 1798.25, '#,##0.00 [$€-407]', None, '1.798,25 €'),
+    ('de', 46082.25, 'm/d/yy h:mm', 22, '01.03.2026 06:00'),
+    ('de', 46082.25, 'h:mm', 20, '06:00'),
+    ('de', 46082.25, 'h:mm:ss', 21, '06:00:00'),
+    ('de', 46082.25, 'h:mm AM/PM', 18, '6:00 vorm.'),
+    ('de', 46082.25, '[$-F800]dddd, mmmm dd, yyyy', None, 'Sonntag, 1. März 2026'),
+    ('de', 46082.75, '[$-F400]h:mm:ss AM/PM', None, '18:00:00'),
+    ('de', 46082.5, 'General', None, '46082,5'),
+    ('de', 1, '0.00E+00', None, '1,00E+00'),
+    ('de', 1234.5, '#,##0.00 "kr"', None, '1.234,50 kr'),
+    ('de', 46082, 'dd/mm/yyyy', None, '01.03.2026'),
+    ('de', 46082.25, 'yyyy/mm/dd hh:mm', None, '2026.03.01 06:00'),
+    ('de', 46082, 'dd\\/mm\\/yyyy', None, '01/03/2026'),
+    ('de', 46082, 'dd"/"mm', None, '01/03'),
+    ('de', 46082, 'dd-mm-yyyy', None, '01-03-2026'),
+    ('de', 46082, 'dd.mm.yyyy', None, '01.03.2026'),
+    ('en', 1798.25, '#,##0.00', None, '1,798.25'),
+    ('en', -1234.5, '0.00', None, '-1234.50'),
+    ('en', 0.125, '0.0%', None, '12.5%'),
+    ('en', 12345.678, '0.00E+00', None, '1.23E+04'),
+    ('en', 1234567.891, 'General', None, '1234567.891'),
+    ('en', 0.5, 'General', None, '0.5'),
+    ('en', 46082.75, 'mmmm', None, 'March'),
+    ('en', 46082.75, 'mmm', None, 'Mar'),
+    ('en', 46082.75, 'dddd', None, 'Sunday'),
+    ('en', 46082.75, 'ddd', None, 'Sun'),
+    ('en', 46082.75, 'mmmmm', None, 'M'),
+    ('en', 0.25, 'h:mm AM/PM', 18, '6:00 AM'),
+    ('en', 0.75, 'h:mm AM/PM', 18, '6:00 PM'),
+    ('en', 46082.75, 'mm-dd-yy', 14, '3/1/2026'),
+    ('en', 46082.75, 'd-mmm-yy', 15, '1-Mar-26'),
+    ('en', 46082.75, 'd-mmm', 16, '1-Mar'),
+    ('en', 46082.75, 'mmm-yy', 17, 'Mar-26'),
+    ('en', 46082.75, 'h:mm AM/PM', 18, '6:00 PM'),
+    ('en', 46082.75, 'h:mm:ss AM/PM', 19, '6:00:00 PM'),
+    ('en', 46082.75, 'h:mm', 20, '18:00'),
+    ('en', 46082.75, 'h:mm:ss', 21, '18:00:00'),
+    ('en', 46082.75, 'm/d/yy h:mm', 22, '3/1/2026 18:00'),
+    ('en', 46023, 'mmmm', None, 'January'),
+    ('en', 46054, 'mmmm', None, 'February'),
+    ('en', 46113, 'mmmm', None, 'April'),
+    ('en', 46143, 'mmmm', None, 'May'),
+    ('en', 46174, 'mmmm', None, 'June'),
+    ('en', 46204, 'mmmm', None, 'July'),
+    ('en', 46235, 'mmmm', None, 'August'),
+    ('en', 46266, 'mmmm', None, 'September'),
+    ('en', 46296, 'mmmm', None, 'October'),
+    ('en', 46327, 'mmmm', None, 'November'),
+    ('en', 46357, 'mmmm', None, 'December'),
+    ('en', 46023, 'mmm', None, 'Jan'),
+    ('en', 46054, 'mmm', None, 'Feb'),
+    ('en', 46113, 'mmm', None, 'Apr'),
+    ('en', 46143, 'mmm', None, 'May'),
+    ('en', 46174, 'mmm', None, 'Jun'),
+    ('en', 46204, 'mmm', None, 'Jul'),
+    ('en', 46235, 'mmm', None, 'Aug'),
+    ('en', 46266, 'mmm', None, 'Sep'),
+    ('en', 46296, 'mmm', None, 'Oct'),
+    ('en', 46327, 'mmm', None, 'Nov'),
+    ('en', 46357, 'mmm', None, 'Dec'),
+    ('en', 46083, 'dddd', None, 'Monday'),
+    ('en', 46084, 'dddd', None, 'Tuesday'),
+    ('en', 46085, 'dddd', None, 'Wednesday'),
+    ('en', 46086, 'dddd', None, 'Thursday'),
+    ('en', 46087, 'dddd', None, 'Friday'),
+    ('en', 46088, 'dddd', None, 'Saturday'),
+    ('en', 46083, 'ddd', None, 'Mon'),
+    ('en', 46084, 'ddd', None, 'Tue'),
+    ('en', 46085, 'ddd', None, 'Wed'),
+    ('en', 46086, 'ddd', None, 'Thu'),
+    ('en', 46087, 'ddd', None, 'Fri'),
+    ('en', 46088, 'ddd', None, 'Sat'),
+    ('en', 1798.25, '[$-407]#,##0.00', None, '1.798,25'),
+    ('en', 1798.25, '[$-409]#,##0.00', None, '1,798.25'),
+    ('en', 1798.25, '[$-411]#,##0.00', None, '1,798.25'),
+    ('en', 1798.25, '[$-41F]#,##0.00', None, '1.798,25'),
+    ('en', 46082, '[$-407]mmmm', None, 'März'),
+    ('en', 46082, '[$-41F]mmmm', None, 'Mart'),
+    ('en', 46082, '[$-411]mmmm', None, '三月'),
+    ('en', 46082, '[$-412]mmmm', None, 'March'),
+    ('en', 46082, '[$-41E]mmmm', None, 'มีนาคม'),
+    ('en', 46082, '[$-804]mmmm', None, '三月'),
+    ('en', 46082, '[$-409]mmmm', None, 'March'),
+    ('en', 46082.25, 'm/d/yy h:mm', 22, '3/1/2026 6:00'),
+    ('en', 46082.25, 'h:mm', 20, '6:00'),
+    ('en', 46082.25, 'h:mm:ss', 21, '6:00:00'),
+    ('en', 46082.25, 'h:mm AM/PM', 18, '6:00 AM'),
+    ('en', 46082.25, '[$-F800]dddd, mmmm dd, yyyy', None, 'Sunday, March 1, 2026'),
+    ('en', 46082.75, '[$-F400]h:mm:ss AM/PM', None, '06:00:00 PM'),
+    ('en', 46082.5, 'General', None, '46082.5'),
+    ('en', 1, '0.00E+00', None, '1.00E+00'),
+    ('en', 1234.5, '#,##0.00 "kr"', None, '1,234.50 kr'),
+    ('en', 46082, 'dd/mm/yyyy', None, '01/03/2026'),
+    ('en', 46082.25, 'yyyy/mm/dd hh:mm', None, '2026/03/01 06:00'),
+    ('en', 46082, 'dd\\/mm\\/yyyy', None, '01/03/2026'),
+    ('en', 46082, 'dd"/"mm', None, '01/03'),
+    ('en', 46082, 'dd-mm-yyyy', None, '01-03-2026'),
+    ('en', 46082, 'dd.mm.yyyy', None, '01.03.2026'),
+    ('ja', 1798.25, '#,##0.00', None, '1,798.25'),
+    ('ja', -1234.5, '0.00', None, '-1234.50'),
+    ('ja', 0.125, '0.0%', None, '12.5%'),
+    ('ja', 12345.678, '0.00E+00', None, '1.23E+04'),
+    ('ja', 1234567.891, 'General', None, '1234567.891'),
+    ('ja', 0.5, 'General', None, '0.5'),
+    ('ja', 46082.75, 'mmmm', None, '三月'),
+    ('ja', 46082.75, 'mmm', None, '3月'),
+    ('ja', 46082.75, 'dddd', None, '日曜日'),
+    ('ja', 46082.75, 'ddd', None, '日'),
+    ('ja', 46082.75, 'mmmmm', None, '三'),
+    ('ja', 0.25, 'h:mm AM/PM', 18, '6:00 午前'),
+    ('ja', 0.75, 'h:mm AM/PM', 18, '6:00 午後'),
+    ('ja', 46082.75, 'mm-dd-yy', 14, '2026/03/01'),
+    ('ja', 46082.75, 'd-mmm-yy', 15, '01-3月-26'),
+    ('ja', 46082.75, 'd-mmm', 16, '01-3月'),
+    ('ja', 46082.75, 'mmm-yy', 17, '3月-26'),
+    ('ja', 46082.75, 'h:mm AM/PM', 18, '6:00 午後'),
+    ('ja', 46082.75, 'h:mm:ss AM/PM', 19, '6:00:00 午後'),
+    ('ja', 46082.75, 'h:mm', 20, '18:00'),
+    ('ja', 46082.75, 'h:mm:ss', 21, '18:00:00'),
+    ('ja', 46082.75, 'm/d/yy h:mm', 22, '2026/03/01 18:00'),
+    ('ja', 46023, 'mmmm', None, '一月'),
+    ('ja', 46054, 'mmmm', None, '二月'),
+    ('ja', 46113, 'mmmm', None, '四月'),
+    ('ja', 46143, 'mmmm', None, '五月'),
+    ('ja', 46174, 'mmmm', None, '六月'),
+    ('ja', 46204, 'mmmm', None, '七月'),
+    ('ja', 46235, 'mmmm', None, '八月'),
+    ('ja', 46266, 'mmmm', None, '九月'),
+    ('ja', 46296, 'mmmm', None, '十月'),
+    ('ja', 46327, 'mmmm', None, '十一月'),
+    ('ja', 46357, 'mmmm', None, '十二月'),
+    ('ja', 46023, 'mmm', None, '1月'),
+    ('ja', 46054, 'mmm', None, '2月'),
+    ('ja', 46113, 'mmm', None, '4月'),
+    ('ja', 46143, 'mmm', None, '5月'),
+    ('ja', 46174, 'mmm', None, '6月'),
+    ('ja', 46204, 'mmm', None, '7月'),
+    ('ja', 46235, 'mmm', None, '8月'),
+    ('ja', 46266, 'mmm', None, '9月'),
+    ('ja', 46296, 'mmm', None, '10月'),
+    ('ja', 46327, 'mmm', None, '11月'),
+    ('ja', 46357, 'mmm', None, '12月'),
+    ('ja', 46083, 'dddd', None, '月曜日'),
+    ('ja', 46084, 'dddd', None, '火曜日'),
+    ('ja', 46085, 'dddd', None, '水曜日'),
+    ('ja', 46086, 'dddd', None, '木曜日'),
+    ('ja', 46087, 'dddd', None, '金曜日'),
+    ('ja', 46088, 'dddd', None, '土曜日'),
+    ('ja', 46083, 'ddd', None, '月'),
+    ('ja', 46084, 'ddd', None, '火'),
+    ('ja', 46085, 'ddd', None, '水'),
+    ('ja', 46086, 'ddd', None, '木'),
+    ('ja', 46087, 'ddd', None, '金'),
+    ('ja', 46088, 'ddd', None, '土'),
+    ('ja', 1798.25, '[$-407]#,##0.00', None, '1.798,25'),
+    ('ja', 1798.25, '[$-409]#,##0.00', None, '1,798.25'),
+    ('ja', 1798.25, '[$-411]#,##0.00', None, '1,798.25'),
+    ('ja', 1798.25, '[$-41F]#,##0.00', None, '1.798,25'),
+    ('ja', 46082, '[$-407]mmmm', None, 'März'),
+    ('ja', 46082, '[$-41F]mmmm', None, 'Mart'),
+    ('ja', 46082, '[$-411]mmmm', None, '三月'),
+    ('ja', 46082, '[$-412]mmmm', None, 'March'),
+    ('ja', 46082, '[$-41E]mmmm', None, 'มีนาคม'),
+    ('ja', 46082, '[$-804]mmmm', None, '三月'),
+    ('ja', 46082, '[$-409]mmmm', None, 'March'),
+    ('ja', 46082.25, 'm/d/yy h:mm', 22, '2026/03/01 6:00'),
+    ('ja', 46082.25, 'h:mm', 20, '6:00'),
+    ('ja', 46082.25, 'h:mm:ss', 21, '6:00:00'),
+    ('ja', 46082.25, 'h:mm AM/PM', 18, '6:00 午前'),
+    ('ja', 46082.25, '[$-F800]dddd, mmmm dd, yyyy', None, '2026年03月01日（日曜日）'),
+    ('ja', 46082.75, '[$-F400]h:mm:ss AM/PM', None, '18:00:00'),
+    ('ja', 46082.5, 'General', None, '46082.5'),
+    ('ja', 1, '0.00E+00', None, '1.00E+00'),
+    ('ja', 1234.5, '#,##0.00 "kr"', None, '1,234.50 kr'),
+    ('ja', 46082, 'dd/mm/yyyy', None, '01/03/2026'),
+    ('ja', 46082.25, 'yyyy/mm/dd hh:mm', None, '2026/03/01 06:00'),
+    ('ja', 46082, 'dd\\/mm\\/yyyy', None, '01/03/2026'),
+    ('ja', 46082, 'dd"/"mm', None, '01/03'),
+    ('ja', 46082, 'dd-mm-yyyy', None, '01-03-2026'),
+    ('ja', 46082, 'dd.mm.yyyy', None, '01.03.2026'),
+    ('ko', 1798.25, '#,##0.00', None, '1,798.25'),
+    ('ko', -1234.5, '0.00', None, '-1234.50'),
+    ('ko', 0.125, '0.0%', None, '12.5%'),
+    ('ko', 12345.678, '0.00E+00', None, '1.23E+04'),
+    ('ko', 1234567.891, 'General', None, '1234567.891'),
+    ('ko', 0.5, 'General', None, '0.5'),
+    ('ko', 46082.75, 'mmmm', None, 'March'),
+    ('ko', 46082.75, 'mmm', None, 'Mar'),
+    ('ko', 46082.75, 'dddd', None, '일요일'),
+    ('ko', 46082.75, 'ddd', None, '일'),
+    ('ko', 46082.75, 'mmmmm', None, 'M'),
+    ('ko', 0.25, 'h:mm AM/PM', 18, '6:00 오전'),
+    ('ko', 0.75, 'h:mm AM/PM', 18, '6:00 오후'),
+    ('ko', 46082.75, 'mm-dd-yy', 14, '2026-03-01'),
+    ('ko', 46082.75, 'd-mmm-yy', 15, '01-Mar-26'),
+    ('ko', 46082.75, 'd-mmm', 16, '01-Mar'),
+    ('ko', 46082.75, 'mmm-yy', 17, 'Mar-26'),
+    ('ko', 46082.75, 'h:mm AM/PM', 18, '6:00 오후'),
+    ('ko', 46082.75, 'h:mm:ss AM/PM', 19, '6:00:00 오후'),
+    ('ko', 46082.75, 'h:mm', 20, '18:00'),
+    ('ko', 46082.75, 'h:mm:ss', 21, '18:00:00'),
+    ('ko', 46082.75, 'm/d/yy h:mm', 22, '2026-03-01 18:00'),
+    ('ko', 46023, 'mmmm', None, 'January'),
+    ('ko', 46054, 'mmmm', None, 'February'),
+    ('ko', 46113, 'mmmm', None, 'April'),
+    ('ko', 46143, 'mmmm', None, 'May'),
+    ('ko', 46174, 'mmmm', None, 'June'),
+    ('ko', 46204, 'mmmm', None, 'July'),
+    ('ko', 46235, 'mmmm', None, 'August'),
+    ('ko', 46266, 'mmmm', None, 'September'),
+    ('ko', 46296, 'mmmm', None, 'October'),
+    ('ko', 46327, 'mmmm', None, 'November'),
+    ('ko', 46357, 'mmmm', None, 'December'),
+    ('ko', 46023, 'mmm', None, 'Jan'),
+    ('ko', 46054, 'mmm', None, 'Feb'),
+    ('ko', 46113, 'mmm', None, 'Apr'),
+    ('ko', 46143, 'mmm', None, 'May'),
+    ('ko', 46174, 'mmm', None, 'Jun'),
+    ('ko', 46204, 'mmm', None, 'Jul'),
+    ('ko', 46235, 'mmm', None, 'Aug'),
+    ('ko', 46266, 'mmm', None, 'Sep'),
+    ('ko', 46296, 'mmm', None, 'Oct'),
+    ('ko', 46327, 'mmm', None, 'Nov'),
+    ('ko', 46357, 'mmm', None, 'Dec'),
+    ('ko', 46083, 'dddd', None, '월요일'),
+    ('ko', 46084, 'dddd', None, '화요일'),
+    ('ko', 46085, 'dddd', None, '수요일'),
+    ('ko', 46086, 'dddd', None, '목요일'),
+    ('ko', 46087, 'dddd', None, '금요일'),
+    ('ko', 46088, 'dddd', None, '토요일'),
+    ('ko', 46083, 'ddd', None, '월'),
+    ('ko', 46084, 'ddd', None, '화'),
+    ('ko', 46085, 'ddd', None, '수'),
+    ('ko', 46086, 'ddd', None, '목'),
+    ('ko', 46087, 'ddd', None, '금'),
+    ('ko', 46088, 'ddd', None, '토'),
+    ('ko', 1798.25, '[$-407]#,##0.00', None, '1.798,25'),
+    ('ko', 1798.25, '[$-409]#,##0.00', None, '1,798.25'),
+    ('ko', 1798.25, '[$-411]#,##0.00', None, '1,798.25'),
+    ('ko', 1798.25, '[$-41F]#,##0.00', None, '1.798,25'),
+    ('ko', 46082, '[$-407]mmmm', None, 'März'),
+    ('ko', 46082, '[$-41F]mmmm', None, 'Mart'),
+    ('ko', 46082, '[$-411]mmmm', None, '三月'),
+    ('ko', 46082, '[$-412]mmmm', None, 'March'),
+    ('ko', 46082, '[$-41E]mmmm', None, 'มีนาคม'),
+    ('ko', 46082, '[$-804]mmmm', None, '三月'),
+    ('ko', 46082, '[$-409]mmmm', None, 'March'),
+    ('ko', 46082.25, 'm/d/yy h:mm', 22, '2026-03-01 6:00'),
+    ('ko', 46082.25, 'h:mm', 20, '6:00'),
+    ('ko', 46082.25, 'h:mm:ss', 21, '6:00:00'),
+    ('ko', 46082.25, 'h:mm AM/PM', 18, '6:00 오전'),
+    ('ko', 46082.25, '[$-F800]dddd, mmmm dd, yyyy', None, '2026년 3월 1일 일요일'),
+    ('ko', 46082.75, '[$-F400]h:mm:ss AM/PM', None, '18시 0분 0초'),
+    ('ko', 46082.5, 'General', None, '46082.5'),
+    ('ko', 1, '0.00E+00', None, '1.00E+00'),
+    ('ko', 1234.5, '#,##0.00 "kr"', None, '1,234.50 kr'),
+    ('ko', 46082, 'dd/mm/yyyy', None, '01/03/2026'),
+    ('ko', 46082.25, 'yyyy/mm/dd hh:mm', None, '2026/03/01 06:00'),
+    ('ko', 46082, 'dd\\/mm\\/yyyy', None, '01/03/2026'),
+    ('ko', 46082, 'dd"/"mm', None, '01/03'),
+    ('ko', 46082, 'dd-mm-yyyy', None, '01-03-2026'),
+    ('ko', 46082, 'dd.mm.yyyy', None, '01.03.2026'),
+    ('th', 1798.25, '#,##0.00', None, '1,798.25'),
+    ('th', -1234.5, '0.00', None, '-1234.50'),
+    ('th', 0.125, '0.0%', None, '12.5%'),
+    ('th', 12345.678, '0.00E+00', None, '1.23E+04'),
+    ('th', 1234567.891, 'General', None, '1234567.891'),
+    ('th', 0.5, 'General', None, '0.5'),
+    ('th', 46082.75, 'mmmm', None, 'มีนาคม'),
+    ('th', 46082.75, 'mmm', None, 'มี.ค.'),
+    ('th', 46082.75, 'dddd', None, 'อาทิตย์'),
+    ('th', 46082.75, 'ddd', None, 'อา.'),
+    ('th', 46082.75, 'mmmmm', None, 'ม'),
+    ('th', 0.25, 'h:mm AM/PM', 18, '6:00 AM'),
+    ('th', 0.75, 'h:mm AM/PM', 18, '6:00 PM'),
+    ('th', 46082.75, 'mm-dd-yy', 14, '1/3/2026'),
+    ('th', 46082.75, 'd-mmm-yy', 15, '1-มี.ค.-26'),
+    ('th', 46082.75, 'd-mmm', 16, '1-มี.ค.'),
+    ('th', 46082.75, 'mmm-yy', 17, 'มี.ค.-26'),
+    ('th', 46082.75, 'h:mm AM/PM', 18, '6:00 PM'),
+    ('th', 46082.75, 'h:mm:ss AM/PM', 19, '6:00:00 PM'),
+    ('th', 46082.75, 'h:mm', 20, '18:00'),
+    ('th', 46082.75, 'h:mm:ss', 21, '18:00:00'),
+    ('th', 46082.75, 'm/d/yy h:mm', 22, '1/3/2026 18:00'),
+    ('th', 46023, 'mmmm', None, 'มกราคม'),
+    ('th', 46054, 'mmmm', None, 'กุมภาพันธ์'),
+    ('th', 46113, 'mmmm', None, 'เมษายน'),
+    ('th', 46143, 'mmmm', None, 'พฤษภาคม'),
+    ('th', 46174, 'mmmm', None, 'มิถุนายน'),
+    ('th', 46204, 'mmmm', None, 'กรกฎาคม'),
+    ('th', 46235, 'mmmm', None, 'สิงหาคม'),
+    ('th', 46266, 'mmmm', None, 'กันยายน'),
+    ('th', 46296, 'mmmm', None, 'ตุลาคม'),
+    ('th', 46327, 'mmmm', None, 'พฤศจิกายน'),
+    ('th', 46357, 'mmmm', None, 'ธันวาคม'),
+    ('th', 46023, 'mmm', None, 'ม.ค.'),
+    ('th', 46054, 'mmm', None, 'ก.พ.'),
+    ('th', 46113, 'mmm', None, 'เม.ย.'),
+    ('th', 46143, 'mmm', None, 'พ.ค.'),
+    ('th', 46174, 'mmm', None, 'มิ.ย.'),
+    ('th', 46204, 'mmm', None, 'ก.ค.'),
+    ('th', 46235, 'mmm', None, 'ส.ค.'),
+    ('th', 46266, 'mmm', None, 'ก.ย.'),
+    ('th', 46296, 'mmm', None, 'ต.ค.'),
+    ('th', 46327, 'mmm', None, 'พ.ย.'),
+    ('th', 46357, 'mmm', None, 'ธ.ค.'),
+    ('th', 46083, 'dddd', None, 'จันทร์'),
+    ('th', 46084, 'dddd', None, 'อังคาร'),
+    ('th', 46085, 'dddd', None, 'พุธ'),
+    ('th', 46086, 'dddd', None, 'พฤหัสบดี'),
+    ('th', 46087, 'dddd', None, 'ศุกร์'),
+    ('th', 46088, 'dddd', None, 'เสาร์'),
+    ('th', 46083, 'ddd', None, 'จ.'),
+    ('th', 46084, 'ddd', None, 'อ.'),
+    ('th', 46085, 'ddd', None, 'พ.'),
+    ('th', 46086, 'ddd', None, 'พฤ.'),
+    ('th', 46087, 'ddd', None, 'ศ.'),
+    ('th', 46088, 'ddd', None, 'ส.'),
+    ('th', 1798.25, '[$-407]#,##0.00', None, '1.798,25'),
+    ('th', 1798.25, '[$-409]#,##0.00', None, '1,798.25'),
+    ('th', 1798.25, '[$-411]#,##0.00', None, '1,798.25'),
+    ('th', 1798.25, '[$-41F]#,##0.00', None, '1.798,25'),
+    ('th', 46082, '[$-407]mmmm', None, 'März'),
+    ('th', 46082, '[$-41F]mmmm', None, 'Mart'),
+    ('th', 46082, '[$-411]mmmm', None, '三月'),
+    ('th', 46082, '[$-412]mmmm', None, 'March'),
+    ('th', 46082, '[$-41E]mmmm', None, 'มีนาคม'),
+    ('th', 46082, '[$-804]mmmm', None, '三月'),
+    ('th', 46082, '[$-409]mmmm', None, 'March'),
+    ('th', 46082.25, 'm/d/yy h:mm', 22, '1/3/2026 6:00'),
+    ('th', 46082.25, 'h:mm', 20, '6:00'),
+    ('th', 46082.25, 'h:mm:ss', 21, '6:00:00'),
+    ('th', 46082.25, 'h:mm AM/PM', 18, '6:00 AM'),
+    ('th', 46082.25, '[$-F800]dddd, mmmm dd, yyyy', None, 'วันอาทิตย์ที่ 1 มีนาคม พ.ศ. 2569'),
+    ('th', 46082.75, '[$-F400]h:mm:ss AM/PM', None, '18:00:00'),
+    ('th', 46082.5, 'General', None, '46082.5'),
+    ('th', 1, '0.00E+00', None, '1.00E+00'),
+    ('th', 1234.5, '#,##0.00 "kr"', None, '1,234.50 kr'),
+    ('th', 46082, 'dd/mm/yyyy', None, '01/03/2026'),
+    ('th', 46082.25, 'yyyy/mm/dd hh:mm', None, '2026/03/01 06:00'),
+    ('th', 46082, 'dd\\/mm\\/yyyy', None, '01/03/2026'),
+    ('th', 46082, 'dd"/"mm', None, '01/03'),
+    ('th', 46082, 'dd-mm-yyyy', None, '01-03-2026'),
+    ('th', 46082, 'dd.mm.yyyy', None, '01.03.2026'),
+    ('tr', 1798.25, '#,##0.00', None, '1.798,25'),
+    ('tr', -1234.5, '0.00', None, '-1234,50'),
+    ('tr', 0.125, '0.0%', None, '12,5%'),
+    ('tr', 12345.678, '0.00E+00', None, '1,23E+04'),
+    ('tr', 1234567.891, 'General', None, '1234567,891'),
+    ('tr', 0.5, 'General', None, '0,5'),
+    ('tr', 46082.75, 'mmmm', None, 'Mart'),
+    ('tr', 46082.75, 'mmm', None, 'Mar'),
+    ('tr', 46082.75, 'dddd', None, 'Pazar'),
+    ('tr', 46082.75, 'ddd', None, 'Paz'),
+    ('tr', 46082.75, 'mmmmm', None, 'M'),
+    ('tr', 0.25, 'h:mm AM/PM', 18, '6:00 AM'),
+    ('tr', 0.75, 'h:mm AM/PM', 18, '6:00 PM'),
+    ('tr', 46082.75, 'mm-dd-yy', 14, '01.03.2026'),
+    ('tr', 46082.75, 'd-mmm-yy', 15, '01.Mar.26'),
+    ('tr', 46082.75, 'd-mmm', 16, '01.Mar'),
+    ('tr', 46082.75, 'mmm-yy', 17, 'Mar.26'),
+    ('tr', 46082.75, 'h:mm AM/PM', 18, '6:00 PM'),
+    ('tr', 46082.75, 'h:mm:ss AM/PM', 19, '6:00:00 PM'),
+    ('tr', 46082.75, 'h:mm', 20, '18:00'),
+    ('tr', 46082.75, 'h:mm:ss', 21, '18:00:00'),
+    ('tr', 46082.75, 'm/d/yy h:mm', 22, '01.03.2026 18:00'),
+    ('tr', 46023, 'mmmm', None, 'Ocak'),
+    ('tr', 46054, 'mmmm', None, 'Şubat'),
+    ('tr', 46113, 'mmmm', None, 'Nisan'),
+    ('tr', 46143, 'mmmm', None, 'Mayıs'),
+    ('tr', 46174, 'mmmm', None, 'Haziran'),
+    ('tr', 46204, 'mmmm', None, 'Temmuz'),
+    ('tr', 46235, 'mmmm', None, 'Ağustos'),
+    ('tr', 46266, 'mmmm', None, 'Eylül'),
+    ('tr', 46296, 'mmmm', None, 'Ekim'),
+    ('tr', 46327, 'mmmm', None, 'Kasım'),
+    ('tr', 46357, 'mmmm', None, 'Aralık'),
+    ('tr', 46023, 'mmm', None, 'Oca'),
+    ('tr', 46054, 'mmm', None, 'Şub'),
+    ('tr', 46113, 'mmm', None, 'Nis'),
+    ('tr', 46143, 'mmm', None, 'May'),
+    ('tr', 46174, 'mmm', None, 'Haz'),
+    ('tr', 46204, 'mmm', None, 'Tem'),
+    ('tr', 46235, 'mmm', None, 'Ağu'),
+    ('tr', 46266, 'mmm', None, 'Eyl'),
+    ('tr', 46296, 'mmm', None, 'Eki'),
+    ('tr', 46327, 'mmm', None, 'Kas'),
+    ('tr', 46357, 'mmm', None, 'Ara'),
+    ('tr', 46083, 'dddd', None, 'Pazartesi'),
+    ('tr', 46084, 'dddd', None, 'Salı'),
+    ('tr', 46085, 'dddd', None, 'Çarşamba'),
+    ('tr', 46086, 'dddd', None, 'Perşembe'),
+    ('tr', 46087, 'dddd', None, 'Cuma'),
+    ('tr', 46088, 'dddd', None, 'Cumartesi'),
+    ('tr', 46083, 'ddd', None, 'Pzt'),
+    ('tr', 46084, 'ddd', None, 'Sal'),
+    ('tr', 46085, 'ddd', None, 'Çar'),
+    ('tr', 46086, 'ddd', None, 'Per'),
+    ('tr', 46087, 'ddd', None, 'Cum'),
+    ('tr', 46088, 'ddd', None, 'Cmt'),
+    ('tr', 1798.25, '[$-407]#,##0.00', None, '1.798,25'),
+    ('tr', 1798.25, '[$-409]#,##0.00', None, '1,798.25'),
+    ('tr', 1798.25, '[$-411]#,##0.00', None, '1,798.25'),
+    ('tr', 1798.25, '[$-41F]#,##0.00', None, '1.798,25'),
+    ('tr', 46082, '[$-407]mmmm', None, 'März'),
+    ('tr', 46082, '[$-41F]mmmm', None, 'Mart'),
+    ('tr', 46082, '[$-411]mmmm', None, '三月'),
+    ('tr', 46082, '[$-412]mmmm', None, 'March'),
+    ('tr', 46082, '[$-41E]mmmm', None, 'มีนาคม'),
+    ('tr', 46082, '[$-804]mmmm', None, '三月'),
+    ('tr', 46082, '[$-409]mmmm', None, 'March'),
+    ('tr', 46082.25, 'm/d/yy h:mm', 22, '01.03.2026 06:00'),
+    ('tr', 46082.25, 'h:mm', 20, '06:00'),
+    ('tr', 46082.25, 'h:mm:ss', 21, '06:00:00'),
+    ('tr', 46082.25, 'h:mm AM/PM', 18, '6:00 AM'),
+    ('tr', 46082.25, '[$-F800]dddd, mmmm dd, yyyy', None, 'Pazar 1.Mart.2026'),
+    ('tr', 46082.75, '[$-F400]h:mm:ss AM/PM', None, '18:00:00'),
+    ('tr', 46082.5, 'General', None, '46082,5'),
+    ('tr', 1, '0.00E+00', None, '1,00E+00'),
+    ('tr', 1234.5, '#,##0.00 "kr"', None, '1.234,50 kr'),
+    ('tr', 46082, 'dd/mm/yyyy', None, '01.03.2026'),
+    ('tr', 46082.25, 'yyyy/mm/dd hh:mm', None, '2026.03.01 06:00'),
+    ('tr', 46082, 'dd\\/mm\\/yyyy', None, '01/03/2026'),
+    ('tr', 46082, 'dd"/"mm', None, '01/03'),
+    ('tr', 46082, 'dd-mm-yyyy', None, '01-03-2026'),
+    ('tr', 46082, 'dd.mm.yyyy', None, '01.03.2026'),
+    ('zh', 1798.25, '#,##0.00', None, '1,798.25'),
+    ('zh', -1234.5, '0.00', None, '-1234.50'),
+    ('zh', 0.125, '0.0%', None, '12.5%'),
+    ('zh', 12345.678, '0.00E+00', None, '1.23E+04'),
+    ('zh', 1234567.891, 'General', None, '1234567.891'),
+    ('zh', 0.5, 'General', None, '0.5'),
+    ('zh', 46082.75, 'mmmm', None, '三月'),
+    ('zh', 46082.75, 'mmm', None, '3月'),
+    ('zh', 46082.75, 'dddd', None, '星期日'),
+    ('zh', 46082.75, 'ddd', None, '日'),
+    ('zh', 46082.75, 'mmmmm', None, '三'),
+    ('zh', 0.25, 'h:mm AM/PM', 18, '6:00 上午'),
+    ('zh', 0.75, 'h:mm AM/PM', 18, '6:00 下午'),
+    ('zh', 46082.75, 'mm-dd-yy', 14, '2026-3-1'),
+    ('zh', 46082.75, 'd-mmm-yy', 15, '1-3月-26'),
+    ('zh', 46082.75, 'd-mmm', 16, '1-3月'),
+    ('zh', 46082.75, 'mmm-yy', 17, '3月-26'),
+    ('zh', 46082.75, 'h:mm AM/PM', 18, '6:00 下午'),
+    ('zh', 46082.75, 'h:mm:ss AM/PM', 19, '6:00:00 下午'),
+    ('zh', 46082.75, 'h:mm', 20, '18:00'),
+    ('zh', 46082.75, 'h:mm:ss', 21, '18:00:00'),
+    ('zh', 46082.75, 'm/d/yy h:mm', 22, '2026-3-1 18:00'),
+    ('zh', 46023, 'mmmm', None, '一月'),
+    ('zh', 46054, 'mmmm', None, '二月'),
+    ('zh', 46113, 'mmmm', None, '四月'),
+    ('zh', 46143, 'mmmm', None, '五月'),
+    ('zh', 46174, 'mmmm', None, '六月'),
+    ('zh', 46204, 'mmmm', None, '七月'),
+    ('zh', 46235, 'mmmm', None, '八月'),
+    ('zh', 46266, 'mmmm', None, '九月'),
+    ('zh', 46296, 'mmmm', None, '十月'),
+    ('zh', 46327, 'mmmm', None, '十一月'),
+    ('zh', 46357, 'mmmm', None, '十二月'),
+    ('zh', 46023, 'mmm', None, '1月'),
+    ('zh', 46054, 'mmm', None, '2月'),
+    ('zh', 46113, 'mmm', None, '4月'),
+    ('zh', 46143, 'mmm', None, '5月'),
+    ('zh', 46174, 'mmm', None, '6月'),
+    ('zh', 46204, 'mmm', None, '7月'),
+    ('zh', 46235, 'mmm', None, '8月'),
+    ('zh', 46266, 'mmm', None, '9月'),
+    ('zh', 46296, 'mmm', None, '10月'),
+    ('zh', 46327, 'mmm', None, '11月'),
+    ('zh', 46357, 'mmm', None, '12月'),
+    ('zh', 46083, 'dddd', None, '星期一'),
+    ('zh', 46084, 'dddd', None, '星期二'),
+    ('zh', 46085, 'dddd', None, '星期三'),
+    ('zh', 46086, 'dddd', None, '星期四'),
+    ('zh', 46087, 'dddd', None, '星期五'),
+    ('zh', 46088, 'dddd', None, '星期六'),
+    ('zh', 46083, 'ddd', None, '一'),
+    ('zh', 46084, 'ddd', None, '二'),
+    ('zh', 46085, 'ddd', None, '三'),
+    ('zh', 46086, 'ddd', None, '四'),
+    ('zh', 46087, 'ddd', None, '五'),
+    ('zh', 46088, 'ddd', None, '六'),
+    ('zh', 1798.25, '[$-407]#,##0.00', None, '1.798,25'),
+    ('zh', 1798.25, '[$-409]#,##0.00', None, '1,798.25'),
+    ('zh', 1798.25, '[$-411]#,##0.00', None, '1,798.25'),
+    ('zh', 1798.25, '[$-41F]#,##0.00', None, '1.798,25'),
+    ('zh', 46082, '[$-407]mmmm', None, 'März'),
+    ('zh', 46082, '[$-41F]mmmm', None, 'Mart'),
+    ('zh', 46082, '[$-411]mmmm', None, '三月'),
+    ('zh', 46082, '[$-412]mmmm', None, 'March'),
+    ('zh', 46082, '[$-41E]mmmm', None, 'มีนาคม'),
+    ('zh', 46082, '[$-804]mmmm', None, '三月'),
+    ('zh', 46082, '[$-409]mmmm', None, 'March'),
+    ('zh', 46082.25, 'm/d/yy h:mm', 22, '2026-3-1 6:00'),
+    ('zh', 46082.25, 'h:mm', 20, '6:00'),
+    ('zh', 46082.25, 'h:mm:ss', 21, '6:00:00'),
+    ('zh', 46082.25, 'h:mm AM/PM', 18, '6:00 上午'),
+    ('zh', 46082.25, '[$-F800]dddd, mmmm dd, yyyy', None, '2026年3月1日\u3000星期日'),
+    ('zh', 46082.75, '[$-F400]h:mm:ss AM/PM', None, '18:00:00'),
+    ('zh', 46082.5, 'General', None, '46082.5'),
+    ('zh', 1, '0.00E+00', None, '1.00E+00'),
+    ('zh', 1234.5, '#,##0.00 "kr"', None, '1,234.50 kr'),
+    ('zh', 46082, 'dd/mm/yyyy', None, '01/03/2026'),
+    ('zh', 46082.25, 'yyyy/mm/dd hh:mm', None, '2026/03/01 06:00'),
+    ('zh', 46082, 'dd\\/mm\\/yyyy', None, '01/03/2026'),
+    ('zh', 46082, 'dd"/"mm', None, '01/03'),
+    ('zh', 46082, 'dd-mm-yyyy', None, '01-03-2026'),
+    ('zh', 46082, 'dd.mm.yyyy', None, '01.03.2026'),
+]
+
+# A locale tag in the code wins for that code, also where LibreOffice ignores it: a currency
+# tag ([$€-407], LibreOffice keeps the document's separators) and a language tag
+# ([$-de-DE], which LibreOffice does not read).
+OWNER_RULE = [
+    ("en", 1798.25, '#,##0.00\\ [$€-407]', "1.798,25 €"),
+    ("en", 1798.25, "[$-de-DE]#,##0.00", "1.798,25"),
+    ("en", 46082, "[$-de-DE]mmmm", "März"),
+    ("de", 1798.25, "[$-en-US]#,##0.00", "1,798.25"),
+    ("de", 46082, "[$-ja-JP]mmmm", "三月"),
+    ("en", 1798.25, "[$-10407]#,##0.00", "1.798,25"),
 ]
 
 
@@ -313,6 +911,89 @@ def test_pinned_libreoffice_table():
     wrong = [(value, code, want, format_value(value, code)[0]) for value, code, want in PINNED
              if format_value(value, code)[0] != want]
     assert wrong == []
+
+
+def test_pinned_locale_tables():
+    """Every row of every locale as LibreOffice shows it. MUTATION: swap the German decimal
+    and group separators, or render untagged codes in en - red."""
+    assert {row[0] for row in LOCALE_PINNED} == set(LOCALES)
+    wrong = []
+    for locale, value, code, builtin, want in LOCALE_PINNED:
+        shown = format_value(value, builtin_format(builtin, locale) if builtin else code,
+                             locale=locale)[0]
+        if shown != want:
+            wrong.append((locale, value, code, want, shown))
+    assert wrong == []
+
+
+@pytest.mark.parametrize("locale, value, code, want", OWNER_RULE)
+def test_a_locale_tag_wins_for_its_code(locale, value, code, want):
+    """MUTATION: ignore the tag of a currency bracket - red."""
+    unknown = set()
+    assert format_value(value, code, locale=locale, unknown_locales=unknown)[0] == want
+    assert unknown == set()
+
+
+def test_an_unknown_tag_falls_back_and_is_reported():
+    """A tag naming none of the seven locales (de-CH, sv-SE) is never guessed: the caller's
+    locale renders it and the tag is reported. MUTATION: drop the report - red."""
+    unknown = set()
+    assert format_value(1798.25, "[$-807]#,##0.00", locale="de",
+                        unknown_locales=unknown)[0] == "1.798,25"
+    assert format_value(1798.25, "[$-sv-SE]#,##0.00", locale="en",
+                        unknown_locales=unknown)[0] == "1,798.25"
+    assert unknown == {"807", "sv-SE"}
+
+
+def test_the_screenshot_amount_in_every_locale():
+    """The danger the locale exists for: "1,798.25" read in German is 1.798."""
+    shown = {loc: format_value(1798.25, '#,##0.00\\ "€"', locale=loc)[0] for loc in LOCALES}
+    assert shown == {"de": "1.798,25 €", "en": "1,798.25 €", "ja": "1,798.25 €",
+                     "ko": "1,798.25 €", "th": "1,798.25 €", "tr": "1.798,25 €",
+                     "zh": "1,798.25 €"}
+
+
+def test_locale_names_and_the_default():
+    assert resolve_locale(None) == ("en", True)
+    assert resolve_locale("de-DE") == ("de", True)
+    assert resolve_locale("de_AT") == ("de", True)
+    assert resolve_locale("TR") == ("tr", True)
+    assert resolve_locale("fr") == ("en", False)
+    assert format_value(0.5, "General", locale="fr")[0] == "0.5"
+    assert general_text(1234.5, locale="de") == "1234,5"
+    assert builtin_format(14, "ja") == "yyyy/mm/dd" and builtin_format(13, "de") is None
+
+
+def test_the_slash_by_its_place():
+    """Unquoted it is the locale's date separator in a date and a fraction bar between digit
+    placeholders; quoted or escaped it is itself. MUTATION: treat a quoted slash as a
+    fraction - red."""
+    assert format_value(1234, '00"/"00')[0] == "12/34"
+    assert format_value(1234, "00\\/00")[0] == "12/34"
+    assert format_value(3.5, "# ?/?")[0] == "3.5"
+    assert format_value(46082, "dd/mm/yyyy", locale="de")[0] == "01.03.2026"
+    assert format_value(46082, "dd\\/mm", locale="de")[0] == "01/03"
+    assert format_value(46082, 'dd"/"mm', locale="de")[0] == "01/03"
+
+
+def test_the_system_dates_and_the_buddhist_year():
+    assert format_value(46082, "[$-F800]dddd, mmmm dd, yyyy", locale="th")[0] == (
+        "วันอาทิตย์ที่ 1 มีนาคม พ.ศ. 2569")
+    assert format_value(46082, "bbbb-mm-dd")[0] == "2569-03-01"
+    assert format_value(46082.75, "[$-F400]h:mm:ss AM/PM", locale="ko")[0] == "18시 0분 0초"
+
+
+def test_text_is_not_built_past_its_limit(monkeypatch):
+    """Each "@" repeats the whole text; a long text under many of them is answered with the
+    text itself before the copies are joined. MUTATION: drop the projection - red."""
+    built = []
+    real = excel_numfmt._render_text_section
+    monkeypatch.setattr(excel_numfmt, "_render_text_section",
+                        lambda section, text: built.append(1) or real(section, text))
+    text = "x" * 20_000
+    assert format_value(text, "@" * 200)[0] == text
+    assert built == []
+    assert format_value("ab", '@" "@')[0] == "ab ab" and built == [1]
 
 
 @pytest.mark.parametrize("value, code, want, why", EXCEL_NOT_LIBREOFFICE)
@@ -457,12 +1138,34 @@ def test_theme_index_swap_and_tint():
     assert resolve_color("theme", 99, theme=theme) == ""
     # A theme part without a colour scheme keeps the Office theme.
     assert theme_colors(b"<not-a-theme/>")[4] == "#4472C4"
+    # Single quotes are XML too.
+    assert theme_colors(b"<a:theme xmlns:a='x'><a:clrScheme><a:accent1><a:srgbClr "
+                        b"val='4f81bd'/></a:accent1></a:clrScheme></a:theme>")[4] == "#4F81BD"
+
+
+def test_a_hostile_theme_keeps_the_office_theme_fast():
+    """The part is untrusted: no document type, at most THEME_MAX_BYTES, one linear pass.
+    Measured before: 520 KB of unclosed scheme tags took 85 s with a pattern.
+    MUTATION: drop the size cap, or allow a document type - red."""
+    colored = (b'<a:theme xmlns:a="x"><a:clrScheme><a:accent1><a:srgbClr val="123456"/>'
+               b"</a:accent1></a:clrScheme></a:theme>")
+    assert theme_colors(colored)[4] == "#123456"
+    assert theme_colors(b'<!DOCTYPE t [<!ENTITY x "y">]>' + colored) == DEFAULT_THEME
+    oversized = b'<a:theme xmlns:a="x"><a:clrScheme><a:accent1><a:srgbClr val="123456"/>' \
+        b"</a:accent1></a:clrScheme>" + b" " * excel_numfmt.THEME_MAX_BYTES + b"</a:theme>"
+    assert theme_colors(oversized) == DEFAULT_THEME
+    start = time.perf_counter()
+    assert theme_colors(b"<a:clrScheme " * 40_000) == DEFAULT_THEME
+    assert theme_colors(b'<a:theme xmlns:a="x"><a:clrScheme>' + b"<a:dk1>" * 40_000) == (
+        DEFAULT_THEME)
+    assert time.perf_counter() - start < 1.0
 
 
 # ---- fuzz --------------------------------------------------------------------------------
 
 _PIECES = ("0", "#", "?", ".", ",", "%", "E+00", "E-0", "e+0", '"lit"', '"€"', "\\x", "_)",
            "*-", "[Red]", "[Color12]", "[color99]", "[>=100]", "[<-1.5]", "[$€-407]", "[$-409]",
+           "[$-de-DE]", "[$-807]", "[$-x-sysdate]", "bbbb",
            "[$-F800]", "@", "General", "yyyy", "yy", "m", "mm", "mmm", "mmmm", "mmmmm", "d",
            "dd", "ddd", "dddd", "h", "hh", "s", "ss", ".000", ".0", "AM/PM", "A/P", "am/pm",
            "[h]", "[mm]", "[ss]", " ", "-", "/", "(", ")", ":", ";", "[", "]", '"', "\\", "_",
@@ -530,8 +1233,9 @@ def test_fuzz_format_value_invariants():
     for draw in range(draws):
         code = _draw_code(rng)
         value = _draw_value(rng)
+        locale = rng.choice(LOCALES + ("fr", None))
         try:
-            out = format_value(value, code)
+            out = format_value(value, code, locale=locale)
         except BaseException as e:  # noqa: BLE001 - the oracle is "never raises"
             failures.append((draw, code, value, repr(e)))
             continue
@@ -541,14 +1245,14 @@ def test_fuzz_format_value_invariants():
             failures.append((draw, code, value, "types"))
         elif color and not _HEX.match(color):
             failures.append((draw, code, value, "colour " + color))
-        elif format_value(value, code) != out:
+        elif format_value(value, code, locale=locale) != out:
             failures.append((draw, code, value, "not deterministic"))
         elif len(text) > len(code) + 400 + extra:
             failures.append((draw, code, value, "too long"))
         elif (isinstance(value, str) and "@" not in code and code.count(";") < 3
               and text != value):
             failures.append((draw, code, value, "text changed: " + text))
-        elif len(code) > 255 and out != format_value(value, "General"):
+        elif len(code) > 255 and out != format_value(value, "General", locale=locale):
             failures.append((draw, code, value, "overlong not General"))
     assert failures == []
 
@@ -592,7 +1296,8 @@ def _differential_draw(rng):
 
 @pytest.mark.skipif(not os.environ.get("VAF_FUZZ_DRAWS") or not shutil.which("soffice"),
                     reason="outside the suite: needs VAF_FUZZ_DRAWS and LibreOffice")
-def test_differential_against_libreoffice(tmp_path):
+@pytest.mark.parametrize("lang, locale", [("en_US.UTF-8", "en"), ("de_DE.UTF-8", "de")])
+def test_differential_against_libreoffice(tmp_path, lang, locale):
     """Grammar draws of well-formed codes (no fractions, no "*" fill, no General thresholds,
     no "%%", no "@" or "?" padding, no negative or pre-1900-03-01 dates: the rows of
     EXCEL_NOT_LIBREOFFICE) into one workbook, one LibreOffice conversion, compared cell by
@@ -604,6 +1309,9 @@ def test_differential_against_libreoffice(tmp_path):
         code, value = _differential_draw(rng)
         # The classes of EXCEL_NOT_LIBREOFFICE and codes LibreOffice refuses.
         if code.count("%") > 1 or ("[$" in code and "%" in code):
+            continue
+        # A currency tag sets the locale here (OWNER_RULE); LibreOffice ignores it.
+        if "[$€-" in code:
             continue
         if "E" in code and ("%" in code or "[$" in code or re.search(r"E[-+]0+,", code)
                             or re.search(r"(?<![#\d])00+(\.[0#]*)?E", code)
@@ -631,7 +1339,7 @@ def test_differential_against_libreoffice(tmp_path):
     out = tmp_path / "out"
     out.mkdir()
     profile = tmp_path / "profile"
-    env = dict(os.environ, LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8")
+    env = dict(os.environ, LANG=lang, LC_ALL=lang)
     subprocess.run(["soffice", f"-env:UserInstallation={profile.as_uri()}", "--headless",
                     "--convert-to",
                     "csv:Text - txt - csv (StarCalc):44,34,76,1,,1033,false,true,true",
@@ -640,9 +1348,17 @@ def test_differential_against_libreoffice(tmp_path):
     with (out / "draws.csv").open(encoding="utf-8", newline="") as fh:
         shown = [r[0] if r else "" for r in csv.reader(fh)]
     shown += [""] * (len(rows) - len(shown))
-    mismatches = [(code, value, want, format_value(value, code)[0])
+    # openpyxl stores a code that equals a built-in one as its id; ids 14 to 22 are shown
+    # in the locale's own code, as a reader of the file sees them.
+    from openpyxl.styles.numbers import BUILTIN_FORMATS
+    ids = {text: number for number, text in BUILTIN_FORMATS.items()}
+
+    def shown_here(code, value):
+        return format_value(value, builtin_format(ids.get(code), locale) or code,
+                            locale=locale)[0]
+    mismatches = [(code, value, want, shown_here(code, value))
                   for (code, value), want in zip(rows, shown)
-                  if format_value(value, code)[0] != want]
+                  if shown_here(code, value) != want]
     print(f"{len(rows)} draws, seed 514002, {len(mismatches)} mismatches")
     for row in mismatches[:60]:
         print(row)

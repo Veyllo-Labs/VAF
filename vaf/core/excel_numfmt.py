@@ -14,11 +14,22 @@ agent's spreadsheet tool and the viewer all read the ``display`` field of the wo
 (`vaf.core.workbook_model`). A second renderer in the browser would be a second copy of these
 rules, and the agent and the user would then see different text for one cell.
 
-The locale is en-US: ``.`` as the decimal point, ``,`` for grouping, English month and day
-names, whatever locale tag a format carries (``[$€-407]`` gives ``€`` and nothing else).
-The rules were measured against LibreOffice headless with "save cell contents as shown" in
-en-US; the pinned table is tests/test_excel_numfmt.py. Where LibreOffice and Excel are known
-to differ, the Excel behaviour is the one built, and the test pins it apart with its reason:
+Numbers and dates are shown in a locale, because "1,798.25" read in German is 1.798. A
+locale tag in the code wins for that code (``[$-407]``, ``[$€-407]``, ``[$-de-DE]``; the high
+bits of a Windows locale id, a calendar or a numeral system, are not rendered). An untagged
+code, and the locale-dependent built-in formats 14 to 22, which carry no code in the file
+(`builtin_format`), render in the ``locale`` the caller passes; en when it passes none. The
+seven locales are VAF's interface languages, `LOCALES`, each with its separators, month and
+day names, AM/PM words, date separator (an unquoted ``/`` in a date) and built-in codes. A
+tag naming any other locale (de-CH, sv-SE) is never guessed: the caller's locale renders it
+and the tag is reported (``unknown_locales``). A currency tag ([$€-407]) and a language tag
+([$-de-DE]) set the locale here although LibreOffice ignores both.
+
+The rules were measured against LibreOffice headless with "save cell contents as shown",
+LANG set to each locale; the pinned tables are tests/test_excel_numfmt.py. Where the built
+behaviour is not LibreOffice's, the test pins it apart with its reason. Those rows follow
+Excel's documented behaviour and were not measured against Excel, which is not available
+here:
 
 - serials below 61 in the 1900 system count from Excel's day 1 = 1900-01-01, including
   Excel's nonexistent 1900-02-29 at serial 60 (LibreOffice shows them one day earlier);
@@ -34,6 +45,8 @@ to differ, the Excel behaviour is the one built, and the test pins it apart with
 - a time is first rounded to the microsecond, which absorbs the float's error: 25011.6
   under ``h:mm AM/PM`` is ``2:24 PM`` (LibreOffice shows the float's 2:23).
 
+Korean month names are LibreOffice's: it shows "March" in ko-KR.
+
 NAMED BOUNDARIES, rendered differently from Excel on purpose:
 
 - fraction formats (``# ?/?``) show the General text;
@@ -47,8 +60,9 @@ NAMED BOUNDARIES, rendered differently from Excel on purpose:
   here is the oracle's width-free form, at most 15 significant digits;
 - a display longer than the format plus 400 characters (a number past 1e300 under a grouped
   format, a format of many ``%``) is shown as General;
-- the locale-dependent built-in formats 15 to 22 render by the code openpyxl reports for
-  them; only id 14 (reported as ``mm-dd-yy``) is the locale short date ``m/d/yyyy``.
+- a calendar or numeral system named in a locale id is not rendered (Gregorian years,
+  Latin digits); the Buddhist year is written as ``bbbb``, as in the Thai long date;
+- an unknown locale tag renders in the caller's locale (and is reported).
 
 `format_value` never raises: a format it cannot read renders as General, and a value it
 cannot format comes back as ``str(value)``.
@@ -65,10 +79,12 @@ import re
 from decimal import ROUND_HALF_UP, Context, Decimal, localcontext
 from functools import lru_cache
 from numbers import Real
-from typing import Optional, Sequence
+from typing import NamedTuple, Optional, Sequence
+from xml.parsers import expat
 
-__all__ = ["DEFAULT_PALETTE", "DEFAULT_THEME", "MAX_FORMAT_LEN", "format_value",
-           "general_text", "resolve_color", "theme_colors"]
+__all__ = ["DEFAULT_LOCALE", "DEFAULT_PALETTE", "DEFAULT_THEME", "LOCALES", "MAX_FORMAT_LEN",
+           "THEME_MAX_BYTES", "builtin_format", "format_value", "general_text",
+           "resolve_color", "resolve_locale", "theme_colors"]
 
 # Excel refuses a number format code longer than this; a longer one is not Excel's.
 MAX_FORMAT_LEN = 255
@@ -84,9 +100,171 @@ _SIG_DIGITS = 15
 # Enough digits for 1e308 at full length plus the two digits each "%" adds.
 _DECIMAL = Context(prec=1200, Emax=100_000, Emin=-100_000)
 
-_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
-           "September", "October", "November", "December")
-_DAYS = ("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
+
+
+class _Locale(NamedTuple):
+    """What a locale changes in the display: the separators, the names, the AM/PM words and
+    the codes of the locale-dependent built-in formats (ids 14 to 22) and of the system
+    long date and time ([$-F800], [$-F400])."""
+    decimal: str
+    group: str
+    date_sep: str
+    months: tuple
+    months_short: tuple
+    days: tuple
+    days_short: tuple
+    ampm: tuple
+    builtins: dict
+    long_date: str
+    time: str
+
+
+def _builtins(short_date, day_month_year, day_month, month_year, time="h:mm",
+              seconds="h:mm:ss"):
+    return {14: short_date, 15: day_month_year, 16: day_month, 17: month_year,
+            18: "h:mm AM/PM", 19: "h:mm:ss AM/PM", 20: time, 21: seconds,
+            22: short_date + " " + time}
+
+
+# The seven languages of VAF's interface, as LibreOffice renders them in each locale
+# (measured: LANG=de_DE.UTF-8 and so on, "save cell contents as shown"). The names are
+# LibreOffice's, Korean month names included (it shows "March" in ko-KR).
+_LOCALES = {
+    "en": _Locale(
+        ".", ",", "/",
+        ("January", "February", "March", "April", "May", "June", "July", "August",
+         "September", "October", "November", "December"),
+        ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"),
+        ("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"),
+        ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"),
+        ("AM", "PM"),
+        _builtins("m/d/yyyy", "d-mmm-yy", "d-mmm", "mmm-yy"),
+        "dddd, mmmm d, yyyy", "hh:mm:ss AM/PM"),
+    "de": _Locale(
+        ",", ".", ".",
+        ("Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September",
+         "Oktober", "November", "Dezember"),
+        ("Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"),
+        ("Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag"),
+        ("So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"),
+        ("vorm.", "nachm."),
+        _builtins("dd.mm.yyyy", "dd. mmm yy", "dd. mmm", "mmm yy", "hh:mm", "hh:mm:ss"),
+        "dddd, d. mmmm yyyy", "hh:mm:ss"),
+    "ja": _Locale(
+        ".", ",", "/",
+        ("一月", "二月", "三月", "四月", "五月", "六月", "七月", "八月", "九月", "十月",
+         "十一月", "十二月"),
+        tuple(f"{m}月" for m in range(1, 13)),
+        ("日曜日", "月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日"),
+        ("日", "月", "火", "水", "木", "金", "土"),
+        ("午前", "午後"),
+        _builtins("yyyy/mm/dd", "dd-mmm-yy", "dd-mmm", "mmm-yy"),
+        'yyyy"年"mm"月"dd"日（"dddd"）"', "hh:mm:ss"),
+    "ko": _Locale(
+        ".", ",", "/",
+        ("January", "February", "March", "April", "May", "June", "July", "August",
+         "September", "October", "November", "December"),
+        ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"),
+        ("일요일", "월요일", "화요일", "수요일", "목요일", "금요일", "토요일"),
+        ("일", "월", "화", "수", "목", "금", "토"),
+        ("오전", "오후"),
+        _builtins("yyyy-mm-dd", "dd-mmm-yy", "dd-mmm", "mmm-yy"),
+        'yyyy"년" m"월" d"일" dddd', 'h"시" m"분" s"초"'),
+    "th": _Locale(
+        ".", ",", "/",
+        ("มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน", "กรกฎาคม",
+         "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"),
+        ("ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.",
+         "พ.ย.", "ธ.ค."),
+        ("อาทิตย์", "จันทร์", "อังคาร", "พุธ", "พฤหัสบดี", "ศุกร์", "เสาร์"),
+        ("อา.", "จ.", "อ.", "พ.", "พฤ.", "ศ.", "ส."),
+        ("AM", "PM"),
+        _builtins("d/m/yyyy", "d-mmm-yy", "d-mmm", "mmm-yy"),
+        'วันddddที่ d mmmm "พ.ศ." bbbb', "hh:mm:ss"),
+    "tr": _Locale(
+        ",", ".", ".",
+        ("Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül",
+         "Ekim", "Kasım", "Aralık"),
+        ("Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"),
+        ("Pazar", "Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi"),
+        ("Paz", "Pzt", "Sal", "Çar", "Per", "Cum", "Cmt"),
+        ("AM", "PM"),
+        _builtins("dd.mm.yyyy", "dd.mmm.yy", "dd.mmm", "mmm.yy", "hh:mm", "hh:mm:ss"),
+        "dddd d.mmmm.yyyy", "hh:mm:ss"),
+    "zh": _Locale(
+        ".", ",", "/",
+        ("一月", "二月", "三月", "四月", "五月", "六月", "七月", "八月", "九月", "十月",
+         "十一月", "十二月"),
+        tuple(f"{m}月" for m in range(1, 13)),
+        ("星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"),
+        ("日", "一", "二", "三", "四", "五", "六"),
+        ("上午", "下午"),
+        _builtins("yyyy-m-d", "d-mmm-yy", "d-mmm", "mmm-yy"),
+        'yyyy"年"m"月"d"日\u3000"dddd', "hh:mm:ss"),
+}
+LOCALES = tuple(sorted(_LOCALES))
+DEFAULT_LOCALE = "en"
+# The Windows locale ids of a format tag ([$-407]) and the language tags ([$-de-DE]) that
+# render as one of the locales above: the low 16 bits of the id; the high bits pick a
+# calendar or a numeral system, which are not rendered. Any other tag is reported as unknown
+# and the caller's locale is used.
+_LCIDS = {0x0407: "de", 0x0409: "en", 0x0809: "en", 0x0411: "ja", 0x0412: "ko",
+          0x041E: "th", 0x041F: "tr", 0x0804: "zh", 0x0404: "zh"}
+_LANGUAGE_TAGS = {"de": "de", "de-de": "de", "en": "en", "en-us": "en", "en-gb": "en",
+                  "ja": "ja", "ja-jp": "ja", "ko": "ko", "ko-kr": "ko", "th": "th",
+                  "th-th": "th", "tr": "tr", "tr-tr": "tr", "zh": "zh", "zh-cn": "zh",
+                  "zh-tw": "zh", "zh-hans": "zh", "zh-hant": "zh"}
+_HEX_LCID = re.compile(r"^[0-9A-Fa-f]{1,8}$")
+_TAG_IN_CODE = re.compile(r"\[\$[^\]-]*-([^\]]+)\]")
+
+
+def resolve_locale(name) -> tuple[str, bool]:
+    """``(locale, known)`` for a caller's locale ("de", "de-DE", "de_DE"): one of `LOCALES`,
+    or `DEFAULT_LOCALE` with ``known`` False for None-like or unknown values."""
+    if not name or not isinstance(name, str):
+        return DEFAULT_LOCALE, not name
+    key = name.strip().replace("_", "-").lower()
+    if key in _LANGUAGE_TAGS:
+        return _LANGUAGE_TAGS[key], True
+    base = key.split("-")[0]
+    if base in _LOCALES:
+        return base, True
+    return DEFAULT_LOCALE, False
+
+
+def _tag_locale(tag: str) -> Optional[str]:
+    """The locale a format tag names, or None when it names none of `LOCALES`."""
+    tag = tag.strip()
+    if tag.lower() in _LANGUAGE_TAGS:
+        return _LANGUAGE_TAGS[tag.lower()]
+    if _HEX_LCID.match(tag):
+        return _LCIDS.get(int(tag, 16) & 0xFFFF)
+    return None
+
+
+_SYSTEM_TAGS = {"F800": "long", "X-SYSDATE": "long", "F400": "time", "X-SYSTIME": "time"}
+
+
+@lru_cache(maxsize=2048)
+def _code_tag(code: str) -> Optional[str]:
+    """The first locale tag of a format code, without the system date and time tags."""
+    for match in _TAG_IN_CODE.finditer(code):
+        tag = match.group(1).strip()
+        upper = tag.upper()
+        if upper in _SYSTEM_TAGS or (_HEX_LCID.match(tag) and upper.endswith(("F800", "F400"))):
+            continue
+        return tag
+    return None
+
+
+def builtin_format(num_fmt_id, locale: str = DEFAULT_LOCALE) -> Optional[str]:
+    """The code a locale shows for a locale-dependent built-in format (ids 14 to 22), or
+    None for any other id: these ids carry no code in the file, the reader's locale decides
+    (14 is m/d/yyyy in en, dd.mm.yyyy in de, yyyy/mm/dd in ja)."""
+    try:
+        return _LOCALES[resolve_locale(locale)[0]].builtins.get(int(num_fmt_id))
+    except (TypeError, ValueError):
+        return None
 
 # ECMA-376 Part 1, 18.8.27: the 64 indexed colours of the default palette. [ColorN] is
 # entry N + 7; entries 64 and 65 are the system foreground and background.
@@ -108,8 +286,6 @@ _NAMED_COLORS = {"black": "#000000", "white": "#FFFFFF", "red": "#FF0000",
 _CONDITION = re.compile(r"^(<=|>=|<>|<|>|=)\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)$")
 _ELAPSED = re.compile(r"^(h+|m+|s+)$", re.IGNORECASE)
 _COLOR_N = re.compile(r"^color\s*(\d+)$", re.IGNORECASE)
-_SYSTEM_LONG_DATE = "dddd, mmmm d, yyyy"
-_SYSTEM_TIME = "h:mm:ss AM/PM"
 
 
 class _Unreadable(Exception):
@@ -166,7 +342,7 @@ def _split_sections(code: str) -> list[str]:
     return sections
 
 
-def _tokenize(text: str, palette: Sequence[str]) -> _Section:
+def _tokenize(text: str, palette: Sequence[str], loc: _Locale) -> _Section:
     tokens: list[tuple] = []
     color = ""
     condition = None
@@ -215,14 +391,18 @@ def _tokenize(text: str, palette: Sequence[str]) -> _Section:
                 op, number = _CONDITION.match(inner.strip()).groups()
                 condition = (op, float(number))
             elif inner.startswith("$"):
-                symbol, _, lcid = inner[1:].partition("-")
+                # [$€-407]: a currency text shown as written, then a locale tag, which
+                # `_code_tag` reads for the whole code. The system long date and time
+                # stand for the locale's own codes.
+                symbol, _, tag = inner[1:].partition("-")
                 if symbol:
                     lit(symbol)
-                lcid = lcid.strip().upper()
-                if lcid.endswith("F800"):
-                    tokens.append(("system", _SYSTEM_LONG_DATE))
-                elif lcid.endswith("F400"):
-                    tokens.append(("system", _SYSTEM_TIME))
+                tag = tag.strip().upper()
+                system = _SYSTEM_TAGS.get(tag) or (
+                    {"F800": "long", "F400": "time"}.get(tag[-4:]) if _HEX_LCID.match(tag)
+                    else None)
+                if system:
+                    tokens.append(("system", loc.long_date if system == "long" else loc.time))
             elif _ELAPSED.match(inner):
                 tokens.append(("elapsed", inner[0].lower(), len(inner)))
             # Anything else ([DBNum1], [NatNum1], a calendar tag) changes nothing in en-US.
@@ -259,21 +439,34 @@ def _tokenize(text: str, palette: Sequence[str]) -> _Section:
                 j += 1
             tokens.append(("date", c.lower(), j - i))
             i = j
+        elif c.lower() == "b" and text[i:i + 2].lower() == "bb":
+            # The Buddhist year (bb, bbbb): the Gregorian year plus 543.
+            j = i
+            while j < n and text[j].lower() == "b":
+                j += 1
+            tokens.append(("date", "b", j - i))
+            i = j
+        elif c == "/":
+            # Unquoted: the locale's date separator in a date, a fraction bar between digit
+            # placeholders, itself anywhere else. Quoted or escaped it is always itself.
+            tokens.append(("slash",))
+            i += 1
         else:
             lit(c)
             i += 1
 
-    # [$-F800] / [$-F400]: the system long date and time, which in en-US are these codes.
+    # [$-F800] / [$-F400]: the system long date and time of the locale.
     for t in tokens:
         if t[0] == "system":
-            inner = _tokenize(t[1], palette)
+            inner = _tokenize(t[1], palette, loc)
             return _Section(inner.tokens, color, condition)
     return _Section(tokens, color, condition)
 
 
 @lru_cache(maxsize=2048)
-def _parse(code: str, palette: tuple) -> tuple:
-    return tuple(_tokenize(part, palette) for part in _split_sections(code))
+def _parse(code: str, palette: tuple, locale: str) -> tuple:
+    loc = _LOCALES[locale]
+    return tuple(_tokenize(part, palette, loc) for part in _split_sections(code))
 
 
 # ---- numbers ---------------------------------------------------------------------------
@@ -298,10 +491,17 @@ def _plain(d: Decimal) -> str:
     return text
 
 
-def general_text(value) -> str:
+def general_text(value, *, locale: str = DEFAULT_LOCALE) -> str:
     """Excel's General for a number, at the oracle's thresholds: integers below 2**53 in full,
     otherwise 15 significant digits, scientific from 2**53 up, from 1e-10 down, and between
-    1e-5 and 1e-9 when the positional form needs more than 16 decimals."""
+    1e-5 and 1e-9 when the positional form needs more than 16 decimals. The decimal
+    separator is the locale's; General has no grouping."""
+    text = _general(value)
+    decimal = _LOCALES[resolve_locale(locale)[0]].decimal
+    return text.replace(".", decimal) if decimal != "." and isinstance(value, Real) else text
+
+
+def _general(value) -> str:
     if isinstance(value, bool):
         return "TRUE" if value else "FALSE"
     if not isinstance(value, Real):
@@ -327,7 +527,7 @@ def general_text(value) -> str:
     return f"{mantissa}E{sign}{abs(exponent):02d}"
 
 
-def _group(digits: str) -> str:
+def _group(digits: str, sep: str) -> str:
     lead = len(digits) - len(digits.lstrip(" "))
     body = digits[lead:]
     parts = []
@@ -336,10 +536,10 @@ def _group(digits: str) -> str:
         body = body[:-3]
     if body:
         parts.insert(0, body)
-    return " " * lead + ",".join(parts)
+    return " " * lead + sep.join(parts)
 
 
-def _fill_integer(tokens: list, digits: str, grouping: bool) -> str:
+def _fill_integer(tokens: list, digits: str, grouping: bool, sep: str = ",") -> str:
     """Place the integer digits into the integer placeholders, right to left; the leftmost
     placeholder takes every digit that is left. Literals stay where they are written."""
     slots = [k for k, t in enumerate(tokens) if t[0] == "digit"]
@@ -371,7 +571,7 @@ def _fill_integer(tokens: list, digits: str, grouping: bool) -> str:
     number = "".join(out[k] for k in slots)
     before = "".join(out[k] for k in range(first))
     after = "".join(out[k] for k in range(first, len(tokens)) if tokens[k][0] != "digit")
-    return before + _group(number) + after
+    return before + _group(number, sep) + after
 
 
 def _fill_fraction(tokens: list, digits: str) -> tuple[str, bool]:
@@ -451,14 +651,16 @@ def _layout(tokens: tuple) -> dict:
 
 
 def _is_fraction(section: _Section) -> bool:
-    """A "/" written between digit placeholders: a fraction format (``# ?/?``)."""
+    """An unquoted "/" between digit placeholders: a fraction format (``# ?/?``). A quoted
+    or escaped one (``00"/"00``) is text."""
     digits = [k for k, t in enumerate(section.tokens) if t[0] == "digit"]
-    return any(t[0] == "lit" and "/" in t[1] and digits and digits[0] < k < digits[-1]
+    return any(t[0] == "slash" and digits and digits[0] < k < digits[-1]
                for k, t in enumerate(section.tokens))
 
 
-def _render_number(section: _Section, x, negative: bool) -> str:
-    layout = _layout(section.tokens)
+def _render_number(section: _Section, x, negative: bool, loc: _Locale) -> str:
+    tokens = tuple(("lit", "/") if t[0] == "slash" else t for t in section.tokens)
+    layout = _layout(tokens)
     n_frac = sum(1 for t in layout["fraction"] if t[0] == "digit")
     with localcontext(_DECIMAL):
         d = _decimal(x)
@@ -494,10 +696,10 @@ def _render_number(section: _Section, x, negative: bool) -> str:
     if layout["exp"] is not None and not int_digits:
         # A scientific mantissa always shows its integer digit: 0 under #.##E+0 is 0E+0.
         int_digits = "0"
-    integer = _fill_integer(layout["integer"], int_digits, layout["grouping"])
+    integer = _fill_integer(layout["integer"], int_digits, layout["grouping"], loc.group)
     fraction, printed = _fill_fraction(layout["fraction"], frac_part)
     has_frac_slots = n_frac > 0
-    point = "." if layout["point"] and (printed or not has_frac_slots) else ""
+    point = loc.decimal if layout["point"] and (printed or not has_frac_slots) else ""
     out = integer + point + fraction + exp_text
     # No minus for what rounds to zero: -0.04 under "0.0" is "0.0".
     if negative and d != 0:
@@ -595,13 +797,15 @@ def _date_tokens(tokens: tuple) -> tuple:
             out.append(("lit", t[1] + t[2]))
         elif t[0] in ("text", "general"):
             pass
+        elif t[0] == "slash":
+            out.append(("datesep",))
         else:
             out.append(t)
         k += 1
     return tuple(out)
 
 
-def _render_date(section: _Section, serial: float, date1904: bool) -> str:
+def _render_date(section: _Section, serial: float, date1904: bool, loc: _Locale) -> str:
     tokens = _date_tokens(section.tokens)
     if serial < 0:
         # Excel shows a negative date or time as hashes, except a pure time in the 1904
@@ -610,7 +814,7 @@ def _render_date(section: _Section, serial: float, date1904: bool) -> str:
         has_date = any(t[0] == "date" and (t[1] in "yd" or (t[1] == "m" and k not in minutes_at))
                        for k, t in enumerate(tokens))
         if date1904 and not has_date:
-            return "-" + _render_date(section, -serial, date1904)
+            return "-" + _render_date(section, -serial, date1904, loc)
         return _HASHES
     # Rounded to the microsecond, which absorbs the float's error (1/24 of a day is
     # 3599.9999999999995 s), then a clock time truncates every unit it shows: 0.50069444
@@ -638,8 +842,15 @@ def _render_date(section: _Section, serial: float, date1904: bool) -> str:
         kind = t[0]
         if kind == "lit":
             out.append(t[1])
+        elif kind == "datesep":
+            out.append(loc.date_sep)
         elif kind == "ampm":
-            out.append(t[1] if hour < 12 else t[2])
+            if len(t[1]) == 1:
+                # A/P prints its letter as written.
+                out.append(t[1] if hour < 12 else t[2])
+            else:
+                word = loc.ampm[0] if hour < 12 else loc.ampm[1]
+                out.append(word if t[1] == "AM" else word.lower())
         elif kind == "elapsed":
             unit, width = t[1], t[2]
             amount = total_us // _UNIT_US[unit]
@@ -650,11 +861,13 @@ def _render_date(section: _Section, serial: float, date1904: bool) -> str:
                                                                           ROUND_HALF_UP))
             # Never carry into the second the text already shows.
             shown = min(shown, 10 ** digits - 1)
-            out.append("." + str(shown).zfill(digits))
+            out.append(loc.decimal + str(shown).zfill(digits))
         elif kind == "date":
             letter, width = t[1], t[2]
-            if letter == "y":
-                out.append(str(year % 100).zfill(2) if width <= 2 else str(year).zfill(4))
+            if letter in "yb":
+                shown_year = year + 543 if letter == "b" else year
+                out.append(str(shown_year % 100).zfill(2) if width <= 2
+                           else str(shown_year).zfill(4))
             elif letter == "m" and k in minutes_at:
                 out.append(str(minute).zfill(width))
             elif letter == "m":
@@ -663,18 +876,18 @@ def _render_date(section: _Section, serial: float, date1904: bool) -> str:
                 elif width == 2:
                     out.append(str(month).zfill(2))
                 elif width == 3:
-                    out.append(_MONTHS[month - 1][:3])
+                    out.append(loc.months_short[month - 1])
                 elif width == 4:
-                    out.append(_MONTHS[month - 1])
+                    out.append(loc.months[month - 1])
                 else:
-                    out.append(_MONTHS[month - 1][0])
+                    out.append(loc.months[month - 1][0])
             elif letter == "d":
                 if width <= 2:
                     out.append(str(mday).zfill(width))
                 elif width == 3:
-                    out.append(_DAYS[weekday][:3])
+                    out.append(loc.days_short[weekday])
                 else:
-                    out.append(_DAYS[weekday])
+                    out.append(loc.days[weekday])
             elif letter == "h":
                 shown_hour = (hour % 12 or 12) if twelve else hour
                 out.append(str(shown_hour).zfill(min(width, 2)))
@@ -730,7 +943,8 @@ def _render_text_section(section: _Section, text: str) -> str:
     return "".join(out)
 
 
-def _format(value, code, date1904: bool, palette: tuple) -> tuple[str, str]:
+def _format(value, code, date1904: bool, palette: tuple, locale: str,
+            unknown: Optional[set]) -> tuple[str, str]:
     if value is None:
         return "", ""
     if isinstance(value, bool):
@@ -739,13 +953,22 @@ def _format(value, code, date1904: bool, palette: tuple) -> tuple[str, str]:
         if isinstance(value, str):
             return value, ""
         serial = _to_serial(value, date1904)
-        return general_text(serial if serial is not None else value), ""
+        return general_text(serial if serial is not None else value, locale=locale), ""
     if len(code) > MAX_FORMAT_LEN:
         raise _Unreadable("longer than Excel allows")
     if code == "mm-dd-yy":
         # Built-in id 14, the locale's short date, which openpyxl names by this code.
-        code = "m/d/yyyy"
-    sections = _parse(code, palette)
+        code = _LOCALES[locale].builtins[14]
+    tag = _code_tag(code)
+    if tag is not None:
+        tagged = _tag_locale(tag)
+        if tagged is None:
+            if unknown is not None:
+                unknown.add(tag)
+        else:
+            locale = tagged
+    loc = _LOCALES[locale]
+    sections = _parse(code, palette, locale)
     if isinstance(value, str):
         if len(sections) >= 4:
             chosen = sections[3]
@@ -753,6 +976,10 @@ def _format(value, code, date1904: bool, palette: tuple) -> tuple[str, str]:
             chosen = sections[0]
         else:
             return value, ""
+        # Projected before it is built: each "@" repeats the whole text.
+        copies = sum(1 for t in chosen.tokens if t[0] == "text")
+        if copies * len(value) > len(value) + _DISPLAY_SLACK + len(code):
+            raise _Unreadable("display too long")
         return _render_text_section(chosen, value), chosen.color
     serial = _to_serial(value, date1904)
     if serial is not None:
@@ -765,16 +992,16 @@ def _format(value, code, date1904: bool, palette: tuple) -> tuple[str, str]:
         return "#NUM!", ""
     section, signed = _choose(sections, x)
     if section is None:
-        return general_text(x if signed else abs(x)), ""
+        return general_text(x if signed else abs(x), locale=locale), ""
     if section.kind == "date":
-        return _render_date(section, x, date1904), section.color
+        return _render_date(section, x, date1904, loc), section.color
     magnitude = abs(x)
     if section.kind == "number":
         if _is_fraction(section):
-            return general_text(x), section.color
-        return _render_number(section, magnitude, signed and x < 0), section.color
+            return general_text(x, locale=locale), section.color
+        return _render_number(section, magnitude, signed and x < 0, loc), section.color
     if section.kind == "general":
-        general = general_text(magnitude)
+        general = general_text(magnitude, locale=locale)
         if signed and x < 0:
             general = "-" + general
         out = []
@@ -783,22 +1010,31 @@ def _format(value, code, date1904: bool, palette: tuple) -> tuple[str, str]:
                 out.append(general)
             elif t[0] == "lit":
                 out.append(t[1])
+            elif t[0] == "slash":
+                out.append("/")
         return "".join(out), section.color
     if section.kind == "text":
         # A number under a text-only section shows as General.
-        return general_text(x), section.color
-    return "".join(t[1] for t in section.tokens if t[0] == "lit"), section.color
+        return general_text(x, locale=locale), section.color
+    return "".join(t[1] if t[0] == "lit" else "/" for t in section.tokens
+                   if t[0] in ("lit", "slash")), section.color
 
 
 def format_value(value, number_format, *, date1904: bool = False,
-                 palette: Optional[Sequence[str]] = None) -> tuple[str, str]:
+                 palette: Optional[Sequence[str]] = None, locale: str = DEFAULT_LOCALE,
+                 unknown_locales: Optional[set] = None) -> tuple[str, str]:
     """``(text, color)``: what Excel shows for ``value`` under ``number_format``, and the
-    ``#RRGGBB`` of the section's colour or ``""``. ``palette`` is the workbook's indexed
-    palette for ``[ColorN]`` (`DEFAULT_PALETTE` when None). Never raises."""
+    ``#RRGGBB`` of the section's colour or ``""``. ``locale`` (one of `LOCALES`, see
+    `resolve_locale`) renders an untagged code; a locale tag in the code ([$-407],
+    [$€-407], [$-de-DE]) wins for that code, and a tag naming none of `LOCALES` falls back to
+    ``locale`` and is added to ``unknown_locales`` when a set is passed. ``palette`` is the
+    workbook's indexed palette for ``[ColorN]`` (`DEFAULT_PALETTE` when None). Never
+    raises."""
     pal = tuple(palette) if palette else DEFAULT_PALETTE
     code = number_format if isinstance(number_format, str) else ""
+    locale = resolve_locale(locale)[0]
     try:
-        text, color = _format(value, code, date1904, pal)
+        text, color = _format(value, code, date1904, pal, locale, unknown_locales)
         if len(text) > len(code) + _DISPLAY_SLACK + (len(value) if isinstance(value, str) else 0):
             raise _Unreadable("display too long")
         return text, color
@@ -808,7 +1044,7 @@ def format_value(value, number_format, *, date1904: bool = False,
         if isinstance(value, str):
             return value, ""
         serial = _to_serial(value, date1904)
-        return general_text(serial if serial is not None else value), ""
+        return general_text(serial if serial is not None else value, locale=locale), ""
     except Exception:
         pass
     try:
@@ -826,41 +1062,70 @@ _THEME_ORDER = ("lt1", "dk1", "lt2", "dk2", "accent1", "accent2", "accent3", "ac
 DEFAULT_THEME = ("#FFFFFF", "#000000", "#E7E6E6", "#44546A", "#4472C4", "#ED7D31",
                  "#A5A5A5", "#FFC000", "#5B9BD5", "#70AD47", "#0563C1", "#954F72")
 _SYSTEM_COLORS = {"windowtext": "#000000", "window": "#FFFFFF"}
-_SCHEME = re.compile(rb"<(?:[A-Za-z_][\w.-]*:)?clrScheme\b.*?</(?:[A-Za-z_][\w.-]*:)?clrScheme>",
-                     re.DOTALL)
 _HEX6 = re.compile(r"^[0-9A-Fa-f]{6}$")
+# A theme part Excel writes is about 7 to 10 KB; past this the Office theme is used.
+THEME_MAX_BYTES = 1024 * 1024
+
+
+class _ThemeRefused(Exception):
+    pass
 
 
 def theme_colors(theme_xml) -> tuple:
-    """The twelve theme colours as ``#RRGGBB`` in Excel's index order, read from the theme
-    part's colour scheme with a pattern, not an XML parser: the part is untrusted, and only
-    twelve attribute values are wanted. Missing ones are the Office theme's."""
+    """The twelve theme colours as ``#RRGGBB`` in Excel's index order, read from the first
+    colour scheme of the theme part with expat in one pass: no document type is allowed (so
+    no entity is ever expanded), and a part over `THEME_MAX_BYTES` or one that does not
+    parse keeps the Office theme. Missing colours are the Office theme's."""
     colors = list(DEFAULT_THEME)
     if not theme_xml:
         return tuple(colors)
     data = theme_xml.encode("utf-8", "replace") if isinstance(theme_xml, str) else bytes(theme_xml)
-    scheme = _SCHEME.search(data)
-    if not scheme:
-        return tuple(colors)
-    block = scheme.group(0).decode("utf-8", "replace")
-    for index, name in enumerate(_THEME_ORDER):
-        slot = re.search(r"<(?:[A-Za-z_][\w.-]*:)?" + name + r"\b[^>]*>(.*?)</(?:[A-Za-z_][\w.-]*:)?"
-                         + name + r">", block, re.DOTALL)
-        if not slot:
-            continue
-        inner = slot.group(1)
-        srgb = re.search(r"<(?:[A-Za-z_][\w.-]*:)?srgbClr\b[^>]*\bval=\"([^\"]*)\"", inner)
-        if srgb and _HEX6.match(srgb.group(1)):
-            colors[index] = "#" + srgb.group(1).upper()
-            continue
-        system = re.search(r"<(?:[A-Za-z_][\w.-]*:)?sysClr\b([^>]*)>", inner)
-        if system:
-            last = re.search(r"\blastClr=\"([^\"]*)\"", system.group(1))
-            val = re.search(r"\bval=\"([^\"]*)\"", system.group(1))
-            if last and _HEX6.match(last.group(1)):
-                colors[index] = "#" + last.group(1).upper()
-            elif val and val.group(1).lower() in _SYSTEM_COLORS:
-                colors[index] = _SYSTEM_COLORS[val.group(1).lower()]
+    if len(data) > THEME_MAX_BYTES:
+        return tuple(DEFAULT_THEME)
+    slots = {name: index for index, name in enumerate(_THEME_ORDER)}
+    found: dict = {}
+    state = {"scheme": 0, "slot": None, "done": False}
+
+    def start(name, attrs):
+        local = name.rpartition(" ")[2]
+        if state["done"]:
+            return
+        if local == "clrScheme":
+            state["scheme"] += 1
+        elif state["scheme"] and local in slots and state["slot"] is None:
+            state["slot"] = local
+        elif state["slot"] is not None and state["slot"] not in found:
+            if local == "srgbClr" and _HEX6.match(attrs.get("val", "")):
+                found[state["slot"]] = "#" + attrs["val"].upper()
+            elif local == "sysClr":
+                last = attrs.get("lastClr", "")
+                if _HEX6.match(last):
+                    found[state["slot"]] = "#" + last.upper()
+                elif attrs.get("val", "").lower() in _SYSTEM_COLORS:
+                    found[state["slot"]] = _SYSTEM_COLORS[attrs["val"].lower()]
+
+    def end(name):
+        local = name.rpartition(" ")[2]
+        if local == "clrScheme" and state["scheme"]:
+            state["scheme"] -= 1
+            state["done"] = True
+        elif local == state["slot"]:
+            state["slot"] = None
+
+    def refuse(*_args):
+        raise _ThemeRefused()
+
+    parser = expat.ParserCreate(namespace_separator=" ")
+    parser.StartDoctypeDeclHandler = refuse
+    parser.EntityDeclHandler = refuse
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    try:
+        parser.Parse(data, True)
+    except (_ThemeRefused, expat.ExpatError, ValueError):
+        return tuple(DEFAULT_THEME)
+    for name, value in found.items():
+        colors[slots[name]] = value
     return tuple(colors)
 
 

@@ -9,8 +9,10 @@ import datetime as dt
 import io
 import os
 import random
+import re
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -23,8 +25,7 @@ from workbook_packages import (SHEET1, billion_laughs, cache_value, external_ent
 openpyxl = pytest.importorskip("openpyxl")
 
 from vaf.core import office_package  # noqa: E402
-from vaf.core.office_package import (OfficeFileUnreadable, _count_cells,  # noqa: E402
-                                     open_workbook)
+from vaf.core.office_package import OfficeFileUnreadable, open_workbook  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -139,20 +140,22 @@ def test_the_byte_cap_holds(tmp_path, monkeypatch):
 
 
 def test_cell_cap_refuses_read_and_edit_not_stream(tmp_path, monkeypatch):
-    """MUTATION: drop the cell count, or count after loading (the spy sees a call) - red."""
+    """A 10 x 10 grid is 100 cells and 10 rows, each row counting twice: 120 against the
+    cap. MUTATION: drop the count, or count after loading (the spy sees a call) - red."""
     target = _write(tmp_path, grid(openpyxl, 10, 10))
     spy = _Spy(monkeypatch)
     for mode in ("read", "edit"):
         with pytest.raises(OfficeFileUnreadable) as refused:
-            open_workbook(target, mode=mode, max_cells=99)
-        assert str(refused.value) == "too large to open here (over 99 cells)"
+            open_workbook(target, mode=mode, max_cells=119)
+        assert str(refused.value) == "too large to open here (over 119 cells)"
+        assert refused.value.reason == "too_many_cells"
     assert spy.calls == []
     for mode in ("read", "edit"):
-        assert open_workbook(target, mode=mode, max_cells=100) is not None
+        assert open_workbook(target, mode=mode, max_cells=120) is not None
     assert open_workbook(target, mode="stream", max_cells=1) is not None
 
 
-# ---- AC 3: the cell count ----------------------------------------------------------------
+# ---- AC 3: what the inspection counts ----------------------------------------------------
 
 _LONG_PREFIX = b"p" + b"q" * 80
 
@@ -177,24 +180,20 @@ def _prefixed_sheet(prefix: bytes = b"x") -> bytes:
 
 
 @pytest.mark.parametrize("prefix", [b"x", _LONG_PREFIX])
-def test_cell_count_matches_openpyxl_and_ignores_chunking(tmp_path, prefix):
-    """Prefixed cell elements (one with a prefix longer than the chunk overlap), <cols>,
-    <cfRule> and styled empties: the count equals the cells an XML parser and openpyxl
-    find, for every chunk size. MUTATION: drop the prefix group from the pattern, or drop
-    the carry (no cut tag carried to the next chunk) - red."""
-    data = rewrite(_small(), {SHEET1: lambda _: _prefixed_sheet(prefix)})
-    target = _write(tmp_path, data)
-    wb = open_workbook(target, mode="read")
-    parsed = len(wb.active._cells)
-    assert parsed == 5
-    with zipfile.ZipFile(io.BytesIO(data)) as zf:
-        for chunk in range(1, 98):
-            assert _count_cells(zf, 10 ** 9, chunk=chunk) == parsed, chunk
+def test_prefixed_cells_are_counted(tmp_path, prefix):
+    """Cells and rows under any namespace prefix, never a column, a rule or a cell's own
+    value and text: 5 cells and 2 rows, which count twice. MUTATION: match the tag name with
+    its prefix (``x:c`` is then no cell) - red."""
+    target = _write(tmp_path, rewrite(_small(), {SHEET1: lambda _: _prefixed_sheet(prefix)}))
+    assert len(open_workbook(target, mode="read").active._cells) == 5
+    with pytest.raises(OfficeFileUnreadable, match="over 8 cells"):
+        open_workbook(target, mode="read", max_cells=8)
+    assert open_workbook(target, mode="read", max_cells=9) is not None
 
 
 def test_a_sheet_at_any_path_is_counted(tmp_path):
-    """openpyxl loads a worksheet from whatever path the relationships name, so the count
-    covers every member, not only xl/worksheets/. MUTATION: count only names under
+    """openpyxl loads a worksheet from whatever path the relationships name, so every
+    member that is XML is read, not only xl/worksheets/. MUTATION: inspect only names under
     xl/worksheets/ - red."""
     moved = "xl/elsewhere/data.bin"
     data = grid(openpyxl, 10, 10)
@@ -205,18 +204,376 @@ def test_a_sheet_at_any_path_is_counted(tmp_path):
         "xl/_rels/workbook.xml.rels": replace(b"/xl/worksheets/sheet1.xml",
                                               b"/" + moved.encode()),
         "[Content_Types].xml": replace(b"/xl/worksheets/sheet1.xml", b"/" + moved.encode()),
-    }, add={moved: sheet})
+    }, add={moved: b"  \n" + sheet})
     target = _write(tmp_path, data)
     assert open_workbook(target, mode="read").active["J10"].value == 100
-    with pytest.raises(OfficeFileUnreadable, match="over 99 cells"):
-        open_workbook(target, mode="read", max_cells=99)
+    with pytest.raises(OfficeFileUnreadable, match="over 119 cells"):
+        open_workbook(target, mode="read", max_cells=119)
 
 
-def test_the_count_stops_at_the_limit():
-    data = grid(openpyxl, 30, 30)
+_NS = b"http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+
+def _sheet_body(body: bytes) -> bytes:
+    return rewrite(_small(), {SHEET1: lambda _: b'<worksheet xmlns="' + _NS
+                              + b'"><sheetData>' + body + b"</sheetData></worksheet>"})
+
+
+def _sheet_tail(tail: bytes) -> bytes:
+    return rewrite(_small(), {SHEET1: lambda x: x.replace(b"</sheetData>",
+                                                          b"</sheetData>" + tail, 1)})
+
+
+def _utf16_sheet() -> bytes:
+    rows = "".join(f'<row r="{r}">' + '<c><v>1</v></c>' * 10 + "</row>" for r in range(1, 21))
+    xml = ('<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+           f"<sheetData>{rows}</sheetData></worksheet>")
+    return rewrite(_small(), {SHEET1: lambda _: xml.encode("utf-16")})
+
+
+def _internal_entity() -> bytes:
+    row = b"<row>" + b"<c/>" * 10 + b"</row>"
+    return rewrite(_small(), {SHEET1: lambda _: b'<!DOCTYPE w [<!ENTITY r "' + row + b'">]>'
+                              b'<worksheet xmlns="' + _NS + b'"><sheetData>' + b"&r;" * 50
+                              + b"</sheetData></worksheet>"})
+
+
+# Each is a measured way round the cell cap of the first version (a 4-20 KB file loading
+# 600,000 cells to 2,000,000 objects); here at test size against max_cells=200.
+_VECTORS = {
+    "utf16": (_utf16_sheet, "invalid"),
+    "internal_entity": (_internal_entity, "invalid"),
+    "merge_area": (lambda: _sheet_tail(b'<mergeCells count="1"><mergeCell ref="A1:Z100"/>'
+                                       b"</mergeCells>"), "too_many_cells"),
+    "whole_sheet_merge": (lambda: _sheet_tail(b'<mergeCells count="1"><mergeCell '
+                                              b'ref="A1:XFD1048576"/></mergeCells>'),
+                          "too_many_cells"),
+    "range_hyperlink": (lambda: _sheet_tail(b'<hyperlinks><hyperlink ref="A:A" '
+                                            b'location="Sheet!A1"/></hyperlinks>'),
+                        "too_many_cells"),
+    "rows": (lambda: _sheet_body(b"".join(b'<row r="%d" ht="20" customHeight="1"/>' % r
+                                          for r in range(1, 300))), "too_many_cells"),
+    "wide_row": (lambda: _sheet_body(b'<row r="1">' + b"<c/>" * 16_385 + b"</row>"),
+                 "invalid", 100_000),
+    "latin1": (lambda: rewrite(_small(), {SHEET1: lambda x: b'<?xml version="1.0" encoding='
+                                          b'"ISO-8859-1"?>' + x}), "invalid"),
+}
+
+
+@pytest.mark.parametrize("vector", sorted(_VECTORS))
+def test_every_way_round_the_cell_cap_is_closed(tmp_path, monkeypatch, vector):
+    """MUTATION: allow a document type, skip members that are not UTF-8, drop the area of
+    merges or hyperlinks, stop counting rows, drop the row width - its row turns red."""
+    build, reason, *cap = _VECTORS[vector]
+    target = _write(tmp_path, build())
+    spy = _Spy(monkeypatch)
+    with pytest.raises(OfficeFileUnreadable) as refused:
+        open_workbook(target, mode="read", max_cells=cap[0] if cap else 200)
+    assert refused.value.reason == reason, str(refused.value)
+    assert spy.calls == []
+
+
+def test_a_document_type_is_refused_in_any_member_and_mode(tmp_path):
+    """Excel never writes one, and without one no entity can be declared, so none is ever
+    expanded: also below expat's own amplification limit, in the streamed mode the file
+    readers use. MUTATION: drop the document type handler - red."""
+    expansion = (b'<!DOCTYPE s [<!ENTITY a "' + b"x" * 1000 + b'">]>')
+    cases = [
+        with_shared_strings(_small(), b"&a;" * 50, expansion),
+        rewrite(_small(), {"docProps/core.xml": lambda x: expansion + x}),
+        rewrite(_small(), {"xl/theme/theme1.xml": lambda x: expansion + x}),
+    ]
+    for k, data in enumerate(cases):
+        target = _write(tmp_path, data, f"doctype{k}.xlsx")
+        for mode in ("stream", "read", "edit"):
+            with pytest.raises(OfficeFileUnreadable) as refused:
+                open_workbook(target, mode=mode)
+            assert refused.value.reason == "invalid"
+
+
+def test_shared_strings_and_other_entries_are_capped_in_every_mode(tmp_path, monkeypatch):
+    """openpyxl builds the shared string table and every style, name and rule in every mode,
+    the streamed one too (measured: 120 MB of short texts, 829 MB; 200,000 styles,
+    287 MB). MUTATION: drop either count - red."""
+    monkeypatch.setattr(office_package, "XLSX_MAX_STRINGS", 3)
+    texts = with_shared_strings(_small(), b"a")
+    texts = rewrite(texts, {"xl/sharedStrings.xml": lambda x: x.replace(
+        b"<si><t>a</t></si>", b"<si><t>a</t></si>" * 4)})
+    target = _write(tmp_path, texts, "texts.xlsx")
+    for mode in ("stream", "read"):
+        with pytest.raises(OfficeFileUnreadable, match="over 3 different texts"):
+            open_workbook(target, mode=mode)
+    monkeypatch.setattr(office_package, "XLSX_MAX_STRINGS", 1_000_000)
+    monkeypatch.setattr(office_package, "XLSX_MAX_ELEMENTS", 50)
+    styles = rewrite(_small(), {"xl/styles.xml": lambda x: x.replace(
+        b'<cellXfs count="1">', b'<cellXfs count="61">'
+        + b'<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>' * 60, 1)})
+    target = _write(tmp_path, styles, "styles.xlsx")
+    for mode in ("stream", "read"):
+        with pytest.raises(OfficeFileUnreadable) as refused:
+            open_workbook(target, mode=mode)
+        assert refused.value.reason == "too_large" and "over 50 styles" in str(refused.value)
+
+
+def test_the_streamed_mode_has_its_own_cell_cap(tmp_path, monkeypatch):
+    """The pre-check's own cost stays bounded where no styled load follows. MUTATION: no
+    cell count in the streamed mode - red."""
+    monkeypatch.setattr(office_package, "XLSX_MAX_STREAM_CELLS", 50)
+    target = _write(tmp_path, grid(openpyxl, 10, 10))
+    with pytest.raises(OfficeFileUnreadable, match="over 50 cells"):
+        open_workbook(target, mode="stream")
+
+
+_R_NS = b'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+
+
+def _charted() -> bytes:
+    from openpyxl.chart import BarChart
+
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = 1
+    wb.active.add_chart(BarChart(), "C3")
+    return saved(wb)
+
+
+def _named_twice(kind: str) -> bytes:
+    sheet = b'<sheet ' + _R_NS + b' name="Sheet" sheetId="1" state="visible" r:id="rId1"/>'
+    if kind == "sheet_entries":
+        return rewrite(_small(), {"xl/workbook.xml": replace(sheet, b"".join(
+            sheet.replace(b'"Sheet"', b'"S%d"' % k).replace(b'sheetId="1"', b'sheetId="%d"'
+                                                             % (k + 1)) for k in range(3)))})
+    if kind == "sheet_relationships":
+        rel = (b'<Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+               b'relationships/worksheet" Target="/xl/worksheets/sheet1.xml" Id="rId77"/>')
+        return rewrite(_small(), {
+            "xl/_rels/workbook.xml.rels": replace(b"</Relationships>", rel + b"</Relationships>"),
+            "xl/workbook.xml": replace(b"</sheets>", sheet.replace(b"rId1", b"rId77").replace(
+                b'"Sheet"', b'"Twin"').replace(b'sheetId="1"', b'sheetId="2"') + b"</sheets>")})
+    data = _charted()
+    if kind == "drawing_relationships":
+        rels = "xl/worksheets/_rels/sheet1.xml.rels"
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            body = zf.read(rels)
+        drawing_rel = body[body.index(b"<Relationship "):body.index(b"/>", body.index(
+            b"<Relationship ")) + 2]
+        twin = drawing_rel.replace(b'Id="rId1"', b'Id="rId9"')
+        assert twin != drawing_rel
+        return rewrite(data, {rels: replace(b"</Relationships>", twin + b"</Relationships>")})
+    # chart_frames: the drawing's one frame repeated, both naming the same chart
+    drawing = "xl/drawings/drawing1.xml"
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
-        assert _count_cells(zf, 10 ** 9) == 900
-        assert 10 < _count_cells(zf, 10, chunk=64) < 900
+        body = zf.read(drawing)
+    start = body.index(b"<oneCellAnchor") if b"<oneCellAnchor" in body else body.index(
+        b"<xdr:oneCellAnchor")
+    close = b"</oneCellAnchor>" if b"<oneCellAnchor" in body else b"</xdr:oneCellAnchor>"
+    end = body.index(close) + len(close)
+    return rewrite(data, {drawing: lambda x: x[:end] + x[start:end] + x[end:]})
+
+
+@pytest.mark.parametrize("kind", ["sheet_entries", "sheet_relationships",
+                                  "drawing_relationships", "chart_frames"])
+def test_a_part_named_twice_is_refused(tmp_path, monkeypatch, kind):
+    """openpyxl parses a sheet once per <sheet> entry, a drawing once per relationship of
+    its sheet and a chart once per frame of its drawing, so one part named N times was N
+    loads that neither cap saw (measured: 20 entries on one 20,000-cell part loaded
+    400,000 cells). Excel never names a part twice. MUTATION: drop the check - red."""
+    target = _write(tmp_path, _named_twice(kind))
+    spy = _Spy(monkeypatch)
+    for mode in ("stream", "read"):
+        with pytest.raises(OfficeFileUnreadable) as refused:
+            open_workbook(target, mode=mode)
+        assert refused.value.reason == "invalid"
+    assert spy.calls == []
+
+
+def _shared_picture() -> bytes:
+    """Two pictures of one drawing naming the same image, as Excel and LibreOffice write a
+    copied picture."""
+    from openpyxl.drawing.image import Image
+    PIL = pytest.importorskip("PIL.Image")
+
+    buf = io.BytesIO()
+    PIL.new("RGB", (40, 30), "red").save(buf, "PNG")
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = 1
+    wb.active.add_image(Image(io.BytesIO(buf.getvalue())), "C3")
+    wb.active.add_image(Image(io.BytesIO(buf.getvalue())), "C13")
+    data = saved(wb)
+    drawing = "xl/drawings/drawing1.xml"
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        body = zf.read(drawing)
+    ids = sorted(set(re.findall(rb'r:embed="(rId\d+)"', body)))
+    assert len(ids) == 2
+    return rewrite(data, {drawing: lambda x: x.replace(b'r:embed="' + ids[1] + b'"',
+                                                       b'r:embed="' + ids[0] + b'"')})
+
+
+def test_a_shared_picture_is_counted_once_per_use(tmp_path):
+    """A picture named twice is legitimate; openpyxl reads its bytes once per use, so the
+    unpacked cap counts it twice. MUTATION: refuse a picture named twice, or count it
+    once - red."""
+    data = _shared_picture()
+    target = _write(tmp_path, data)
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        sizes = {i.filename: i.file_size for i in zf.infolist()}
+    image = next(size for name, size in sizes.items() if name.startswith("xl/media/"))
+    total = sum(sizes.values())
+    for mode in ("stream", "read", "edit"):
+        assert open_workbook(target, mode=mode, max_unpacked_bytes=total + image) is not None
+    with pytest.raises(OfficeFileUnreadable) as refused:
+        open_workbook(target, mode="read", max_unpacked_bytes=total + image - 1)
+    assert refused.value.reason == "too_large"
+
+
+def test_a_real_workbook_opens_in_every_mode(tmp_path):
+    """No refusal of what Excel writes: a chart, two pictures, a comment with its legacy
+    drawing, a table, merges, a hyperlink, a validation, a conditional format, a defined
+    name and frozen panes. MUTATION: parse legacy VML drawings as XML parts, or refuse any
+    part named twice whatever its type - red."""
+    from openpyxl.chart import BarChart, Reference
+    from openpyxl.comments import Comment
+    from openpyxl.formatting.rule import CellIsRule
+    from openpyxl.styles import PatternFill
+    from openpyxl.workbook.defined_name import DefinedName
+    from openpyxl.worksheet.datavalidation import DataValidation
+    from openpyxl.worksheet.table import Table
+
+    with zipfile.ZipFile(io.BytesIO(_shared_picture())) as zf:
+        assert any(n.startswith("xl/media/") for n in zf.namelist())
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Data"
+    ws.append(["Item", "Amount"])
+    for i in range(2, 60):
+        ws.append([f"item {i}", i * 1.5])
+    ws["D1"] = "note"
+    ws["D1"].comment = Comment("a <b>comment</b>", "Alice")
+    ws.merge_cells("F1:H2")
+    ws["F4"] = "link"
+    ws["F4"].hyperlink = "https://example.org/"
+    ws.add_table(Table(displayName="T1", ref="A1:B59"))
+    validation = DataValidation(type="whole")
+    ws.add_data_validation(validation)
+    validation.add("B2:B59")
+    ws.conditional_formatting.add("B2:B59", CellIsRule(operator="greaterThan",
+                                                       formula=["10"],
+                                                       fill=PatternFill("solid",
+                                                                        fgColor="FFFF0000")))
+    ws.freeze_panes = "A2"
+    chart = BarChart()
+    chart.add_data(Reference(ws, min_col=2, min_row=1, max_row=20), titles_from_data=True)
+    ws.add_chart(chart, "J2")
+    wb.defined_names["total"] = DefinedName("total", attr_text="Data!$B$2:$B$59")
+    data = saved(wb)
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        vml = next(n for n in zf.namelist() if n.endswith(".vml"))
+    # Legacy VML is HTML-like where older Office writers made it (an unclosed <br>); openpyxl
+    # does not parse it, and neither does the inspection.
+    target = _write(tmp_path, rewrite(data, {vml: lambda x: x.replace(b"</xml>",
+                                                                      b"<br></xml>")}),
+                    "rich.xlsx")
+    for mode in ("stream", "read", "edit"):
+        assert open_workbook(target, mode=mode) is not None
+    shared = _write(tmp_path, _shared_picture(), "shared.xlsx")
+    for mode in ("stream", "read", "edit"):
+        assert open_workbook(shared, mode=mode) is not None
+
+
+def test_the_inspection_is_linear_on_its_worst_shapes(tmp_path):
+    """The first version's counter was quadratic on an unfinished tag (64 MB: 18.9 s), and
+    so was the theme pattern. One pass of expat over each member now; an 8 MB tag name and
+    a sheet of 100,000 cells each take well under the bound. MUTATION: restore a carried
+    unbounded tail - red on the time bound."""
+    tag = _write(tmp_path, rewrite(_small(), {SHEET1: lambda _: b"<" + b"a" * (8 << 20)}),
+                 "tag.xlsx")
+    start = time.perf_counter()
+    with pytest.raises(OfficeFileUnreadable):
+        open_workbook(tag, mode="read")
+    assert time.perf_counter() - start < 3.0
+    cells = _write(tmp_path, grid(openpyxl, 1000, 100), "cells.xlsx")
+    with zipfile.ZipFile(cells) as zf:
+        start = time.perf_counter()
+        office_package._inspect(zf, "read", 1_000_000, 1 << 30)
+    assert time.perf_counter() - start < 3.0
+
+
+_ALL_CAPS_PROBE = """
+import sys
+import tracemalloc
+sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[1] + "/tests")
+from vaf.core import office_package
+from vaf.core.office_package import OfficeFileUnreadable, open_workbook
+from workbook_packages import SHEET1, rewrite, saved, with_shared_strings
+import openpyxl
+
+scale = 10
+cells = office_package.XLSX_MAX_CELLS // scale
+office_package.XLSX_MAX_ELEMENTS //= scale
+office_package.XLSX_MAX_STRINGS //= scale
+ns = b"http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+
+def build(rows):
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = "x"
+    data = with_shared_strings(saved(wb))
+    return rewrite(data, {
+        SHEET1: lambda x: b'<worksheet xmlns="' + ns + b'"><sheetData>' + b"".join(
+            b'<row r="%d" ht="20" customHeight="1"/>' % r for r in range(1, rows + 1))
+            + b"</sheetData></worksheet>",
+        "xl/styles.xml": lambda x: x.replace(b'<cellXfs count="1">', b'<cellXfs count="1">'
+            + b'<xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>'
+            * (office_package.XLSX_MAX_ELEMENTS - 500), 1),
+        "xl/sharedStrings.xml": lambda x: b'<sst xmlns="' + ns + b'">' + b"".join(
+            b"<si><t>%020d</t></si>" % i
+            for i in range(office_package.XLSX_MAX_STRINGS - 10)) + b"</sst>"})
+
+
+if sys.argv[3] == "build":
+    open(sys.argv[2] + ".once", "wb").write(build(cells - 10))
+    open(sys.argv[2], "wb").write(build(cells // 2 - 10))
+    try:
+        open_workbook(sys.argv[2] + ".once", mode="read", max_cells=cells)
+        print("ROWS_ONCE_OPENED")
+    except OfficeFileUnreadable as e:
+        print("rows once:", e.reason)
+else:
+    # The Python allocations of the load alone, in a process that built nothing: the
+    # process's own maximum resident size starts at its parent's on Linux, so it cannot
+    # tell a load inside a large test run.
+    tracemalloc.start()
+    workbook = open_workbook(sys.argv[2], mode="read", max_cells=cells)
+    print("peak_mb", tracemalloc.get_traced_memory()[1] / (1024 * 1024))
+"""
+
+
+def test_a_file_at_every_cap_stays_under_500_mb(tmp_path):
+    """The worst case the caps admit together, at a tenth of each cap: rows with a height
+    (the heaviest unit, counted twice), styles and shared strings, loaded in the styled
+    mode in a process of its own. At full size the load measured 433 MB resident and a peak
+    of 291 MB of Python allocations; at a tenth that peak is 100 MB (the package's fixed
+    share included), and the guard holds it under 130 MB. The same rows counted once must
+    be refused. MUTATION: count a row once - red."""
+    def probe(step):
+        proc = subprocess.run([sys.executable, "-c", _ALL_CAPS_PROBE, str(REPO),
+                               str(tmp_path / "caps.xlsx"), step],
+                              capture_output=True, text=True, timeout=300,
+                              env=dict(os.environ, OPENPYXL_DEFUSEDXML="False"))
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        return proc.stdout
+    assert "rows once: too_many_cells" in probe("build")
+    out = probe("load")
+    peak = float(out.split("peak_mb")[1])
+    assert 0 < peak < 130, out
+
+
+@pytest.mark.parametrize("ref, area", [
+    ("B2", 1), ("A1:CV20000", 2_000_000), ("$A$1:$B$2", 4), ("A:A", 1_048_576),
+    ("1:3", 3 * 16_384), ("A1:XFD1048576", 16_384 * 1_048_576), ("nonsense", 1),
+    ("A1:B2 C3", 5),
+])
+def test_the_area_of_a_reference(ref, area):
+    assert office_package._area(ref) == area
 
 
 # ---- AC 4: its own words ------------------------------------------------------------------
@@ -248,14 +605,22 @@ _MUTATIONS = {
 
 @pytest.mark.parametrize("cause", sorted(_MUTATIONS))
 def test_a_damaged_package_answers_in_own_words(tmp_path, cause):
-    """MUTATION: narrow the except to (ValueError, KeyError, BadZipFile) - red."""
-    target = _write(tmp_path, rewrite(_small(), _MUTATIONS[cause]))
+    """Damaged XML is refused by the inspection already; whatever openpyxl itself raises at
+    the load is mapped as well. MUTATION: narrow the except of the load to (ValueError,
+    KeyError, BadZipFile) - red."""
+    data = rewrite(_small(), _MUTATIONS[cause])
+    target = _write(tmp_path, data)
     for mode in ("read", "edit"):
         with pytest.raises(OfficeFileUnreadable) as refused:
             open_workbook(target, mode=mode)
         assert str(refused.value) == "not a valid Excel file"
-        assert type(refused.value.__cause__).__name__ == cause
+        assert refused.value.reason == "invalid"
         assert str(target.parent) not in str(refused.value)
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        names = frozenset(zf.namelist())
+    with pytest.raises(OfficeFileUnreadable) as loaded:
+        office_package._load_workbook(openpyxl, data, "read", names)
+    assert type(loaded.value.__cause__).__name__ == cause
 
 
 @pytest.mark.parametrize("label, content", [
@@ -281,6 +646,42 @@ def test_an_old_xls_is_named(tmp_path):
         open_workbook(target)
     assert str(refused.value) == ("an Excel 97-2003 file (.xls), which cannot be opened "
                                   "here; save it as .xlsx")
+    assert refused.value.reason == "xls"
+
+
+def test_a_password_protected_workbook_is_named(tmp_path):
+    """An encrypted .xlsx is an OLE2 container too; saying "save it as .xlsx" would be wrong.
+    MUTATION: drop the EncryptedPackage check - red."""
+    container = (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 600
+                 + "EncryptionInfo".encode("utf-16-le") + b"\0" * 50
+                 + "EncryptedPackage".encode("utf-16-le") + b"\0" * 600)
+    target = _write(tmp_path, container, "locked.xlsx")
+    with pytest.raises(OfficeFileUnreadable) as refused:
+        open_workbook(target)
+    assert refused.value.reason == "encrypted"
+    assert str(refused.value) == ("a password-protected workbook, which cannot be opened "
+                                  "here; save a copy without a password")
+
+
+def test_every_refusal_carries_its_reason(tmp_path):
+    """A stable code beside the English words, for a caller that words the refusal in the
+    reader's language. MUTATION: drop the reason of any one raise - its line turns red."""
+    cases = [
+        (b"plain text", {}, "invalid"),
+        (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 512, {}, "xls"),
+        (_small(), {"max_bytes": 100}, "too_large"),
+        (inline_string_bomb(openpyxl, 2 << 20), {"max_unpacked_bytes": 1 << 20}, "too_large"),
+        (grid(openpyxl, 5, 5), {"max_cells": 10}, "too_many_cells"),
+    ]
+    for k, (data, kwargs, reason) in enumerate(cases):
+        target = _write(tmp_path, data, f"r{k}.xlsx")
+        with pytest.raises(OfficeFileUnreadable) as refused:
+            open_workbook(target, mode="read", **kwargs)
+        assert refused.value.reason == reason, (k, str(refused.value))
+    assert OfficeFileUnreadable("x").reason == "invalid"
+    assert OfficeFileUnreadable("x", "nonsense").reason == "invalid"
+    assert set(OfficeFileUnreadable.REASONS) == {"invalid", "xls", "encrypted", "too_large",
+                                                 "too_many_cells"}
 
 
 def test_fuzz_the_error_mapping(tmp_path):
@@ -327,13 +728,11 @@ def test_fuzz_the_error_mapping(tmp_path):
     assert escaped == []
 
 
-def test_fuzz_the_cell_count():
-    """Generated sheet XML (prefixes, attributes, CDATA, styled empties, nested is/t) and
-    random chunk sizes. Oracle: the count does not depend on the split and is at least the
-    number of cell elements an XML parser finds (equal without CDATA)."""
-    from xml.etree import ElementTree
-
-    draws = int(os.environ.get("VAF_FUZZ_DRAWS", "500"))
+def test_fuzz_the_inspection(tmp_path):
+    """Generated sheet XML (prefixes, attributes, CDATA, styled empties, nested is/t, long
+    names). Oracle: the inspection's count is at least the cells openpyxl parses plus the
+    rows, and it raises only its own refusal or expat's error."""
+    draws = int(os.environ.get("VAF_FUZZ_DRAWS", "300"))
     rng = random.Random(514_004)
     ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
     failures = []
@@ -341,41 +740,40 @@ def test_fuzz_the_cell_count():
         prefix = rng.choice(["", "x", "ss", "q" * rng.randint(1, 120)])
         p = prefix + ":" if prefix else ""
         decl = f' xmlns:{prefix}="{ns}"' if prefix else f' xmlns="{ns}"'
-        cdata = False
         body = []
         for r in range(1, rng.randint(1, 12)):
             cells = []
             for c in range(rng.randint(0, 8)):
                 ref = f'r="{chr(65 + c)}{r}"'
                 pick = rng.randint(0, 4)
-                ws_ = rng.choice([" ", "\t", "\n", "  "])
+                gap = rng.choice([" ", "\t", "\n", "  "])
                 if pick == 0:
-                    cells.append(f"<{p}c{ws_}{ref}/>")
+                    cells.append(f"<{p}c{gap}{ref}/>")
                 elif pick == 1:
-                    cells.append(f"<{p}c{ws_}{ref} s=\"1\"><{p}v>{rng.random()}</{p}v></{p}c>")
+                    cells.append(f"<{p}c{gap}{ref} s=\"0\"><{p}v>{rng.random()}</{p}v></{p}c>")
                 elif pick == 2:
-                    cells.append(f'<{p}c{ws_}{ref} t="inlineStr"><{p}is><{p}t>a:c b</{p}t>'
+                    cells.append(f'<{p}c{gap}{ref} t="inlineStr"><{p}is><{p}t>a:c b</{p}t>'
                                  f"</{p}is></{p}c>")
                 elif pick == 3:
-                    cdata = True
-                    cells.append(f'<{p}c{ws_}{ref} t="inlineStr"><{p}is><{p}t><![CDATA[<c x>]]>'
+                    cells.append(f'<{p}c{gap}{ref} t="inlineStr"><{p}is><{p}t><![CDATA[<c x>]]>'
                                  f"</{p}t></{p}is></{p}c>")
                 else:
-                    cells.append(f"<{p}c{ws_}{ref}><{p}f>A1</{p}f></{p}c>")
+                    cells.append(f"<{p}c{gap}{ref}><{p}f>A1</{p}f></{p}c>")
             body.append(f'<{p}row r="{r}">' + "".join(cells) + f"</{p}row>")
         xml = (f"<{p}worksheet{decl}><{p}cols><{p}col min=\"1\" max=\"2\"/></{p}cols>"
                f"<{p}sheetData>" + "".join(body) + f"</{p}sheetData></{p}worksheet>").encode()
-        parsed = len(ElementTree.fromstring(xml).findall(f".//{{{ns}}}c"))
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w") as zf:
-            zf.writestr("xl/worksheets/sheet1.xml", xml)
-        with zipfile.ZipFile(buf) as zf:
-            counts = {_count_cells(zf, 10 ** 9, chunk=rng.randint(1, 200)) for _ in range(4)}
-            counts.add(_count_cells(zf, 10 ** 9))
-        if len(counts) != 1:
-            failures.append((draw, "split changed the count", counts))
-        elif min(counts) < parsed or (not cdata and min(counts) != parsed):
-            failures.append((draw, "count", min(counts), parsed))
+        target = tmp_path / f"fuzz{draw % 5}.xlsx"
+        target.write_bytes(rewrite(_small(), {SHEET1: lambda _, xml=xml: xml}))
+        parsed = len(open_workbook(target, mode="read").active._cells)
+        inspection = office_package._Inspection("read", 10 ** 9)
+        with zipfile.ZipFile(target) as zf:
+            try:
+                inspection.member(zf, zf.getinfo(SHEET1), rels=False)
+            except Exception as e:  # noqa: BLE001 - the oracle is the class
+                failures.append((draw, repr(e)[:120]))
+                continue
+        if inspection.cells < parsed + len(body):
+            failures.append((draw, inspection.cells, parsed, len(body)))
     assert failures == []
 
 
@@ -389,33 +787,50 @@ assert DEFUSEDXML is False, "the shipped state runs openpyxl without defusedxml"
 from vaf.core.office_package import OfficeFileUnreadable, open_workbook
 from vaf.core.workbook_model import read_workbook
 for path in sys.argv[2:]:
-    for opener in (lambda p: open_workbook(p, mode="read"), read_workbook):
+    for opener in (lambda p: open_workbook(p, mode="read"),
+                   lambda p: open_workbook(p, mode="stream"), read_workbook):
         try:
             result = opener(path)
         except OfficeFileUnreadable as e:
-            print("refused", path, type(e.__cause__).__name__)
+            print("refused", e.reason, path)
             continue
-        print("OPENED", path, repr(result))
+        if hasattr(result, "to_dict"):
+            print("OPENED", path, result.to_dict())
+        else:
+            print("OPENED", path, [[c.value for c in row] for row in result.active.iter_rows()])
 """
 
 
 def test_xml_entities_are_refused_in_the_shipped_state(tmp_path):
     """Shipped installs run openpyxl with DEFUSEDXML False (defusedxml is not in the lock).
-    An entity bomb and an external entity, in a worksheet and in sharedStrings, are
-    refused and the secret file is not read. This pins library behaviour, not a line of
-    ours: it turns red if a future openpyxl, lxml or expat resolves entities."""
+    The entities sit in text cells, where a resolved one would show: an entity bomb and an
+    external entity, in a worksheet and in sharedStrings, are refused before openpyxl sees
+    them, and the secret file is never read. The same files without the document type
+    open, so the refusal is the document type's. MUTATION: drop the document type
+    handler - red (a resolved or a below-limit entity would then reach the load)."""
     secret = tmp_path / "home-ab12cd34" / "secret.txt"
     secret.parent.mkdir()
     secret.write_text("SECRET-ab12cd34-token", encoding="utf-8")
-    base = with_shared_strings(_small())
     ext = external_entity(secret)
+    text_cell = (b'<c r="B1" t="inlineStr"><is><t>plain</t></is></c>', b"<v>2</v>")
+
+    def sheet_with(doctype, entity):
+        def edit(xml):
+            xml = xml.replace(b'<c r="B1" t="n"><v>2</v></c>', text_cell[0]
+                              ) if b'<c r="B1" t="n">' in xml else xml.replace(
+                b'<c r="B1"><v>2</v></c>', text_cell[0])
+            assert b"<t>plain</t>" in xml, xml[:400]
+            return doctype + xml.replace(b"<t>plain</t>", b"<t>" + entity + b"</t>")
+        return edit
+
     cases = {
-        "sheet_laughs.xlsx": rewrite(base, {SHEET1: lambda x: billion_laughs() + x.replace(
-            b"<v>2</v>", b"<v>&lol9;</v>")}),
-        "sheet_external.xlsx": rewrite(base, {SHEET1: lambda x: ext + x.replace(
-            b"<v>2</v>", b"<v>&ext;</v>")}),
+        "sheet_laughs.xlsx": rewrite(_small(), {SHEET1: sheet_with(billion_laughs(),
+                                                                   b"&lol9;")}),
+        "sheet_external.xlsx": rewrite(_small(), {SHEET1: sheet_with(ext, b"&ext;")}),
         "strings_laughs.xlsx": with_shared_strings(_small(), b"&lol9;", billion_laughs()),
         "strings_external.xlsx": with_shared_strings(_small(), b"&ext;", ext),
+        "plain_sheet.xlsx": rewrite(_small(), {SHEET1: sheet_with(b"", b"plain")}),
+        "plain_strings.xlsx": with_shared_strings(_small(), b"plain"),
     }
     paths = []
     for name, data in cases.items():
@@ -426,9 +841,11 @@ def test_xml_entities_are_refused_in_the_shipped_state(tmp_path):
     proc = subprocess.run([sys.executable, "-c", _ENTITY_PROBE, str(REPO), *paths],
                           capture_output=True, text=True, timeout=120, env=env)
     assert proc.returncode == 0, proc.stderr[-2000:]
-    assert "OPENED" not in proc.stdout, proc.stdout
-    assert sum(line.startswith("refused ") for line in proc.stdout.splitlines()) == 8, (
-        proc.stdout)
+    lines = proc.stdout.splitlines()
+    refused = [line for line in lines if line.startswith("refused ")]
+    opened = [line for line in lines if line.startswith("OPENED ")]
+    assert len(refused) == 12 and all(line.split()[1] == "invalid" for line in refused), lines
+    assert len(opened) == 6 and all("plain" in line for line in opened), lines
     assert "SECRET-ab12cd34" not in proc.stdout + proc.stderr
 
 
@@ -531,7 +948,9 @@ def test_loss_report_over_cell_cap_is_too_large(tmp_path, monkeypatch):
 
     target = _write(tmp_path, _small())
     assert "too_large" not in _office_loss_report(target)
-    monkeypatch.setattr(office_package, "_count_cells", lambda zf, limit, **kw: limit + 1)
+    def refused(*_args):
+        raise office_package._Refused("too large to open here (over 1 cells)", "too_many_cells")
+    monkeypatch.setattr(office_package, "_inspect", refused)
     assert _office_loss_report(target) == ["too_large"]
     broken = _write(tmp_path, b"plain text", "broken.xlsx")
     assert _office_loss_report(broken) == ["unreadable"]

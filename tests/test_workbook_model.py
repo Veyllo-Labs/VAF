@@ -19,6 +19,7 @@ openpyxl = pytest.importorskip("openpyxl")
 from openpyxl.styles import Font, PatternFill  # noqa: E402
 from openpyxl.styles.colors import Color  # noqa: E402
 
+from vaf.core.office_package import OfficeFileUnreadable  # noqa: E402
 from vaf.core.workbook_model import WINDOW_MAX_CELLS, read_workbook  # noqa: E402
 
 
@@ -160,6 +161,23 @@ def test_the_window_cap_is_rows_times_columns():
     assert _sheet_window_bounds(1, 1, 500, 50) == (1, 1, 500, 50)
     assert _sheet_window_bounds(1, 1, 5000, 200) == (1, 1, 250, 200)
     assert _sheet_window_bounds(0, -3, 0, 0) == (1, 1, 1, 1)
+    # The columns the sheet uses, not the ones asked for: 10 used, 200 asked.
+    assert _sheet_window_bounds(1, 1, 500, 200, used_cols=10) == (1, 1, 500, 200)
+    assert _sheet_window_bounds(1, 1, 5000, 200, used_cols=10) == (1, 1, 5000, 200)
+    assert _sheet_window_bounds(1, 195, 5000, 200, used_cols=200) == (1, 195, 5000, 200)
+
+
+def test_a_narrow_sheet_keeps_its_rows(tmp_path):
+    """A 10-column sheet asked for 500 x 200 returns 500 rows: the cap counts the columns
+    really shown. MUTATION: clip rows by the requested columns - red (250 rows)."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    for r in range(1, 601):
+        for c in range(1, 11):
+            ws.cell(row=r, column=c, value=r)
+    model = read_workbook(_write(tmp_path, saved(wb)), max_rows=500, max_cols=200)
+    assert (model.sheet.first_row, model.sheet.last_row) == (1, 500)
+    assert model.sheet.last_col == 10 and model.sheet.truncated
 
 
 def test_merges_intersecting_window(tmp_path):
@@ -214,6 +232,90 @@ def test_values_of_every_kind(tmp_path):
     assert (cells["A5"].kind, cells["A5"].align) == ("text", "left")
 
 
+def _pane(xml: bytes) -> bytes:
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = 1
+    wb.active.freeze_panes = "B4"
+    return rewrite(saved(wb), {SHEET1: lambda x: x.replace(
+        x[x.index(b"<pane"):x.index(b"/>", x.index(b"<pane")) + 2], xml, 1)})
+
+
+@pytest.mark.parametrize("pane, frozen", [
+    (b'<pane xSplit="1" ySplit="3" topLeftCell="B4" activePane="bottomRight" state="frozen"/>',
+     (3, 1)),
+    (b'<pane xSplit="1" ySplit="3" topLeftCell="B40" activePane="bottomRight" '
+     b'state="frozen"/>', (3, 1)),
+    (b'<pane ySplit="2" topLeftCell="A9" activePane="bottomLeft" state="frozenSplit"/>', (2, 0)),
+    (b'<pane xSplit="2000" ySplit="3000" topLeftCell="C9" activePane="bottomRight" '
+     b'state="split"/>', (0, 0)),
+])
+def test_frozen_counts_from_xsplit_and_ysplit(tmp_path, pane, frozen):
+    """The pane's top-left cell is where the lower pane was scrolled to; the split says what
+    is frozen, and only a frozen pane freezes. MUTATION: read freeze_panes (the top-left
+    cell) - red."""
+    model = read_workbook(_write(tmp_path, _pane(pane)))
+    assert (model.sheet.frozen_rows, model.sheet.frozen_cols) == frozen
+
+
+def test_a_cached_value_that_does_not_parse_is_refused_in_own_words(tmp_path):
+    """The full load keeps the formula; the read-only pass parses the cached value while it
+    iterates and fails there. MUTATION: drop the mapping around the window - red (a raw
+    ValueError)."""
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = 2
+    wb.active["B1"] = "=A1*2"
+    data = cache_value(saved(wb), "B1", "not-a-number")
+    with pytest.raises(OfficeFileUnreadable) as refused:
+        read_workbook(_write(tmp_path, data))
+    assert str(refused.value) == "not a valid Excel file" and refused.value.reason == "invalid"
+
+
+def test_the_screenshot_fixture_in_german_and_english(tmp_path):
+    """The display follows the locale the caller passes; en when none. MUTATION: ignore the
+    locale - red."""
+    target = _write(tmp_path, _cash_book())
+    shown = {}
+    for locale in (None, "en", "de", "de-DE"):
+        model = read_workbook(target, locale=locale)
+        shown[locale] = (model.locale, _cells(model)["B4"].display, _cells(model)["B6"].display)
+        assert [w.code for w in model.warnings] == []
+    assert shown[None] == shown["en"] == ("en", "1,798.25 €", "1,798.25 €")
+    assert shown["de"] == shown["de-DE"] == ("de", "1.798,25 €", "1.798,25 €")
+
+
+def test_a_builtin_date_follows_the_locale(tmp_path):
+    """Built-in id 14 has no code in the file: the reader's locale decides its order.
+    MUTATION: render the code openpyxl reports (mm-dd-yy) as it is - red."""
+    import datetime as dt
+
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = dt.datetime(2026, 3, 1)
+    wb.active["A1"].number_format = "mm-dd-yy"
+    wb.active["A2"] = dt.datetime(2026, 3, 1)
+    wb.active["A2"].number_format = "d-mmm-yy"
+    target = _write(tmp_path, saved(wb))
+    expected = {"en": ("3/1/2026", "1-Mar-26"), "de": ("01.03.2026", "01. Mär 26"),
+                "ja": ("2026/03/01", "01-3月-26"), "zh": ("2026-3-1", "1-3月-26")}
+    for locale, (short, medium) in expected.items():
+        cells = _cells(read_workbook(target, locale=locale))
+        assert (cells["A1"].display, cells["A2"].display) == (short, medium), locale
+
+
+def test_unknown_locales_are_reported_not_guessed(tmp_path):
+    """MUTATION: drop either warning - red."""
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = 1798.25
+    wb.active["A1"].number_format = "[$-807]#,##0.00"
+    target = _write(tmp_path, saved(wb))
+    model = read_workbook(target, locale="de")
+    assert _cells(model)["A1"].display == "1.798,25"
+    assert [(w.code, w.sheet) for w in model.warnings] == [("unknown_locale", "Sheet")]
+    assert "807" in model.warnings[0].message
+    caller = read_workbook(target, locale="fr")
+    assert caller.locale == "en"
+    assert [w.code for w in caller.warnings] == ["unknown_locale", "unknown_locale"]
+
+
 def test_sheets_by_name_index_and_unknown(tmp_path):
     target = _write(tmp_path, _cash_book())
     assert read_workbook(target, sheet="March").sheet.name == "March"
@@ -239,7 +341,8 @@ _DRAWING_SHAPE = (b'<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawi
 # code -> parts added to an otherwise plain package (left unreferenced: the warning is about
 # what the package holds, and openpyxl ignores a part nothing points at).
 _PART_CASES = {
-    "charts": {"xl/charts/chart1.xml": b"<c:chartSpace/>"},
+    "charts": {"xl/charts/chart1.xml": b'<c:chartSpace xmlns:c="http://schemas.'
+                                       b'openxmlformats.org/drawingml/2006/chart"/>'},
     "images": {"xl/media/image1.png": b"\x89PNG\r\n"},
     "shapes": {"xl/drawings/drawing1.xml": _DRAWING_SHAPE},
     "macros": {"xl/vbaProject.bin": b"\xd0\xcf\x11\xe0"},

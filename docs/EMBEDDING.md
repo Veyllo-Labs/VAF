@@ -1084,14 +1084,16 @@ file (`max_bytes`), at most 128 MB unpacked (`max_unpacked_bytes`) with no part 
 most 500,000 cells, rows (each counting twice) and merged or linked range cells
 (`max_cells`), and in every mode at most 1,000,000 shared strings, 1,500,000 values,
 formulas and texts (the runs and formats of rich text among them, which openpyxl flattens
-to plain text), and 100,000 other entries (styles, names, rules, comments). Every tag
-counts, at any depth, and a part counts once per time openpyxl's load opens it, as
-openpyxl's own discovery finds the parts, so a sheet named twice counts twice. A document
-type (no entity is expanded), XML in an encoding other than UTF-8 and a row past Excel's
-16,384 columns are refused; Excel writes none of them. A child that openpyxl builds
-whatever its name (each child of `fonts`, `sheets`, `commentList` and the other containers
-of openpyxl's object model, and of a row) costs what openpyxl builds of it, and a row or
-one cell's text of more than 100,000 tags is refused as too large. In `stream`
+to plain text), 100,000 other entries (styles, names, rules, comments) and 1,000,000
+attributes. Every token counts, at any depth (tags, attributes, namespace declarations, XML
+comments and processing instructions), and a part counts once per time openpyxl's load
+opens it, as openpyxl's own discovery finds the parts, so a sheet named twice counts
+twice. A document type (no entity is expanded), XML in an encoding other than UTF-8 and a
+row past Excel's 16,384 columns are refused; Excel writes none of them. A child that
+openpyxl builds whatever its name (each child of `fonts`, `sheets`, `commentList` and the
+other containers of openpyxl's object model, and of a row) costs what openpyxl builds of
+it. A row or one cell's text of more than 200,000 parts (tags, attributes and comments
+below it), and a single tag of over 1 MB, are refused as too large. In `stream`
 mode the shared strings and styles are still read whole, within their caps; only the sheet
 itself is streamed.
 

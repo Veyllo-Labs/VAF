@@ -5,6 +5,7 @@
 package caps before openpyxl, the modes, its own words for every failure, and the four
 readers that used to hand-roll an uncapped openpyxl load."""
 import ast
+import base64
 import datetime as dt
 import io
 import os
@@ -622,6 +623,13 @@ _CONTAINER_SHAPES = {
         b'openxmlformats.org/package/2006/relationships">' + b"".join(
             b'<v Id="x%d" Type="x" Target="a%d.xml"/>' % (k, k) for k in range(n))
         + b"</Relationships>"}), 3, 1),
+    # lxml keeps a comment and a processing instruction in the tree of a part openpyxl
+    # parses whole, and a container builds an object of each (1,000,000 comments in
+    # <fonts>: 1,000,002 fonts, 491 MB); outside a container each is still a node.
+    "font_from_a_comment": (lambda n: _fonts(b"<!--x-->" * n), 3, 1),
+    "font_from_an_instruction": (lambda n: _fonts(b"<?a x?>" * n), 3, 1),
+    "comment_outside_a_container": (lambda n: rewrite(_small(), {"xl/styles.xml": replace(
+        b"</styleSheet>", b"<!--x-->" * n + b"</styleSheet>")}), 3, 1),
 }
 
 
@@ -638,6 +646,117 @@ def test_a_container_charges_every_child_whatever_its_name(shape):
     base = _totals(build(0))
     grown = _totals(build(40))
     assert grown[budget] - base[budget] >= 40 * units, (base, grown)
+
+
+def test_every_attribute_and_namespace_declaration_costs_one(tmp_path, monkeypatch):
+    """An attribute costs openpyxl about 230 bytes in a part it parses whole (200,000 tags of
+    15 attributes: 683 MB; 10,000 tags of 600 namespace declarations: 986 MB), so every one
+    counts, with no allowance per tag. MUTATION: charge no attributes, or no namespace
+    declarations - red."""
+    def tags(attribute: bytes, n: int) -> bytes:
+        return rewrite(_small(), {"xl/styles.xml": replace(b"</styleSheet>", b"".join(
+            b"<x" + b"".join(attribute % (k, k) for k in range(30)) + b"/>"
+            for _ in range(n)) + b"</styleSheet>")})
+    for attribute in (b' a%d="%d"', b' xmlns:p%d="u%d"'):
+        base, grown = _totals(tags(attribute, 0)), _totals(tags(attribute, 40))
+        assert grown.attributes - base.attributes == 40 * 30, (base, grown)
+        monkeypatch.setattr(office_package, "XLSX_MAX_ATTRIBUTES", base.attributes + 1_000)
+        for mode in ("stream", "read"):
+            with pytest.raises(OfficeFileUnreadable, match="attributes") as refused:
+                open_workbook(_write(tmp_path, tags(attribute, 40)), mode=mode)
+            assert refused.value.reason == "too_large"
+        monkeypatch.undo()
+
+
+def _random_text(size: int) -> bytes:
+    """Text that does not compress, so the ratio cap stays out of the way."""
+    return base64.b64encode(random.Random(size).randbytes(size * 3 // 4))
+
+
+@pytest.mark.parametrize("token", ["tag", "attribute_value", "comment", "instruction"])
+def test_one_token_over_a_megabyte_is_refused_before_it_is_built(tmp_path, token):
+    """expat builds a tag's attributes all at once, so one tag of 12 million of them ran out
+    of memory inside the inspection itself. A member is refused once more than 1 MB passed
+    without a token completing. MUTATION: drop the byte check - red."""
+    payload = {
+        "tag": b"<x" + b"".join(b' a%d="%d"' % (k, k) for k in range(250_000)) + b"/>",
+        "attribute_value": b'<x a="' + _random_text(2 << 20) + b'"/>',
+        "comment": b"<!--" + _random_text(2 << 20) + b"-->",
+        "instruction": b"<?a " + _random_text(2 << 20) + b"?>",
+    }[token]
+    data = rewrite(_small(), {"xl/styles.xml": replace(b"</styleSheet>",
+                                                       payload + b"</styleSheet>")})
+    target = _write(tmp_path, data)
+    start = time.perf_counter()
+    with pytest.raises(OfficeFileUnreadable, match="one tag of over 1 MB") as refused:
+        open_workbook(target, mode="stream")
+    assert refused.value.reason == "too_large"
+    assert time.perf_counter() - start < 5.0
+
+
+def test_a_long_text_is_no_long_token(tmp_path):
+    """Text arrives in pieces, so a text of 2 MB in a cell (Excel keeps up to 32,767
+    characters there) is no token of 2 MB. MUTATION: leave text unreported - red."""
+    data = with_shared_strings(_small(), _random_text(2 << 20))
+    for mode in ("stream", "read"):
+        workbook = open_workbook(_write(tmp_path, data), mode=mode)
+        assert len(workbook.active["A1"].value) == 2 << 20
+
+
+# Every handler pyexpat offers and what the inspection does with it. A handler a new Python
+# adds fails the guard below until it is placed here.
+_EXPAT_HANDLERS = {
+    "StartElementHandler": ("set", "a tag, charged by what openpyxl builds of it, with its "
+                                   "attributes"),
+    "EndElementHandler": ("set", "closes the open element"),
+    "StartNamespaceDeclHandler": ("set", "a namespace declaration, charged as an attribute"),
+    "CommentHandler": ("set", "lxml keeps a comment in a part openpyxl parses whole"),
+    "ProcessingInstructionHandler": ("set", "kept like a comment"),
+    "CharacterDataHandler": ("set", "text costs its bytes, which the unpacked cap bounds; it "
+                                    "marks progress, so a long text is no long token"),
+    "XmlDeclHandler": ("set", "refuses an encoding other than UTF-8"),
+    "StartDoctypeDeclHandler": ("refused", "a document type declares entities"),
+    "EndDoctypeDeclHandler": ("refused", "part of a document type"),
+    "EntityDeclHandler": ("refused", "an entity, which openpyxl would expand"),
+    "UnparsedEntityDeclHandler": ("refused", "part of a document type"),
+    "NotationDeclHandler": ("refused", "part of a document type"),
+    "ElementDeclHandler": ("refused", "part of a document type"),
+    "AttlistDeclHandler": ("refused", "part of a document type"),
+    "ExternalEntityRefHandler": ("refused", "a reference to an outside entity"),
+    "SkippedEntityHandler": ("refused", "a reference to an entity no one declared here"),
+    "NotStandaloneHandler": ("refused", "a document that depends on an outside declaration"),
+    "EndNamespaceDeclHandler": ("ignored", "the end of a declaration charged at its start"),
+    "StartCdataSectionHandler": ("ignored", "a section's text arrives as character data"),
+    "EndCdataSectionHandler": ("ignored", "a section's text arrives as character data"),
+    "DefaultHandler": ("ignored", "receives only what no handler above takes: white space "
+                                  "outside the root, which the byte check bounds"),
+}
+
+
+def test_every_expat_handler_is_accounted_for(monkeypatch):
+    """Each token class pyexpat reports is charged, refused or ignored for a stated reason,
+    and a handler a new Python adds fails this test. MUTATION: leave the comments, the
+    namespace declarations or a document type handler unset - red."""
+    made = []
+    real = office_package.expat.ParserCreate
+
+    def keep(*args, **kwargs):
+        made.append(real(*args, **kwargs))
+        return made[-1]
+    monkeypatch.setattr(office_package.expat, "ParserCreate", keep)
+    _totals(_small())
+    parser = made[0]
+    offered = {name for name in dir(parser) if name.endswith("Handler")}
+    assert offered == set(_EXPAT_HANDLERS)
+    for name, (use, _reason) in _EXPAT_HANDLERS.items():
+        handler = getattr(parser, name)
+        if use == "ignored":
+            assert handler is None, name
+        elif use == "refused":
+            with pytest.raises(office_package._Refused, match="not a valid"):
+                handler()
+        else:
+            assert handler is not None and handler.__name__ != "invalid", name
 
 
 def test_an_honest_child_costs_once():
@@ -737,17 +856,21 @@ def test_runs_count_as_values(tmp_path, monkeypatch):
 
 def test_a_row_or_a_text_is_held_to_its_own_cap(tmp_path, monkeypatch):
     """openpyxl builds a row and a text whole before it reads them (one row of 1.4 million
-    tags cost 604 MB, 802 MB streamed), so each holds at most _MAX_HELD_TAGS tags; the count
-    starts again for the next. MUTATION: drop the cap, keep counting across rows and texts,
-    or hold only texts - red."""
-    monkeypatch.setattr(office_package, "_MAX_HELD_TAGS", 200)
+    tags cost 604 MB, 802 MB streamed), so each holds at most _MAX_HELD_TOKENS tokens; the
+    count starts again for the next. MUTATION: drop the cap, keep counting across rows and
+    texts, or hold only texts - red."""
+    monkeypatch.setattr(office_package, "_MAX_HELD_TOKENS", 200)
     run = b"<r><rPr><b/></rPr><t>a</t></r>"
     shared = rewrite(with_shared_strings(_small()), {"xl/sharedStrings.xml": replace(
         b"<si><t>hello</t></si>", b"<si>" + run * 60 + b"</si>")})
     inline = _sheet_body(b'<row r="1"><c r="A1" t="inlineStr"><is>' + run * 60
                          + b"</is></c></row>")
     row = _sheet_body(b'<row r="1">' + b"<c><v>1</v></c>" * 120 + b"</row>")
-    for name, data in (("shared", shared), ("inline", inline), ("row", row)):
+    # One cell of 250 attributes: one tag, 251 tokens.
+    attributes = _sheet_body(b'<row r="1"><c' + b"".join(b' a%d="1"' % k for k in range(250))
+                             + b"/></row>")
+    for name, data in (("shared", shared), ("inline", inline), ("row", row),
+                       ("attributes", attributes)):
         target = _write(tmp_path, data, f"{name}.xlsx")
         for mode in ("stream", "read"):
             with pytest.raises(OfficeFileUnreadable, match="has over 200 parts") as refused:
@@ -1403,12 +1526,19 @@ if sys.argv[3] == "build":
     except OfficeFileUnreadable as e:
         print("rows once:", e.reason)
 else:
-    # The Python allocations of the load alone, in a process that built nothing: the
-    # process's own maximum resident size starts at its parent's on Linux, so it cannot
-    # tell a load inside a large test run.
+    # The Python allocations of the load alone, in a process that built nothing, and on
+    # Linux the peak resident size of this process's own memory (VmHWM; ru_maxrss starts
+    # at the parent's), which also holds what lxml allocates outside Python.
     tracemalloc.start()
     workbook = open_workbook(sys.argv[2], mode="read", max_cells=cells)
     print("peak_mb", tracemalloc.get_traced_memory()[1] / (1024 * 1024))
+    try:
+        with open("/proc/self/status") as status:
+            for line in status:
+                if line.startswith("VmHWM:"):
+                    print("rss_mb", int(line.split()[1]) / 1024)
+    except OSError:
+        pass
 """
 
 
@@ -1416,10 +1546,11 @@ def test_a_file_at_every_cap_stays_bounded(tmp_path):
     """Every cap at once, at a tenth of each: rows with a height (the heaviest unit, counted
     twice), styles and shared strings, loaded in the styled mode in a process of its own.
     At a tenth the peak of Python allocations is 100 MB (the package's fixed share
-    included), and the guard holds it under 130 MB. At full size, with drawn content so no
-    ratio refuses it, the composition measured 600 MB resident, and 769 MB with the values
-    spent in the style sheet (docs/documents/EXCEL_WORKBOOK.md). The same rows counted
-    once must be refused. MUTATION: count a row once - red."""
+    included) and the peak resident size 119 MB, lxml's memory included; the guard holds
+    them under 130 MB and, where Linux reports it, 160 MB. At full size, with drawn content
+    so no ratio refuses it, the costliest composition measured 887 MB resident
+    (docs/documents/EXCEL_WORKBOOK.md). The same rows counted once must be refused.
+    MUTATION: count a row once - red."""
     def probe(step):
         proc = subprocess.run([sys.executable, "-c", _ALL_CAPS_PROBE, str(REPO),
                                str(tmp_path / "caps.xlsx"), step],
@@ -1429,70 +1560,107 @@ def test_a_file_at_every_cap_stays_bounded(tmp_path):
         return proc.stdout
     assert "rows once: too_many_cells" in probe("build")
     out = probe("load")
-    peak = float(out.split("peak_mb")[1])
+    peak = float(out.split("peak_mb")[1].split()[0])
     assert 0 < peak < 130, out
+    if "rss_mb" in out:
+        assert 0 < float(out.split("rss_mb")[1]) < 160, out
+
+
+_WHOLE = 18_278 * 1_048_576
 
 
 @pytest.mark.parametrize("ref, area", [
     ("B2", 1), ("A1:CV20000", 2_000_000), ("$A$1:$B$2", 4), ("A:A", 1_048_576),
-    ("1:3", 3 * 16_384), ("A1:XFD1048576", 16_384 * 1_048_576), ("A1:CV0", 200),
+    ("1:3", 3 * 18_278), ("A1:XFD1048576", 16_384 * 1_048_576),
+    # A bound of 0 is the sheet's extent, as Worksheet.iter_rows reads it.
+    ("A1:CV0", 100 * 1_048_576), ("A0:B5", 10),
+    # Columns past XFD up to ZZZ are built; nothing is clamped.
+    ("A1:ZZZ30", 18_278 * 30), ("A1:A99999999", 99_999_999),
     # Leading zeros and long row numbers read as openpyxl reads them, not as one cell.
     ("A1:CV00000010000", 1_000_000), ("A1:XFD0001048576", 16_384 * 1_048_576),
-    ("A1:f01048576", 6 * 1_048_576), ("B2:A1", 4), ("A1:A99999999", 1_048_576),
+    ("A1:f01048576", 6 * 1_048_576), ("B2:A1", 4),
     # What openpyxl does not read as one range counts as the whole sheet.
-    ("nonsense", 16_384 * 1_048_576), ("A1:B2 C3", 16_384 * 1_048_576),
-    ("", 16_384 * 1_048_576),
+    ("nonsense", _WHOLE), ("A1:B2 C3", _WHOLE), ("", _WHOLE),
 ])
 def test_the_area_of_a_reference(ref, area):
-    """MUTATION: read a row of at most seven digits, or count what does not parse as one
-    cell - red."""
+    """MUTATION: read a row of at most seven digits, count what does not parse as one cell,
+    read a bound of 0 as row 0, or clamp the columns to XFD - red."""
     assert office_package._area(ref) == area
 
 
+def test_a_bound_of_zero_is_the_sheets_extent(tmp_path):
+    """openpyxl reads a bound of 0 as the sheet's extent: a comment over "A1:CV0" on a sheet
+    whose last cell is in row 1,000 built 100,000 cells where 200 were counted. MUTATION:
+    read the 0 as row 0 - red."""
+    from openpyxl.comments import Comment
+    wb = openpyxl.Workbook()
+    wb.active["B1000"] = 2
+    wb.active["D1"].comment = Comment("note", "Alice")
+    data = rewrite(saved(wb), {"xl/comments/comment1.xml": replace(b'ref="D1"',
+                                                                   b'ref="A1:CV0"')})
+    with pytest.raises(OfficeFileUnreadable) as refused:
+        open_workbook(_write(tmp_path, data), mode="read", max_cells=50_000)
+    assert refused.value.reason == "too_many_cells"
+
+
 def test_fuzz_the_area():
-    """Drawn references (case, $, leading zeros, long digits, missing corners, junk).
-    Oracle: openpyxl itself. A reference ``range_boundaries`` refuses counts as the whole
-    sheet; one it reads counts at least the cells of its bounds, clamped to the sheet; and
-    a small one at least the cells a worksheet makes of ``ws[ref]``."""
+    """Drawn references (case, $, leading zeros, long digits, a bound of 0, columns up to ZZZ
+    and past it, missing corners, junk). Oracle: openpyxl itself, apart from the code under
+    test. A reference ``range_boundaries`` refuses counts as the whole sheet. Any other
+    counted small is held against what openpyxl builds of it on a sparse sheet whose last
+    cell is drawn: the cells ``ws[ref]`` makes, and the positions a merge of it fills
+    (``CellRange``)."""
     from openpyxl.utils.cell import range_boundaries
+    from openpyxl.worksheet.cell_range import CellRange
     from openpyxl.worksheet.worksheet import Worksheet
 
     draws = int(os.environ.get("VAF_FUZZ_DRAWS", "3000"))
     rng = random.Random(int(os.environ.get("VAF_FUZZ_SEED", "514006")))
-    whole = 16_384 * 1_048_576
-    sheet = openpyxl.Workbook().active
+    book = openpyxl.Workbook()
 
     def corner() -> str:
-        col = "".join(rng.choice("ABCXYZabcxyz") for _ in range(rng.randint(0, 4)))
-        row = "0" * rng.choice([0, 0, 1, 5, 12]) + str(rng.choice(
-            [1, 2, 9, 10, 99, 100, 1_048_576, 1_048_577, rng.randint(0, 10 ** 9)]))
-        return (rng.choice(["", "$"]) + col + rng.choice(["", "$"])
-                + (row if rng.random() < 0.9 else ""))
+        col = rng.choice(["", "", "A", "C", "CV", "XFD", "XFE", "ZZZ", "zz", "AAAA",
+                          "".join(rng.choice("ABCXYZabcxyz") for _ in range(rng.randint(1, 3)))])
+        row = rng.choice(["", "0", "00", "1", "2", "3", "99", "1048576", "1048577",
+                          "0" * rng.randint(1, 12) + str(rng.randint(1, 3000)),
+                          str(rng.randint(0, 10 ** 9))])
+        return rng.choice(["", "$"]) + col + rng.choice(["", "$"]) + row
+
+    def cells(found) -> int:
+        return sum(cells(item) for item in found) if isinstance(found, tuple) else 1
+
     failures = []
+    checked = 0
     for draw in range(draws):
         ref = corner() + (":" + corner() if rng.random() < 0.7 else "")
         if rng.random() < 0.05:
             ref = rng.choice([" ", "!", "::", "A1 ", "Sheet!"]) + ref
         counted = office_package._area(ref)
         try:
-            min_col, min_row, max_col, max_row = range_boundaries(ref)
+            range_boundaries(ref)
         except ValueError:
-            if counted != whole:
+            if counted != _WHOLE:
                 failures.append((draw, ref, counted))
             continue
-        cols = min(abs((max_col or 16_384) - (min_col or 1)) + 1, 16_384)
-        rows = min(abs((max_row or 1_048_576) - (min_row or 1)) + 1, 1_048_576)
-        if counted < cols * rows:
-            failures.append((draw, ref, counted, cols * rows))
-        elif None not in (min_col, min_row, max_col, max_row) and cols * rows <= 2_000:
-            try:
-                cells = Worksheet(sheet.parent)[ref]
-            except ValueError:  # a row past the sheet: openpyxl refuses it itself
-                continue
-            made = sum(len(row) for row in cells) if isinstance(cells, tuple) else 1
-            if counted < made:
-                failures.append((draw, ref, counted, made))
+        if counted > 5_000:
+            continue
+        sheet = Worksheet(book)
+        sheet.cell(row=rng.randint(1, 3_000), column=rng.randint(1, 60), value=1)
+        made = 0
+        try:
+            made = cells(sheet[ref])
+        except (ValueError, IndexError):
+            pass
+        try:
+            size = CellRange(ref).size
+            made = max(made, size["rows"] * size["columns"])
+        except (ValueError, TypeError):
+            pass
+        checked += 1
+        if counted < made:
+            failures.append((draw, ref, counted, made))
     assert failures == [], failures[:5]
+    assert checked > draws // 20
 
 
 # ---- AC 4: its own words ------------------------------------------------------------------
@@ -1649,8 +1817,9 @@ def test_fuzz_the_error_mapping(tmp_path):
 
 def test_fuzz_the_inspection(tmp_path):
     """Generated sheet XML (prefixes, attributes, CDATA, styled empties, nested is/t, long
-    names). Oracle: the inspection's count is at least the cells openpyxl parses plus the
-    rows, and it raises only its own refusal or expat's error."""
+    names, comments and processing instructions between and inside cells). Oracle: the
+    inspection's count is at least the cells openpyxl parses plus the rows, and it raises
+    only its own refusal or expat's error."""
     draws = int(os.environ.get("VAF_FUZZ_DRAWS", "300"))
     rng = random.Random(514_004)
     ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -1678,6 +1847,11 @@ def test_fuzz_the_inspection(tmp_path):
                                  f"</{p}t></{p}is></{p}c>")
                 else:
                     cells.append(f"<{p}c{gap}{ref}><{p}f>A1</{p}f></{p}c>")
+                if rng.random() < 0.2:
+                    # A comment or an instruction between cells or inside one.
+                    other = rng.choice(["<!--c-->", "<?a b?>", "<!-- <c/> -->"])
+                    cells[-1] = rng.choice([other + cells[-1],
+                                            cells[-1].replace(">", ">" + other, 1)])
             body.append(f'<{p}row r="{r}">' + "".join(cells) + f"</{p}row>")
         xml = (f"<{p}worksheet{decl}><{p}cols><{p}col min=\"1\" max=\"2\"/></{p}cols>"
                f"<{p}sheetData>" + "".join(body) + f"</{p}sheetData></{p}worksheet>").encode()

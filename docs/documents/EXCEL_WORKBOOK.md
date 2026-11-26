@@ -47,7 +47,7 @@ The file is opened from its bytes, never from its path: openpyxl's errors then n
    member is read; one is parsed as XML when its first byte after an optional byte order
    mark and white space is `<`, and a member that is not XML that way (a picture, a printer
    setting, an OLE2 container) is one expat and openpyxl cannot parse either. It is linear
-   (about 1.6 microseconds per tag, 1.6 s at the cell cap) and:
+   (about 2 microseconds per tag, 2 s at the cell cap) and:
    - refuses a document type in any member, so no entity is declared and none is
      expanded (also below expat's own amplification limit, where a 7.6 KB file built a
      120 MB string), and XML in any encoding but UTF-8: a byte order mark, or a NUL in the
@@ -57,26 +57,48 @@ The file is opened from its bytes, never from its path: openpyxl's errors then n
    - refuses a row of more than 16,384 children, Excel's column count: openpyxl's worksheet
      reader makes a cell of every child of a row, whatever its name (one row of 2,000,000
      cells cost 665 MB in the streamed mode, which builds a whole row at once);
-   - refuses a row, a shared string or an inline string with more than 100,000 tags below
-     it. openpyxl builds each of them whole before it reads it, a row at about 400 bytes a
-     tag with an attribute (one row of 1.4 million tags cost 604 MB, 802 MB streamed) and a
-     text at up to 470 bytes a tag (a run of one colour). At the cap one row costs about
-     35 MB more than the load around it. An honest row of 16,384 cells with a formula each
-     is 49,000 tags, and a text has room for 11,000 runs of full format where Excel keeps at
-     most 32,767 characters in a cell;
-   - charges every start tag, at any depth, by what openpyxl builds of it. Some elements
-     build their children whatever the children's names: each `NestedSequence` field of
-     openpyxl's object model (`fonts`, `fills`, `dxfs`, `sheets`, `pivotCaches`,
-     `commentList`, `tableColumns` and the others, 50 in openpyxl 3.1, read from openpyxl's
-     own descriptors, so a new one counts with no change in VAF), a `row`, and the root of a
-     relationships part. A child of such a container costs what the container builds of it:
-     a cell under a `row`, a whole worksheet (30 entries, about 14 KB) under `sheets`, the
-     cells of its `ref` under `commentList`, one entry elsewhere. Under another name than
-     the one the container expects it also costs what its own name costs, because the
-     worksheet reader dispatches some names (a merge list, a formatting list, a row) at any
-     depth. Charged by their names alone, 300,000 `<v>` fonts opened with 213 MB, one
-     `<v ref="A1:CV10000">` in a comment list built 1,000,000 cells, and 5,000 `<v>` sheet
-     entries opened 5,001 worksheets where 5,000 `<sheet>` entries were refused;
+   - accounts for every token expat reports: a start tag, each attribute, each namespace
+     declaration, a comment, a processing instruction, text and an end tag; the handlers of
+     a document type refuse. A test enumerates every handler pyexpat offers and fails for
+     one that is neither set, refused nor ignored for a stated reason, so a new token class
+     cannot pass unseen;
+   - refuses a member once more than 1 MB passed without a token completing: expat builds
+     a tag's attributes all at once, and one tag of 12 million attributes ran out of memory
+     inside the inspection itself (2 million cost 626 MB in openpyxl). Text reports as it
+     goes, so a long text is no long token; the longest stretch in an honest workbook was
+     608 bytes, and the largest tag that passes (85,000 attributes) costs 89 MB;
+   - refuses a row, a shared string or an inline string with more than 200,000 tokens
+     below it (tags, attributes, comments). openpyxl builds each of them whole before it
+     reads it (one row of 1.4 million tags cost 604 MB, 802 MB streamed). At the cap one
+     costs at most 108 MB resident in all (runs of one colour), against 50 MB for the load
+     around it. An honest row of 16,384 cells with a shared formula each is 131,000 tokens,
+     and a text has room for 14,000 runs of full format where Excel keeps at most 32,767
+     characters in a cell;
+   - charges every tag, comment and processing instruction, at any depth, by what openpyxl
+     builds of it. Some elements build their children whatever the children's names: each
+     `NestedSequence` field of openpyxl's object model (`fonts`, `fills`, `dxfs`, `sheets`,
+     `pivotCaches`, `commentList`, `tableColumns` and the others, 50 in openpyxl 3.1, read
+     from openpyxl's own descriptors, so a new one counts with no change in VAF), a `row`,
+     and the root of a relationships part. A child of such a container costs what the
+     container builds of it: a cell under a `row`, a whole worksheet (30 entries, about
+     14 KB) under `sheets`, the cells of its `ref` under `commentList`, one entry
+     elsewhere. Under another name than the one the container expects it also costs what
+     its own name costs, because the worksheet reader dispatches some names (a merge list, a
+     formatting list, a row) at any depth. Charged by their names alone, 300,000 `<v>` fonts
+     opened with 213 MB, one `<v ref="A1:CV10000">` in a comment list built 1,000,000 cells,
+     and 5,000 `<v>` sheet entries opened 5,001 worksheets where 5,000 `<sheet>` entries
+     were refused. A comment or a processing instruction costs what a tag of no known name
+     costs: lxml keeps it in the tree of a part openpyxl parses whole, and a container
+     builds an object of it (300,000 comments in `<fonts>` built 300,001 fonts; 2,000,000 at
+     the root of the style sheet cost 393 MB). An honest workbook holds none;
+   - charges every attribute and namespace declaration as one attribute
+     (`XLSX_MAX_ATTRIBUTES`), or as one token of the row or text read whole it sits in. A
+     tag has no free allowance: in a part openpyxl parses whole an attribute costs about 230
+     bytes, as much as a value (200,000 tags of 15 attributes: 683 MB; 5,000 tags of 600:
+     783 MB; 3,000 tags of 600 namespace declarations: 345 MB), so one free attribute a tag
+     would add 343 MB to the values budget spent in such a part. Honest workbooks keep the
+     counts of every other budget; the attributes they add are at most 98,093 for 100,000
+     cells;
    - charges any other tag by its local name: `c` and `row` (twice) and the area of every
      `mergeCell`, `hyperlink` and `comment` reference, which a full load fills cell by cell
      (one merge over `A1:CV20000` in a 4.7 KB file built 2,000,000 objects), against the
@@ -85,12 +107,16 @@ The file is opened from its bytes, never from its path: openpyxl's errors then n
      (1,000,000 ranges in one attribute cost 382 MB) and a `<sheet>` entry 30 (48,000
      entries on one empty sheet cost 659 MB and 341 s; at the cap, about 2,400 entries,
      90 MB and 1.9 s);
-   - reads the area of a reference with openpyxl's own `range_boundaries`, clamped to the
-     sheet, so `A1:CV00000010000` is the 1,000,000 cells openpyxl makes of it (read as one
-     cell, it built them in 20 s and 558 MB); a reference openpyxl does not read as one
-     range counts as the whole sheet. A seeded fuzz test holds the count against
-     `range_boundaries` and against the cells a worksheet makes of `ws[ref]`: 200,000
-     draws, 89,262 of them bounded ranges, no mismatch;
+   - reads the area of a reference with openpyxl's own `range_boundaries` and counts it as
+     `Worksheet.iter_rows` builds it: a bound of 0 or none is the sheet's whole extent (a
+     comment over `A1:CV0` on a sheet whose last cell is in row 1,000 built 100,000 cells),
+     and nothing is clamped, since openpyxl builds columns up to `ZZZ` (18,278), past Excel's
+     `XFD` (a merge over `A1:ZZZ30` built 548,340 cells). `A1:CV00000010000` is the 1,000,000
+     cells openpyxl makes of it (read as one cell, it built them in 20 s and 558 MB); a
+     reference openpyxl does not read as one range counts as the whole sheet. A seeded fuzz
+     test holds every count it can afford against what openpyxl builds on a sparse sheet
+     whose last cell is drawn: the cells `ws[ref]` makes and the positions a merge of it
+     fills (`CellRange`); 200,000 draws, no mismatch;
    - counts the tags of a run and its format (`r`, `rPr` and its fields, a phonetic run)
      as values below a shared string (an `si` of the `sst` root) or an inline string (an
      `is` of a `c`), because every mode loads with `rich_text=False`: openpyxl reads such a
@@ -137,29 +163,54 @@ The file is opened from its bytes, never from its path: openpyxl's errors then n
    release must pass the discovery test before the cap moves; without the private name
    every workbook would answer "not a valid Excel file".
 
-| Cap | Value | Modes | At the cap (measured with drawn content, one probe at a time; a load alone is 52 MB resident) |
-|---|---|---|---|
-| `XLSX_MAX_CELLS` | 500,000 cells, rows (each counting twice) and range areas | `read`, `edit` | 476,000 cells: 226 MB, 4.8 s; 249,000 rows with a height, the heaviest unit: 275 MB, 2.8 s (500,000 of them, counted once, cost 488 MB) |
-| `XLSX_MAX_STREAM_CELLS` | 2,000,000 cells and rows | `stream` | the inspection itself: 4.5 to 4.9 s; the streamed read holds one row at a time: 72 MB for 249,000 rows, a row at its tag cap about 35 MB more |
-| `XLSX_MAX_STRINGS` | 1,000,000 shared strings | all | 999,990 texts of 20 digits: 213 MB, 10.9 s (uncapped, 120 MB of short texts cost 829 MB) |
-| `XLSX_MAX_VALUES` | 1,500,000 values, formulas and texts, a shared string's text and the runs and formats of a text included (the stream cap in `stream`) | all | 1,490,000 values of 12 digits in one part openpyxl parses whole: 449 MB in every mode (empty elements: 160 MB; uncapped, 4,000,000 empty elements in one cell cost 386 MB); in a sheet they are read a row at a time, within the row's tag cap; runs cost time, not memory: 1.9 million run tags in 100,000 strings, 11 s and 15 MB |
-| `XLSX_MAX_ELEMENTS` | 100,000 other elements (styles, names, rules, comments, chart parts, the ranges of an `sqref` list) | all | 99,000 cell formats: 222 MB, 2.3 s; 30,000 cell formats as Excel writes them, with fonts, fills and borders in proportion: 100,971 entries, 264 MB, 5.0 s (uncapped, 200,000 styles cost 287 MB) |
+| Cap | Value | Modes |
+|---|---|---|
+| `XLSX_MAX_CELLS` | 500,000 cells, rows (each counting twice) and range areas | `read`, `edit` |
+| `XLSX_MAX_STREAM_CELLS` | 2,000,000 cells and rows | `stream` |
+| `XLSX_MAX_STRINGS` | 1,000,000 shared strings | all |
+| `XLSX_MAX_VALUES` | 1,500,000 values, formulas and texts, the runs and formats of a text included (the stream cap in `stream`) | all |
+| `XLSX_MAX_ELEMENTS` | 100,000 other elements (styles, names, rules, comments, chart parts, the ranges of an `sqref` list, XML comments and processing instructions) | all |
+| `XLSX_MAX_ATTRIBUTES` | 1,000,000 attributes and namespace declarations outside a row or a text read whole | all |
 
-A file built to sit at every cap at once, with drawn content so that no ratio refuses it
-(249,000 rows with a height, 99,000 cell formats, 990,000 shared strings and 499,000 more
-values in the style sheet, a 16 MB file), peaked at 600 MB resident in `read` and `edit`,
-474 MB in `stream`. Spending the whole values budget in the style sheet instead of in
-shared strings costs the most: 769 MB in `read` and `edit`, 623 MB in `stream` (an 11.6 MB
-file). A test pins the composition at a tenth of each cap by the peak of its Python
-allocations (100 MB at a tenth; guarded under 130 MB); lxml's own memory, which openpyxl
-uses for every part it parses whole, is not in that figure.
+At each cap, measured with drawn content, one probe at a time (a load alone is 52 MB
+resident):
+
+- **Cells:** 476,000 cells, 226 MB and 4.8 s; 249,000 rows with a height, the heaviest
+  unit, 275 MB and 2.8 s (500,000 of them, counted once, cost 488 MB).
+- **Stream cells:** the inspection itself takes about 7 s; the streamed read holds one row
+  at a time, 72 MB for 249,000 rows, at most 108 MB with one row at its token cap.
+- **Strings:** 999,990 texts of 20 digits, 213 MB and 10.9 s (uncapped, 120 MB of short
+  texts cost 829 MB).
+- **Values:** 1,490,000 values of 12 digits in one part openpyxl parses whole, 449 MB in
+  every mode (empty elements: 160 MB; uncapped, 4,000,000 empty elements in one cell cost
+  386 MB). In a sheet they are read a row at a time, within the row's token cap. Runs cost
+  time, not memory: 1.9 million run tags in 100,000 strings, 11 s and 15 MB.
+- **Elements:** 99,000 cell formats, 222 MB and 2.3 s; 30,000 cell formats as Excel writes
+  them, with fonts, fills and borders in proportion, 100,971 entries, 264 MB and 5.0 s
+  (uncapped, 200,000 styles cost 287 MB).
+- **Attributes:** about 246 bytes each in a part openpyxl parses whole (990,000 on values
+  of the style sheet: 244 MB more than the values alone), so about 245 MB at the cap. A
+  cell format with every attribute Excel writes is 8 a style entry, so the elements cap
+  binds first: 29,000 formats as Excel writes them carry 404,884 attributes at 97,429
+  entries.
+
+A file built to sit at every cap at once, with drawn content so that no ratio refuses it,
+costs the most when the values and the attributes are both spent in the style sheet, which
+openpyxl parses whole: 249,000 rows with a height, 99,000 cell formats, 1,490,000 values
+and 890,000 attributes on them (a 16.8 MB file) peaked at 887 MB resident in `read` and
+`edit`, 748 MB in `stream`. With the texts in shared strings instead (990,000 of them and
+499,000 more values) it peaked at 626 MB and 503 MB. A test pins the composition at a
+tenth of each cap by the peak of its Python allocations (100 MB, guarded under 130 MB) and,
+on Linux, by the peak resident size of its own process, lxml's memory included (119 MB,
+guarded under 160 MB).
 
 **Named boundary, values in a part read whole.** The values budget is sized for cells,
 whose values openpyxl reads a row at a time. Spent in a part openpyxl parses whole (the
 style sheet, a chart, a comment part), every value is held at once, about 270 bytes each
-with a short text, which is the 769 MB above. Charging such a value as an entry would
-bound it lower, but it would also double what an honest chart's cached points cost (a
-point and its value each), so it is left at the measurement above.
+with a short text and about 246 more for each attribute it carries, which is the 887 MB
+above. Charging such a value as an entry would bound it lower, but it would also double
+what an honest chart's cached points cost (a point and its value each), so it is left at
+the measurement above.
 
 How close a real workbook comes, measured on workbooks of 100,000 cells (10,000 rows of
 ten columns: text, dates, numbers, a formula per row), written by openpyxl and saved again
@@ -208,7 +259,7 @@ reader's own language:
 | `invalid` | not a zip, not a workbook, damaged XML, a document type, another encoding, a row of more than 16,384 children |
 | `xls` | an Excel 97-2003 file |
 | `encrypted` | a password-protected workbook |
-| `too_large` | over the file size, the unpacked size, the ratio of a part, the shared strings, the values or the other elements, or one row or one cell's text of more than 100,000 parts |
+| `too_large` | over the file size, the unpacked size, the ratio of a part, the shared strings, the values, the other elements or the attributes, one row or one cell's text of more than 200,000 parts, or one tag of over 1 MB |
 | `too_many_cells` | over the cell cap (in `stream` the stream cap) |
 
 Any error of the load itself becomes "not a valid Excel file": openpyxl raised six different
@@ -287,7 +338,7 @@ formula whose file cached nothing (a workbook written by a program that does not
 calculate) has `kind` `empty`, `display` "" and a `no_cached_values` warning. Nothing is
 guessed; filling these is recalculation's job.
 
-**Concurrency, for the viewer.** A `read` load at the caps costs up to 769 MB and 5 to 17 s,
+**Concurrency, for the viewer.** A `read` load at the caps costs up to 887 MB and 5 to 18 s,
 and three people opening large workbooks at once triple that. A route serving the model
 runs the load through the existing `vaf.resource_queue`, like the other heavy document
 lanes.
@@ -459,7 +510,9 @@ an edit save does with each is measured by the editing lanes, not promised here.
   over every member and every tag, each part as often as openpyxl's load opens it, in
   every mode. No member is skipped by its name, a relationship's type or its root element,
   and no tag moves to a cheaper budget by its name: a child openpyxl builds whatever its
-  name costs what openpyxl builds of it, and a range is read as openpyxl reads it.
+  name costs what openpyxl builds of it, and a range is read as openpyxl reads it. Every
+  token expat reports is accounted for (attributes, namespace declarations, comments and
+  processing instructions included), and no single token may run past 1 MB.
 - **XML in the shipped state.** Shipped installs run openpyxl without defusedxml (it is not
   in the lock). So the inspection refuses a document type in any member before openpyxl
   sees the file: no entity can be declared, none is ever expanded, whatever expat's own

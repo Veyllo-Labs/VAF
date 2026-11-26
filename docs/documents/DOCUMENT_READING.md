@@ -616,26 +616,26 @@ file: ..." in the librarian, "Failed to convert to HTML: ..." in the document vi
 
 **Problem:** "too large to open here (over 128 MB unpacked)", "(over 2,000,000 cells)",
 "(over 1,000,000 different texts)", "(over 1,500,000 values and formulas)", "(over
-100,000 styles, names and other entries)", "(one row or one cell's text has over 100,000
-parts)" or "(a part unpacks to over 200 times its size)"
+100,000 styles, names and other entries)", "(over 1,000,000 attributes of styles, names
+and other entries)", "(one row or one cell's text has over 200,000 parts)", "(one tag of
+over 1 MB)" or "(a part unpacks to over 200 times its size)"
 
 **Solution:** The workbook is small on disk but holds far more than it shows (a zip
 compresses repeated content very well). What helps depends on the message:
 
-- **Cells, texts or values:** split the workbook, or save the sheets you need into a
-  smaller workbook.
+- **Unpacked size, cells, texts or values:** split the workbook, or save the sheets you
+  need into a smaller workbook.
 - **Over 2,000,000 cells:** the sheet is refused even though the readers only look at its
   first rows. Copy those rows, or the range you need, into a new workbook.
-- **Styles, names and other entries**, usually many cell formats (for example a workbook
-  assembled from many sources): open it in LibreOffice and choose File > Save As, file
-  type "Excel 2007-365 (.xlsx)". LibreOffice keeps only the cell formats the cells use.
-  Copying the data into a new workbook leaves the extra formats behind as well.
-- **One row or one cell's text:** a single row, or the text of a single cell, is made of
-  that many pieces (cells, formatted runs). Paste the text back as plain text, or split
-  the row.
-- **A part unpacks to over 200 times its size:** the part is far more repetitive than any
-  workbook Excel or LibreOffice writes. Open the file in Excel or LibreOffice and save a
-  copy as a new .xlsx. If the message stays, the file is not an ordinary workbook.
+- **Styles, names and other entries, or their attributes**, usually many cell formats (for
+  example a workbook assembled from many sources): open it in LibreOffice and choose File >
+  Save As, file type "Excel 2007-365 (.xlsx)". LibreOffice keeps only the cell formats the
+  cells use. Copying the data into a new workbook leaves the extra formats behind as well.
+- **One row or one cell's text:** the text of a cell, or the many formatted texts in one
+  row, is made of that many pieces. Paste them back as plain text.
+- **One tag of over 1 MB, or a part that unpacks to over 200 times its size:** no workbook
+  Excel or LibreOffice writes holds such a part. Open the file in Excel or LibreOffice and
+  save a copy as a new .xlsx. If the message stays, the file is not an ordinary workbook.
 
 **Problem:** "an Excel 97-2003 file (.xls), which cannot be opened here; save it as .xlsx"
 

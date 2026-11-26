@@ -27,12 +27,13 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - Reading an Excel file in the file reader, the librarian and the document view now checks
   every part of the workbook before opening it. One that unpacks to more than 128 MB (or
   has a part that unpacks to over 200 times its size), or holds more than 2,000,000 cells,
-  1,000,000 different texts, 1,500,000 values or 100,000 styles and names, or one row or
-  one cell's text of more than 100,000 parts, is answered with "too large to open here";
-  one with content Excel never writes (a document type, another text encoding, a row past
-  16,384 cells) with "not a valid Excel file". No entity in the file is expanded. A small
-  file could make the reader use hundreds of megabytes of memory. An old `.xls` file now
-  says to save it as `.xlsx`, and a password-protected workbook says that it is one.
+  1,000,000 different texts, 1,500,000 values, 100,000 styles and names or 1,000,000 of
+  their attributes, one row or one cell's text of more than 200,000 parts, or a single tag
+  of over 1 MB, is answered with "too large to open here"; one with content Excel never
+  writes (a document type, another text encoding, a row past 16,384 cells) with "not a
+  valid Excel file". No entity in the file is expanded. A small file could make the reader
+  use hundreds of megabytes of memory. An old `.xls` file now says to save it as `.xlsx`,
+  and a password-protected workbook says that it is one.
 
 ## [0.1.0a37] - 2026-11-23
 

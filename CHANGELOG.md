@@ -18,17 +18,18 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   such as `1,798.25 €`, dates, percentages), fonts, fills, borders, column widths, merged
   cells and frozen panes; `vaf.open_workbook(path, mode=...)` opens one for reading,
   streaming or editing, and keeps the macros of an `.xlsm`. Numbers and dates are shown in
-  the reader's language (`1.798,25 €` in German) for VAF's seven interface languages, and a
-  locale named in the format itself wins. A workbook that cannot be opened says why with a
-  stable `reason` code.
+  the language you pass as `locale=` (`1.798,25 €` in German) for VAF's seven interface
+  languages, and in English without it; a locale named in the format itself wins. A
+  workbook that cannot be opened says why with a stable `reason` code.
 
 ### Fixed
 
 - Reading an Excel file in the file reader, the librarian and the document view now checks
-  the workbook before opening it. One that unpacks to more than 128 MB, or holds more than
-  1,000,000 different texts or 100,000 styles and other entries, is answered with "too large
-  to open here"; one with content Excel never writes (a document type, another text
-  encoding) with "not a valid Excel file". A small file could make the reader use hundreds
+  every part of the workbook before opening it. One that unpacks to more than 128 MB, or
+  holds more than 2,000,000 cells, 1,000,000 different texts, 1,500,000 values or 100,000
+  styles and names, is answered with "too large to open here"; one with content Excel never
+  writes (a document type, another text encoding, a row past 16,384 cells) with "not a valid
+  Excel file". No entity in the file is expanded. A small file could make the reader use hundreds
   of megabytes of memory. An old `.xls` file now says to save it as `.xlsx`, and a
   password-protected workbook says that it is one.
 

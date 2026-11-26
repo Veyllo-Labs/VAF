@@ -274,7 +274,7 @@ The system automatically detects file types based on file extensions and uses th
 
 - `.pdf` → pdfplumber, returning Markdown. Headings are inferred from font size and tables are rendered as Markdown tables. Falls back to PyPDF2 if pdfplumber fails, and to OCR for scanned/image-only PDFs - engine per `ocr_engine`: Tesseract (free, local) or the vision model (one call per page); page images come from the embedded streams or a pypdfium2 render, no poppler. Implemented in `vaf/core/pdf_extract.py` and shared by the document reader and the Web UI attachment lane.
 - `.docx` → python-docx Word reader
-- `.xlsx` → the Excel reader: openpyxl through `open_workbook` (`vaf/core/office_package.py`), which opens the workbook from its bytes and checks the package first (at most 128 MB unpacked, 1,000,000 shared texts, 100,000 styles and other entries, no document type). An `.xls` file is recognised but not read: an Excel 97-2003 file is answered with the sentence to save it as `.xlsx`. See [EXCEL_WORKBOOK.md](EXCEL_WORKBOOK.md).
+- `.xlsx` → the Excel reader: openpyxl through `open_workbook` (`vaf/core/office_package.py`), which opens the workbook from its bytes and checks every part of the package first (at most 128 MB unpacked, 2,000,000 cells, 1,000,000 shared texts, 1,500,000 values, 100,000 styles and other entries, no document type). An `.xls` file is recognised but not read: an Excel 97-2003 file is answered with the sentence to save it as `.xlsx`. See [EXCEL_WORKBOOK.md](EXCEL_WORKBOOK.md).
 - `.pptx` → python-pptx PowerPoint reader
 - Others → Plain text reader (UTF-8 with error handling)
 
@@ -614,12 +614,14 @@ The sentence after the colon is the same everywhere; the start depends on who re
 file: "Error reading Excel file: ..." in the file reader, "[ERROR] Failed to read Excel
 file: ..." in the librarian, "Failed to convert to HTML: ..." in the document view.
 
-**Problem:** "too large to open here (over 128 MB unpacked)", "(over 1,000,000 different
-texts)" or "(over 100,000 styles, names and other entries)"
+**Problem:** "too large to open here (over 128 MB unpacked)", "(over 2,000,000 cells)",
+"(over 1,000,000 different texts)", "(over 1,500,000 values and formulas)" or "(over
+100,000 styles, names and other entries)"
 
 **Solution:** The workbook is small on disk but holds far more than it shows (a zip
 compresses repeated content very well). Split it, or save the sheets you need into a
-smaller workbook.
+smaller workbook. For the styles and names case, copy the data into a new workbook, which
+leaves the extra styles behind.
 
 **Problem:** "an Excel 97-2003 file (.xls), which cannot be opened here; save it as .xlsx"
 

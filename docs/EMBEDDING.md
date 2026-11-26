@@ -1057,31 +1057,37 @@ The window clips to 50,000 cells, counted over the columns the sheet uses, and s
 `truncated`; it never raises for that. An unknown sheet raises `KeyError`. The field list
 is in [docs/documents/EXCEL_WORKBOOK.md](documents/EXCEL_WORKBOOK.md).
 
-**The locale.** Pass your reader's language as `locale` ("de", "de-DE", "de_AT"): VAF covers
-its seven interface languages, de, en, ja, ko, th, tr and zh. It renders every code without
+**The locale.** Pass your reader's language as `locale` ("de", "de-DE", "de_DE"): VAF covers
+its seven interface languages, de, en, ja, ko, th, tr and zh. You must pass it wherever a
+person reads the text: without it the text is en, and a German reader sees `1,798.25 €`. It renders every code without
 a locale tag and the built-in date formats, which carry no code in the file (`3/1/2026` in
 en, `01.03.2026` in de, `2026/03/01` in ja). A tag in the code itself (`[$-407]`,
 `[$€-407]`, `[$-de-DE]`) wins for that code. Without `locale` the text is en, and
 `model.locale` says which locale was used. A locale outside the seven, yours or a tag's, is
-never guessed: the text falls back (to yours, or to en) and the model carries an
-`unknown_locale` warning.
+never guessed: the text falls back (a regional variant such as "de-CH" to its language,
+anything else to yours, or to en) and the model carries an `unknown_locale` warning, which
+quotes a tag only when it reads as one. An unquoted `/` in a date code is the locale's date
+separator, so a month-first `mm/dd/yyyy` shows as `03.01.2026` in de for 1 March.
 
 To work with the openpyxl workbook itself, open it with `vaf.open_workbook`:
 
 | `mode=` | What you get | Cell cap |
 |---|---|---|
-| `"stream"` | read-only, the values the file cached; a sheet is read a row at a time | 5,000,000 |
+| `"stream"` | read-only, the values the file cached; a sheet is read a row at a time | 2,000,000 |
 | `"read"` (default) | the full workbook with formulas and styles; external links dropped | `max_cells` |
 | `"edit"` | the full workbook ready to save back; an `.xlsm` keeps its macros | `max_cells` |
 
-Both read the file's bytes once and check the whole package before openpyxl parses any of
-it: at most 100 MB of file (`max_bytes`), at most 128 MB unpacked (`max_unpacked_bytes`),
-for `read` and `edit` at most 500,000 cells, rows (each counting twice) and merged or
-linked range cells (`max_cells`), and in every mode at most 1,000,000 shared strings and 100,000 other entries
-(styles, names, rules). A document type, XML in an encoding other than UTF-8, a row past
-Excel's 16,384 columns and a sheet or drawing named twice are refused; Excel writes none of
-them. In `stream` mode the shared strings and styles are still read whole, within their
-caps; only the sheet itself is streamed.
+Both read the file's bytes once and check every member of the package before openpyxl
+parses any of it, whatever its name or the relationships naming it say: at most 100 MB of
+file (`max_bytes`), at most 128 MB unpacked (`max_unpacked_bytes`), for `read` and `edit` at
+most 500,000 cells, rows (each counting twice) and merged or linked range cells
+(`max_cells`), and in every mode at most 1,000,000 shared strings, 1,500,000 values,
+formulas and texts, and 100,000 other entries (styles, names, rules). Every tag counts, at
+any depth, and a part counts once per time openpyxl reaches it, so a sheet named twice
+counts twice. A document type (no entity is expanded), XML in an encoding other than UTF-8
+and a row past Excel's 16,384 columns are refused; Excel writes none of them. In `stream`
+mode the shared strings and styles are still read whole, within their caps; only the sheet
+itself is streamed.
 
 Every refusal, and every file that is no workbook, is a `vaf.OfficeFileUnreadable` (a
 `ValueError`) whose text names no path, and whose `reason` is a stable code you can word in

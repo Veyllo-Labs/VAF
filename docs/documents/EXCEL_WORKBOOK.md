@@ -38,42 +38,59 @@ The file is opened from its bytes, never from its path: openpyxl's errors then n
 4. The sizes the zip members declare must add up to at most `XLSX_MAX_UNPACKED_BYTES`
    (128 MB). zipfile stops a member's output at its declared size, so the declared sum
    bounds the raw bytes the load can unpack.
-5. One pass of expat over every member that is XML, in every mode (the inspection). It is
-   linear (about 2 microseconds per element, 1 s at the cell cap) and:
-   - refuses a document type in any member, so no entity is ever declared or expanded
-     (also below expat's own amplification limit, where a 7.6 KB file built a 120 MB
-     string), and XML in any encoding but UTF-8 (a UTF-16 sheet hid its 600,000 cells from
-     a byte pattern); Excel writes neither: "not a valid Excel file";
+5. One pass of expat over every member of the package, in every mode (the inspection),
+   whatever the member's name, the relationships naming it or its root element say. Every
+   member is read; one is parsed as XML when its first byte after an optional byte order
+   mark and white space is `<`, and a member that is not XML that way (a picture, a printer
+   setting, an OLE2 container) is one expat and openpyxl cannot parse either. It is linear
+   (about 1 microsecond per tag, 1.1 s at the cell cap) and:
+   - refuses a document type in any member, so no entity is declared and none is
+     expanded (also below expat's own amplification limit, where a 7.6 KB file built a
+     120 MB string), and XML in any encoding but UTF-8: a byte order mark, or a NUL in the
+     first two bytes next to `<`, white space or another NUL, which is how expat detects
+     UTF-16 without one (a UTF-16 sheet hid its 600,000 cells from a byte pattern); Excel
+     writes neither: "not a valid Excel file";
    - refuses a row of more than 16,384 cells, Excel's column count (one row of 2,000,000
-     cells cost 665 MB in the streamed mode, which builds a whole row at once);
-   - counts what the load builds against the caps below: cells and rows, plus the area of
-     every merge, range hyperlink and comment, which a full load fills cell by cell (one
-     merge over `A1:CV20000` in a 4.7 KB file built 2,000,000 objects); every shared string;
-     every other element;
-   - is not fooled by a path: openpyxl loads a worksheet from whatever path the workbook's
-     relationships name (a sheet moved to `xl/elsewhere/data.bin` was measured to load), so
-     every member whose first byte after white space is `<` is read. Pictures and legacy
-     VML drawings, which openpyxl does not parse as XML, are skipped.
-6. A part openpyxl parses once per reference must be named once: a sheet per `<sheet>`
-   entry, a drawing, comment, table or pivot table per relationship of its sheet, a chart
-   per frame of its drawing (20 entries on one 20,000-cell part loaded 400,000 cells).
-   Excel never names one twice: "not a valid Excel file". A picture may be named twice (a
-   copied picture is); openpyxl reads its bytes once per use, so it counts once per use
-   against the unpacked cap.
+     cells cost 665 MB in the streamed mode, which builds a whole row at once), however the
+     rows are nested;
+   - counts every start tag at any depth, each in exactly one budget chosen by its local
+     name alone, the way openpyxl decides what a tag builds: `c` and `row` (twice) and the
+     area of every `mergeCell`, `hyperlink` and `comment` reference, which a full load fills
+     cell by cell (one merge over `A1:CV20000` in a 4.7 KB file built 2,000,000 objects),
+     against the cell cap; `si` against the shared strings; `v`, `f`, `is` and `t` against
+     the values; every other tag against the elements, an `sqref` list counting one per
+     range (1,000,000 ranges in one attribute cost 382 MB);
+   - ignores a parse error in a legacy VML drawing, which older writers made HTML-like, and
+     keeps its counts so far and its document type refusal;
+   - leaves `xl/calcChain.xml` out of the totals while nothing but its own relationship
+     and content type name it: openpyxl never reads it, and Excel writes a `c` there for
+     every formula cell (a formula-heavy workbook was refused at half the cap). It is still
+     held to the caps on its own.
+6. Each part counts once per time openpyxl reaches it, along every relationship from the
+   package root whatever its type, as often as its source part names the relationship, and
+   never around a cycle: a sheet named by twenty `<sheet>` entries counts twenty times (20
+   entries on one 20,000-cell part loaded 400,000 cells), a picture used twice counts its
+   bytes twice against the unpacked cap. Only a target mode of exactly `External`, as
+   openpyxl compares it, leaves the package. A pivot cache is named by the workbook and by
+   each pivot table and counts once per name, although openpyxl reads it once: a workbook
+   with many pivot tables over a large cache reaches the element cap sooner than it would
+   need to. A package with more than 100,000 paths from its root is no workbook.
 
 | Cap | Value | Modes | At the cap (measured, one probe at a time) |
 |---|---|---|---|
 | `XLSX_MAX_CELLS` | 500,000 cells, rows (each counting twice) and range areas | `read`, `edit` | 476,000 cells: 226 MB, 4.8 s; 250,000 rows with a height, the heaviest unit: about 244 MB (500,000 of them, counted once, cost 488 MB) |
-| `XLSX_MAX_STREAM_CELLS` | 5,000,000 cells and rows | `stream` | the inspection itself: 4.6 s; the streamed read stays near 44 MB |
+| `XLSX_MAX_STREAM_CELLS` | 2,000,000 cells and rows | `stream` | the inspection itself: 4.2 s; the streamed read stays near 44 MB |
 | `XLSX_MAX_STRINGS` | 1,000,000 shared strings | all | 190 MB, 11 s (uncapped, 120 MB of short texts cost 829 MB) |
-| `XLSX_MAX_ELEMENTS` | 100,000 other elements (styles, names, rules, chart parts) | all | 181 MB (each becomes a 0.6 to 1.5 KB object; uncapped, 200,000 styles cost 287 MB) |
+| `XLSX_MAX_VALUES` | 1,500,000 values, formulas and texts, a shared string's text included (the stream cap in `stream`) | all | 1,490,000 values outside any cell: 160 MB (uncapped, 4,000,000 empty elements in one cell cost 386 MB) |
+| `XLSX_MAX_ELEMENTS` | 100,000 other elements (styles, names, rules, runs of rich text, chart parts, the ranges of an `sqref` list) | all | 181 MB (each becomes a 0.4 to 1.5 KB object; uncapped, 200,000 styles cost 287 MB) |
 
-A file built to sit at every cap at once (250,000 rows with a height, 100,000 styles,
-1,000,000 texts) peaked at 433 MB in the styled modes, 392 MB with the cells spent on cells
-instead of rows; with a row counted once the same file reached 638 MB. A test pins that
-worst case at a tenth of each cap by the peak of its Python allocations (100 MB at a tenth,
-291 MB at full size; guarded under 130 MB). A workbook Excel
-saves stays far below every cap.
+A file built to sit at every cap at once (250,000 rows with a height, 99,000 styles,
+990,000 texts and 499,000 more values) peaked at 432 MB in the styled modes, 366 MB with the
+values spent outside any cell; with a row counted once the same rows reached 638 MB. A test
+pins that worst case at a tenth of each cap by the peak of its Python allocations (100 MB
+at a tenth, 291 MB at full size; guarded under 130 MB). A workbook Excel saves stays far
+below every cap; the stream cap refuses a sheet of more than 2,000,000 cells (about 70 MB
+unpacked and up) in the file readers, which read only its first rows.
 
 Every refusal is an `OfficeFileUnreadable` (a `ValueError`) whose English text names no
 path, and whose `reason` is a stable code for a caller that words the refusal in the
@@ -184,17 +201,28 @@ back as `str(value)`. It is not on the facade: every consumer gets the display t
   although LibreOffice ignores both.
 - An untagged code, and the locale-dependent built-in formats 14 to 22 (which carry no
   code in the file, only their id), render in the `locale` the caller passes to
-  `read_workbook`: the viewer passes the user's interface language, the agent's lanes the
-  session's. Without one the locale is en, and the model's `locale` field says which was
-  used.
+  `read_workbook`. Without one the locale is en, and the model's `locale` field says which
+  was used. So every lane that shows a workbook to a person must pass that person's
+  language: the viewer the user's interface language, the agent's spreadsheet tool and the
+  upgraded file reader the session's. A lane that forgets it shows a German reader
+  `1,798.25 €`. No lane passes one yet: today's `read_file`, librarian and document view do
+  not use the model.
 - The locales are VAF's seven interface languages: de, en, ja, ko, th, tr and zh. Each
   brings its decimal and group separators, its date separator (an unquoted `/` in a date
   code), long and short month and day names, AM/PM words and its codes for ids 14 to 22
   and the system long date and time (`[$-F800]`, `[$-F400]`). A caller's `"de-DE"` or
-  `"de_AT"` is de.
+  `"de_DE"` is de.
 - A tag naming any other locale (`[$-807]` de-CH, `[$-41D]` sv-SE) is never guessed: the
   caller's locale renders it and the model carries an `unknown_locale` warning naming the
-  tag. A caller's locale outside the seven gives en and the same warning.
+  tag (only when it reads as a locale tag, letters, digits and hyphens up to 16 long;
+  any other text from the file is reported as "an unknown tag", never quoted). A caller's
+  regional variant that is not covered (`"de-CH"`, whose grouping is `1'798.25`,
+  `"de-AT"`) renders in its language and carries the same warning; any other caller locale
+  gives en and the warning.
+- An unquoted `/` in a date code is the locale's date separator, as in Excel. A file's
+  month-first code `mm/dd/yyyy` therefore shows 1 March 2026 as `03/01/2026` in en and as
+  `03.01.2026` in de and tr, which a German reader takes for 3 January. The order is the
+  file author's; a code that writes `\/` keeps the slash.
 
 | Locale | `1798.25` under `#,##0.00\ "€"` | id 14 | id 15 | `h:mm AM/PM` |
 |---|---|---|---|---|
@@ -207,7 +235,8 @@ back as `str(value)`. It is not on the facade: every consumer gets the display t
 | zh | `1,798.25 €` | `2026-3-1` | `1-3月-26` | `6:00 下午` |
 
 The names and codes are what LibreOffice shows with `LANG` set to each locale; its Korean
-month names are English ("March"), and so are ours.
+month names are English ("March"), and so are ours. Month and AM/PM words follow
+LibreOffice; Excel may differ (`Mrz` for `Mär`, `PM` for `nachm.`).
 
 The rules were measured against LibreOffice headless with "save cell contents as shown",
 once per locale; the pinned tables are `tests/test_excel_numfmt.py` (about 250 en rows and
@@ -292,9 +321,9 @@ documented behaviour; they were not measured against Excel, which is not availab
 
 ## Warnings: what the package holds and the model does not show
 
-Each warning is `{id, code, message, severity, sheet}`. The codes are a stable vocabulary;
-each means "present in the package, not represented in the model". What an edit save does
-with each is measured by the editing lanes, not promised here.
+Each warning is `{id, code, message, severity, sheet}`. The codes are a stable vocabulary.
+All but `unknown_locale` mean "present in the package, not represented in the model"; what
+an edit save does with each is measured by the editing lanes, not promised here.
 
 | Code | Detected from |
 |---|---|
@@ -309,14 +338,16 @@ with each is measured by the editing lanes, not promised here.
 | `conditional_formatting` | the window's sheet has rules, which the display does not apply |
 | `chartsheet` | the chosen sheet is a chartsheet |
 | `no_cached_values` | a formula in the window has no cached value; its display is "" |
+| `unknown_locale` | a number format names a locale none of the seven covers, or the caller passed one; the display is in the caller's locale (or en) |
 
 ## Security
 
 - **Bytes only.** openpyxl is handed an `io.BytesIO` in every mode, never a path or an open
   file, so no error it raises can carry a folder.
 - **The caps run before openpyxl parses anything:** the file size, the declared unpacked
-  size, and the inspection's counts of cells, shared strings and other elements, in every
-  mode.
+  size, and the inspection's counts of cells, shared strings, values and other elements,
+  over every member and every tag, each part as often as openpyxl reaches it, in every
+  mode. No member is skipped by its name, a relationship's type or its root element.
 - **XML in the shipped state.** Shipped installs run openpyxl without defusedxml (it is not
   in the lock). So the inspection refuses a document type in any member before openpyxl
   sees the file: no entity can be declared, none is ever expanded, whatever expat's own
@@ -351,6 +382,14 @@ Both new modules are stdlib at import time: `import vaf` loads no openpyxl, and 
 extra the calls raise an `ImportError` naming `vaf[docs]` before touching the file.
 
 ## Not covered yet
+
+- A pivot cache counts once per name (the workbook and each pivot table name it), although
+  openpyxl reads it once; a workbook with many pivot tables over a large cache reaches the
+  element cap sooner than it would need to.
+- The streamed file readers refuse a sheet of more than 2,000,000 cells, although they read
+  only its first rows. This is a measured trade-off: the cap bounds the inspection itself,
+  4.2 s for a crafted file at 2,000,000 cells against 10.9 s at 5,000,000. The upgraded file
+  reader revisits it with real large exports.
 
 - The Word and PowerPoint openers (`open_word`, `open_powerpoint`) do not run the unpacked
   size check yet; python-docx and python-pptx load parts eagerly, which needs its own

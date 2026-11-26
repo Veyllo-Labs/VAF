@@ -49,7 +49,7 @@ User: "Read pages 10-20 of large_report.pdf"  # Navigate to specific sections
 |--------|-----------|-------------|------------------|--------------|
 | **PDF** | `.pdf` | Adobe PDF documents | 50 MB | Yes |
 | **Word** | `.docx` | Microsoft Word documents | 20 MB | Yes |
-| **Excel** | `.xlsx`, `.xls` | Microsoft Excel spreadsheets | 30 MB | Yes |
+| **Excel** | `.xlsx` (`.xls` is recognised and must be saved as `.xlsx` first) | Microsoft Excel spreadsheets | 30 MB | Yes |
 | **PowerPoint** | `.pptx` | Microsoft PowerPoint presentations | 20 MB | Yes |
 | **Text** | `.txt`, `.md`, `.json`, `.xml`, `.csv`, etc. | Plain text files | 500 KB | Yes |
 
@@ -274,7 +274,7 @@ The system automatically detects file types based on file extensions and uses th
 
 - `.pdf` → pdfplumber, returning Markdown. Headings are inferred from font size and tables are rendered as Markdown tables. Falls back to PyPDF2 if pdfplumber fails, and to OCR for scanned/image-only PDFs - engine per `ocr_engine`: Tesseract (free, local) or the vision model (one call per page); page images come from the embedded streams or a pypdfium2 render, no poppler. Implemented in `vaf/core/pdf_extract.py` and shared by the document reader and the Web UI attachment lane.
 - `.docx` → python-docx Word reader
-- `.xlsx`, `.xls` → the Excel reader: openpyxl through `open_workbook` (`vaf/core/office_package.py`), which opens the workbook from its bytes and refuses one that unpacks to more than 128 MB; an Excel 97-2003 `.xls` is named as such. See [EXCEL_WORKBOOK.md](EXCEL_WORKBOOK.md).
+- `.xlsx` → the Excel reader: openpyxl through `open_workbook` (`vaf/core/office_package.py`), which opens the workbook from its bytes and checks the package first (at most 128 MB unpacked, 1,000,000 shared texts, 100,000 styles and other entries, no document type). An `.xls` file is recognised but not read: an Excel 97-2003 file is answered with the sentence to save it as `.xlsx`. See [EXCEL_WORKBOOK.md](EXCEL_WORKBOOK.md).
 - `.pptx` → python-pptx PowerPoint reader
 - Others → Plain text reader (UTF-8 with error handling)
 
@@ -416,9 +416,12 @@ for para in doc.paragraphs:
 ```python
 from vaf.core.office_package import open_workbook
 wb = open_workbook(file_path, mode="stream")
-for sheet in wb.worksheets[:3]:
-    for row in sheet.iter_rows(values_only=True):
-        # Process row
+try:
+    for sheet in wb.worksheets[:3]:
+        for row in sheet.iter_rows(values_only=True):
+            ...  # process the row
+finally:
+    wb.close()
 ```
 
 `open_workbook` is the one opener for workbooks: it reads the file's bytes, refuses a package
@@ -605,21 +608,34 @@ pip install python-pptx   # For PowerPoint
 
 See [Librarian Configuration](LIBRARIAN_CONFIGURATION.md) for details.
 
-### Excel: "too large to open here" or ".xls"
+### Excel: "too large to open here", ".xls" or "password-protected"
 
-**Problem:** "Error reading Excel file: too large to open here (over 128 MB unpacked)"
+The sentence after the colon is the same everywhere; the start depends on who read the
+file: "Error reading Excel file: ..." in the file reader, "[ERROR] Failed to read Excel
+file: ..." in the librarian, "Failed to convert to HTML: ..." in the document view.
 
-**Solution:** The workbook is small on disk but unpacks to more than 128 MB (a zip compresses
-repeated content very well). Split it, or save the sheets you need into a smaller workbook.
+**Problem:** "too large to open here (over 128 MB unpacked)", "(over 1,000,000 different
+texts)" or "(over 100,000 styles, names and other entries)"
 
-**Problem:** "Error reading Excel file: an Excel 97-2003 file (.xls), which cannot be opened here; save it as .xlsx"
+**Solution:** The workbook is small on disk but holds far more than it shows (a zip
+compresses repeated content very well). Split it, or save the sheets you need into a
+smaller workbook.
+
+**Problem:** "an Excel 97-2003 file (.xls), which cannot be opened here; save it as .xlsx"
 
 **Solution:** Open it in Excel or LibreOffice and save it as `.xlsx`.
 
-**Problem:** "Error reading Excel file: not a valid Excel file"
+**Problem:** "a password-protected workbook, which cannot be opened here; save a copy
+without a password"
+
+**Solution:** Open it in Excel with its password and save a copy without one.
+
+**Problem:** "not a valid Excel file"
 
 **Solution:** The file is not an Excel workbook (a renamed file, a damaged download, a Word
-document with an `.xlsx` name). Check that it opens in its native application.
+document with an `.xlsx` name), or it holds something Excel never writes (a document type,
+an encoding other than UTF-8). Check that it opens in its native application, and save it
+again from there.
 
 ### Corrupted File
 

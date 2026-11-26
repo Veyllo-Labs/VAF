@@ -159,6 +159,11 @@ This is the contract. Treat it as a stable API.
 - `vaf.strip_think_blocks` - a model's marked reasoning out of its text, the one
   rule VAF's reply cleaner, messenger lane, speech, compose box and memory use
   (contract in [EMBEDDING.md](EMBEDDING.md))
+- `vaf.read_workbook`, `vaf.WorkbookModel`, `vaf.open_workbook` and
+  `vaf.OfficeFileUnreadable` - an Excel workbook through the package caps, and the
+  model of what a sheet shows, with the display text in the reader's locale (contract
+  in [EMBEDDING.md](EMBEDDING.md), design in
+  [documents/EXCEL_WORKBOOK.md](documents/EXCEL_WORKBOOK.md))
 - the `vaf.tools` entry-point group
 - documented config keys
 
@@ -170,7 +175,8 @@ The authoritative list is `vaf.__all__` plus that page; this one is a summary.
   `_clean_reasoning`, context/compaction internals, sub-agent IPC, web server).
   The names above that live in `vaf.core` but are re-exported on the façade
   (`CoreAgent`, `ToolCaller`, `ToolRequest`, `VoiceTurnEngine`, `TurnOutcome`,
-  `extract_pdf_markdown`, `set_account_allowlist_resolver`,
+  `extract_pdf_markdown`, `read_workbook`, `WorkbookModel`, `open_workbook`,
+  `OfficeFileUnreadable`, `set_account_allowlist_resolver`,
   `account_allows_tool`, `contained_path`, `safe_entry_name`,
   `PathEscape`, `is_remote_path`, `is_overlong_path`, `describe_error`, `is_error_reply`,
   `TurnStatus`, `stored_turn_copy`,

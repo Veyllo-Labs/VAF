@@ -61,11 +61,23 @@ The file is opened from its bytes, never from its path: openpyxl's errors then n
      name alone, the way openpyxl decides what a tag builds: `c` and `row` (twice) and the
      area of every `mergeCell`, `hyperlink` and `comment` reference, which a full load fills
      cell by cell (one merge over `A1:CV20000` in a 4.7 KB file built 2,000,000 objects),
-     against the cell cap; `si` against the shared strings; `v`, `f`, `is` and `t` against
-     the values; every other tag against the elements, an `sqref` list counting one per
-     range (1,000,000 ranges in one attribute cost 382 MB) and a `<sheet>` entry 30, since
+     against the cell cap; `si` against the shared strings; `v`, `f`, `is` and `t`, and
+     below a text (`si`, `is`) the tags of a run and its format (`r`, `rPr` and its fields,
+     a phonetic run), against the values; every other tag against the elements, an
+     `sqref` list counting one per range (1,000,000 ranges in one attribute cost 382 MB) and a `<sheet>` entry 30, since
      openpyxl builds a whole worksheet of about 14 KB for each (48,000 entries on one empty
      sheet cost 659 MB and 341 s; at the cap, about 2,400 entries, 90 MB and 1.9 s);
+   - counts a run and its format as values because every mode loads with
+     `rich_text=False`: openpyxl reads one text at a time with `Text.from_tree(...).content`
+     and keeps only its characters, so a run costs parse time and nothing that stays
+     (100,000 strings of two runs, 1.9 million tags: 11 s and 15 MB, the same 15 MB as
+     100,000 plain texts). Any other tag below a text keeps its own budget: the worksheet
+     reader dispatches a merge list at any depth, and one inside a cell's inline string
+     built 2,600 cells;
+   - refuses a text of more than 100,000 tags, since openpyxl builds one text whole before
+     it flattens it, at up to 470 bytes a tag (a run of one colour): 47 MB at most while it
+     is read, room for 11,000 runs of full format where Excel keeps at most 32,767
+     characters in a cell;
    - ignores a parse error in a legacy VML drawing, which older writers made HTML-like, and
      keeps its counts so far and its document type refusal.
 6. The caps apply to what openpyxl's load opens, each member as often as it opens it, and
@@ -73,8 +85,10 @@ The file is opened from its bytes, never from its path: openpyxl's errors then n
    the workbook part as openpyxl picks it, the sheets as its workbook parser yields them,
    every target as its relationship reader resolves it. Counted as `ExcelReader.read`
    reads: the shared strings, styles, theme and properties; each sheet's relationships; in
-   the styled modes (and for a chartsheet in every mode) each part a sheet names, a table
-   once more per `tablePart`, a chart per frame and a picture per use (named by `r:id`,
+   the styled modes (and for a chartsheet in every mode) the comments, drawings and pivot
+   tables a sheet names, found by their relationship's type as openpyxl finds them (a
+   chartsheet only its drawings), a table once per `tablePart` naming it whatever its
+   type, a chart per frame and a picture per use (named by `r:id`,
    `r:embed` or a plain `id` or `embed`, which openpyxl follows as well); every pivot
    cache, its records and their relationships once per worksheet, as openpyxl parses them;
    external links in `edit`. Each level is summed over its distinct targets before the
@@ -83,11 +97,16 @@ The file is opened from its bytes, never from its path: openpyxl's errors then n
    So a sheet named by twenty `<sheet>` entries counts twenty times (20 entries on one
    20,000-cell part loaded 400,000 cells), and a picture used twice counts its bytes twice
    against the unpacked cap. A member the load never opens (the calculation chain, which
-   Excel fills with a `c` per formula cell, or a part no followed relationship names)
-   counts against no cap, though it went through every refusal of step 5; while the
-   inspection reads, the sum over all members is held to twice each cap, which bounds its
-   own time. A test opens fixtures in all three modes and checks that every member openpyxl
-   opens while loading is counted at least as often.
+   Excel fills with a `c` per formula cell, the legacy VML drawing that shows a sheet's
+   comments, 12 to 16 entries a comment, or a part no followed relationship names) counts
+   against no cap, though it went through every refusal of step 5; counted, the drawing
+   of 2,000 comments in a LibreOffice workbook took 32,000 of the 100,000 entries. While
+   the inspection reads, the sum over all members is held to twice each cap, which bounds
+   its own time. A test opens fixtures in all three modes and checks that every member
+   openpyxl opens while loading is counted at least as often, and a seeded fuzz test
+   draws a sheet's relationships (every type openpyxl reads by, the strict namespace, a
+   wrong case, drawn targets and `tablePart` ids) against the same check: 2 x 2,000 draws
+   in three modes, no member opened more often than counted.
 
    **Named boundary, openpyxl's internals.** The discovery uses openpyxl 3.1's reader,
    including the private `_find_workbook_part`, so openpyxl is held to `>=3.1.3,<3.2` in
@@ -102,16 +121,52 @@ The file is opened from its bytes, never from its path: openpyxl's errors then n
 | `XLSX_MAX_CELLS` | 500,000 cells, rows (each counting twice) and range areas | `read`, `edit` | 476,000 cells: 226 MB, 4.8 s; 250,000 rows with a height, the heaviest unit: about 244 MB (500,000 of them, counted once, cost 488 MB) |
 | `XLSX_MAX_STREAM_CELLS` | 2,000,000 cells and rows | `stream` | the inspection itself: 4.5 to 4.9 s; the streamed read stays near 44 MB |
 | `XLSX_MAX_STRINGS` | 1,000,000 shared strings | all | 190 MB, 11 s (uncapped, 120 MB of short texts cost 829 MB) |
-| `XLSX_MAX_VALUES` | 1,500,000 values, formulas and texts, a shared string's text included (the stream cap in `stream`) | all | 1,490,000 values outside any cell: 160 MB (uncapped, 4,000,000 empty elements in one cell cost 386 MB) |
-| `XLSX_MAX_ELEMENTS` | 100,000 other elements (styles, names, rules, runs of rich text, chart parts, the ranges of an `sqref` list) | all | 181 MB (each becomes a 0.4 to 1.5 KB object; uncapped, 200,000 styles cost 287 MB) |
+| `XLSX_MAX_VALUES` | 1,500,000 values, formulas and texts, a shared string's text and the runs and formats of a text included (the stream cap in `stream`) | all | 1,490,000 values outside any cell: 160 MB (uncapped, 4,000,000 empty elements in one cell cost 386 MB); runs cost time, not memory: 1.9 million run tags in 100,000 strings, 11 s and 15 MB |
+| `XLSX_MAX_ELEMENTS` | 100,000 other elements (styles, names, rules, comments, chart parts, the ranges of an `sqref` list) | all | 181 MB (each becomes a 0.4 to 1.5 KB object; uncapped, 200,000 styles cost 287 MB); 30,000 cell formats as Excel writes them, with fonts, fills and borders in proportion: 100,971 entries, 264 MB resident, 5.0 s |
 
 A file built to sit at every cap at once (250,000 rows with a height, 99,000 styles,
 990,000 texts and 499,000 more values) peaked at 432 MB in the styled modes, 366 MB with the
 values spent outside any cell; with a row counted once the same rows reached 638 MB. A test
 pins that worst case at a tenth of each cap by the peak of its Python allocations (100 MB
-at a tenth, 291 MB at full size; guarded under 130 MB). A workbook Excel saves stays far
-below every cap; the stream cap refuses a sheet of more than 2,000,000 cells (about 70 MB
-unpacked and up) in the file readers, which read only its first rows.
+at a tenth, 291 MB at full size; guarded under 130 MB).
+
+How close a real workbook comes, measured on workbooks of 100,000 cells (10,000 rows of
+ten columns: text, dates, numbers, a formula per row), written by openpyxl and saved again
+by LibreOffice, which writes shared strings, comments and styles as an office program
+does. The column is the budget that binds first and how much of it the workbook uses, in
+`read` mode (the styled mode; `stream` uses less of every budget):
+
+| Workbook (LibreOffice-saved) | Binds first | Next |
+|---|---|---|
+| plain values | cells 24% | values 8% |
+| rich text: every second cell of a column in three runs | cells 24% | values 16% |
+| 2,000 cell formats (fonts, fills, borders, number formats) | elements 27% | cells 24% |
+| 2,000 comments | elements 38% | cells 26% |
+| 500 conditional formats, 500 data validations, a colour scale | cells 24% | elements 3% |
+| 5,000 merges | cells 28% | values 8% |
+| all of the above together | elements 68% | cells 30% |
+
+Every one opens in every mode (the last in 3.5 s and 139 MB resident in `read`, 3.7 s and
+132 MB in `edit`). With the comments' VML drawing still counted, the last was refused at
+100,398 entries, and with the runs counted as entries the 10,000-row rich text column
+alone was. The cells grow with the sheet, so a
+plain sheet of ten columns reaches its cap at about 400,000 cells in the styled modes; the elements grow with comments (19 entries each as LibreOffice writes them, about
+5,200 alone reach the cap) and with cell formats. The stream cap refuses a sheet of more
+than 2,000,000 cells (about 70 MB unpacked and up) in the file readers, which read only its
+first rows.
+
+**Named boundary, a bloated style sheet.** Excel keeps up to about 64,000 cell formats,
+and a workbook copied together from many sources can carry tens of thousands of them
+("too many different cell formats"). Each is an object openpyxl keeps: measured in
+Excel's shape (a format with its alignment, a font for every tenth, a fill and a border
+for every twentieth), 30,000 formats are 100,971 entries, 264 MB resident and 5.0 s;
+60,000 are 201,471 entries, 477 MB and 10.0 s, linear at about 2 KB and 47 microseconds a
+format. So the elements cap takes about 30,000 formats and refuses more; opening 60,000
+would cost about 400 MB on its own, as much as every other cap together. Saving such a
+file again with LibreOffice keeps only the formats its cells use (60,000 became 4,030 and
+the file opened), which is the advice
+[DOCUMENT_READING.md](DOCUMENT_READING.md#excel-too-large-to-open-here-xls-or-password-protected)
+gives for "too large".
 
 Every refusal is an `OfficeFileUnreadable` (a `ValueError`) whose English text names no
 path, and whose `reason` is a stable code for a caller that words the refusal in the
@@ -122,7 +177,7 @@ reader's own language:
 | `invalid` | not a zip, not a workbook, damaged XML, a document type, another encoding, a row past 16,384 cells |
 | `xls` | an Excel 97-2003 file |
 | `encrypted` | a password-protected workbook |
-| `too_large` | over the file size, the unpacked size, the ratio of a part, the shared strings, the values or the other elements |
+| `too_large` | over the file size, the unpacked size, the ratio of a part, the shared strings, the values or the other elements, or one text of more than 100,000 runs and formats |
 | `too_many_cells` | over the cell cap (in `stream` the stream cap) |
 
 Any error of the load itself becomes "not a valid Excel file": openpyxl raised six different

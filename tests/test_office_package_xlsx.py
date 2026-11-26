@@ -19,9 +19,9 @@ from pathlib import Path
 
 import pytest
 
-from workbook_packages import (SHEET1, billion_laughs, cache_value, external_entity, grid,
-                               inline_string_bomb, replace, rewrite, saved,
-                               with_shared_strings)
+from workbook_packages import (RICH_RUN, SHEET1, billion_laughs, cache_value, external_entity,
+                               grid, inline_string_bomb, replace, rewrite, rich_text_rows,
+                               saved, with_shared_strings)
 
 openpyxl = pytest.importorskip("openpyxl")
 
@@ -287,6 +287,11 @@ _VECTORS = {
                  "invalid", 100_000),
     "latin1": (lambda: rewrite(_small(), {SHEET1: lambda x: b'<?xml version="1.0" encoding='
                                           b'"ISO-8859-1"?>' + x}), "invalid"),
+    # The worksheet reader dispatches a merge list at any depth, inside a text too (2,600
+    # cells from one cell's inline string).
+    "merge_in_text": (lambda: _sheet_body(b'<row r="1"><c r="A1" t="inlineStr"><is><t>a</t>'
+                                          b'<mergeCells><mergeCell ref="A1:Z100"/>'
+                                          b"</mergeCells></is></c></row>"), "too_many_cells"),
 }
 
 
@@ -566,25 +571,73 @@ def test_a_printer_setting_is_not_read_as_xml(tmp_path):
         assert open_workbook(_write(tmp_path, data), mode=mode) is not None
 
 
-def test_range_lists_and_runs_count_as_entries(tmp_path, monkeypatch):
+def test_range_lists_count_as_entries(tmp_path, monkeypatch):
     """openpyxl makes an object of every range of an sqref list (1,000,000 ranges in one
-    attribute: 382 MB) and of every run of a shared string. MUTATION: count an sqref as one
-    entry, or skip what lies below a shared string - red."""
+    attribute: 382 MB). MUTATION: count an sqref as one entry - red."""
     ranges = _sheet_tail(b'<conditionalFormatting sqref="' + b" ".join(
         b"A%d" % r for r in range(1, 300)) + b'"><cfRule type="expression" priority="1">'
         b"<formula>1</formula></cfRule></conditionalFormatting>")
-    runs = with_shared_strings(_small())
-    runs = rewrite(runs, {"xl/sharedStrings.xml": replace(
-        b"<si><t>hello</t></si>", b"<si>" + b"<r><t>a</t></r>" * 300 + b"</si>")})
-    # The cap sits 50 entries over what each package holds besides the list or the runs.
-    base = max(_totals(_small()).elements, _totals(with_shared_strings(_small())).elements)
-    monkeypatch.setattr(office_package, "XLSX_MAX_ELEMENTS", base + 50)
-    for k, data in enumerate((ranges, runs)):
-        target = _write(tmp_path, data, f"list{k}.xlsx")
+    # The cap sits 50 entries over what the package holds besides the list.
+    monkeypatch.setattr(office_package, "XLSX_MAX_ELEMENTS", _totals(_small()).elements + 50)
+    target = _write(tmp_path, ranges, "list.xlsx")
+    for mode in ("stream", "read"):
+        with pytest.raises(OfficeFileUnreadable) as refused:
+            open_workbook(target, mode=mode)
+        assert refused.value.reason == "too_large"
+
+
+def test_rich_text_opens_in_the_reading_modes(tmp_path):
+    """10,000 rows of a shared string in two formatted runs, as Excel and LibreOffice save
+    partly bold text (198 KB). Every load flattens a run to its characters, so a run and its
+    format cost values, not entries (160,000 of them were refused as entries). MUTATION:
+    count the tags of a run as entries again - red."""
+    target = _write(tmp_path, rich_text_rows(10_000), "rich.xlsx")
+    assert _totals(target.read_bytes()).elements < 1_000
+    for mode in ("stream", "read"):
+        workbook = open_workbook(target, mode=mode)
+        rows = list(workbook.worksheets[0].iter_rows(values_only=True))
+        assert len(rows) == 10_000
+        assert rows[-1] == ("part 0 of row 10000 part 1 of row 10000 ", 70_000)
+
+
+def test_runs_count_as_values(tmp_path, monkeypatch):
+    """Below a shared or an inline string a run and its format cost parse time, as values
+    (100,000 strings of two runs, 1.9 million tags: 11 s). MUTATION: count the tags of a run
+    nowhere - red."""
+    shared = rewrite(with_shared_strings(_small()), {"xl/sharedStrings.xml": replace(
+        b"<si><t>hello</t></si>", b"<si>" + RICH_RUN % b"a" * 40 + b"</si>")})
+    inline = _sheet_body(b'<row r="1"><c r="A1" t="inlineStr"><is>' + RICH_RUN % b"a" * 40
+                         + b"</is></c></row>")
+    for name, data in (("shared", shared), ("inline", inline)):
+        # Each run is nine tags, eight of them its run and format.
+        assert _totals(data).values >= 40 * 9
+        monkeypatch.setattr(office_package, "XLSX_MAX_VALUES", 100)
+        with pytest.raises(OfficeFileUnreadable, match="over 100 values"):
+            open_workbook(_write(tmp_path, data, f"{name}.xlsx"), mode="read")
+        monkeypatch.undo()
+
+
+def test_one_text_is_held_to_its_own_cap(tmp_path, monkeypatch):
+    """openpyxl builds one text whole before it flattens it, at up to 470 bytes a tag, so a
+    text holds at most _MAX_TEXT_TAGS tags; the count starts again for the next text.
+    MUTATION: drop the cap, or keep counting across texts - red."""
+    monkeypatch.setattr(office_package, "_MAX_TEXT_TAGS", 200)
+    run = b"<r><rPr><b/></rPr><t>a</t></r>"
+    many = b"<si>" + run * 60 + b"</si>"
+    shared = rewrite(with_shared_strings(_small()), {"xl/sharedStrings.xml": replace(
+        b"<si><t>hello</t></si>", many)})
+    inline = _sheet_body(b'<row r="1"><c r="A1" t="inlineStr"><is>' + run * 60
+                         + b"</is></c></row>")
+    for name, data in (("shared", shared), ("inline", inline)):
+        target = _write(tmp_path, data, f"{name}.xlsx")
         for mode in ("stream", "read"):
-            with pytest.raises(OfficeFileUnreadable) as refused:
+            with pytest.raises(OfficeFileUnreadable, match="in one text") as refused:
                 open_workbook(target, mode=mode)
             assert refused.value.reason == "too_large"
+    # Four texts of 160 tags each: 640 in all, each under the cap.
+    four = rewrite(with_shared_strings(_small()), {"xl/sharedStrings.xml": replace(
+        b"<si><t>hello</t></si>", (b"<si>" + run * 40 + b"</si>") * 4)})
+    assert open_workbook(_write(tmp_path, four, "four.xlsx"), mode="read") is not None
 
 
 def test_values_and_texts_have_their_own_budget(tmp_path, monkeypatch):
@@ -848,6 +901,95 @@ def test_the_discovery_covers_every_member_the_load_opens(tmp_path, monkeypatch,
     assert missing == {}, (missing, reads)
 
 
+_STRICT_RELS = b"http://purl.oclc.org/ooxml/officeDocument/relationships/"
+_FUZZ_TYPES = [_RELS + kind for kind in (b"comments", b"drawing", b"table", b"vmlDrawing",
+                                          b"pivotTable", b"chart", b"image", b"Drawing")] + [
+    _STRICT_RELS + b"comments", _STRICT_RELS + b"drawing", _RELS + b"drawing ", b"x"]
+_FUZZ_TARGETS = [b"/xl/drawings/drawing1.xml", b"/xl/comments/comment1.xml",
+                 b"/xl/drawings/commentsDrawing1.vml", b"/xl/tables/table1.xml",
+                 b"/xl/drawings/drawing2.xml", b"/xl/charts/chart1.xml",
+                 b"../drawings/drawing1.xml", b"/xl/worksheets/sheet2.xml"]
+
+
+def _sheet_relationships(rng) -> tuple:
+    """Up to six relationships of drawn types to drawn targets, and the tableParts naming
+    drawn ids (or ids no relationship has), as a sheet of a hostile package may hold them."""
+    rels = b"".join(b'<Relationship Type="%s" Target="%s" Id="rF%d"/>'
+                    % (rng.choice(_FUZZ_TYPES), rng.choice(_FUZZ_TARGETS), k)
+                    for k in range(rng.randint(0, 6)))
+    parts = b"".join(b'<tablePart ' + _R_NS + b' r:id="rF%d"/>' % rng.randint(0, 7)
+                     for _ in range(rng.randint(0, 4)))
+    return (b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/'
+            b'relationships">' + rels + b"</Relationships>",
+            b'<tableParts count="1">' + parts + b"</tableParts>" if parts else b"")
+
+
+def test_fuzz_the_discovery(tmp_path, monkeypatch):
+    """A sheet's and a chartsheet's relationships of drawn types (each type openpyxl reads
+    by, the strict namespace, a wrong case, a trailing space, a legacy drawing) to drawn
+    targets, named by drawn tableParts. Oracle: every member a real load opens, in every
+    mode, is counted at least as often, also when the load fails half way. MUTATION: count
+    a table only by its type, or leave out the comments - red."""
+    draws = int(os.environ.get("VAF_FUZZ_DRAWS", "60"))
+    rng = random.Random(int(os.environ.get("VAF_FUZZ_SEED", "514005")))
+    base = _rich()
+    failures = []
+    for draw in range(draws):
+        sheet_rels, table_parts = _sheet_relationships(rng)
+        chart_rels, _ = _sheet_relationships(rng)
+        edits = {"xl/worksheets/_rels/sheet1.xml.rels": lambda _, x=sheet_rels: x,
+                 SHEET1: lambda x, t=table_parts: re.sub(rb"<tableParts.*</tableParts>", t, x)}
+        if rng.random() < 0.5:
+            edits["xl/chartsheets/_rels/sheet1.xml.rels"] = lambda _, x=chart_rels: x
+        data = rewrite(base, edits)
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            members = set(zf.namelist())
+            for mode in ("stream", "read", "edit"):
+                inspection = office_package._Inspection(mode, 10 ** 9)
+                for info in zf.infolist():
+                    inspection.member(zf, info)
+                reads = office_package._openpyxl_reads(zf, mode, inspection.references)
+                with monkeypatch.context() as patch:
+                    counter = _OpenCounter(patch)
+                    try:
+                        office_package._load_workbook(openpyxl, data, mode, frozenset())
+                    except Exception:  # noqa: BLE001 - the opens before a failure count too
+                        pass
+                missing = {name: count for name, count in counter.opened.items()
+                           if name in members and count > reads.get(name, 0)}
+                if missing:
+                    failures.append((draw, mode, missing))
+    assert failures == [], failures[:5]
+
+
+def test_a_comment_costs_its_comment_not_its_drawing(tmp_path):
+    """openpyxl reads a sheet's comments, drawings and pivot tables by their relationship's
+    type and never parses the legacy VML drawing that shows the comments (12 to 16 entries
+    a comment). Counted, the drawing of a LibreOffice workbook's 2,000 comments took 32,000
+    of the 100,000 entries and refused it. MUTATION: count every part a sheet names - red."""
+    from openpyxl.comments import Comment
+
+    def commented(count: int) -> bytes:
+        wb = openpyxl.Workbook()
+        for row in range(1, count + 1):
+            wb.active.cell(row, 1, row).comment = Comment(f"checked {row}", "Alice")
+        return saved(wb)
+
+    def entries(data: bytes, name: str) -> int:
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            inspection = office_package._Inspection("read", 10 ** 9)
+            inspection.member(zf, zf.getinfo(name))
+            return inspection.members[name][3]
+
+    one, many = commented(1), commented(301)
+    comments, drawing = "xl/comments/comment1.xml", "xl/drawings/commentsDrawing1.vml"
+    assert entries(many, drawing) - entries(one, drawing) >= 300 * 10
+    for mode in ("read", "edit"):
+        assert (_totals(many, mode).elements - _totals(one, mode).elements
+                == entries(many, comments) - entries(one, comments))
+        assert open_workbook(_write(tmp_path, many), mode=mode) is not None
+
+
 def test_pivot_caches_count_once_per_worksheet(tmp_path, monkeypatch):
     """openpyxl evaluates every pivot cache, records included, once per worksheet in the
     styled modes (100 sheets over one 40,000-record cache reached 3 GB). MUTATION: count a
@@ -891,8 +1033,8 @@ def test_a_part_named_by_many_relationships_costs_no_more_than_the_package(tmp_p
     while every relationship expanded the drawing again. MUTATION: expand per relationship
     - red on time."""
     rels = b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-    named = b"".join(b'<Relationship Id="rN%d" Type="x" Target="../drawings/drawing1.xml"/>'
-                     % k for k in range(400))
+    named = b"".join((b'<Relationship Id="rN%d" Type="' % k) + _RELS + b'drawing" '
+                     b'Target="../drawings/drawing1.xml"/>' for k in range(400))
     inner = b"".join(b'<Relationship Id="rM%d" Type="x" Target="../media/m%d.png"/>'
                      % (k, k) for k in range(40_000))
     data = rewrite(_small(), add={

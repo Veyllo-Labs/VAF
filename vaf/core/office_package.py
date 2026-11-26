@@ -35,7 +35,8 @@ package before openpyxl sees any of it, because what a workbook costs is not its
    most 200 times its compressed size (real workbooks measured at most 28:1);
 3. `_Inspection` reads every member with expat, whatever its name or the relationships
    naming it say: it refuses a document type (no entity is expanded), XML in any encoding
-   but UTF-8 and a row past 16,384 cells, and counts each member's tags by local name;
+   but UTF-8, a row past 16,384 cells and a text of more than 100,000 tags, and counts
+   each member's tags by local name;
 4. `_openpyxl_reads` asks openpyxl's own discovery which members its load opens and how
    often (a sheet named by twenty <sheet> entries twenty times), and the caps apply to
    those counts: cells, shared strings, values and other entries.
@@ -122,6 +123,21 @@ _SHEET_WEIGHT = 30
 _RATIO_FREE_BYTES = 1024 * 1024
 _MAX_RATIO = 200
 _VALUE_ELEMENTS = frozenset(("v", "f", "is", "t"))
+# A shared string (``si``) and an inline string (``is``): every load reads them with
+# rich_text=False, so openpyxl's ``Text.from_tree(...).content`` flattens one text at a time
+# and keeps only its characters. Below a text, the tags of openpyxl's run model (a run, its
+# format and the format's fields, a phonetic run) are therefore values: they cost parse time
+# (100,000 strings of two runs, 1.9 million tags: 11 s and the 15 MB of their characters, as
+# plain texts) and nothing that stays. Any other tag below a text keeps its own budget: the
+# worksheet reader dispatches a merge or a hyperlink list at any depth.
+_TEXT_ELEMENTS = frozenset(("si", "is"))
+_RUN_ELEMENTS = frozenset((
+    "r", "rPr", "rFont", "charset", "family", "b", "i", "strike", "outline", "shadow",
+    "condense", "extend", "color", "sz", "u", "vertAlign", "scheme", "rPh", "phoneticPr"))
+# One text is built whole before it is flattened, at up to 470 bytes a tag (a run of one
+# colour), so a text is held to this many tags: 47 MB at most while it is read, room for
+# 11,000 runs of full format where Excel stores at most 32,767 characters in a cell.
+_MAX_TEXT_TAGS = 100_000
 # Elements whose range openpyxl fills cell by cell in a full load: a merge makes a
 # MergedCell, a hyperlink and a comment a cell, for every position of the range.
 _AREA_ELEMENTS = frozenset(("mergeCell", "hyperlink", "comment"))
@@ -254,15 +270,17 @@ class _Inspection:
     """One pass of expat over every member of the package, whatever its name, its
     relationships or its root say, before openpyxl sees any of it. It refuses a document type
     (no entity is declared or expanded), XML in any encoding but UTF-8, and a row of more
-    than 16,384 cells, and counts every start tag of a member at any depth in one budget
-    chosen by its local name alone, the way openpyxl decides what a tag builds: ``c``,
-    ``row`` (twice) and the area of a ``mergeCell``, ``hyperlink`` or ``comment`` reference
-    as cells; ``si`` as a shared string; ``v``, ``f``, ``is`` and ``t`` as values; every other
-    tag as an entry, a range of an ``sqref`` list each and a ``sheet`` as 30 (a whole
-    worksheet of about 14 KB). A member that is not XML (a picture, a printer setting) is
-    not parsed; a legacy VML drawing may be HTML-like, so its parse error is ignored and its
-    counts so far kept. While it reads, the sum over all members is held to twice each cap,
-    which bounds its time; the caps proper apply in `_inspect` to what the load opens."""
+    than 16,384 cells or a text (``si``, ``is``) of more than 100,000 tags, and counts every
+    start tag of a member at any depth in one budget chosen by its local name alone, the way
+    openpyxl decides what a tag builds: ``c``, ``row`` (twice) and the area of a
+    ``mergeCell``, ``hyperlink`` or ``comment`` reference as cells; ``si`` as a shared
+    string; ``v``, ``f``, ``is`` and ``t``, and below a text the tags of a run and its
+    format, as values; every other tag as an entry, a range of an ``sqref`` list each and a
+    ``sheet`` as 30 (a whole worksheet of about 14 KB). A member that is not XML (a
+    picture, a printer setting) is not parsed; a legacy VML drawing may be HTML-like, so
+    its parse error is ignored and its counts so far kept. While it reads, the sum over all
+    members is held to twice each cap, which bounds its time; the caps proper apply in
+    `_inspect` to what the load opens."""
 
     def __init__(self, mode: str, max_cells: int):
         stream = mode == "stream"
@@ -293,6 +311,8 @@ class _Inspection:
         total = self.total
         rows: list = []
         tick = [0]
+        # How deep inside a text the parser is, and how many tags that text has so far.
+        text = [0, 0]
         parser = expat.ParserCreate(namespace_separator=" ")
         parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
 
@@ -315,6 +335,15 @@ class _Inspection:
 
         def start(tag, attrs):
             local = tag.rpartition(" ")[2]
+            if text[0]:
+                text[1] += 1
+                if text[1] > _MAX_TEXT_TAGS:
+                    raise _Refused(f"too large to open here (over {_MAX_TEXT_TAGS:,} runs "
+                                   "and formats in one text)", "too_large")
+            if local in _TEXT_ELEMENTS:
+                if not text[0]:
+                    text[1] = 0
+                text[0] += 1
             if local == "c":
                 if rows:
                     rows[-1] += 1
@@ -324,7 +353,7 @@ class _Inspection:
             elif local == "row":
                 rows.append(0)
                 add(_CELLS, _ROW_WEIGHT)
-            elif local in _VALUE_ELEMENTS:
+            elif local in _VALUE_ELEMENTS or (text[0] and local in _RUN_ELEMENTS):
                 add(_VALUES, 1)
             elif local == "si":
                 add(_STRINGS, 1)
@@ -341,8 +370,11 @@ class _Inspection:
                         self.references[(name, local, value)] += 1
 
         def end(tag):
-            if rows and tag.rpartition(" ")[2] == "row":
+            local = tag.rpartition(" ")[2]
+            if rows and local == "row":
                 rows.pop()
+            elif text[0] and local in _TEXT_ELEMENTS:
+                text[0] -= 1
 
         parser.StartDoctypeDeclHandler = invalid
         parser.EntityDeclHandler = invalid
@@ -376,12 +408,14 @@ def _openpyxl_reads(zf: zipfile.ZipFile, mode: str, references: Counter) -> Coun
     `_find_workbook_part` picks it, the sheets as `WorkbookParser.find_sheets` yields them
     (each entry a load), every target as `get_dependents` resolves it. As `ExcelReader.read`
     does: the shared strings, styles, theme and properties; each sheet's relationships; in
-    the styled modes (and for a chartsheet always) each part a sheet names, a table once more
-    per ``tablePart``, and inside each a chart per ``chart`` frame and a picture per
-    ``blip``; every pivot cache and its records once per worksheet; external links when
-    editing. Counting more than openpyxl opens is the safe side; the test suite holds the
-    result against what a real load opens. Each relationships part is read once and each
-    level summed over its distinct targets, so the cost stays linear whatever the repetition.
+    the styled modes (and for a chartsheet always) the comments, drawings and pivot tables a
+    sheet names by their relationship's type, a table once per ``tablePart``, and inside a
+    drawing a chart per ``chart`` frame and a picture per ``blip``; every pivot cache and
+    its records once per worksheet; external links when editing. A legacy VML drawing is
+    never parsed while loading and counts nowhere. Counting more than openpyxl opens is the
+    safe side; the test suite holds the result against what a real load opens. Each
+    relationships part is read once and each level summed over its distinct targets, so the
+    cost stays linear whatever the repetition.
 
     NAMED BOUNDARY: written against openpyxl 3.1's reader internals (``_find_workbook_part``
     is private), so the dependency is capped below 3.2; a new release must pass the
@@ -391,12 +425,15 @@ def _openpyxl_reads(zf: zipfile.ZipFile, mode: str, references: Counter) -> Coun
     from openpyxl.packaging.workbook import WorkbookPackage
     from openpyxl.reader.excel import _find_workbook_part
     from openpyxl.reader.workbook import WorkbookParser
+    from openpyxl.drawing.spreadsheet_drawing import SpreadsheetDrawing
+    from openpyxl.pivot.table import TableDefinition
     from openpyxl.xml.constants import (ARC_CONTENT_TYPES, ARC_CORE, ARC_CUSTOM, ARC_STYLE,
-                                        ARC_THEME, SHARED_STRINGS)
+                                        ARC_THEME, COMMENTS_NS, SHARED_STRINGS)
     from openpyxl.xml.functions import fromstring
 
     names = set(zf.namelist())
     parsed: dict = {}
+    sheet_types = (COMMENTS_NS, TableDefinition.rel_type)
 
     def deps_of(part: str):
         path = get_rels_path(part)
@@ -423,8 +460,15 @@ def _openpyxl_reads(zf: zipfile.ZipFile, mode: str, references: Counter) -> Coun
         path, deps = deps_of(part)
         reads.update({part: times, path: times})
         for rel in deps if chart or mode != "stream" else ():
-            reads[rel.target] += times * (1 + references[(part, "tablePart", rel.Id)])
-            opened[rel.target] += times
+            # As `ExcelReader` reads them: the comments, drawings and pivot tables by their
+            # relationship's type (`RelationshipList.find`, a chartsheet only its drawings),
+            # a table once per ``tablePart`` naming it, whatever its type. A legacy VML
+            # drawing is never parsed while loading.
+            drawing = rel.Type == SpreadsheetDrawing._rel_type
+            typed = drawing or (not chart and rel.Type in sheet_types)
+            reads[rel.target] += times * (typed + references[(part, "tablePart", rel.Id)])
+            if drawing:
+                opened[rel.target] += times
     worksheets = sum(times for (_part, chart), times in entries.items() if not chart)
     for links, times in ((package.pivotCaches, 0 if mode == "stream" else worksheets),
                          (package.externalReferences, 1 if mode == "edit" else 0)):

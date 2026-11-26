@@ -77,6 +77,31 @@ def with_shared_strings(data: bytes, text: bytes = b"hello", doctype: bytes = b"
     }, add={"xl/sharedStrings.xml": sst})
 
 
+# One run of rich text as Excel and LibreOffice write it into the shared strings: a format of
+# six properties, then its text.
+RICH_RUN = (b'<r><rPr><b val="true"/><sz val="10"/><color rgb="FF000000"/><rFont val="Arial"/>'
+            b'<family val="2"/><charset val="1"/></rPr><t xml:space="preserve">%s</t></r>')
+
+
+def rich_text_rows(rows: int, runs: int = 2) -> bytes:
+    """A sheet of ``rows`` rows saved the way Excel and LibreOffice save rich text: column A
+    a shared string of ``runs`` formatted runs, a different one per row, column B a number."""
+    import openpyxl
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = "x"
+    cells = b"".join(b'<row r="%d"><c r="A%d" t="s"><v>%d</v></c><c r="B%d"><v>%d</v></c></row>'
+                     % (r, r, r - 1, r, r * 7) for r in range(1, rows + 1))
+    strings = b"".join(b"<si>" + b"".join(RICH_RUN % (b"part %d of row %d " % (k, r))
+                                          for k in range(runs)) + b"</si>"
+                       for r in range(1, rows + 1))
+    return rewrite(with_shared_strings(saved(wb)), {
+        SHEET1: lambda _: (b'<worksheet xmlns="' + MAIN_NS + b'"><sheetData>' + cells
+                           + b"</sheetData></worksheet>"),
+        "xl/sharedStrings.xml": lambda _: (b'<sst xmlns="' + MAIN_NS + b'" count="%d" '
+                                           b'uniqueCount="%d">' % (rows, rows) + strings
+                                           + b"</sst>")})
+
+
 def billion_laughs() -> bytes:
     levels = [b'<!ENTITY lol0 "lol">']
     for k in range(1, 10):

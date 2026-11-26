@@ -616,12 +616,16 @@ file: ..." in the librarian, "Failed to convert to HTML: ..." in the document vi
 
 **Problem:** "too large to open here (over 128 MB unpacked)", "(over 2,000,000 cells)",
 "(over 1,000,000 different texts)", "(over 1,500,000 values and formulas)", "(over
-100,000 styles, names and other entries)" or "(a part unpacks to over 200 times its size)"
+100,000 styles, names and other entries)", "(over 100,000 runs and formats in one text)"
+or "(a part unpacks to over 200 times its size)"
 
 **Solution:** The workbook is small on disk but holds far more than it shows (a zip
 compresses repeated content very well). Split it, or save the sheets you need into a
-smaller workbook. For the styles and names case, copy the data into a new workbook, which
-leaves the extra styles behind. A sheet of more than 2,000,000 cells is refused even
+smaller workbook. For the styles and names case, save a copy with LibreOffice, which keeps
+only the cell formats its cells use (a workbook of 60,000 formats came back with 4,030),
+or copy the data into a new workbook, which leaves the extra styles behind. "(in one
+text)" names a single cell whose text is formatted in that many pieces: paste that text
+back as plain text. A sheet of more than 2,000,000 cells is refused even
 though the readers only look at its first rows: copy those rows, or the range you need,
 into a new workbook. "(a part unpacks to over 200 times its size)" names a part far more
 repetitive than any workbook Excel or LibreOffice writes: open the file in Excel or

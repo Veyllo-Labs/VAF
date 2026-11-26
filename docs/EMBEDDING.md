@@ -1079,12 +1079,13 @@ To work with the openpyxl workbook itself, open it with `vaf.open_workbook`:
 
 Both read the file's bytes once and check every member of the package before openpyxl
 parses any of it, whatever its name or the relationships naming it say: at most 100 MB of
-file (`max_bytes`), at most 128 MB unpacked (`max_unpacked_bytes`), for `read` and `edit` at
+file (`max_bytes`), at most 128 MB unpacked (`max_unpacked_bytes`) with no part over
+1 MiB unpacking to more than 200 times its compressed size, for `read` and `edit` at
 most 500,000 cells, rows (each counting twice) and merged or linked range cells
 (`max_cells`), and in every mode at most 1,000,000 shared strings, 1,500,000 values,
 formulas and texts, and 100,000 other entries (styles, names, rules). Every tag counts, at
-any depth, and a part counts once per time openpyxl reaches it, so a sheet named twice
-counts twice. A document type (no entity is expanded), XML in an encoding other than UTF-8
+any depth, and a part counts once per time openpyxl's load opens it, as openpyxl's own
+discovery finds the parts, so a sheet named twice counts twice. A document type (no entity is expanded), XML in an encoding other than UTF-8
 and a row past Excel's 16,384 columns are refused; Excel writes none of them. In `stream`
 mode the shared strings and styles are still read whole, within their caps; only the sheet
 itself is streamed.

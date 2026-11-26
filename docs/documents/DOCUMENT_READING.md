@@ -615,13 +615,17 @@ file: "Error reading Excel file: ..." in the file reader, "[ERROR] Failed to rea
 file: ..." in the librarian, "Failed to convert to HTML: ..." in the document view.
 
 **Problem:** "too large to open here (over 128 MB unpacked)", "(over 2,000,000 cells)",
-"(over 1,000,000 different texts)", "(over 1,500,000 values and formulas)" or "(over
-100,000 styles, names and other entries)"
+"(over 1,000,000 different texts)", "(over 1,500,000 values and formulas)", "(over
+100,000 styles, names and other entries)" or "(a part unpacks to over 200 times its size)"
 
 **Solution:** The workbook is small on disk but holds far more than it shows (a zip
 compresses repeated content very well). Split it, or save the sheets you need into a
 smaller workbook. For the styles and names case, copy the data into a new workbook, which
-leaves the extra styles behind.
+leaves the extra styles behind. A sheet of more than 2,000,000 cells is refused even
+though the readers only look at its first rows: copy those rows, or the range you need,
+into a new workbook. "(a part unpacks to over 200 times its size)" names a part far more
+repetitive than any workbook Excel or LibreOffice writes; save the file again from the
+program that made it.
 
 **Problem:** "an Excel 97-2003 file (.xls), which cannot be opened here; save it as .xlsx"
 

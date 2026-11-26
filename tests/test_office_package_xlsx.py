@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 import zipfile
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -72,13 +73,13 @@ def test_openpyxl_gets_bytes_in_every_mode(tmp_path, monkeypatch):
 
 
 def test_mode_arguments(tmp_path, monkeypatch):
-    """MUTATION: read with read_only=True, or keep_links=True in read - red."""
+    """MUTATION: read with read_only=True, or keep_links=True in read or stream - red."""
     target = _write(tmp_path, _small())
     spy = _Spy(monkeypatch)
     for mode in ("stream", "read", "edit"):
         open_workbook(target, mode=mode)
     stream, read, edit = (kwargs for _, kwargs in spy.calls)
-    assert stream == {"read_only": True, "data_only": True}
+    assert stream == {"read_only": True, "data_only": True, "keep_links": False}
     assert read == {"read_only": False, "data_only": False, "keep_links": False}
     assert edit == {"read_only": False, "data_only": False, "keep_links": True,
                     "keep_vba": False, "rich_text": False}
@@ -116,17 +117,46 @@ def test_unknown_mode_raises_before_reading(tmp_path):
 
 
 def test_a_small_package_that_unpacks_large_is_refused_before_openpyxl(tmp_path, monkeypatch):
-    """The measured bomb at test size: a 2 MB inline string in a package of a few kB.
-    MUTATION: delete the _check_unpacked call - red."""
+    """The measured bomb at test size: a 2 MB inline string in a package of a few kB, over
+    200 times its compressed size. MUTATION: drop the ratio check - red."""
     data = inline_string_bomb(openpyxl, 2 * 1024 * 1024)
     assert len(data) < 64 * 1024
     target = _write(tmp_path, data)
     spy = _Spy(monkeypatch)
     for mode in ("stream", "read", "edit"):
         with pytest.raises(OfficeFileUnreadable) as refused:
-            open_workbook(target, mode=mode, max_unpacked_bytes=1024 * 1024)
-        assert str(refused.value) == "too large to open here (over 1 MB unpacked)"
+            open_workbook(target, mode=mode)
+        assert refused.value.reason == "too_large"
+        assert str(refused.value) == ("too large to open here (a part unpacks to over 200 "
+                                      "times its size)")
     assert spy.calls == []
+
+
+def test_the_unpacked_size_holds(tmp_path, monkeypatch):
+    """A part that does not compress (random bytes) passes the ratio and meets the unpacked
+    cap. MUTATION: delete the _check_unpacked call - red."""
+    noise = random.Random(514_005).randbytes(2 * 1024 * 1024)
+    target = _write(tmp_path, rewrite(_small(), add={"xl/media/noise.bin": noise}))
+    spy = _Spy(monkeypatch)
+    with pytest.raises(OfficeFileUnreadable) as refused:
+        open_workbook(target, mode="read", max_unpacked_bytes=1024 * 1024)
+    assert str(refused.value) == "too large to open here (over 1 MB unpacked)"
+    assert spy.calls == []
+    assert open_workbook(target, mode="read") is not None
+
+
+def test_real_workbooks_stay_under_the_ratio(tmp_path):
+    """The ratio cap is chosen far above what Excel and LibreOffice write: one uniform column
+    of 300,000 rows measured 11:1 written by openpyxl (LibreOffice: 28:1 at 500,000). It
+    opens. MUTATION: a ratio of 10 - red."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    for r in range(1, 300_001):
+        ws.cell(row=r, column=1, value=1)
+    target = _write(tmp_path, saved(wb), "column.xlsx")
+    with zipfile.ZipFile(target) as zf:
+        sheet = zf.getinfo(SHEET1)
+        assert sheet.file_size > 1024 * 1024
     assert open_workbook(target, mode="stream") is not None
 
 
@@ -582,10 +612,12 @@ def test_the_calculation_chain_does_not_count(tmp_path):
     assert _totals(data).cells == _totals(_small()).cells
     # The chain's 60 entries and the sheet's 4 units would not fit 60 together.
     assert open_workbook(_write(tmp_path, data), mode="read", max_cells=60) is not None
-    named = rewrite(data, {"xl/_rels/workbook.xml.rels": replace(
-        b"</Relationships>", chain_rel.replace(b'calcChain" Target', b'worksheet" Target')
-        .replace(b"rId99", b"rId98") + b"</Relationships>")})
-    assert _totals(named).cells >= 60
+    # Named by a <sheet> entry, whatever its relationship's type, openpyxl loads it as a
+    # sheet, and so it counts, once per entry.
+    sheets = b"".join(b'<sheet ' + _R_NS + b' name="C%d" sheetId="%d" r:id="rId99"/>'
+                      % (k, k + 9) for k in range(3))
+    named = rewrite(data, {"xl/workbook.xml": replace(b"</sheets>", sheets + b"</sheets>")})
+    assert _totals(named).cells == _totals(_small()).cells + 3 * 60
 
 
 def test_nested_elements_are_refused_fast(tmp_path):
@@ -601,6 +633,259 @@ def test_nested_elements_are_refused_fast(tmp_path):
             open_workbook(target, mode=mode)
         assert refused.value.reason == "too_large"
     assert time.perf_counter() - start < 5.0
+
+
+def _entries_on_one_part(count: int = 5, target: bytes = b"/xl/worksheets/sheet1.xml",
+                         kind: bytes = _WS_TYPE, mode: bytes = b"", member: str = "",
+                         root_rels: bool = True) -> bytes:
+    """The 10 x 10 grid with ``count`` more <sheet> entries, each on its own relationship to
+    ``target``; the sheet stored under ``member`` when given."""
+    data = grid(openpyxl, 10, 10)
+    extra = b' TargetMode="' + mode + b'"' if mode else b""
+    rels = b"".join(b'<Relationship Type="' + kind + b'" Target="' + target + b'" Id="rY%d"'
+                    % k + extra + b"/>" for k in range(count))
+    sheets = b"".join(b'<sheet ' + _R_NS + b' name="Y%d" sheetId="%d" r:id="rY%d"/>'
+                      % (k, k + 9, k) for k in range(count))
+    edits = {"xl/_rels/workbook.xml.rels": replace(b"</Relationships>", rels
+                                                   + b"</Relationships>"),
+             "xl/workbook.xml": replace(b"</sheets>", sheets + b"</sheets>")}
+    add = {}
+    if member:
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            add[member] = zf.read(SHEET1)
+    if not root_rels:
+        edits["_rels/.rels"] = None
+    return rewrite(data, edits, add=add)
+
+
+_CALC_TYPE = (b"http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+              b"calcChain")
+
+# Measured ways round the second inspection, whose walk of its own differed from openpyxl's
+# discovery: where it started, how it resolved a target, which parts it exempted.
+_DISCOVERY_TRICKS = {
+    "no_root_relationships": lambda: _entries_on_one_part(root_rels=False),
+    "root_relationship_external": lambda: rewrite(_entries_on_one_part(), {
+        "_rels/.rels": lambda x: x.replace(b"<Relationship ", b'<Relationship TargetMode='
+                                           b'"External" ', 1)}),
+    "dot_segment_member": lambda: _entries_on_one_part(
+        target=b"/xl/worksheets/./sheet1.xml", member="xl/worksheets/./sheet1.xml"),
+    "double_slash_target": lambda: _entries_on_one_part(
+        target=b"//xl/worksheets/sheet1.xml", member="/xl/worksheets/sheet1.xml"),
+    "dot_dot_member": lambda: _entries_on_one_part(
+        target=b"/xl/worksheets/../worksheets/sheet1.xml",
+        member="xl/worksheets/../worksheets/sheet1.xml"),
+    "calc_chain_relationship": lambda: _entries_on_one_part(kind=_CALC_TYPE),
+    "worksheet_named_calc_chain": lambda: _entries_on_one_part(
+        target=b"/xl/calcChain.xml", kind=_CALC_TYPE, member="xl/calcChain.xml"),
+    "external_worksheet_relationship": lambda: _entries_on_one_part(
+        target=b"xl/worksheets/sheet1.xml", mode=b"External"),
+}
+
+
+@pytest.mark.parametrize("trick", sorted(_DISCOVERY_TRICKS))
+def test_openpyxls_own_discovery_counts_every_load(tmp_path, monkeypatch, trick):
+    """The parts and their repetitions come from openpyxl's own discovery (the content
+    types, the workbook part, `find_sheets`, `get_dependents`), so a package that loads
+    a sheet six times counts it six times however it is spelled. MUTATION: count each
+    discovered part once - red."""
+    data = _DISCOVERY_TRICKS[trick]()
+    target = _write(tmp_path, data)
+    spy = _Spy(monkeypatch)
+    with pytest.raises(OfficeFileUnreadable) as refused:
+        open_workbook(target, mode="read", max_cells=300)
+    assert refused.value.reason == "too_many_cells", str(refused.value)
+    assert spy.calls == []
+
+
+class _OpenCounter:
+    """Counts the members a real openpyxl load opens, by name."""
+
+    def __init__(self, monkeypatch):
+        self.opened: Counter = Counter()
+        real = zipfile.ZipFile.open
+
+        def counting(zf, name, *args, **kwargs):
+            self.opened[name.filename if isinstance(name, zipfile.ZipInfo) else name] += 1
+            return real(zf, name, *args, **kwargs)
+        monkeypatch.setattr(zipfile.ZipFile, "open", counting)
+
+
+def _rich() -> bytes:
+    from openpyxl.chart import BarChart, Reference
+    from openpyxl.comments import Comment
+    from openpyxl.worksheet.table import Table
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Item", "Amount"])
+    for row in range(2, 30):
+        ws.append([f"item {row}", row * 1.5])
+    ws["D1"].comment = Comment("note", "Alice")
+    ws.add_table(Table(displayName="T1", ref="A1:B29"))
+    chart = BarChart()
+    chart.add_data(Reference(ws, min_col=2, min_row=1, max_row=10), titles_from_data=True)
+    ws.add_chart(chart, "J2")
+    wb.create_sheet("Two")["A1"] = "x"
+    wb.create_chartsheet("Chart").add_chart(BarChart())
+    return saved(wb)
+
+
+_RELS = b"http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+
+
+def _external_link() -> bytes:
+    """The grid with a link to another workbook, which openpyxl reads when it edits."""
+    link = (b'<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            + _R_NS + b'><externalBook r:id="rL1"><sheetNames><sheetName val="S"/>'
+            b"</sheetNames></externalBook></externalLink>")
+    path = (b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/'
+            b'relationships"><Relationship Id="rL1" Type="' + _RELS + b'externalLinkPath" '
+            b'Target="other.xlsx" TargetMode="External"/></Relationships>')
+    return rewrite(grid(openpyxl, 10, 10), {
+        "xl/_rels/workbook.xml.rels": replace(b"</Relationships>", b'<Relationship Id="rE1" '
+                                              b'Type="' + _RELS + b'externalLink" Target='
+                                              b'"externalLinks/externalLink1.xml"/>'
+                                              b"</Relationships>"),
+        "xl/workbook.xml": replace(b"</sheets>", b"</sheets><externalReferences "
+                                   + _R_NS + b'><externalReference r:id="rE1"/>'
+                                   b"</externalReferences>")},
+        add={"xl/externalLinks/externalLink1.xml": link,
+             "xl/externalLinks/_rels/externalLink1.xml.rels": path})
+
+
+def _table_named_twice() -> bytes:
+    """A sheet whose two table entries name one table: openpyxl reads it twice and only
+    then refuses the second copy."""
+    return rewrite(_rich(), {SHEET1: lambda x: re.sub(rb"(<tablePart [^>]*/>)", rb"\1\1", x)})
+
+
+@pytest.mark.parametrize("fixture", ["rich", "shared_picture", "entries_on_one_part",
+                                     "external_worksheet_relationship", "dot_dot_member",
+                                     "worksheet_named_calc_chain", "external_link",
+                                     "table_named_twice"])
+@pytest.mark.parametrize("mode", ["stream", "read", "edit"])
+def test_the_discovery_covers_every_member_the_load_opens(tmp_path, monkeypatch, fixture,
+                                                          mode):
+    """The contract the caps rest on: every member a real openpyxl load opens is one the
+    discovery counted, at least as often. MUTATION: leave out the sheets' relationships,
+    the drawings, the second read of a table or the external links - its rows turn red."""
+    data = {"rich": _rich, "shared_picture": _shared_picture,
+            "entries_on_one_part": _entries_on_one_part,
+            "external_worksheet_relationship":
+                _DISCOVERY_TRICKS["external_worksheet_relationship"],
+            "dot_dot_member": _DISCOVERY_TRICKS["dot_dot_member"],
+            "worksheet_named_calc_chain":
+                _DISCOVERY_TRICKS["worksheet_named_calc_chain"],
+            "external_link": _external_link, "table_named_twice": _table_named_twice}[fixture]()
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        members = set(zf.namelist())
+        inspection = office_package._Inspection(mode, 10 ** 9)
+        for info in zf.infolist():
+            inspection.member(zf, info)
+        reads = office_package._openpyxl_reads(zf, mode, inspection.references)
+    counter = _OpenCounter(monkeypatch)
+    try:
+        office_package._load_workbook(openpyxl, data, mode, frozenset())
+    except ValueError:
+        assert fixture == "table_named_twice" and mode != "stream"
+    # openpyxl also tries a chart's relationships part that does not exist, and catches
+    # the KeyError: only members of the package can cost anything.
+    missing = {name: count for name, count in counter.opened.items()
+               if name in members and count > reads.get(name, 0)}
+    assert missing == {}, (missing, reads)
+
+
+def test_pivot_caches_count_once_per_worksheet(tmp_path, monkeypatch):
+    """openpyxl evaluates every pivot cache, records included, once per worksheet in the
+    styled modes (100 sheets over one 40,000-record cache reached 3 GB). MUTATION: count a
+    pivot cache once - red."""
+    cache = (b'<pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/'
+             b'2006/main">' + b"<x/>" * 2_000 + b"</pivotCacheDefinition>")
+    cache_rel = (b'<Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+                 b'relationships/pivotCacheDefinition" Target="pivotCache/def1.xml" '
+                 b'Id="rP1"/>')
+    data = _entries_on_one_part(count=40)
+    data = rewrite(data, {
+        "xl/_rels/workbook.xml.rels": replace(b"</Relationships>",
+                                              cache_rel + b"</Relationships>"),
+        "xl/workbook.xml": replace(b"</workbook>", b'<pivotCaches><pivotCache cacheId="1" '
+                                   + _R_NS + b' r:id="rP1"/></pivotCaches></workbook>')},
+        add={"xl/pivotCache/def1.xml": cache})
+    single = _totals(rewrite(data, {"xl/workbook.xml": lambda x: x}), "stream").elements
+    styled = _totals(data, "read").elements
+    assert styled - single >= 40 * 2_000
+    monkeypatch.setattr(office_package, "XLSX_MAX_ELEMENTS", 50_000)
+    with pytest.raises(OfficeFileUnreadable) as refused:
+        open_workbook(_write(tmp_path, data), mode="read", max_cells=10 ** 9)
+    assert refused.value.reason == "too_large"
+
+
+def test_a_member_the_load_never_opens_is_still_bounded(tmp_path):
+    """The pass over every member holds the sum to twice each cap while it reads, so a
+    member no relationship names cannot keep it busy up to the unpacked cap. MUTATION: drop
+    the check during the pass - red."""
+    orphan = b"<x>" + b"<c/>" * 5_000 + b"</x>"
+    data = rewrite(_small(), add={"xl/orphan.xml": orphan})
+    with pytest.raises(OfficeFileUnreadable) as refused:
+        open_workbook(_write(tmp_path, data), mode="read", max_cells=1_000)
+    assert refused.value.reason == "too_many_cells"
+    assert open_workbook(_write(tmp_path, data, "big.xlsx"), mode="read", max_cells=3_000)
+
+
+def test_many_empty_members_cost_little(tmp_path):
+    """Each member is inspected once with no scan over the others: 30,000 empty
+    relationship parts took 6.5 s while each was looked up in a list of all members, 0.6 s
+    now. MUTATION: restore that lookup - red on time."""
+    data = rewrite(_small(), add={f"xl/e{k}/_rels/p.xml.rels": b"" for k in range(30_000)})
+    start = time.perf_counter()
+    open_workbook(_write(tmp_path, data), mode="read")
+    assert time.perf_counter() - start < 3.0
+
+
+def test_a_sheet_entry_costs_thirty_entries(tmp_path):
+    """openpyxl builds a whole worksheet (about 14 KB) for every <sheet> entry: 48,000 on
+    one empty part cost 659 MB and 341 s in the styled mode. MUTATION: count a sheet entry
+    once - red."""
+    sheets = b"".join(b'<sheet ' + _R_NS + b' name="E%d" sheetId="%d" r:id="rId1"/>'
+                      % (k, k + 9) for k in range(4_000))
+    data = rewrite(_small(), {"xl/workbook.xml": replace(b"</sheets>", sheets + b"</sheets>")})
+    start = time.perf_counter()
+    with pytest.raises(OfficeFileUnreadable) as refused:
+        open_workbook(_write(tmp_path, data), mode="read")
+    assert refused.value.reason == "too_large"
+    assert time.perf_counter() - start < 5.0
+
+
+def test_repetition_costs_no_more_than_the_package(tmp_path):
+    """The second inspection walked 300 x 300 relationships into a part that names itself
+    99,000 times: a 287 KB file held it for 224 s. Discovery now reads each relationships
+    part once, and a sidecar shared by many sheet entries counts once per entry without
+    being read again. MUTATION: parse a sheet's relationships per entry - red on time."""
+    names = b"".join(b'<Relationship Type="x" Target="a.xml" Id="r%d"/>' % k for k in range(300))
+    selfs = b"".join(b'<Relationship Type="x" Target="b.xml" Id="s%d"/>' % k for k in range(99_000))
+    shape = rewrite(_small(), {"_rels/.rels": lambda x: x.replace(b"</Relationships>",
+                                                                  names + b"</Relationships>")},
+                    add={"a.xml": b"<a/>", "_rels/a.xml.rels": b"<Relationships>" + names.replace(
+                        b"a.xml", b"b.xml") + b"</Relationships>",
+                         "b.xml": b"<b/>", "_rels/b.xml.rels": b"<Relationships>" + selfs
+                         + b"</Relationships>"})
+    start = time.perf_counter()
+    try:
+        open_workbook(_write(tmp_path, shape, "walk.xlsx"), mode="read")
+    except OfficeFileUnreadable:
+        pass
+    assert time.perf_counter() - start < 5.0
+    external = b"".join(b'<Relationship Type="x" Target="http://e/%d" TargetMode="External" '
+                        b'Id="e%d"/>' % (k, k) for k in range(3_000))
+    sidecar = _entries_on_one_part(count=40)
+    sidecar = rewrite(sidecar, add={"xl/worksheets/_rels/sheet1.xml.rels":
+                                    b'<Relationships xmlns="http://schemas.openxmlformats.org/'
+                                    b'package/2006/relationships">' + external
+                                    + b"</Relationships>"})
+    # 41 entries read one sidecar of 3,000 relationships each: 123,000 entries.
+    with pytest.raises(office_package._Refused, match="styles, names and other entries"):
+        _totals(sidecar)
 
 
 def _shared_picture() -> bytes:
@@ -989,8 +1274,8 @@ def test_fuzz_the_inspection(tmp_path):
             except Exception as e:  # noqa: BLE001 - the oracle is the class
                 failures.append((draw, repr(e)[:120]))
                 continue
-        if inspection.total.cells < parsed + len(body):
-            failures.append((draw, inspection.total.cells, parsed, len(body)))
+        if inspection.total[0] < parsed + len(body):
+            failures.append((draw, inspection.total[0], parsed, len(body)))
     assert failures == []
 
 
@@ -1139,7 +1424,8 @@ def test_the_readers_text_is_unchanged(tmp_path, monkeypatch):
     assert _xlsx_to_html(target) == _GOLDEN_HTML
     # All three through the opener, in stream mode: each was handed bytes.
     assert [type(s) for s, _ in spy.calls] == [io.BytesIO] * 3
-    assert all(kwargs == {"read_only": True, "data_only": True} for _, kwargs in spy.calls)
+    assert all(kwargs == {"read_only": True, "data_only": True, "keep_links": False}
+               for _, kwargs in spy.calls)
 
 
 @pytest.mark.parametrize("name, data, words", [

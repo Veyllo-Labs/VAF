@@ -115,9 +115,12 @@ The file is opened from its bytes, never from its path: openpyxl's errors then n
      783 MB; 3,000 tags of 600 namespace declarations: 345 MB), so one free attribute a tag
      would add 343 MB to the values budget spent in such a part. A row openpyxl keeps whole
      until the sheet is bound, one with an attribute other than `r` and `spans` outside a
-     namespace, costs its attributes too, whatever window it opens (3,000 rows of 1,000
-     attributes cost 272 MB). Honest workbooks keep the counts of every other budget; the
-     attributes they add are at most 168,093 for 100,000 cells;
+     namespace, carries eight attributes free and costs each further one, whatever window
+     it opens (3,000 rows of 1,000 attributes cost 272 MB). Eight, because LibreOffice
+     writes seven on every row (`customFormat`, `ht`, `hidden` and four more) and a sheet it
+     saves must open as it does elsewhere; Excel writes `r`, `spans` and a height in its own
+     namespace, which openpyxl does not keep. Honest workbooks keep the counts of every
+     other budget; the attributes they add are at most 98,093 for 100,000 cells;
    - charges any other tag by its local name: `c` and `row` (twice) and the area of every
      `mergeCell`, `hyperlink` and `comment` reference, which a full load fills cell by cell
      (one merge over `A1:CV20000` in a 4.7 KB file built 2,000,000 objects), against the
@@ -189,7 +192,7 @@ The file is opened from its bytes, never from its path: openpyxl's errors then n
 | `XLSX_MAX_STRINGS` | 1,000,000 shared strings | all |
 | `XLSX_MAX_VALUES` | 1,500,000 values, formulas and texts, the runs and formats of a text included (the stream cap in `stream`) | all |
 | `XLSX_MAX_ELEMENTS` | 100,000 other elements (styles, names, rules, comments, chart parts, the ranges of an `sqref` list, XML comments and processing instructions) | all |
-| `XLSX_MAX_ATTRIBUTES` | 1,000,000 attributes and namespace declarations outside a row or a text read whole, and those of a row openpyxl keeps whole | all |
+| `XLSX_MAX_ATTRIBUTES` | 1,000,000 attributes and namespace declarations outside a row or a text read whole, and those past the eighth of a row openpyxl keeps whole | all |
 
 At each cap, measured with drawn content in the shipped state (openpyxl without
 defusedxml), one probe at a time, as the peak resident size of the process; a load alone is
@@ -217,32 +220,38 @@ defusedxml), one probe at a time, as the peak resident size of the process; a lo
 - **Text:** 120 MB at its decoded width (30,000 shared strings of 1,000 characters with an
   emoji each), 196 MB in every mode.
 
+A row openpyxl keeps whole costs, streamed to its end, about 700 bytes with the values
+LibreOffice writes (125 bytes of XML; 600,000 such rows: 472 MB, against 114 MB for the
+same rows without them) and 930 bytes with eight drawn values of eight digits (155 bytes
+of XML); in `read` and `edit` openpyxl turns each into a row object, about 1.2 KB. Its
+weight in the cells budget bounds such rows in `read` and `edit`; in `stream`, where the
+cells budget admits 1,000,000 rows, the unpacked cap does.
+
 A file built to sit at every cap at once, with drawn content so that no ratio refuses it,
 costs the most when the values and the attributes are both spent in the style sheet, which
-openpyxl parses whole, and the text is wide: 249,000 rows, 99,000 cell formats, 1,470,000
-values with 890,000 attributes on them, and 24,000 shared strings of 1,000 characters with
-an emoji each (a 30.7 MB file) peaked at 850 MB resident in `read`, `edit` and `stream`.
-With rows of a height instead, whose attributes openpyxl keeps, fewer attributes remain
-for the values: 816 MB in `read`, 713 MB in `stream`. A test pins the composition at a
-tenth of each cap by the peak of its Python allocations (100 MB, guarded under 130 MB) and,
-on Linux, by the peak resident size of its own process, lxml's memory included (119 MB,
-guarded under 160 MB).
+openpyxl parses whole, and the rest of the unpacked cap goes to rows openpyxl keeps, with
+eight drawn values each:
+
+| Composite | `read` | `edit` | `stream` |
+|---|---|---|---|
+| R: 249,000 kept rows (the cells cap), 99,000 cell formats, 1,470,000 values with 890,000 attributes in the style sheet, 22,000 shared strings of 1,000 characters with an emoji each (97 MB unpacked) | 1,112 MB | 1,112 MB | 1,001 MB |
+| S2: 598,000 kept rows, 99,000 cell formats, 1,470,000 values with 890,000 attributes (127.5 MiB unpacked) | refused (cells) | refused (cells) | 1,216 MB |
+
+So a load at the caps costs at most about 1.2 GB, which only a file built for it reaches:
+the realistic workbooks of 100,000 cells measured here stay under 140 MB, and a sheet of
+120,000 rows as LibreOffice saves it costs 297 MB in `read`. A host that opens untrusted
+workbooks concurrently should budget about 1.2 GB per concurrent load. A test pins the
+composition at a tenth of each cap by the peak of its Python allocations (100 MB, guarded
+under 130 MB) and, on Linux, by the peak resident size of its own process, lxml's memory
+included (119 MB, guarded under 160 MB).
 
 **Named boundary, values in a part read whole.** The values budget is sized for cells,
 whose values openpyxl reads a row at a time. Spent in a part openpyxl parses whole (the
 style sheet, a chart, a comment part), every value is held at once, about 270 bytes each
-with a short text and about 246 more for each attribute it carries, which is most of the
-850 MB above. Charging such a value as an entry would bound it lower, but it would also
+with a short text and about 246 more for each attribute it carries, about 700 MB of the
+composites above. Charging such a value as an entry would bound it lower, but it would also
 double what an honest chart's cached points cost (a point and its value each), so it is
 left at the measurement above.
-
-**Named boundary, rows LibreOffice writes.** LibreOffice writes seven attributes on every
-row (`customFormat`, `ht`, `hidden` and four more), so openpyxl keeps every row of such a
-sheet whole until the sheet is bound, about 600 bytes a row streamed (600,000 such rows:
-472 MB, against 114 MB for the same rows without them). Each costs its attributes, so a
-sheet saved by LibreOffice reaches the attributes cap at about 140,000 rows; a sheet saved
-by Excel writes `r`, `spans` and a height in its own namespace, which openpyxl does not
-keep, and is not affected.
 
 How close a real workbook comes, measured on workbooks of 100,000 cells (10,000 rows of
 ten columns: text, dates, numbers, a formula per row), written by openpyxl and saved again
@@ -370,7 +379,7 @@ formula whose file cached nothing (a workbook written by a program that does not
 calculate) has `kind` `empty`, `display` "" and a `no_cached_values` warning. Nothing is
 guessed; filling these is recalculation's job.
 
-**Concurrency, for the viewer.** A `read` load at the caps costs up to 850 MB and 5 to 18 s,
+**Concurrency, for the viewer.** A `read` load at the caps costs up to 1.2 GB and 5 to 18 s,
 and three people opening large workbooks at once triple that. A route serving the model
 runs the load through the existing `vaf.resource_queue`, like the other heavy document
 lanes.

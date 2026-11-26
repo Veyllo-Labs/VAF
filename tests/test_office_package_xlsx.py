@@ -1557,7 +1557,7 @@ def test_a_file_at_every_cap_stays_bounded(tmp_path):
     At a tenth the peak of Python allocations is 100 MB (the package's fixed share
     included) and the peak resident size 119 MB, lxml's memory included; the guard holds
     them under 130 MB and, where Linux reports it, 160 MB. At full size, with drawn content
-    so no ratio refuses it, the costliest composition measured 850 MB resident
+    so no ratio refuses it, the costliest composition measured 1,216 MB resident
     (docs/documents/EXCEL_WORKBOOK.md). The same rows counted once must be refused.
     MUTATION: count a row once - red."""
     def probe(step):
@@ -1940,24 +1940,40 @@ def test_text_in_many_pieces_is_refused_in_the_shipped_state(tmp_path):
     assert "OPENED honest stream 32767" in out and "OPENED honest read 32767" in out, out
 
 
-def test_a_row_openpyxl_keeps_costs_its_attributes():
+def _rows(attributes: bytes, n: int) -> bytes:
+    body = b"".join(b'<row r="%d"' % r + attributes + b'><c r="A%d"><v>1</v></c></row>' % r
+                    for r in range(1, n + 1))
+    return rewrite(_small(), {SHEET1: lambda _: b'<worksheet xmlns="' + _NS + b'" xmlns:'
+                              b'x14ac="http://schemas.microsoft.com/office/spreadsheetml/'
+                              b'2009/9/ac"><sheetData>' + body + b"</sheetData></worksheet>"})
+
+
+# The attributes LibreOffice writes on every row.
+_LIBREOFFICE_ROW = (b' customFormat="false" ht="12.8" hidden="false" customHeight="false" '
+                    b'outlineLevel="0" collapsed="false"')
+
+
+def test_a_row_openpyxl_keeps_costs_its_attributes_past_eight():
     """openpyxl's worksheet reader keeps the attributes of every row with one beyond ``r`` and
     ``spans`` outside a namespace until the sheet is bound (13,300 rows of 1,000 attributes:
-    1,039 MB), so such a row's attributes cost attributes, as LibreOffice writes seven on
-    every row. A row as Excel writes it is not kept. MUTATION: count a row's attributes in
-    its own window, or charge every row - red."""
-    def rows(attributes: bytes, n: int) -> bytes:
-        body = b"".join(b'<row r="%d"' % r + attributes + b'><c r="A%d"><v>1</v></c></row>' % r
-                        for r in range(1, n + 1))
-        return rewrite(_small(), {SHEET1: lambda _: b'<worksheet xmlns="' + _NS + b'" xmlns:'
-                                  b'x14ac="http://schemas.microsoft.com/office/spreadsheetml/'
-                                  b'2009/9/ac"><sheetData>' + body + b"</sheetData></worksheet>"})
-    office = (b' customFormat="false" ht="12.8" hidden="false" customHeight="false" '
-              b'outlineLevel="0" collapsed="false"')
+    1,039 MB). Eight are free, as LibreOffice writes seven on every row; each further one
+    costs an attribute. A row as Excel writes it is not kept. MUTATION: count a row's
+    attributes in its own window only - red."""
+    hostile = b"".join(b' a%d="%02d"' % (k, k % 100) for k in range(999))
     excel = b' spans="1:1" x14ac:dyDescent="0.25"'
-    kept = _totals(rows(office, 50)).attributes - _totals(rows(office, 0)).attributes
-    assert kept == 50 * 7
-    assert _totals(rows(excel, 50)).attributes == _totals(rows(excel, 0)).attributes
+    base = _totals(_rows(b"", 0)).attributes
+    assert _totals(_rows(_LIBREOFFICE_ROW, 50)).attributes == base
+    assert _totals(_rows(excel, 50)).attributes == base
+    # r and 999 more: 992 past the eight free ones, on each of five rows.
+    assert _totals(_rows(hostile, 5)).attributes == base + 5 * 992
+
+
+def test_a_large_libreoffice_sheet_opens(tmp_path):
+    """A sheet of 300,000 rows as LibreOffice saves it opens in the streamed mode the file
+    readers use: its seven attributes a row are within the free eight. MUTATION: no free
+    attributes on a kept row - red."""
+    data = _rows(_LIBREOFFICE_ROW, 300_000)
+    assert open_workbook(_write(tmp_path, data), mode="stream") is not None
 
 
 def test_text_costs_its_decoded_width(tmp_path):

@@ -632,9 +632,6 @@ compresses repeated content very well). What helps depends on the message:
   example a workbook assembled from many sources): open it in LibreOffice and choose File >
   Save As, file type "Excel 2007-365 (.xlsx)". LibreOffice keeps only the cell formats the
   cells use. Copying the data into a new workbook leaves the extra formats behind as well.
-  A sheet of more than about 140,000 rows saved by LibreOffice also reaches the attributes
-  cap, because LibreOffice gives every row its own settings: save it from Excel, or split
-  it.
 - **One row or one cell's text:** the text of a cell, or the many formatted texts in one
   row, is made of that many pieces. Paste them back as plain text.
 - **One tag of over 1 MB, one text in over 100,000 pieces, or a part that unpacks to over

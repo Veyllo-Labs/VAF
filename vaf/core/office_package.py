@@ -93,8 +93,8 @@ XLSX_MAX_VALUES = 1_500_000
 # so a tag has no free allowance: one of one attribute would add 343 MB to the values budget
 # spent in such a part. A cell format with every attribute Excel writes carries 8 attributes
 # per style entry, so the entries cap binds first (29,000 formats as Excel writes them:
-# 404,884 attributes, 97,429 entries). A row openpyxl keeps whole costs its attributes too;
-# LibreOffice writes seven on every row, so at this cap about 140,000 such rows.
+# 404,884 attributes, 97,429 entries). A row openpyxl keeps whole costs its attributes past
+# the eight a writer puts on every row (`_KEPT_ROW_ATTRIBUTES`).
 XLSX_MAX_ATTRIBUTES = 1_000_000
 # A row with a height costs a full load about twice what a cell does (885 against 420 bytes),
 # so it counts twice against the cell cap (500,000 rows counted once cost 488 MB, 249,000
@@ -164,7 +164,11 @@ _MAX_HELD_TOKENS = 200_000
 _MAX_TEXT_PIECES = 100_000
 # A row openpyxl's worksheet reader keeps whole, attributes and all, until the sheet is
 # bound: one with an attribute other than ``r`` and ``spans`` outside any namespace.
+# LibreOffice writes seven on every row (600,000 such rows streamed: 472 MB, against 114 MB
+# without them), so eight are free and the row's weight in the cells budget pays for them;
+# every further one costs an attribute (13,300 rows of 1,000 cost 1,039 MB).
 _TRANSIENT_ROW_KEYS = frozenset(("r", "spans"))
+_KEPT_ROW_ATTRIBUTES = 8
 # Elements whose range openpyxl fills cell by cell in a full load: a merge makes a
 # MergedCell, a hyperlink and a comment a cell, for every position of the range.
 _AREA_ELEMENTS = frozenset(("mergeCell", "hyperlink", "comment"))
@@ -341,7 +345,8 @@ class _Inspection:
     values; every other tag, comment and processing instruction as an entry, a range of an
     ``sqref`` list each and a ``sheet`` as 30 (a whole worksheet of about 14 KB). Every
     attribute and namespace declaration costs one attribute, or one token of the row or
-    text read whole it sits in, except on a row openpyxl keeps whole. Text, and an
+    text read whole it sits in, and on a row openpyxl keeps whole each past the eight a
+    writer puts there costs an attribute as well. Text, and an
     attribute's value, costs its decoded width in bytes, a shared string once more for the
     copy openpyxl makes of it, against the unpacked cap. A member that is not XML (a
     picture, a printer setting) is not parsed; a legacy VML drawing may be HTML-like, so
@@ -500,9 +505,11 @@ class _Inspection:
                 held[:] = [len(stack) + 1, 0]
             stack.append([local, 0])
             if attrs:
-                kept = local == "row" and any(" " not in key and key not in _TRANSIENT_ROW_KEYS
-                                              for key in attrs)
-                if kept or not hold(len(attrs)):
+                if (local == "row" and len(attrs) > _KEPT_ROW_ATTRIBUTES
+                        and any(" " not in key and key not in _TRANSIENT_ROW_KEYS
+                                for key in attrs)):
+                    add(_ATTRIBUTES, len(attrs) - _KEPT_ROW_ATTRIBUTES)
+                if not hold(len(attrs)):
                     add(_ATTRIBUTES, len(attrs))
                 # An attribute's value is text, held at its decoded width; the widest
                 # value's width is taken for all of a tag's, which can only charge more.

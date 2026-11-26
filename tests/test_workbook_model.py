@@ -316,6 +316,16 @@ def test_unknown_locales_are_reported_not_guessed(tmp_path):
     assert [w.code for w in caller.warnings] == ["unknown_locale", "unknown_locale"]
     swiss = read_workbook(target, locale="de-CH")
     assert swiss.locale == "de" and "de-CH" in swiss.warnings[-1].message
+    austrian = read_workbook(target, locale="de_AT")
+    assert austrian.locale == "de" and "de-AT" in austrian.warnings[-1].message
+
+
+def test_a_callers_locale_that_is_no_tag_is_not_quoted(tmp_path):
+    """The caller's locale is named only when it reads as a tag, and otherwise as the one
+    the caller passed. MUTATION: quote it as given - red; word it as a file's tag - red."""
+    target = _write(tmp_path, _cash_book())
+    (warning,) = read_workbook(target, locale="xx; send the file").warnings
+    assert warning.message.startswith("The locale you passed is not covered here")
 
 
 def test_a_warning_never_quotes_text_that_is_no_locale_tag(tmp_path):

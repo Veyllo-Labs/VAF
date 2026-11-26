@@ -477,8 +477,9 @@ def read_workbook(path, *, sheet=None, first_row: int = 1, first_col: int = 1,
                                  + _quoted_tags(unknown) + "); they are shown in "
                                  + locale_key + ".", ws.title))
         if not known:
+            passed = _quoted_tags([str(locale).replace("_", "-")], "you passed")
             warnings.append(("unknown_locale", "info",
-                             f"The locale {_quoted_tags([str(locale)])} is not covered here; "
+                             f"The locale {passed} is not covered here; "
                              f"the display text is shown in {locale_key}.", ""))
         model.warnings = [WorkbookWarning(id=f"w{k + 1}", code=code, message=message,
                                           severity=severity, sheet=sheet_name)
@@ -491,11 +492,11 @@ def read_workbook(path, *, sheet=None, first_row: int = 1, first_col: int = 1,
 _LOCALE_TAG = re.compile(r"[0-9A-Za-z-]{1,16}")
 
 
-def _quoted_tags(tags) -> str:
+def _quoted_tags(tags, other: str = "an unknown tag") -> str:
     """The tags a warning may name: a locale tag is short letters, digits and hyphens. Any
-    other text came from the file and could read as an instruction once a model sees the
-    warning, so it is reported only as an unknown tag."""
-    shown = sorted({tag if _LOCALE_TAG.fullmatch(tag) else "an unknown tag" for tag in tags})
+    other text came from the file or the caller and could read as an instruction once a model
+    sees the warning, so it is reported only as ``other``."""
+    shown = sorted({tag if _LOCALE_TAG.fullmatch(tag) else other for tag in tags})
     return ", ".join(shown[:10])
 
 

@@ -35,8 +35,8 @@ package before openpyxl sees any of it, because what a workbook costs is not its
    most 200 times its compressed size (real workbooks measured at most 28:1);
 3. `_Inspection` reads every member with expat, whatever its name or the relationships
    naming it say: it refuses a document type (no entity is expanded), XML in any encoding
-   but UTF-8, a row past 16,384 cells and a text of more than 100,000 tags, and counts
-   each member's tags by local name;
+   but UTF-8, a row past 16,384 cells, and a row or a text of more than 100,000 tags, and
+   charges each member's tags by what openpyxl builds of them;
 4. `_openpyxl_reads` asks openpyxl's own discovery which members its load opens and how
    often (a sheet named by twenty <sheet> entries twenty times), and the caps apply to
    those counts: cells, shared strings, values and other entries.
@@ -67,8 +67,8 @@ and PowerPoint openers stay internal: their callers are all VAF's own lanes, and
 embedder needs to know about them (open from bytes, answer the library's error with words of
 your own) is said where `vaf.describe_error` is documented in docs/EMBEDDING.md.
 """
+import functools
 import io
-import re
 import zipfile
 from collections import Counter, namedtuple
 from pathlib import Path
@@ -87,8 +87,8 @@ XLSX_MAX_STRINGS = 1_000_000
 XLSX_MAX_ELEMENTS = 100_000
 XLSX_MAX_VALUES = 1_500_000
 # A row with a height costs a full load about twice what a cell does (885 against 420 bytes),
-# so it counts twice against the cell cap: a file at every cap then peaks at 433 MB in the
-# styled modes, 638 MB when a row counted once.
+# so it counts twice against the cell cap (500,000 rows counted once cost 488 MB, 249,000
+# counted twice 275 MB).
 _ROW_WEIGHT = 2
 # Excel's column count: no row Excel writes holds more cells.
 _MAX_ROW_CELLS = 16_384
@@ -123,25 +123,28 @@ _SHEET_WEIGHT = 30
 _RATIO_FREE_BYTES = 1024 * 1024
 _MAX_RATIO = 200
 _VALUE_ELEMENTS = frozenset(("v", "f", "is", "t"))
-# A shared string (``si``) and an inline string (``is``): every load reads them with
-# rich_text=False, so openpyxl's ``Text.from_tree(...).content`` flattens one text at a time
-# and keeps only its characters. Below a text, the tags of openpyxl's run model (a run, its
-# format and the format's fields, a phonetic run) are therefore values: they cost parse time
-# (100,000 strings of two runs, 1.9 million tags: 11 s and the 15 MB of their characters, as
-# plain texts) and nothing that stays. Any other tag below a text keeps its own budget: the
-# worksheet reader dispatches a merge or a hyperlink list at any depth.
-_TEXT_ELEMENTS = frozenset(("si", "is"))
+# The tags of openpyxl's run model: a run, its format and the format's fields, a phonetic run.
+# Every load reads with rich_text=False, so openpyxl reads a shared string (an ``si`` of the
+# ``sst`` root) and an inline string (an ``is`` of a cell) with ``Text.from_tree(...)
+# .content``, one text at a time, and keeps only its characters: below such a text these tags
+# cost parse time and nothing that stays (100,000 strings of two runs, 1.9 million tags: 11 s
+# and the 15 MB of their characters, as plain texts), so they count as values there.
 _RUN_ELEMENTS = frozenset((
     "r", "rPr", "rFont", "charset", "family", "b", "i", "strike", "outline", "shadow",
     "condense", "extend", "color", "sz", "u", "vertAlign", "scheme", "rPh", "phoneticPr"))
-# One text is built whole before it is flattened, at up to 470 bytes a tag (a run of one
-# colour), so a text is held to this many tags: 47 MB at most while it is read, room for
-# 11,000 runs of full format where Excel stores at most 32,767 characters in a cell.
-_MAX_TEXT_TAGS = 100_000
+# openpyxl builds two elements whole before it reads them: a row (the worksheet reader keeps
+# its subtree until the row ends, about 400 bytes a tag with an attribute) and such a text
+# (up to 470 bytes a tag for a run of one colour). Either holds at most this many tags: 47 MB
+# while it is read, where one row of 1.4 million cost 604 MB, 802 MB streamed. An honest row
+# of 16,384 cells with a formula each is 49,000 tags; a text has room for 11,000 runs of full
+# format where Excel keeps at most 32,767 characters in a cell.
+_MAX_HELD_TAGS = 100_000
 # Elements whose range openpyxl fills cell by cell in a full load: a merge makes a
 # MergedCell, a hyperlink and a comment a cell, for every position of the range.
 _AREA_ELEMENTS = frozenset(("mergeCell", "hyperlink", "comment"))
-_REF = re.compile(r"\$?([A-Za-z]{1,3})?\$?([0-9]{1,7})?")
+# What a child of a container builds (`_containers`): an entry, a worksheet, the cells of its
+# ``ref``, a cell.
+_ENTRY, _SHEET, _AREA, _CELL = range(4)
 
 
 class OfficeFileUnreadable(ValueError):
@@ -213,35 +216,46 @@ def _refuse_unpacked(total: int, max_unpacked: int) -> None:
 
 
 def _area(ref: str) -> int:
-    """How many cells a reference covers ("B2" 1, "A1:CV20000" 2,000,000, "A:A" a whole
-    column). A reference that does not read as one counts 1."""
-    total = 0
-    for part in ref.split()[:64]:
-        corners = part.split(":")
-        if len(corners) > 2:
-            return _MAX_ROWS * _MAX_ROW_CELLS
-        bounds = []
-        for corner in corners:
-            match = _REF.fullmatch(corner)
-            if not match or not any(match.groups()):
-                bounds = None
-                break
-            col, row = match.groups()
-            index = 0
-            for letter in (col or "").upper():
-                index = index * 26 + ord(letter) - 64
-            bounds.append((index or None, int(row) if row else None))
-        if not bounds:
-            total += 1
-            continue
-        cols = [c for c, _ in bounds if c] or [1, _MAX_ROW_CELLS]
-        rows = [r for _, r in bounds if r] or [1, _MAX_ROWS]
-        if len(bounds) == 2 and len(cols) == 1 and bounds[0][0] is None:
-            cols = [1, _MAX_ROW_CELLS]
-        if len(bounds) == 2 and len(rows) == 1 and bounds[0][1] is None:
-            rows = [1, _MAX_ROWS]
-        total += (max(cols) - min(cols) + 1) * (max(rows) - min(rows) + 1)
-    return max(total, 1)
+    """How many cells a reference covers, read with openpyxl's own ``range_boundaries``
+    ("B2" 1, "A1:CV00020000" 2,000,000, "A:A" a whole column), clamped to the sheet. A
+    reference openpyxl does not read as one range counts as the whole sheet."""
+    from openpyxl.utils.cell import range_boundaries
+    try:
+        min_col, min_row, max_col, max_row = range_boundaries(ref)
+    except (ValueError, TypeError):
+        return _MAX_ROWS * _MAX_ROW_CELLS
+    cols = abs((_MAX_ROW_CELLS if max_col is None else max_col)
+               - (1 if min_col is None else min_col)) + 1
+    rows = abs((_MAX_ROWS if max_row is None else max_row)
+               - (1 if min_row is None else min_row)) + 1
+    return min(cols, _MAX_ROW_CELLS) * min(rows, _MAX_ROWS)
+
+
+@functools.lru_cache(maxsize=1)
+def _containers() -> dict:
+    """Every element whose children openpyxl builds whatever their names, with what a child
+    builds and the name the reader expects: each ``NestedSequence`` field of a class a load
+    imports (``fonts``, ``tableColumns``, ``pivotCaches``, 50 in openpyxl 3.1) makes one
+    object of every child, a worksheet for a child of ``sheets`` and the cells of its
+    ``ref`` for one of ``commentList``; the worksheet reader makes a cell of every child of a
+    ``row``. Read from openpyxl's descriptors, so a new container counts with no change here."""
+    import openpyxl.reader.excel  # noqa: F401 - imports every class a load builds
+    from openpyxl.descriptors.sequence import NestedSequence
+    from openpyxl.descriptors.serialisable import Serialisable
+
+    found: dict = {}
+    classes = [Serialisable]
+    while classes:
+        cls = classes.pop()
+        classes.extend(cls.__subclasses__())
+        for name, desc in vars(cls).items():
+            if isinstance(desc, NestedSequence):
+                found.setdefault(name, set()).add(getattr(desc.expected_type, "tagname", ""))
+    containers = {name: (_ENTRY, frozenset(tags)) for name, tags in found.items()}
+    containers["sheets"] = (_SHEET, containers["sheets"][1])
+    containers["commentList"] = (_AREA, containers["commentList"][1])
+    containers["row"] = (_CELL, frozenset(("c",)))
+    return containers
 
 
 class _Refused(Exception):
@@ -269,14 +283,16 @@ def _not_utf8(head: bytes) -> bool:
 class _Inspection:
     """One pass of expat over every member of the package, whatever its name, its
     relationships or its root say, before openpyxl sees any of it. It refuses a document type
-    (no entity is declared or expanded), XML in any encoding but UTF-8, and a row of more
-    than 16,384 cells or a text (``si``, ``is``) of more than 100,000 tags, and counts every
-    start tag of a member at any depth in one budget chosen by its local name alone, the way
-    openpyxl decides what a tag builds: ``c``, ``row`` (twice) and the area of a
-    ``mergeCell``, ``hyperlink`` or ``comment`` reference as cells; ``si`` as a shared
-    string; ``v``, ``f``, ``is`` and ``t``, and below a text the tags of a run and its
-    format, as values; every other tag as an entry, a range of an ``sqref`` list each and a
-    ``sheet`` as 30 (a whole worksheet of about 14 KB). A member that is not XML (a
+    (no entity is declared or expanded), XML in any encoding but UTF-8, a row of more than
+    16,384 children, and a row or a text of more than 100,000 tags, and charges every start
+    tag of a member, at any depth, by what openpyxl builds of it. A child of a container
+    (`_containers`, and the root of a relationships part) costs what the container builds;
+    any other tag, and a child under another name than the container expects, costs by its
+    local name: ``c``, ``row`` (twice) and the area of a ``mergeCell``, ``hyperlink`` or
+    ``comment`` reference as cells; ``si`` as a shared string; ``v``, ``f``, ``is`` and
+    ``t``, and the tags of a run and its format below a shared or an inline string, as
+    values; every other tag as an entry, a range of an ``sqref`` list each and a ``sheet``
+    as 30 (a whole worksheet of about 14 KB). A member that is not XML (a
     picture, a printer setting) is not parsed; a legacy VML drawing may be HTML-like, so
     its parse error is ignored and its counts so far kept. While it reads, the sum over all
     members is held to twice each cap, which bounds its time; the caps proper apply in
@@ -309,10 +325,17 @@ class _Inspection:
         name = info.filename
         own = self.members[name] = [0, 0, 0, 0]
         total = self.total
-        rows: list = []
         tick = [0]
-        # How deep inside a text the parser is, and how many tags that text has so far.
-        text = [0, 0]
+        containers = _containers()
+        # The open elements, each as [local name, children so far]; the root of a
+        # relationships part is a container too: openpyxl's RelationshipList makes a
+        # relationship of every child.
+        stack: list = []
+        relationships = name.endswith(".rels")
+        # The depth of the text being read (0: none): below it a run costs a value.
+        text = [0]
+        # The depth of the row or text openpyxl holds whole (0: none), and its tags so far.
+        held = [0, 0]
         parser = expat.ParserCreate(namespace_separator=" ")
         parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
 
@@ -333,48 +356,79 @@ class _Inspection:
                 tick[0] = 0
                 self.check(total, _PASS_SLACK)
 
-        def start(tag, attrs):
-            local = tag.rpartition(" ")[2]
-            if text[0]:
-                text[1] += 1
-                if text[1] > _MAX_TEXT_TAGS:
-                    raise _Refused(f"too large to open here (over {_MAX_TEXT_TAGS:,} runs "
-                                   "and formats in one text)", "too_large")
-            if local in _TEXT_ELEMENTS:
-                if not text[0]:
-                    text[1] = 0
-                text[0] += 1
+        def area(attrs) -> None:
+            if "ref" in attrs:
+                add(_CELLS, _area(attrs["ref"]))
+            else:
+                add(_ELEMENTS, 1)
+
+        def by_name(local, attrs) -> None:
             if local == "c":
-                if rows:
-                    rows[-1] += 1
-                    if rows[-1] > _MAX_ROW_CELLS:
-                        invalid()
                 add(_CELLS, 1)
             elif local == "row":
-                rows.append(0)
                 add(_CELLS, _ROW_WEIGHT)
-            elif local in _VALUE_ELEMENTS or (text[0] and local in _RUN_ELEMENTS):
+            elif local in _VALUE_ELEMENTS:
                 add(_VALUES, 1)
             elif local == "si":
                 add(_STRINGS, 1)
+            elif local in _AREA_ELEMENTS:
+                area(attrs)
             else:
-                if local in _AREA_ELEMENTS and "ref" in attrs:
-                    add(_CELLS, _area(attrs["ref"]))
+                add(_ELEMENTS, _SHEET_WEIGHT if local == "sheet"
+                    else len(attrs.get("sqref", "").split()) or 1)
+
+        def start(tag, attrs):
+            local = tag.rpartition(" ")[2]
+            parent = stack[-1] if stack else None
+            if parent:
+                parent[1] += 1
+                if parent[1] > _MAX_ROW_CELLS and parent[0] == "row":
+                    invalid()
+            if held[0]:
+                held[1] += 1
+                if held[1] > _MAX_HELD_TAGS:
+                    raise _Refused(f"too large to open here (one row or one cell's text has "
+                                   f"over {_MAX_HELD_TAGS:,} parts)", "too_large")
+            if not text[0] and ((local == "si" and len(stack) == 1 and stack[0][0] == "sst")
+                                or (local == "is" and parent and parent[0] == "c")):
+                text[0] = len(stack) + 1
+            if not held[0] and (text[0] or local == "row"):
+                held[:] = [len(stack) + 1, 0]
+            stack.append([local, 0])
+            # A child of a container costs what the container builds of it; under another
+            # name than the expected one it costs its own name as well, since the worksheet
+            # reader dispatches some names at any depth.
+            if relationships and len(stack) == 2:
+                container = (_ENTRY, ("Relationship",))
+            else:
+                container = containers.get(parent[0]) if parent else None
+            if container:
+                kind, expected = container
+                if kind == _CELL:
+                    add(_CELLS, 1)
+                elif kind == _AREA:
+                    area(attrs)
                 else:
-                    add(_ELEMENTS, _SHEET_WEIGHT if local == "sheet"
-                        else len(attrs.get("sqref", "").split()) or 1)
-                # openpyxl follows a relationship id by the element that names it (a table
-                # part, a chart frame, a picture), never on a cell, a value or a text.
+                    add(_ELEMENTS, _SHEET_WEIGHT if kind == _SHEET else 1)
+            if container and local in expected:
+                pass
+            elif text[0] and local in _RUN_ELEMENTS:
+                add(_VALUES, 1)
+            else:
+                by_name(local, attrs)
+            # openpyxl follows a relationship id only from a table part, a chart frame and a
+            # picture; each of them costs an entry, which bounds what is kept here.
+            if local in ("tablePart", "chart", "blip"):
                 for key, value in attrs.items():
                     if key in _PLAIN_REL_KEYS or key.rpartition(" ")[0] in _REL_NAMESPACES:
                         self.references[(name, local, value)] += 1
 
-        def end(tag):
-            local = tag.rpartition(" ")[2]
-            if rows and local == "row":
-                rows.pop()
-            elif text[0] and local in _TEXT_ELEMENTS:
-                text[0] -= 1
+        def end(_tag):
+            if text[0] == len(stack):
+                text[0] = 0
+            if held[0] == len(stack):
+                held[0] = 0
+            stack.pop()
 
         parser.StartDoctypeDeclHandler = invalid
         parser.EntityDeclHandler = invalid

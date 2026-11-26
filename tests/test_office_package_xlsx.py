@@ -285,6 +285,9 @@ _VECTORS = {
                                           for r in range(1, 300))), "too_many_cells"),
     "wide_row": (lambda: _sheet_body(b'<row r="1">' + b"<c/>" * 16_385 + b"</row>"),
                  "invalid", 100_000),
+    # openpyxl makes a cell of every child of a row, whatever its name.
+    "wide_row_of_values": (lambda: _sheet_body(b'<row r="1">' + b"<v/>" * 16_385
+                                               + b"</row>"), "invalid", 100_000),
     "latin1": (lambda: rewrite(_small(), {SHEET1: lambda x: b'<?xml version="1.0" encoding='
                                           b'"ISO-8859-1"?>' + x}), "invalid"),
     # The worksheet reader dispatches a merge list at any depth, inside a text too (2,600
@@ -571,6 +574,121 @@ def test_a_printer_setting_is_not_read_as_xml(tmp_path):
         assert open_workbook(_write(tmp_path, data), mode=mode) is not None
 
 
+_WORKBOOK_RELS = b"http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+
+def _fonts(children: bytes) -> bytes:
+    return rewrite(_small(), {"xl/styles.xml": lambda x: re.sub(
+        rb"<fonts[^>]*>.*?</fonts>", lambda _: b'<fonts count="1"><font><sz val="11"/></font>'
+        + children + b"</fonts>", x, count=1, flags=re.S)})
+
+
+def _comment_list(child: bytes) -> bytes:
+    from openpyxl.comments import Comment
+    wb = openpyxl.Workbook()
+    wb.active["D1"].comment = Comment("note", "Alice")
+    if child is None:
+        return saved(wb)
+    return rewrite(saved(wb), {"xl/comments/comment1.xml": lambda x: re.sub(
+        rb"<comment ref=.*</comment>", child, x, flags=re.S)})
+
+
+# Each child openpyxl builds whatever its name, n = 40 times, with what it must cost at
+# least: (budget, units per child).
+_CONTAINER_SHAPES = {
+    "font_from_a_text": (lambda n: _fonts(b'<si><color rgb="FF000000"/></si>' * n),
+                         3, 2),
+    "font_from_an_inline_text": (lambda n: _fonts(b'<is><color rgb="FF000000"/></is>' * n),
+                                 3, 2),
+    "font_from_a_value": (lambda n: _fonts(b"<v>1</v>" * n), 3, 1),
+    "font_from_a_cell": (lambda n: _fonts(b"<c/>" * n), 3, 1),
+    "worksheet_from_a_value": (lambda n: rewrite(_small(), {"xl/workbook.xml": replace(
+        b"</sheets>", b"".join(b'<v xmlns:r="' + _WORKBOOK_RELS + b'" name="S%d" '
+                               b'sheetId="%d" r:id="rId1"/>' % (k, k + 9) for k in range(n))
+        + b"</sheets>")}), 3, 30),
+    "comment_from_a_value": (lambda n: _comment_list(
+        b'<v ref="A1:CV%d" authorId="0"><text><t>x</t></text></v>' % n if n else None),
+                             0, 99),
+    "cell_from_a_value": (lambda n: _sheet_body(b'<row r="1">' + b"<v/>" * n + b"</row>"),
+                          0, 1),
+    # The worksheet reader dispatches a formatting list at any depth, inside a container too.
+    "ranges_in_a_container": (lambda n: _sheet_tail(
+        b'<tableColumns><conditionalFormatting sqref="' + b" ".join(
+            b"A%d" % r for r in range(1, n + 1)) + b'"><cfRule type="expression" '
+        b'priority="1"><formula>1</formula></cfRule></conditionalFormatting></tableColumns>'
+        if n else b""), 3, 1),
+    "relationship_from_a_value": (lambda n: rewrite(_small(), add={
+        "xl/worksheets/_rels/sheet1.xml.rels": b'<Relationships xmlns="http://schemas.'
+        b'openxmlformats.org/package/2006/relationships">' + b"".join(
+            b'<v Id="x%d" Type="x" Target="a%d.xml"/>' % (k, k) for k in range(n))
+        + b"</Relationships>"}), 3, 1),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_CONTAINER_SHAPES))
+def test_a_container_charges_every_child_whatever_its_name(shape):
+    """openpyxl builds every child of a NestedSequence container (``fonts``, ``sheets``,
+    ``commentList``), of a row and of a relationships root, whatever the child's name: 1.4
+    million ``<v>`` fonts cost 806 MB, 20,000 ``<v>`` sheet entries 65 s, one ``<v ref>``
+    comment 1,000,000 cells. So the child costs what the container builds, and its own
+    name cannot move it to a cheaper budget; a text discounts its runs only as a shared or
+    an inline string. MUTATION: charge by the child's name alone, a sheet entry as one
+    entry, a comment without its area, a text anywhere as a string - red."""
+    build, budget, units = _CONTAINER_SHAPES[shape]
+    base = _totals(build(0))
+    grown = _totals(build(40))
+    assert grown[budget] - base[budget] >= 40 * units, (base, grown)
+
+
+def test_an_honest_child_costs_once():
+    """A child under the name its container expects costs what the container builds, once:
+    a font and its one property two entries, a cell one, a comment its cell. MUTATION:
+    charge its own name on top - red."""
+    def fonts(n: int) -> bytes:
+        return _fonts(b"<font><b/></font>" * n)
+
+    def row(n: int) -> bytes:
+        return _sheet_body(b'<row r="1">' + b"".join(b'<c r="%s1"/>' % bytes([65 + k])
+                                                     for k in range(n)) + b"</row>")
+
+    def comments(n: int) -> bytes:
+        return _comment_list(b"".join(b'<comment ref="A%d" authorId="0"><text><t>x</t>'
+                                      b"</text></comment>" % (k + 1) for k in range(n)))
+
+    assert _totals(fonts(10)).elements - _totals(fonts(0)).elements == 20
+    assert _totals(row(10)).cells - _totals(row(0)).cells == 10
+    # Each comment is its own cell and its text one value.
+    assert _totals(comments(10)).cells - _totals(comments(1)).cells == 9
+
+
+def test_the_containers_are_openpyxls_own():
+    """The containers come from openpyxl's descriptors, so a release that adds one is
+    counted without a change in VAF; this test scans them independently and pins the two
+    that build more than an entry. MUTATION: drop a container, or the weight of sheets or
+    commentList - red."""
+    import openpyxl.reader.excel  # noqa: F401
+    from openpyxl.descriptors.sequence import NestedSequence
+    from openpyxl.descriptors.serialisable import Serialisable
+
+    seen, todo = set(), [Serialisable]
+    names = set()
+    while todo:
+        cls = todo.pop()
+        if cls in seen:
+            continue
+        seen.add(cls)
+        todo.extend(cls.__subclasses__())
+        names.update(name for name in dir(cls)
+                     if isinstance(getattr(cls, name, None), NestedSequence))
+    containers = office_package._containers()
+    assert names and not any(name.startswith("_") for name in names)
+    assert set(containers) == names | {"row"}
+    assert containers["sheets"][0] == office_package._SHEET
+    assert containers["commentList"][0] == office_package._AREA
+    assert containers["row"] == (office_package._CELL, frozenset(("c",)))
+    assert {"fonts", "fills", "borders", "dxfs", "pivotCaches", "tableColumns"} <= names
+
+
 def test_range_lists_count_as_entries(tmp_path, monkeypatch):
     """openpyxl makes an object of every range of an sqref list (1,000,000 ranges in one
     attribute: 382 MB). MUTATION: count an sqref as one entry - red."""
@@ -617,27 +735,31 @@ def test_runs_count_as_values(tmp_path, monkeypatch):
         monkeypatch.undo()
 
 
-def test_one_text_is_held_to_its_own_cap(tmp_path, monkeypatch):
-    """openpyxl builds one text whole before it flattens it, at up to 470 bytes a tag, so a
-    text holds at most _MAX_TEXT_TAGS tags; the count starts again for the next text.
-    MUTATION: drop the cap, or keep counting across texts - red."""
-    monkeypatch.setattr(office_package, "_MAX_TEXT_TAGS", 200)
+def test_a_row_or_a_text_is_held_to_its_own_cap(tmp_path, monkeypatch):
+    """openpyxl builds a row and a text whole before it reads them (one row of 1.4 million
+    tags cost 604 MB, 802 MB streamed), so each holds at most _MAX_HELD_TAGS tags; the count
+    starts again for the next. MUTATION: drop the cap, keep counting across rows and texts,
+    or hold only texts - red."""
+    monkeypatch.setattr(office_package, "_MAX_HELD_TAGS", 200)
     run = b"<r><rPr><b/></rPr><t>a</t></r>"
-    many = b"<si>" + run * 60 + b"</si>"
     shared = rewrite(with_shared_strings(_small()), {"xl/sharedStrings.xml": replace(
-        b"<si><t>hello</t></si>", many)})
+        b"<si><t>hello</t></si>", b"<si>" + run * 60 + b"</si>")})
     inline = _sheet_body(b'<row r="1"><c r="A1" t="inlineStr"><is>' + run * 60
                          + b"</is></c></row>")
-    for name, data in (("shared", shared), ("inline", inline)):
+    row = _sheet_body(b'<row r="1">' + b"<c><v>1</v></c>" * 120 + b"</row>")
+    for name, data in (("shared", shared), ("inline", inline), ("row", row)):
         target = _write(tmp_path, data, f"{name}.xlsx")
         for mode in ("stream", "read"):
-            with pytest.raises(OfficeFileUnreadable, match="in one text") as refused:
+            with pytest.raises(OfficeFileUnreadable, match="has over 200 parts") as refused:
                 open_workbook(target, mode=mode)
             assert refused.value.reason == "too_large"
-    # Four texts of 160 tags each: 640 in all, each under the cap.
+    # Four texts and four rows of 160 tags each: 640 in all, each under the cap.
     four = rewrite(with_shared_strings(_small()), {"xl/sharedStrings.xml": replace(
         b"<si><t>hello</t></si>", (b"<si>" + run * 40 + b"</si>") * 4)})
-    assert open_workbook(_write(tmp_path, four, "four.xlsx"), mode="read") is not None
+    rows = _sheet_body(b"".join(b'<row r="%d">' % r + b"<c><v>1</v></c>" * 80 + b"</row>"
+                                for r in range(1, 5)))
+    for name, data in (("four", four), ("rows", rows)):
+        assert open_workbook(_write(tmp_path, data, f"{name}.xlsx"), mode="read") is not None
 
 
 def test_values_and_texts_have_their_own_budget(tmp_path, monkeypatch):
@@ -855,6 +977,17 @@ def _pivot_records() -> bytes:
              b'Target="other.xml"/></Relationships>'})
 
 
+def _two_way(kind: bytes, target: bytes) -> bytes:
+    """A part one relationship names by a type openpyxl reads (comments, a drawing) and a
+    tablePart names as well: openpyxl opens it once for each."""
+    rels = (b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/'
+            b'relationships"><Relationship Type="' + _RELS + kind + b'" Target="' + target
+            + b'" Id="rF0"/></Relationships>')
+    parts = b'<tableParts count="1"><tablePart ' + _R_NS + b' r:id="rF0"/></tableParts>'
+    return rewrite(_rich(), {"xl/worksheets/_rels/sheet1.xml.rels": lambda _: rels,
+                             SHEET1: lambda x: re.sub(rb"<tableParts.*</tableParts>", parts, x)})
+
+
 def _table_named_twice() -> bytes:
     """A sheet whose two table entries name one table: openpyxl reads it twice and only
     then refuses the second copy."""
@@ -865,7 +998,8 @@ def _table_named_twice() -> bytes:
                                      "external_worksheet_relationship", "dot_dot_member",
                                      "worksheet_named_calc_chain", "external_link",
                                      "table_named_twice", "plain_relationship_ids",
-                                     "pivot_records"])
+                                     "pivot_records", "comments_and_table",
+                                     "drawing_and_table"])
 @pytest.mark.parametrize("mode", ["stream", "read", "edit"])
 def test_the_discovery_covers_every_member_the_load_opens(tmp_path, monkeypatch, fixture,
                                                           mode):
@@ -882,7 +1016,10 @@ def test_the_discovery_covers_every_member_the_load_opens(tmp_path, monkeypatch,
                 _DISCOVERY_TRICKS["worksheet_named_calc_chain"],
             "external_link": _external_link, "table_named_twice": _table_named_twice,
             "plain_relationship_ids": _plain_relationship_ids,
-            "pivot_records": _pivot_records}[fixture]()
+            "pivot_records": _pivot_records,
+            "comments_and_table": lambda: _two_way(b"comments", b"/xl/comments/comment1.xml"),
+            "drawing_and_table": lambda: _two_way(b"drawing", b"/xl/tables/table1.xml"),
+            }[fixture]()
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         members = set(zf.namelist())
         inspection = office_package._Inspection(mode, 10 ** 9)
@@ -893,7 +1030,8 @@ def test_the_discovery_covers_every_member_the_load_opens(tmp_path, monkeypatch,
     try:
         office_package._load_workbook(openpyxl, data, mode, frozenset())
     except ValueError:
-        assert fixture == "table_named_twice" and mode != "stream"
+        # Both read a part as a table that is none (or is one twice), after every open.
+        assert fixture in ("table_named_twice", "comments_and_table") and mode != "stream"
     # openpyxl also tries a chart's relationships part that does not exist, and catches
     # the KeyError: only members of the package can cost anything.
     missing = {name: count for name, count in counter.opened.items()
@@ -912,13 +1050,22 @@ _FUZZ_TARGETS = [b"/xl/drawings/drawing1.xml", b"/xl/comments/comment1.xml",
 
 
 def _sheet_relationships(rng) -> tuple:
-    """Up to six relationships of drawn types to drawn targets, and the tableParts naming
-    drawn ids (or ids no relationship has), as a sheet of a hostile package may hold them."""
-    rels = b"".join(b'<Relationship Type="%s" Target="%s" Id="rF%d"/>'
-                    % (rng.choice(_FUZZ_TYPES), rng.choice(_FUZZ_TARGETS), k)
-                    for k in range(rng.randint(0, 6)))
-    parts = b"".join(b'<tablePart ' + _R_NS + b' r:id="rF%d"/>' % rng.randint(0, 7)
-                     for _ in range(rng.randint(0, 4)))
+    """Up to six relationships of drawn types to drawn targets, and tableParts naming drawn
+    ones of them, as a sheet of a hostile package may hold them. An id no relationship has
+    would stop the load in openpyxl's ``bind_tables``, before any part is read twice."""
+    count = rng.randint(0, 6)
+    drawn = [(rng.choice(_FUZZ_TYPES), rng.choice(_FUZZ_TARGETS)) for _ in range(count)]
+    if count and rng.random() < 0.4:
+        # A part read by its type and named by a tablePart too, with nothing before it
+        # that would stop the load first.
+        drawn[0] = rng.choice([(_RELS + b"comments", b"/xl/comments/comment1.xml"),
+                               (_RELS + b"drawing", b"/xl/tables/table1.xml")])
+    rels = b"".join(b'<Relationship Type="%s" Target="%s" Id="rF%d"/>' % (kind, target, k)
+                    for k, (kind, target) in enumerate(drawn))
+    parts = b"".join(b'<tablePart ' + _R_NS + b' r:id="rF%d"/>' % rng.randrange(count)
+                     for _ in range(rng.randint(0, 4) if count else 0))
+    if count and drawn[0][1] in (b"/xl/comments/comment1.xml", b"/xl/tables/table1.xml"):
+        parts = b'<tablePart ' + _R_NS + b' r:id="rF0"/>' + parts
     return (b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/'
             b'relationships">' + rels + b"</Relationships>",
             b'<tableParts count="1">' + parts + b"</tableParts>" if parts else b"")
@@ -927,9 +1074,11 @@ def _sheet_relationships(rng) -> tuple:
 def test_fuzz_the_discovery(tmp_path, monkeypatch):
     """A sheet's and a chartsheet's relationships of drawn types (each type openpyxl reads
     by, the strict namespace, a wrong case, a trailing space, a legacy drawing) to drawn
-    targets, named by drawn tableParts. Oracle: every member a real load opens, in every
-    mode, is counted at least as often, also when the load fails half way. MUTATION: count
-    a table only by its type, or leave out the comments - red."""
+    targets, named by tableParts of the drawn ones, and in a share of the draws a part read
+    by its type and named by a tablePart too. Oracle: every member a real load opens, in
+    every mode, is counted at least as often, also when the load fails half way. MUTATION:
+    count a table only by its type, leave out the comments, take the larger of the type and
+    the tableParts instead of their sum, or let a drawing ignore its tablePart - red."""
     draws = int(os.environ.get("VAF_FUZZ_DRAWS", "60"))
     rng = random.Random(int(os.environ.get("VAF_FUZZ_SEED", "514005")))
     base = _rich()
@@ -1263,13 +1412,14 @@ else:
 """
 
 
-def test_a_file_at_every_cap_stays_under_500_mb(tmp_path):
-    """The worst case the caps admit together, at a tenth of each cap: rows with a height
-    (the heaviest unit, counted twice), styles and shared strings, loaded in the styled
-    mode in a process of its own. At full size the load measured 433 MB resident and a peak
-    of 291 MB of Python allocations; at a tenth that peak is 100 MB (the package's fixed
-    share included), and the guard holds it under 130 MB. The same rows counted once must
-    be refused. MUTATION: count a row once - red."""
+def test_a_file_at_every_cap_stays_bounded(tmp_path):
+    """Every cap at once, at a tenth of each: rows with a height (the heaviest unit, counted
+    twice), styles and shared strings, loaded in the styled mode in a process of its own.
+    At a tenth the peak of Python allocations is 100 MB (the package's fixed share
+    included), and the guard holds it under 130 MB. At full size, with drawn content so no
+    ratio refuses it, the composition measured 600 MB resident, and 769 MB with the values
+    spent in the style sheet (docs/documents/EXCEL_WORKBOOK.md). The same rows counted
+    once must be refused. MUTATION: count a row once - red."""
     def probe(step):
         proc = subprocess.run([sys.executable, "-c", _ALL_CAPS_PROBE, str(REPO),
                                str(tmp_path / "caps.xlsx"), step],
@@ -1285,11 +1435,64 @@ def test_a_file_at_every_cap_stays_under_500_mb(tmp_path):
 
 @pytest.mark.parametrize("ref, area", [
     ("B2", 1), ("A1:CV20000", 2_000_000), ("$A$1:$B$2", 4), ("A:A", 1_048_576),
-    ("1:3", 3 * 16_384), ("A1:XFD1048576", 16_384 * 1_048_576), ("nonsense", 1),
-    ("A1:B2 C3", 5),
+    ("1:3", 3 * 16_384), ("A1:XFD1048576", 16_384 * 1_048_576), ("A1:CV0", 200),
+    # Leading zeros and long row numbers read as openpyxl reads them, not as one cell.
+    ("A1:CV00000010000", 1_000_000), ("A1:XFD0001048576", 16_384 * 1_048_576),
+    ("A1:f01048576", 6 * 1_048_576), ("B2:A1", 4), ("A1:A99999999", 1_048_576),
+    # What openpyxl does not read as one range counts as the whole sheet.
+    ("nonsense", 16_384 * 1_048_576), ("A1:B2 C3", 16_384 * 1_048_576),
+    ("", 16_384 * 1_048_576),
 ])
 def test_the_area_of_a_reference(ref, area):
+    """MUTATION: read a row of at most seven digits, or count what does not parse as one
+    cell - red."""
     assert office_package._area(ref) == area
+
+
+def test_fuzz_the_area():
+    """Drawn references (case, $, leading zeros, long digits, missing corners, junk).
+    Oracle: openpyxl itself. A reference ``range_boundaries`` refuses counts as the whole
+    sheet; one it reads counts at least the cells of its bounds, clamped to the sheet; and
+    a small one at least the cells a worksheet makes of ``ws[ref]``."""
+    from openpyxl.utils.cell import range_boundaries
+    from openpyxl.worksheet.worksheet import Worksheet
+
+    draws = int(os.environ.get("VAF_FUZZ_DRAWS", "3000"))
+    rng = random.Random(int(os.environ.get("VAF_FUZZ_SEED", "514006")))
+    whole = 16_384 * 1_048_576
+    sheet = openpyxl.Workbook().active
+
+    def corner() -> str:
+        col = "".join(rng.choice("ABCXYZabcxyz") for _ in range(rng.randint(0, 4)))
+        row = "0" * rng.choice([0, 0, 1, 5, 12]) + str(rng.choice(
+            [1, 2, 9, 10, 99, 100, 1_048_576, 1_048_577, rng.randint(0, 10 ** 9)]))
+        return (rng.choice(["", "$"]) + col + rng.choice(["", "$"])
+                + (row if rng.random() < 0.9 else ""))
+    failures = []
+    for draw in range(draws):
+        ref = corner() + (":" + corner() if rng.random() < 0.7 else "")
+        if rng.random() < 0.05:
+            ref = rng.choice([" ", "!", "::", "A1 ", "Sheet!"]) + ref
+        counted = office_package._area(ref)
+        try:
+            min_col, min_row, max_col, max_row = range_boundaries(ref)
+        except ValueError:
+            if counted != whole:
+                failures.append((draw, ref, counted))
+            continue
+        cols = min(abs((max_col or 16_384) - (min_col or 1)) + 1, 16_384)
+        rows = min(abs((max_row or 1_048_576) - (min_row or 1)) + 1, 1_048_576)
+        if counted < cols * rows:
+            failures.append((draw, ref, counted, cols * rows))
+        elif None not in (min_col, min_row, max_col, max_row) and cols * rows <= 2_000:
+            try:
+                cells = Worksheet(sheet.parent)[ref]
+            except ValueError:  # a row past the sheet: openpyxl refuses it itself
+                continue
+            made = sum(len(row) for row in cells) if isinstance(cells, tuple) else 1
+            if counted < made:
+                failures.append((draw, ref, counted, made))
+    assert failures == [], failures[:5]
 
 
 # ---- AC 4: its own words ------------------------------------------------------------------

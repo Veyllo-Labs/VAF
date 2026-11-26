@@ -74,8 +74,12 @@ The file is opened from its bytes, never from its path: openpyxl's errors then n
    every target as its relationship reader resolves it. Counted as `ExcelReader.read`
    reads: the shared strings, styles, theme and properties; each sheet's relationships; in
    the styled modes (and for a chartsheet in every mode) each part a sheet names, a table
-   once more per `tablePart`, a chart per frame and a picture per use; every pivot cache
-   and its records once per worksheet, as openpyxl parses them; external links in `edit`.
+   once more per `tablePart`, a chart per frame and a picture per use (named by `r:id`,
+   `r:embed` or a plain `id` or `embed`, which openpyxl follows as well); every pivot
+   cache, its records and their relationships once per worksheet, as openpyxl parses them;
+   external links in `edit`. Each level is summed over its distinct targets before the
+   next is expanded, so 400 relationships naming one drawing with 40,000 of its own cost
+   0.6 s, not 47 s.
    So a sheet named by twenty `<sheet>` entries counts twenty times (20 entries on one
    20,000-cell part loaded 400,000 cells), and a picture used twice counts its bytes twice
    against the unpacked cap. A member the load never opens (the calculation chain, which
@@ -83,7 +87,13 @@ The file is opened from its bytes, never from its path: openpyxl's errors then n
    counts against no cap, though it went through every refusal of step 5; while the
    inspection reads, the sum over all members is held to twice each cap, which bounds its
    own time. A test opens fixtures in all three modes and checks that every member openpyxl
-   opens is counted at least as often.
+   opens while loading is counted at least as often.
+
+   **Named boundary, openpyxl's internals.** The discovery uses openpyxl 3.1's reader,
+   including the private `_find_workbook_part`, so openpyxl is capped below 3.2 in
+   `pyproject.toml`, `requirements-headless.txt` and `docs/legal/THIRD_PARTY.md`. A new
+   release must pass the discovery test before the cap moves; without the private name
+   every workbook would answer "not a valid Excel file".
 
 | Cap | Value | Modes | At the cap (measured, one probe at a time) |
 |---|---|---|---|
@@ -129,9 +139,12 @@ In `stream` mode a sheet is read a row at a time (200,000 cells: +2.5 MB); the s
 strings, styles and names are read whole, which is what their caps bound. An `.xlsm` saved
 without `keep_vba` loses its macro part. VAF never runs a macro in any mode.
 
-**Named boundary, lazy errors.** In `stream` mode openpyxl parses a sheet while the caller
-iterates, so a damaged sheet raises during the iteration, not at the open. That error is
-the caller's; it names the BytesIO, never a path.
+**Named boundary, lazy errors and re-parsing.** In `stream` mode openpyxl parses a sheet
+while the caller iterates, so a damaged sheet raises during the iteration, not at the open.
+That error is the caller's; it names the BytesIO, never a path. The sheet is also parsed
+again each time the caller iterates it (1 to 2 more opens per iterated sheet over 27 real
+workbooks): the caps count the load, so this costs time only, at most about three times,
+while the memory stays that of one row.
 
 ## The model: `read_workbook(path, *, sheet=None, ...)`
 
@@ -384,7 +397,7 @@ hash-pinned.
 
 | Component | Licence | Role |
 |---|---|---|
-| openpyxl 3.1.5 | MIT | reads and writes the package; listed in `requirements-headless.txt`, the `vaf[docs]` extra for `pip install vaf` |
+| openpyxl 3.1.5 (`>=3.1.0,<3.2`) | MIT | reads and writes the package; listed in `requirements-headless.txt`, the `vaf[docs]` extra for `pip install vaf`; capped below 3.2 because the inspection uses its reader's internals |
 | et-xmlfile 2.0.0 | MIT | openpyxl's XML writer (a dependency of openpyxl) |
 | lxml 6.1.1 | BSD-3-Clause | used by openpyxl when importable |
 | defusedxml | - | not shipped; see "XML in the shipped state" |
@@ -400,13 +413,18 @@ extra the calls raise an `ImportError` naming `vaf[docs]` before touching the fi
   only its first rows. This is a measured trade-off: the cap bounds the inspection
   itself, 4.5 to 4.9 s for a crafted file at 2,000,000 cells against 10.9 s at 5,000,000.
   The upgraded file reader revisits it with real large exports. With formulas the values
-  cap refuses a
-  streamed sheet sooner: a formula cell holds an `f` and a `v`, so about 1,000,000 of them.
+  cap refuses a streamed sheet sooner: a formula cell holds an `f` and a `v`, so about
+  1,000,000 of them.
 - The Word and PowerPoint openers (`open_word`, `open_powerpoint`) do not run the unpacked
   size check yet; python-docx and python-pptx load parts eagerly, which needs its own
   measurement.
 - No member-count check runs before `zipfile.ZipFile()` lists the central directory (300k
-  empty entries in 25 MB of file took 1.3 s and +169 MB just to list).
+  empty entries in 25 MB of file took 1.3 s and +169 MB just to list). openpyxl's own load
+  lists every member once per drawing relationship, so its time grows with both: 2,000
+  drawing relationships by 20,000 members took 2.0 s, 20,000 by 100,000 took 88.6 s in a
+  9.2 MB file that then opens, at a flat 210 MB (a chartsheet carries it into `stream`).
+  The plain `openpyxl.load_workbook` pays the same. Real workbooks hold well under 1,000
+  members, so a member cap of a few thousand closes both.
 - `_package_bytes` opens whatever path it is handed: a FIFO blocks the open, and
   `/dev/zero` reads 100 MB before it is refused. Callers contain the path first.
 - The other zip readers (EPUB, OpenDocument) have none of these caps.

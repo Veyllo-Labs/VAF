@@ -70,7 +70,7 @@ pycryptodome>=3.15.0  # Required by PyPDF2 for AES-encrypted PDFs (e.g. bank sta
 pypdfium2>=4.30.0  # PDF page rendering for OCR (scanned PDFs); permissive (BSD/Apache) pip wheel on every platform - replaced GPL poppler/pdf2image
 pytesseract>=0.3.10  # OCR for scanned PDFs; system: Tesseract required (optional lang pack "deu" for German)
 python-docx>=1.1.0  # Word document reading
-openpyxl>=3.1.0  # Excel file reading
+openpyxl>=3.1.0,<3.2  # Excel file reading; capped below 3.2: vaf/core/office_package.py counts what openpyxl 3.1's reader opens through its internals
 python-pptx>=0.6.21  # PowerPoint reading
 
 # Auth (Local Network: JWT, 2FA, Argon2) + Email credential storage

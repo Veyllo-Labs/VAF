@@ -108,6 +108,9 @@ _XML_ENCODINGS = frozenset(("utf-8", "utf8", "us-ascii", "ascii"))
 _REL_NAMESPACES = frozenset((
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
     "http://purl.oclc.org/ooxml/officeDocument/relationships"))
+# openpyxl's generic reader keeps an attribute without a namespace, so a plain ``id`` on a
+# chart frame or a table part and a plain ``embed`` on a picture are followed as well.
+_PLAIN_REL_KEYS = frozenset(("id", "embed"))
 # While the inspection reads, the sum over all members may reach twice each cap: a member
 # the load never opens (the calculation chain beside its sheet) is counted there too.
 _PASS_SLACK = 2
@@ -334,7 +337,7 @@ class _Inspection:
                 # openpyxl follows a relationship id by the element that names it (a table
                 # part, a chart frame, a picture), never on a cell, a value or a text.
                 for key, value in attrs.items():
-                    if key.rpartition(" ")[0] in _REL_NAMESPACES:
+                    if key in _PLAIN_REL_KEYS or key.rpartition(" ")[0] in _REL_NAMESPACES:
                         self.references[(name, local, value)] += 1
 
         def end(tag):
@@ -378,7 +381,11 @@ def _openpyxl_reads(zf: zipfile.ZipFile, mode: str, references: Counter) -> Coun
     ``blip``; every pivot cache and its records once per worksheet; external links when
     editing. Counting more than openpyxl opens is the safe side; the test suite holds the
     result against what a real load opens. Each relationships part is read once and each
-    distinct sheet evaluated once, so the cost stays linear whatever the repetition."""
+    level summed over its distinct targets, so the cost stays linear whatever the repetition.
+
+    NAMED BOUNDARY: written against openpyxl 3.1's reader internals (``_find_workbook_part``
+    is private), so the dependency is capped below 3.2; a new release must pass the
+    discovery test before the cap moves."""
     from openpyxl.packaging.manifest import Manifest
     from openpyxl.packaging.relationship import get_dependents, get_rels_path
     from openpyxl.packaging.workbook import WorkbookPackage
@@ -397,22 +404,6 @@ def _openpyxl_reads(zf: zipfile.ZipFile, mode: str, references: Counter) -> Coun
             parsed[path] = get_dependents(zf, path)
         return path, parsed.get(path, ())
 
-    def sheet(part: str, chart: bool) -> Counter:
-        path, deps = deps_of(part)
-        once = Counter({part: 1, path: 1})
-        if mode == "stream" and not chart:
-            return once
-        for rel in deps:
-            once[rel.target] += 1 + references[(part, "tablePart", rel.Id)]
-            inner_path, inner = deps_of(rel.target)
-            once[inner_path] += 1
-            for dep in inner:
-                uses = (references[(rel.target, "chart", dep.Id)]
-                        + references[(rel.target, "blip", dep.Id)])
-                once[dep.target] += uses
-                once[get_rels_path(dep.target)] += uses
-        return once
-
     manifest = Manifest.from_tree(fromstring(zf.read(ARC_CONTENT_TYPES)))
     reads = Counter([ARC_CONTENT_TYPES, ARC_CORE, ARC_CUSTOM, ARC_STYLE, ARC_THEME])
     strings = manifest.find(SHARED_STRINGS)
@@ -424,18 +415,35 @@ def _openpyxl_reads(zf: zipfile.ZipFile, mode: str, references: Counter) -> Coun
     parser.sheets = package.sheets
     reads.update([book, get_rels_path(book)])
     entries = Counter((rel.target, "chartsheet" in rel.Type) for _s, rel in parser.find_sheets())
+    # Each level is summed over its distinct targets before the next is expanded, so a part
+    # named by many relationships has its own dependencies read once.
+    opened: Counter = Counter()
+    linked: Counter = Counter()
     for (part, chart), times in entries.items():
-        for name, count in sheet(part, chart).items():
-            reads[name] += count * times
+        path, deps = deps_of(part)
+        reads.update({part: times, path: times})
+        for rel in deps if chart or mode != "stream" else ():
+            reads[rel.target] += times * (1 + references[(part, "tablePart", rel.Id)])
+            opened[rel.target] += times
     worksheets = sum(times for (_part, chart), times in entries.items() if not chart)
     for links, times in ((package.pivotCaches, 0 if mode == "stream" else worksheets),
                          (package.externalReferences, 1 if mode == "edit" else 0)):
         for link in links if times else ():
             rel = parser.rels.get(link.id)
             if rel is not None:
-                path, deps = deps_of(rel.target)
-                for name in [rel.target, path] + [dep.target for dep in deps]:
-                    reads[name] += times
+                reads[rel.target] += times
+                linked[rel.target] += times
+    # Inside a part a sheet names: a chart per frame and a picture per use. Inside a pivot
+    # cache or an external link: every dependency, with its own relationships part.
+    for group, every in ((opened, False), (linked, True)):
+        for target, times in group.items():
+            path, deps = deps_of(target)
+            reads[path] += times
+            for dep in deps:
+                uses = 1 if every else (references[(target, "chart", dep.Id)]
+                                        + references[(target, "blip", dep.Id)])
+                reads[dep.target] += uses * times
+                reads[get_rels_path(dep.target)] += uses * times
     return Counter({name: count for name, count in reads.items() if name in names and count})
 
 

@@ -754,6 +754,54 @@ def _external_link() -> bytes:
              "xl/externalLinks/_rels/externalLink1.xml.rels": path})
 
 
+def _plain_relationship_ids() -> bytes:
+    """Chart frames and pictures that name their relationship by a plain ``id`` or
+    ``embed``, which openpyxl's generic reader follows like ``r:id``."""
+    plain = {name: lambda x: re.sub(rb" r:(id|embed)=", rb" \1=", x)
+             for name in ("xl/drawings/drawing1.xml", "xl/drawings/drawing2.xml")}
+    charts = rewrite(_rich(), plain)
+    with zipfile.ZipFile(io.BytesIO(_shared_picture())) as zf:
+        pictures = {name: zf.read(name) for name in zf.namelist() if "drawing" in name
+                    or name.startswith("xl/media/")}
+    pictures["xl/drawings/drawing1.xml"] = re.sub(rb" r:embed=", b" embed=",
+                                                  pictures["xl/drawings/drawing1.xml"])
+    renamed = {name.replace("drawing1", "drawing9"): data for name, data in pictures.items()}
+    sheet_rels = "xl/worksheets/_rels/sheet2.xml.rels"
+    return rewrite(charts, {
+        "xl/worksheets/sheet2.xml": replace(b"</worksheet>", b'<drawing ' + _R_NS
+                                            + b' r:id="rD9"/></worksheet>'),
+        "[Content_Types].xml": replace(b"</Types>", b'<Default Extension="png" '
+                                       b'ContentType="image/png"/></Types>')},
+        add={**renamed, sheet_rels: b'<Relationships xmlns="http://schemas.openxmlformats.org/'
+             b'package/2006/relationships"><Relationship Id="rD9" Type="' + _RELS + b'drawing"'
+             b' Target="../drawings/drawing9.xml"/></Relationships>'})
+
+
+def _pivot_records() -> bytes:
+    """A pivot cache whose records have relationships of their own, which openpyxl reads
+    with the records once per worksheet."""
+    ns = b'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    rels = b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    cache = (b"<pivotCacheDefinition " + ns + b" " + _R_NS + b' r:id="rR1" recordCount="0">'
+             b'<cacheSource type="worksheet"><worksheetSource ref="A1:B2" sheet="Sheet"/>'
+             b'</cacheSource><cacheFields count="1"><cacheField name="a" numFmtId="0">'
+             b"<sharedItems/></cacheField></cacheFields></pivotCacheDefinition>")
+    data = _entries_on_one_part(count=3)
+    return rewrite(data, {
+        "xl/_rels/workbook.xml.rels": replace(b"</Relationships>", b'<Relationship Type="'
+                                              + _RELS + b'pivotCacheDefinition" Target='
+                                              b'"pivotCache/def1.xml" Id="rP1"/>'
+                                              b"</Relationships>"),
+        "xl/workbook.xml": replace(b"</sheets>", b'</sheets><pivotCaches><pivotCache '
+                                   b'cacheId="1" ' + _R_NS + b' r:id="rP1"/></pivotCaches>')},
+        add={"xl/pivotCache/def1.xml": cache,
+             "xl/pivotCache/_rels/def1.xml.rels": rels + b'<Relationship Id="rR1" Type="'
+             + _RELS + b'pivotCacheRecords" Target="rec1.xml"/></Relationships>',
+             "xl/pivotCache/rec1.xml": b"<pivotCacheRecords " + ns + b' count="0"/>',
+             "xl/pivotCache/_rels/rec1.xml.rels": rels + b'<Relationship Id="rX" Type="x" '
+             b'Target="other.xml"/></Relationships>'})
+
+
 def _table_named_twice() -> bytes:
     """A sheet whose two table entries name one table: openpyxl reads it twice and only
     then refuses the second copy."""
@@ -763,13 +811,15 @@ def _table_named_twice() -> bytes:
 @pytest.mark.parametrize("fixture", ["rich", "shared_picture", "entries_on_one_part",
                                      "external_worksheet_relationship", "dot_dot_member",
                                      "worksheet_named_calc_chain", "external_link",
-                                     "table_named_twice"])
+                                     "table_named_twice", "plain_relationship_ids",
+                                     "pivot_records"])
 @pytest.mark.parametrize("mode", ["stream", "read", "edit"])
 def test_the_discovery_covers_every_member_the_load_opens(tmp_path, monkeypatch, fixture,
                                                           mode):
     """The contract the caps rest on: every member a real openpyxl load opens is one the
     discovery counted, at least as often. MUTATION: leave out the sheets' relationships,
-    the drawings, the second read of a table or the external links - its rows turn red."""
+    the drawings, the second read of a table, the external links, the plain relationship
+    ids or the pivot records' relationships - its rows turn red."""
     data = {"rich": _rich, "shared_picture": _shared_picture,
             "entries_on_one_part": _entries_on_one_part,
             "external_worksheet_relationship":
@@ -777,7 +827,9 @@ def test_the_discovery_covers_every_member_the_load_opens(tmp_path, monkeypatch,
             "dot_dot_member": _DISCOVERY_TRICKS["dot_dot_member"],
             "worksheet_named_calc_chain":
                 _DISCOVERY_TRICKS["worksheet_named_calc_chain"],
-            "external_link": _external_link, "table_named_twice": _table_named_twice}[fixture]()
+            "external_link": _external_link, "table_named_twice": _table_named_twice,
+            "plain_relationship_ids": _plain_relationship_ids,
+            "pivot_records": _pivot_records}[fixture]()
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         members = set(zf.namelist())
         inspection = office_package._Inspection(mode, 10 ** 9)
@@ -831,6 +883,26 @@ def test_a_member_the_load_never_opens_is_still_bounded(tmp_path):
         open_workbook(_write(tmp_path, data), mode="read", max_cells=1_000)
     assert refused.value.reason == "too_many_cells"
     assert open_workbook(_write(tmp_path, data, "big.xlsx"), mode="read", max_cells=3_000)
+
+
+def test_a_part_named_by_many_relationships_costs_no_more_than_the_package(tmp_path):
+    """Each level of the discovery is summed over its distinct targets before the next is
+    expanded: 400 relationships naming one drawing whose own part holds 40,000 took 47 s
+    while every relationship expanded the drawing again. MUTATION: expand per relationship
+    - red on time."""
+    rels = b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    named = b"".join(b'<Relationship Id="rN%d" Type="x" Target="../drawings/drawing1.xml"/>'
+                     % k for k in range(400))
+    inner = b"".join(b'<Relationship Id="rM%d" Type="x" Target="../media/m%d.png"/>'
+                     % (k, k) for k in range(40_000))
+    data = rewrite(_small(), add={
+        "xl/worksheets/_rels/sheet1.xml.rels": rels + named + b"</Relationships>",
+        "xl/drawings/drawing1.xml": b"<x/>",
+        "xl/drawings/_rels/drawing1.xml.rels": rels + inner + b"</Relationships>"})
+    start = time.perf_counter()
+    with pytest.raises(OfficeFileUnreadable):
+        open_workbook(_write(tmp_path, data), mode="read")
+    assert time.perf_counter() - start < 5.0
 
 
 def test_many_empty_members_cost_little(tmp_path):

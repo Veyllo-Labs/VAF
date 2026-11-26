@@ -624,8 +624,9 @@ smaller workbook. For the styles and names case, copy the data into a new workbo
 leaves the extra styles behind. A sheet of more than 2,000,000 cells is refused even
 though the readers only look at its first rows: copy those rows, or the range you need,
 into a new workbook. "(a part unpacks to over 200 times its size)" names a part far more
-repetitive than any workbook Excel or LibreOffice writes; save the file again from the
-program that made it.
+repetitive than any workbook Excel or LibreOffice writes: open the file in Excel or
+LibreOffice and save a copy as a new .xlsx. If the message stays, the file is not an
+ordinary workbook.
 
 **Problem:** "an Excel 97-2003 file (.xls), which cannot be opened here; save it as .xlsx"
 

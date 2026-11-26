@@ -1,0 +1,162 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""Contract: `vaf.open_workbook`, `vaf.read_workbook`, `vaf.WorkbookModel` and
+`vaf.OfficeFileUnreadable` (docs/EMBEDDING.md, "Reading and editing a workbook").
+
+The documented promise: the call signatures with every option keyword-only, the three modes,
+the model's fields, `OfficeFileUnreadable` as a `ValueError` whose text names no path, and -
+when the `vaf[docs]` extra is absent - an ImportError naming the remedy before any file
+access. `import vaf` stays cheap: openpyxl is needed at call time only.
+"""
+import dataclasses
+import inspect
+import io
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+import vaf
+
+
+def test_the_signatures_are_the_documented_ones():
+    opener = inspect.signature(vaf.open_workbook).parameters
+    assert list(opener) == ["path", "mode", "max_bytes", "max_unpacked_bytes", "max_cells"]
+    assert opener["path"].kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+    assert all(opener[name].kind is inspect.Parameter.KEYWORD_ONLY for name in list(opener)[1:])
+    assert opener["mode"].default == "read"
+    assert opener["max_bytes"].default == 100 * 1024 * 1024
+    assert opener["max_unpacked_bytes"].default == 128 * 1024 * 1024
+    assert opener["max_cells"].default == 500_000
+
+    reader = inspect.signature(vaf.read_workbook).parameters
+    assert list(reader) == ["path", "sheet", "first_row", "first_col", "max_rows", "max_cols",
+                            "max_bytes", "max_unpacked_bytes", "max_cells"]
+    assert all(reader[name].kind is inspect.Parameter.KEYWORD_ONLY for name in list(reader)[1:])
+    assert reader["sheet"].default is None
+    assert (reader["first_row"].default, reader["first_col"].default) == (1, 1)
+    assert (reader["max_rows"].default, reader["max_cols"].default) == (500, 50)
+
+
+def test_the_model_fields_are_the_documented_ones():
+    fields = {f.name for f in dataclasses.fields(vaf.WorkbookModel)}
+    assert fields == {"schema_version", "source_format", "date1904", "active_sheet", "sheets",
+                      "sheet", "styles", "warnings"}
+    assert callable(vaf.WorkbookModel.to_dict)
+    assert vaf.WorkbookModel().schema_version == 1
+
+
+def test_the_refusal_is_a_value_error():
+    assert issubclass(vaf.OfficeFileUnreadable, ValueError)
+
+
+def test_the_facade_names_are_the_engine_objects_themselves():
+    import vaf.core.office_package as office_package  # re-export source named in EMBEDDING.md
+    import vaf.core.workbook_model as workbook_model  # re-export source named in EMBEDDING.md
+
+    assert vaf.open_workbook is office_package.open_workbook
+    assert vaf.OfficeFileUnreadable is office_package.OfficeFileUnreadable
+    assert vaf.read_workbook is workbook_model.read_workbook
+    assert vaf.WorkbookModel is workbook_model.WorkbookModel
+
+
+def test_a_workbook_reads_with_its_display_text(tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = 1798.25
+    wb.active["A1"].number_format = '#,##0.00\\ "€"'
+    target = tmp_path / "book.xlsx"
+    wb.save(target)
+    model = vaf.read_workbook(target)
+    (cell,) = model.sheet.cells
+    assert (cell.ref, cell.kind, cell.value, cell.display) == ("A1", "number", 1798.25,
+                                                               "1,798.25 €")
+    assert model.to_dict()["sheet"]["cells"][0]["display"] == "1,798.25 €"
+    for mode in ("stream", "read", "edit"):
+        assert vaf.open_workbook(target, mode=mode) is not None
+    with pytest.raises(ValueError):
+        vaf.open_workbook(target, mode="write")
+
+
+def test_a_file_that_is_no_workbook_is_refused_without_its_path(tmp_path):
+    pytest.importorskip("openpyxl")
+    target = tmp_path / "notes.xlsx"
+    target.write_bytes(b"plain text")
+    with pytest.raises(vaf.OfficeFileUnreadable) as refused:
+        vaf.read_workbook(target)
+    assert str(refused.value) == "not a valid Excel file"
+    assert str(tmp_path) not in str(refused.value)
+
+
+# Meta-path blocker, as in test_contract_pdf_extract.py: raising ModuleNotFoundError from
+# find_spec shadows an INSTALLED openpyxl, so this pin holds on a full install too.
+_BLOCKER = """\
+import sys
+
+
+class _DocsExtraBlocker:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split(".")[0] == "openpyxl":
+            raise ModuleNotFoundError("No module named %r (blocked)" % fullname, name=fullname)
+        return None
+
+
+sys.meta_path.insert(0, _DocsExtraBlocker())
+if any(m.split(".")[0] == "openpyxl" for m in sys.modules):
+    sys.exit(97)
+"""
+
+_PROBE = """
+import vaf
+
+names = (vaf.open_workbook, vaf.read_workbook, vaf.WorkbookModel, vaf.OfficeFileUnreadable)
+if any(m.split(".")[0] == "openpyxl" for m in sys.modules):
+    sys.stderr.write("OPENPYXL_IMPORTED_BY_THE_FACADE\\n")
+    sys.exit(2)
+for call in (vaf.read_workbook, vaf.open_workbook):
+    try:
+        call("/nonexistent/book.xlsx")
+    except ImportError as exc:
+        if "vaf[docs]" not in str(exc):
+            sys.stderr.write("REMEDY_MISSING_FROM_MESSAGE: %r\\n" % str(exc))
+            sys.exit(3)
+    except FileNotFoundError:
+        sys.stderr.write("FILE_WAS_ACCESSED_BEFORE_THE_IMPORT_CHECK\\n")
+        sys.exit(4)
+    else:
+        sys.stderr.write("NO_ERROR_RAISED\\n")
+        sys.exit(5)
+print("IMPORTERROR_OK")
+"""
+
+
+def test_missing_docs_extra_raises_importerror_naming_the_remedy(tmp_path):
+    """Resolving the four names imports no openpyxl, and without it both calls raise an
+    ImportError naming 'vaf[docs]' before touching the file (a FileNotFoundError would mean
+    the file was opened first)."""
+    env = dict(os.environ)
+    pkg_parent = str(Path(vaf.__file__).resolve().parent.parent)
+    env["PYTHONPATH"] = pkg_parent + os.pathsep + env.get("PYTHONPATH", "")
+    proc = subprocess.run([sys.executable, "-c", _BLOCKER + _PROBE], capture_output=True,
+                          text=True, timeout=120, cwd=str(tmp_path), env=env)
+    assert proc.returncode == 0, f"rc={proc.returncode} stderr={proc.stderr!r}"
+    assert "IMPORTERROR_OK" in proc.stdout
+
+
+def test_the_model_serialises_to_plain_json(tmp_path):
+    import json
+
+    openpyxl = pytest.importorskip("openpyxl")
+    wb = openpyxl.Workbook()
+    wb.active["B2"] = "=1+1"
+    buf = io.BytesIO()
+    wb.save(buf)
+    target = tmp_path / "formula.xlsx"
+    target.write_bytes(buf.getvalue())
+    payload = vaf.read_workbook(target).to_dict()
+    assert json.loads(json.dumps(payload)) == payload
+    assert payload["sheet"]["cells"][0]["formula"] == "=1+1"
+    assert [w["code"] for w in payload["warnings"]] == ["no_cached_values"]

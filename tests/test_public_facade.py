@@ -51,13 +51,13 @@ def test_facade_exports_exactly_the_documented_surface():
         "Agent", "AuditFinding", "AuditReport", "BOOKKEEPING_KINDS", "BaseTool", "CoreAgent",
         "EgressPolicy",
         "EgressRefused", "EnvironmentManager", "NON_CONVERSATION_KINDS",
-        "PathEscape", "QueueBusy", "RateWindow", "RemoteRefused", "RemoteRoom",
+        "OfficeFileUnreadable", "PathEscape", "QueueBusy", "RateWindow", "RemoteRefused", "RemoteRoom",
         "ResourceQueue",
         "Room", "RoomError", "RoomTriggerWatch", "SOUL_CONTINUITY_ADDENDUM", "StoreError",
         "ToolCallHooks", "ToolCallOutcome", "ToolCaller", "ToolRequest", "TurnOutcome",
         "TurnRound", "TurnStatus",
         "UnsafeName", "UploadVerdict",
-        "VoiceTurnEngine", "WaitInfo", "WriteRefused",
+        "VoiceTurnEngine", "WaitInfo", "WorkbookModel", "WriteRefused",
         "__version__",
         "account_allows_tool", "add_revocation_listener", "advise_tools",
         "build_capability_addendum", "code_audit", "contained_path",
@@ -68,9 +68,10 @@ def test_facade_exports_exactly_the_documented_surface():
         "install_thread_excepthook", "invited_rooms", "is_error_reply", "is_host_config",
         "is_overlong_path", "is_remote_path", "is_vaf_state", "jail_allows", "joined_rooms",
         "list_standing_grants", "mark_trusted_dir",
-        "markers", "model_text", "open_for_write", "own_links_as_labels", "participant_key",
+        "markers", "model_text", "open_for_write", "open_workbook", "own_links_as_labels",
+        "participant_key",
         "project_dir_refusal",
-        "queue_metrics", "record_threat",
+        "queue_metrics", "read_workbook", "record_threat",
         "remove_revocation_listener", "resource_queue",
         "restore_account", "returned_turn_copy", "revoke_account", "revoke_standing_grants",
         "room_invitation",
@@ -101,6 +102,13 @@ def test_the_newly_public_names_actually_resolve():
     # byte-identical truncations over private imports - an embedder has the
     # same need. Import must stay cheap (stdlib at module level).
     assert callable(vaf.extract_pdf_markdown)
+    # Excel: the capped opener and the model, the engine objects themselves.
+    import vaf.core.office_package as op
+    import vaf.core.workbook_model as wm
+    assert vaf.open_workbook is op.open_workbook
+    assert vaf.OfficeFileUnreadable is op.OfficeFileUnreadable
+    assert vaf.read_workbook is wm.read_workbook
+    assert vaf.WorkbookModel is wm.WorkbookModel
     assert callable(vaf.account_allows_tool)
     assert callable(vaf.contained_path)
     assert callable(vaf.safe_entry_name)

@@ -25,6 +25,7 @@ EXPORTED = [
     "EgressRefused",
     "EnvironmentManager",
     "NON_CONVERSATION_KINDS",
+    "OfficeFileUnreadable",
     "PathEscape",
     "QueueBusy",
     "RateWindow",
@@ -47,6 +48,7 @@ EXPORTED = [
     "UploadVerdict",
     "VoiceTurnEngine",
     "WaitInfo",
+    "WorkbookModel",
     "WriteRefused",
     "__version__",
     "account_allows_tool",
@@ -79,10 +81,12 @@ EXPORTED = [
     "markers",
     "model_text",
     "open_for_write",
+    "open_workbook",
     "own_links_as_labels",
     "participant_key",
     "project_dir_refusal",
     "queue_metrics",
+    "read_workbook",
     "record_threat",
     "remove_revocation_listener",
     "resource_queue",
@@ -157,6 +161,16 @@ def test_pdf_extraction_is_the_engine_function_itself():
     import vaf.core.pdf_extract as pe  # re-export source named in EMBEDDING.md
 
     assert vaf.extract_pdf_markdown is pe.extract_pdf_markdown
+
+
+def test_the_workbook_names_are_the_engine_objects_themselves():
+    import vaf.core.office_package as op  # re-export source named in EMBEDDING.md
+    import vaf.core.workbook_model as wm  # re-export source named in EMBEDDING.md
+
+    assert vaf.open_workbook is op.open_workbook
+    assert vaf.OfficeFileUnreadable is op.OfficeFileUnreadable
+    assert vaf.read_workbook is wm.read_workbook
+    assert vaf.WorkbookModel is wm.WorkbookModel
 
 
 def test_the_tool_contract_names_are_classes_with_their_documented_members():

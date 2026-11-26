@@ -1726,8 +1726,8 @@ Remove duplicates and ensure smooth flow.
             # ═══════════════════════════════════════════════════════════
             elif ext in ['.xlsx', '.xls']:
                 try:
-                    import openpyxl
-                    wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
+                    from vaf.core.office_package import open_workbook
+                    wb = open_workbook(file_path, mode="stream")
                     
                     content = []
                     content.append(f"**Sheets:** {', '.join(wb.sheetnames)}\n")

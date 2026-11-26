@@ -4535,8 +4535,8 @@ PPTX_MAX_SLIDES = 50
 
 
 def _xlsx_to_html(target) -> str:
-    import openpyxl
-    wb = openpyxl.load_workbook(target, read_only=True, data_only=True)
+    from vaf.core.office_package import open_workbook
+    wb = open_workbook(target, mode="stream")
     parts = []
     for sheet_name in wb.sheetnames[:XLSX_MAX_SHEETS]:
         sheet = wb[sheet_name]
@@ -4582,8 +4582,15 @@ def _office_loss_report(target) -> list:
         if suf == ".xlsx":
             if target.stat().st_size > 5 * 1024 * 1024:
                 return ["too_large"]
-            import openpyxl
-            wb = openpyxl.load_workbook(target, data_only=False)
+            from vaf.core.office_package import OfficeFileUnreadable, open_workbook
+            try:
+                wb = open_workbook(target, mode="read")
+            except OfficeFileUnreadable as e:
+                # Over the package caps: lossy whatever it holds. Any other refusal is
+                # "unreadable" below.
+                if str(e).startswith("too large"):
+                    return ["too_large"]
+                raise
             try:
                 if len(wb.sheetnames) > XLSX_MAX_SHEETS:
                     # More sheets than the editor shows: lossy whatever they hold. Walking

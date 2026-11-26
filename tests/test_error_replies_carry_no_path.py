@@ -682,6 +682,8 @@ _WORD_ROUTES = ("/api/file/as-html", "/api/file/docx-model")
     ("letter.pptx", "docx", ("/api/file/as-html",), "PowerPoint"),
     ("sheet.pptx", "xlsx", ("/api/file/as-html",), "PowerPoint"),
     ("template.pptx", "deck_template", ("/api/file/as-html",), "PowerPoint"),
+    ("notes.xlsx", b"plain text, not a zip", ("/api/file/as-html",), "Excel"),
+    ("letter.xlsx", "docx", ("/api/file/as-html",), "Excel"),
 ])
 def test_an_office_file_that_is_no_package_answers_without_the_path(tmp_path, monkeypatch, name,
                                                                      content, routes, label):
@@ -810,8 +812,10 @@ def test_an_office_file_that_cannot_be_read_is_named_without_its_path(tmp_path, 
 @pytest.mark.parametrize("name, reader", [("sheet.xlsx", "Excel file"), ("paper.pdf", "PDF")])
 def test_a_spreadsheet_or_pdf_that_cannot_be_read_is_named_without_its_path(tmp_path, monkeypatch,
                                                                             name, reader):
-    """The same for the two readers that open the file by its path. MUTATION: answer `{e}` in
-    the Excel or PDF reader of either tool - red."""
+    """The same for the Excel reader, which opens the workbook from its bytes through
+    `open_workbook` (so the OSError of reading is answered in the operating system's words),
+    and the PDF reader, which opens the file by its path. MUTATION: answer `{e}` in the
+    Excel or PDF reader of either tool - red."""
     from vaf.tools import filesystem
     from vaf.tools.librarian import LibrarianTool  # before the patch below, as above
 

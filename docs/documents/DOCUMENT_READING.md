@@ -274,7 +274,7 @@ The system automatically detects file types based on file extensions and uses th
 
 - `.pdf` → pdfplumber, returning Markdown. Headings are inferred from font size and tables are rendered as Markdown tables. Falls back to PyPDF2 if pdfplumber fails, and to OCR for scanned/image-only PDFs - engine per `ocr_engine`: Tesseract (free, local) or the vision model (one call per page); page images come from the embedded streams or a pypdfium2 render, no poppler. Implemented in `vaf/core/pdf_extract.py` and shared by the document reader and the Web UI attachment lane.
 - `.docx` → python-docx Word reader
-- `.xlsx`, `.xls` → openpyxl Excel reader
+- `.xlsx`, `.xls` → the Excel reader: openpyxl through `open_workbook` (`vaf/core/office_package.py`), which opens the workbook from its bytes and refuses one that unpacks to more than 128 MB; an Excel 97-2003 `.xls` is named as such. See [EXCEL_WORKBOOK.md](EXCEL_WORKBOOK.md).
 - `.pptx` → python-pptx PowerPoint reader
 - Others → Plain text reader (UTF-8 with error handling)
 
@@ -414,16 +414,21 @@ for para in doc.paragraphs:
 ### Excel Reading (openpyxl)
 
 ```python
-import openpyxl
-wb = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
-for sheet in wb.worksheets:
+from vaf.core.office_package import open_workbook
+wb = open_workbook(file_path, mode="stream")
+for sheet in wb.worksheets[:3]:
     for row in sheet.iter_rows(values_only=True):
         # Process row
 ```
 
+`open_workbook` is the one opener for workbooks: it reads the file's bytes, refuses a package
+that unpacks to more than 128 MB before openpyxl parses anything, and answers a file that is
+no workbook with "not a valid Excel file". The styled model with the text Excel shows
+(`vaf.read_workbook`) is described in [EXCEL_WORKBOOK.md](EXCEL_WORKBOOK.md).
+
 **Features:**
-- Reads all sheets
-- Supports formulas (shows calculated values)
+- Reads the first 3 sheets
+- Shows the value cached in the file for a formula; a workbook written by a program that does not calculate shows its formulas as empty cells
 - Handles multiple data types
 
 **Limitations:**
@@ -600,6 +605,22 @@ pip install python-pptx   # For PowerPoint
 
 See [Librarian Configuration](LIBRARIAN_CONFIGURATION.md) for details.
 
+### Excel: "too large to open here" or ".xls"
+
+**Problem:** "Error reading Excel file: too large to open here (over 128 MB unpacked)"
+
+**Solution:** The workbook is small on disk but unpacks to more than 128 MB (a zip compresses
+repeated content very well). Split it, or save the sheets you need into a smaller workbook.
+
+**Problem:** "Error reading Excel file: an Excel 97-2003 file (.xls), which cannot be opened here; save it as .xlsx"
+
+**Solution:** Open it in Excel or LibreOffice and save it as `.xlsx`.
+
+**Problem:** "Error reading Excel file: not a valid Excel file"
+
+**Solution:** The file is not an Excel workbook (a renamed file, a damaged download, a Word
+document with an `.xlsx` name). Check that it opens in its native application.
+
 ### Corrupted File
 
 **Problem:** Error reading file
@@ -753,6 +774,7 @@ User: "Search for 'revenue' in large_report.pdf"
 ## Related Documentation
 
 - [Librarian Configuration](LIBRARIAN_CONFIGURATION.md) - Configure file size limits and behavior **NEW**
+- [Excel Workbooks](EXCEL_WORKBOOK.md) - The workbook opener, its caps, and the workbook model
 - [VAF Sub-Agent IPC System](../agents/SUBAGENT_IPC.md) - How sub-agents communicate
 - [VAF Speech Features](../web-ui/SPEECH_FEATURES.md) - Voice interaction with documents
 - [VAF Context Management](../memory/CONTEXT_MANAGEMENT.md) - Handling large documents

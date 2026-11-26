@@ -74,6 +74,7 @@ Docs are grouped into category folders. Full index by category:
 
 ### documents/ - document reading, creation, editing
 - [DOCUMENT_READING.md](documents/DOCUMENT_READING.md) - PDF/Office extraction to Markdown.
+- [EXCEL_WORKBOOK.md](documents/EXCEL_WORKBOOK.md) - The Excel workbook opener with its caps, the workbook model and the display text of a cell.
 - [DOCUMENT_CREATION.md](documents/DOCUMENT_CREATION.md) - Document creation.
 - [DOCUMENT_EDITOR_NATIVE_DOCX.md](documents/DOCUMENT_EDITOR_NATIVE_DOCX.md) - Native DOCX editor architecture.
 - [LIBRARIAN_CONFIGURATION.md](documents/LIBRARIAN_CONFIGURATION.md) - Librarian configuration.

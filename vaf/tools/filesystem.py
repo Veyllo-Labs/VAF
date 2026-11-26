@@ -1132,7 +1132,7 @@ For semantic analysis across many files, consider librarian_agent instead."""
                     return f"### Excel File: {file_path.name}\n{full_text}"
                     
                 except ImportError:
-                    return "Error: Excel support not installed. Run: pip install openpyxl"
+                    return "Error: Excel support not installed. Run: pip install 'vaf[docs]'"
                 except Exception as e:
                     return f"Error reading Excel file: {describe_error(e)}"
             

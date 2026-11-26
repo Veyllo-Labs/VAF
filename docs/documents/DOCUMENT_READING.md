@@ -66,11 +66,11 @@ pip install -r requirements.txt
 Or install specific packages individually:
 
 ```bash
-pip install pdfplumber>=0.11.0     # PDF support: text, headings, and tables as Markdown
-pip install PyPDF2>=3.0.0          # PDF fallback (and AES-encrypted PDFs)
-pip install python-docx>=1.1.0     # For Word documents
-pip install openpyxl>=3.1.0        # For Excel files
-pip install python-pptx>=0.6.21    # For PowerPoint files
+pip install 'pdfplumber>=0.11.0'      # PDF support: text, headings, and tables as Markdown
+pip install 'PyPDF2>=3.0.0'           # PDF fallback (and AES-encrypted PDFs)
+pip install 'python-docx>=1.1.0'      # For Word documents
+pip install 'openpyxl>=3.1.3,<3.2'    # For Excel files (the versions VAF is tested on)
+pip install 'python-pptx>=0.6.21'     # For PowerPoint files
 ```
 
 ## Usage Examples
@@ -578,7 +578,7 @@ User: "Summarize pages 1-50 of report.pdf"
 pip install pdfplumber    # For PDF (primary)
 pip install PyPDF2        # For PDF (fallback)
 pip install python-docx   # For Word
-pip install openpyxl      # For Excel
+pip install 'openpyxl>=3.1.3,<3.2'    # For Excel
 pip install python-pptx   # For PowerPoint
 ```
 

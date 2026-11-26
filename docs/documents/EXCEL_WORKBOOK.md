@@ -90,8 +90,10 @@ The file is opened from its bytes, never from its path: openpyxl's errors then n
    opens while loading is counted at least as often.
 
    **Named boundary, openpyxl's internals.** The discovery uses openpyxl 3.1's reader,
-   including the private `_find_workbook_part`, so openpyxl is capped below 3.2 in
-   `pyproject.toml`, `requirements-headless.txt` and `docs/legal/THIRD_PARTY.md`. A new
+   including the private `_find_workbook_part`, so openpyxl is held to `>=3.1.3,<3.2` in
+   `pyproject.toml`, `requirements-headless.txt` and `docs/legal/THIRD_PARTY.md`. 3.1.3 is
+   the oldest release the tests pass on: in 3.1.2 the workbook's relationship list has no
+   `get()`, and its loads open chartsheet drawings the discovery does not count. A new
    release must pass the discovery test before the cap moves; without the private name
    every workbook would answer "not a valid Excel file".
 
@@ -397,7 +399,7 @@ hash-pinned.
 
 | Component | Licence | Role |
 |---|---|---|
-| openpyxl 3.1.5 (`>=3.1.0,<3.2`) | MIT | reads and writes the package; listed in `requirements-headless.txt`, the `vaf[docs]` extra for `pip install vaf`; capped below 3.2 because the inspection uses its reader's internals |
+| openpyxl 3.1.5 (`>=3.1.3,<3.2`) | MIT | reads and writes the package; listed in `requirements-headless.txt`, the `vaf[docs]` extra for `pip install vaf`; capped below 3.2 because the inspection uses its reader's internals |
 | et-xmlfile 2.0.0 | MIT | openpyxl's XML writer (a dependency of openpyxl) |
 | lxml 6.1.1 | BSD-3-Clause | used by openpyxl when importable |
 | defusedxml | - | not shipped; see "XML in the shipped state" |

@@ -170,7 +170,7 @@ Note: the `desktop` extra intentionally uses **PySide6 (LGPL-3.0)**, not PyQt6
 | Package | Min version | License |
 |---|---|---|
 | python-docx | >=1.1.0 | MIT |
-| openpyxl | >=3.1.0,<3.2 | MIT |
+| openpyxl | >=3.1.3,<3.2 | MIT |
 | python-pptx | >=0.6.21 | MIT |
 
 ## Python - build / dev / test tooling

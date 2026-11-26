@@ -712,8 +712,9 @@ _EXPAT_HANDLERS = {
     "StartNamespaceDeclHandler": ("set", "a namespace declaration, charged as an attribute"),
     "CommentHandler": ("set", "lxml keeps a comment in a part openpyxl parses whole"),
     "ProcessingInstructionHandler": ("set", "kept like a comment"),
-    "CharacterDataHandler": ("set", "text costs its bytes, which the unpacked cap bounds; it "
-                                    "marks progress, so a long text is no long token"),
+    "CharacterDataHandler": ("set", "a piece of text: the tree builder keeps each piece until "
+                                    "the next tag, so one text holds at most 100,000 of them, "
+                                    "and the text costs its decoded width"),
     "XmlDeclHandler": ("set", "refuses an encoding other than UTF-8"),
     "StartDoctypeDeclHandler": ("refused", "a document type declares entities"),
     "EndDoctypeDeclHandler": ("refused", "part of a document type"),
@@ -729,7 +730,8 @@ _EXPAT_HANDLERS = {
     "StartCdataSectionHandler": ("ignored", "a section's text arrives as character data"),
     "EndCdataSectionHandler": ("ignored", "a section's text arrives as character data"),
     "DefaultHandler": ("ignored", "receives only what no handler above takes: white space "
-                                  "outside the root, which the byte check bounds"),
+                                  "outside the root and the markers of a CDATA section, "
+                                  "which the byte check bounds"),
 }
 
 
@@ -869,8 +871,15 @@ def test_a_row_or_a_text_is_held_to_its_own_cap(tmp_path, monkeypatch):
     # One cell of 250 attributes: one tag, 251 tokens.
     attributes = _sheet_body(b'<row r="1"><c' + b"".join(b' a%d="1"' % k for k in range(250))
                              + b"/></row>")
+    # Comments inside a shared string, and namespace declarations on a cell, are tokens of
+    # the text or row they sit in as well.
+    comments = rewrite(with_shared_strings(_small()), {"xl/sharedStrings.xml": replace(
+        b"<si><t>hello</t></si>", b"<si><t>a</t>" + b"<!--x-->" * 250 + b"</si>")})
+    namespaces = _sheet_body(b'<row r="1"><c' + b"".join(b' xmlns:p%d="u"' % k
+                                                         for k in range(250)) + b"/></row>")
     for name, data in (("shared", shared), ("inline", inline), ("row", row),
-                       ("attributes", attributes)):
+                       ("attributes", attributes), ("comments", comments),
+                       ("namespaces", namespaces)):
         target = _write(tmp_path, data, f"{name}.xlsx")
         for mode in ("stream", "read"):
             with pytest.raises(OfficeFileUnreadable, match="has over 200 parts") as refused:
@@ -1548,7 +1557,7 @@ def test_a_file_at_every_cap_stays_bounded(tmp_path):
     At a tenth the peak of Python allocations is 100 MB (the package's fixed share
     included) and the peak resident size 119 MB, lxml's memory included; the guard holds
     them under 130 MB and, where Linux reports it, 160 MB. At full size, with drawn content
-    so no ratio refuses it, the costliest composition measured 887 MB resident
+    so no ratio refuses it, the costliest composition measured 850 MB resident
     (docs/documents/EXCEL_WORKBOOK.md). The same rows counted once must be refused.
     MUTATION: count a row once - red."""
     def probe(step):
@@ -1871,6 +1880,109 @@ def test_fuzz_the_inspection(tmp_path):
 
 
 # ---- AC 11: XML in the shipped state ------------------------------------------------------
+
+_PIECES_PROBE = """
+import sys
+sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[1] + "/tests")
+from openpyxl.xml import DEFUSEDXML
+assert DEFUSEDXML is False, "the shipped state runs openpyxl without defusedxml"
+import openpyxl
+from vaf.core.office_package import OfficeFileUnreadable, open_workbook
+from workbook_packages import MAIN_NS, SHEET1, rewrite, saved, with_shared_strings
+
+wb = openpyxl.Workbook()
+wb.active["A1"] = "x"
+base = saved(wb)
+
+
+def sheet(body):
+    return rewrite(base, {SHEET1: lambda _: b'<worksheet xmlns="' + MAIN_NS + b'"><sheetData>'
+                          + body + b"</sheetData></worksheet>"})
+
+
+row = b'<row r="1"><c r="A1"><v>1</v></c></row>'
+shapes = {
+    # 120,000 pieces: "ab" and a line end each.
+    "shared": with_shared_strings(base, b"ab\\n" * 60_000),
+    "between_rows": sheet(row + b"ab\\n" * 60_000 + row.replace(b"1", b"2")),
+    # A comment does not end a text in the tree builder.
+    "between_comments": sheet(row + b"ab\\n<!---->" * 60_000 + row.replace(b"1", b"2")),
+    # An honest cell text of 32,767 characters with a line end after each.
+    "honest": with_shared_strings(base, b"a\\n" * 16_383 + b"a"),
+}
+for name, data in shapes.items():
+    path = sys.argv[2] + name + ".xlsx"
+    open(path, "wb").write(data)
+    for mode in ("stream", "read"):
+        try:
+            workbook = open_workbook(path, mode=mode)
+            print("OPENED", name, mode, len(workbook.active["A1"].value or ""))
+        except OfficeFileUnreadable as e:
+            print("refused", name, mode, e)
+"""
+
+
+def test_text_in_many_pieces_is_refused_in_the_shipped_state(tmp_path):
+    """expat reports every line end and reference as a piece of its own, and the tree builder
+    openpyxl reads sheets and shared strings with in the shipped state (no defusedxml) keeps
+    each until the next tag: a 1.7 MB file of such text cost 2.74 GB. So one text holds at
+    most 100,000 pieces, between rows and across comments too, while an honest cell of
+    32,767 characters opens. MUTATION: drop the cap, or start a new text at a comment - red."""
+    proc = subprocess.run([sys.executable, "-c", _PIECES_PROBE, str(REPO),
+                           str(tmp_path / "pieces-")], capture_output=True, text=True,
+                          timeout=300, env=dict(os.environ, OPENPYXL_DEFUSEDXML="False"))
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    out = proc.stdout
+    for name in ("shared", "between_rows", "between_comments"):
+        for mode in ("stream", "read"):
+            assert f"refused {name} {mode} too large to open here (one text in over 100,000 " \
+                   "pieces)" in out, out
+    assert "OPENED honest stream 32767" in out and "OPENED honest read 32767" in out, out
+
+
+def test_a_row_openpyxl_keeps_costs_its_attributes():
+    """openpyxl's worksheet reader keeps the attributes of every row with one beyond ``r`` and
+    ``spans`` outside a namespace until the sheet is bound (13,300 rows of 1,000 attributes:
+    1,039 MB), so such a row's attributes cost attributes, as LibreOffice writes seven on
+    every row. A row as Excel writes it is not kept. MUTATION: count a row's attributes in
+    its own window, or charge every row - red."""
+    def rows(attributes: bytes, n: int) -> bytes:
+        body = b"".join(b'<row r="%d"' % r + attributes + b'><c r="A%d"><v>1</v></c></row>' % r
+                        for r in range(1, n + 1))
+        return rewrite(_small(), {SHEET1: lambda _: b'<worksheet xmlns="' + _NS + b'" xmlns:'
+                                  b'x14ac="http://schemas.microsoft.com/office/spreadsheetml/'
+                                  b'2009/9/ac"><sheetData>' + body + b"</sheetData></worksheet>"})
+    office = (b' customFormat="false" ht="12.8" hidden="false" customHeight="false" '
+              b'outlineLevel="0" collapsed="false"')
+    excel = b' spans="1:1" x14ac:dyDescent="0.25"'
+    kept = _totals(rows(office, 50)).attributes - _totals(rows(office, 0)).attributes
+    assert kept == 50 * 7
+    assert _totals(rows(excel, 50)).attributes == _totals(rows(excel, 0)).attributes
+
+
+def test_text_costs_its_decoded_width(tmp_path):
+    """CPython stores a string as wide as its widest character, so one emoji makes a text four
+    times its length, and openpyxl copies each shared string once more (120 MB of such
+    text cost 534 MB, one string 1,012 MB streamed). Text counts at its decoded width, plus
+    the largest shared string once, against the unpacked cap; an attribute's value as well.
+    MUTATION: count a character as one byte, leave out the copy or the values - red."""
+    plain, wide = b"a" * 10_000, b"a" * 9_999 + "\U0001F600".encode()
+    data = rewrite(with_shared_strings(_small()), {"xl/sharedStrings.xml": replace(
+        b"<si><t>hello</t></si>", b"<si><t>" + plain + b"</t></si><si><t>" + wide
+        + b"</t></si>")})
+    grown = _totals(data).text - _totals(with_shared_strings(_small())).text
+    # 10,000 + 40,000 for the two texts and 40,000 for the copy of the larger, against the
+    # five characters of "hello" and their copy.
+    assert grown == 10_000 + 40_000 + 40_000 - 10
+    # An attribute's value is text too: 9,999 letters and an emoji, at four bytes each.
+    valued = rewrite(_small(), {"xl/styles.xml": replace(b"</styleSheet>", b'<x a="' + wide
+                                                         + b'"/></styleSheet>')})
+    assert _totals(valued).text - _totals(_small()).text == 40_000
+    big = with_shared_strings(_small(), b"a" * 300_000 + "\U0001F600".encode())
+    with pytest.raises(OfficeFileUnreadable, match="over 2 MB of text") as refused:
+        open_workbook(_write(tmp_path, big), mode="stream", max_unpacked_bytes=2 << 20)
+    assert refused.value.reason == "too_large"
+
 
 _ENTITY_PROBE = """
 import sys

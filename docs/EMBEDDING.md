@@ -1092,8 +1092,12 @@ twice. A document type (no entity is expanded), XML in an encoding other than UT
 row past Excel's 16,384 columns are refused; Excel writes none of them. A child that
 openpyxl builds whatever its name (each child of `fonts`, `sheets`, `commentList` and the
 other containers of openpyxl's object model, and of a row) costs what openpyxl builds of
-it. A row or one cell's text of more than 200,000 parts (tags, attributes and comments
-below it), and a single tag of over 1 MB, are refused as too large. In `stream`
+it, and a row openpyxl keeps whole costs its attributes. Text, and every attribute's value,
+counts at its decoded width against the 128 MB unpacked cap (one emoji makes a whole
+string four bytes a character). A row or one cell's text of more than 200,000 parts
+(tags, attributes and comments below it), a text in more than 100,000 pieces (line ends
+and references, which the standard library's parser keeps apart until the next tag), and
+a single tag of over 1 MB are refused as too large. In `stream`
 mode the shared strings and styles are still read whole, within their caps; only the sheet
 itself is streamed.
 

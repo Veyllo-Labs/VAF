@@ -3276,6 +3276,7 @@
     "readerUnavailable": "The document reader could not start here. Restart VAF, or ask an administrator.",
     "saveFailedTitle": "Your changes were not saved",
     "retrySave": "Save again",
+    "tryAgain": "Try again",
     "readerUnavailableSave": "Your changes are still here, but the document reader could not start here. Copy your changes somewhere safe, then restart VAF or ask an administrator.",
     "backToDraft": "Back to my changes",
     "notReloaded": "The file was not reloaded, so your unsaved changes stay.",

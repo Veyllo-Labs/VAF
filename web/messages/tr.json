@@ -3276,6 +3276,7 @@
     "readerUnavailable": "Belge okuyucu burada başlatılamadı. VAF'ı yeniden başlat veya bir yöneticiye sor.",
     "saveFailedTitle": "Değişikliklerin kaydedilmedi",
     "retrySave": "Tekrar kaydet",
+    "tryAgain": "Tekrar dene",
     "readerUnavailableSave": "Değişikliklerin hâlâ burada, ancak belge okuyucu burada başlatılamadı. Değişikliklerini güvenli bir yere kopyala, sonra VAF'ı yeniden başlat veya bir yöneticiye sor.",
     "backToDraft": "Değişikliklerime dön",
     "notReloaded": "Dosya yeniden yüklenmedi, kaydedilmemiş değişikliklerin duruyor.",

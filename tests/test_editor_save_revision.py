@@ -446,7 +446,7 @@ def test_a_failed_save_keeps_the_draft_on_screen():
     assert ("if (dirtyRef.current) {\n            setError(null);\n            return;\n        }\n"
             "        void loadDocument();") in retry
     # And the button says so instead of "Try again".
-    assert src.count("{dirtyRef.current ? tf('backToDraft') : 'Try again'}") == 2
+    assert src.count("{dirtyRef.current ? tf('backToDraft') : tf('tryAgain')}") == 2
     assert src.count("{tf('notReloaded')}") == 2
     banner = _src("web/components/EditorFileBanner.tsx")
     head = "} else if (saveError) {"
@@ -485,16 +485,47 @@ def test_the_save_notice_gives_way_to_the_file_state_notices():
 def test_a_new_iframe_is_written_from_the_draft():
     """An error view that replaced the editor (a failed export, a failed reload) leaves a NEW
     iframe when the draft comes back. The sheet effect ran only when the content changed, so
-    that iframe stayed blank, with no input listener: the draft was in the state but could not
-    be edited. Every mounted iframe now counts, and a new one is always written. MUTATION:
-    leave the mount count out of the effect - red; skip the rewrite for a new frame - red."""
+    that iframe stayed blank, with no input listener. Every mounted iframe re-runs the effect
+    and its companions (frameGen); the frame counts as new by its element, and the same
+    frame is written only when the content differs from what it shows, so the re-run its own
+    mount triggers and typing write nothing again. MUTATION: leave frameGen out of the
+    sheet effect - red; out of the selection or the highlight effect - red; tell a new frame
+    by the counter again (a double write on every mount) - red; skip the rewrite for a new
+    frame - red; forget what typing put in the frame - red."""
     src = _src("web/components/DocumentEditor.tsx")
     assert src.count("ref={attachFrame}") == 2 and "ref={iframeRef}" not in src
     attach = src[src.index("const attachFrame = useCallback("):]
     attach = attach[:attach.index("}, []);")]
     assert "iframeRef.current = el;" in attach and "setFrameGen(g => g + 1)" in attach
     assert "}, [content, isOpen, updateSelectionFormat, frameGen]);" in src
-    assert "const contentFromIframe = contentFromIframeRef.current && !freshFrame;" in src
+    assert "}, [content, isOpen, insertedSelectionsCount, frameGen]);" in src
+    assert "}, [insertedSelections, content, isOpen, frameGen]);" in src
+    assert "const freshFrame = lastFrameElRef.current !== iframeRef.current;" in src
+    assert "lastFrameGenRef" not in src
+    assert ("const rewrite = freshFrame || (!contentFromIframe && content !== "
+            "writtenContentRef.current);") in src
+    assert "if (rewrite) {\n            writtenContentRef.current = content;" in src
+    capture = src[src.index("const captureContent = () => {"):]
+    capture = capture[:capture.index("};")]
+    assert "writtenContentRef.current = html;" in capture
+
+
+def test_the_error_view_speaks_the_persons_language():
+    """Both of the error view's buttons are translated: "Try again" was English in every
+    language while "Back to my changes" was not. MUTATION: the English literal again - red."""
+    src = _src("web/components/DocumentEditor.tsx")
+    assert src.count("{dirtyRef.current ? tf('backToDraft') : tf('tryAgain')}") == 2
+    assert "'Try again'" not in src and ">Try again<" not in src
+
+
+def test_a_failed_reload_keeps_the_conflict_notice():
+    """Reload in the conflict notice cleared the conflict before loading: a reload that failed
+    then left no word that the file differs on disk. The load clears it when it succeeds.
+    MUTATION: clear it in the button again - red."""
+    src = _src("web/components/DocumentEditor.tsx")
+    assert "onReload={() => void loadDocument()}" in src
+    load = _function(src, "const loadDocument = async")
+    assert load.index("setConflict(null);") > load.index("setContent(text);")
 
 
 def test_the_banner_text_reads_in_the_dark_theme():

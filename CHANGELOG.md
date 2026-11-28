@@ -33,13 +33,17 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   16,384 cells) with "not a valid Excel file". No entity in the file is expanded. An old
   `.xls` file now says to save it as `.xlsx`, and a password-protected workbook says that
   it is one.
-- Excel files are now opened by a separate program with a memory limit (1 GB) and a time
-  limit (60 s). A file that would need more is refused, and VAF keeps running. Several Excel
-  files can be opened at the same time, as many as the free memory allows
-  (`workbook_workers`). Opening an Excel file takes about a fifth of a second longer, and
-  longer for a large one; the document view opens it twice and so waits twice as long. The
-  limits cover reading a file; a file opened for editing is loaded once more inside VAF
-  without them. On macOS the memory limit is checked every few milliseconds instead of being
+- Excel files are now opened by a separate program with a memory limit (1 GB by default)
+  and a time limit (60 s by default). A file that would need more is refused, and VAF keeps
+  running. An administrator can change both limits (`workbook_worker_memory_mb`,
+  `workbook_worker_timeout_s`), or switch the separate program off by setting
+  `workbook_workers` to 0, which opens Excel files inside VAF again without these limits.
+  Several Excel files can be opened at the same time, as many as the free memory allows.
+  Opening an Excel file takes about a fifth of a second longer, and longer for a large one;
+  the document view opens it twice and so waits twice as long. The limits cover reading a
+  file in the separate program; a workbook that is opened whole inside VAF afterwards, to
+  read it or to edit it, is loaded there once more without them (the document view does not
+  do this). On macOS the memory limit is checked every few milliseconds instead of being
   enforced by the system.
 - When Excel files cannot be read for a moment, the document view says so. If saving fails,
   a notice "Your changes were not saved" with Save again appears above your changes, which

@@ -468,11 +468,14 @@ function LegacyDocumentEditor({
         canRedo: false,
     });
     const iframeRef = useRef<HTMLIFrameElement | null>(null);
-    // Counts the iframes mounted: an error view that replaced the editor and went again
-    // (a failed export, a failed reload) leaves a NEW, blank iframe, which the sheet effect
-    // must write the draft into even though the draft itself did not change.
+    // Counts the iframes mounted, as the trigger that re-runs the sheet effect and its
+    // companions: an error view that replaced the editor and went again (a failed export, a
+    // failed reload) leaves a NEW, blank iframe, which must be written with the draft even
+    // though the draft itself did not change. Whether a frame is new is told by the element.
     const [frameGen, setFrameGen] = useState(0);
-    const lastFrameGenRef = useRef(-1);
+    // The element last written, and the content it shows (written, or typed into it).
+    const lastFrameElRef = useRef<HTMLIFrameElement | null>(null);
+    const writtenContentRef = useRef<string | null>(null);
     const attachFrame = useCallback((el: HTMLIFrameElement | null) => {
         iframeRef.current = el;
         if (el) setFrameGen(g => g + 1);
@@ -633,13 +636,17 @@ function LegacyDocumentEditor({
         // consumed the flag and returned left the body without its input listener after the
         // first keystroke, so nothing typed after it reached the state that Save and the
         // agent read, and the browser's own undo went unnoticed by it as well.
-        // A newly mounted iframe is always written: what it shows did not come from it.
-        const freshFrame = lastFrameGenRef.current !== frameGen;
-        lastFrameGenRef.current = frameGen;
-        const contentFromIframe = contentFromIframeRef.current && !freshFrame;
+        // A newly mounted iframe is always written: what it shows did not come from it. The
+        // same frame is written only when the content differs from what it shows, so neither
+        // the re-run its own mount triggers (frameGen) nor typing writes it again.
+        const freshFrame = lastFrameElRef.current !== iframeRef.current;
+        lastFrameElRef.current = iframeRef.current;
+        const contentFromIframe = contentFromIframeRef.current;
         contentFromIframeRef.current = false;
+        const rewrite = freshFrame || (!contentFromIframe && content !== writtenContentRef.current);
         let lateTimers: number[] = [];
-        if (!contentFromIframe) {
+        if (rewrite) {
+            writtenContentRef.current = content;
             const { bodyInner, headInjectHtml } = extractEditorBodyAndHeadStyles(content);
             // A Markdown file loads images only from this server's file lane
             // (web/lib/markdownImages.ts). The policy stays with the frame across
@@ -670,6 +677,7 @@ function LegacyDocumentEditor({
         const captureContent = () => {
             contentFromIframeRef.current = true;
             const html = doc.body.innerHTML;   // body IS the flow, no decorations to strip
+            writtenContentRef.current = html;
             setContent(html);
             onContentChangeRef.current?.(html);
             sizeIframe();
@@ -737,7 +745,7 @@ function LegacyDocumentEditor({
         }
         const colors = INSERTION_HIGHLIGHT_COLORS[(insertedSelectionsCount ?? 0) % INSERTION_HIGHLIGHT_COLORS.length];
         styleEl.textContent = `*::selection { background-color: ${colors.bg} !important; color: ${colors.text} !important; }`;
-    }, [content, isOpen, insertedSelectionsCount]);
+    }, [content, isOpen, insertedSelectionsCount, frameGen]);
 
     // Apply highlights when insertedSelections or content changes – do NOT rewrite iframe (same as DocumentViewer)
     // Run always (even when empty) to clear highlights on deletion. Delay only when content changed (pagination).
@@ -761,7 +769,7 @@ function LegacyDocumentEditor({
         const delay = contentChanged ? 100 : 0;
         const id = setTimeout(() => requestAnimationFrame(apply), delay);
         return () => clearTimeout(id);
-    }, [insertedSelections, content, isOpen]);
+    }, [insertedSelections, content, isOpen, frameGen]);
 
     const loadDocument = async () => {
         setIsLoading(true);
@@ -900,7 +908,9 @@ function LegacyDocumentEditor({
             onRetrySave={() => void saveDocument()}
             onOpenPending={onOpenPending}
             onKeepDraft={onKeepDraft}
-            onReload={() => { setConflict(null); void loadDocument(); }}
+            // The conflict stays until the load succeeds (loadDocument clears it then): a reload
+            // that fails leaves the notice that the file differs on disk.
+            onReload={() => void loadDocument()}
             onSaveAsCopy={() => void saveDocument({ asCopy: true })}
             onOverwrite={() => void saveDocument({ overwrite: true })}
             onOpenCopy={onOpenFile}
@@ -1405,7 +1415,7 @@ function LegacyDocumentEditor({
                                         onClick={retryAfterError}
                                         className="text-xs text-blue-500 hover:underline"
                                     >
-                                        {dirtyRef.current ? tf('backToDraft') : 'Try again'}
+                                        {dirtyRef.current ? tf('backToDraft') : tf('tryAgain')}
                                     </button>
                                 </div>
                             ) : (
@@ -1563,7 +1573,7 @@ function LegacyDocumentEditor({
                                     onClick={retryAfterError}
                                     className="text-sm text-blue-500 hover:underline"
                                 >
-                                    {dirtyRef.current ? tf('backToDraft') : 'Try again'}
+                                    {dirtyRef.current ? tf('backToDraft') : tf('tryAgain')}
                                 </button>
                             </div>
                         ) : (

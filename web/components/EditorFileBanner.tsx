@@ -11,14 +11,17 @@ import type { EditorFileInfo, SaveConflict } from '@/lib/editorFile';
  * The one notice every editor shows about its file (web/lib/editorFile.ts): a save
  * that would lose content goes to a copy, the file changed on disk, the agent changed
  * it while the draft was open, the agent opened another file while this draft has unsaved
- * changes, or it could not be loaded. Each states what happened and offers what the person
- * can do; the draft is never thrown away without a click.
+ * changes, it could not be loaded, or a save failed (the draft stays in the editor and the
+ * notice offers to save again). Each states what happened and offers what the person can
+ * do; the draft is never thrown away without a click.
  */
 export default function EditorFileBanner({
     info,
     conflict,
     externalChange = false,
     loadFailed = false,
+    saveError = null,
+    onRetrySave,
     pendingFile = null,
     onOpenPending,
     onKeepDraft,
@@ -32,6 +35,9 @@ export default function EditorFileBanner({
     conflict: SaveConflict | null;
     externalChange?: boolean;
     loadFailed?: boolean;
+    /** Why the last save failed; the draft is still in the editor below the notice. */
+    saveError?: string | null;
+    onRetrySave?: () => void;
     /** Another file the agent opened while this draft has unsaved changes. */
     pendingFile?: string | null;
     onOpenPending?: () => void;
@@ -56,6 +62,10 @@ export default function EditorFileBanner({
         title = t('loadFailedTitle');
         body = t('loadFailedBody');
         if (onReload) actions.push({ label: t('reload'), onClick: onReload });
+    } else if (saveError) {
+        title = t('saveFailedTitle');
+        body = saveError;
+        if (onRetrySave) actions.push({ label: t('retrySave'), onClick: onRetrySave, primary: true });
     } else if (conflict?.code === 'copy_exists') {
         title = t('copyExistsTitle');
         body = t('copyExistsBody', { copy: fileName(conflict.path) });

@@ -15,6 +15,7 @@ import { sanitizeDocumentCopy } from '@/lib/sanitize';
 import { CHIP_BG_CLASSES, INSERTION_COLOR_CLASSES } from '@/components/DocumentViewer';
 import NativeDocxEditor from '@/components/NativeDocxEditor';
 import EditorFileBanner from '@/components/EditorFileBanner';
+import { readerFailure } from '@/lib/editorFile';
 import { fileInfoFromResponse, saveEditorFile, type EditorFileInfo, type SaveConflict } from '@/lib/editorFile';
 import type { NativeDocxDocument } from '@/lib/docxNative';
 
@@ -414,7 +415,13 @@ function LegacyDocumentEditor({
     }, [isOpen, initialContent, content]);
     const [isLoading, setIsLoading] = useState(false);
     const [isSaving, setIsSaving] = useState(false);
+    // A LOAD error: it replaces the editor (there is nothing to edit). A save error never
+    // goes here: it would unmount the draft, and the load error's "Try again" reloads the
+    // file over it.
     const [error, setError] = useState<string | null>(null);
+    // Why the last save failed: shown as a notice above the still-mounted editor, with a
+    // retry that saves again.
+    const [saveError, setSaveError] = useState<string | null>(null);
     const [saveMessage, setSaveMessage] = useState<string | null>(null);
     // The file as the editor loaded it: the revision a save names, what a save would lose,
     // and the content last loaded or saved, which is what "unsaved changes" is measured from.
@@ -757,16 +764,20 @@ function LegacyDocumentEditor({
             const response = await fetch(url);
             let text = await response.text();
             if (!response.ok) {
-                // 503: the document reader is busy or could not start, a passing state;
-                // anything else: the server's own sentence, never its raw JSON body.
-                if (response.status === 503) throw new Error(tf('readerBusyLoad'));
+                // A reader failure is told by the code the server marks it with (busy, or
+                // cannot start); anything else is the server's own sentence, never its raw
+                // JSON body.
                 let detail = '';
+                let failure: ReturnType<typeof readerFailure>;
                 try {
                     const parsed = JSON.parse(text);
+                    failure = readerFailure(parsed?.detail);
                     if (typeof parsed?.detail === 'string') detail = parsed.detail;
                 } catch {
                     detail = text;
                 }
+                if (failure === 'reader_busy') throw new Error(tf('readerBusyLoad'));
+                if (failure === 'reader_unavailable') throw new Error(tf('readerUnavailable'));
                 throw new Error(detail || response.statusText || 'Failed to load document');
             }
             const info = fileInfoFromResponse(response);
@@ -797,7 +808,7 @@ function LegacyDocumentEditor({
      *  writes the edit copy. A lossy office file is saved to the copy by the server itself. */
     const saveDocument = async (opts: { overwrite?: boolean; asCopy?: boolean } = {}) => {
         setIsSaving(true);
-        setError(null);
+        setSaveError(null);
         setSaveMessage(null);
         try {
             const base = getApiBase();
@@ -817,7 +828,8 @@ function LegacyDocumentEditor({
             });
             if (!outcome.ok) {
                 if (outcome.conflict) { setConflict(outcome.conflict); return; }
-                if (outcome.busy) throw new Error(tf('readerBusySave'));
+                if (outcome.code === 'reader_busy') throw new Error(tf('readerBusySave'));
+                if (outcome.code === 'reader_unavailable') throw new Error(tf('readerUnavailable'));
                 throw new Error(outcome.error || 'Failed to save document');
             }
             setConflict(null);
@@ -846,10 +858,22 @@ function LegacyDocumentEditor({
             setSaveMessage(outcome.path || filePath || 'Saved.');
             setTimeout(() => setSaveMessage(null), 5000);
         } catch (e) {
-            setError(e instanceof Error ? e.message : 'Failed to save document');
+            // A notice above the editor, never the load-error view: the draft stays mounted.
+            setSaveError(e instanceof Error ? e.message : 'Failed to save document');
         } finally {
             setIsSaving(false);
         }
+    };
+
+    /** "Try again" under an error that replaced the editor. It reloads the file only when the
+     *  draft holds nothing unsaved: an error that came while it did (a failed export) returns
+     *  to the draft instead, because a reload would put the file on disk over it. */
+    const retryAfterError = () => {
+        if (dirtyRef.current) {
+            setError(null);
+            return;
+        }
+        void loadDocument();
     };
 
     const fileBanner = (
@@ -858,6 +882,8 @@ function LegacyDocumentEditor({
             conflict={conflict}
             externalChange={externalChange}
             pendingFile={pendingFile}
+            saveError={saveError}
+            onRetrySave={() => void saveDocument()}
             onOpenPending={onOpenPending}
             onKeepDraft={onKeepDraft}
             onReload={() => { setConflict(null); void loadDocument(); }}
@@ -1357,9 +1383,9 @@ function LegacyDocumentEditor({
                                 </div>
                             ) : error ? (
                                 <div className="flex flex-1 flex-col items-center justify-center gap-2 bg-white">
-                                    <p className="text-red-500 text-xs">{error}</p>
+                                    <p className="text-red-500 text-xs max-md:px-4 max-md:text-center">{error}</p>
                                     <button
-                                        onClick={loadDocument}
+                                        onClick={retryAfterError}
                                         className="text-xs text-blue-500 hover:underline"
                                     >
                                         Try again
@@ -1512,9 +1538,9 @@ function LegacyDocumentEditor({
                             </div>
                         ) : error ? (
                             <div className="flex flex-1 flex-col items-center justify-center gap-2 bg-white">
-                                <p className="text-red-500 text-sm">{error}</p>
+                                <p className="text-red-500 text-sm max-md:px-4 max-md:text-center">{error}</p>
                                 <button
-                                    onClick={loadDocument}
+                                    onClick={retryAfterError}
                                     className="text-sm text-blue-500 hover:underline"
                                 >
                                     Try again

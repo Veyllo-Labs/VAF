@@ -1142,9 +1142,10 @@ here (it needs more than 1,024 MB of memory)", "(it takes longer than 60 s to re
 "(the reader stopped while opening it)", with the numbers in effect. A worker that cannot
 start (or that loaded another openpyxl than yours), or one that answers out of protocol,
 raises `RuntimeError` ("the workbook reader could not start here ..."), never a silent load
-in your process; the class is `vaf.core.workbook_pool.ReaderUnavailable`, a `RuntimeError`
-that says nothing about the file, so a caller can answer it as "try again" rather than as
-an unreadable file. The worker is a resource boundary, not a privilege boundary: it runs
+in your process; the class is `vaf.ReaderUnavailable`, a `RuntimeError` that says nothing
+about the file, so a caller can answer it as "try again" or "ask an administrator" rather
+than as an unreadable file (VAF's editor answers it, and `vaf.QueueBusy`, with a 503 whose
+detail carries the code `reader_unavailable` or `reader_busy`). The worker is a resource boundary, not a privilege boundary: it runs
 as your own account.
 
 **Pass the person as `queue_key`.** Both calls take `queue_key=` (keyword-only): the person
@@ -1154,7 +1155,7 @@ waits in fair order across keys, and after 15 s it gets `vaf.QueueBusy` ("workbo
 no free slot after waiting ..., try again shortly"); when 12 already wait, or 3 of this
 person's do, it gets it at once. No key is the local admin's bucket, so a lane that serves
 many people must pass each one's scope. Fairness is among those waiting: one person may hold
-every running slot, each for at most the timeout. Do not register a queue named `workbook`
+every running slot. A load or a model holds its slot for at most one request, bounded by the timeout (60 s). A stream holds its slot until it is closed: each of its requests is bounded by the timeout, and its worker by four times that in CPU, so a caller that keeps asking keeps the slot longer than one timeout. Do not register a queue named `workbook`
 yourself.
 
 **Tuning, per process** (there is no per-call memory or time argument): the config keys or
@@ -2380,8 +2381,11 @@ def answer(user_scope, prompt, show_place):
   so room that frees outside the queue (memory released by another program) is noticed
   without anyone leaving the queue. Only the head of the fair order is let in. An exception
   in it counts as no room: waiters then time out `busy`, never slip past a broken check.
-  Keep it cheap, it runs under the lock. VAF's `workbook` queue admits by free memory this
-  way.
+  Keep it cheap, it runs under the lock. Its truthy answer is kept as `lease.admitted` on
+  the lease it let in (a queue without `admit` gives `True`): a condition that decides on a
+  snapshot of its settings returns the snapshot, and the holder runs on exactly that. VAF's
+  `workbook` queue admits by free memory this way and starts each worker on the settings it
+  was admitted on.
 - **A slot an object holds: `lease`.** `queue.lease(key, *, deadline_s=None,
   cancelled=None, on_wait=None, poll_s=0.25, group=None)` takes the same admission as
   `slot()` and returns a lease object instead of a `with` block, for a holder that
@@ -2389,8 +2393,9 @@ def answer(user_scope, prompt, show_place):
   `lease.release()` gives the slot back once; a second call, from any thread, a finalizer's
   included, does nothing, and `lease.released` says whether it has been. It is also a
   context manager. The rule against a second slot of the same queue in one thread does not
-  apply, because the object holds the slot: you avoid waiting on your own lease. VAF's
-  streamed workbook holds one until it is closed.
+  apply, because the object holds the slot: you avoid waiting on your own lease.
+  `lease.admitted` is what `admit` answered when it let the lease in (`True` without one).
+  VAF's streamed workbook holds one until it is closed.
 - **`slot(key, *, deadline_s=None, cancelled=None, on_wait=None, poll_s=0.25,
   group=None)`.** The key is canonical: no key and the local admin's scope are one
   bucket. That makes "no key" one person: a lane that serves many people (a bridge, a
@@ -3506,7 +3511,8 @@ Stable public surface (safe to build on):
   `vaf.queue_metrics` - the fair queue: `slot()`'s arguments and its rule that only a
   waiting caller is cancelled, `max_waiting`, `max_waiting_per_key` and `listed`, `admit`
   (asked with the running count, again on every poll tick, an exception meaning no room)
-  and `lease()` (the same admission, released once from any thread), the three refusal
+  and `lease()` (the same admission, released once from any thread, `lease.admitted` the
+  answer that let it in), the three refusal
   reasons and `own_share`, the `WaitInfo` fields and
   the metric names. The ETA formula and the 15-minute window may be tuned.
 - `vaf.user_jail` - turning a declared identity into a file boundary by hand. Prefer the
@@ -3758,7 +3764,7 @@ Stable public surface (safe to build on):
   max_cols=50, max_bytes=, max_unpacked_bytes=, max_cells=, locale=None, queue_key=None)` /
   `vaf.WorkbookModel` /
   `vaf.open_workbook(path, *, mode="read", max_bytes=, max_unpacked_bytes=, max_cells=,
-  queue_key=None)` / `vaf.WorkbookStream` /
+  queue_key=None)` / `vaf.WorkbookStream` / `vaf.ReaderUnavailable` /
   `vaf.OfficeFileUnreadable` - a workbook through the package caps, in a worker process.
   Also promised: every load isolated by default, `queue_key` as the person in the `workbook`
   queue, `vaf.QueueBusy` at capacity, the `WorkbookStream` subset named in "Reading and
@@ -3835,7 +3841,7 @@ façade, and no embedder has asked for one. If you need it, say so - the export 
 one lazy branch away, and it is not being added on speculation.
 `vaf.ToolCaller`, `vaf.ToolCallOutcome`, `vaf.advise_tools`, `vaf.ToolRequest`, `vaf.set_account_allowlist_resolver`,
 `vaf.extract_pdf_markdown`, `vaf.read_workbook`, `vaf.WorkbookModel`, `vaf.open_workbook`,
-`vaf.OfficeFileUnreadable`, `vaf.WorkbookStream`, `vaf.install_thread_excepthook`, `vaf.is_error_reply`,
+`vaf.OfficeFileUnreadable`, `vaf.WorkbookStream`, `vaf.ReaderUnavailable`, `vaf.install_thread_excepthook`, `vaf.is_error_reply`,
 `vaf.strip_think_blocks`, `vaf.terminal_text`, `vaf.own_links_as_labels`, `vaf.TurnStatus`, `vaf.TurnRound`,
 `vaf.stored_turn_copy`, `vaf.returned_turn_copy` and `vaf.model_text` are the deliberate exceptions: they live in `vaf.core` but are re-exported on the façade, and the
 façade names are the ones to import.

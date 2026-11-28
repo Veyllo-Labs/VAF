@@ -419,3 +419,45 @@ def test_what_was_typed_while_a_save_was_out_stays_unsaved(rel, sent, now, mark)
     after = after[:after.index("setSaveMessage") if "setSaveMessage" in after else 600]
     assert f"const stillDirty = {now};" in after and mark in after
     assert "onDirtyChange?.(false)" not in after and "setIsDirty(false)" not in after
+
+
+def _function(src: str, head: str) -> str:
+    """The body of the arrow function that starts at ``head``, up to the next one."""
+    start = src.index(head)
+    nxt = src.find("\n    const ", start + len(head))
+    return src[start:nxt if nxt != -1 else len(src)]
+
+
+def test_a_failed_save_keeps_the_draft_on_screen():
+    """A save that fails (the reader busy, the server down) said "your changes are still
+    here", but it set the LOAD error: that view replaces the editor, and its only button,
+    "Try again", reloaded the file from disk over the draft. A save failure is a notice above
+    the still-mounted editor with a retry that saves again; the load-error retry returns to a
+    dirty draft instead of reloading over it. MUTATION: set the load error from the save -
+    red; let the load-error "Try again" call loadDocument directly - red."""
+    src = _src("web/components/DocumentEditor.tsx")
+    save = _function(src, "const saveDocument = async")
+    assert "setSaveError(" in save and "setError(" not in save
+    assert "saveError={saveError}" in src and "onRetrySave={() => void saveDocument()}" in src
+    assert "onClick={loadDocument}" not in src
+    assert src.count("onClick={retryAfterError}") == 2
+    retry = _function(src, "const retryAfterError = () =>")
+    assert retry.index("dirtyRef.current") < retry.index("loadDocument()")
+    banner = _src("web/components/EditorFileBanner.tsx")
+    head = "} else if (saveError) {"
+    branch = banner[banner.index(head) + len(head):]
+    branch = branch[:branch.index("} else if")]
+    assert "t('saveFailedTitle')" in branch and "onClick: onRetrySave" in branch
+
+
+def test_the_editor_tells_a_reader_failure_by_its_code():
+    """A missing extra is a 503 too, with its own sentence: the editor words the reader's
+    failures by the code the server marks them with, never by the status alone. MUTATION:
+    decide by response.status === 503 again - red."""
+    editor = _src("web/components/DocumentEditor.tsx")
+    lib = _src("web/lib/editorFile.ts")
+    assert "status === 503" not in editor and "status === 503" not in lib
+    for code, key in (("reader_busy", "readerBusyLoad"), ("reader_busy", "readerBusySave"),
+                      ("reader_unavailable", "readerUnavailable")):
+        assert f"'{code}') throw new Error(tf('{key}'))" in editor, (code, key)
+    assert "code === 'reader_busy' || code === 'reader_unavailable'" in lib

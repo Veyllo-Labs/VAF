@@ -32,7 +32,18 @@ export type SaveConflict = {
 
 export type SaveOutcome =
     | { ok: true; path: string; revision: string | null; redirected: boolean }
-    | { ok: false; conflict?: SaveConflict; error?: string; busy?: boolean };
+    | { ok: false; conflict?: SaveConflict; error?: string; code?: ReaderFailure };
+
+/** A 503 the server marks as being about its document reader, not about the file:
+ *  `reader_busy` (a passing state) or `reader_unavailable` (the reader cannot start here). */
+export type ReaderFailure = 'reader_busy' | 'reader_unavailable';
+
+/** The reader failure a route's error detail names, if any. Every other error (a 503 for a
+ *  missing extra included) keeps the server's own sentence. */
+export function readerFailure(detail: unknown): ReaderFailure | undefined {
+    const code = detail && typeof detail === 'object' ? (detail as { code?: unknown }).code : undefined;
+    return code === 'reader_busy' || code === 'reader_unavailable' ? code : undefined;
+}
 
 export const EMPTY_FILE_INFO: EditorFileInfo = { revision: null, loss: [], editCopy: null };
 
@@ -76,10 +87,13 @@ export async function saveEditorFile(endpoint: string, body: Record<string, unkn
         };
     }
     if (!res.ok) {
-        const detail = typeof payload?.detail === 'string' ? payload.detail : res.statusText;
-        // 503: the server's document reader is busy or could not start. Nothing was
-        // written, not even to a copy; the editor says so in the person's language.
-        return { ok: false, error: detail || 'Save failed', busy: res.status === 503 };
+        // A reader failure (busy, cannot start) is marked by its code: nothing was written,
+        // not even to a copy, and the editor says so in the person's language.
+        const code = readerFailure(payload?.detail);
+        const detail = typeof payload?.detail === 'string'
+            ? payload.detail
+            : typeof payload?.detail?.message === 'string' ? payload.detail.message : res.statusText;
+        return { ok: false, error: detail || 'Save failed', code };
     }
     return {
         ok: true,

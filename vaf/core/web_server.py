@@ -4588,9 +4588,21 @@ def _reader_unavailable() -> tuple:
     return (QueueBusy, ReaderUnavailable)
 
 
-# What the editor's routes answer when the workbook reader is busy or cannot start: the
-# editor shows it in the person's language by its status (503).
+# What the editor's routes answer when the workbook reader is busy or cannot start: a 503
+# whose detail carries a code, so the editor words it in the person's language by the code,
+# never by the status alone (a missing extra is a 503 too, with its own sentence).
 READER_BUSY_DETAIL = "The document reader is busy right now; try again in a moment."
+READER_UNAVAILABLE_DETAIL = ("The document reader could not start here; restart VAF, or ask an "
+                             "administrator.")
+
+
+def _reader_unavailable_detail(error) -> dict:
+    """The 503 detail for a busy queue (``reader_busy``) or a reader that cannot start or
+    answered out of protocol (``reader_unavailable``)."""
+    from vaf.core.fair_queue import QueueBusy
+    if isinstance(error, QueueBusy):
+        return {"code": "reader_busy", "message": READER_BUSY_DETAIL}
+    return {"code": "reader_unavailable", "message": READER_UNAVAILABLE_DETAIL}
 
 
 def _office_loss_report(target, queue_key=None) -> list:
@@ -4721,9 +4733,9 @@ async def get_file_as_html(request: Request, path: str = Query(..., description=
         return HTMLResponse(html, headers=headers)
     except ImportError as e:
         raise HTTPException(status_code=503, detail=f"Support not installed: {e}")
-    except _reader_unavailable():
+    except _reader_unavailable() as e:
         # Nothing about the file: the workbook reader is busy or cannot start.
-        raise HTTPException(status_code=503, detail=READER_BUSY_DETAIL)
+        raise HTTPException(status_code=503, detail=_reader_unavailable_detail(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to convert to HTML: {describe_error(e)}")
 
@@ -4800,10 +4812,10 @@ def _save_editor_file(target, data: bytes, base_revision: Optional[str], request
     try:
         lossy = office and target.exists() and bool(
             _office_loss_report(target, queue_key=_request_scope(request)))
-    except _reader_unavailable():
+    except _reader_unavailable() as e:
         # The reader is busy or cannot start: nothing is written, not even to a copy (a
         # busy queue says nothing about what the file holds); the draft stays.
-        raise HTTPException(status_code=503, detail=READER_BUSY_DETAIL)
+        raise HTTPException(status_code=503, detail=_reader_unavailable_detail(e))
     if as_copy or lossy:
         dest, base, redirected = edit_copy_path(target), None, True
         dest = _allowed_file_path(str(dest), request, mode="write", must_exist=False)

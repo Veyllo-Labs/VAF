@@ -919,8 +919,9 @@ def open_workbook(path, *, mode: str = "read", max_bytes: int = OFFICE_OPEN_MAX_
     Raises ValueError for another mode and ImportError naming ``vaf[docs]`` without openpyxl,
     both before the file is touched; OfficeFileUnreadable for a file over a cap, over the
     worker's limits or not a workbook; `vaf.QueueBusy` when the queue does not admit the
-    load in time; RuntimeError when the worker cannot start here; and the OSError of
-    reading the file (answer it with `vaf.describe_error`)."""
+    load in time; `vaf.ReaderUnavailable` (a RuntimeError) when the worker cannot start here
+    or answers out of protocol; and the OSError of reading the file (answer it with
+    `vaf.describe_error`)."""
     _check_mode(mode)
     openpyxl = _import_openpyxl()
     data = _package_bytes(path, max_bytes).getvalue()

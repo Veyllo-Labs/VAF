@@ -51,7 +51,7 @@ def test_facade_exports_exactly_the_documented_surface():
         "Agent", "AuditFinding", "AuditReport", "BOOKKEEPING_KINDS", "BaseTool", "CoreAgent",
         "EgressPolicy",
         "EgressRefused", "EnvironmentManager", "NON_CONVERSATION_KINDS",
-        "OfficeFileUnreadable", "PathEscape", "QueueBusy", "RateWindow", "RemoteRefused", "RemoteRoom",
+        "OfficeFileUnreadable", "PathEscape", "QueueBusy", "RateWindow", "ReaderUnavailable", "RemoteRefused", "RemoteRoom",
         "ResourceQueue",
         "Room", "RoomError", "RoomTriggerWatch", "SOUL_CONTINUITY_ADDENDUM", "StoreError",
         "ToolCallHooks", "ToolCallOutcome", "ToolCaller", "ToolRequest", "TurnOutcome",
@@ -111,6 +111,7 @@ def test_the_newly_public_names_actually_resolve():
     assert vaf.WorkbookModel is wm.WorkbookModel
     import vaf.core.workbook_pool as wp
     assert vaf.WorkbookStream is wp.WorkbookStream
+    assert vaf.ReaderUnavailable is wp.ReaderUnavailable
     assert callable(vaf.account_allows_tool)
     assert callable(vaf.contained_path)
     assert callable(vaf.safe_entry_name)

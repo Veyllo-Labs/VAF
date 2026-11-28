@@ -1584,7 +1584,7 @@ def test_a_busy_reader_is_not_unreadable_content(tmp_path, monkeypatch, failure)
     from vaf.core import web_server
     error = (fair_queue.QueueBusy("workbook", "timeout", position=1, waited_s=15.0)
              if failure == "busy" else
-             workbook_pool.ReaderUnavailable("the workbook reader could not start here"))
+             vaf.ReaderUnavailable("the workbook reader could not start here"))
 
     def refuse(*args, **kwargs):
         raise error
@@ -1599,11 +1599,16 @@ def test_a_busy_reader_is_not_unreadable_content(tmp_path, monkeypatch, failure)
     with pytest.raises(HTTPException) as html:
         asyncio.run(web_server.get_file_as_html(request, str(target)))
     assert html.value.status_code == 503
-    assert html.value.detail == web_server.READER_BUSY_DETAIL
+    # Marked by its code, so the editor words it in the person's language and tells it from
+    # a 503 for a missing extra. MUTATION: send the busy code for a reader that cannot
+    # start - red.
+    assert html.value.detail == (
+        {"code": "reader_busy", "message": web_server.READER_BUSY_DETAIL} if failure == "busy"
+        else {"code": "reader_unavailable", "message": web_server.READER_UNAVAILABLE_DETAIL})
     before = sorted(p.name for p in target.parent.iterdir())
     with pytest.raises(HTTPException) as saved_:
         web_server._save_editor_file(target, b"PK new", None, request, office=True)
-    assert saved_.value.status_code == 503
+    assert saved_.value.status_code == 503 and saved_.value.detail == html.value.detail
     assert sorted(p.name for p in target.parent.iterdir()) == before
 
 
@@ -1687,3 +1692,68 @@ def test_a_failed_read_still_closes_the_stream(tmp_path, monkeypatch):
     assert "not a valid Excel file" in text and closed == [1]
     text = LibrarianTool()._read_file(target, True, queue_key="scope-ab12cd34")
     assert "not a valid Excel file" in text and closed == [1, 1]
+
+
+class _AnswerArrives:
+    """A lock taken just as the request answers: entering it disarms the deadline, as the
+    answer's own ``_disarm`` would in the instant between a read and the lock."""
+
+    def __init__(self, worker):
+        self.worker = worker
+        self.inner = threading.Lock()
+
+    def __enter__(self):
+        self.worker._deadline = None
+        self.inner.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self.inner.release()
+
+
+def test_a_deadline_read_before_the_lock_is_not_decided_on():
+    """The answer can arrive between reading the deadline and taking the lock: the decision
+    must be made on the deadline as it is under the lock. MUTATION: read the deadline
+    outside the lock and decide on that copy - red (the worker would be killed for a request
+    that answered)."""
+    worker = _ended_worker(None)
+    worker._deadline = (object(), time.monotonic() - 1)
+    worker._lock = _AnswerArrives(worker)
+    assert worker._deadline_passed() is False and worker.killed is None
+
+
+def test_the_load_starts_on_exactly_what_admit_decided_on(monkeypatch):
+    """The settings ``admit`` read are the ones the worker starts on, not a second reading:
+    here every reading differs, and the start must get the very dict the admission used.
+    MUTATION: read the settings again after the lease - red; let admit answer True instead of
+    its settings - red."""
+    readings = iter(range(1000, 100000))
+    monkeypatch.setattr(workbook_pool, "_settings", lambda: {
+        "mode": "fixed", "ceiling": 2, "memory_mb": next(readings), "timeout_s": 60,
+        "floor_mb": 0})
+    admitted = []
+    real_admits = workbook_pool._admits
+
+    def admits(running):
+        answer = real_admits(running)
+        admitted.append(answer)
+        return answer
+
+    monkeypatch.setattr(workbook_pool, "_admits", admits)
+    started = []
+
+    class Worker:
+        def __init__(self, settings, cpu_s):
+            started.append(settings)
+
+        def ask(self, request, package=None, limit=0):
+            return {"ok": True, "vba": False}
+
+        def end(self, *args, **kwargs):
+            pass
+
+    monkeypatch.setattr(workbook_pool, "_start", lambda settings, cpu_s: Worker(settings, cpu_s))
+    workbook_pool.probe_then(_small(), "read", lambda vba: None, max_unpacked_bytes=1 << 27,
+                             max_cells=500_000, queue_key="alice")
+    assert len(started) == 1 and isinstance(admitted[-1], dict)
+    assert started[0] is admitted[-1]

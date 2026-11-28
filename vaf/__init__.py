@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from .core.trust import (list_standing_grants, mark_trusted_dir, revoke_standing_grants,
                              set_tool_policy)
     from .core.workbook_model import WorkbookModel, read_workbook
-    from .core.workbook_pool import WorkbookStream
+    from .core.workbook_pool import ReaderUnavailable, WorkbookStream
     from .core.tool_dispatch import (ToolCallHooks, ToolCallOutcome, ToolCaller, ToolRequest,
                                      advise_tools,
                                      set_account_allowlist_resolver,
@@ -47,7 +47,7 @@ __all__ = ["__version__", "Agent", "AuditFinding", "AuditReport", "BOOKKEEPING_K
            "CoreAgent",
            "EgressPolicy", "EgressRefused", "EnvironmentManager",
            "NON_CONVERSATION_KINDS", "OfficeFileUnreadable",
-           "PathEscape", "QueueBusy", "RateWindow", "RemoteRefused",
+           "PathEscape", "QueueBusy", "RateWindow", "ReaderUnavailable", "RemoteRefused",
            "RemoteRoom", "ResourceQueue", "Room", "RoomError", "RoomTriggerWatch",
            "SOUL_CONTINUITY_ADDENDUM",
            "StoreError", "ToolCallHooks", "ToolCallOutcome", "ToolCaller", "ToolRequest",
@@ -399,8 +399,8 @@ def __getattr__(name):
         from .core.threat_db import UploadVerdict, inspect_upload, record_threat
         return {"UploadVerdict": UploadVerdict, "inspect_upload": inspect_upload,
                 "record_threat": record_threat}[name]
-    if name in ("OfficeFileUnreadable", "WorkbookModel", "WorkbookStream", "open_workbook",
-                "read_workbook"):
+    if name in ("OfficeFileUnreadable", "ReaderUnavailable", "WorkbookModel", "WorkbookStream",
+                "open_workbook", "read_workbook"):
         # Excel workbooks: one capped opener and the model of what a sheet shows. Exported
         # because FOUR in-tree readers (the file reader, the librarian, the editor's HTML
         # view and its loss report) each hand-rolled an openpyxl load with no cap, and a
@@ -414,9 +414,12 @@ def __getattr__(name):
             from .core.office_package import OfficeFileUnreadable, open_workbook
             return {"OfficeFileUnreadable": OfficeFileUnreadable,
                     "open_workbook": open_workbook}[name]
-        if name == "WorkbookStream":
-            from .core.workbook_pool import WorkbookStream
-            return WorkbookStream
+        if name in ("ReaderUnavailable", "WorkbookStream"):
+            # The stream mode's return type, and the failure that says nothing about the
+            # file (no worker could start, or it answered out of protocol): a caller answers
+            # it as "try again", not as an unreadable workbook.
+            from .core.workbook_pool import ReaderUnavailable, WorkbookStream
+            return {"ReaderUnavailable": ReaderUnavailable, "WorkbookStream": WorkbookStream}[name]
         from .core.workbook_model import WorkbookModel, read_workbook
         return {"WorkbookModel": WorkbookModel, "read_workbook": read_workbook}[name]
     if name == "extract_pdf_markdown":

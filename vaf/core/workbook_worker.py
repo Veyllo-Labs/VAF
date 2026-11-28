@@ -11,8 +11,9 @@ refused, and the VAF server keeps running.
 
 What runs here, in order, before the first byte of the file is read:
 
-0. Before anything else: no core file (``RLIMIT_CORE`` 0), so a worker ended by its CPU
-   limit or an abort leaves nothing of the workbook on disk.
+0. Before anything else: ``RLIMIT_CORE`` 0, so a worker ended by its CPU limit or an abort
+   leaves no core file of the workbook (a piped ``core_pattern`` handler that ignores the
+   limit is the host's own boundary).
 1. The real standard output moves to a private file descriptor and descriptor 1 points at
    standard error (the null device), so a stray print cannot corrupt the protocol.
 2. The reader's modules are imported, and the handshake goes out: which ``office_package``
@@ -337,10 +338,12 @@ def _binary(fd: int) -> None:
 
 
 def _no_core_dumps() -> None:
-    """No core file, ever: a worker ended by its CPU limit (SIGXCPU) or an abort would write
-    one holding the package bytes and everything parsed from them, outside every store VAF
-    keeps, for as long as the host keeps cores. ``PR_SET_DUMPABLE`` is not used: it makes
-    /proc/<pid> root's and blinds the parent's watchdog."""
+    """``RLIMIT_CORE`` 0: a worker ended by its CPU limit (SIGXCPU) or an abort would leave a
+    core holding the package bytes and everything parsed from them, outside every store VAF
+    keeps. The limit stops the kernel's own core file and is honoured by systemd-coredump; a
+    ``core_pattern`` that pipes to a handler which ignores it can still receive a dump (a
+    named boundary). ``PR_SET_DUMPABLE`` is not used: it makes /proc/<pid> root's and blinds
+    the parent's watchdog."""
     if os.name != "posix":
         return
     try:

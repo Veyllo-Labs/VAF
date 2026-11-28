@@ -29,6 +29,7 @@ EXPORTED = [
     "PathEscape",
     "QueueBusy",
     "RateWindow",
+    "ReaderUnavailable",
     "RemoteRefused",
     "RemoteRoom",
     "ResourceQueue",
@@ -174,6 +175,8 @@ def test_the_workbook_names_are_the_engine_objects_themselves():
     assert vaf.WorkbookModel is wm.WorkbookModel
     import vaf.core.workbook_pool as wp  # re-export source named in EMBEDDING.md
     assert vaf.WorkbookStream is wp.WorkbookStream
+    assert vaf.ReaderUnavailable is wp.ReaderUnavailable
+    assert issubclass(vaf.ReaderUnavailable, RuntimeError)
 
 
 def test_the_tool_contract_names_are_classes_with_their_documented_members():

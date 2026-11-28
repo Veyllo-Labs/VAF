@@ -27,12 +27,14 @@ What runs where:
 
 The worker starts as ``sys.executable -I -c <boot>``, a fresh interpreter: not a fork,
 which would copy the server's thread locks, and not ``multiprocessing``, whose spawn
-re-imports the server's ``__main__``. ``-I`` keeps the working directory, ``PYTHONPATH`` and
-the user site out; the boot code takes this process's ``sys.path`` from its first input
-frame. Its environment is an allowlist (`_worker_env`) plus openpyxl's two parser switches
-set to this process's state, so no secret of the server reaches a
-process that parses hostile bytes; its working directory is the temporary folder; on POSIX
-it leads a session of its own. Before any byte of the file goes out, its handshake must
+re-imports the server's ``__main__``. ``-I`` keeps ``PYTHONPATH`` and the user site out; the
+boot code takes this process's ``sys.path`` from its first input frame, every entry made
+absolute against this process's working directory (`_worker_path`: an empty entry would
+mean the worker's own directory). Its environment is an allowlist (`_worker_env`) plus
+openpyxl's two parser switches set to this process's state, so no secret of the server
+reaches a process that parses hostile bytes; its working directory is a private, empty,
+owner-only ``vaf-workbook-*`` directory, removed after it; on POSIX it leads a session of
+its own, and its core-file limit is 0. Before any byte of the file goes out, its handshake must
 name the same ``office_package`` and openpyxl files, the same openpyxl version and the same
 parser flags as this process. Measured start: 0.23 to 0.26 s and 50 MB.
 
@@ -349,11 +351,10 @@ class _Worker:
                 raise
             raise ReaderUnavailable(_NOT_STARTED) from e
 
-    def _arm(self) -> object:
-        token = object()
+    def _arm(self) -> None:
+        # The deadline as (its own object, end): the watch decides on the one that is active.
         with self._lock:
-            self._deadline = (token, time.monotonic() + self.timeout_s)
-        return token
+            self._deadline = (object(), time.monotonic() + self.timeout_s)
 
     def _disarm(self) -> None:
         with self._lock:
@@ -685,9 +686,9 @@ def open_stream(data: bytes, *, max_unpacked_bytes: int, queue_key=None) -> "Wor
     stream is closed."""
     from vaf.core.office_package import XLSX_MAX_CELLS
     lease = _queue().lease(queue_key, deadline_s=WORKBOOK_WAIT_S)
-    settings = _admitted(lease)
-    cpu_s = settings["timeout_s"] * STREAM_CPU_FACTOR
     try:
+        settings = _admitted(lease)
+        cpu_s = settings["timeout_s"] * STREAM_CPU_FACTOR
         worker = _start(settings, cpu_s)
     except BaseException:
         lease.release()

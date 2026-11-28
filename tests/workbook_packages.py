@@ -129,3 +129,60 @@ def grid(openpyxl, rows: int, cols: int) -> bytes:
         for c in range(1, cols + 1):
             ws.cell(row=r, column=c, value=r * c)
     return saved(wb)
+
+
+# The attributes LibreOffice writes on every row.
+LIBREOFFICE_ROW = (b' customFormat="false" ht="12.8" hidden="false" customHeight="false" '
+                   b'outlineLevel="0" collapsed="false"')
+
+
+def libreoffice_rows(openpyxl, rows: int, cols: int = 2) -> bytes:
+    """A sheet of ``rows`` rows in the shape LibreOffice saves: its seven attributes on every
+    row, a style and a type on every cell, drawn numbers (so no ratio refuses it)."""
+    import random
+    rng = random.Random(rows * 31 + cols)
+    letters = [chr(ord("A") + k) for k in range(cols)]
+    body = b"".join(
+        b'<row r="%d"' % r + LIBREOFFICE_ROW + b">" + b"".join(
+            b'<c r="%s%d" s="0" t="n"><v>%d</v></c>' % (letter.encode(), r,
+                                                        rng.randrange(10 ** 9))
+            for letter in letters) + b"</row>"
+        for r in range(1, rows + 1))
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = 1
+    return rewrite(saved(wb), {SHEET1: lambda _: b'<worksheet xmlns="' + MAIN_NS
+                               + b'"><sheetData>' + body + b"</sheetData></worksheet>"})
+
+
+def _held_row(tags: int, attributes: int, seed: int, name: bytes = b"x:row",
+              declare: bytes = b' xmlns:x="urn:x"') -> bytes:
+    """One element openpyxl's reader keeps whole: ``tags`` empty ``v`` tags of ``attributes``
+    two-digit attributes each, values drawn so the package does not compress away."""
+    import random
+    rng = random.Random(seed)
+    tag = lambda: b"<v" + b"".join(b' a%d="%02d"' % (k, rng.randrange(100))  # noqa: E731
+                                   for k in range(attributes)) + b"/>"
+    return b"<" + name + declare + b">" + b"".join(tag() for _ in range(tags)) + b"</" + name + b">"
+
+
+def foreign_rows(openpyxl, rows: int = 16, tags: int = 58, attributes: int = 3_400) -> bytes:
+    """A sheet whose rows are in a foreign namespace, which openpyxl's worksheet reader never
+    frees: each holds just under the inspection's token cap per row, so the pre-filter admits
+    the file and the load keeps every attribute (16 rows, 10.7 MB: +285 MB in ``read``)."""
+    body = b"".join(_held_row(tags, attributes, r) for r in range(rows))
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = 1
+    return rewrite(saved(wb), {SHEET1: lambda _: b'<worksheet xmlns="' + MAIN_NS
+                               + b'"><sheetData><row r="1"><c r="A1"><v>1</v></c></row>'
+                               + body + b"</sheetData></worksheet>"})
+
+
+def held_rows_in_content_types(openpyxl, rows: int = 4, tags: int = 58,
+                               attributes: int = 3_400) -> bytes:
+    """Rows inside ``[Content_Types].xml``, which openpyxl's discovery parses whole with lxml
+    before the inspection's caps apply (80 such rows in 47.7 MB peaked at 3,827 MB)."""
+    rows_xml = b"".join(_held_row(tags, attributes, 1000 + r, b"row", b"") for r in range(rows))
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = 1
+    return rewrite(saved(wb), {"[Content_Types].xml": replace(b"</Types>",
+                                                              rows_xml + b"</Types>")})

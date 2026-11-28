@@ -525,6 +525,15 @@ class Config:
         "librarian_auto_chunk_large_files": True,  # Auto-chunk large files (default: True)
         "librarian_pdf_max_pages_preview": 50, # Max pages to show in preview (default: 50)
         "librarian_ocr_fallback_for_pdf": True,  # OCR scanned PDFs in the librarian read path (engine via ocr_engine: tesseract or the vision model)
+        # Excel workbooks open in an isolated worker process each (vaf/core/workbook_pool.py,
+        # which holds the same defaults for an embedder without a config file; a guard test
+        # pins the two together). Admin-only by the `workbook_` prefix: the count and the
+        # memory are the machine's RAM budget, and 0 removes the isolation for everyone.
+        # Each has a VAF_WORKBOOK_* environment override.
+        "workbook_workers": "auto",                                # Workers side by side ("auto" by free memory, N, or 0 = in this process, no limit)
+        "workbook_worker_memory_mb": 1024,                         # Memory one load may add in its worker (at least 256)
+        "workbook_worker_timeout_s": 60,                           # One request (a load, a model, a batch of rows), in seconds (at least 5)
+        "workbook_min_free_mb": 512,                               # No new worker below this free memory
 
         # System Settings
         "server_mode": False,                  # True = server installation (LAN always on, no desktop UI controls)
@@ -1290,6 +1299,9 @@ class Config:
         "thinking_",
         "librarian_",
         "document_conversion_",
+        # Excel workers: how many, how much memory each, how long a request may take, the
+        # free-memory floor. The machine's RAM budget, and 0 switches the isolation off.
+        "workbook_",
         "failover_",
         # MCP is one set of servers for the whole instance: the kill switch that turns every
         # account's MCP tools off, the discovery deadline, and the base of the sign-in's

@@ -23,6 +23,17 @@ from vaf.core.office_package import OfficeFileUnreadable  # noqa: E402
 from vaf.core.workbook_model import WINDOW_MAX_CELLS, read_workbook  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _in_this_process():
+    """The model's logic, in this process, with its spies: the worker runs the same function
+    (`_read_workbook_local`), and tests/test_workbook_worker.py proves it gives the same
+    model."""
+    # A patcher of its own: a test that calls monkeypatch.undo() must not undo this.
+    with pytest.MonkeyPatch.context() as own:
+        own.setenv("VAF_WORKBOOK_WORKERS", "0")
+        yield
+
+
 def _write(tmp_path, data: bytes, name: str = "book.xlsx") -> Path:
     folder = tmp_path / "home-ab12cd34"
     folder.mkdir(exist_ok=True)

@@ -1098,11 +1098,61 @@ makes a whole string four bytes a character). A row or one cell's text of more t
 200,000 parts (tags, attributes and comments below it), a text in more than 100,000
 pieces (line ends and references, which the standard library's parser keeps apart until
 the next tag), a part with over 4,096 different names or prefixes, a name or a namespace
-of over 1,024 characters and a single tag of over 1 MB are refused as too large. A load at
-the caps costs at most about 1 GB, which only a file built for it reaches; a host that
-opens untrusted workbooks concurrently should budget about 1.1 GB per concurrent load. In
+of over 1,024 characters and a single tag of over 1 MB are refused as too large. In
 `stream` mode the shared strings and styles are still read whole, within their caps; only
-the sheet itself is streamed.
+the sheet itself is streamed. Those checks are a pre-filter: cheap, clear refusals. They
+are not the bound, because crafted files kept beating every estimate (up to 3.8 GB from a
+47.7 MB file); the bound is the worker process below.
+
+**Every load runs in an isolated worker process.** You get this by default, with no code
+of your own: the file's bytes (never its path) go to a fresh interpreter (`sys.executable
+-I`, an environment allowlist that carries none of your secrets, its own session), which
+runs the checks and openpyxl under a hard memory limit and a time limit. A file that
+explodes kills only that worker and is refused; your process keeps running and its memory
+stays flat. What you get back per call:
+
+- `read_workbook` runs entirely in the worker; the model comes back as data, checked field
+  by field. Nothing of the workbook is parsed in your process.
+- `open_workbook(mode="stream")` returns a `vaf.WorkbookStream` (the live parser cannot
+  cross a process): `sheetnames`, `wb[name]` with `title`, `max_row`, `max_column` and
+  `iter_rows(min_row=None, max_row=None, min_col=None, max_col=None, values_only=True)`,
+  and `close()` (also a `with` block). Rows come in batches of at most 1,000 and are the
+  values openpyxl gives, of the same types; `values_only=False` raises `ValueError`. It
+  holds a worker and one admission until you close it (a finalizer closes a dropped one),
+  and a worker that waits a whole `workbook_worker_timeout_s` for your next request ends
+  itself: a later call raises `ValueError("the streamed workbook was closed")`. With the
+  worker switched off you get openpyxl's own read-only workbook instead, which has
+  `close()` but no `with` block: `contextlib.closing(...)` works with both.
+- `open_workbook(mode="read" | "edit")` returns openpyxl's full workbook. The worker makes
+  the same load first, under the limits, on the same bytes; only then is it made in your
+  process (about 60 % more time, the same memory). The limit bounds the load, not what you
+  do with the live workbook afterwards: `ws.iter_rows()` without bounds makes a cell for
+  every position of the used range, and `wb.save()` is yours.
+
+A load over the limits is `OfficeFileUnreadable` with reason `too_large`: "too large to open
+here (it needs more than 1,024 MB of memory)", "(it takes longer than 60 s to read)", or
+"(the reader stopped while opening it)", with the numbers in effect. A worker that cannot
+start (or that loaded another openpyxl than yours) raises `RuntimeError("the workbook
+reader could not start here")`, never a silent load in your process.
+
+**Pass the person as `queue_key`.** Both calls take `queue_key=` (keyword-only): the person
+the load waits for in the `workbook` queue (`vaf.resource_queue`, see "Sharing a scarce
+resource fairly"). Workers run side by side as free memory allows; at capacity a caller
+waits in fair order across keys, and after 15 s, or when 12 wait, or when 3 of this
+person's wait, it gets `vaf.QueueBusy` ("workbook is busy: ..."). No key is the local
+admin's bucket, so a lane that serves many people must pass each one's scope. Do not
+register a queue named `workbook` yourself.
+
+**Tuning, per process** (there is no per-call memory or time argument): the config keys or
+their environment variables, read on every load, so they work without a config file:
+`workbook_workers` / `VAF_WORKBOOK_WORKERS` ("auto" by free memory, at most 8; N; or 0),
+`workbook_worker_memory_mb` / `VAF_WORKBOOK_WORKER_MEMORY_MB` (1,024, at least 256),
+`workbook_worker_timeout_s` / `VAF_WORKBOOK_WORKER_TIMEOUT_S` (60, at least 5),
+`workbook_min_free_mb` / `VAF_WORKBOOK_MIN_FREE_MB` (512). `0` workers loads in your
+process with the pre-filter as the only bound, which removes the guarantee: use it only
+where no worker can start (a frozen bundle whose `sys.executable` is no Python). Each
+process has its own pool. The design and the measurements are in
+[docs/documents/EXCEL_WORKBOOK.md](documents/EXCEL_WORKBOOK.md#isolation-the-worker-process).
 
 Every refusal, and every file that is no workbook, is a `vaf.OfficeFileUnreadable` (a
 `ValueError`) whose text names no path, and whose `reason` is a stable code you can word in
@@ -1117,7 +1167,8 @@ your reader's language:
 | `too_many_cells` | "too large to open here (over 500,000 cells)" |
 
 The `OSError` of reading the file is yours to answer with `vaf.describe_error`. In `stream`
-mode openpyxl parses a sheet while you iterate it, so a damaged sheet raises during your loop.
+mode a sheet is parsed while you iterate it, so a damaged sheet raises the same
+`OfficeFileUnreadable` during your loop.
 
 - **Contain the path first.** Neither call decides who may read which file: resolve a
   caller's path with `vaf.contained_path` (or check it with `vaf.jail_allows`), then open.
@@ -3690,10 +3741,15 @@ Stable public surface (safe to build on):
   looking like an empty document. Needs the `vaf[pdf]` extra at call time;
   `import vaf` stays cheap.
 - `vaf.read_workbook(path, *, sheet=None, first_row=1, first_col=1, max_rows=500,
-  max_cols=50, max_bytes=, max_unpacked_bytes=, max_cells=, locale=None)` /
+  max_cols=50, max_bytes=, max_unpacked_bytes=, max_cells=, locale=None, queue_key=None)` /
   `vaf.WorkbookModel` /
-  `vaf.open_workbook(path, *, mode="read", max_bytes=, max_unpacked_bytes=, max_cells=)` /
-  `vaf.OfficeFileUnreadable` - a workbook through the package caps. The promise: the
+  `vaf.open_workbook(path, *, mode="read", max_bytes=, max_unpacked_bytes=, max_cells=,
+  queue_key=None)` / `vaf.WorkbookStream` /
+  `vaf.OfficeFileUnreadable` - a workbook through the package caps, in a worker process.
+  Also promised: every load isolated by default, `queue_key` as the person in the `workbook`
+  queue, `vaf.QueueBusy` at capacity, the `WorkbookStream` subset named in "Reading and
+  editing a workbook", the three worker refusals with reason `too_large`, and the four
+  `workbook_` keys with their environment variables. The promise: the
   signatures with every option keyword-only, the three modes and what they load, the caps
   and their defaults (100 MB, 128 MB unpacked, 500,000 cells), `OfficeFileUnreadable` a
   `ValueError` naming no path with a `reason` among `invalid`, `xls`, `encrypted`,
@@ -3765,7 +3821,7 @@ façade, and no embedder has asked for one. If you need it, say so - the export 
 one lazy branch away, and it is not being added on speculation.
 `vaf.ToolCaller`, `vaf.ToolCallOutcome`, `vaf.advise_tools`, `vaf.ToolRequest`, `vaf.set_account_allowlist_resolver`,
 `vaf.extract_pdf_markdown`, `vaf.read_workbook`, `vaf.WorkbookModel`, `vaf.open_workbook`,
-`vaf.OfficeFileUnreadable`, `vaf.install_thread_excepthook`, `vaf.is_error_reply`,
+`vaf.OfficeFileUnreadable`, `vaf.WorkbookStream`, `vaf.install_thread_excepthook`, `vaf.is_error_reply`,
 `vaf.strip_think_blocks`, `vaf.terminal_text`, `vaf.own_links_as_labels`, `vaf.TurnStatus`, `vaf.TurnRound`,
 `vaf.stored_turn_copy`, `vaf.returned_turn_copy` and `vaf.model_text` are the deliberate exceptions: they live in `vaf.core` but are re-exported on the façade, and the
 façade names are the ones to import.

@@ -9,6 +9,7 @@ measure, what they refuse, and what they deliberately leave out.
 | The opener, with the package caps | `vaf/core/office_package.py` | `vaf.open_workbook`, `vaf.OfficeFileUnreadable` |
 | The workbook model | `vaf/core/workbook_model.py` | `vaf.read_workbook`, `vaf.WorkbookModel` |
 | The display formatter and colours | `vaf/core/excel_numfmt.py` | internal (see below) |
+| The worker process every load runs in | `vaf/core/workbook_pool.py`, `vaf/core/workbook_worker.py` | `vaf.WorkbookStream` (what `stream` returns), the `workbook` queue |
 
 ## Why it exists
 
@@ -24,10 +25,170 @@ agent's spreadsheet tool, recalculation of formulas, the grid editor and the ric
 the file reader and the librarian hand the model. Each of them reads `display` from the
 model instead of rendering numbers itself.
 
+## Isolation: the worker process
+
+Every workbook opens in an isolated worker process with a hard memory and time limit
+(`vaf/core/workbook_pool.py`, `vaf/core/workbook_worker.py`). If a file explodes there,
+only the worker dies, the file is refused (`OfficeFileUnreadable`, reason `too_large`), and
+the VAF server keeps running. Several workers run side by side, as many as free memory
+allows. The inspection described under "The pre-filter" still runs first, in the worker:
+it gives cheap, clear refusals, and it is no longer the guarantee. Ten review rounds each
+found a new class of crafted file that cost more than the estimate in front of openpyxl
+admitted (the last round: 1,281 MB from rows openpyxl never frees, 2,564 MB from nesting
+depth inside the inspection itself, 3,827 MB from a 47.7 MB file whose content types
+openpyxl's discovery parsed before any cap applied, 147 s of CPU from attributes in a long
+namespace); only a process boundary bounds the classes nobody has found yet.
+
+| Step | VAF process | Worker |
+|---|---|---|
+| mode check (`ValueError`), openpyxl `ImportError` naming `vaf[docs]` | yes, before the file is touched | |
+| read at most `max_bytes` from the path; its `OSError` is the caller's | yes: the path never leaves the process | gets the bytes only |
+| OLE2 signature (`.xls`, a password-protected workbook) | yes: one compare and one search | |
+| the zip, the unpacked checks, the inspection, openpyxl's discovery (the pre-filter) | no | yes, first |
+| openpyxl's load, the model, the cached-value pass, the streamed rows | only the final `read` / `edit` load, see below | yes |
+| admission, queue, deadline, watchdog, kill, refusal mapping | yes | |
+
+**Per mode.**
+- `read_workbook` runs entirely in the worker. Its model comes back as one JSON frame (at
+  most 64 MB; 8.4 MB at the window cap of 50,000 cells) and is rebuilt here with every
+  field checked against the dataclasses. Nothing of the workbook is loaded in the server.
+- `open_workbook(mode="stream")` returns a `vaf.WorkbookStream`: `sheetnames`, `wb[name]`
+  with `title`, `max_row`, `max_column` and `iter_rows(min_row, max_row, min_col, max_col,
+  values_only=True)`, and `close()`. Rows arrive in batches of at most 1,000 rows or 16 MB,
+  one batch per request, so this process holds one batch at a time. Values cross in a
+  tagged codec (dates, times and durations rebuilt as the same Python values, a string
+  that looks like a tag stays a string), so `str(cell)` is unchanged. The stream holds its
+  worker and one admission until it is closed; a worker that waits a whole timeout for a
+  request ends itself.
+- `open_workbook(mode="read" | "edit")` returns a live openpyxl workbook, which cannot cross
+  a process boundary. So the worker makes the very load first, under the limits, on the
+  same bytes and with the same arguments, and answers whether the package has a macro part;
+  only then is that load made in the VAF process, the inspection skipped. The handshake
+  makes sure the worker runs the same code (`office_package.__file__`, openpyxl's version
+  and file, its lxml and defusedxml switches), the bytes are read once and sent, and
+  openpyxl's load is deterministic: the same 120,000-row file peaked at 301 MB in the worker
+  and at 299 to 300 MB in-process. The cost is time, about 60 % more (that file: 9.7 s
+  against 6.0 s), with the same memory.
+
+**The worker.** `sys.executable -I -c <boot>`: a fresh interpreter, not a fork (which would
+copy the server's thread locks) and not `multiprocessing` (whose spawn re-imports the
+server's `__main__`). `-I` keeps the working directory, `PYTHONPATH` and the user site out,
+and the boot code takes the server's `sys.path` from its first input frame. Its environment
+is an allowlist (`PATH`, the locale, the temporary folder, and on Windows `SYSTEMROOT`,
+`SYSTEMDRIVE`, `WINDIR`, `PATHEXT`) plus openpyxl's two parser switches set to the server's
+own state, so no secret of the server reaches a process that parses hostile bytes. Its
+working directory is the temporary folder, and on POSIX it leads a session of its own. Of
+VAF it imports exactly `office_package`, `workbook_model`, `excel_numfmt`,
+`docx_native_model` and itself: no config, no log helper, no home folder. A worker serves
+one load and exits, so nothing of one person's workbook stays in a process that serves the
+next. Measured start: 0.23 to 0.26 s and 50 MB; a round trip for a small file 0.20 to
+0.23 s. A spare kept warm is not used: 0.25 s of start against loads of 3 to 7 s, and a
+spare would hold 50 MB while idle.
+
+**The limits.**
+
+| Platform | Memory | CPU and time | Kill |
+|---|---|---|---|
+| Linux | `RLIMIT_DATA` set by the worker at its data size at ready plus the cap; `oom_score_adj` 1000, so the host's OOM killer takes a worker before the server | `RLIMIT_CPU`, the worker's own alarm, the deadline in the server | the process group, `SIGKILL` |
+| macOS | the watchdog in the server (`setrlimit` on data is not enforced there) | `RLIMIT_CPU`, the deadline | the process group |
+| Windows | a job object (`vaf/core/win_job.py`): `ProcessMemoryLimit` at the private bytes at ready plus the cap, set after the handshake and before the bytes go out; kill-on-close; no error-report dialog | the job's per-process time, the deadline | `TerminateJobObject`; the job's handle closing with the server ends it too |
+
+The watchdog runs on every platform: it reads the worker's resident size every 20 ms and
+ends it past its size at ready plus the cap. On Linux and Windows it is the backstop, on
+macOS the guard, so one code path is tested everywhere. Measured: a child allocating at
+3 GB/s overshot by 9 to 61 MB at a 20 ms poll and by 51 to 155 MB at 50 ms; the bombs of
+the test suite, with the data limit off, overshot by 0 to 13 MB. `RLIMIT_AS` is not used:
+virtual size grows 1.3 times as fast as the resident size and starts 200 MB above it, and
+glibc reserves 64 MB of address space per malloc arena. Data grows with the resident size,
+1.04 to 1.1 times, and a load over `RLIMIT_DATA` ends in a clean `MemoryError`. lxml
+reports its own out-of-memory as an `XMLSyntaxError` of code 2 ("unknown error"), not as a
+`MemoryError`, and expat as code 1, so a failure is classified by its cause chain: any of
+the three is the memory refusal; every other failure keeps the pre-filter's words.
+
+The cap (`workbook_worker_memory_mb`, 1,024 MB) is memory a load may add above the worker's
+ready state, the package bytes included. The pre-filter's own ceilings, measured with
+files built to sit at every cap at once, are 815 MB in `read` and `edit` (75 % of the cap)
+and 1,022 MB streamed (95 %); the largest honest load measured, a 120,000-row sheet as
+LibreOffice saves it, adds 252 MB (25 %). So every file the pre-filter admits fits, and
+the cap catches what beats it. The timeout (`workbook_worker_timeout_s`, 60 s) bounds one
+request: a load, a model, or one batch of rows. The largest honest request measured took
+7.35 s at the lowest priority. A stream worker has four times the timeout of CPU in all (a
+whole sheet at the stream cap is about 31 s of CPU, served over many requests).
+
+| Refusal (`too_large`) | When |
+|---|---|
+| "too large to open here (it needs more than 1,024 MB of memory)" | the worker ran out of its cap, or the watchdog ended it there |
+| "too large to open here (it takes longer than 60 s to read)" | a request ran past the timeout, or the worker's CPU limit ended it |
+| "too large to open here (the reader stopped while opening it)" | the worker ended without an answer (a signal, a crash) |
+| "the workbook reader could not start here" (`RuntimeError`) | no worker could start, or its handshake named another reader; never a silent fallback to the server |
+| "the workbook reader answered out of protocol" (`RuntimeError`) | a frame of the worker's was not one; the worker is ended |
+| "workbook is busy: ..." (`vaf.QueueBusy`) | the `workbook` queue did not admit the load in 15 s, or the queue or this person's share of it was full |
+
+The numbers in the texts are the ones in effect. A worker's refusal carries a reason from
+`OfficeFileUnreadable.REASONS` and at most 300 printable characters, or the reason's own
+words: a compromised worker can send only bounded data. The server logs one line per
+worker refusal (its kind and how long it took, no file name).
+
+**Admission.** One registration, the `workbook` queue (eight slots, 12 waiting, 3 of them
+per person, a 15 s wait), whose `admit` applies the rule the browser pool uses
+(`vaf/core/memory_admission.py`): under `auto`, one load is always admitted while free
+memory is above `workbook_min_free_mb` (512 MB), more while the memory above the floor
+holds the cap plus 64 MB for every running load and the new one, at most eight; on a host
+with 45 GB available that is eight, on one with 2.5 GB one. An integer N admits at most N
+(and at most the eight slots), behind the floor. A running load is a live worker, an
+in-process `read` or `edit` load inside its admission, or an open stream. Callers wait in
+fair order: round robin across `queue_key` (the person), first come first served within
+one; a caller without a key is the local admin's bucket. The settings are read on every
+admission, so a change applies to the next load; each has a `VAF_WORKBOOK_*` environment
+override, and `vaf health` lists the queue with the others.
+
+**`workbook_workers` 0** runs every load in the VAF process with the pre-filter as its only
+bound, as before the worker existed. That removes the guarantee: every class above is live
+again in the server (up to 3.8 GB measured). It is the escape hatch for a host that cannot
+start a worker, and admin-only.
+
+**The classes the worker closes.** Each of these files is admitted by the pre-filter and
+cost the server, in-process, what is given; through the worker under a 64 MB cap each was
+refused for memory, in every mode, while the server's resident size, sampled every 10 ms,
+rose by less than the file plus 32 MB: rows in a foreign namespace that openpyxl never
+frees (a 10.7 MB file: +283 MB, refused in 1.7 s), rows held in the content types (2.7 MB:
++224 MB, refused in 0.7 s), and an honest 120,000-row sheet as LibreOffice saves it
+(+283 MB, refused in 3.4 s). Nesting depth, the discovery before
+the caps and the CPU of long-namespace attributes are bounded the same way; no depth bound
+was added to the pre-filter. Two time costs named before are bounded by the timeout now:
+`zipfile` listing 300,000 empty entries in 25 MB took 1.3 s and +169 MB, and 20,000
+drawing relationships by 100,000 members took 88.6 s in a 9.2 MB file at a flat 210 MB.
+
+**Named boundaries.**
+- One pool per process: the server, a `vaf run` session and every sub-agent each admit up
+  to their own count; the floor is the margin, as for the browser pool.
+- macOS's resident size leaves out compressed pages, so under memory pressure the watchdog
+  reads low (not measured; no Mac here).
+- A host whose meminfo is not limit-aware (an LXC container without lxcfs) over-admits
+  concurrency; every worker is still capped and the OOM killer's first choice.
+- A frozen bundle whose `sys.executable` is no Python: the worker fails closed ("could not
+  start here"); set `workbook_workers` to 0 there.
+- In `read` and `edit` the cap bounds the load, not what the caller does with the live
+  workbook afterwards: `ws.iter_rows()` without bounds makes a cell for every position of
+  the used range, and `wb.save()` is the caller's.
+- Windows' start latency and the job object's commit behaviour are not measured on this
+  machine; the Windows CI runner runs the worker tests on the real job object, and the
+  suite runs the job and watchdog branches against a fake kernel32 and a forced watchdog
+  on every Linux run.
+- The upload lanes that hand a file to the librarian's reader (the chat upload, Telegram,
+  cloud storage, the document viewer) pass no person's key, so their loads share the local
+  admin's bucket.
+
 ## The opener: `open_workbook(path, *, mode="read", ...)`
 
 The file is opened from its bytes, never from its path: openpyxl's errors then name an
-`io.BytesIO`, never a folder. Before openpyxl sees anything, in this order:
+`io.BytesIO`, never a folder.
+
+### The pre-filter
+
+Before openpyxl loads anything, in this order, the first three steps in the VAF process
+and the rest in the worker. The pre-filter gives cheap, clear refusals with words of their
+own; it is not the guarantee, the worker's limits are:
 
 1. At most `OFFICE_OPEN_MAX_BYTES` (100 MB) are read; a larger file is refused.
 2. An OLE2 container (`D0 CF 11 E0 A1 B1 1A E1`) is named: a password-protected workbook
@@ -49,9 +210,8 @@ The file is opened from its bytes, never from its path: openpyxl's errors then n
    mark and white space is `<`, and a member that is not XML that way (a picture, a printer
    setting, an OLE2 container) is one expat and openpyxl cannot parse either. It is linear
    (about 3 microseconds per tag, 2.7 s at the cell cap; 33 s for 119 MB of text in
-   one-character pieces, one call each; at worst 46 s, for 10 million tags in a namespace
-   of 1,000 characters, as many as the inspection's own bound admits, beside 64 MB of
-   such pieces) and:
+   one-character pieces, one call each; a member that takes longer, such as millions of
+   attributes in a long namespace, is ended by the worker's timeout) and:
    - refuses a document type in any member, so no entity is declared and none is
      expanded (also below expat's own amplification limit, where a 7.6 KB file built a
      120 MB string), and XML in any encoding but UTF-8: a byte order mark, or a NUL in the
@@ -261,57 +421,12 @@ cells budget admits 1,000,000 rows, the unpacked cap does. The inspection counts
 in every sheet a load streams, and the model charges them in `stream` on their own.
 
 A file built to sit at every cap at once, with drawn content so that no ratio refuses it,
-costs the most when values with an attribute each are spent in the style sheet, which
-openpyxl parses whole, until the text cap (their text nodes count against it), and the
-rest of the unpacked cap goes to rows openpyxl keeps, with eight drawn values each:
-
-| Composite | `read` | `edit` | `stream` |
-|---|---|---|---|
-| Q1: 249,000 kept rows (the cells cap), 99,000 cell formats, 780,000 values with an attribute each in the style sheet (63 MiB unpacked, text at 125 of 128 MiB) | 815 MB | 815 MB | 703 MB |
-| Q2: 700,000 kept rows, 99,000 cell formats, 600,000 values with an attribute each (124 MiB unpacked) | refused (cells) | refused (cells) | 1,022 MB |
-
-So a load at the caps costs at most about 1 GB, which only a file built for it reaches:
-the realistic workbooks of 100,000 cells measured here stay under 140 MB, and a sheet of
-120,000 rows as LibreOffice saves it costs 297 MB in `read`. A host that opens untrusted
-workbooks concurrently should budget about 1.1 GB per concurrent load. A test pins the
-composition at a tenth of each cap by the peak of its Python allocations (100 MB, guarded
-under 130 MB) and, on Linux, by the peak resident size of its own process, lxml's memory
-included (119 MB, guarded under 160 MB).
-
-**The cost model and its oracle.** `_UNIT_BYTES` in `vaf/core/office_package.py` is the one
-place that turns what the inspection counts into the most a load holds: a cell or half a
-row 700 bytes, a shared string 250, a value 120, an entry 1,000, an attribute 300, a byte
-of text 1.5 and a byte of a part read whole 1 (`_predicted_bytes`). A streamed sheet keeps
-no cell, so `stream` has units of its own (`_STREAM_UNIT_BYTES`): a cell or half a row 100
-bytes, and a row openpyxl keeps 1,000 more; one vector for every mode left a class that
-costs only in `stream` hidden in the room `read` needs. The units are kept close to the
-measured costs so that a cost the inspection leaves out shows rather than hiding in room:
-above a bare load, the composites above sit at 0.78 (Q1 in `read`), 0.70 (Q1 streamed) and
-0.71 (Q2 streamed) of what the model gives them. `scripts/excel_cost_oracle.py` holds the
-model against real loads: every draw is a random package of up to three axes (rows openpyxl
-keeps, plain cells, values held whole with text nodes and attributes, container children of
-every kind, comments and instructions, attributes, namespace declarations with long URIs
-and `xmlns=""`, rows and inline texts in a part parsed whole, distinct names, prefixes and
-prefixed names, short tags in a long namespace, shared and inline strings in runs of mixed
-widths and pieces, merged areas, text between rows), and every mode the inspection admits
-is loaded in a process of its own in the shipped parser state, a streamed sheet to its last
-row; its peak resident size must stay within the model for its mode plus 16 MB, and the
-load must end within 60 s. A load that fails counts as over its bound, with the end of its
-error output, since dying under the oracle's 4 GB limit is the cost the bound is there to
-catch; so does a draw the inspection calls damaged, since every draw is a valid package. A
-refusal for a cap is counted by its reason. A seeded slice runs in the suite. With each of
-the three costs this section's names, widths and text nodes rules charge left out again,
-150 draws found 19, 9 and 9 loads over the bound, and none with the code as it stands. The
-fuzz found two costs of its own, both closed here: the URI of a namespace declaration,
-which lxml copies for every declaration, and the inspection's own memory for distinct names
-(expat keeps each, in every member, a member no load opens too: 79,800 names in one cost 54
-MB), which `_MAX_NAMES` bounds. 2,000 draws (5,558 loads) found only those names draws over
-the bound, by at most a factor of 1.20; they are refused now, and a later run of 150 draws
-found none. With the charges for tokens held in a part parsed whole, for prefixes and
-prefixed names, and the length bound each left out again, draws of the axis built for it
-found them: 36 of 36 loads over the bound, 9 of 27, and 6 of 24 too slow (up to 90 s). With
-the code as it stands, 500 draws of every axis (1,161 loads, 29 minutes) found none over
-the bound and no failed load, the closest at 0.77 of it and the slowest load 5.5 s.
+costs at most 815 MB in `read` and `edit` and 1,022 MB streamed: the pre-filter's own
+ceilings, which sit inside the worker's memory cap (see "Isolation"). A test pins the
+composition at a tenth of each cap, in-process with the worker off, by the peak of its
+Python allocations (100 MB, guarded under 130 MB) and, on Linux, by the peak resident size
+of its own process (119 MB, guarded under 160 MB): an early warning when a release of
+openpyxl makes the same file cost more.
 
 **Named boundary, values in a part read whole.** The values budget is sized for cells,
 whose values openpyxl reads a row at a time. Spent in a part openpyxl parses whole (the
@@ -388,8 +503,9 @@ strings, styles and names are read whole, which is what their caps bound. An `.x
 without `keep_vba` loses its macro part. VAF never runs a macro in any mode.
 
 **Named boundary, lazy errors and re-parsing.** In `stream` mode openpyxl parses a sheet
-while the caller iterates, so a damaged sheet raises during the iteration, not at the open.
-That error is the caller's; it names the BytesIO, never a path. The sheet is also parsed
+while the caller iterates, so a damaged sheet fails during the iteration, not at the open:
+the worker answers that request with its refusal, and the iteration raises the same
+`OfficeFileUnreadable` the open would have. The sheet is also parsed
 again each time the caller iterates it (1 to 2 more opens per iterated sheet over 27 real
 workbooks): the caps count the load, so this costs time only, at most about three times,
 while the memory stays that of one row.
@@ -447,10 +563,11 @@ formula whose file cached nothing (a workbook written by a program that does not
 calculate) has `kind` `empty`, `display` "" and a `no_cached_values` warning. Nothing is
 guessed; filling these is recalculation's job.
 
-**Concurrency, for the viewer.** A `read` load at the caps costs up to about 1 GB and 5 to
-18 s, and three people opening large workbooks at once triple that. A route serving the
-model runs the load through the existing `vaf.resource_queue`, like the other heavy
-document lanes.
+**Concurrency, for the viewer.** Every load waits in the framework's `workbook` queue
+(see "Isolation"): pass the person's scope as `queue_key` to `read_workbook` and
+`open_workbook`, and a load that is not admitted within 15 s raises `vaf.QueueBusy`, which
+a route answers as busy. A route must not register a queue of its own under that name: a
+second registration with other numbers is a `ValueError`.
 
 ## The display text: `vaf/core/excel_numfmt.py`
 
@@ -654,7 +771,8 @@ hash-pinned.
 | et-xmlfile 2.0.0 | MIT | openpyxl's XML writer (a dependency of openpyxl) |
 | lxml 6.1.1 | BSD-3-Clause | used by openpyxl when importable |
 | defusedxml | - | not shipped; see "XML in the shipped state" |
-| LibreOffice | MPL-2.0 | the test oracle on a developer machine only, never a runtime dependency |
+| LibreOffice | MPL-2.0 | the display oracle and the parity check of a LibreOffice-saved sheet, on a developer machine only, never a runtime dependency |
+| psutil | BSD-3-Clause | a base dependency already: the watchdog's reading of a worker, free memory off Linux |
 
 The display formatter is VAF's own code; the projects studied for it are inspiration only.
 Both new modules are stdlib at import time: `import vaf` loads no openpyxl, and without the
@@ -671,13 +789,6 @@ extra the calls raise an `ImportError` naming `vaf[docs]` before touching the fi
 - The Word and PowerPoint openers (`open_word`, `open_powerpoint`) do not run the unpacked
   size check yet; python-docx and python-pptx load parts eagerly, which needs its own
   measurement.
-- No member-count check runs before `zipfile.ZipFile()` lists the central directory (300k
-  empty entries in 25 MB of file took 1.3 s and +169 MB just to list). openpyxl's own load
-  lists every member once per drawing relationship, so its time grows with both: 2,000
-  drawing relationships by 20,000 members took 2.0 s, 20,000 by 100,000 took 88.6 s in a
-  9.2 MB file that then opens, at a flat 210 MB (a chartsheet carries it into `stream`).
-  The plain `openpyxl.load_workbook` pays the same. Real workbooks hold well under 1,000
-  members, so a member cap of a few thousand closes both.
 - `_package_bytes` opens whatever path it is handed: a FIFO blocks the open, and
   `/dev/zero` reads 100 MB before it is refused. Callers contain the path first.
 - The other zip readers (EPUB, OpenDocument) have none of these caps.

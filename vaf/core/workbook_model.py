@@ -3,8 +3,8 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """A workbook as data: one window of one sheet, with the text Excel shows and how it looks.
 
-`read_workbook(path)` opens an .xlsx or .xlsm through `open_workbook` (the package caps in
-vaf/core/office_package.py) and returns a `WorkbookModel`: every sheet's name, state and
+`read_workbook(path)` opens an .xlsx or .xlsm under the package caps of
+vaf/core/office_package.py, in a worker process of its own, and returns a `WorkbookModel`: every sheet's name, state and
 size, and for the chosen sheet a window of cells with their value, formula, display text
 (vaf/core/excel_numfmt.py), effective alignment and style, plus column widths, row heights,
 merged ranges, frozen panes and gridlines. Every field is a plain JSON type, so `to_dict()`
@@ -14,8 +14,11 @@ The shape follows the Word model (vaf/core/docx_native_model.py): dataclasses, a
 ``schema_version``, `to_dict()` through the same `dataclass_to_dict`, and warnings of
 ``{id, code, message, severity}``. Its `DocxWarning` is not reused: the name and its
 TypeScript mirror (web/lib/docxNative.ts) are Word's, and a warning here also names its sheet.
-There is no ``from_dict``: the model is a view, and an edit goes through operations on an
-``edit``-mode workbook, not through a model sent back.
+There is no ``from_dict`` on the facade: the model is a view, and an edit goes through
+operations on an ``edit``-mode workbook, not through a model sent back. The one rebuild is
+internal (`_model_from_dict`): `read_workbook` runs in an isolated worker process
+(vaf/core/workbook_pool.py), which answers the model as JSON, and the answer is checked
+field by field before it becomes a model again.
 
 Cached values. A formula cell's display is the value the file cached when it was last
 calculated. openpyxl's full mode reads the formula and not that value, so when the window
@@ -38,15 +41,16 @@ import datetime as _dt
 import io
 import re
 import zipfile
-from dataclasses import asdict, dataclass, field
-from typing import Any, Literal, Optional
+from dataclasses import asdict, dataclass, field, fields, is_dataclass
+from typing import Any, Literal, Optional, Union, get_args, get_origin, get_type_hints
 
 from vaf.core.docx_native_model import dataclass_to_dict
 from vaf.core.excel_numfmt import (DEFAULT_PALETTE, builtin_format, format_value,
                                    resolve_color, resolve_locale, theme_colors)
 from vaf.core.office_package import (OFFICE_OPEN_MAX_BYTES, XLSX_MAX_CELLS,
                                      XLSX_MAX_UNPACKED_BYTES, OfficeFileUnreadable,
-                                     _import_openpyxl, _load_workbook, _workbook_package)
+                                     _checked_package, _import_openpyxl, _load_workbook,
+                                     _package_bytes, _refuse_ole2)
 
 __all__ = ["CellModel", "CellStyle", "ColumnInfo", "MergedRange", "RowInfo", "SheetInfo",
            "SheetWindow", "WINDOW_MAX_CELLS", "WINDOW_MAX_COLS", "WINDOW_MAX_ROWS",
@@ -403,7 +407,8 @@ def read_workbook(path, *, sheet=None, first_row: int = 1, first_col: int = 1,
                   max_rows: int = 500, max_cols: int = 50,
                   max_bytes: int = OFFICE_OPEN_MAX_BYTES,
                   max_unpacked_bytes: int = XLSX_MAX_UNPACKED_BYTES,
-                  max_cells: int = XLSX_MAX_CELLS, locale=None) -> WorkbookModel:
+                  max_cells: int = XLSX_MAX_CELLS, locale=None,
+                  queue_key=None) -> WorkbookModel:
     """The `WorkbookModel` of the workbook at ``path``: all sheets, and one window of the
     chosen ``sheet`` (a name, an index from 0, or None for the active sheet) starting at
     ``first_row`` / ``first_col``. The window is clipped to ``max_rows`` (at most 5,000)
@@ -412,14 +417,41 @@ def read_workbook(path, *, sheet=None, first_row: int = 1, first_col: int = 1,
     ``locale`` ("de", "de-DE", one of `vaf.core.excel_numfmt.LOCALES`) renders the display
     text of codes without a locale tag and the locale-dependent built-in formats; None
     means en. A locale outside that list, and a tag in a code naming one, fall back to it
-    (or to en) with an ``unknown_locale`` warning. Raises KeyError for a sheet the workbook does not have, and whatever `open_workbook`
-    raises (ImportError naming ``vaf[docs]``, OfficeFileUnreadable, the OSError of reading)."""
+    (or to en) with an ``unknown_locale`` warning. ``queue_key`` is the person the load
+    waits for in the ``workbook`` queue.
+
+    The whole read runs in an isolated worker process (vaf/core/workbook_pool.py): this
+    process reads the file's bytes and gets the model back, and nothing of the workbook is
+    loaded here. Raises KeyError for a sheet the workbook does not have, and whatever
+    `open_workbook` raises (ImportError naming ``vaf[docs]``, OfficeFileUnreadable,
+    `vaf.QueueBusy`, RuntimeError when the worker cannot start, the OSError of reading)."""
+    _import_openpyxl()
+    data = _package_bytes(path, max_bytes).getvalue()
+    _refuse_ole2(data)
+    request = {"sheet": sheet, "first_row": first_row, "first_col": first_col,
+               "max_rows": max_rows, "max_cols": max_cols, "locale": locale}
+    from vaf.core import workbook_pool
+    if not workbook_pool.isolated():
+        return _read_workbook_local(data, request, max_unpacked_bytes, max_cells)
+    return _model_from_dict(workbook_pool.read_model(
+        data, request, max_unpacked_bytes=max_unpacked_bytes, max_cells=max_cells,
+        queue_key=queue_key))
+
+
+def _read_workbook_local(data: bytes, request: dict, max_unpacked_bytes: int,
+                         max_cells: int) -> WorkbookModel:
+    """`read_workbook` on the package bytes, in this process: the body the worker runs, and
+    the in-process path with the worker off. ``request`` holds ``sheet``, ``first_row``,
+    ``first_col``, ``max_rows``, ``max_cols`` and ``locale``."""
     openpyxl = _import_openpyxl()
     from openpyxl.chartsheet import Chartsheet
     from openpyxl.utils.cell import get_column_letter
     from openpyxl.utils.datetime import MAC_EPOCH
 
-    data, names = _workbook_package(path, "read", max_bytes, max_unpacked_bytes, max_cells)
+    sheet, locale = request["sheet"], request["locale"]
+    first_row, first_col = request["first_row"], request["first_col"]
+    max_rows, max_cols = request["max_rows"], request["max_cols"]
+    names = _checked_package(data, "read", max_unpacked_bytes, max_cells)
     wb = _load_workbook(openpyxl, data, "read", names)
     try:
         theme = theme_colors(getattr(wb, "loaded_theme", None))
@@ -487,6 +519,67 @@ def read_workbook(path, *, sheet=None, first_row: int = 1, first_col: int = 1,
         return model
     finally:
         wb.close()
+
+
+def _model_from_dict(payload) -> WorkbookModel:
+    """The model the worker answered, rebuilt with every field checked: the dataclass field
+    set exactly, every value of its declared type (a bool is no int, a list holds only its
+    element type, a border is ``{style, color}``), and nothing else. Raises ValueError for
+    anything that is not such a model. Internal: the model the facade hands out is a view,
+    and no caller sends one back."""
+    return _strict(WorkbookModel, payload)
+
+
+def _strict(cls, payload):
+    if not isinstance(payload, dict):
+        raise ValueError(f"{cls.__name__} is not an object")
+    names = [f.name for f in fields(cls)]
+    if set(payload) != set(names):
+        raise ValueError(f"{cls.__name__} has other fields")
+    hints = _hints(cls)
+    return cls(**{name: _typed(hints[name], payload[name]) for name in names})
+
+
+_HINTS: dict = {}
+
+
+def _hints(cls) -> dict:
+    if cls not in _HINTS:
+        _HINTS[cls] = get_type_hints(cls)
+    return _HINTS[cls]
+
+
+def _typed(hint, value):
+    origin = get_origin(hint)
+    if hint is Any:
+        if value is None or type(value) in (bool, int, float, str):
+            return value
+    elif origin is Literal:
+        if type(value) is str and value in get_args(hint):
+            return value
+    elif origin is Union:
+        if value is None and type(None) in get_args(hint):
+            return None
+        (inner,) = [arg for arg in get_args(hint) if arg is not type(None)]
+        return _typed(inner, value)
+    elif origin is list:
+        if type(value) is list:
+            (inner,) = get_args(hint)
+            return [_typed(inner, item) for item in value]
+    elif hint is dict:
+        # A border side, the one dict field of the model.
+        if (type(value) is dict and set(value) == {"style", "color"}
+                and all(type(item) is str for item in value.values())):
+            return value
+    elif is_dataclass(hint):
+        return _strict(hint, value)
+    elif hint is float:
+        if type(value) in (int, float):
+            return value
+    elif hint in (bool, int, str):
+        if type(value) is hint:
+            return value
+    raise ValueError(f"a value of the wrong type for {hint!r}")
 
 
 _LOCALE_TAG = re.compile(r"[0-9A-Za-z-]{1,16}")

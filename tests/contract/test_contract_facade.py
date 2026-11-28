@@ -49,6 +49,7 @@ EXPORTED = [
     "VoiceTurnEngine",
     "WaitInfo",
     "WorkbookModel",
+    "WorkbookStream",
     "WriteRefused",
     "__version__",
     "account_allows_tool",
@@ -171,6 +172,8 @@ def test_the_workbook_names_are_the_engine_objects_themselves():
     assert vaf.OfficeFileUnreadable is op.OfficeFileUnreadable
     assert vaf.read_workbook is wm.read_workbook
     assert vaf.WorkbookModel is wm.WorkbookModel
+    import vaf.core.workbook_pool as wp  # re-export source named in EMBEDDING.md
+    assert vaf.WorkbookStream is wp.WorkbookStream
 
 
 def test_the_tool_contract_names_are_classes_with_their_documented_members():

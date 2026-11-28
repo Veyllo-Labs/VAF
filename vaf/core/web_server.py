@@ -4403,6 +4403,13 @@ def _allowed_file_path(path_str: str, request: Request, *, mode: str = "read",
     return target
 
 
+def _request_scope(request) -> Optional[str]:
+    """The authenticated person's scope, the key a shared resource's queue is fair by; None
+    for a request that carries none (the local admin's bucket)."""
+    user = getattr(getattr(request, "state", None), "user", None) or {}
+    return str(user.get("user_scope_id") or "") or None
+
+
 def _escape_html(s: str) -> str:
     import html
     return html.escape(s, quote=True)
@@ -4534,24 +4541,29 @@ XLSX_MAX_SHEETS, XLSX_MAX_ROWS, XLSX_MAX_COLS = 10, 500, 30
 PPTX_MAX_SLIDES = 50
 
 
-def _xlsx_to_html(target) -> str:
+def _xlsx_to_html(target, queue_key=None) -> str:
+    """The workbook's values as HTML tables. Blocking (the worker reads the file): call it
+    in a worker thread. ``queue_key`` is the person the load waits for."""
     from vaf.core.office_package import open_workbook
-    wb = open_workbook(target, mode="stream")
+    wb = open_workbook(target, mode="stream", queue_key=queue_key)
     parts = []
-    for sheet_name in wb.sheetnames[:XLSX_MAX_SHEETS]:
-        sheet = wb[sheet_name]
-        parts.append(f"<h2>Sheet: {_escape_html(sheet_name)}</h2>")
-        parts.append("<table border=\"1\" cellpadding=\"4\" cellspacing=\"0\">")
-        max_row = min(sheet.max_row, XLSX_MAX_ROWS)
-        max_col = min(sheet.max_column, XLSX_MAX_COLS)
-        for row in sheet.iter_rows(min_row=1, max_row=max_row, max_col=max_col, values_only=True):
-            parts.append("<tr>")
-            for cell in row:
-                val = "" if cell is None else str(cell)
-                parts.append(f"<td>{_escape_html(val)}</td>")
-            parts.append("</tr>")
-        parts.append("</table>")
-    wb.close()
+    try:
+        for sheet_name in wb.sheetnames[:XLSX_MAX_SHEETS]:
+            sheet = wb[sheet_name]
+            parts.append(f"<h2>Sheet: {_escape_html(sheet_name)}</h2>")
+            parts.append("<table border=\"1\" cellpadding=\"4\" cellspacing=\"0\">")
+            max_row = min(sheet.max_row, XLSX_MAX_ROWS)
+            max_col = min(sheet.max_column, XLSX_MAX_COLS)
+            for row in sheet.iter_rows(min_row=1, max_row=max_row, max_col=max_col,
+                                       values_only=True):
+                parts.append("<tr>")
+                for cell in row:
+                    val = "" if cell is None else str(cell)
+                    parts.append(f"<td>{_escape_html(val)}</td>")
+                parts.append("</tr>")
+            parts.append("</table>")
+    finally:
+        wb.close()
     return "".join(parts) if parts else "<p></p>"
 
 
@@ -4567,7 +4579,7 @@ def _pptx_to_html(target) -> str:
     return "".join(parts) if parts else "<p></p>"
 
 
-def _office_loss_report(target) -> list:
+def _office_loss_report(target, queue_key=None) -> list:
     """What saving this office file from the editor would LOSE, as reason codes; [] when
     nothing. The editor shows an office file as HTML (or, for .docx, as its native model)
     and writes back only what it shows, so a workbook with formulas, numbers, merged cells,
@@ -4575,7 +4587,9 @@ def _office_loss_report(target) -> list:
     content the model cannot hold would be overwritten with less than it had. Such a file is
     never overwritten: the save goes to ONE copy (`file_revision.edit_copy_path`). A file
     that cannot be read counts as lossy - the safe answer. What the editor wrote itself has
-    no reasons, so the copy is saved in place from then on."""
+    no reasons, so the copy is saved in place from then on. ``queue_key`` is the person a
+    workbook's load waits for; a workbook the worker refuses as too large is lossy
+    (``too_large``)."""
     suf = target.suffix.lower()
     reasons: list = []
     try:
@@ -4584,7 +4598,7 @@ def _office_loss_report(target) -> list:
                 return ["too_large"]
             from vaf.core.office_package import OfficeFileUnreadable, open_workbook
             try:
-                wb = open_workbook(target, mode="read")
+                wb = open_workbook(target, mode="read", queue_key=queue_key)
             except OfficeFileUnreadable as e:
                 # Over the package caps: lossy whatever it holds. Any other refusal is
                 # "unreadable" below.
@@ -4657,7 +4671,7 @@ EDIT_COPY_HEADER = "X-VAF-Edit-Copy"
 _REVISION_MAX_BYTES = 20 * 1024 * 1024
 
 
-def _editor_headers(target, *, office: bool = False) -> dict:
+def _editor_headers(target, *, office: bool = False, queue_key=None) -> dict:
     """Revision first, content after: if the file changes in between, the editor holds newer
     content than its revision, and its save is refused rather than overwriting anything."""
     from urllib.parse import quote
@@ -4672,7 +4686,7 @@ def _editor_headers(target, *, office: bool = False) -> dict:
     except OSError:
         return headers
     if office:
-        reasons = _office_loss_report(target)
+        reasons = _office_loss_report(target, queue_key=queue_key)
         if reasons:
             headers[LOSS_HEADER] = json.dumps(reasons)
             copy = edit_copy_path(target)
@@ -4688,14 +4702,16 @@ async def get_file_as_html(request: Request, path: str = Query(..., description=
     suf = target.suffix.lower()
     if suf not in (".docx", ".xlsx", ".pptx"):
         raise HTTPException(status_code=400, detail="Only .docx, .xlsx and .pptx can be converted to HTML here")
+    key = _request_scope(request)
+
     def _convert():
         # Parsing the file twice (the loss report, then the HTML) is seconds for a large one:
         # in a worker thread, so every other request keeps being answered meanwhile.
-        headers = _editor_headers(target, office=True)
+        headers = _editor_headers(target, office=True, queue_key=key)
         if suf == ".docx":
             body = _docx_to_html(target)
         elif suf == ".xlsx":
-            body = _xlsx_to_html(target)
+            body = _xlsx_to_html(target, queue_key=key)
         else:
             body = _pptx_to_html(target)
         return headers, body
@@ -4780,7 +4796,8 @@ def _save_editor_file(target, data: bytes, base_revision: Optional[str], request
     from vaf.core.file_revision import (RevisionConflict, edit_copy_path, revision_of,
                                         write_if_revision)
     dest, base, redirected = target, base_revision, False
-    lossy = office and target.exists() and bool(_office_loss_report(target))
+    lossy = office and target.exists() and bool(
+        _office_loss_report(target, queue_key=_request_scope(request)))
     if as_copy or lossy:
         dest, base, redirected = edit_copy_path(target), None, True
         dest = _allowed_file_path(str(dest), request, mode="write", must_exist=False)
@@ -11372,7 +11389,10 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
                             if suf == ".docx":
                                 html_body = _docx_to_html(temp_path)
                             elif suf == ".xlsx":
-                                html_body = _xlsx_to_html(temp_path)
+                                # Off the event loop: the load waits its turn in the
+                                # workbook queue and is read by a worker.
+                                html_body = await asyncio.to_thread(functools.partial(
+                                    _xlsx_to_html, temp_path, queue_key=user_scope_id))
                             elif suf == ".pptx":
                                 html_body = _pptx_to_html(temp_path)
                             elif preview_busy:

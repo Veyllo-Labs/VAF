@@ -57,7 +57,7 @@ def test_facade_exports_exactly_the_documented_surface():
         "ToolCallHooks", "ToolCallOutcome", "ToolCaller", "ToolRequest", "TurnOutcome",
         "TurnRound", "TurnStatus",
         "UnsafeName", "UploadVerdict",
-        "VoiceTurnEngine", "WaitInfo", "WorkbookModel", "WriteRefused",
+        "VoiceTurnEngine", "WaitInfo", "WorkbookModel", "WorkbookStream", "WriteRefused",
         "__version__",
         "account_allows_tool", "add_revocation_listener", "advise_tools",
         "build_capability_addendum", "code_audit", "contained_path",
@@ -109,6 +109,8 @@ def test_the_newly_public_names_actually_resolve():
     assert vaf.OfficeFileUnreadable is op.OfficeFileUnreadable
     assert vaf.read_workbook is wm.read_workbook
     assert vaf.WorkbookModel is wm.WorkbookModel
+    import vaf.core.workbook_pool as wp
+    assert vaf.WorkbookStream is wp.WorkbookStream
     assert callable(vaf.account_allows_tool)
     assert callable(vaf.contained_path)
     assert callable(vaf.safe_entry_name)

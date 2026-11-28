@@ -362,8 +362,9 @@ def test_opening_and_saving_an_office_file_leave_the_event_loop_free(tree, monke
     import time
 
     from vaf.core import web_server as ws
-    monkeypatch.setattr(ws, "_office_loss_report", lambda target: time.sleep(0.5) or [])
-    monkeypatch.setattr(ws, "_xlsx_to_html", lambda target: "<table></table>")
+    monkeypatch.setattr(ws, "_office_loss_report",
+                        lambda target, queue_key=None: time.sleep(0.5) or [])
+    monkeypatch.setattr(ws, "_xlsx_to_html", lambda target, queue_key=None: "<table></table>")
     book = tree["own"].with_name("slow.xlsx")
     book.write_bytes(b"not really a workbook")
     assert _loop_stays_free(lambda: ws.get_file_as_html(_request(TENANT), str(book))) >= 4

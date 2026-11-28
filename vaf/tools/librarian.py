@@ -982,7 +982,8 @@ Remove duplicates and ensure smooth flow.
                     if m:
                         _first = _last = int(m.group(1))
                 return self._read_file(file_path, enable_chunking=True,
-                                       first_page=_first, last_page=_last)
+                                       first_page=_first, last_page=_last,
+                                       queue_key=getattr(caller, "user_scope_id", None))
             # Pattern matched but no path could be extracted — inject hint for LLM path
             self._read_hint_for_llm = (
                 f"\n\n[LIBRARIAN_HINT: The task appears to be a file-read request but no "
@@ -1546,7 +1547,7 @@ Remove duplicates and ensure smooth flow.
 
     def _read_file(self, file_path: Path, enable_chunking: bool = True,
                    first_page: Optional[int] = None,
-                   last_page: Optional[int] = None) -> str:
+                   last_page: Optional[int] = None, queue_key=None) -> str:
         """Read file contents - supports text, PDF, Word, Excel, PowerPoint.
 
         Args:
@@ -1556,6 +1557,8 @@ Remove duplicates and ensure smooth flow.
                 An explicit range bypasses the size gate and the preview page
                 cap: extraction streams page by page now, so "read pages
                 100-120 of an 85 MB PDF" must extract that slice, not preview.
+            queue_key: Excel only - the caller's scope, the person the workbook's
+                load waits for in the shared workbook queue.
         """
         safe, res = is_safe_path(str(file_path), read_only=True)
         if not safe:
@@ -1727,7 +1730,7 @@ Remove duplicates and ensure smooth flow.
             elif ext in ['.xlsx', '.xls']:
                 try:
                     from vaf.core.office_package import open_workbook
-                    wb = open_workbook(file_path, mode="stream")
+                    wb = open_workbook(file_path, mode="stream", queue_key=queue_key)
                     
                     content = []
                     content.append(f"**Sheets:** {', '.join(wb.sheetnames)}\n")
@@ -1749,6 +1752,8 @@ Remove duplicates and ensure smooth flow.
                     
                     if len(wb.sheetnames) > 3:
                         content.append(f"\n... ({len(wb.sheetnames) - 3} more sheets not shown)")
+                    # A streamed workbook holds its worker and its admission until closed.
+                    wb.close()
                     
                     full_text = "\n".join(content)
                     

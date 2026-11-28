@@ -44,12 +44,18 @@ package before openpyxl sees any of it, because what a workbook costs is not its
    those counts: cells, shared strings, values, other entries, attributes and text.
 
 The caps, the counting rules and what a file at each cap measured are in
-docs/documents/EXCEL_WORKBOOK.md. Three modes, one per kind of caller:
+docs/documents/EXCEL_WORKBOOK.md. Steps 2 to 4 are a pre-filter, cheap and clear refusals,
+and not the guarantee: crafted files beat every estimate of what a load costs. Every load
+runs in an isolated worker process with a hard memory and time limit
+(vaf/core/workbook_pool.py), which runs the pre-filter (`_checked_package`) and openpyxl on
+the bytes this process read; ``workbook_workers`` 0 runs both here instead. Three modes, one
+per kind of caller:
 
-- ``stream``: openpyxl's read-only mode with cached values, ``keep_links=False``. A sheet is
+- ``stream``: openpyxl's read-only mode with cached values, ``keep_links=False``, in the
+  worker, which hands the rows over in batches (a `vaf.WorkbookStream`). A sheet is
   streamed a row at a time, under its own cell cap; the shared strings, styles and names
   are read whole, within their caps. Values only. Its parse errors are lazy, raised while
-  the caller iterates; they name the BytesIO, never a path.
+  the caller iterates, as OfficeFileUnreadable.
 - ``read``: the full workbook with formulas and styles, ``keep_links=False``, so nothing an
   external link names is kept. The styled model and the editor's loss report use it.
 - ``edit``: the full workbook ready to be saved back, with ``keep_links=True`` and, exactly
@@ -318,34 +324,9 @@ class _Refused(Exception):
 
 
 # The budgets, kept as a list of [cells, strings, values, entries, attributes, text bytes]
-# while counting; the bytes of the parts read whole and the rows openpyxl keeps follow, for
-# the model only.
-_Counts = namedtuple("_Counts", "cells strings values elements attributes text whole kept")
-_CELLS, _STRINGS, _VALUES, _ELEMENTS, _ATTRIBUTES, _TEXT, _WHOLE, _KEPT = range(8)
-# What a load holds at most for each unit the inspection charges, in bytes of peak resident
-# size above a bare load, measured in the shipped state (openpyxl without defusedxml, a
-# streamed sheet read to its end) apart from what is charged on its own (its attributes, its
-# text, text nodes and names), with some room: a cell or half a row 700 (a row openpyxl keeps
-# costs 1.2 KB in `read`), a shared string 250 (164), a value 120 (an empty element held
-# whole, 75), an entry 1,000 (a font object 600; a cell format as Excel writes it, 2.13 KB
-# with its attributes), an attribute 300 (246), a byte of text 1.5 (1.3 with the string
-# around it), a byte of a part read whole 1 (``fromstring(archive.read(...))`` holds the
-# part's raw bytes while lxml builds the tree; the unpacked cap bounds them, so they have no
-# budget of their own). A streamed sheet keeps no cell: a cell or half a row costs 100 there
-# (249,000 rows: 64 bytes a unit), and a row openpyxl keeps 1,000 (930) on its own. Kept
-# tight on purpose: the cost-oracle fuzz (scripts/excel_cost_oracle.py) holds real loads to
-# it, so a cost the inspection leaves out shows instead of hiding in room, and the ceilings
-# in docs/documents/EXCEL_WORKBOOK.md follow from it.
-_UNIT_BYTES = _Counts(cells=700, strings=250, values=120, elements=1_000, attributes=300,
-                      text=1.5, whole=1, kept=0)
-_STREAM_UNIT_BYTES = _UNIT_BYTES._replace(cells=100, kept=1_000)
-
-
-def _predicted_bytes(counts, mode: str = "read") -> float:
-    """The most a load of a package the inspection counted ``counts`` for in ``mode`` holds,
-    in bytes above a bare load."""
-    units = _STREAM_UNIT_BYTES if mode == "stream" else _UNIT_BYTES
-    return sum(count * unit for count, unit in zip(counts, units))
+# while counting.
+_Counts = namedtuple("_Counts", "cells strings values elements attributes text")
+_CELLS, _STRINGS, _VALUES, _ELEMENTS, _ATTRIBUTES, _TEXT = range(6)
 
 
 def _local(name: str) -> str:
@@ -423,10 +404,8 @@ class _Inspection:
         self.references: Counter = Counter()
         self.nodes: dict = {}
         # Per member: the attributes and declarations counted in a row or text read whole,
-        # which lxml keeps when the member is a part it parses whole, and the rows openpyxl
-        # keeps when it is a sheet.
+        # which lxml keeps when the member is a part it parses whole.
         self.held: dict = {}
-        self.kept: dict = {}
 
     def check(self, counts, slack: int = 1) -> None:
         cells, strings, values, elements, attributes, text = counts[:6]
@@ -478,7 +457,6 @@ class _Inspection:
         name_bytes = [0]
         self.nodes[name] = 0
         self.held[name] = 0
-        self.kept[name] = 0
         # The depth of the row or text openpyxl holds whole (0: none), and its tokens so far.
         held = [0, 0]
         # Where the last token started.
@@ -612,9 +590,6 @@ class _Inspection:
                         and any(" " not in key and key not in _TRANSIENT_ROW_KEYS
                                 for key in attrs)):
                     add(_ATTRIBUTES, len(attrs) - _KEPT_ROW_ATTRIBUTES)
-                if local == "row" and any(" " not in key and key not in _TRANSIENT_ROW_KEYS
-                                          for key in attrs):
-                    self.kept[name] += 1
                 if not hold(len(attrs)):
                     add(_ATTRIBUTES, len(attrs))
                 else:
@@ -840,9 +815,7 @@ def _inspect(zf: zipfile.ZipFile, mode: str, max_cells: int, max_unpacked: int) 
     counts = [sum(inspection.members[name][budget] * times for name, times in reads.items())
               for budget in range(6)]
     # Every part openpyxl parses whole rather than row by row: lxml keeps each of its text
-    # nodes at 125 bytes, and ``fromstring(archive.read(...))`` holds the part's raw bytes
-    # while it builds the tree (1,500 tags of namespace declarations: 151 MB where their
-    # URIs as text were charged 112), which the unpacked cap bounds.
+    # nodes at 125 bytes.
     sizes = {info.filename: info.file_size for info in infos}
     whole = {name: times - streamed[name] for name, times in reads.items()}
     counts[_TEXT] += _NODE_BYTES * sum(inspection.nodes.get(name, 0) * times
@@ -852,8 +825,6 @@ def _inspect(zf: zipfile.ZipFile, mode: str, max_cells: int, max_unpacked: int) 
     # 980 MB for a 208 KB file).
     counts[_ATTRIBUTES] += sum(inspection.held.get(name, 0) * times
                                for name, times in whole.items())
-    counts.append(sum(sizes[name] * times for name, times in whole.items()))
-    counts.append(sum(inspection.kept.get(name, 0) * times for name, times in streamed.items()))
     total = _Counts(*counts)
     inspection.check(total)
     _refuse_unpacked(sum(sizes.values()) + sum(sizes[name] * (times - 1)
@@ -862,12 +833,9 @@ def _inspect(zf: zipfile.ZipFile, mode: str, max_cells: int, max_unpacked: int) 
     return total
 
 
-def _workbook_package(path, mode: str, max_bytes: int, max_unpacked_bytes: int,
-                      max_cells: int):
-    """The checked package: its bytes and its member names. Raises OfficeFileUnreadable
-    for anything over a cap or not a zip, before any XML of it is parsed."""
-    package = _package_bytes(path, max_bytes)
-    data = package.getvalue()
+def _refuse_ole2(data: bytes) -> None:
+    """Name an OLE2 container: a password-protected workbook or an Excel 97-2003 file. A
+    byte compare and one search, no allocation; both sides of the worker run it."""
     if data[:len(_OLE2_SIGNATURE)] == _OLE2_SIGNATURE:
         if _ENCRYPTED_STREAM in data:
             raise OfficeFileUnreadable(
@@ -876,6 +844,15 @@ def _workbook_package(path, mode: str, max_bytes: int, max_unpacked_bytes: int,
         raise OfficeFileUnreadable(
             "an Excel 97-2003 file (.xls), which cannot be opened here; save it as .xlsx",
             "xls")
+
+
+def _checked_package(data: bytes, mode: str, max_unpacked_bytes: int,
+                     max_cells: int) -> frozenset:
+    """The member names of the package in ``data``, after the pre-filter: the zip, the
+    unpacked size and ratio, and the inspection. Raises OfficeFileUnreadable for anything
+    over a cap or not a workbook, before openpyxl loads any of it. With the worker on, this
+    runs in the worker (vaf/core/workbook_pool.py), never in the VAF process."""
+    _refuse_ole2(data)
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
     except MemoryError:
@@ -894,8 +871,7 @@ def _workbook_package(path, mode: str, max_bytes: int, max_unpacked_bytes: int,
             # Damaged XML or a damaged, encrypted or unsupported member: openpyxl would
             # fail on it as well.
             raise OfficeFileUnreadable("not a valid Excel file") from e
-        names = frozenset(zf.namelist())
-    return data, names
+        return frozenset(zf.namelist())
 
 
 def _load_workbook(openpyxl, data: bytes, mode: str, names) -> object:
@@ -930,16 +906,37 @@ def _check_mode(mode) -> None:
 
 def open_workbook(path, *, mode: str = "read", max_bytes: int = OFFICE_OPEN_MAX_BYTES,
                   max_unpacked_bytes: int = XLSX_MAX_UNPACKED_BYTES,
-                  max_cells: int = XLSX_MAX_CELLS):
-    """The openpyxl ``Workbook`` of the .xlsx or .xlsm at ``path``, opened from its bytes
-    after the package caps (see the module docstring). ``mode`` is ``"stream"``
-    (read-only, cached values, its own cap of `XLSX_MAX_STREAM_CELLS`; ``max_cells`` does not
-    apply), ``"read"`` (full, formulas and styles, external links dropped) or ``"edit"``
-    (full, ready to save back, macros kept). Raises ValueError
-    for another mode and ImportError naming ``vaf[docs]`` without openpyxl, both before the
-    file is touched; OfficeFileUnreadable for a file over a cap or not a workbook; and the
-    OSError of reading the file (answer it with `vaf.describe_error`)."""
+                  max_cells: int = XLSX_MAX_CELLS, queue_key=None):
+    """The workbook at ``path``, opened from its bytes after the package caps (see the module
+    docstring), in an isolated worker process (vaf/core/workbook_pool.py). ``mode`` is
+    ``"stream"`` (a `WorkbookStream` of the cached values, read row by row from the worker,
+    its own cap of `XLSX_MAX_STREAM_CELLS`; ``max_cells`` does not apply), ``"read"`` (the
+    full openpyxl ``Workbook``, formulas and styles, external links dropped) or ``"edit"``
+    (full, ready to save back, macros kept). For ``read`` and ``edit`` the worker loads the
+    file under its memory and time limit first, and only then is the same load made here.
+    ``queue_key`` is the person the load waits for in the ``workbook`` queue.
+
+    Raises ValueError for another mode and ImportError naming ``vaf[docs]`` without openpyxl,
+    both before the file is touched; OfficeFileUnreadable for a file over a cap, over the
+    worker's limits or not a workbook; `vaf.QueueBusy` when the queue does not admit the
+    load in time; RuntimeError when the worker cannot start here; and the OSError of
+    reading the file (answer it with `vaf.describe_error`)."""
     _check_mode(mode)
     openpyxl = _import_openpyxl()
-    data, names = _workbook_package(path, mode, max_bytes, max_unpacked_bytes, max_cells)
-    return _load_workbook(openpyxl, data, mode, names)
+    data = _package_bytes(path, max_bytes).getvalue()
+    _refuse_ole2(data)
+    from vaf.core import workbook_pool
+    if not workbook_pool.isolated():
+        names = _checked_package(data, mode, max_unpacked_bytes, max_cells)
+        return _load_workbook(openpyxl, data, mode, names)
+    if mode == "stream":
+        return workbook_pool.open_stream(data, max_unpacked_bytes=max_unpacked_bytes,
+                                         queue_key=queue_key)
+
+    def load(vba: bool):
+        # The same bytes and the same arguments the worker's load survived; its answer says
+        # whether the package holds the macro part, so the inspection is not run here.
+        return _load_workbook(openpyxl, data, mode, ("xl/vbaProject.bin",) if vba else ())
+
+    return workbook_pool.probe_then(data, mode, load, max_unpacked_bytes=max_unpacked_bytes,
+                                    max_cells=max_cells, queue_key=queue_key)

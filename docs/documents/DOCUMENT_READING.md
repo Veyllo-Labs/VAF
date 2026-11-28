@@ -415,19 +415,24 @@ for para in doc.paragraphs:
 
 ```python
 from vaf.core.office_package import open_workbook
-wb = open_workbook(file_path, mode="stream")
+wb = open_workbook(file_path, mode="stream", queue_key=user_scope_id)
 try:
-    for sheet in wb.worksheets[:3]:
-        for row in sheet.iter_rows(values_only=True):
+    for name in wb.sheetnames[:3]:
+        for row in wb[name].iter_rows(max_row=50, values_only=True):
             ...  # process the row
 finally:
     wb.close()
 ```
 
-`open_workbook` is the one opener for workbooks: it reads the file's bytes, refuses a package
-that unpacks to more than 128 MB before openpyxl parses anything, and answers a file that is
-no workbook with "not a valid Excel file". The styled model with the text Excel shows
-(`vaf.read_workbook`) is described in [EXCEL_WORKBOOK.md](EXCEL_WORKBOOK.md).
+`open_workbook` is the one opener for workbooks: it reads the file's bytes and opens them in
+an isolated worker process with a hard memory limit (1 GB by default) and time limit (60 s
+per request), so a file that explodes takes down only that worker, never VAF. In front of
+the load a pre-filter refuses a package that unpacks to more than 128 MB and the other
+crafted shapes with words of their own, and a file that is no workbook is "not a valid
+Excel file". In `stream` mode it returns a `vaf.WorkbookStream`, whose rows come from the
+worker; close it, as above, or it holds its worker until it is collected. The styled model
+with the text Excel shows (`vaf.read_workbook`) is described in
+[EXCEL_WORKBOOK.md](EXCEL_WORKBOOK.md).
 
 **Features:**
 - Reads the first 3 sheets
@@ -640,6 +645,28 @@ compresses repeated content very well). What helps depends on the message:
   times its size:** no workbook Excel or LibreOffice writes holds such a part. Open
   the file in Excel or LibreOffice and save a copy as a new .xlsx. If the message stays,
   the file is not an ordinary workbook.
+
+**Problem:** "too large to open here (it needs more than 1,024 MB of memory)", "(it takes
+longer than 60 s to read)" or "(the reader stopped while opening it)"
+
+**Solution:** The workbook passed the checks above, but reading it in its worker process
+needed more memory or time than the worker may use, or the worker ended without an answer.
+VAF itself kept running. A real workbook this large is rare: save the sheets you need into
+a smaller workbook. An admin can raise `workbook_worker_memory_mb` or
+`workbook_worker_timeout_s` (see [CONFIG_SCHEMA.md](../setup/CONFIG_SCHEMA.md)) if large
+honest files are common here; the numbers in the message are the ones in effect.
+
+**Problem:** "workbook is busy: ..."
+
+**Solution:** As many workbooks are being read as this machine's memory allows (or three
+of yours are already waiting). Try again in a moment; one frees up when a load finishes.
+
+**Problem:** "the workbook reader could not start here"
+
+**Solution:** VAF could not start the worker process that reads workbooks (an unusual
+installation, a packaged build whose program is not a Python, or a reader of another
+version beside VAF's). Restart VAF; if it stays, an admin can set `workbook_workers` to `0`,
+which reads workbooks inside VAF without the memory and time limit.
 
 **Problem:** "an Excel 97-2003 file (.xls), which cannot be opened here; save it as .xlsx"
 

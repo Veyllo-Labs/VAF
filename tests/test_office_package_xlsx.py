@@ -32,6 +32,17 @@ from vaf.core.office_package import OfficeFileUnreadable, open_workbook  # noqa:
 REPO = Path(__file__).resolve().parent.parent
 
 
+@pytest.fixture(autouse=True)
+def _in_this_process():
+    """The pre-filter and the load, in this process: these tests hold the inspection and the
+    opener's own logic, the same functions the worker runs, and spy on them here.
+    tests/test_workbook_worker.py proves the worker gives the same results."""
+    # A patcher of its own: a test that calls monkeypatch.undo() must not undo this.
+    with pytest.MonkeyPatch.context() as own:
+        own.setenv("VAF_WORKBOOK_WORKERS", "0")
+        yield
+
+
 def _write(tmp_path, data: bytes, name: str = "book.xlsx") -> Path:
     folder = tmp_path / "home-ab12cd34"
     folder.mkdir(exist_ok=True)
@@ -1984,38 +1995,12 @@ def test_a_row_openpyxl_keeps_costs_its_attributes_past_eight():
     assert _totals(_rows(twenty, 1)).attributes == base + 12
 
 
-def test_a_streamed_sheet_costs_the_rows_openpyxl_keeps():
-    """A streamed sheet keeps no cell, so the model charges a cell or half a row 100 bytes
-    there, against 700 in ``read``; but openpyxl keeps every row with an attribute beyond
-    ``r`` and ``spans`` outside a namespace until the sheet ends (930 bytes each with eight
-    drawn values). Those rows are counted, and charged 1,000 bytes each streamed only.
-    MUTATION: count no kept row - red; charge a kept row nothing streamed - red."""
-    kept = _totals(_rows(_LIBREOFFICE_ROW, 50), "stream")
-    assert kept.kept == 50
-    assert _totals(_rows(b' spans="1:1" x14ac:dyDescent="0.25"', 50), "stream").kept == 0
-    plain = _totals(_rows(b"", 50), "stream")
-    assert plain.kept == 0
-    assert (office_package._predicted_bytes(kept, "stream")
-            - office_package._predicted_bytes(plain, "stream")) >= 50 * 930
-    # In read and edit openpyxl turns every row into an object, which the cells budget
-    # charges already.
-    assert (office_package._predicted_bytes(_totals(_rows(_LIBREOFFICE_ROW, 50)))
-            - office_package._predicted_bytes(_totals(_rows(b"", 50)))) < 50 * 930
-
-
 def test_a_large_libreoffice_sheet_opens(tmp_path):
     """A sheet of 300,000 rows as LibreOffice saves it opens in the streamed mode the file
     readers use: its seven attributes a row are within the free eight. MUTATION: no free
     attributes on a kept row - red."""
     data = _rows(_LIBREOFFICE_ROW, 300_000)
     assert open_workbook(_write(tmp_path, data), mode="stream") is not None
-
-
-def _raw(data: bytes, member: str = "xl/styles.xml") -> int:
-    """The unpacked size of a member: a part openpyxl parses whole costs its raw bytes too,
-    which ``fromstring(archive.read(...))`` holds while lxml builds the tree."""
-    with zipfile.ZipFile(io.BytesIO(data)) as zf:
-        return zf.getinfo(member).file_size
 
 
 def test_a_distinct_name_costs_its_length_once():
@@ -2212,68 +2197,9 @@ def test_a_text_node_in_a_part_read_whole_costs_its_node():
         return rewrite(_small(), {"xl/styles.xml": replace(b"</styleSheet>", b"<w>" + (
             b"<x/>" + gap) * 100 + b"</w></styleSheet>")})
     assert _totals(styled(b"\n  ")).text - _totals(styled(b"")).text == 100 * (128 + 3)
-    # And its raw bytes, which lxml is handed whole, are a part's own cost in the model.
-    assert (_totals(styled(b"\n  ")).whole - _totals(styled(b"")).whole
-            == _raw(styled(b"\n  ")) - _raw(styled(b"")))
     def sheet(gap: bytes) -> bytes:
         return _sheet_body(b"".join(b'<row r="%d"/>' % r + gap for r in range(1, 101)))
     assert _totals(sheet(b"\n  ")).text - _totals(sheet(b"")).text == 100 * 3
-
-
-def test_the_cost_oracle_holds_real_loads_to_the_model():
-    """A seeded slice of scripts/excel_cost_oracle.py: random packages across every axis the
-    inspection charges, each mode it admits loaded for real in the shipped parser state,
-    its peak resident size held to the model the inspection charged plus 16 MB. The long
-    run is the script itself. MUTATION: leave a cost out of the model - red in the long run
-    (the slice is too short to promise it)."""
-    if not Path("/proc/self/status").exists():
-        pytest.skip("the peak resident size is read from /proc")
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("excel_cost_oracle",
-                                                  REPO / "scripts" / "excel_cost_oracle.py")
-    oracle = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(oracle)
-    stats: dict = {}
-    over = oracle.run(draws=4, seed=514010, factor=1.0, slack=16.0, report=lambda _: None,
-                      stats=stats)
-    assert over == [], over
-    assert stats["loads"] >= 4, stats
-
-
-def test_the_cost_oracle_counts_a_failed_load_as_over(monkeypatch):
-    """A load that dies under the oracle's memory limit is the cost the bound is there to
-    catch, and a draw the inspection calls damaged is a valid package refused: both count
-    as over, with the error. A refusal for a cap is counted by its reason. MUTATION: skip a
-    failed load - red."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("excel_cost_oracle",
-                                                  REPO / "scripts" / "excel_cost_oracle.py")
-    oracle = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(oracle)
-    monkeypatch.setattr(oracle, "draw", lambda rng, pool=None: (b"", [("cells", 0.5)]))
-    monkeypatch.setattr(oracle, "charged", lambda data: {
-        "read": 100.0, "edit": "(over 500,000 cells)", "stream": "DAMAGED ExpatError: x"})
-    monkeypatch.setattr(oracle, "measure", lambda code, path, mode: "exit 1: MemoryError")
-    stats: dict = {}
-    over = oracle.run(draws=1, seed=1, factor=1.0, slack=16.0, report=lambda _: None,
-                      stats=stats)
-    assert [(mode, measured) for _, mode, measured, _, _ in over] == [
-        ("read", "exit 1: MemoryError"), ("stream", "DAMAGED ExpatError: x")]
-    assert stats["failed"] == 2 and stats["loads"] == 0
-    assert stats["refused"] == {"(over 500,000 cells)": 1}
-    # The oracle refuses what the opener refuses before any load, its unpacked checks
-    # included: a member of over 1 MiB that unpacks to over 200 times its size.
-    monkeypatch.undo()
-    oracle_charged = oracle.charged(rewrite(_small(), add={"xl/unused.xml": b"<x>" + b" " * (
-        2 << 20) + b"</x>"}))
-    assert oracle_charged == dict.fromkeys(("read", "edit", "stream"),
-                                           "(a part unpacks to over 200 times its size)")
-    # A slow load is over as well.
-    monkeypatch.setattr(oracle, "charged", lambda data: {"read": 100.0})
-    monkeypatch.setattr(oracle, "measure", lambda code, path, mode: (50.0, 90.0))
-    over = oracle.run(draws=1, seed=1, factor=1.0, slack=16.0, report=lambda _: None,
-                      seconds=60.0)
-    assert [measured for _, _, measured, _, _ in over] == ["90.0 s"]
 
 
 def test_text_costs_its_decoded_width(tmp_path):

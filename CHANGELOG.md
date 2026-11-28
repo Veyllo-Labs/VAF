@@ -30,9 +30,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   different texts, 100,000 styles and names, and the other limits listed under "too large
   to open here" in the document reading guide) is answered with "too large to open here";
   one with content Excel never writes (a document type, another text encoding, a row past
-  16,384 cells) with "not a valid Excel file". No entity in the file is expanded. A small
-  file could make the reader use hundreds of megabytes of memory. An old `.xls` file now
-  says to save it as `.xlsx`, and a password-protected workbook says that it is one.
+  16,384 cells) with "not a valid Excel file". No entity in the file is expanded. Excel
+  workbooks are now opened in a separate worker process with a hard memory limit (1 GB by
+  default) and time limit (60 s). A crafted file that needs more is refused, and VAF keeps
+  running. Several workbooks open side by side, as many as free memory allows
+  (`workbook_workers`, `auto`). An old `.xls` file now says to save it as `.xlsx`, and a
+  password-protected workbook says that it is one.
 
 ## [0.1.0a37] - 2026-11-23
 

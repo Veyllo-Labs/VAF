@@ -1104,7 +1104,7 @@ For semantic analysis across many files, consider librarian_agent instead."""
             elif ext in ['.xlsx', '.xls']:
                 try:
                     from vaf.core.office_package import open_workbook
-                    wb = open_workbook(res, mode="stream")
+                    wb = open_workbook(res, mode="stream", queue_key=kwargs.get("user_scope_id"))
                     
                     content = []
                     content.append(f"**Sheets:** {', '.join(wb.sheetnames)}\n")
@@ -1126,6 +1126,8 @@ For semantic analysis across many files, consider librarian_agent instead."""
                     
                     if len(wb.sheetnames) > 3:
                         content.append(f"\n... ({len(wb.sheetnames) - 3} more sheets not shown)")
+                    # A streamed workbook holds its worker and its admission until closed.
+                    wb.close()
                     
                     full_text = "\n".join(content)
                     # No local cut: _cap_result is the one ceiling, and it names the facts.

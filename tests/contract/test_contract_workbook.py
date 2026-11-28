@@ -24,22 +24,26 @@ import vaf
 
 def test_the_signatures_are_the_documented_ones():
     opener = inspect.signature(vaf.open_workbook).parameters
-    assert list(opener) == ["path", "mode", "max_bytes", "max_unpacked_bytes", "max_cells"]
+    assert list(opener) == ["path", "mode", "max_bytes", "max_unpacked_bytes", "max_cells",
+                            "queue_key"]
     assert opener["path"].kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
     assert all(opener[name].kind is inspect.Parameter.KEYWORD_ONLY for name in list(opener)[1:])
     assert opener["mode"].default == "read"
     assert opener["max_bytes"].default == 100 * 1024 * 1024
     assert opener["max_unpacked_bytes"].default == 128 * 1024 * 1024
     assert opener["max_cells"].default == 500_000
+    assert opener["queue_key"].default is None
 
     reader = inspect.signature(vaf.read_workbook).parameters
     assert list(reader) == ["path", "sheet", "first_row", "first_col", "max_rows", "max_cols",
-                            "max_bytes", "max_unpacked_bytes", "max_cells", "locale"]
+                            "max_bytes", "max_unpacked_bytes", "max_cells", "locale",
+                            "queue_key"]
     assert all(reader[name].kind is inspect.Parameter.KEYWORD_ONLY for name in list(reader)[1:])
     assert reader["sheet"].default is None
     assert (reader["first_row"].default, reader["first_col"].default) == (1, 1)
     assert (reader["max_rows"].default, reader["max_cols"].default) == (500, 50)
     assert reader["locale"].default is None
+    assert reader["queue_key"].default is None
 
 
 def test_the_model_fields_are_the_documented_ones():
@@ -65,6 +69,8 @@ def test_the_facade_names_are_the_engine_objects_themselves():
     assert vaf.OfficeFileUnreadable is office_package.OfficeFileUnreadable
     assert vaf.read_workbook is workbook_model.read_workbook
     assert vaf.WorkbookModel is workbook_model.WorkbookModel
+    import vaf.core.workbook_pool as workbook_pool  # re-export source named in EMBEDDING.md
+    assert vaf.WorkbookStream is workbook_pool.WorkbookStream
 
 
 def test_a_workbook_reads_with_its_display_text(tmp_path):
@@ -120,10 +126,20 @@ if any(m.split(".")[0] == "openpyxl" for m in sys.modules):
 _PROBE = """
 import vaf
 
-names = (vaf.open_workbook, vaf.read_workbook, vaf.WorkbookModel, vaf.OfficeFileUnreadable)
-if any(m.split(".")[0] == "openpyxl" for m in sys.modules):
-    sys.stderr.write("OPENPYXL_IMPORTED_BY_THE_FACADE\\n")
+names = (vaf.open_workbook, vaf.read_workbook, vaf.WorkbookModel, vaf.OfficeFileUnreadable,
+         vaf.WorkbookStream)
+if any(m.split(".")[0] in ("openpyxl", "psutil") for m in sys.modules):
+    sys.stderr.write("OPENPYXL_OR_PSUTIL_IMPORTED_BY_THE_FACADE\\n")
     sys.exit(2)
+import subprocess
+
+
+def _no_worker(*args, **kwargs):
+    sys.stderr.write("A_WORKER_WAS_STARTED_BEFORE_THE_IMPORT_CHECK\\n")
+    sys.exit(6)
+
+
+subprocess.Popen = _no_worker
 for call in (vaf.read_workbook, vaf.open_workbook):
     try:
         call("/nonexistent/book.xlsx")
@@ -142,9 +158,10 @@ print("IMPORTERROR_OK")
 
 
 def test_missing_docs_extra_raises_importerror_naming_the_remedy(tmp_path):
-    """Resolving the four names imports no openpyxl, and without it both calls raise an
-    ImportError naming 'vaf[docs]' before touching the file (a FileNotFoundError would mean
-    the file was opened first)."""
+    """Resolving the five names imports neither openpyxl nor psutil, and without openpyxl
+    both calls raise an ImportError naming 'vaf[docs]' before touching the file (a
+    FileNotFoundError would mean the file was opened first) and before a worker is started.
+    MUTATION: import psutil at module level in workbook_pool - red."""
     env = dict(os.environ)
     pkg_parent = str(Path(vaf.__file__).resolve().parent.parent)
     env["PYTHONPATH"] = pkg_parent + os.pathsep + env.get("PYTHONPATH", "")

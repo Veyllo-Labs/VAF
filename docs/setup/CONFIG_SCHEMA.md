@@ -2,7 +2,7 @@
 
 Authoritative reference for VAF's configuration keys. The single source of truth is the
 `DEFAULTS` dict in [vaf/core/config.py](../../vaf/core/config.py); this page organizes those
-keys by area. Defaults shown here match `Config.DEFAULTS` (385 keys).
+keys by area. Defaults shown here match `Config.DEFAULTS` (389 keys).
 
 Who may write a key through a settings save (`PATCH /api/config`, the WebSocket
 `save_config`) is decided by its name, `Config.is_global_config_key`, and the rule is an
@@ -362,6 +362,10 @@ PostgreSQL (pgvector) + Redis back the memory system; both are optional for embe
 | `librarian_pdf_max_pages_preview` | `50` | PDF preview page cap (an explicit page range in the read request bypasses it). |
 | `librarian_ocr_fallback_for_pdf` | `True` | OCR scanned PDFs in the librarian read path (the engine comes from `ocr_engine`). |
 | `document_conversion_docker_url` | `http://localhost:5005` | Gotenberg (Office→PDF) endpoint. |
+| `workbook_workers` | `"auto"` | Admin-only. Every Excel workbook opens in an isolated worker process with a hard memory and time limit, so a file that explodes takes down only its worker. This is how many run side by side, per process. `"auto"` sizes it by free memory: one while free memory is above `workbook_min_free_mb`, more while the memory above it holds `workbook_worker_memory_mb` plus 64 MB for every running worker and the new one, at most 8. An integer N allows at most N (and at most the 8 slots of the `workbook` queue) behind the floor. `0` opens workbooks inside the VAF process with only the package checks in front, which REMOVES the guarantee (crafted files measured up to 3.8 GB there); for a host where no worker can start. Callers wait in the `workbook` queue at capacity (15 s, then "workbook is busy"). Overridden by `VAF_WORKBOOK_WORKERS`. See [EXCEL_WORKBOOK.md](../documents/EXCEL_WORKBOOK.md#isolation-the-worker-process). |
+| `workbook_worker_memory_mb` | `1024` | Admin-only. The memory one workbook load may add in its worker, the file's bytes included; past it the file is refused as "too large to open here (it needs more than N MB of memory)". At least 256. Also the reservation `"auto"` holds per worker. Overridden by `VAF_WORKBOOK_WORKER_MEMORY_MB`. |
+| `workbook_worker_timeout_s` | `60` | Admin-only. How long one request to a worker may take (a load, a model, a batch of rows); past it the file is refused as taking too long. A streamed workbook's worker also ends itself after this long without a request. At least 5. Overridden by `VAF_WORKBOOK_WORKER_TIMEOUT_S`. |
+| `workbook_min_free_mb` | `512` | Admin-only. No new workbook worker starts while free memory is below this; callers wait in the queue instead. Overridden by `VAF_WORKBOOK_MIN_FREE_MB`. |
 
 ## Speech (STT / TTS)
 

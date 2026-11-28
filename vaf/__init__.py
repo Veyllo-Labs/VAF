@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from .core.trust import (list_standing_grants, mark_trusted_dir, revoke_standing_grants,
                              set_tool_policy)
     from .core.workbook_model import WorkbookModel, read_workbook
+    from .core.workbook_pool import WorkbookStream
     from .core.tool_dispatch import (ToolCallHooks, ToolCallOutcome, ToolCaller, ToolRequest,
                                      advise_tools,
                                      set_account_allowlist_resolver,
@@ -54,7 +55,8 @@ __all__ = ["__version__", "Agent", "AuditFinding", "AuditReport", "BOOKKEEPING_K
            "TurnRound",
            "TurnStatus",
            "UnsafeName",
-           "UploadVerdict", "VoiceTurnEngine", "WaitInfo", "WorkbookModel", "WriteRefused",
+           "UploadVerdict", "VoiceTurnEngine", "WaitInfo", "WorkbookModel", "WorkbookStream",
+           "WriteRefused",
            "account_allows_tool", "add_revocation_listener", "advise_tools",
            "build_capability_addendum",
            "code_audit", "contained_path", "derive_peer_id", "describe_error",
@@ -397,18 +399,24 @@ def __getattr__(name):
         from .core.threat_db import UploadVerdict, inspect_upload, record_threat
         return {"UploadVerdict": UploadVerdict, "inspect_upload": inspect_upload,
                 "record_threat": record_threat}[name]
-    if name in ("OfficeFileUnreadable", "WorkbookModel", "open_workbook", "read_workbook"):
+    if name in ("OfficeFileUnreadable", "WorkbookModel", "WorkbookStream", "open_workbook",
+                "read_workbook"):
         # Excel workbooks: one capped opener and the model of what a sheet shows. Exported
         # because FOUR in-tree readers (the file reader, the librarian, the editor's HTML
         # view and its loss report) each hand-rolled an openpyxl load with no cap, and a
         # 401 KB workbook unpacked to 857 MB in every one of them; an embedder showing or
-        # editing a workbook would hand-roll the same. Both modules are stdlib at import
-        # time (openpyxl loads on call, `vaf[docs]` extra), so the slim base is unaffected.
-        # See docs/EMBEDDING.md.
+        # editing a workbook would hand-roll the same. Every load runs in an isolated worker
+        # process; `WorkbookStream` is what the streamed mode returns, because a live parser
+        # cannot cross the process boundary. The modules are stdlib at import time
+        # (openpyxl loads on call, `vaf[docs]` extra; psutil when a worker starts), so the
+        # slim base is unaffected. See docs/EMBEDDING.md.
         if name in ("OfficeFileUnreadable", "open_workbook"):
             from .core.office_package import OfficeFileUnreadable, open_workbook
             return {"OfficeFileUnreadable": OfficeFileUnreadable,
                     "open_workbook": open_workbook}[name]
+        if name == "WorkbookStream":
+            from .core.workbook_pool import WorkbookStream
+            return WorkbookStream
         from .core.workbook_model import WorkbookModel, read_workbook
         return {"WorkbookModel": WorkbookModel, "read_workbook": read_workbook}[name]
     if name == "extract_pdf_markdown":

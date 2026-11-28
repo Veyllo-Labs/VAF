@@ -618,8 +618,9 @@ file: ..." in the librarian, "Failed to convert to HTML: ..." in the document vi
 "(over 2,000,000 cells)", "(over 1,000,000 different texts)", "(over 1,500,000 values and
 formulas)", "(over 100,000 styles, names and other entries)", "(over 1,000,000 attributes
 of styles, names and other entries)", "(one row or one cell's text has over 200,000
-parts)", "(one text in over 100,000 pieces)", "(one part uses over 4,096 different
-names)", "(one tag of over 1 MB)" or "(a part unpacks to over 200 times its size)"
+parts)", "(one text in over 100,000 pieces)", "(one part uses too many different names
+(over 4,096, or over 1 MB of them))", "(a name or namespace of over 1,024 characters)",
+"(one tag of over 1 MB)" or "(a part unpacks to over 200 times its size)"
 
 **Solution:** The workbook is small on disk but holds far more than it shows (a zip
 compresses repeated content very well). What helps depends on the message:
@@ -634,9 +635,9 @@ compresses repeated content very well). What helps depends on the message:
   cells use. Copying the data into a new workbook leaves the extra formats behind as well.
 - **One row or one cell's text:** the text of a cell, or the many formatted texts in one
   row, is made of that many pieces. Paste them back as plain text.
-- **One tag of over 1 MB, one text in over 100,000 pieces, a part with over 4,096
-  different names, or a part that unpacks to over 200 times its size:** no workbook Excel
-  or LibreOffice writes holds such a part. Open
+- **One tag of over 1 MB, one text in over 100,000 pieces, a part with too many different
+  names, a name or namespace of over 1,024 characters, or a part that unpacks to over 200
+  times its size:** no workbook Excel or LibreOffice writes holds such a part. Open
   the file in Excel or LibreOffice and save a copy as a new .xlsx. If the message stays,
   the file is not an ordinary workbook.
 

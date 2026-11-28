@@ -749,8 +749,10 @@ def test_every_expat_handler_is_accounted_for(monkeypatch):
     monkeypatch.setattr(office_package.expat, "ParserCreate", keep)
     _totals(_small())
     parser = made[0]
-    # No interning, or the inspection would keep every distinct name itself.
+    # No interning, or the inspection would keep every distinct name itself; and names with
+    # their prefixes, so every distinct qname expat keeps counts as a name.
     assert parser.intern is None
+    assert parser.namespace_prefixes is True
     offered = {name for name in dir(parser) if name.endswith("Handler")}
     assert offered == set(_EXPAT_HANDLERS)
     for name, (use, _reason) in _EXPAT_HANDLERS.items():
@@ -1913,10 +1915,9 @@ shapes = {
     "between_comments": sheet(row + b"ab\\n<!---->" * 60_000 + row.replace(b"1", b"2")),
     # An honest cell text of 32,767 characters with a line end after each.
     "honest": with_shared_strings(base, b"a\\n" * 16_383 + b"a"),
-    # 1,000 distinct names in a namespace of 400 KB, in a member no load opens: the tree
-    # builder would keep each twice, the inspection's own parser once.
-    "names": rewrite(base, add={"xl/unused.xml": b'<x xmlns:p="' + b"u" * 400_000 + b'">'
-                                + b"".join(b"<p:e%d/>" % k for k in range(1_000)) + b"</x>"}),
+    # 5,000 distinct names in a member no load opens: expat keeps each while it reads it.
+    "names": rewrite(base, add={"xl/unused.xml": b"<x>" + b"".join(
+        b"<e%d/>" % k for k in range(5_000)) + b"</x>"}),
 }
 for name, data in shapes.items():
     path = sys.argv[2] + name + ".xlsx"
@@ -1946,8 +1947,8 @@ def test_text_in_many_pieces_is_refused_in_the_shipped_state(tmp_path):
             assert f"refused {name} {mode} too large to open here (one text in over 100,000 " \
                    "pieces)" in out, out
     assert "OPENED honest stream 32767" in out and "OPENED honest read 32767" in out, out
-    assert "refused names stream too large to open here (one part uses over 4,096 different " \
-           "names)" in out, out
+    assert "refused names stream too large to open here (one part uses too many different " \
+           "names (over 4,096, or over 1 MB of them))" in out, out
 
 
 def _rows(attributes: bytes, n: int) -> bytes:
@@ -1983,6 +1984,25 @@ def test_a_row_openpyxl_keeps_costs_its_attributes_past_eight():
     assert _totals(_rows(twenty, 1)).attributes == base + 12
 
 
+def test_a_streamed_sheet_costs_the_rows_openpyxl_keeps():
+    """A streamed sheet keeps no cell, so the model charges a cell or half a row 100 bytes
+    there, against 700 in ``read``; but openpyxl keeps every row with an attribute beyond
+    ``r`` and ``spans`` outside a namespace until the sheet ends (930 bytes each with eight
+    drawn values). Those rows are counted, and charged 1,000 bytes each streamed only.
+    MUTATION: count no kept row - red; charge a kept row nothing streamed - red."""
+    kept = _totals(_rows(_LIBREOFFICE_ROW, 50), "stream")
+    assert kept.kept == 50
+    assert _totals(_rows(b' spans="1:1" x14ac:dyDescent="0.25"', 50), "stream").kept == 0
+    plain = _totals(_rows(b"", 50), "stream")
+    assert plain.kept == 0
+    assert (office_package._predicted_bytes(kept, "stream")
+            - office_package._predicted_bytes(plain, "stream")) >= 50 * 930
+    # In read and edit openpyxl turns every row into an object, which the cells budget
+    # charges already.
+    assert (office_package._predicted_bytes(_totals(_rows(_LIBREOFFICE_ROW, 50)))
+            - office_package._predicted_bytes(_totals(_rows(b"", 50)))) < 50 * 930
+
+
 def test_a_large_libreoffice_sheet_opens(tmp_path):
     """A sheet of 300,000 rows as LibreOffice saves it opens in the streamed mode the file
     readers use: its seven attributes a row are within the free eight. MUTATION: no free
@@ -2015,6 +2035,18 @@ def test_a_distinct_name_costs_its_length_once():
                     + len(keys) * 1)
     # The same names again cost their values only.
     assert _totals(styled(tag * 2)).text - _totals(styled(tag)).text == len(keys)
+    # A name costs its decoded width: a CJK character makes it two bytes a character.
+    wide = ["\u540d%d" % k for k in range(300)]
+    wide_tag = b'<x' + b"".join(b' %s="1"' % key.encode() for key in wide) + b"/>"
+    grown = _totals(styled(wide_tag)).text - _totals(styled(b"")).text
+    assert grown == (sum(2 * len(key) * 2 + 400 for key in wide) + 2 * len(name) + 400
+                     + len(wide) * 1)
+    # The tree builder keeps a name without its prefix: two prefixes of one namespace make
+    # one name to charge, for all that expat keeps both.
+    prefixed = b'<w xmlns:a="urn:n" xmlns:b="urn:n"><a:k/><b:k/></w>'
+    grown = _totals(styled(prefixed)).text - _totals(styled(b"")).text
+    assert grown == ((2 * len("urn:n k") + 400) + (2 * len(name[:-1] + "w") + 400)
+                     + 2 * len("urn:n") + 2)
 
 
 @pytest.mark.parametrize("shape", ["many", "long"])
@@ -2026,9 +2058,13 @@ def test_a_part_holds_a_bounded_number_of_names(tmp_path, shape):
     if shape == "many":
         body = b"<x>" + b"".join(b"<e%d/>" % k for k in range(5_000)) + b"</x>"
     else:
-        body = b'<x xmlns:p="' + b"u" * 400_000 + b'">' + b"<p:a/><p:b/><p:c/>" + b"</x>"
+        # 1,200 names of about 900 characters: over 1 MB of them.
+        body = (b'<x xmlns:p="' + b"u" * 890 + b'">'
+                + b"".join(b"<p:e%d/>" % k for k in range(1_200)) + b"</x>")
     data = rewrite(_small(), add={"xl/unused.xml": body})
-    with pytest.raises(OfficeFileUnreadable, match="different names") as refused:
+    with pytest.raises(OfficeFileUnreadable, match=re.escape(
+            "(one part uses too many different names (over 4,096, or over 1 MB of them))")
+            ) as refused:
         open_workbook(_write(tmp_path, data), mode="stream")
     assert refused.value.reason == "too_large"
     # 4,096 of them are fine.
@@ -2065,8 +2101,106 @@ def test_a_namespace_declaration_costs_its_namespace():
     def declared(uri: bytes) -> bytes:
         return rewrite(_small(), {"xl/styles.xml": replace(b"</styleSheet>", b"".join(
             b'<x xmlns:p%d="%s%d"/>' % (k, uri, k) for k in range(50)) + b"</styleSheet>")})
-    grown = _totals(declared(b"u" * 2_000)).text - _totals(declared(b"u")).text
-    assert grown == 50 * 1_999
+    grown = _totals(declared(b"u" * 1_000)).text - _totals(declared(b"u")).text
+    assert grown == 50 * 999
+    # At its decoded width: an emoji makes the URI four bytes a character.
+    emoji = "\U0001F600".encode()
+    grown = _totals(declared(emoji + b"u" * 999)).text - _totals(declared(b"u" * 1_000)).text
+    # Each URI is the 1,000 characters and its number (90 digits in all), three bytes more
+    # a character than in plain letters.
+    assert grown == 3 * (50 * 1_000 + 90)
+
+
+def test_a_part_read_whole_keeps_the_attributes_of_its_rows():
+    """A row and an inline text are read whole and freed row by row only in a sheet: in any
+    other part lxml keeps them with all their attributes and declarations (200 rows of
+    19,600 attributes in the style sheet, a 208 KB file: 980 MB). So what such a row holds
+    is charged as attributes in a part read whole, and as tokens of its window only in a
+    sheet. MUTATION: charge held attributes in no part - red; charge held declarations
+    as tokens only - red."""
+    value = b"<v" + b"".join(b' a%d="1"' % k for k in range(40)) + b' xmlns:d="urn:d"/>'
+    held = b"<row><c>" + value * 10 + b"</c></row>" + b"<c><is>" + value * 10 + b"</is></c>"
+
+    def styled(body: bytes) -> bytes:
+        return rewrite(_small(), {"xl/styles.xml": replace(b"</styleSheet>",
+                                                           body + b"</styleSheet>")})
+    assert _totals(styled(held * 3)).attributes - _totals(styled(b"")).attributes == 3 * 20 * 41
+    # The same rows in a sheet are freed row by row: their tokens count against the row only.
+    rows = b"".join(b'<row r="%d"><c r="A%d">' % (r, r) + value * 10 + b"</c></row>"
+                    for r in range(1, 4))
+    assert _totals(_sheet_body(rows)).attributes == _totals(_sheet_body(b"")).attributes
+
+
+def test_held_rows_in_the_style_sheet_are_refused(tmp_path):
+    """200 rows of 49 values of 400 attributes in the style sheet cost 980 MB and were
+    charged nothing; 3,920,000 attributes are refused now. MUTATION: charge held attributes
+    in no part - red."""
+    rng = random.Random(3)
+    value = b"<v" + b"".join(b' a%d="%d"' % (k, rng.randrange(10)) for k in range(400)) + b"/>"
+    body = b"".join(b"<row><c>" + value * 49 + b"</c></row>" for _ in range(200))
+    data = rewrite(_small(), {"xl/styles.xml": replace(b"</styleSheet>",
+                                                       body + b"</styleSheet>")})
+    for mode in ("read", "stream"):
+        with pytest.raises(OfficeFileUnreadable, match="over 1,000,000 attributes"):
+            open_workbook(_write(tmp_path, data), mode=mode)
+
+
+def test_every_prefix_and_prefixed_name_is_a_name(tmp_path):
+    """expat keeps every distinct prefix and every distinct prefixed name for the whole
+    member (1,000,000 prefixes in a member no load opens cost the inspection 161 MB), so
+    both count against a part's 4,096 names: 2,500 prefixes of one namespace and the 2,500
+    names made with them are 5,000. MUTATION: report names without their prefix - red;
+    leave prefixes uncounted - red."""
+    count = 2_500
+    body = (b"<x" + b"".join(b' xmlns:p%d="urn:p"' % k for k in range(count)) + b">"
+            + b"".join(b"<p%d:e/>" % k for k in range(count)) + b"</x>")
+    data = rewrite(_small(), add={"xl/unused.xml": body})
+    with pytest.raises(OfficeFileUnreadable, match="different names"):
+        open_workbook(_write(tmp_path, data), mode="stream")
+    # The prefixes alone, one per tag of a held row, are counted as well.
+    prefixes = (b"<x><row>" + b"".join(b'<c xmlns:q%d="urn:q"/>' % k for k in range(5_000))
+                + b"</row></x>")
+    data = rewrite(_small(), add={"xl/unused.xml": prefixes})
+    with pytest.raises(OfficeFileUnreadable, match="different names"):
+        open_workbook(_write(tmp_path, data, "prefixes.xlsx"), mode="stream")
+
+
+@pytest.mark.parametrize("where", ["uri", "name"])
+def test_a_name_or_namespace_is_at_most_1024_characters(tmp_path, where):
+    """pyexpat decodes a tag's whole name, its namespace included, at every start and end tag,
+    and the tree builder hashes it there too, so one long namespace made every short tag a
+    pass over it (1 MB of namespace, 20,000 tags: 17 s in the inspection alone). A name or
+    a namespace may have 1,024 characters; the format's own are under 100. MUTATION: no
+    length bound - red."""
+    def package(length: int) -> bytes:
+        if where == "uri":
+            # Declared and never used, so the namespace is no tag's name.
+            body = b'<x xmlns:p="' + b"u" * length + b'"/>'
+        else:
+            body = b"<x><" + b"e" * length + b"/></x>"
+        return rewrite(_small(), add={"xl/unused.xml": body})
+    with pytest.raises(OfficeFileUnreadable, match="a name or namespace of over 1,024 "
+                                                   "characters") as refused:
+        open_workbook(_write(tmp_path, package(1_025)), mode="stream")
+    assert refused.value.reason == "too_large"
+    assert open_workbook(_write(tmp_path, package(1_024), "fine.xlsx"), mode="stream")
+    # A tag's name is its namespace with its local name and prefix: a namespace of 1,024
+    # characters names no tag.
+    used = rewrite(_small(), add={"xl/unused.xml": b'<x xmlns:p="' + b"u" * 1_024
+                                  + b'"><p:v/></x>'})
+    with pytest.raises(OfficeFileUnreadable, match="a name or namespace of over"):
+        open_workbook(_write(tmp_path, used, "used.xlsx"), mode="stream")
+
+
+def test_an_empty_default_namespace_opens(tmp_path):
+    """``xmlns=""`` undeclares the default namespace, which expat reports with no prefix and
+    no URI; it costs a declaration like any other. MUTATION: take the URI as given - red
+    (every such workbook read as damaged)."""
+    data = rewrite(_small(), add={"xl/unused.xml": b'<x xmlns="urn:x"><y xmlns=""/></x>'})
+    assert open_workbook(_write(tmp_path, data), mode="stream") is not None
+    styled = rewrite(_small(), {"xl/styles.xml": replace(
+        b"</styleSheet>", b'<y xmlns=""/></styleSheet>')})
+    assert (_totals(styled).attributes - _totals(_small()).attributes) == 1
 
 
 def test_a_text_node_in_a_part_read_whole_costs_its_node():
@@ -2104,6 +2238,42 @@ def test_the_cost_oracle_holds_real_loads_to_the_model():
                       stats=stats)
     assert over == [], over
     assert stats["loads"] >= 4, stats
+
+
+def test_the_cost_oracle_counts_a_failed_load_as_over(monkeypatch):
+    """A load that dies under the oracle's memory limit is the cost the bound is there to
+    catch, and a draw the inspection calls damaged is a valid package refused: both count
+    as over, with the error. A refusal for a cap is counted by its reason. MUTATION: skip a
+    failed load - red."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("excel_cost_oracle",
+                                                  REPO / "scripts" / "excel_cost_oracle.py")
+    oracle = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(oracle)
+    monkeypatch.setattr(oracle, "draw", lambda rng, pool=None: (b"", [("cells", 0.5)]))
+    monkeypatch.setattr(oracle, "charged", lambda data: {
+        "read": 100.0, "edit": "(over 500,000 cells)", "stream": "DAMAGED ExpatError: x"})
+    monkeypatch.setattr(oracle, "measure", lambda code, path, mode: "exit 1: MemoryError")
+    stats: dict = {}
+    over = oracle.run(draws=1, seed=1, factor=1.0, slack=16.0, report=lambda _: None,
+                      stats=stats)
+    assert [(mode, measured) for _, mode, measured, _, _ in over] == [
+        ("read", "exit 1: MemoryError"), ("stream", "DAMAGED ExpatError: x")]
+    assert stats["failed"] == 2 and stats["loads"] == 0
+    assert stats["refused"] == {"(over 500,000 cells)": 1}
+    # The oracle refuses what the opener refuses before any load, its unpacked checks
+    # included: a member of over 1 MiB that unpacks to over 200 times its size.
+    monkeypatch.undo()
+    oracle_charged = oracle.charged(rewrite(_small(), add={"xl/unused.xml": b"<x>" + b" " * (
+        2 << 20) + b"</x>"}))
+    assert oracle_charged == dict.fromkeys(("read", "edit", "stream"),
+                                           "(a part unpacks to over 200 times its size)")
+    # A slow load is over as well.
+    monkeypatch.setattr(oracle, "charged", lambda data: {"read": 100.0})
+    monkeypatch.setattr(oracle, "measure", lambda code, path, mode: (50.0, 90.0))
+    over = oracle.run(draws=1, seed=1, factor=1.0, slack=16.0, report=lambda _: None,
+                      seconds=60.0)
+    assert [measured for _, _, measured, _, _ in over] == ["90.0 s"]
 
 
 def test_text_costs_its_decoded_width(tmp_path):

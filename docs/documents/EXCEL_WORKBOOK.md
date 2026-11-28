@@ -48,8 +48,10 @@ The file is opened from its bytes, never from its path: openpyxl's errors then n
    member is read; one is parsed as XML when its first byte after an optional byte order
    mark and white space is `<`, and a member that is not XML that way (a picture, a printer
    setting, an OLE2 container) is one expat and openpyxl cannot parse either. It is linear
-   (about 3 microseconds per tag, 2.7 s at the cell cap; at worst 32 s, for 119 MB of text in
-   one-character pieces, one call each) and:
+   (about 3 microseconds per tag, 2.7 s at the cell cap; 33 s for 119 MB of text in
+   one-character pieces, one call each; at worst 46 s, for 10 million tags in a namespace
+   of 1,000 characters, as many as the inspection's own bound admits, beside 64 MB of
+   such pieces) and:
    - refuses a document type in any member, so no entity is declared and none is
      expanded (also below expat's own amplification limit, where a 7.6 KB file built a
      120 MB string), and XML in any encoding but UTF-8: a byte order mark, or a NUL in the
@@ -89,13 +91,21 @@ The file is opened from its bytes, never from its path: openpyxl's errors then n
      cells hold 1.5 to 3.2 MB of text;
    - charges every distinct tag and attribute name of a member once, at twice its decoded
      length and 400 bytes, as text: the standard library's tree builder keeps each, its
-     namespace included, twice for as long as it reads the part (1,000 names in a
-     namespace of 400 KB cost 798 MB; 1,000,000 short ones 363 MB streamed), and the
-     inspection's own parser keeps none (`intern=None`). expat itself still keeps every
-     distinct name while it reads a member, so a member, one no load opens too, may use at
-     most 4,096 different names, or 1 MB of them; an honest part uses 112 at most. A
-     namespace declaration costs its URI as text as well, since lxml keeps a copy of it
-     for every declaration;
+     namespace included and its prefix left out, twice for as long as it reads the part
+     (1,000 names in a namespace of 400 KB cost 798 MB; 1,000,000 short ones 363 MB
+     streamed), and the inspection's own parser keeps none (`intern=None`). expat itself
+     still keeps every distinct name with its prefix, and every distinct prefix, while it
+     reads a member (1,000,000 prefixes in a member no load opens cost 161 MB), so a
+     member, one no load opens too, may use at most 4,096 different names and prefixes,
+     or 1 MB of them; an honest part uses 112 at most. A namespace declaration costs its
+     URI as text as well, since lxml keeps a copy of it for every declaration, and
+     `xmlns=""`, which takes the default namespace back, costs a declaration like any
+     other;
+   - refuses a name, its namespace included, or a namespace of over 1,024 characters:
+     pyexpat decodes a tag's whole name at every start and end tag and the tree builder
+     hashes it there too, so a long namespace made every short tag a pass over it (1 MB
+     of namespace and 20,000 tags took 17 s in the inspection alone). The format's own
+     namespaces are under 100 characters;
    - charges every part openpyxl parses whole its raw bytes in the model, since
      `fromstring(archive.read(...))` holds them while lxml builds the tree; the unpacked
      cap bounds them;
@@ -128,8 +138,11 @@ The file is opened from its bytes, never from its path: openpyxl's errors then n
      builds an object of it (300,000 comments in `<fonts>` built 300,001 fonts; 2,000,000 at
      the root of the style sheet cost 393 MB). An honest workbook holds none;
    - charges every attribute and namespace declaration as one attribute
-     (`XLSX_MAX_ATTRIBUTES`), or as one token of the row or text read whole it sits in. A
-     tag has no free allowance: in a part openpyxl parses whole an attribute costs about 246
+     (`XLSX_MAX_ATTRIBUTES`), or as one token of the row or text read whole it sits in;
+     in a part openpyxl parses whole, which lxml keeps with every row and text in it,
+     such a token costs an attribute as well (200 rows of 19,600 attributes in the style
+     sheet, a 208 KB file, cost 980 MB charged as tokens only). A tag has no free
+     allowance: in a part openpyxl parses whole an attribute costs about 246
      bytes, as much as a value (200,000 tags of 15 attributes: 683 MB; 5,000 tags of 600:
      783 MB; 3,000 tags of 600 namespace declarations: 345 MB), so one free attribute a tag
      would add 343 MB to the values budget spent in such a part. A row openpyxl keeps whole
@@ -211,7 +224,7 @@ The file is opened from its bytes, never from its path: openpyxl's errors then n
 | `XLSX_MAX_STRINGS` | 1,000,000 shared strings | all |
 | `XLSX_MAX_VALUES` | 1,500,000 values, formulas and texts, the runs and formats of a text included (the stream cap in `stream`) | all |
 | `XLSX_MAX_ELEMENTS` | 100,000 other elements (styles, names, rules, comments, chart parts, the ranges of an `sqref` list, XML comments and processing instructions) | all |
-| `XLSX_MAX_ATTRIBUTES` | 1,000,000 attributes and namespace declarations outside a row or a text read whole, and those past the eighth of a row openpyxl keeps whole | all |
+| `XLSX_MAX_ATTRIBUTES` | 1,000,000 attributes and namespace declarations outside a row or a text read whole, all of them in a part openpyxl parses whole, and those past the eighth of a row openpyxl keeps whole | all |
 
 At each cap, measured with drawn content in the shipped state (openpyxl without
 defusedxml), one probe at a time, as the peak resident size of the process; a load alone is
@@ -244,7 +257,8 @@ LibreOffice writes (125 bytes of XML; 600,000 such rows: 472 MB, against 114 MB 
 same rows without them) and 930 bytes with eight drawn values of eight digits (155 bytes
 of XML); in `read` and `edit` openpyxl turns each into a row object, about 1.2 KB. Its
 weight in the cells budget bounds such rows in `read` and `edit`; in `stream`, where the
-cells budget admits 1,000,000 rows, the unpacked cap does.
+cells budget admits 1,000,000 rows, the unpacked cap does. The inspection counts such rows
+in every sheet a load streams, and the model charges them in `stream` on their own.
 
 A file built to sit at every cap at once, with drawn content so that no ratio refuses it,
 costs the most when values with an attribute each are spent in the style sheet, which
@@ -259,30 +273,45 @@ rest of the unpacked cap goes to rows openpyxl keeps, with eight drawn values ea
 So a load at the caps costs at most about 1 GB, which only a file built for it reaches:
 the realistic workbooks of 100,000 cells measured here stay under 140 MB, and a sheet of
 120,000 rows as LibreOffice saves it costs 297 MB in `read`. A host that opens untrusted
-workbooks concurrently should budget about 1.1 GB per concurrent load.
+workbooks concurrently should budget about 1.1 GB per concurrent load. A test pins the
+composition at a tenth of each cap by the peak of its Python allocations (100 MB, guarded
+under 130 MB) and, on Linux, by the peak resident size of its own process, lxml's memory
+included (119 MB, guarded under 160 MB).
 
 **The cost model and its oracle.** `_UNIT_BYTES` in `vaf/core/office_package.py` is the one
 place that turns what the inspection counts into the most a load holds: a cell or half a
 row 700 bytes, a shared string 250, a value 120, an entry 1,000, an attribute 300, a byte
-of text 1.5 and a byte of a part read whole 1 (`_predicted_bytes`). The units are kept
-close to the measured costs so that a cost the inspection leaves out shows rather than
-hiding in room: the two composites above sit at 0.83 and 0.68 of what the model gives
-them. `scripts/excel_cost_oracle.py` holds the model against real loads: every draw is a
-random package of up to three axes (rows openpyxl keeps, plain cells, values held whole
-with text nodes and attributes, container children of every kind, comments and
-instructions, attributes, namespace declarations with long URIs, distinct names, shared
-and inline strings in runs of mixed widths and pieces, merged areas, text between rows),
-and every mode the inspection admits is loaded in a process of its own in the shipped
-parser state, a streamed sheet to its last row; its peak resident size must stay within
-the model plus 16 MB. A seeded slice runs in the suite. With each of the three costs
-this section's names, widths and text nodes rules charge left out again, 150 draws found
-19, 9 and 9 loads over the bound, and none with the code as it stands. The fuzz found two
-costs of its own, both closed here: the URI of a namespace declaration, which lxml copies
-for every declaration, and the inspection's own memory for distinct names (expat keeps
-each, in every member, a member no load opens too: 79,800 names in one cost 54 MB), which
-`_MAX_NAMES` bounds. 2,000 draws (5,558 loads) found only those names draws over the bound,
-by at most a factor of 1.20; they are refused now, and a later run of 150 draws found
-none.
+of text 1.5 and a byte of a part read whole 1 (`_predicted_bytes`). A streamed sheet keeps
+no cell, so `stream` has units of its own (`_STREAM_UNIT_BYTES`): a cell or half a row 100
+bytes, and a row openpyxl keeps 1,000 more; one vector for every mode left a class that
+costs only in `stream` hidden in the room `read` needs. The units are kept close to the
+measured costs so that a cost the inspection leaves out shows rather than hiding in room:
+above a bare load, the composites above sit at 0.78 (Q1 in `read`), 0.70 (Q1 streamed) and
+0.71 (Q2 streamed) of what the model gives them. `scripts/excel_cost_oracle.py` holds the
+model against real loads: every draw is a random package of up to three axes (rows openpyxl
+keeps, plain cells, values held whole with text nodes and attributes, container children of
+every kind, comments and instructions, attributes, namespace declarations with long URIs
+and `xmlns=""`, rows and inline texts in a part parsed whole, distinct names, prefixes and
+prefixed names, short tags in a long namespace, shared and inline strings in runs of mixed
+widths and pieces, merged areas, text between rows), and every mode the inspection admits
+is loaded in a process of its own in the shipped parser state, a streamed sheet to its last
+row; its peak resident size must stay within the model for its mode plus 16 MB, and the
+load must end within 60 s. A load that fails counts as over its bound, with the end of its
+error output, since dying under the oracle's 4 GB limit is the cost the bound is there to
+catch; so does a draw the inspection calls damaged, since every draw is a valid package. A
+refusal for a cap is counted by its reason. A seeded slice runs in the suite. With each of
+the three costs this section's names, widths and text nodes rules charge left out again,
+150 draws found 19, 9 and 9 loads over the bound, and none with the code as it stands. The
+fuzz found two costs of its own, both closed here: the URI of a namespace declaration,
+which lxml copies for every declaration, and the inspection's own memory for distinct names
+(expat keeps each, in every member, a member no load opens too: 79,800 names in one cost 54
+MB), which `_MAX_NAMES` bounds. 2,000 draws (5,558 loads) found only those names draws over
+the bound, by at most a factor of 1.20; they are refused now, and a later run of 150 draws
+found none. With the charges for tokens held in a part parsed whole, for prefixes and
+prefixed names, and the length bound each left out again, draws of the axis built for it
+found them: 36 of 36 loads over the bound, 9 of 27, and 6 of 24 too slow (up to 90 s). With
+the code as it stands, 500 draws of every axis (1,161 loads, 29 minutes) found none over
+the bound and no failed load, the closest at 0.77 of it and the slowest load 5.5 s.
 
 **Named boundary, values in a part read whole.** The values budget is sized for cells,
 whose values openpyxl reads a row at a time. Spent in a part openpyxl parses whole (the
@@ -339,7 +368,7 @@ reader's own language:
 | `invalid` | not a zip, not a workbook, damaged XML, a document type, another encoding, a row of more than 16,384 children |
 | `xls` | an Excel 97-2003 file |
 | `encrypted` | a password-protected workbook |
-| `too_large` | over the file size, the unpacked size or the same size of text at its decoded width, the ratio of a part, the shared strings, the values, the other elements or the attributes, one row or one cell's text of more than 200,000 parts, one text in more than 100,000 pieces, one part with over 4,096 different names, or one tag of over 1 MB |
+| `too_large` | over the file size, the unpacked size or the same size of text at its decoded width, the ratio of a part, the shared strings, the values, the other elements or the attributes, one row or one cell's text of more than 200,000 parts, one text in more than 100,000 pieces, one part with over 4,096 different names and prefixes or 1 MB of them, a name or namespace of over 1,024 characters, or one tag of over 1 MB |
 | `too_many_cells` | over the cell cap (in `stream` the stream cap) |
 
 Any error of the load itself becomes "not a valid Excel file": openpyxl raised six different

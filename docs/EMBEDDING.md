@@ -1097,12 +1097,12 @@ attribute's value, counts at its decoded width against the 128 MB unpacked cap (
 makes a whole string four bytes a character). A row or one cell's text of more than
 200,000 parts (tags, attributes and comments below it), a text in more than 100,000
 pieces (line ends and references, which the standard library's parser keeps apart until
-the next tag), a part with over 4,096 different names and a single tag of over 1 MB are
-refused as too large. A load at the caps costs at most about 1 GB, which only a file built
-for it reaches; a host that opens untrusted workbooks concurrently should budget about
-1.1 GB per concurrent load. In `stream`
-mode the shared strings and styles are still read whole, within their caps; only the sheet
-itself is streamed.
+the next tag), a part with over 4,096 different names or prefixes, a name or a namespace
+of over 1,024 characters and a single tag of over 1 MB are refused as too large. A load at
+the caps costs at most about 1 GB, which only a file built for it reaches; a host that
+opens untrusted workbooks concurrently should budget about 1.1 GB per concurrent load. In
+`stream` mode the shared strings and styles are still read whole, within their caps; only
+the sheet itself is streamed.
 
 Every refusal, and every file that is no workbook, is a `vaf.OfficeFileUnreadable` (a
 `ValueError`) whose text names no path, and whose `reason` is a stable code you can word in

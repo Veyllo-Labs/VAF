@@ -174,13 +174,20 @@ _KEPT_ROW_ATTRIBUTES = 8
 # names in a namespace of 400 KB cost 798 MB, 1,000,000 short ones 363 MB streamed. Each
 # distinct name of a member costs twice its decoded length and this much more.
 _NAME_BYTES = 400
-# expat keeps every distinct element and attribute name of a member for as long as it reads
-# it, and the inspection reads every member, the ones no load opens too (79,800 names in one
-# of them cost the inspection 54 MB). The names come from the format's vocabulary, so an
-# honest part uses a few (112 at most in the workbooks measured); a part may use this many,
-# and this many bytes of them.
+# expat keeps every distinct element and attribute name of a member, with its prefix, and
+# every distinct prefix, for as long as it reads it, and the inspection reads every member,
+# the ones no load opens too (79,800 names in one of them cost the inspection 54 MB;
+# 1,000,000 prefixes 161 MB). The names come from the format's vocabulary, so an honest
+# part uses a few (112 at most in the workbooks measured); a part may use this many, and
+# this many bytes of them.
 _MAX_NAMES = 4_096
 _MAX_NAME_BYTES = 1024 * 1024
+# pyexpat decodes a tag's whole name, its namespace included, at every start and end tag, and
+# openpyxl's tree builder copies and hashes it there too, so one long namespace made each
+# short tag cost a pass over it (1 MB of namespace, 20,000 tags: 17 s in the inspection
+# alone). The format's own namespaces are under 100 characters; a name, its namespace
+# included, or a namespace may have this many.
+_MAX_NAME_LENGTH = 1_024
 # lxml keeps every text node of a part openpyxl parses whole at about 125 bytes, whatever
 # its length (1,000,000 values with a line end after each: 125 MB more than without).
 _NODE_BYTES = 128
@@ -311,9 +318,10 @@ class _Refused(Exception):
 
 
 # The budgets, kept as a list of [cells, strings, values, entries, attributes, text bytes]
-# while counting.
-_Counts = namedtuple("_Counts", "cells strings values elements attributes text whole")
-_CELLS, _STRINGS, _VALUES, _ELEMENTS, _ATTRIBUTES, _TEXT, _WHOLE = range(7)
+# while counting; the bytes of the parts read whole and the rows openpyxl keeps follow, for
+# the model only.
+_Counts = namedtuple("_Counts", "cells strings values elements attributes text whole kept")
+_CELLS, _STRINGS, _VALUES, _ELEMENTS, _ATTRIBUTES, _TEXT, _WHOLE, _KEPT = range(8)
 # What a load holds at most for each unit the inspection charges, in bytes of peak resident
 # size above a bare load, measured in the shipped state (openpyxl without defusedxml, a
 # streamed sheet read to its end) apart from what is charged on its own (its attributes, its
@@ -323,17 +331,32 @@ _CELLS, _STRINGS, _VALUES, _ELEMENTS, _ATTRIBUTES, _TEXT, _WHOLE = range(7)
 # with its attributes), an attribute 300 (246), a byte of text 1.5 (1.3 with the string
 # around it), a byte of a part read whole 1 (``fromstring(archive.read(...))`` holds the
 # part's raw bytes while lxml builds the tree; the unpacked cap bounds them, so they have no
-# budget of their own). Kept tight on purpose: the cost-oracle fuzz (scripts/excel_cost_oracle.py)
-# holds real loads to it, so a cost the inspection leaves out shows instead of hiding in
-# room, and the ceilings in docs/documents/EXCEL_WORKBOOK.md follow from it.
+# budget of their own). A streamed sheet keeps no cell: a cell or half a row costs 100 there
+# (249,000 rows: 64 bytes a unit), and a row openpyxl keeps 1,000 (930) on its own. Kept
+# tight on purpose: the cost-oracle fuzz (scripts/excel_cost_oracle.py) holds real loads to
+# it, so a cost the inspection leaves out shows instead of hiding in room, and the ceilings
+# in docs/documents/EXCEL_WORKBOOK.md follow from it.
 _UNIT_BYTES = _Counts(cells=700, strings=250, values=120, elements=1_000, attributes=300,
-                      text=1.5, whole=1)
+                      text=1.5, whole=1, kept=0)
+_STREAM_UNIT_BYTES = _UNIT_BYTES._replace(cells=100, kept=1_000)
 
 
-def _predicted_bytes(counts) -> float:
-    """The most a load of a package the inspection counted ``counts`` for holds, in bytes
-    above a bare load."""
-    return sum(count * unit for count, unit in zip(counts, _UNIT_BYTES))
+def _predicted_bytes(counts, mode: str = "read") -> float:
+    """The most a load of a package the inspection counted ``counts`` for in ``mode`` holds,
+    in bytes above a bare load."""
+    units = _STREAM_UNIT_BYTES if mode == "stream" else _UNIT_BYTES
+    return sum(count * unit for count, unit in zip(counts, units))
+
+
+def _local(name: str) -> str:
+    """The local name of an expat name, given as ``uri local prefix``, ``uri local`` or
+    ``local``."""
+    parts = name.split(" ")
+    return parts[1] if len(parts) == 3 else parts[-1]
+
+
+def _namespace(name: str) -> str:
+    return name.split(" ")[0] if " " in name else ""
 
 
 def _width(text: str) -> int:
@@ -399,6 +422,11 @@ class _Inspection:
         self.members: dict = {}
         self.references: Counter = Counter()
         self.nodes: dict = {}
+        # Per member: the attributes and declarations counted in a row or text read whole,
+        # which lxml keeps when the member is a part it parses whole, and the rows openpyxl
+        # keeps when it is a sheet.
+        self.held: dict = {}
+        self.kept: dict = {}
 
     def check(self, counts, slack: int = 1) -> None:
         cells, strings, values, elements, attributes, text = counts[:6]
@@ -443,16 +471,23 @@ class _Inspection:
         # The text since the last tag: its pieces, characters and widest character. It is
         # charged when it ends, at the next tag or the end of the member, or with its text.
         run = [0, 0, 1]
-        # The distinct names seen, by their hash, and the text nodes.
+        # The distinct names expat keeps, prefixes included, and the ones the tree builder
+        # keeps, which openpyxl runs without prefixes, by their hash.
         names: set = set()
+        kept_names: set = set()
         name_bytes = [0]
         self.nodes[name] = 0
+        self.held[name] = 0
+        self.kept[name] = 0
         # The depth of the row or text openpyxl holds whole (0: none), and its tokens so far.
         held = [0, 0]
         # Where the last token started.
         last = [0]
         # No interning: pyexpat would keep every distinct name for the whole member.
         parser = expat.ParserCreate(namespace_separator=" ", intern=None)
+        # Names come with their prefix, so every distinct qname, which expat keeps for the
+        # whole member, is a distinct name here too.
+        parser.namespace_prefixes = True
         parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
 
         def invalid(*_args):
@@ -544,14 +579,25 @@ class _Inspection:
                 names.add(mark)
                 name_bytes[0] += len(key)
                 if len(names) > _MAX_NAMES or name_bytes[0] > _MAX_NAME_BYTES:
-                    raise _Refused(f"too large to open here (one part uses over {_MAX_NAMES:,} "
-                                   "different names)", "too_large")
+                    raise _Refused(f"too large to open here (one part uses too many different "
+                                   f"names (over {_MAX_NAMES:,}, or over 1 MB of them))",
+                                   "too_large")
+                if len(key) > _MAX_NAME_LENGTH:
+                    raise _Refused(f"too large to open here (a name or namespace of over "
+                                   f"{_MAX_NAME_LENGTH:,} characters)", "too_large")
+                # A prefixed name is ``uri local prefix``; the tree builder keeps ``uri local``.
+                if key.count(" ") == 2:
+                    key = key.rpartition(" ")[0]
+                    mark = hash(key)
+                if key[:1] == "\0" or mark in kept_names:
+                    return
+                kept_names.add(mark)
                 add(_TEXT, 2 * len(key) * _width(key) + _NAME_BYTES)
 
         def start(tag, attrs):
             if run[0]:
                 flush()
-            local = tag.rpartition(" ")[2]
+            local = _local(tag)
             named(tag)
             container = child(attrs)
             parent = stack[-1] if stack else None
@@ -566,8 +612,13 @@ class _Inspection:
                         and any(" " not in key and key not in _TRANSIENT_ROW_KEYS
                                 for key in attrs)):
                     add(_ATTRIBUTES, len(attrs) - _KEPT_ROW_ATTRIBUTES)
+                if local == "row" and any(" " not in key and key not in _TRANSIENT_ROW_KEYS
+                                          for key in attrs):
+                    self.kept[name] += 1
                 if not hold(len(attrs)):
                     add(_ATTRIBUTES, len(attrs))
+                else:
+                    self.held[name] += len(attrs)
                 # An attribute's value is text, held at its decoded width; the widest
                 # value's width is taken for all of a tag's, which can only charge more.
                 values = "".join(attrs.values())
@@ -586,7 +637,7 @@ class _Inspection:
             # picture; each of them costs an entry, which bounds what is kept here.
             if local in ("tablePart", "chart", "blip"):
                 for key, value in attrs.items():
-                    if key in _PLAIN_REL_KEYS or key.rpartition(" ")[0] in _REL_NAMESPACES:
+                    if key in _PLAIN_REL_KEYS or _namespace(key) in _REL_NAMESPACES:
                         self.references[(name, local, value)] += 1
 
         def unnamed(*_args):
@@ -597,12 +648,22 @@ class _Inspection:
                 add(_ELEMENTS, 1)
 
         def namespace(prefix, uri):
+            # expat reports ``xmlns=""`` as (None, None).
+            prefix, uri = prefix or "", uri or ""
             last[0] = parser.CurrentByteIndex
+            if len(uri) > _MAX_NAME_LENGTH:
+                raise _Refused(f"too large to open here (a name or namespace of over "
+                               f"{_MAX_NAME_LENGTH:,} characters)", "too_large")
+            # expat keeps every distinct prefix for the whole member, as it keeps a name; no
+            # name begins with a NUL, and the tree builder keeps no prefix.
+            named("\0" + prefix)
             if not hold(1):
                 add(_ATTRIBUTES, 1)
+            else:
+                self.held[name] += 1
             # lxml keeps every declaration with a copy of its namespace: 1,500 tags of 20
             # declarations of URIs up to 20 KB cost 54 MB more than charged without it.
-            add(_TEXT, len(uri) * _width(uri) + len(prefix or ""))
+            add(_TEXT, len(uri) * _width(uri) + len(prefix))
 
         def characters(data):
             # A piece of text: the tree builder keeps it apart until the next tag, and the
@@ -786,7 +847,13 @@ def _inspect(zf: zipfile.ZipFile, mode: str, max_cells: int, max_unpacked: int) 
     whole = {name: times - streamed[name] for name, times in reads.items()}
     counts[_TEXT] += _NODE_BYTES * sum(inspection.nodes.get(name, 0) * times
                                        for name, times in whole.items())
+    # A row or text read whole is freed row by row only in a sheet; lxml keeps its
+    # attributes in every other part (200 rows of 19,600 attributes in the style sheet:
+    # 980 MB for a 208 KB file).
+    counts[_ATTRIBUTES] += sum(inspection.held.get(name, 0) * times
+                               for name, times in whole.items())
     counts.append(sum(sizes[name] * times for name, times in whole.items()))
+    counts.append(sum(inspection.kept.get(name, 0) * times for name, times in streamed.items()))
     total = _Counts(*counts)
     inspection.check(total)
     _refuse_unpacked(sum(sizes.values()) + sum(sizes[name] * (times - 1)

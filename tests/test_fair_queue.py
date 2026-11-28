@@ -746,3 +746,297 @@ def test_an_unhashable_group_is_refused_before_the_queue_is_touched(busy):
     assert q.metrics()["running"] == 0
     with q.slot("b", deadline_s=0.0):
         pass
+
+
+# ---- admit: a condition of the resource's own ---------------------------------------------
+
+def test_admit_holds_waiters_until_memory_frees():
+    """``admit`` refuses a second caller while "memory" is short; nobody leaves the queue,
+    the memory frees outside it, and the waiter is let in on its next poll tick. MUTATION:
+    ignore ``admit`` on the poll tick - red (the waiter times out)."""
+    room = [1]
+    q = ResourceQueue("memory", slots=8, admit=lambda running: running < room[0])
+    first = q.lease("alice")
+    out = []
+    t = _waiter(q, "bob", out, "bob", deadline_s=5.0)
+    assert _wait_until(lambda: q.metrics()["waiting"] == 1)
+    time.sleep(0.1)
+    assert out == [] and q.metrics()["running"] == 1
+    room[0] = 2
+    t.join(5)
+    assert out == ["bob"]
+    first.release()
+    assert q.metrics()["running"] == 0
+
+
+def test_admit_is_asked_with_the_running_count_and_fails_closed():
+    """It is asked with the running count; an exception in it admits nobody, so the caller
+    times out busy instead of passing a broken check. MUTATION: count an exception as room
+    - red."""
+    seen = []
+
+    def admit(running):
+        seen.append(running)
+        if running >= 1:
+            raise RuntimeError("no memory reading")
+        return True
+
+    q = ResourceQueue("broken", slots=8, admit=admit)
+    with q.slot("alice"):
+        with pytest.raises(QueueBusy) as busy:
+            q.lease("bob", deadline_s=0.2, poll_s=0.01)
+    assert busy.value.reason == "timeout"
+    assert seen[0] == 0 and 1 in seen
+
+
+def test_admit_only_lets_the_head_in():
+    """Room that frees outside the queue goes to the head of the fair order, never to a
+    caller behind it: alice waits first, so she is let in before bob, and bob only once
+    there is room for one more."""
+    room = [1]
+    q = ResourceQueue("head", slots=8, max_waiting=4, admit=lambda running: running < room[0])
+    holder = q.lease("carol")
+    granted, leases = [], []
+
+    def wait(key):
+        leases.append(q.lease(key, poll_s=0.01, deadline_s=5.0))
+        granted.append(key)
+
+    threads = []
+    for key in ("alice", "bob"):
+        before = q.metrics()["waiting"]
+        threads.append(threading.Thread(target=wait, args=(key,), daemon=True))
+        threads[-1].start()
+        assert _wait_until(lambda: q.metrics()["waiting"] == before + 1)
+    room[0] = 2
+    assert _wait_until(lambda: granted == ["alice"])
+    time.sleep(0.1)
+    assert granted == ["alice"]
+    room[0] = 3
+    for t in threads:
+        t.join(5)
+    assert granted == ["alice", "bob"]
+    for lease in (holder, *leases):
+        lease.release()
+
+
+def test_admit_is_part_of_the_registration():
+    """compared by identity: one module-level function registers the same queue again."""
+    def admit(running):
+        return True
+
+    q = fair_queue.resource_queue("admitted", slots=2, admit=admit)
+    assert fair_queue.resource_queue("admitted", slots=2, admit=admit) is q
+    with pytest.raises(ValueError, match="admit"):
+        fair_queue.resource_queue("admitted", slots=2, admit=lambda running: True)
+    with pytest.raises(ValueError, match="admit"):
+        fair_queue.resource_queue("admitted", slots=2)
+
+
+# ---- lease: a slot an object holds ----------------------------------------------------------
+
+def test_a_lease_is_released_from_another_thread():
+    """A streamed workbook's lease is released by a finalizer, in whatever thread the
+    garbage collector runs. The opening thread must still be able to take a slot of the same
+    queue afterwards. MUTATION: record the lease in the taking thread's held set (as a slot
+    is) - red."""
+    q = ResourceQueue("leased", slots=2)
+    lease = q.lease("alice")
+    t = threading.Thread(target=lease.release)
+    t.start()
+    t.join(5)
+    assert lease.released and q.metrics()["running"] == 0
+    with q.slot("alice"):
+        pass
+    # And a thread may hold a lease and a slot of the same queue at once: the object holds
+    # the lease, not the thread.
+    second = q.lease("alice")
+    with q.slot("alice"):
+        assert q.metrics()["running"] == 2
+    second.release()
+
+
+def test_a_lease_released_twice_counts_once():
+    q = ResourceQueue("twice", slots=1)
+    lease = q.lease("alice")
+    lease.release()
+    lease.release()
+    metrics = q.metrics()
+    assert metrics["running"] == 0 and metrics["served"] == 1
+    with q.lease("bob") as held:
+        assert q.metrics()["running"] == 1 and not held.released
+    assert held.released and q.metrics()["running"] == 0
+
+
+def test_a_lease_waits_and_refuses_like_a_slot():
+    q = ResourceQueue("one", slots=1, max_waiting=0)
+    held = q.lease("alice")
+    with pytest.raises(QueueBusy) as busy:
+        q.lease("bob")
+    assert busy.value.reason == "full"
+    held.release()
+    assert q.lease("bob").released is False
+
+
+# ---- fuzz: the admission gate, step by step --------------------------------------------------
+
+def _gate_schedule(rng, steps):
+    keys = ["a", "b", "c", "d"]
+    for _ in range(steps):
+        roll = rng.random()
+        if roll < 0.45:
+            yield ("arrive", rng.choice(keys))
+        elif roll < 0.65:
+            yield ("release", rng.random())
+        elif roll < 0.75:
+            yield ("give_up", rng.random())
+        elif roll < 0.9:
+            yield ("memory", rng.randint(0, 6))
+        else:
+            yield ("tick",)
+
+
+def _run_gate(seed, steps=200):
+    """One seeded schedule on the queue's own steps (`_enter`, `_tick`, `_leave`,
+    `_release`) with a fake clock, checked at every grant: the running count never passes
+    what ``admit`` allowed, FIFO within a key, round robin across keys, a lease released twice
+    counts once, and at the end every ticket was granted or left, with nothing waiting while
+    there is room."""
+    import random
+    from collections import defaultdict, deque
+    rng = random.Random(seed)
+    now = [0.0]
+    limit = [rng.randint(1, 4)]
+    q = ResourceQueue("gate", slots=5, max_waiting=8, max_waiting_per_key=3,
+                      admit=lambda running: running < limit[0], clock=lambda: now[0])
+    grants = []                    # (key, arrival number), in the order they were granted
+    waiting = []                   # (ticket, arrival number)
+    held = []                      # leases
+    arrivals = 0
+    # The grants from the fair order, in the true order the queue made them (recorded where
+    # a slot starts), and each waiting ticket's span over them: how many had been made when
+    # it began to wait and the index of its own grant (or how many when it left).
+    order_grants = []
+    unassigned = defaultdict(deque)
+    lifetimes = []
+    began = {}
+    fast = [False]
+    real_start = q._start
+
+    def start(share):
+        # Asked under the lock, before the grant: the condition must hold for this one.
+        assert q._running < q.slots and q._running < limit[0], (seed, q._running, limit[0])
+        if not fast[0]:
+            unassigned[share[0]].append(len(order_grants))
+            order_grants.append(share[0])
+        real_start(share)
+
+    q._start = start
+
+    def collect():
+        for ticket, number in list(waiting):
+            if ticket.granted:
+                waiting.remove((ticket, number))
+                grants.append((ticket.key, number))
+                lifetimes.append((ticket.key, began.pop(id(ticket)),
+                                  unassigned[ticket.key].popleft()))
+                held.append(fair_queue.Lease(q, ticket.key, None, ticket.granted_at))
+
+    for event in _gate_schedule(rng, steps):
+        now[0] += 0.01
+        with q._cond:
+            if event[0] == "arrive":
+                arrivals += 1
+                fast[0] = True
+                try:
+                    ticket, _ = q._enter(event[1], (event[1], None))
+                except QueueBusy:
+                    continue
+                finally:
+                    fast[0] = False
+                if ticket is None:
+                    grants.append((event[1], arrivals))
+                    held.append(fair_queue.Lease(q, event[1], None, now[0]))
+                else:
+                    waiting.append((ticket, arrivals))
+                    began[id(ticket)] = len(order_grants)
+            elif event[0] == "memory":
+                limit[0] = event[1]
+            elif event[0] == "tick" and waiting:
+                q._tick(waiting[0][0])
+            elif event[0] == "give_up" and waiting:
+                ticket, number = waiting[int(event[1] * len(waiting))]
+                # Taken before it leaves: leaving lets the ones behind it in at once.
+                left_at = len(order_grants)
+                if q._leave(ticket):
+                    collect()
+                else:
+                    waiting.remove((ticket, number))
+                    lifetimes.append((ticket.key, began.pop(id(ticket)), left_at))
+        if event[0] == "release" and held:
+            lease = held[int(event[1] * len(held))]
+            lease.release()
+            lease.release()
+            held.remove(lease)
+        with q._cond:
+            collect()
+            assert q._running == len(held), (seed, q._running, len(held))
+    # The end: memory frees, everyone is let in or still waits for a slot.
+    limit[0] = 99
+    with q._cond:
+        if waiting:
+            q._tick(waiting[0][0])
+        collect()
+    while held:
+        held.pop().release()
+        with q._cond:
+            collect()
+    assert not waiting and not q._order, (seed, len(waiting))
+    # FIFO within a key: a key's grants follow its arrival order.
+    for key in "abcd":
+        numbers = [number for k, number in grants if k == key]
+        assert numbers == sorted(numbers), (seed, key, numbers)
+    # Round robin: between two grants of one key from the order, no other key that waited
+    # through both went without a grant of its own.
+    for key in "abcd":
+        mine = [i for i, k in enumerate(order_grants) if k == key]
+        for first, second in zip(mine, mine[1:]):
+            served = set(order_grants[first + 1:second])
+            for other, start_at, stop_at in lifetimes:
+                assert not (other != key and other not in served and start_at <= first
+                            and stop_at > second), (seed, key, first, second, other)
+    return grants
+
+
+def test_fuzz_the_admission_gate():
+    """200 seeded schedules in the suite; VAF_FUZZ_DRAWS raises the count. MUTATION: drop
+    ``admit`` from ``_has_room`` - red (a grant passes the limit)."""
+    import os
+    draws = int(os.environ.get("VAF_FUZZ_DRAWS", "0")) or 200
+    for seed in range(draws):
+        _run_gate(514_000 + seed)
+
+
+def test_the_gate_takes_turns_across_keys():
+    """Round robin across keys through the admitted steps: with one place, a key never gets
+    a second turn while another key waits."""
+    now = [0.0]
+    limit = [1]
+    q = ResourceQueue("turns", slots=4, max_waiting=8,
+                      admit=lambda running: running < limit[0], clock=lambda: now[0])
+    order = []
+    with q._cond:
+        first, _ = q._enter("a", ("a", None))
+        tickets = [q._enter(key, (key, None))[0] for key in ("a", "a", "b", "b", "c")]
+    assert first is None
+    lease = fair_queue.Lease(q, "a", None, 0.0)
+    for _ in tickets:
+        lease.release()
+        with q._cond:
+            granted = [t for t in tickets if t.granted and t not in order]
+        assert len(granted) == 1
+        order.append(granted[0])
+        lease = fair_queue.Lease(q, granted[0].key, None, granted[0].granted_at)
+    lease.release()
+    # The fast-path grant is no turn in the order: a's first waiter arrived first.
+    assert [t.key for t in order] == ["a", "b", "c", "a", "b"]

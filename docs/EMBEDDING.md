@@ -2247,8 +2247,9 @@ documented in [docs/agents/VOICE_AGENT.md](agents/VOICE_AGENT.md).
 One model in one process, one speech container, one licence: when several people
 want it at once, somebody waits. `vaf.ResourceQueue` makes that wait fair and
 visible. It is the queue VAF's own speech lanes wait in, and so do the browser agent's
-runs on one Chromium (`browser:<container>`) and the document preview in front of
-Gotenberg (`gotenberg`).
+runs on one Chromium (`browser:<container>`), the document preview in front of
+Gotenberg (`gotenberg`) and every workbook load (`workbook`, see "Reading and editing a
+workbook").
 
 ```python
 import vaf
@@ -2306,6 +2307,25 @@ def answer(user_scope, prompt, show_place):
   dict) raises `TypeError`. A group on a queue without `one_key_at_a_time` raises
   `ValueError`, because nothing there would honour it. Both are refused before the
   queue changes, so a refused call costs nobody a slot.
+- **A condition of your own: `admit`.** `vaf.ResourceQueue(name, ..., admit=fn)` (and the
+  same keyword on `vaf.resource_queue`) adds `fn(running) -> bool` to the slot count: may
+  one more start now, with `running` callers in? Use it when the scarce thing is memory or
+  a licence server's own count rather than a number you can fix. It is asked under the
+  queue's lock whenever a caller could be let in, and again on every poll tick of a waiter,
+  so room that frees outside the queue (memory released by another program) is noticed
+  without anyone leaving the queue. Only the head of the fair order is let in. An exception
+  in it counts as no room: waiters then time out `busy`, never slip past a broken check.
+  Keep it cheap, it runs under the lock. VAF's `workbook` queue admits by free memory this
+  way.
+- **A slot an object holds: `lease`.** `queue.lease(key, *, deadline_s=None,
+  cancelled=None, on_wait=None, poll_s=0.25, group=None)` takes the same admission as
+  `slot()` and returns a lease object instead of a `with` block, for a holder that
+  outlives the call that took it (a session, a stream your caller reads later).
+  `lease.release()` gives the slot back once; a second call, from any thread, a finalizer's
+  included, does nothing, and `lease.released` says whether it has been. It is also a
+  context manager. The rule against a second slot of the same queue in one thread does not
+  apply, because the object holds the slot: you avoid waiting on your own lease. VAF's
+  streamed workbook holds one until it is closed.
 - **`slot(key, *, deadline_s=None, cancelled=None, on_wait=None, poll_s=0.25,
   group=None)`.** The key is canonical: no key and the local admin's scope are one
   bucket. That makes "no key" one person: a lane that serves many people (a bridge, a
@@ -2326,7 +2346,8 @@ def answer(user_scope, prompt, show_place):
   Slots of different queues nest.
 - **One queue per name.** `vaf.resource_queue(name, ...)` creates the queue on first
   use and hands the same one out after. A second call with other numbers (`slots`,
-  `max_waiting`, `max_waiting_per_key`, `listed`, `one_key_at_a_time`) raises
+  `max_waiting`, `max_waiting_per_key`, `listed`, `one_key_at_a_time`, and `admit`,
+  compared by identity, so register one module-level function) raises
   `ValueError`: returning the existing queue would silently drop the limits one of the
   two callers relies on, a per-person share above all. Create a queue in one place and
   ask for it with the same numbers.
@@ -3418,7 +3439,9 @@ Stable public surface (safe to build on):
   `forget` and `clear`. The `max_keys` default may be tuned.
 - `vaf.ResourceQueue` / `vaf.QueueBusy` / `vaf.WaitInfo` / `vaf.resource_queue` /
   `vaf.queue_metrics` - the fair queue: `slot()`'s arguments and its rule that only a
-  waiting caller is cancelled, `max_waiting`, `max_waiting_per_key` and `listed`, the three refusal
+  waiting caller is cancelled, `max_waiting`, `max_waiting_per_key` and `listed`, `admit`
+  (asked with the running count, again on every poll tick, an exception meaning no room)
+  and `lease()` (the same admission, released once from any thread), the three refusal
   reasons and `own_share`, the `WaitInfo` fields and
   the metric names. The ETA formula and the 15-minute window may be tuned.
 - `vaf.user_jail` - turning a declared identity into a file boundary by hand. Prefer the

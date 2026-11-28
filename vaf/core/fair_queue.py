@@ -15,7 +15,11 @@ Three pieces, stdlib only, exported on the facade (``vaf.ResourceQueue`` and fri
   resource's slots for the length of a blocking call. A free slot with nobody waiting is
   granted at once (the fast path); otherwise the caller waits in fair order, is told its
   place (:class:`WaitInfo`), and leaves with :class:`QueueBusy` when the queue is full,
-  its deadline passes, or its ``cancelled()`` turns true.
+  its deadline passes, or its ``cancelled()`` turns true. Two extensions: ``admit(running)``
+  adds a condition of the resource's own to the slot count (free memory), asked again on
+  every poll tick of a waiter; and ``queue.lease(key)`` takes the same admission as a
+  :class:`Lease` object that holds the slot across calls and is released once, from any
+  thread, instead of a ``with`` block.
 - :func:`resource_queue` / :func:`queue_metrics`: one queue per resource name per
   process (a second registration with other numbers is an error, never a silent change
   of the limits the first one declared), and its numbers (length, wait and service time, refusals) for the health
@@ -92,6 +96,11 @@ Named boundaries, each with the measurement that supports it:
   login session, while a clean-start run runs alone, because its start clears the jar
   under every other run. The preview upload awaits inline in its socket's loop, as it
   did around the HTTP call, so a disconnect does not cancel it; the 15 s wait bounds it.
+- Excel workbooks open in a worker process each (vaf/core/workbook_pool.py), admitted in
+  ``workbook``: eight slots, 12 waiting, 3 of them per person, a 15 s wait, and an
+  ``admit`` that holds the memory reservation of every running worker (the shared rule in
+  vaf/core/memory_admission.py). A streamed workbook keeps its worker, and so its slot, in
+  a ``lease`` until it is closed. The callers pass the person's scope as ``queue_key``.
 - The browser pool start never waits (admit, or fall back to the shared container);
   sandbox environments are per-person containers; admin jobs (repair, backup, update)
   refuse a second job, which is correct for them; mail and calendar sync run in the
@@ -392,11 +401,18 @@ class ResourceQueue:
     callers of one key share the slots only when they also name the same group, and a
     caller of another group waits like a caller of another key. A fresh ``object()``
     as the group makes a caller run alone. The key stays the person for fairness and
-    for the per-person share; the group only decides who may run side by side."""
+    for the per-person share; the group only decides who may run side by side.
+
+    ``admit(running) -> bool`` adds a condition of the resource's own to the slot count:
+    may one more start now, with ``running`` callers in? It is asked under the queue's lock
+    whenever a caller could be let in, and again on every poll tick of a waiter, so room
+    that frees outside the queue (memory) is noticed; only the head of the fair order is
+    let in. An exception in it counts as no room, so waiters then time out busy."""
 
     def __init__(self, name: str, *, slots: Optional[int] = 1, max_waiting: int = 12,
                  max_waiting_per_key: Optional[int] = None,
                  one_key_at_a_time: bool = False,
+                 admit: Optional[Callable[[int], bool]] = None,
                  clock: Callable[[], float] = time.monotonic) -> None:
         if slots is not None and slots < 1:
             raise ValueError("slots must be at least 1, or None for unbounded")
@@ -406,6 +422,7 @@ class ResourceQueue:
         self.max_waiting_per_key = (None if max_waiting_per_key is None
                                     else max(0, int(max_waiting_per_key)))
         self.one_key_at_a_time = bool(one_key_at_a_time)
+        self.admit = admit
         self._clock = clock
         # Set by the registry (resource_queue): whether queue_metrics() reports it.
         self.listed = True
@@ -421,7 +438,15 @@ class ResourceQueue:
     # ── internals (caller holds the condition) ──────────────────────────────
 
     def _has_room(self) -> bool:
-        return self.slots is None or self._running < self.slots
+        if self.slots is not None and self._running >= self.slots:
+            return False
+        if self.admit is None:
+            return True
+        try:
+            return bool(self.admit(self._running))
+        except Exception:
+            # Fail closed: a broken condition admits nobody, and the waiters time out busy.
+            return False
 
     def _fits(self, share: Tuple[str, Any]) -> bool:
         """Whether a caller of this (key, group) may run beside the running ones."""
@@ -477,6 +502,44 @@ class ResourceQueue:
         return QueueBusy(self.name, reason, position=position, waited_s=waited,
                          eta_s=self._eta(position), own_share=own_share)
 
+    def _enter(self, key: str, share: Tuple[str, Any]) -> Tuple[Optional[_Ticket], float]:
+        """A new caller, and the time: no ticket when it is admitted at once (the fast
+        path), its ticket in the fair order when it waits; QueueBusy when the queue is full
+        for it."""
+        now = self._clock()
+        if self._has_room() and not self._order and self._fits(share):
+            self._start(share)
+            self._waits.append((now, 0.0))
+            return None, now
+        # The person's own share first: one account with many tabs fills its share,
+        # never the whole queue, so everybody else is still admitted.
+        if (self.max_waiting_per_key is not None
+                and self._order.waiting_for(key) >= self.max_waiting_per_key):
+            raise self._refuse("full", self._order.waiting_for(key) + 1, 0.0,
+                               own_share=True)
+        if len(self._order) >= self.max_waiting:
+            raise self._refuse("full", len(self._order) + 1, 0.0)
+        ticket = _Ticket(key, now, share)
+        self._order.push(key, ticket)
+        return ticket, now
+
+    def _tick(self, ticket: _Ticket) -> None:
+        """A waiter's poll tick: with ``admit``, room the queue does not see free up
+        (memory) is asked for again. Only the head of the fair order can be granted."""
+        if not ticket.granted and self.admit is not None:
+            self._grant_waiting()
+
+    def _leave(self, ticket: _Ticket) -> bool:
+        """A waiter gives up (timeout, cancel, failure): its ticket leaves the order and the
+        ones behind it move up. True when it was granted in that instant."""
+        if ticket.granted:
+            return True
+        self._order.remove(ticket)
+        # A head that did not fit may have held back a caller behind it that does
+        # (one_key_at_a_time); without it, this only wakes.
+        self._grant_waiting()
+        return False
+
     def _release(self, granted_at: float, share: Tuple[str, Any]) -> None:
         with self._cond:
             now = self._clock()
@@ -519,32 +582,42 @@ class ResourceQueue:
         return _Slot(self, _canonical_key(key), group, deadline_s, cancelled, on_wait,
                      poll_s)
 
+    def lease(self, key: Any = None, *, deadline_s: Optional[float] = None,
+              cancelled: Optional[Callable[[], bool]] = None,
+              on_wait: Optional[Callable[[WaitInfo], None]] = None,
+              poll_s: float = 0.25, group: Any = None) -> "Lease":
+        """The same admission as `slot`, held by the returned `Lease` instead of a ``with``
+        block: for a holder that outlives the call that took it (a streamed workbook whose
+        worker serves later calls). ``Lease.release()`` gives the slot back, once, from any
+        thread, a finalizer's included. The per-thread rule against a second slot of the
+        same queue does not apply, because the object holds the slot, not the thread: the
+        caller avoids waiting on its own lease. Raises `QueueBusy` like `slot`."""
+        self._check_group(group)
+        key = _canonical_key(key)
+        granted_at = self._acquire(key, group, deadline_s, cancelled, on_wait, poll_s,
+                                   per_thread=False)
+        return Lease(self, key, group, granted_at)
+
     def _acquire(self, key: str, group: Any, deadline_s: Optional[float],
                  cancelled: Optional[Callable[[], bool]],
-                 on_wait: Optional[Callable[[WaitInfo], None]], poll_s: float) -> float:
-        held = getattr(_held, "names", None)
-        if held is None:
-            held = _held.names = set()
-        if id(self) in held:
-            raise RuntimeError(f"this thread already holds a slot of the {self.name!r} queue")
+                 on_wait: Optional[Callable[[WaitInfo], None]], poll_s: float,
+                 per_thread: bool = True) -> float:
+        if per_thread:
+            held = getattr(_held, "names", None)
+            if held is None:
+                held = _held.names = set()
+            if id(self) in held:
+                raise RuntimeError(
+                    f"this thread already holds a slot of the {self.name!r} queue")
+        else:
+            # A lease: the object holds the slot, so no thread's set records it.
+            held = set()
         share = (key, group)
         with self._cond:
-            now = self._clock()
-            if self._has_room() and not self._order and self._fits(share):
-                self._start(share)
-                self._waits.append((now, 0.0))
+            ticket, now = self._enter(key, share)
+            if ticket is None:
                 held.add(id(self))
                 return now
-            # The person's own share first: one account with many tabs fills its share,
-            # never the whole queue, so everybody else is still admitted.
-            if (self.max_waiting_per_key is not None
-                    and self._order.waiting_for(key) >= self.max_waiting_per_key):
-                raise self._refuse("full", self._order.waiting_for(key) + 1, 0.0,
-                                   own_share=True)
-            if len(self._order) >= self.max_waiting:
-                raise self._refuse("full", len(self._order) + 1, 0.0)
-            ticket = _Ticket(key, now, share)
-            self._order.push(key, ticket)
         last_position: Optional[int] = None
         try:
             while True:
@@ -567,6 +640,7 @@ class ResourceQueue:
                                                self._clock() - ticket.enqueued)
                     break
                 with self._cond:
+                    self._tick(ticket)
                     if not ticket.granted:
                         step = poll_s
                         if deadline_s is not None:
@@ -576,12 +650,7 @@ class ResourceQueue:
             # The one place a waiter leaves: a refusal (timeout, cancelled) or anything
             # unexpected takes the ticket out, and the ones behind it move up.
             with self._cond:
-                granted = ticket.granted
-                if not granted:
-                    self._order.remove(ticket)
-                    # A head that did not fit may have held back a caller behind
-                    # it that does (one_key_at_a_time); without it, this only wakes.
-                    self._grant_waiting()
+                granted = self._leave(ticket)
             if granted:
                 # Granted in the instant this thread failed: hand the slot on.
                 self._release(ticket.granted_at, ticket.share)
@@ -652,6 +721,34 @@ class _Slot:
             self._granted_at = None
 
 
+class Lease:
+    """One slot of a `ResourceQueue`, held by this object until `release()` (see
+    `ResourceQueue.lease`). Usable as a context manager as well."""
+
+    def __init__(self, queue: ResourceQueue, key: str, group: Any, granted_at: float) -> None:
+        self._queue = queue
+        self._share = (key, group)
+        self._granted_at: Optional[float] = granted_at
+        self._lock = threading.Lock()
+
+    @property
+    def released(self) -> bool:
+        return self._granted_at is None
+
+    def release(self) -> None:
+        """Give the slot back; a second call, from any thread, does nothing."""
+        with self._lock:
+            granted_at, self._granted_at = self._granted_at, None
+        if granted_at is not None:
+            self._queue._release(granted_at, self._share)
+
+    def __enter__(self) -> "Lease":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.release()
+
+
 def _call_quietly(fn: Optional[Callable[[WaitInfo], None]], info: WaitInfo) -> None:
     if fn is None:
         return
@@ -674,7 +771,8 @@ _registry_lock = threading.Lock()
 
 def resource_queue(name: str, *, slots: Optional[int] = 1, max_waiting: int = 12,
                    max_waiting_per_key: Optional[int] = None,
-                   listed: bool = True, one_key_at_a_time: bool = False) -> ResourceQueue:
+                   listed: bool = True, one_key_at_a_time: bool = False,
+                   admit: Optional[Callable[[int], bool]] = None) -> ResourceQueue:
     """The process-wide queue for ``name``, created on first use. A later call must ask
     for the same numbers: one with others raises ValueError, because handing back the
     existing queue would silently drop the limits one of the two callers relies on (a
@@ -684,25 +782,26 @@ def resource_queue(name: str, *, slots: Optional[int] = 1, max_waiting: int = 12
     one person can ever wait in (a per-user instance whose name is derived from that
     person's scope), which has no numbers across people worth a health row, and whose
     name must not reach a numbers payload. It is one of the registration's numbers, and so
-    is ``one_key_at_a_time`` (see :class:`ResourceQueue`)."""
+    are ``one_key_at_a_time`` and ``admit`` (see :class:`ResourceQueue`), the latter
+    compared by identity: register it as one module-level function."""
     wanted = (slots, max(0, int(max_waiting)),
               None if max_waiting_per_key is None else max(0, int(max_waiting_per_key)),
-              bool(listed), bool(one_key_at_a_time))
+              bool(listed), bool(one_key_at_a_time), admit)
     with _registry_lock:
         queue = _registry.get(name)
         if queue is None:
             queue = ResourceQueue(name, slots=slots, max_waiting=max_waiting,
                                   max_waiting_per_key=max_waiting_per_key,
-                                  one_key_at_a_time=one_key_at_a_time)
+                                  one_key_at_a_time=one_key_at_a_time, admit=admit)
             queue.listed = bool(listed)
             return _registry.setdefault(name, queue)
         held = (queue.slots, queue.max_waiting, queue.max_waiting_per_key, queue.listed,
-                queue.one_key_at_a_time)
-        if held != wanted:
+                queue.one_key_at_a_time, queue.admit)
+        if held[:5] != wanted[:5] or held[5] is not wanted[5]:
             raise ValueError(
                 f"the queue {name!r} exists with slots, max_waiting, max_waiting_per_key, "
-                f"listed, one_key_at_a_time = {held}; a second registration asked for "
-                f"{wanted}")
+                f"listed, one_key_at_a_time, admit = {held}; a second registration asked "
+                f"for {wanted}")
         return queue
 
 

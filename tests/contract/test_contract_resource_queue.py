@@ -181,3 +181,41 @@ def test_a_stranger_serves_one_tenant_at_a_time():
     for t in (firsts[1], *later):
         t.join(5)
     assert order == ["alice-1", "alice-2", "bob-1", "alice-3"]
+
+
+def test_the_admit_and_lease_signatures():
+    """``admit`` on the constructor and the registration, ``lease`` beside ``slot`` with the
+    same waiting options (docs/EMBEDDING.md)."""
+    import inspect
+    init = inspect.signature(vaf.ResourceQueue).parameters
+    assert init["admit"].kind is inspect.Parameter.KEYWORD_ONLY and init["admit"].default is None
+    reg = inspect.signature(vaf.resource_queue).parameters
+    assert reg["admit"].kind is inspect.Parameter.KEYWORD_ONLY and reg["admit"].default is None
+    lease = inspect.signature(vaf.ResourceQueue.lease).parameters
+    assert list(lease) == ["self", "key", "deadline_s", "cancelled", "on_wait", "poll_s", "group"]
+
+
+def test_a_stranger_admits_by_free_memory_and_holds_a_lease_across_calls():
+    """A device whose room is memory, not a count: ``admit`` says whether one more fits, a
+    session object holds its place with a ``lease`` across calls, and a finalizer in another
+    thread gives it back once. MUTATION: ignore ``admit`` in the fast path - red."""
+    free = [1]
+    q = vaf.ResourceQueue("one-board", slots=4, admit=lambda running: running < free[0])
+
+    class Session:
+        def __init__(self, who):
+            self.lease = q.lease(who, deadline_s=0.2, poll_s=0.01)
+
+    alice = Session("alice")
+    try:
+        Session("bob")
+    except vaf.QueueBusy as busy:
+        assert busy.reason == "timeout"
+    else:
+        raise AssertionError("bob was let in past the memory")
+    t = threading.Thread(target=alice.lease.release)
+    t.start()
+    t.join(5)
+    alice.lease.release()
+    assert q.metrics()["running"] == 0
+    assert not Session("bob").lease.released

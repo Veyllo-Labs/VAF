@@ -31,10 +31,15 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   to open here" in the document reading guide) is answered with "too large to open here";
   one with content Excel never writes (a document type, another text encoding, a row past
   16,384 cells) with "not a valid Excel file". No entity in the file is expanded. Excel
-  workbooks are now opened in a separate worker process with a hard memory limit (1 GB by
+  workbooks are now opened in a separate worker process with a memory limit (1 GB by
   default) and time limit (60 s). A crafted file that needs more is refused, and VAF keeps
   running. Several workbooks open side by side, as many as free memory allows
-  (`workbook_workers`, `auto`). An old `.xls` file now says to save it as `.xlsx`, and a
+  (`workbook_workers`, `auto`). Opening a workbook takes about 0.2 s longer, and longer for
+  a large one (the document view pays it twice). The limit holds the reading in the worker;
+  a full workbook opened for editing is then loaded once more inside VAF without it, and on
+  macOS the memory limit is a sampled watch, not one the system enforces. When the reader
+  is busy the document view says so and asks to try again, instead of reporting the file
+  unreadable or saving to a copy. An old `.xls` file now says to save it as `.xlsx`, and a
   password-protected workbook says that it is one.
 
 ## [0.1.0a37] - 2026-11-23

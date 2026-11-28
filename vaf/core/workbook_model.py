@@ -754,3 +754,67 @@ def _read_window(openpyxl, data, names, ws, index, theme, palette, date1904, req
                                "Formulas in this window have no value saved in the file; they "
                                "are shown empty and are not calculated here.", ws.title))
     return window, styles, sheet_warnings
+
+
+# ---- what an editor's HTML view of the workbook would lose ------------------------------------
+
+LOSS_REASONS = ("sheet_names", "too_large", "merged_cells", "images_or_charts", "formulas",
+                "numbers", "formatting")
+
+
+def _html_loss_reasons(wb, max_sheets: int, max_rows: int, max_cols: int) -> list:
+    """Reason codes (`LOSS_REASONS`) for what writing ``wb`` back from a view of plain text
+    cells, at most ``max_sheets`` sheets of ``max_rows`` by ``max_cols``, would lose; [] when
+    nothing. A pure function of the loaded workbook, so it runs where the load runs: in the
+    worker."""
+    reasons: list = []
+    if len(wb.sheetnames) > max_sheets:
+        # More sheets than the view shows: lossy whatever they hold. Walking every one of
+        # them stalled the event loop (200 empty sheets: 5.5 s).
+        return ["too_large"]
+    for i, ws in enumerate(wb.worksheets):
+        if ws.title != f"Sheet{i + 1}":
+            reasons.append("sheet_names")
+        if ws.max_row > max_rows or ws.max_column > max_cols:
+            reasons.append("too_large")
+        if ws.merged_cells.ranges:
+            reasons.append("merged_cells")
+        if getattr(ws, "_images", None) or getattr(ws, "_charts", None):
+            reasons.append("images_or_charts")
+        # The used range only: iter_rows makes a cell object for every position it is asked
+        # for, an empty one included (500 x 30 per empty sheet).
+        for row in ws.iter_rows(max_row=min(ws.max_row, max_rows),
+                                max_col=min(ws.max_column, max_cols)):
+            for cell in row:
+                if cell.data_type == "f":
+                    reasons.append("formulas")
+                elif cell.value is not None and not isinstance(cell.value, str):
+                    reasons.append("numbers")
+                if cell.has_style and cell.style_id:
+                    reasons.append("formatting")
+    return sorted(set(reasons))
+
+
+def loss_reasons(path, *, max_sheets: int, max_rows: int, max_cols: int,
+                 max_bytes: int = OFFICE_OPEN_MAX_BYTES,
+                 max_unpacked_bytes: int = XLSX_MAX_UNPACKED_BYTES,
+                 max_cells: int = XLSX_MAX_CELLS, queue_key=None) -> list:
+    """What a view of plain text cells (``max_sheets`` by ``max_rows`` by ``max_cols``)
+    would lose of the workbook at ``path``, as `LOSS_REASONS` codes. The ``read`` load it
+    needs runs in the worker, which answers only the codes, so no openpyxl runs in this
+    process for it. Raises what `read_workbook` raises."""
+    _import_openpyxl()
+    data = _package_bytes(path, max_bytes).getvalue()
+    _refuse_ole2(data)
+    limits = {"max_sheets": int(max_sheets), "max_rows": int(max_rows),
+              "max_cols": int(max_cols)}
+    from vaf.core import workbook_pool
+    if not workbook_pool.isolated():
+        names = _checked_package(data, "read", max_unpacked_bytes, max_cells)
+        wb = _load_workbook(_import_openpyxl(), data, "read", names)
+        try:
+            return _html_loss_reasons(wb, **limits)
+        finally:
+            wb.close()
+    return workbook_pool.loss_reasons(data, limits, max_unpacked_bytes=max_unpacked_bytes,
+                                      max_cells=max_cells, queue_key=queue_key)

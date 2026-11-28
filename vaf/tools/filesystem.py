@@ -1105,29 +1105,32 @@ For semantic analysis across many files, consider librarian_agent instead."""
                 try:
                     from vaf.core.office_package import open_workbook
                     wb = open_workbook(res, mode="stream", queue_key=kwargs.get("user_scope_id"))
+                    try:
                     
-                    content = []
-                    content.append(f"**Sheets:** {', '.join(wb.sheetnames)}\n")
+                        content = []
+                        content.append(f"**Sheets:** {', '.join(wb.sheetnames)}\n")
                     
-                    # Read first 3 sheets
-                    for sheet_name in wb.sheetnames[:3]:
-                        sheet = wb[sheet_name]
-                        content.append(f"\n--- Sheet: {sheet_name} ---")
+                        # Read first 3 sheets
+                        for sheet_name in wb.sheetnames[:3]:
+                            sheet = wb[sheet_name]
+                            content.append(f"\n--- Sheet: {sheet_name} ---")
                         
-                        # Get dimensions
-                        max_row = min(sheet.max_row, 50)
-                        max_col = min(sheet.max_column, 20)
+                            # Get dimensions
+                            max_row = min(sheet.max_row, 50)
+                            max_col = min(sheet.max_column, 20)
                         
-                        # Read data
-                        for row in sheet.iter_rows(min_row=1, max_row=max_row, max_col=max_col, values_only=True):
-                            row_text = " | ".join([str(cell) if cell is not None else "" for cell in row])
-                            if row_text.strip():
-                                content.append(row_text)
+                            # Read data
+                            for row in sheet.iter_rows(min_row=1, max_row=max_row, max_col=max_col, values_only=True):
+                                row_text = " | ".join([str(cell) if cell is not None else "" for cell in row])
+                                if row_text.strip():
+                                    content.append(row_text)
                     
-                    if len(wb.sheetnames) > 3:
-                        content.append(f"\n... ({len(wb.sheetnames) - 3} more sheets not shown)")
-                    # A streamed workbook holds its worker and its admission until closed.
-                    wb.close()
+                        if len(wb.sheetnames) > 3:
+                            content.append(f"\n... ({len(wb.sheetnames) - 3} more sheets not shown)")
+                    finally:
+                        # A streamed workbook holds its worker and its admission until
+                        # closed, a failed read included.
+                        wb.close()
                     
                     full_text = "\n".join(content)
                     # No local cut: _cap_result is the one ceiling, and it names the facts.

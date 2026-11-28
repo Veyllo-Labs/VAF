@@ -651,22 +651,38 @@ longer than 60 s to read)" or "(the reader stopped while opening it)"
 
 **Solution:** The workbook passed the checks above, but reading it in its worker process
 needed more memory or time than the worker may use, or the worker ended without an answer.
-VAF itself kept running. A real workbook this large is rare: save the sheets you need into
+VAF itself kept running. (The limits hold the reading in the worker. For the full workbook a
+caller opens for editing, the same load is then repeated inside VAF without the limit, and
+on macOS the memory limit is a sampled watch rather than one the system enforces; see
+[EXCEL_WORKBOOK.md](EXCEL_WORKBOOK.md#isolation-the-worker-process).) A real workbook this large is rare: save the sheets you need into
 a smaller workbook. An admin can raise `workbook_worker_memory_mb` or
 `workbook_worker_timeout_s` (see [CONFIG_SCHEMA.md](../setup/CONFIG_SCHEMA.md)) if large
 honest files are common here; the numbers in the message are the ones in effect.
 
 **Problem:** "workbook is busy: ..."
 
-**Solution:** As many workbooks are being read as this machine's memory allows (or three
-of yours are already waiting). Try again in a moment; one frees up when a load finishes.
+**Solution:** One of three things, and the message says which:
 
-**Problem:** "the workbook reader could not start here"
+- "no free slot after waiting 15.0 s": as many workbooks are being read as this machine's
+  memory allows. Try again in a moment; one frees up when a load finishes. If nothing else
+  is being read (one person working alone), free memory on the machine itself is below
+  `workbook_min_free_mb` (512 MB by default): no load starts until memory is freed (close
+  other programs), and retrying at once does not help.
+- "requests are already waiting" (at once, without the wait): twelve loads are already
+  waiting for this machine.
+- "of your requests are already waiting": three of yours are; wait for them.
+
+In the document view the same state shows as "the reader is busy"; nothing was saved or
+changed.
+
+**Problem:** "the workbook reader could not start here (restart VAF; ...)"
 
 **Solution:** VAF could not start the worker process that reads workbooks (an unusual
 installation, a packaged build whose program is not a Python, or a reader of another
 version beside VAF's). Restart VAF; if it stays, an admin can set `workbook_workers` to `0`,
-which reads workbooks inside VAF without the memory and time limit.
+which reads workbooks inside VAF without the memory and time limit. Where the deployment
+sets `VAF_WORKBOOK_WORKERS` in the environment, that variable wins over the config file:
+set it to `0` there, or remove it, before restarting.
 
 **Problem:** "an Excel 97-2003 file (.xls), which cannot be opened here; save it as .xlsx"
 

@@ -68,30 +68,50 @@ namespace); only a process boundary bounds the classes nobody has found yet.
   and file, its lxml and defusedxml switches), the bytes are read once and sent, and
   openpyxl's load is deterministic: the same 120,000-row file peaked at 301 MB in the worker
   and at 299 to 300 MB in-process. The cost is time, about 60 % more (that file: 9.7 s
-  against 6.0 s), with the same memory.
+  against 6.0 s), with the same memory. Plainly: the probe in the worker is capped, the load
+  made in the VAF process after it is NOT. It costs what the probe cost, so a file that
+  stays under the cap costs the server up to the cap (60 rows in a foreign namespace, a
+  38 MB file that passed the default cap: +926 MB in the server, 14.3 s). Use `stream` or
+  `read_workbook` where the server must stay flat; both keep all parsing in the worker.
+- The editor's loss report (what saving a workbook from its HTML view would lose, in
+  `web_server.py`) runs in the worker as its own operation (`loss`): the `read` load and
+  the walk over its cells happen there, and only reason codes come back
+  (`vaf.core.workbook_model.loss_reasons`). It is a pure function of the loaded workbook,
+  measured equal to the in-process report on the test corpus.
 
 **The worker.** `sys.executable -I -c <boot>`: a fresh interpreter, not a fork (which would
 copy the server's thread locks) and not `multiprocessing` (whose spawn re-imports the
-server's `__main__`). `-I` keeps the working directory, `PYTHONPATH` and the user site out,
-and the boot code takes the server's `sys.path` from its first input frame. Its environment
+server's `__main__`). `-I` keeps `PYTHONPATH` and the user site out, and the boot code takes
+the server's `sys.path` from its first input frame, every entry made absolute against the
+server's working directory: an empty entry (a server started with `python -c`, a REPL, a
+notebook) would otherwise mean the worker's own directory, imported from before the
+handshake can refuse anything. Its environment
 is an allowlist (`PATH`, the locale, the temporary folder, and on Windows `SYSTEMROOT`,
 `SYSTEMDRIVE`, `WINDIR`, `PATHEXT`) plus openpyxl's two parser switches set to the server's
 own state, so no secret of the server reaches a process that parses hostile bytes. Its
-working directory is the temporary folder, and on POSIX it leads a session of its own. Of
+working directory is one of its own (`vaf-workbook-...` in the temporary folder), empty and
+readable by this account only, removed after it; on POSIX it leads a session of its own.
+Its core-file limit is 0, set before anything is read: a worker ended by its CPU limit
+(SIGXCPU) or an abort would otherwise write a core holding the package bytes and
+everything parsed from them, outside every VAF store, for as long as the host keeps cores
+(measured: 5.5 MB each on a host that pipes cores to systemd-coredump). Of
 VAF it imports exactly `office_package`, `workbook_model`, `excel_numfmt`,
 `docx_native_model` and itself: no config, no log helper, no home folder. A worker serves
 one load and exits, so nothing of one person's workbook stays in a process that serves the
 next. Measured start: 0.23 to 0.26 s and 50 MB; a round trip for a small file 0.20 to
 0.23 s. A spare kept warm is not used: 0.25 s of start against loads of 3 to 7 s, and a
-spare would hold 50 MB while idle.
+spare would hold 50 MB while idle. Every load pays that start once, and the document view opens a
+workbook twice (its loss report and its HTML), so it pays it twice: 0.41 to 0.51 s for a
+tiny file against 0.02 s without the worker, 11.1 to 11.4 s against 7.6 s for a 1.4 MB
+sheet of 60,000 rows.
 
 **The limits.**
 
 | Platform | Memory | CPU and time | Kill |
 |---|---|---|---|
 | Linux | `RLIMIT_DATA` set by the worker at its data size at ready plus the cap; `oom_score_adj` 1000, so the host's OOM killer takes a worker before the server | `RLIMIT_CPU`, the worker's own alarm, the deadline in the server | the process group, `SIGKILL` |
-| macOS | the watchdog in the server (`setrlimit` on data is not enforced there) | `RLIMIT_CPU`, the deadline | the process group |
-| Windows | a job object (`vaf/core/win_job.py`): `ProcessMemoryLimit` at the private bytes at ready plus the cap, set after the handshake and before the bytes go out; kill-on-close; no error-report dialog | the job's per-process time, the deadline | `TerminateJobObject`; the job's handle closing with the server ends it too |
+| macOS | the watchdog in the server: a sampled resident size, not a hard limit of the operating system (`setrlimit` on data is not enforced there) | `RLIMIT_CPU`, the deadline | the process group |
+| Windows | a job object (`vaf/core/win_job.py`): `ProcessMemoryLimit` at the private bytes at ready plus the cap, set after the handshake and before the bytes go out; kill-on-close; no error-report dialog. Behind a venv's `python.exe` launcher the reader is the launcher's child: it is checked with `IsProcessInJob` and put in the job itself, or the worker does not run | the job's per-process time, the deadline | `TerminateJobObject`; the job's handle closing with the server ends it too |
 
 The watchdog runs on every platform: it reads the worker's resident size every 20 ms and
 ends it past its size at ready plus the cap. On Linux and Windows it is the backstop, on
@@ -103,7 +123,12 @@ glibc reserves 64 MB of address space per malloc arena. Data grows with the resi
 1.04 to 1.1 times, and a load over `RLIMIT_DATA` ends in a clean `MemoryError`. lxml
 reports its own out-of-memory as an `XMLSyntaxError` of code 2 ("unknown error"), not as a
 `MemoryError`, and expat as code 1, so a failure is classified by its cause chain: any of
-the three is the memory refusal; every other failure keeps the pre-filter's words.
+the three is the memory refusal; so is, under the data limit, a `SystemError` "error return
+without exception set", which is how a C extension reports an allocation it could not make
+(5 of 24 deeply nested loads in `edit` ended that way); every other failure keeps the
+pre-filter's words. A worker ended by the job's CPU time on Windows is reported as "the
+reader stopped", not as the time refusal: its exit status is not documented as telling
+that end apart, and it is not guessed.
 
 The cap (`workbook_worker_memory_mb`, 1,024 MB) is memory a load may add above the worker's
 ready state, the package bytes included. The pre-filter's own ceilings, measured with
@@ -120,14 +145,20 @@ whole sheet at the stream cap is about 31 s of CPU, served over many requests).
 | "too large to open here (it needs more than 1,024 MB of memory)" | the worker ran out of its cap, or the watchdog ended it there |
 | "too large to open here (it takes longer than 60 s to read)" | a request ran past the timeout, or the worker's CPU limit ended it |
 | "too large to open here (the reader stopped while opening it)" | the worker ended without an answer (a signal, a crash) |
-| "the workbook reader could not start here" (`RuntimeError`) | no worker could start, or its handshake named another reader; never a silent fallback to the server |
-| "the workbook reader answered out of protocol" (`RuntimeError`) | a frame of the worker's was not one; the worker is ended |
-| "workbook is busy: ..." (`vaf.QueueBusy`) | the `workbook` queue did not admit the load in 15 s, or the queue or this person's share of it was full |
+| "the workbook reader could not start here (restart VAF; ...)" (`ReaderUnavailable`, a `RuntimeError`) | no worker could start, or its handshake named another reader; never a silent fallback to the server |
+| "the workbook reader answered out of protocol" (`ReaderUnavailable`) | a frame of the worker's was not one; the worker is ended |
+| "workbook is busy: ..." (`vaf.QueueBusy`) | the `workbook` queue did not admit the load in 15 s ("no free slot after waiting ..., try again shortly"), or at once when 12 already wait or 3 of this person's do |
 
 The numbers in the texts are the ones in effect. A worker's refusal carries a reason from
 `OfficeFileUnreadable.REASONS` and at most 300 printable characters, or the reason's own
-words: a compromised worker can send only bounded data. The server logs one line per
-worker refusal (its kind and how long it took, no file name).
+words. Every frame is bounded (16 MB, a model 64 MB) and a batch of rows holds at most
+1,000 rows, but a frame costs more once parsed than its bytes: an honest model whose 25,000
+cells repeat one 1,200-character shared string costs the server +80 MB as JSON against
++15 MB in-process, and a hostile 64 MB model frame of empty lists cost +1,544 MB before it
+was refused. The worker is a resource boundary, not a privilege boundary: it runs as the
+same account as the server, so a compromised worker gains no rights, and what it can still
+do is make the server parse up to one frame. The server logs one line per worker refusal
+(its kind and how long it took, no file name).
 
 **Admission.** One registration, the `workbook` queue (eight slots, 12 waiting, 3 of them
 per person, a 15 s wait), whose `admit` applies the rule the browser pool uses
@@ -139,8 +170,18 @@ with 45 GB available that is eight, on one with 2.5 GB one. An integer N admits 
 in-process `read` or `edit` load inside its admission, or an open stream. Callers wait in
 fair order: round robin across `queue_key` (the person), first come first served within
 one; a caller without a key is the local admin's bucket. The settings are read on every
-admission, so a change applies to the next load; each has a `VAF_WORKBOOK_*` environment
-override, and `vaf health` lists the queue with the others.
+admission, and the load runs on exactly the settings it was admitted on (the queue's
+`admit` hands them to the lease); each has a `VAF_WORKBOOK_*` environment override. `vaf
+health` lists the queue with the others once a workbook was opened in that process; its
+counts are the queue's own (waiting, served, refused for busy), so memory, time and
+"reader stopped" refusals are not in it, only in the log.
+
+**Named boundary, one person can hold every running slot.** Fairness is among those who
+WAIT: with two slots, two slow loads of one person (17.7 s each) left the next person
+refused after the 15 s wait at place 1, with none of their own requests waiting; on a
+small host `auto` gives one slot. Each request is bounded by the timeout (60 s, a stream's
+worker by four times that in CPU), which bounds the wait. A per-person share of the running
+slots is not built until a host measures the need.
 
 **`workbook_workers` 0** runs every load in the VAF process with the pre-filter as its only
 bound, as before the worker existed. That removes the guarantee: every class above is live

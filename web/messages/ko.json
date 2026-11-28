@@ -3271,6 +3271,8 @@
     "openPending": "버리고 열기",
     "loadFailedTitle": "파일을 불러올 수 없어요",
     "loadFailedBody": "빈 문서로 덮어쓰지 않도록 저장이 잠겨 있어요.",
+    "readerBusyLoad": "지금은 읽기 작업이 몰려 있어서 이 문서를 열 수 없어요. 잠시 후 다시 시도해 주세요.",
+    "readerBusySave": "저장되지 않았어요. 지금은 읽기 작업이 몰려 있어요. 내 변경 내용은 아직 여기 있어요. 잠시 후 다시 시도해 주세요.",
     "loss_too_large": "편집기에 보이는 것보다 많은 행, 열, 시트, 슬라이드",
     "loss_formulas": "수식",
     "loss_numbers": "숫자와 날짜",

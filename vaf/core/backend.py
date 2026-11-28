@@ -730,12 +730,14 @@ class ServerManager:
         Windows-specific: the Job Object the server process is put into (vaf/core/win_job.py).
 
         Deliberate: a job without limits. The hand-built structure this replaces was 128
-        bytes, 16 short of the real JOBOBJECT_EXTENDED_LIMIT_INFORMATION on 64-bit (its I/O
-        counters were 32 bytes instead of 48), so Windows refused the call and its
-        kill-on-close flag never took effect: a model server has always outlived the
-        process that started it, and the next start reuses a healthy one
-        (`_cleanup_orphan_server`). Asking for kill_on_close here would end the server with
-        the first VAF process that exits or drops this manager.
+        bytes on 64-bit Python, 16 short of the real JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        (its I/O counters were 32 bytes instead of 48). SetInformationJobObject refuses a
+        wrong length by its documented check (not measured on Windows), so on 64-bit its
+        kill-on-close flag did not take effect: a model server outlived the process that
+        started it, and the next start reuses a healthy one (`_cleanup_orphan_server`).
+        That is kept. Asking for kill_on_close here would end the server with the first VAF
+        process that exits or drops this manager. 32-bit Python on Windows, where the old
+        structure happened to have the right size, is not supported here.
         """
         try:
             from vaf.core import win_job

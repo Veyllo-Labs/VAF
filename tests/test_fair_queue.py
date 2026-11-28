@@ -1040,3 +1040,65 @@ def test_the_gate_takes_turns_across_keys():
     lease.release()
     # The fast-path grant is no turn in the order: a's first waiter arrived first.
     assert [t.key for t in order] == ["a", "b", "c", "a", "b"]
+
+
+def test_waiters_whose_admit_stays_false_do_not_wake_each_other():
+    """Two waiters, ``admit`` closed: each poll tick that lets nobody in must not wake the
+    other, or they spin (each wake ends the other's wait before ``poll_s``). Bounded: at a
+    10 ms poll over 0.6 s, about 120 admission calls (two waiters, sixty ticks each), not
+    thousands. MUTATION: notify on every tick - red."""
+    calls = [0]
+
+    def admit(running):
+        calls[0] += 1
+        return running < 1
+
+    q = ResourceQueue("closed", slots=8, max_waiting=4, admit=admit)
+    holder = q.lease("carol")
+    calls[0] = 0
+    out = []
+    threads = [_waiter(q, key, out, key, deadline_s=0.6) for key in ("alice", "bob")]
+    for t in threads:
+        t.join(5)
+    holder.release()
+    assert sorted(out) == [("alice", "timeout"), ("bob", "timeout")]
+    assert calls[0] < 400, calls[0]
+
+
+def test_a_lease_keeps_what_admit_answered():
+    """``admit``'s truthy answer reaches the lease it let in, on the fast path and after a
+    wait: a condition deciding on a snapshot hands the snapshot over. MUTATION: keep True
+    instead of the answer - red."""
+    room = [1]
+    seen = []
+
+    def admit(running):
+        if running >= room[0]:
+            return False
+        snapshot = {"cap": 100 + running, "room": room[0]}
+        seen.append(snapshot)
+        return snapshot
+
+    q = ResourceQueue("snap", slots=8, admit=admit)
+    first = q.lease("alice")
+    assert first.admitted == {"cap": 100, "room": 1}
+    later = []
+    t = threading.Thread(target=lambda: later.append(q.lease("bob", poll_s=0.01,
+                                                             deadline_s=5)), daemon=True)
+    t.start()
+    assert _wait_until(lambda: q.metrics()["waiting"] == 1)
+    room[0] = 2
+    t.join(5)
+    assert later[0].admitted == {"cap": 101, "room": 2}
+    plain = ResourceQueue("plain", slots=1).lease("dave")
+    assert plain.admitted is True
+    for lease in (first, later[0], plain):
+        lease.release()
+
+
+def test_a_timeout_says_to_try_again():
+    """Every busy sentence ends with what to do; a model reading it retries instead of giving
+    up. MUTATION: drop the hint from the timeout sentence - red."""
+    busy = QueueBusy("workbook", "timeout", position=1, waited_s=15.0)
+    assert str(busy) == ("workbook is busy: no free slot after waiting 15.0 s at place 1, "
+                         "try again shortly.")

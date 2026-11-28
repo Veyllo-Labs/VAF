@@ -1107,9 +1107,14 @@ are not the bound, because crafted files kept beating every estimate (up to 3.8 
 **Every load runs in an isolated worker process.** You get this by default, with no code
 of your own: the file's bytes (never its path) go to a fresh interpreter (`sys.executable
 -I`, an environment allowlist that carries none of your secrets, its own session), which
-runs the checks and openpyxl under a hard memory limit and a time limit. A file that
-explodes kills only that worker and is refused; your process keeps running and its memory
-stays flat. What you get back per call:
+runs the checks and openpyxl under a memory limit and a time limit (on Linux and Windows
+enforced by the operating system; on macOS a watchdog that samples the worker's resident
+size every 20 ms, not a hard limit). A file that explodes kills only that worker and is
+refused; your process keeps running and its memory stays flat. Every load pays the
+worker's start, about 0.2 s, on top of the load itself. Your `sys.path` is sent to the
+worker with every entry made absolute against your working directory, so a `python -c`
+process or a notebook ("" first on the path) imports in the worker what it imports itself.
+What you get back per call:
 
 - `read_workbook` runs entirely in the worker; the model comes back as data, checked field
   by field. Nothing of the workbook is parsed in your process.
@@ -1125,23 +1130,32 @@ stays flat. What you get back per call:
   `close()` but no `with` block: `contextlib.closing(...)` works with both.
 - `open_workbook(mode="read" | "edit")` returns openpyxl's full workbook. The worker makes
   the same load first, under the limits, on the same bytes; only then is it made in your
-  process (about 60 % more time, the same memory). The limit bounds the load, not what you
-  do with the live workbook afterwards: `ws.iter_rows()` without bounds makes a cell for
-  every position of the used range, and `wb.save()` is yours.
+  process (about 60 % more time, the same memory). Plainly: that first load (the probe) is
+  capped, the load in your process after it is NOT. It costs what the probe cost, up to the
+  cap (a 38 MB file that passed the default cap added 926 MB to the calling process). Where
+  your process must stay flat, use `stream` or `read_workbook`. The limit bounds the load,
+  not what you do with the live workbook afterwards either: `ws.iter_rows()` without bounds
+  makes a cell for every position of the used range, and `wb.save()` is yours.
 
 A load over the limits is `OfficeFileUnreadable` with reason `too_large`: "too large to open
 here (it needs more than 1,024 MB of memory)", "(it takes longer than 60 s to read)", or
 "(the reader stopped while opening it)", with the numbers in effect. A worker that cannot
-start (or that loaded another openpyxl than yours) raises `RuntimeError("the workbook
-reader could not start here")`, never a silent load in your process.
+start (or that loaded another openpyxl than yours), or one that answers out of protocol,
+raises `RuntimeError` ("the workbook reader could not start here ..."), never a silent load
+in your process; the class is `vaf.core.workbook_pool.ReaderUnavailable`, a `RuntimeError`
+that says nothing about the file, so a caller can answer it as "try again" rather than as
+an unreadable file. The worker is a resource boundary, not a privilege boundary: it runs
+as your own account.
 
 **Pass the person as `queue_key`.** Both calls take `queue_key=` (keyword-only): the person
 the load waits for in the `workbook` queue (`vaf.resource_queue`, see "Sharing a scarce
 resource fairly"). Workers run side by side as free memory allows; at capacity a caller
-waits in fair order across keys, and after 15 s, or when 12 wait, or when 3 of this
-person's wait, it gets `vaf.QueueBusy` ("workbook is busy: ..."). No key is the local
-admin's bucket, so a lane that serves many people must pass each one's scope. Do not
-register a queue named `workbook` yourself.
+waits in fair order across keys, and after 15 s it gets `vaf.QueueBusy` ("workbook is busy:
+no free slot after waiting ..., try again shortly"); when 12 already wait, or 3 of this
+person's do, it gets it at once. No key is the local admin's bucket, so a lane that serves
+many people must pass each one's scope. Fairness is among those waiting: one person may hold
+every running slot, each for at most the timeout. Do not register a queue named `workbook`
+yourself.
 
 **Tuning, per process** (there is no per-call memory or time argument): the config keys or
 their environment variables, read on every load, so they work without a config file:

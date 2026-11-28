@@ -134,11 +134,15 @@ def test_a_lossy_workbook_is_saved_to_one_copy_and_then_in_place(tree):
         "budget (bearbeitet).xlsx", "budget.xlsx"]
 
 
-def test_a_workbook_with_many_empty_sheets_is_judged_without_walking_them(tmp_path):
+def test_a_workbook_with_many_empty_sheets_is_judged_without_walking_them(tmp_path,
+                                                                          monkeypatch):
     """The loss report runs on the event loop; it walked 500 x 30 cells of every sheet, empty
     ones included, so 200 empty sheets held every request for seconds. MUTATION: drop the
-    early answer for too many sheets, or walk past the used range again."""
+    early answer for too many sheets, or walk past the used range again. The walk itself is
+    held here, in this process, with the workbook worker off: the worker runs the same
+    function (tests/test_workbook_worker.py holds the two equal)."""
     pytest.importorskip("openpyxl")
+    monkeypatch.setenv("VAF_WORKBOOK_WORKERS", "0")
     import time
 
     import openpyxl

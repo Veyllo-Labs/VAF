@@ -74,6 +74,7 @@ cell for every position of the used range; ``wb.save()`` is the caller's).
 """
 from __future__ import annotations
 
+import math
 import os
 import subprocess
 import sys
@@ -85,13 +86,13 @@ from typing import Callable, Optional
 
 from vaf.core import memory_admission
 from vaf.core.office_package import OfficeFileUnreadable
-from vaf.core.workbook_worker import (FRAME_MAX, IDLE_EXIT, MODEL_FRAME_MAX, ProtocolError,
-                                      ReaderGone, decode_value, parse_message, read_frame,
-                                      write_frame)
+from vaf.core.workbook_worker import (FRAME_MAX, IDLE_EXIT, MODEL_FRAME_MAX, ROWS_PER_FRAME,
+                                      ProtocolError, ReaderGone, decode_value, parse_message,
+                                      read_frame, write_frame)
 
 __all__ = ["DEFAULT_MIN_FREE_MB", "DEFAULT_WORKERS", "DEFAULT_WORKER_MEMORY_MB",
-           "DEFAULT_WORKER_TIMEOUT_S", "WORKBOOK_WAIT_S", "WorkbookStream", "isolated",
-           "open_stream", "probe_then", "read_model"]
+           "DEFAULT_WORKER_TIMEOUT_S", "ReaderUnavailable", "WORKBOOK_WAIT_S", "WorkbookStream",
+           "isolated", "loss_reasons", "open_stream", "probe_then", "read_model"]
 
 # The defaults live here as well as in Config.DEFAULTS, for an embedder without a config
 # file; a guard test pins the two copies together.
@@ -123,7 +124,6 @@ STREAM_CPU_FACTOR = 4
 _GUARD: Optional[str] = None
 
 _ENV_KEYS = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TEMP", "TMP")
-_WINDOWS_ENV_KEYS = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "PATHEXT")
 _BOOT = ("import sys, json\n"
          "stream = sys.stdin.buffer\n"
          "size = int.from_bytes(stream.read(4), 'big')\n"
@@ -139,18 +139,29 @@ _GENERIC = {
     "too_large": "too large to open here",
     "too_many_cells": "too large to open here (over its cell limit)",
 }
-_NOT_STARTED = "the workbook reader could not start here"
+_NOT_STARTED = ("the workbook reader could not start here (restart VAF; if it stays, an "
+                "administrator can check the installation)")
 _OUT_OF_PROTOCOL = "the workbook reader answered out of protocol"
+
+
+class ReaderUnavailable(RuntimeError):
+    """No worker could read the file: none could start, or it answered out of protocol.
+    Says nothing about the file; a caller that tells "the file" from "the reader" (the
+    editor's loss report) lets it through as a temporary failure."""
 _CLOSED = "the streamed workbook was closed"
 
 
 # ---- settings and admission ------------------------------------------------------------------
 
 def _number(env_var: str, key: str, default, least):
+    """One numeric setting: unreadable or not finite ("inf", "nan", 1e309) is the default,
+    and a finite value below ``least`` counts as ``least``."""
     try:
         raw = memory_admission.setting(env_var, key)
         value = default if raw is None else float(raw)
     except Exception:
+        value = default
+    if not math.isfinite(value):
         value = default
     return max(least, value)
 
@@ -186,13 +197,22 @@ def isolated() -> bool:
     return False
 
 
-def _admits(running: int) -> bool:
-    """The ``workbook`` queue's condition: may one more load start now?"""
+def _admits(running: int):
+    """The ``workbook`` queue's condition: may one more load start now? The settings the
+    decision was made on when yes (the lease keeps them, and the load runs on exactly that
+    cap and timeout: a setting changed while a caller waited cannot admit it on one
+    reservation and start it on another), False when no."""
     s = _settings()
     room = memory_admission.admission_room(
         s["mode"], s["ceiling"], running, memory_admission.host_mem_available_mb(),
         s["floor_mb"], reserve_mb=s["memory_mb"] + RESERVE_EXTRA_MB, baseline=AUTO_BASELINE)
-    return room >= 1
+    return s if room >= 1 else False
+
+
+def _admitted(lease) -> dict:
+    """The settings the lease was admitted on."""
+    admitted = getattr(lease, "admitted", None)
+    return admitted if isinstance(admitted, dict) else _settings()
 
 
 def _queue():
@@ -220,16 +240,29 @@ def _guard() -> str:
 
 
 def _worker_env() -> dict:
-    """What the worker inherits of this environment: the allowlist, no secret. openpyxl's
-    two parser switches are set to the state this process's openpyxl runs in, which it read
-    from the environment when it was imported: the variables may have changed since, and the
-    handshake refuses a worker on another parser."""
+    """What the worker inherits of this environment: the allowlist, no secret. Windows
+    needs SystemRoot (the CryptoAPI and Winsock), SystemDrive, WINDIR and PATHEXT to start
+    an interpreter at all. openpyxl's two parser switches are set to the state this
+    process's openpyxl runs in, which it read from the environment when it was imported:
+    the variables may have changed since, and the handshake refuses a worker on another
+    parser."""
     import openpyxl.xml
-    keys = _ENV_KEYS + (_WINDOWS_ENV_KEYS if os.name == "nt" else ())
-    env = {key: os.environ[key] for key in keys if key in os.environ}
+    env = {key: os.environ[key] for key in _ENV_KEYS if key in os.environ}
+    for keep in ("SYSTEMROOT", "SystemRoot", "SYSTEMDRIVE", "SystemDrive", "WINDIR",
+                 "PATHEXT"):
+        if keep in os.environ:
+            env[keep] = os.environ[keep]
     env["OPENPYXL_LXML"] = "True" if openpyxl.xml.LXML else "False"
     env["OPENPYXL_DEFUSEDXML"] = "True" if openpyxl.xml.DEFUSEDXML else "False"
     return env
+
+
+def _worker_path() -> list:
+    """This process's ``sys.path`` for the worker, every entry made absolute against this
+    process's working directory, in order. "" (a ``python -c`` parent, a REPL, a notebook)
+    and relative entries would otherwise mean the worker's own working directory, from which
+    the worker would import before its handshake could refuse anything."""
+    return [os.path.abspath(entry or os.curdir) for entry in sys.path if isinstance(entry, str)]
 
 
 def _identity() -> dict:
@@ -265,23 +298,37 @@ class _Worker:
         self.threshold = None
         self.job = None
         self._watched = None
-        self._deadline: Optional[float] = None
+        # The deadline of the request in flight, as (token, monotonic end): the watch ends
+        # the worker only for the deadline that is still the active one.
+        self._deadline: Optional[tuple] = None
         self._lock = threading.Lock()
         self._on_exit: list = []
         self._exited = threading.Event()
+        # A stream worker that answered its open, and when it last answered: only such a
+        # worker, silent for a whole timeout, ends itself as idle (IDLE_EXIT); the same status
+        # at any other time is a worker that stopped.
+        self.stream_open = False
+        self._answered_at: Optional[float] = None
         kwargs: dict = {}
         if os.name == "nt":
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
         else:
             kwargs["start_new_session"] = True
+        # A working directory of its own, empty and readable by this account only: nothing
+        # in it to import, and nothing of another account's in its way.
+        try:
+            self._home = tempfile.mkdtemp(prefix="vaf-workbook-")
+        except OSError as e:
+            raise ReaderUnavailable(_NOT_STARTED) from e
         try:
             self.proc = subprocess.Popen(
                 [sys.executable, "-I", "-c", _BOOT], stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True,
-                cwd=tempfile.gettempdir(), env=_worker_env(), **kwargs)
+                cwd=self._home, env=_worker_env(), **kwargs)
         except Exception as e:
-            raise RuntimeError(_NOT_STARTED) from e
-        self._deadline = time.monotonic() + self.timeout_s
+            self._remove_home()
+            raise ReaderUnavailable(_NOT_STARTED) from e
+        self._arm()
         threading.Thread(target=self._watch, name="workbook-worker-watch",
                          daemon=True).start()
         try:
@@ -291,15 +338,51 @@ class _Worker:
                                               die_on_unhandled_exception=True,
                                               process_time_s=cpu_s)
                 if not self.job or not win_job.assign(self.job, self.proc):
-                    raise RuntimeError(_NOT_STARTED)
+                    raise ReaderUnavailable(_NOT_STARTED)
             import json
-            write_frame(self.proc.stdin, json.dumps(sys.path).encode("utf-8"))
+            write_frame(self.proc.stdin, json.dumps(_worker_path()).encode("utf-8"))
             self._handshake(self._message(FRAME_MAX), cpu_s)
         except BaseException as e:
             self.end("start")
-            if isinstance(e, RuntimeError) and str(e) == _NOT_STARTED:
+            if not isinstance(e, Exception) or isinstance(e, ReaderUnavailable):
+                # An interrupt stays an interrupt.
                 raise
-            raise RuntimeError(_NOT_STARTED) from e
+            raise ReaderUnavailable(_NOT_STARTED) from e
+
+    def _arm(self) -> object:
+        token = object()
+        with self._lock:
+            self._deadline = (token, time.monotonic() + self.timeout_s)
+        return token
+
+    def _disarm(self) -> None:
+        with self._lock:
+            self._deadline = None
+
+    def _deadline_passed(self) -> bool:
+        """Whether the request in flight is past its deadline, decided and marked under the
+        lock: a deadline that is no longer the active one (that request answered and the
+        next began) ends nothing."""
+        with self._lock:
+            deadline = self._deadline
+            if deadline is None or self.killed is not None \
+                    or time.monotonic() <= deadline[1]:
+                return False
+            self.killed = "time"
+            return True
+
+    def _put_reader_in_job(self, pid: int) -> None:
+        """Behind a launcher the reader was started by the launcher, perhaps before the
+        launcher was in the job: it is put there itself, or the worker does not run."""
+        from vaf.core import win_job
+        if not win_job.contains_pid(self.job, pid) and not win_job.assign_pid(self.job, pid):
+            raise ReaderUnavailable(_NOT_STARTED)
+
+    def _remove_home(self) -> None:
+        try:
+            os.rmdir(self._home)
+        except OSError:
+            pass
 
     # -- the start ---------------------------------------------------------------------------
 
@@ -307,42 +390,43 @@ class _Worker:
         import psutil
         ready = message.get("ready")
         if type(ready) is not dict:
-            raise RuntimeError(_NOT_STARTED)
+            raise ReaderUnavailable(_NOT_STARTED)
         wanted = _identity()
         # The same reader, and an interpreter that read no environment and no user site.
         if any(ready.get(key) != value for key, value in wanted.items()) \
                 or ready.get("isolated") is not True:
-            raise RuntimeError(_NOT_STARTED)
+            raise ReaderUnavailable(_NOT_STARTED)
         pid = ready.get("pid")
         if type(pid) is not int:
-            raise RuntimeError(_NOT_STARTED)
+            raise ReaderUnavailable(_NOT_STARTED)
         watched = psutil.Process(pid)
         # Behind a launcher (python.exe of a Windows venv starts the interpreter as its
         # child) the reader is a child of the process started here; anything else is not
         # the reader.
         if pid != self.proc.pid and self.proc.pid not in {p.pid for p in watched.parents()}:
-            raise RuntimeError(_NOT_STARTED)
+            raise ReaderUnavailable(_NOT_STARTED)
         info = watched.memory_info()
         cap = self.memory_mb * 1024 * 1024
         self.threshold = info.rss + cap
         if self.job is not None:
             from vaf.core import win_job
+            if pid != self.proc.pid:
+                self._put_reader_in_job(pid)
             private = getattr(info, "private", info.rss)
             if not win_job.set_limits(self.job, kill_on_close=True,
                                       die_on_unhandled_exception=True,
                                       process_memory_bytes=private + cap,
                                       process_time_s=cpu_s):
-                raise RuntimeError(_NOT_STARTED)
+                raise ReaderUnavailable(_NOT_STARTED)
         self._watched = watched
-        self._deadline = None
+        self._disarm()
 
     # -- the watch ---------------------------------------------------------------------------
 
     def _watch(self) -> None:
         try:
             while self.proc.poll() is None:
-                deadline = self._deadline
-                if deadline is not None and time.monotonic() > deadline:
+                if self._deadline_passed():
                     self.kill("time")
                 watched = self._watched
                 if watched is not None and self.killed is None:
@@ -431,6 +515,8 @@ class _Worker:
             except Exception:
                 pass
             self.job = None
+        if self.proc.poll() is not None:
+            self._remove_home()
 
     # -- requests ----------------------------------------------------------------------------
 
@@ -441,8 +527,8 @@ class _Worker:
             limit: int = FRAME_MAX) -> dict:
         """Send one request (and the package after it), answer its reply. A refusal raises
         `OfficeFileUnreadable`, a reader that died raises the refusal its end says, and an
-        answer out of protocol ends the worker and raises RuntimeError."""
-        self._deadline = time.monotonic() + self.timeout_s
+        answer out of protocol ends the worker and raises `ReaderUnavailable`."""
+        self._arm()
         try:
             try:
                 write_frame(self.proc.stdin, request)
@@ -454,16 +540,17 @@ class _Worker:
                 raise self._ended() from None
             except ProtocolError:
                 self.kill("protocol")
-                raise RuntimeError(_OUT_OF_PROTOCOL) from None
+                raise ReaderUnavailable(_OUT_OF_PROTOCOL) from None
         finally:
-            self._deadline = None
+            self._disarm()
+        self._answered_at = time.monotonic()
         if "refused" in message:
             raise self._refused(message)
         return message
 
     def out_of_protocol(self) -> RuntimeError:
         self.kill("protocol")
-        return RuntimeError(_OUT_OF_PROTOCOL)
+        return ReaderUnavailable(_OUT_OF_PROTOCOL)
 
     def _refused(self, message: dict) -> Exception:
         refused = message.get("refused")
@@ -494,8 +581,8 @@ class _Worker:
         if self.killed == "memory":
             return self._memory_refusal()
         if self.killed == "protocol":
-            return RuntimeError(_OUT_OF_PROTOCOL)
-        if self.killed == "closed" or code == IDLE_EXIT:
+            return ReaderUnavailable(_OUT_OF_PROTOCOL)
+        if self.killed == "closed" or (code == IDLE_EXIT and self._idled_out()):
             return ValueError(_CLOSED)
         if self.killed == "time" or _cpu_signal(code):
             self._note("time")
@@ -505,6 +592,15 @@ class _Worker:
         self._note("stopped")
         return OfficeFileUnreadable("too large to open here (the reader stopped while "
                                     "opening it)", "too_large")
+
+    def _idled_out(self) -> bool:
+        """Whether the worker can have ended itself as idle: a stream worker that answered
+        its open and then had no request for its whole idle timeout. Status 3 at any other
+        time (on Windows also an abort or a fatal error) is a worker that stopped."""
+        if not self.stream_open or self._answered_at is None:
+            return False
+        idle_s = max(1, int(self.timeout_s))
+        return time.monotonic() - self._answered_at >= idle_s - 0.25
 
     def _note(self, kind: str) -> None:
         _log(f"refused ({kind}) after {time.monotonic() - self.started:.1f} s")
@@ -538,10 +634,13 @@ def _start(settings: dict, cpu_s: float) -> _Worker:
 def probe_then(data: bytes, mode: str, load: Callable[[bool], object], *,
                max_unpacked_bytes: int, max_cells: int, queue_key=None):
     """``read`` and ``edit``: the worker makes the load under the limits, then ``load(vba)``
-    makes it here, inside the same admission."""
-    settings = _settings()
+    makes it here, inside the same admission. NAMED BOUNDARY: the worker's load is capped,
+    the one made here afterwards is not (it is the same load on the same bytes, so it costs
+    what the worker's did, within the cap; a file that passes the cap costs that much here
+    too: 60 foreign-namespace rows, 38 MB, +926 MB in this process)."""
     lease = _queue().lease(queue_key, deadline_s=WORKBOOK_WAIT_S)
     try:
+        settings = _admitted(lease)
         worker = _start(settings, settings["timeout_s"])
         try:
             answer = worker.ask(_header("probe", settings, data, settings["timeout_s"],
@@ -561,9 +660,9 @@ def read_model(data: bytes, request: dict, *, max_unpacked_bytes: int, max_cells
                queue_key=None) -> dict:
     """`read_workbook` in the worker: the model's dictionary as the worker answered it. An
     unknown sheet raises KeyError."""
-    settings = _settings()
     lease = _queue().lease(queue_key, deadline_s=WORKBOOK_WAIT_S)
     try:
+        settings = _admitted(lease)
         worker = _start(settings, settings["timeout_s"])
         try:
             answer = worker.ask(_header("model", settings, data, settings["timeout_s"],
@@ -585,9 +684,9 @@ def open_stream(data: bytes, *, max_unpacked_bytes: int, queue_key=None) -> "Wor
     """``stream``: a `WorkbookStream` served by a worker that holds one admission until the
     stream is closed."""
     from vaf.core.office_package import XLSX_MAX_CELLS
-    settings = _settings()
-    cpu_s = settings["timeout_s"] * STREAM_CPU_FACTOR
     lease = _queue().lease(queue_key, deadline_s=WORKBOOK_WAIT_S)
+    settings = _admitted(lease)
+    cpu_s = settings["timeout_s"] * STREAM_CPU_FACTOR
     try:
         worker = _start(settings, cpu_s)
     except BaseException:
@@ -606,7 +705,33 @@ def open_stream(data: bytes, *, max_unpacked_bytes: int, queue_key=None) -> "Wor
         worker.end()
         lease.release()
         raise
+    worker.stream_open = True
     return WorkbookStream(worker, lease, names)
+
+
+def loss_reasons(data: bytes, limits: dict, *, max_unpacked_bytes: int, max_cells: int,
+                 queue_key=None) -> list:
+    """The editor's loss report in the worker: the ``read`` load and the walk over its
+    cells run there, and only reason codes come back (vaf/core/workbook_model.py,
+    `LOSS_REASONS`)."""
+    from vaf.core.workbook_model import LOSS_REASONS
+    lease = _queue().lease(queue_key, deadline_s=WORKBOOK_WAIT_S)
+    try:
+        settings = _admitted(lease)
+        worker = _start(settings, settings["timeout_s"])
+        try:
+            answer = worker.ask(_header("loss", settings, data, settings["timeout_s"],
+                                        limits=limits, max_unpacked_bytes=max_unpacked_bytes,
+                                        max_cells=max_cells), data)
+            reasons = answer.get("reasons")
+            if set(answer) != {"reasons"} or type(reasons) is not list \
+                    or not all(type(code) is str and code in LOSS_REASONS for code in reasons):
+                raise worker.out_of_protocol()
+            return sorted(set(reasons))
+        finally:
+            worker.end(grace_s=2.0)
+    finally:
+        lease.release()
 
 
 # ---- the streamed workbook -------------------------------------------------------------------
@@ -685,8 +810,11 @@ class WorkbookStream:
         while True:
             answer = self._ask(request)
             rows, more = answer.get("rows"), answer.get("more")
+            # At most one batch's rows: 16 MiB of "[]" would otherwise parse into millions
+            # of empty rows here (measured: +443 MB from a hostile frame).
             if set(answer) != {"rows", "more"} or type(rows) is not list \
-                    or type(more) is not bool or not all(type(row) is list for row in rows):
+                    or len(rows) > ROWS_PER_FRAME or type(more) is not bool \
+                    or not all(type(row) is list for row in rows):
                 raise self._broken()
             try:
                 batch = [tuple(decode_value(value) for value in row) for row in rows]
@@ -720,6 +848,8 @@ class _StreamSheet:
         self._dims = None
 
     def _dimensions(self):
+        if self._stream.closed:
+            raise ValueError(_CLOSED)
         if self._dims is None:
             answer = self._stream._ask({"op": "dims", "sheet": self.title})
             dims = answer.get("dims")

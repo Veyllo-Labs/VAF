@@ -205,12 +205,13 @@ def test_the_worker_starts_isolated(tmp_path, monkeypatch):
     vaf.open_workbook(_write(tmp_path, _small()), mode="read")
     ((args, kwargs),) = seen
     assert args[:3] == [sys.executable, "-I", "-c"]
-    assert set(kwargs["env"]) <= set(workbook_pool._ENV_KEYS + workbook_pool._WINDOWS_ENV_KEYS
-                                     + ("OPENPYXL_LXML", "OPENPYXL_DEFUSEDXML"))
+    assert set(kwargs["env"]) <= set(workbook_pool._ENV_KEYS + (
+        "SYSTEMROOT", "SystemRoot", "SYSTEMDRIVE", "SystemDrive", "WINDIR", "PATHEXT",
+        "OPENPYXL_LXML", "OPENPYXL_DEFUSEDXML"))
     assert kwargs["env"]["OPENPYXL_DEFUSEDXML"] == str(openpyxl.xml.DEFUSEDXML)
     assert "VAF_TEST_SECRET_TOKEN" not in kwargs["env"] and "PYTHONPATH" not in kwargs["env"]
     assert kwargs["close_fds"] is True and kwargs["stderr"] is subprocess.DEVNULL
-    assert kwargs["cwd"] == __import__("tempfile").gettempdir()
+    assert os.path.basename(kwargs["cwd"]).startswith("vaf-workbook-")
     if _POSIX:
         assert kwargs["start_new_session"] is True
     assert workers.started[0].threshold is not None
@@ -701,8 +702,10 @@ def _cells(book):
 
 
 def _typed(rows):
-    return [[(type(value).__name__, value if not (isinstance(value, float) and math.isnan(
-        value)) else "nan") for value in row] for sheet in rows for row in sheet]
+    """Every streamed value with its type, one list per sheet, so a dropped sheet or a row
+    moved across a sheet boundary shows."""
+    return [[[(type(value).__name__, value if not (isinstance(value, float) and math.isnan(
+        value)) else "nan") for value in row] for row in sheet] for sheet in rows]
 
 
 @pytest.mark.parametrize("name", sorted(_CORPUS))
@@ -796,6 +799,9 @@ def test_a_stream_pages_in_frames_and_matches_openpyxls_subset(tmp_path, monkeyp
     assert book.closed and _running() == 0
     with pytest.raises(ValueError, match="the streamed workbook was closed"):
         list(sheet.iter_rows(max_row=1))
+    # The dimensions it read while open are not handed out after the close either.
+    with pytest.raises(ValueError, match="the streamed workbook was closed"):
+        sheet.max_row
 
 
 def test_an_idle_stream_ends_itself(tmp_path, monkeypatch):
@@ -1094,8 +1100,17 @@ def test_the_job_branch_against_a_fake_kernel32(tmp_path, monkeypatch):
     names = [name for name, _ in log]
     assert names[:2] == ["CreateJobObjectW", "SetInformationJobObject"]
     assert names[2] == "AssignProcessToJobObject" and log[2][1] == (77, 4242)
-    assert names[3:5] == ["SetInformationJobObject", "bytes"]
-    size, flags, memory, ticks = log[3][1][2]
+    worker = workers.started[0]
+    rest = 3
+    if worker._watched.pid != worker.proc.pid:
+        # Behind a launcher (the venv-launcher axis): the reader is asked for and put in the
+        # job itself before any limit counts on it.
+        assert names[3:9] == ["OpenProcess", "IsProcessInJob", "CloseHandle", "OpenProcess",
+                              "AssignProcessToJobObject", "CloseHandle"]
+        assert log[6][1] == (0x101, False, worker._watched.pid)
+        rest = 9
+    assert names[rest:rest + 2] == ["SetInformationJobObject", "bytes"]
+    size, flags, memory, ticks = log[rest][1][2]
     if ctypes.sizeof(ctypes.c_void_p) == 8:
         assert size == 144
     assert flags == 0x100 | 0x2 | 0x400 | 0x2000
@@ -1319,5 +1334,356 @@ def test_the_worker_sets_its_own_limits_from_the_header():
     tree = ast.parse(source)
     limits = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
               and node.attr.startswith("RLIMIT_")}
-    assert limits == {"RLIMIT_CPU", "RLIMIT_DATA"}
+    assert limits == {"RLIMIT_CORE", "RLIMIT_CPU", "RLIMIT_DATA"}
     assert "oom_score_adj" in source
+
+
+# ---- round 12: the import path, cores, classification, the ends of a worker ------------------
+
+def test_an_empty_path_entry_never_imports_from_the_workers_directory(tmp_path, monkeypatch):
+    """A parent started with ``python -c``, a REPL or a notebook has "" in ``sys.path``,
+    which in the worker would mean the worker's own working directory, imported from before
+    the handshake can refuse anything. Every entry goes out absolute, against this process's
+    working directory; the worker runs in a private, empty, owner-only directory, removed
+    after it. MUTATION: send sys.path as it is - red (the planted module runs)."""
+    planted = tmp_path / "worker-cwd"
+    planted.mkdir()
+    marker = tmp_path / "ran.txt"
+    (planted / "datetime.py").write_text(
+        f"open({str(marker)!r}, 'w').write('planted')\nraise ImportError('planted')\n",
+        encoding="utf-8")
+    here = tmp_path / "parent-cwd"
+    here.mkdir()
+    monkeypatch.chdir(here)
+    monkeypatch.setattr(sys, "path", [""] + [p for p in sys.path if p])
+    # The worker's working directory as it once was: a folder anyone could plant into.
+    monkeypatch.setattr(workbook_pool.tempfile, "mkdtemp", lambda prefix="": str(planted))
+    vaf.open_workbook(_write(tmp_path, _small()), mode="read")
+    assert not marker.exists()
+    assert workbook_pool._worker_path()[0] == str(here)
+
+
+def test_the_worker_runs_in_a_private_empty_directory(tmp_path, monkeypatch):
+    """Its working directory is its own: empty, this account's only, removed after it.
+    MUTATION: run it in the shared temporary folder - red."""
+    seen = []
+    real = workbook_pool._Worker._handshake
+
+    def handshake(worker, message, cpu_s):
+        home = worker._home
+        seen.append((home, psutil.Process(worker.proc.pid).cwd(), os.listdir(home),
+                     os.stat(home).st_mode & 0o777))
+        return real(worker, message, cpu_s)
+
+    monkeypatch.setattr(workbook_pool._Worker, "_handshake", handshake)
+    vaf.open_workbook(_write(tmp_path, _small()), mode="read")
+    ((home, cwd, listing, mode),) = seen
+    assert os.path.realpath(cwd) == os.path.realpath(home)
+    assert os.path.basename(home).startswith("vaf-workbook-") and listing == []
+    if _POSIX:
+        assert mode == 0o700
+    assert not os.path.exists(home)
+
+
+@pytest.mark.skipif(not _LINUX, reason="reads /proc/<pid>/limits")
+def test_a_worker_writes_no_core_file(tmp_path):
+    """A worker ended by its CPU limit or an abort would dump a core holding the workbook:
+    its core-file limit is 0, set before anything is read. MUTATION: leave the inherited
+    limit - red."""
+    book = vaf.open_workbook(_write(tmp_path, _small()), mode="stream")
+    try:
+        pid = book._worker._watched.pid
+        with open(f"/proc/{pid}/limits", encoding="ascii") as limits:
+            line = next(row for row in limits if row.startswith("Max core file size"))
+        assert line.split()[4:6] == ["0", "0"], line
+    finally:
+        book.close()
+
+
+@pytest.mark.parametrize("error, limited, memory", [
+    (SystemError("error return without exception set"), True, True),
+    (SystemError("error return without exception set"), False, False),
+    (SystemError("something else"), True, False),
+])
+def test_a_failed_allocation_in_an_extension_is_memory_under_the_limit(error, limited, memory):
+    """Under the data limit a C extension can fail an allocation without raising
+    MemoryError ("error return without exception set"): that is memory, not a damaged file.
+    MUTATION: drop the SystemError case - red."""
+    wrapped = OfficeFileUnreadable("not a valid Excel file")
+    wrapped.__cause__ = error
+    assert workbook_worker.out_of_memory(wrapped, limited=limited) is memory
+
+
+class _EndedProc:
+    def __init__(self, code):
+        self.returncode = code
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+    def poll(self):
+        return self.returncode
+
+
+def _ended_worker(code, *, stream_open=False, answered_ago=None, timeout_s=60):
+    worker = workbook_pool._Worker.__new__(workbook_pool._Worker)
+    worker.proc = _EndedProc(code)
+    worker.killed = None
+    worker.memory_mb = 64
+    worker.timeout_s = timeout_s
+    worker.started = time.monotonic()
+    worker.stream_open = stream_open
+    worker._answered_at = None if answered_ago is None else time.monotonic() - answered_ago
+    return worker
+
+
+@pytest.mark.parametrize("stream_open, answered_ago, closed", [
+    (False, None, False),     # a model or probe load
+    (True, 5.0, False),       # a stream, mid-request
+    (True, 61.0, True),       # a stream silent for its whole idle timeout
+])
+def test_exit_3_is_closed_only_for_an_idle_stream(stream_open, answered_ago, closed):
+    """Status 3 is the stream worker's own idle exit, and on Windows also an abort: read as
+    "closed" only for a stream that answered its open and then had no request for a whole
+    timeout. MUTATION: read every status 3 as closed - red."""
+    error = _ended_worker(workbook_pool.IDLE_EXIT, stream_open=stream_open,
+                          answered_ago=answered_ago)._ended()
+    if closed:
+        assert isinstance(error, ValueError) and str(error) == "the streamed workbook was closed"
+    else:
+        assert isinstance(error, OfficeFileUnreadable)
+        assert str(error) == "too large to open here (the reader stopped while opening it)"
+
+
+def test_only_the_active_deadline_ends_a_worker():
+    """The watch ends a worker for the deadline of the request in flight, never for one that
+    answered meanwhile: decided under the lock, against the active deadline. MUTATION: decide
+    on a copy of the deadline read before - red."""
+    worker = _ended_worker(None)
+    worker._lock = threading.Lock()
+    worker._deadline = None
+    assert worker._deadline_passed() is False
+    worker._deadline = (object(), time.monotonic() - 1)
+    assert worker._deadline_passed() is True and worker.killed == "time"
+    worker.killed = None
+    worker._deadline = (object(), time.monotonic() + 60)
+    assert worker._deadline_passed() is False and worker.killed is None
+    # A request that answered disarms its deadline: a past one then ends nothing.
+    worker._deadline = (object(), time.monotonic() - 1)
+    worker._disarm()
+    assert worker._deadline_passed() is False and worker.killed is None
+    # And once a reason is set, a second one is not.
+    worker.killed = "memory"
+    worker._deadline = (object(), time.monotonic() - 1)
+    assert worker._deadline_passed() is False and worker.killed == "memory"
+
+
+@pytest.mark.parametrize("raw", ["inf", "nan", "1e309", "-inf"])
+def test_non_finite_settings_are_the_defaults(monkeypatch, raw):
+    """``float()`` reads "inf" and 1e309 as infinity: a memory cap that then fails every
+    load, a timeout with no deadline. They count as unreadable, i.e. the default. MUTATION:
+    let a non-finite value through - red."""
+    monkeypatch.setenv("VAF_WORKBOOK_WORKER_MEMORY_MB", raw)
+    monkeypatch.setenv("VAF_WORKBOOK_WORKER_TIMEOUT_S", raw)
+    s = workbook_pool._settings()
+    assert (s["memory_mb"], s["timeout_s"]) == (workbook_pool.DEFAULT_WORKER_MEMORY_MB,
+                                                workbook_pool.DEFAULT_WORKER_TIMEOUT_S)
+
+
+def test_a_rows_frame_of_more_than_one_batch_is_out_of_protocol():
+    """A hostile worker's 16 MiB of "[]" would parse into millions of empty rows here: a
+    batch of more than ROWS_PER_FRAME rows is refused. MUTATION: drop the bound - red."""
+    class Fake:
+        killed = None
+        proc = _EndedProc(0)
+        _lock = threading.Lock()
+
+        def ask(self, request, package=None, limit=0):
+            return {"rows": [[]] * (workbook_worker.ROWS_PER_FRAME + 1), "more": False}
+
+        def out_of_protocol(self):
+            self.killed = "protocol"
+            return workbook_pool.ReaderUnavailable("the workbook reader answered out of protocol")
+
+        def end(self, *args, **kwargs):
+            pass
+
+    fake = Fake()
+    lease = fair_queue.ResourceQueue("rows-bound", slots=1).lease("alice")
+    stream = WorkbookStream(fake, lease, ["Sheet"])
+    with pytest.raises(RuntimeError, match="out of protocol"):
+        list(stream["Sheet"].iter_rows())
+    assert fake.killed == "protocol" and stream.closed and lease.released
+
+
+def test_the_admitted_settings_are_the_ones_the_load_runs_on(monkeypatch, fake_workers):
+    """A caller waits while an admin lowers the cap: the queue admits it on the lowered
+    reservation, so it must start on that cap, not on the one read before it waited.
+    MUTATION: start on the settings read before the wait - red."""
+    monkeypatch.setenv("VAF_WORKBOOK_WORKERS", "1")
+    started = []
+    real_start = workbook_pool._start
+    monkeypatch.setattr(workbook_pool, "_start",
+                        lambda settings, cpu_s: (started.append(settings["memory_mb"]),
+                                                 real_start(settings, cpu_s))[1])
+    threads, outcomes = _probe_many(2, keys=["alice", "bob"])
+    end = time.monotonic() + 5
+    while len(started) < 1 and time.monotonic() < end:
+        time.sleep(0.01)
+    queue = workbook_pool._queue()
+    while queue.metrics()["waiting"] < 1 and time.monotonic() < end:
+        time.sleep(0.01)
+    monkeypatch.setenv("VAF_WORKBOOK_WORKER_MEMORY_MB", "300")
+    fake_workers.gate.set()
+    for t in threads:
+        t.join(10)
+    assert started == [1024, 300], started
+
+
+# ---- round 12: the editor's loss report and the busy reader ------------------------------------
+
+@pytest.mark.parametrize("name", sorted(_CORPUS))
+def test_the_loss_report_is_the_same_in_the_worker(tmp_path, name):
+    """The editor's loss report is a pure function of the loaded workbook, so it runs in the
+    worker and only its codes come back: the same codes as in this process. MUTATION: answer
+    no codes from the worker - red."""
+    from vaf.core.workbook_model import loss_reasons
+    target = _write(tmp_path, _CORPUS[name](), f"{name}.xlsx")
+    limits = {"max_sheets": 10, "max_rows": 500, "max_cols": 30}
+    through = loss_reasons(target, **limits)
+    with pytest.MonkeyPatch.context() as off:
+        off.setenv("VAF_WORKBOOK_WORKERS", "0")
+        here = loss_reasons(target, **limits)
+    assert through == here
+    if name != "grid":
+        assert through, name
+
+
+def test_the_loss_report_runs_no_openpyxl_in_the_server(tmp_path, monkeypatch):
+    """MUTATION: load the workbook here for the report - red."""
+    from vaf.core.web_server import _office_loss_report
+    loads = []
+    real = openpyxl.load_workbook
+    monkeypatch.setattr(openpyxl, "load_workbook", lambda *a, **k: loads.append(1) or real(*a, **k))
+    assert _office_loss_report(_write(tmp_path, _cash_book())) == [
+        "formatting", "formulas", "merged_cells", "numbers", "sheet_names"]
+    assert loads == []
+
+
+@pytest.mark.parametrize("failure", ["busy", "unavailable"])
+def test_a_busy_reader_is_not_unreadable_content(tmp_path, monkeypatch, failure):
+    """A busy queue or a worker that cannot start says nothing about the file: the loss
+    report raises it instead of counting the file unreadable, the editor's HTML route answers
+    503 with a try-again sentence, and a save answers 503 and writes nothing, not even the
+    "(bearbeitet)" copy. MUTATION: count it as unreadable again - red."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from vaf.core import web_server
+    error = (fair_queue.QueueBusy("workbook", "timeout", position=1, waited_s=15.0)
+             if failure == "busy" else
+             workbook_pool.ReaderUnavailable("the workbook reader could not start here"))
+
+    def refuse(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr("vaf.core.workbook_model.loss_reasons", refuse)
+    target = _write(tmp_path, _small())
+    with pytest.raises(type(error)):
+        web_server._office_loss_report(target)
+    request = SimpleNamespace(state=SimpleNamespace(user={"user_scope_id": "scope-ab12cd34"}))
+    monkeypatch.setattr(web_server, "_allowed_file_path",
+                        lambda path, request, **kw: Path(path))
+    with pytest.raises(HTTPException) as html:
+        asyncio.run(web_server.get_file_as_html(request, str(target)))
+    assert html.value.status_code == 503
+    assert html.value.detail == web_server.READER_BUSY_DETAIL
+    before = sorted(p.name for p in target.parent.iterdir())
+    with pytest.raises(HTTPException) as saved_:
+        web_server._save_editor_file(target, b"PK new", None, request, office=True)
+    assert saved_.value.status_code == 503
+    assert sorted(p.name for p in target.parent.iterdir()) == before
+
+
+def test_the_save_route_waits_for_its_person(tmp_path, monkeypatch):
+    """The save's loss report waits under the authenticated person's scope. MUTATION: drop
+    the key in _save_editor_file - red."""
+    from types import SimpleNamespace
+
+    from vaf.core import web_server
+    seen = []
+    monkeypatch.setattr(web_server, "_office_loss_report",
+                        lambda target, queue_key=None: seen.append(queue_key) or [])
+    monkeypatch.setattr(web_server, "_allowed_file_path",
+                        lambda path, request, **kw: Path(path))
+    target = _write(tmp_path, _small())
+    request = SimpleNamespace(state=SimpleNamespace(user={"user_scope_id": "scope-ab12cd34"}))
+    from vaf.core.file_revision import revision_of
+    web_server._save_editor_file(target, _small(), revision_of(target), request, office=True)
+    assert seen == ["scope-ab12cd34"]
+
+
+@pytest.mark.parametrize("assigned", [1, 0])
+def test_a_reader_behind_a_launcher_is_put_in_the_job(monkeypatch, assigned):
+    """On Windows a venv's python.exe starts the interpreter as its child: only the launcher
+    was assigned to the job, so the reader the handshake names is checked and assigned
+    itself before any limit counts on it, or the worker does not run. Here this test's own
+    process plays the reader and its parent the launcher. MUTATION: skip the reader's
+    assignment - red."""
+    from types import SimpleNamespace
+
+    from vaf.core import win_job
+    log = []
+    monkeypatch.setattr(win_job, "_kernel32", lambda: _Kernel32(log))
+    if not assigned:
+        real = _Kernel32.__getattr__
+
+        def refuse(self, name):
+            call = real(self, name)
+            return (lambda *a: (call(*a), 0)[1]) if name == "AssignProcessToJobObject" else call
+
+        monkeypatch.setattr(_Kernel32, "__getattr__", refuse)
+    worker = workbook_pool._Worker.__new__(workbook_pool._Worker)
+    worker.proc = SimpleNamespace(pid=os.getppid())
+    worker.job = 77
+    worker.memory_mb = 64
+    worker._lock = threading.Lock()
+    worker._deadline = None
+    worker.killed = None
+    ready = dict(workbook_pool._identity(), isolated=True, pid=os.getpid())
+    if not assigned:
+        with pytest.raises(workbook_pool.ReaderUnavailable):
+            worker._handshake({"ready": ready}, 60)
+        return
+    worker._handshake({"ready": ready}, 60)
+    names = [name for name, _ in log]
+    assert names[:3] == ["OpenProcess", "IsProcessInJob", "CloseHandle"]
+    assert names[3:6] == ["OpenProcess", "AssignProcessToJobObject", "CloseHandle"]
+    assert log[3][1] == (0x101, False, os.getpid())
+    assert names[6] == "SetInformationJobObject"
+
+
+def test_a_failed_read_still_closes_the_stream(tmp_path, monkeypatch):
+    """A read that fails half-way (a sheet that cannot be read) closes its stream before
+    the tool answers, so the worker and the admission are free at once. MUTATION: close
+    only after the loop - red."""
+    from vaf.tools import filesystem
+    from vaf.tools.librarian import LibrarianTool
+    target = _ledger(tmp_path)
+    monkeypatch.setattr(filesystem, "is_safe_path",
+                        lambda path, read_only=True: (True, str(target)))
+    closed = []
+    real_close = WorkbookStream.close
+    monkeypatch.setattr(WorkbookStream, "close", lambda stream: (closed.append(1),
+                                                                   real_close(stream))[1])
+
+    def broken(stream, name):
+        raise OfficeFileUnreadable("not a valid Excel file")
+
+    monkeypatch.setattr(WorkbookStream, "__getitem__", broken)
+    text = filesystem.ReadFileTool()._read(path=str(target), user_scope_id="scope-ab12cd34")
+    assert "not a valid Excel file" in text and closed == [1]
+    text = LibrarianTool()._read_file(target, True, queue_key="scope-ab12cd34")
+    assert "not a valid Excel file" in text and closed == [1, 1]

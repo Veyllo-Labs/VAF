@@ -11,6 +11,8 @@ refused, and the VAF server keeps running.
 
 What runs here, in order, before the first byte of the file is read:
 
+0. Before anything else: no core file (``RLIMIT_CORE`` 0), so a worker ended by its CPU
+   limit or an abort leaves nothing of the workbook on disk.
 1. The real standard output moves to a private file descriptor and descriptor 1 points at
    standard error (the null device), so a stray print cannot corrupt the protocol.
 2. The reader's modules are imported, and the handshake goes out: which ``office_package``
@@ -26,7 +28,8 @@ What runs here, in order, before the first byte of the file is read:
 4. The package bytes arrive, never a path.
 
 Then one operation: ``probe`` (the pre-filter and the load a ``read`` or ``edit`` caller is
-about to make, answered with whether the package holds a macro part), ``model``
+about to make, answered with whether the package holds a macro part), ``loss`` (what an
+editor's HTML view of the workbook would lose, as reason codes), ``model``
 (`read_workbook`, answered as its JSON), or ``stream`` (the read-only workbook, kept open to
 answer requests for dimensions and batches of rows until it is closed or a request does not
 come within the timeout). One load per process: a process never serves a second workbook.
@@ -54,6 +57,7 @@ import datetime as _dt
 import json
 import os
 import sys
+from typing import Optional
 from xml.etree.ElementTree import ParseError
 from xml.parsers.expat import ExpatError
 
@@ -172,9 +176,20 @@ def parse_message(data: bytes) -> dict:
 
 # ---- what a failure was --------------------------------------------------------------------
 
-def out_of_memory(exc) -> bool:
+# A C extension that fails an allocation without raising MemoryError leaves this behind
+# (measured under the data limit: 5 of 24 deep-nesting loads in edit mode).
+_UNSET_ERROR = "without exception set"
+# Set once the data limit is in place: only then is that SystemError read as memory.
+_LIMITED = [False]
+
+
+def out_of_memory(exc, limited: Optional[bool] = None) -> bool:
     """True when the failure was memory: ``MemoryError``, lxml's code 2, or expat's code 1,
-    anywhere in the chain of causes and contexts."""
+    anywhere in the chain of causes and contexts; under a data limit (``limited``, by
+    default whether this worker set one) also a ``SystemError`` "error return without
+    exception set", which is how an extension reports an allocation it could not make."""
+    if limited is None:
+        limited = _LIMITED[0]
     seen: set = set()
     pending = [exc]
     while pending:
@@ -183,6 +198,8 @@ def out_of_memory(exc) -> bool:
             continue
         seen.add(id(error))
         if isinstance(error, MemoryError):
+            return True
+        if limited and isinstance(error, SystemError) and _UNSET_ERROR in str(error):
             return True
         code = getattr(error, "code", None)
         if type(code) is int:
@@ -258,6 +275,7 @@ def _limit_self(header: dict) -> None:
             cap = (used + int(header["memory_mb"]) * 1024) * 1024
             try:
                 resource.setrlimit(resource.RLIMIT_DATA, (cap, cap))
+                _LIMITED[0] = True
             except (ValueError, OSError):
                 pass
     if sys.platform.startswith("linux"):
@@ -304,10 +322,12 @@ class _Clock:
     def _idle_watch(self) -> None:
         while True:
             self._time.sleep(0.5)
+            # Decided and done under the lock: a request that arrived meanwhile has cleared
+            # the idle mark (busy), and is never ended for the wait before it.
             with self._lock:
                 since = self._idle_since
-            if since is not None and self._time.monotonic() - since > self.timeout:
-                os._exit(IDLE_EXIT)
+                if since is not None and self._time.monotonic() - since > self.timeout:
+                    os._exit(IDLE_EXIT)
 
 
 def _binary(fd: int) -> None:
@@ -316,8 +336,23 @@ def _binary(fd: int) -> None:
         msvcrt.setmode(fd, os.O_BINARY)
 
 
+def _no_core_dumps() -> None:
+    """No core file, ever: a worker ended by its CPU limit (SIGXCPU) or an abort would write
+    one holding the package bytes and everything parsed from them, outside every store VAF
+    keeps, for as long as the host keeps cores. ``PR_SET_DUMPABLE`` is not used: it makes
+    /proc/<pid> root's and blinds the parent's watchdog."""
+    if os.name != "posix":
+        return
+    try:
+        import resource
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    except (ImportError, ValueError, OSError):
+        pass
+
+
 def main() -> None:
     """The worker's entry point, run by the boot code `workbook_pool` starts."""
+    _no_core_dumps()
     out_fd = os.dup(1)
     os.dup2(2, 1)
     _binary(out_fd)
@@ -382,6 +417,11 @@ def _run(header: dict, data: bytes, out, inp, clock) -> dict:
         names = _checked_package(data, header["mode"], unpacked, cells)
         _load_workbook(_import_openpyxl(), data, header["mode"], names)
         return {"ok": True, "vba": "xl/vbaProject.bin" in names}
+    if op == "loss":
+        from vaf.core.workbook_model import _html_loss_reasons
+        names = _checked_package(data, "read", unpacked, cells)
+        workbook = _load_workbook(_import_openpyxl(), data, "read", names)
+        return {"reasons": _html_loss_reasons(workbook, **header["limits"])}
     if op == "model":
         from vaf.core.workbook_model import _read_workbook_local
         try:

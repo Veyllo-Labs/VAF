@@ -111,7 +111,8 @@ def test_fast_path_parses_page_ranges(home, pdf_file, task, first, last, monkeyp
     pattern at all and fell to the LLM loop."""
     seen = {}
 
-    def _spy(self, file_path, enable_chunking=True, first_page=None, last_page=None):
+    def _spy(self, file_path, enable_chunking=True, first_page=None, last_page=None,
+             queue_key=None):
         seen.update(first_page=first_page, last_page=last_page, path=file_path)
         return "ok"
 

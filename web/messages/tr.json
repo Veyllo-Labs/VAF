@@ -3271,6 +3271,8 @@
     "openPending": "Vazgeç ve aç",
     "loadFailedTitle": "Dosya yüklenemedi",
     "loadFailedBody": "Hiçbir şeyin boş bir belgeyle üzerine yazılmaması için kaydetme kilitlendi.",
+    "readerBusyLoad": "Belge şu anda açılamıyor: okuyucu meşgul. Birazdan tekrar dene.",
+    "readerBusySave": "Kaydedilmedi: belge okuyucu şu anda meşgul. Değişikliklerin hâlâ burada; birazdan tekrar dene.",
     "loss_too_large": "düzenleyicinin gösterdiğinden fazla satır, sütun, sayfa veya slayt",
     "loss_formulas": "formüller",
     "loss_numbers": "sayılar ve tarihler",

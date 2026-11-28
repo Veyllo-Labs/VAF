@@ -3271,6 +3271,8 @@
     "openPending": "放弃并打开",
     "loadFailedTitle": "无法加载文件",
     "loadFailedBody": "保存已锁定，以免用空文档覆盖任何内容。",
+    "readerBusyLoad": "文档读取程序正忙，暂时无法打开此文档。请稍后再试。",
+    "readerBusySave": "未保存：文档读取程序正忙。你的修改还在这里，请稍后再试。",
     "loss_too_large": "超出编辑器显示范围的行、列、工作表或幻灯片",
     "loss_formulas": "公式",
     "loss_numbers": "数字和日期",

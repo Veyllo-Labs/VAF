@@ -3271,6 +3271,8 @@
     "openPending": "Discard and open",
     "loadFailedTitle": "The file could not be loaded",
     "loadFailedBody": "Saving is locked so that nothing is overwritten with an empty document.",
+    "readerBusyLoad": "The document cannot be opened right now: the reader is busy. Try again in a moment.",
+    "readerBusySave": "Not saved: the document reader is busy right now. Your changes are still here; try again in a moment.",
     "loss_too_large": "more rows, columns, sheets or slides than the editor shows",
     "loss_formulas": "formulas",
     "loss_numbers": "numbers and dates",

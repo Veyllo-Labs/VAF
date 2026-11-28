@@ -3271,6 +3271,8 @@
     "openPending": "Verwerfen und öffnen",
     "loadFailedTitle": "Die Datei konnte nicht geladen werden",
     "loadFailedBody": "Speichern ist gesperrt, damit nichts mit einem leeren Dokument überschrieben wird.",
+    "readerBusyLoad": "Das Dokument lässt sich gerade nicht öffnen, weil gerade zu viele Dateien gelesen werden. Versuche es gleich noch einmal.",
+    "readerBusySave": "Nicht gespeichert: Gerade werden zu viele Dateien gelesen. Deine Änderungen sind noch hier; versuche es gleich noch einmal.",
     "loss_too_large": "mehr Zeilen, Spalten, Blätter oder Folien, als der Editor zeigt",
     "loss_formulas": "Formeln",
     "loss_numbers": "Zahlen und Datumswerte",

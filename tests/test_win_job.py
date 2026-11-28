@@ -181,22 +181,85 @@ class _BareServer:
         return bare
 
 
-def test_the_server_keeps_a_job_without_limits(kernel32):
-    """Before the move the server's hand-built structure was 128 bytes (recorded against this
-    fake: ``SetInformationJobObject(77, 9, <128 bytes, flags 0x2000>, 128)``), which Windows
-    refuses for the 144-byte extended limit information, so its kill-on-close never took
-    effect and a healthy server outlived the process that started it, to be reused by the
-    next one. The move keeps exactly that: an anonymous job, no limit set, the process by its
-    Popen handle, the handle closed on stop. MUTATION: ask for kill_on_close in backend.py
-    - red."""
+def _old_backend_create_job_object(self):
+    """The server's job object as vaf/core/backend.py built it before win_job existed, word
+    for word in its calls: run through the fake, it records what the server sent then."""
+    import ctypes
+    from ctypes import wintypes
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+    self._job_handle = ctypes.windll.kernel32.CreateJobObjectW(None, None)
+    if not self._job_handle:
+        return
+
+    class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", ctypes.c_byte * 64),
+            ("IoInfo", ctypes.c_byte * 32),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    job_info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+    ctypes.memmove(ctypes.addressof(job_info) + 16,
+                   ctypes.byref(wintypes.DWORD(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)),
+                   ctypes.sizeof(wintypes.DWORD))
+    ctypes.windll.kernel32.SetInformationJobObject(self._job_handle, 9, ctypes.byref(job_info),
+                                                   ctypes.sizeof(job_info))
+
+
+# Recorded against this fake from the code above (64-bit): an anonymous job, then the limits
+# in a 128-byte structure with kill-on-close at offset 16, which Windows' documented length
+# check refuses for the 144-byte extended limit information.
+_BACKEND_BEFORE = [
+    ("CreateJobObjectW", (None, None)),
+    ("SetInformationJobObject", (77, 9, ("struct", 128, "0" * 32 + "00200000" + "0" * 216),
+                                 128)),
+]
+
+
+@pytest.mark.skipif(not _64_BIT, reason="the recorded bytes and the refused length are 64-bit")
+def test_the_server_keeps_a_job_without_limits(kernel32, monkeypatch):
+    """The server before the move, executed through the fake, sent a 128-byte structure
+    (`_BACKEND_BEFORE`), which SetInformationJobObject refuses by its documented length check
+    (not measured on Windows), so on 64-bit its kill-on-close never took effect and a healthy
+    server outlived the process that started it, to be reused by the next one. The move keeps
+    exactly that effect: the same anonymous job, the refused call left out, the process by
+    its Popen handle, the handle closed on drop. 32-bit Python on Windows is not supported
+    there. MUTATION: ask for kill_on_close in backend.py - red."""
+    import ctypes
+    import types
+    monkeypatch.setattr(ctypes, "windll", types.SimpleNamespace(kernel32=kernel32),
+                        raising=False)
+    before = _BareServer()
+    _old_backend_create_job_object(before)
+    assert kernel32.calls == _BACKEND_BEFORE
+    kernel32.calls.clear()
     server = _BareServer()
     server._create_job_object()
     assert server._job_handle == 77
-    assert kernel32.calls == [("CreateJobObjectW", (None, None))]
+    assert kernel32.calls == _BACKEND_BEFORE[:1]
+    # The process by its Popen handle, then the handle closed when the manager goes.
+    from vaf.core.backend import ServerManager
+    win_job.assign(server._job_handle, type("P", (), {"_handle": 4242})())
+    ServerManager.__del__(server)
+    assert kernel32.calls[1:] == [("AssignProcessToJobObject", (77, 4242)),
+                                  ("CloseHandle", (77,))]
     source = (REPO / "vaf" / "core" / "backend.py").read_text(encoding="utf-8")
     assert "win_job.assign(self._job_handle, self.process)" in source
-    assert source.count("win_job.close(self._job_handle)") == 2
     server._job_handle = None
+
+
+def test_a_launched_reader_is_asked_for_and_put_in_the_job(kernel32):
+    """Behind a launcher the reader is the launcher's child: it is checked with
+    IsProcessInJob and, when it is not inside, assigned through a handle opened for it; a
+    refusal fails closed. MUTATION: skip the assignment - red."""
+    assert win_job.contains_pid(77, 999) is False      # the fake leaves the answer at 0
+    kernel32.calls.clear()
+    assert win_job.assign_pid(77, 999) is True
+    assert [name for name, _ in kernel32.calls] == ["OpenProcess", "AssignProcessToJobObject",
+                                                    "CloseHandle"]
 
 
 def test_no_hand_built_job_object_outside_win_job():

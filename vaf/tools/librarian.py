@@ -1731,29 +1731,32 @@ Remove duplicates and ensure smooth flow.
                 try:
                     from vaf.core.office_package import open_workbook
                     wb = open_workbook(file_path, mode="stream", queue_key=queue_key)
+                    try:
                     
-                    content = []
-                    content.append(f"**Sheets:** {', '.join(wb.sheetnames)}\n")
+                        content = []
+                        content.append(f"**Sheets:** {', '.join(wb.sheetnames)}\n")
                     
-                    # Read first 3 sheets
-                    for sheet_name in wb.sheetnames[:3]:
-                        sheet = wb[sheet_name]
-                        content.append(f"\n--- Sheet: {sheet_name} ---")
+                        # Read first 3 sheets
+                        for sheet_name in wb.sheetnames[:3]:
+                            sheet = wb[sheet_name]
+                            content.append(f"\n--- Sheet: {sheet_name} ---")
                         
-                        # Get dimensions
-                        max_row = min(sheet.max_row, 50)  # Limit to 50 rows
-                        max_col = min(sheet.max_column, 20)  # Limit to 20 columns
+                            # Get dimensions
+                            max_row = min(sheet.max_row, 50)  # Limit to 50 rows
+                            max_col = min(sheet.max_column, 20)  # Limit to 20 columns
                         
-                        # Read data
-                        for row in sheet.iter_rows(min_row=1, max_row=max_row, max_col=max_col, values_only=True):
-                            row_text = " | ".join([str(cell) if cell is not None else "" for cell in row])
-                            if row_text.strip():
-                                content.append(row_text)
+                            # Read data
+                            for row in sheet.iter_rows(min_row=1, max_row=max_row, max_col=max_col, values_only=True):
+                                row_text = " | ".join([str(cell) if cell is not None else "" for cell in row])
+                                if row_text.strip():
+                                    content.append(row_text)
                     
-                    if len(wb.sheetnames) > 3:
-                        content.append(f"\n... ({len(wb.sheetnames) - 3} more sheets not shown)")
-                    # A streamed workbook holds its worker and its admission until closed.
-                    wb.close()
+                        if len(wb.sheetnames) > 3:
+                            content.append(f"\n... ({len(wb.sheetnames) - 3} more sheets not shown)")
+                    finally:
+                        # A streamed workbook holds its worker and its admission until
+                        # closed, a failed read included.
+                        wb.close()
                     
                     full_text = "\n".join(content)
                     

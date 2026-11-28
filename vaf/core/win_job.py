@@ -22,6 +22,8 @@ They share this module instead of three hand-written copies of the structures.
 - `assign(job, process)`: a `subprocess.Popen` into the job, by its own process handle.
 - `assign_pid(job, pid)`: a process by its id, through a handle opened for the job
   (``PROCESS_SET_QUOTA | PROCESS_TERMINATE``).
+- `contains_pid(job, pid)`: whether the process ``pid`` is in the job (``IsProcessInJob``);
+  False when it cannot be asked.
 - `terminate(job, exit_code)` ends every process of the job; `close(job)` closes the handle.
 
 Every call goes through `_kernel32()`, which the tests replace with a recording fake, so the
@@ -35,8 +37,8 @@ import ctypes
 from typing import Optional
 
 __all__ = ["JOBOBJECT_BASIC_LIMIT_INFORMATION", "JOBOBJECT_EXTENDED_LIMIT_INFORMATION",
-           "IO_COUNTERS", "assign", "assign_pid", "close", "create_job", "set_limits",
-           "terminate"]
+           "IO_COUNTERS", "assign", "assign_pid", "close", "contains_pid", "create_job",
+           "set_limits", "terminate"]
 
 JOB_OBJECT_LIMIT_PROCESS_TIME = 0x0002
 JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x0100
@@ -45,6 +47,7 @@ JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
 PROCESS_TERMINATE = 0x0001
 PROCESS_SET_QUOTA = 0x0100
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 # A job's time limit is counted in 100-nanosecond ticks.
 _TICKS_PER_SECOND = 10_000_000
 
@@ -147,6 +150,21 @@ def assign_pid(job, pid: int) -> bool:
     result = kernel32.AssignProcessToJobObject(job, handle)
     kernel32.CloseHandle(handle)
     return bool(result)
+
+
+def contains_pid(job, pid: int) -> bool:
+    """Whether the process ``pid`` is in the job; False when it cannot be asked."""
+    kernel32 = _kernel32()
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return False
+    inside = ctypes.c_int(0)
+    try:
+        if not kernel32.IsProcessInJob(handle, job, ctypes.byref(inside)):
+            return False
+        return bool(inside.value)
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def terminate(job, exit_code: int = 1) -> bool:

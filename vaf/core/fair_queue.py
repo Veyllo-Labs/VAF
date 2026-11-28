@@ -17,9 +17,12 @@ Three pieces, stdlib only, exported on the facade (``vaf.ResourceQueue`` and fri
   place (:class:`WaitInfo`), and leaves with :class:`QueueBusy` when the queue is full,
   its deadline passes, or its ``cancelled()`` turns true. Two extensions: ``admit(running)``
   adds a condition of the resource's own to the slot count (free memory), asked again on
-  every poll tick of a waiter; and ``queue.lease(key)`` takes the same admission as a
-  :class:`Lease` object that holds the slot across calls and is released once, from any
-  thread, instead of a ``with`` block.
+  every poll tick of a waiter (a tick that lets nobody in wakes nobody); and
+  ``queue.lease(key)`` takes the same admission as a :class:`Lease` object that holds the
+  slot across calls and is released once, from any thread, instead of a ``with`` block.
+  ``lease.admitted`` is what ``admit`` answered when it let the lease in: a condition that
+  decides on a snapshot of its settings returns the snapshot, and the holder runs on
+  exactly what was admitted.
 - :func:`resource_queue` / :func:`queue_metrics`: one queue per resource name per
   process (a second registration with other numbers is an error, never a silent change
   of the limits the first one declared), and its numbers (length, wait and service time, refusals) for the health
@@ -101,6 +104,11 @@ Named boundaries, each with the measurement that supports it:
   ``admit`` that holds the memory reservation of every running worker (the shared rule in
   vaf/core/memory_admission.py). A streamed workbook keeps its worker, and so its slot, in
   a ``lease`` until it is closed. The callers pass the person's scope as ``queue_key``.
+  NAMED BOUNDARY: fairness is among the WAITING. One person may hold every running slot
+  (two slow loads of one person with two slots: the next person was refused after the 15 s
+  wait, at place 1); on a small host ``auto`` gives one slot. Each load is bounded by the
+  worker's timeout (60 s a request), which bounds that wait; a per-person share of the
+  running slots is not built until a host measures the need.
 - The browser pool start never waits (admit, or fall back to the shared container);
   sandbox environments are per-person containers; admin jobs (repair, backup, update)
   refuse a second job, which is correct for them; mail and calendar sync run in the
@@ -345,12 +353,12 @@ class QueueBusy(Exception):
                     "already waiting, try again shortly.")
         if self.reason == "timeout":
             return (f"{self.resource} is busy: no free slot after waiting "
-                    f"{self.waited_s:.1f} s at place {self.position}.")
+                    f"{self.waited_s:.1f} s at place {self.position}, try again shortly.")
         return f"{self.resource}: the wait was cancelled after {self.waited_s:.1f} s."
 
 
 class _Ticket:
-    __slots__ = ("key", "share", "enqueued", "granted", "granted_at")
+    __slots__ = ("key", "share", "enqueued", "granted", "granted_at", "admitted")
 
     def __init__(self, key: str, enqueued: float, share: Tuple[str, Any]) -> None:
         self.key = key
@@ -358,6 +366,7 @@ class _Ticket:
         self.enqueued = enqueued
         self.granted = False
         self.granted_at = 0.0
+        self.admitted: Any = True
 
 
 def _canonical_key(key: Any) -> str:
@@ -407,7 +416,8 @@ class ResourceQueue:
     may one more start now, with ``running`` callers in? It is asked under the queue's lock
     whenever a caller could be let in, and again on every poll tick of a waiter, so room
     that frees outside the queue (memory) is noticed; only the head of the fair order is
-    let in. An exception in it counts as no room, so waiters then time out busy."""
+    let in. An exception in it counts as no room, so waiters then time out busy. Its truthy
+    answer is what a `Lease` keeps as ``admitted``."""
 
     def __init__(self, name: str, *, slots: Optional[int] = 1, max_waiting: int = 12,
                  max_waiting_per_key: Optional[int] = None,
@@ -429,6 +439,8 @@ class ResourceQueue:
         self._cond = threading.Condition()
         self._order = FairOrder()
         self._running = 0
+        # What ``admit`` answered for the caller let in last (see _has_room).
+        self._admitted: Any = True
         # Running callers per (key, group): what `one_key_at_a_time` admits against.
         self._running_shares: Dict[Tuple[str, Any], int] = {}
         self._waits: Deque[Tuple[float, float]] = deque(maxlen=_MAX_SAMPLES)
@@ -438,15 +450,22 @@ class ResourceQueue:
     # ── internals (caller holds the condition) ──────────────────────────────
 
     def _has_room(self) -> bool:
+        """Room for one more; ``admit``'s answer is kept in ``_admitted`` for the caller
+        that is let in next, under the same lock."""
         if self.slots is not None and self._running >= self.slots:
             return False
         if self.admit is None:
+            self._admitted = True
             return True
         try:
-            return bool(self.admit(self._running))
+            answer = self.admit(self._running)
         except Exception:
             # Fail closed: a broken condition admits nobody, and the waiters time out busy.
             return False
+        if not answer:
+            return False
+        self._admitted = answer
+        return True
 
     def _fits(self, share: Tuple[str, Any]) -> bool:
         """Whether a caller of this (key, group) may run beside the running ones."""
@@ -472,8 +491,12 @@ class ResourceQueue:
         except TypeError:
             raise TypeError(f"a group must be hashable, not {type(group).__name__}") from None
 
-    def _grant_waiting(self) -> None:
+    def _grant_waiting(self, quiet: bool = False) -> None:
+        """Let in the heads that fit, then wake the waiters. ``quiet``: a poll tick that let
+        nobody in wakes nobody, or two waiters whose ``admit`` stays false would wake each
+        other at once, again and again, instead of every ``poll_s``."""
         now = self._clock()
+        granted = 0
         while self._order and self._has_room():
             if self.one_key_at_a_time:
                 # The head in fair order, read without moving anyone: it is granted
@@ -484,8 +507,11 @@ class ResourceQueue:
             ticket = self._order.pop()
             ticket.granted = True
             ticket.granted_at = now
+            ticket.admitted = self._admitted
             self._start(ticket.share)
-        self._cond.notify_all()
+            granted += 1
+        if granted or not quiet:
+            self._cond.notify_all()
 
     def _eta(self, position: int) -> Optional[float]:
         if self.slots is None or position <= 0:
@@ -504,10 +530,10 @@ class ResourceQueue:
 
     def _enter(self, key: str, share: Tuple[str, Any]) -> Tuple[Optional[_Ticket], float]:
         """A new caller, and the time: no ticket when it is admitted at once (the fast
-        path), its ticket in the fair order when it waits; QueueBusy when the queue is full
-        for it."""
+        path, ``admit``'s answer then in ``_admitted``), its ticket in the fair order when
+        it waits; QueueBusy when the queue is full for it."""
         now = self._clock()
-        if self._has_room() and not self._order and self._fits(share):
+        if not self._order and self._fits(share) and self._has_room():
             self._start(share)
             self._waits.append((now, 0.0))
             return None, now
@@ -527,7 +553,7 @@ class ResourceQueue:
         """A waiter's poll tick: with ``admit``, room the queue does not see free up
         (memory) is asked for again. Only the head of the fair order can be granted."""
         if not ticket.granted and self.admit is not None:
-            self._grant_waiting()
+            self._grant_waiting(quiet=True)
 
     def _leave(self, ticket: _Ticket) -> bool:
         """A waiter gives up (timeout, cancel, failure): its ticket leaves the order and the
@@ -594,9 +620,9 @@ class ResourceQueue:
         caller avoids waiting on its own lease. Raises `QueueBusy` like `slot`."""
         self._check_group(group)
         key = _canonical_key(key)
-        granted_at = self._acquire(key, group, deadline_s, cancelled, on_wait, poll_s,
-                                   per_thread=False)
-        return Lease(self, key, group, granted_at)
+        granted_at, admitted = self._acquire(key, group, deadline_s, cancelled, on_wait,
+                                             poll_s, per_thread=False)
+        return Lease(self, key, group, granted_at, admitted)
 
     def _acquire(self, key: str, group: Any, deadline_s: Optional[float],
                  cancelled: Optional[Callable[[], bool]],
@@ -617,7 +643,7 @@ class ResourceQueue:
             ticket, now = self._enter(key, share)
             if ticket is None:
                 held.add(id(self))
-                return now
+                return now, self._admitted
         last_position: Optional[int] = None
         try:
             while True:
@@ -666,7 +692,7 @@ class ResourceQueue:
             held.discard(id(self))
             self._release(ticket.granted_at, ticket.share)
             raise
-        return ticket.granted_at
+        return ticket.granted_at, ticket.admitted
 
     def metrics(self) -> Dict[str, Any]:
         """Counts and durations over the last METRICS_WINDOW_S seconds; no key anywhere."""
@@ -709,7 +735,7 @@ class _Slot:
         self._granted_at: Optional[float] = None
 
     def __enter__(self) -> "_Slot":
-        self._granted_at = self._queue._acquire(self._key, self._group, *self._args)
+        self._granted_at = self._queue._acquire(self._key, self._group, *self._args)[0]
         return self
 
     def __exit__(self, *exc) -> None:
@@ -725,10 +751,14 @@ class Lease:
     """One slot of a `ResourceQueue`, held by this object until `release()` (see
     `ResourceQueue.lease`). Usable as a context manager as well."""
 
-    def __init__(self, queue: ResourceQueue, key: str, group: Any, granted_at: float) -> None:
+    def __init__(self, queue: ResourceQueue, key: str, group: Any, granted_at: float,
+                 admitted: Any = True) -> None:
         self._queue = queue
         self._share = (key, group)
         self._granted_at: Optional[float] = granted_at
+        # What the queue's ``admit`` answered when it let this lease in (True without one):
+        # a condition that decided on a snapshot of its settings hands that snapshot over.
+        self.admitted = admitted
         self._lock = threading.Lock()
 
     @property

@@ -4579,6 +4579,20 @@ def _pptx_to_html(target) -> str:
     return "".join(parts) if parts else "<p></p>"
 
 
+def _reader_unavailable() -> tuple:
+    """The two failures that say nothing about a file: a busy workbook queue and a worker
+    that cannot start (or answered out of protocol). Imported on use: both modules load
+    nothing heavy, and a route that never opens a workbook need not import them."""
+    from vaf.core.fair_queue import QueueBusy
+    from vaf.core.workbook_pool import ReaderUnavailable
+    return (QueueBusy, ReaderUnavailable)
+
+
+# What the editor's routes answer when the workbook reader is busy or cannot start: the
+# editor shows it in the person's language by its status (503).
+READER_BUSY_DETAIL = "The document reader is busy right now; try again in a moment."
+
+
 def _office_loss_report(target, queue_key=None) -> list:
     """What saving this office file from the editor would LOSE, as reason codes; [] when
     nothing. The editor shows an office file as HTML (or, for .docx, as its native model)
@@ -4589,49 +4603,29 @@ def _office_loss_report(target, queue_key=None) -> list:
     that cannot be read counts as lossy - the safe answer. What the editor wrote itself has
     no reasons, so the copy is saved in place from then on. ``queue_key`` is the person a
     workbook's load waits for; a workbook the worker refuses as too large is lossy
-    (``too_large``)."""
+    (``too_large``). A busy workbook queue (`vaf.QueueBusy`) or a worker that cannot start
+    (`ReaderUnavailable`) is raised, not counted: it says nothing about the file."""
     suf = target.suffix.lower()
     reasons: list = []
+    unavailable = _reader_unavailable()
     try:
         if suf == ".xlsx":
             if target.stat().st_size > 5 * 1024 * 1024:
                 return ["too_large"]
-            from vaf.core.office_package import OfficeFileUnreadable, open_workbook
+            from vaf.core.office_package import OfficeFileUnreadable
+            from vaf.core.workbook_model import loss_reasons
             try:
-                wb = open_workbook(target, mode="read", queue_key=queue_key)
+                # In the workbook worker: the load and the walk over its cells run there,
+                # and only the reason codes come back.
+                reasons.extend(loss_reasons(target, max_sheets=XLSX_MAX_SHEETS,
+                                            max_rows=XLSX_MAX_ROWS, max_cols=XLSX_MAX_COLS,
+                                            queue_key=queue_key))
             except OfficeFileUnreadable as e:
-                # Over the package caps: lossy whatever it holds. Any other refusal is
-                # "unreadable" below.
+                # Over the package caps or the worker's limits: lossy whatever it holds.
+                # Any other refusal is "unreadable" below.
                 if e.reason in ("too_large", "too_many_cells"):
                     return ["too_large"]
                 raise
-            try:
-                if len(wb.sheetnames) > XLSX_MAX_SHEETS:
-                    # More sheets than the editor shows: lossy whatever they hold. Walking
-                    # every one of them stalled the event loop (200 empty sheets: 5.5 s).
-                    return ["too_large"]
-                for i, ws in enumerate(wb.worksheets):
-                    if ws.title != f"Sheet{i + 1}":
-                        reasons.append("sheet_names")
-                    if ws.max_row > XLSX_MAX_ROWS or ws.max_column > XLSX_MAX_COLS:
-                        reasons.append("too_large")
-                    if ws.merged_cells.ranges:
-                        reasons.append("merged_cells")
-                    if getattr(ws, "_images", None) or getattr(ws, "_charts", None):
-                        reasons.append("images_or_charts")
-                    # The used range only: iter_rows makes a cell object for every position
-                    # it is asked for, an empty one included (500 x 30 per empty sheet).
-                    for row in ws.iter_rows(max_row=min(ws.max_row, XLSX_MAX_ROWS),
-                                            max_col=min(ws.max_column, XLSX_MAX_COLS)):
-                        for cell in row:
-                            if cell.data_type == "f":
-                                reasons.append("formulas")
-                            elif cell.value is not None and not isinstance(cell.value, str):
-                                reasons.append("numbers")
-                            if cell.has_style and cell.style_id:
-                                reasons.append("formatting")
-            finally:
-                wb.close()
         elif suf == ".pptx":
             from pptx.enum.shapes import MSO_SHAPE_TYPE
 
@@ -4657,6 +4651,10 @@ def _office_loss_report(target, queue_key=None) -> list:
                 body = z.read("word/document.xml") if "word/document.xml" in names else b""
                 if b"<w:ins " in body or b"<w:del " in body:
                     reasons.append("tracked_changes")
+    except unavailable:
+        # Says nothing about the file: the reader is busy or could not start. The caller
+        # answers "try again", it does not count the file as lossy or unreadable.
+        raise
     except Exception:
         return ["unreadable"]
     return sorted(set(reasons))
@@ -4723,6 +4721,9 @@ async def get_file_as_html(request: Request, path: str = Query(..., description=
         return HTMLResponse(html, headers=headers)
     except ImportError as e:
         raise HTTPException(status_code=503, detail=f"Support not installed: {e}")
+    except _reader_unavailable():
+        # Nothing about the file: the workbook reader is busy or cannot start.
+        raise HTTPException(status_code=503, detail=READER_BUSY_DETAIL)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to convert to HTML: {describe_error(e)}")
 
@@ -4796,8 +4797,13 @@ def _save_editor_file(target, data: bytes, base_revision: Optional[str], request
     from vaf.core.file_revision import (RevisionConflict, edit_copy_path, revision_of,
                                         write_if_revision)
     dest, base, redirected = target, base_revision, False
-    lossy = office and target.exists() and bool(
-        _office_loss_report(target, queue_key=_request_scope(request)))
+    try:
+        lossy = office and target.exists() and bool(
+            _office_loss_report(target, queue_key=_request_scope(request)))
+    except _reader_unavailable():
+        # The reader is busy or cannot start: nothing is written, not even to a copy (a
+        # busy queue says nothing about what the file holds); the draft stays.
+        raise HTTPException(status_code=503, detail=READER_BUSY_DETAIL)
     if as_copy or lossy:
         dest, base, redirected = edit_copy_path(target), None, True
         dest = _allowed_file_path(str(dest), request, mode="write", must_exist=False)

@@ -397,6 +397,7 @@ function LegacyDocumentEditor({
     onKeepDraft,
 }: DocumentEditorProps) {
     const tc = useTranslations('common');
+    const tf = useTranslations('editorFile');
     const shortcuts = useEditShortcuts(tc('ctrlKey'));
     const [content, setContent] = useState<string>(initialContent);
     /**
@@ -756,8 +757,17 @@ function LegacyDocumentEditor({
             const response = await fetch(url);
             let text = await response.text();
             if (!response.ok) {
-                const detail = text || response.statusText || 'Failed to load document';
-                throw new Error(detail);
+                // 503: the document reader is busy or could not start, a passing state;
+                // anything else: the server's own sentence, never its raw JSON body.
+                if (response.status === 503) throw new Error(tf('readerBusyLoad'));
+                let detail = '';
+                try {
+                    const parsed = JSON.parse(text);
+                    if (typeof parsed?.detail === 'string') detail = parsed.detail;
+                } catch {
+                    detail = text;
+                }
+                throw new Error(detail || response.statusText || 'Failed to load document');
             }
             const info = fileInfoFromResponse(response);
             if (isMarkdownPath(filePath)) {
@@ -807,6 +817,7 @@ function LegacyDocumentEditor({
             });
             if (!outcome.ok) {
                 if (outcome.conflict) { setConflict(outcome.conflict); return; }
+                if (outcome.busy) throw new Error(tf('readerBusySave'));
                 throw new Error(outcome.error || 'Failed to save document');
             }
             setConflict(null);

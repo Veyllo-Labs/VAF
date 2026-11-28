@@ -32,7 +32,7 @@ export type SaveConflict = {
 
 export type SaveOutcome =
     | { ok: true; path: string; revision: string | null; redirected: boolean }
-    | { ok: false; conflict?: SaveConflict; error?: string };
+    | { ok: false; conflict?: SaveConflict; error?: string; busy?: boolean };
 
 export const EMPTY_FILE_INFO: EditorFileInfo = { revision: null, loss: [], editCopy: null };
 
@@ -77,7 +77,9 @@ export async function saveEditorFile(endpoint: string, body: Record<string, unkn
     }
     if (!res.ok) {
         const detail = typeof payload?.detail === 'string' ? payload.detail : res.statusText;
-        return { ok: false, error: detail || 'Save failed' };
+        // 503: the server's document reader is busy or could not start. Nothing was
+        // written, not even to a copy; the editor says so in the person's language.
+        return { ok: false, error: detail || 'Save failed', busy: res.status === 503 };
     }
     return {
         ok: true,

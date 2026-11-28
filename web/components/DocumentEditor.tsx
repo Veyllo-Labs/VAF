@@ -15,8 +15,7 @@ import { sanitizeDocumentCopy } from '@/lib/sanitize';
 import { CHIP_BG_CLASSES, INSERTION_COLOR_CLASSES } from '@/components/DocumentViewer';
 import NativeDocxEditor from '@/components/NativeDocxEditor';
 import EditorFileBanner from '@/components/EditorFileBanner';
-import { readerFailure } from '@/lib/editorFile';
-import { fileInfoFromResponse, saveEditorFile, type EditorFileInfo, type SaveConflict } from '@/lib/editorFile';
+import { fileInfoFromResponse, readerFailure, saveEditorFile, type EditorFileInfo, type SaveConflict } from '@/lib/editorFile';
 import type { NativeDocxDocument } from '@/lib/docxNative';
 
 const PdfWithHighlights = dynamic(() => import('@/components/PdfWithHighlights'), { ssr: false });
@@ -468,7 +467,16 @@ function LegacyDocumentEditor({
         canUndo: false,
         canRedo: false,
     });
-    const iframeRef = useRef<HTMLIFrameElement>(null);
+    const iframeRef = useRef<HTMLIFrameElement | null>(null);
+    // Counts the iframes mounted: an error view that replaced the editor and went again
+    // (a failed export, a failed reload) leaves a NEW, blank iframe, which the sheet effect
+    // must write the draft into even though the draft itself did not change.
+    const [frameGen, setFrameGen] = useState(0);
+    const lastFrameGenRef = useRef(-1);
+    const attachFrame = useCallback((el: HTMLIFrameElement | null) => {
+        iframeRef.current = el;
+        if (el) setFrameGen(g => g + 1);
+    }, []);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const attachmentsContentRef = useRef<HTMLDivElement>(null);
     const onInsertSelectionRef = useRef(onInsertSelection);
@@ -625,7 +633,10 @@ function LegacyDocumentEditor({
         // consumed the flag and returned left the body without its input listener after the
         // first keystroke, so nothing typed after it reached the state that Save and the
         // agent read, and the browser's own undo went unnoticed by it as well.
-        const contentFromIframe = contentFromIframeRef.current;
+        // A newly mounted iframe is always written: what it shows did not come from it.
+        const freshFrame = lastFrameGenRef.current !== frameGen;
+        lastFrameGenRef.current = frameGen;
+        const contentFromIframe = contentFromIframeRef.current && !freshFrame;
         contentFromIframeRef.current = false;
         let lateTimers: number[] = [];
         if (!contentFromIframe) {
@@ -711,7 +722,7 @@ function LegacyDocumentEditor({
             doc.body.removeEventListener('mouseup', handleMouseUp);
             doc.removeEventListener('selectionchange', handleSelectionChange);
         };
-    }, [content, isOpen, updateSelectionFormat]);
+    }, [content, isOpen, updateSelectionFormat, frameGen]);
 
     // ::selection color for next selection (same as DocumentViewer HtmlDocumentIframe)
     useEffect(() => {
@@ -794,6 +805,8 @@ function LegacyDocumentEditor({
             setFileInfo(info);
             onFileInfo?.(info);
             setConflict(null);
+            // What is on screen is the file now: an earlier save's failure no longer applies.
+            setSaveError(null);
             onExternalChangeHandled?.();
         } catch (e) {
             setError(e instanceof Error ? e.message : 'Failed to load document');
@@ -829,7 +842,7 @@ function LegacyDocumentEditor({
             if (!outcome.ok) {
                 if (outcome.conflict) { setConflict(outcome.conflict); return; }
                 if (outcome.code === 'reader_busy') throw new Error(tf('readerBusySave'));
-                if (outcome.code === 'reader_unavailable') throw new Error(tf('readerUnavailable'));
+                if (outcome.code === 'reader_unavailable') throw new Error(tf('readerUnavailableSave'));
                 throw new Error(outcome.error || 'Failed to save document');
             }
             setConflict(null);
@@ -865,9 +878,10 @@ function LegacyDocumentEditor({
         }
     };
 
-    /** "Try again" under an error that replaced the editor. It reloads the file only when the
-     *  draft holds nothing unsaved: an error that came while it did (a failed export) returns
-     *  to the draft instead, because a reload would put the file on disk over it. */
+    /** The button under an error that replaced the editor. It reloads the file ("Try again")
+     *  only when the draft holds nothing unsaved; with unsaved changes it is "Back to my
+     *  changes", says that the file was not reloaded, and returns to the draft, because a
+     *  reload would put the file on disk over it. */
     const retryAfterError = () => {
         if (dirtyRef.current) {
             setError(null);
@@ -1384,11 +1398,14 @@ function LegacyDocumentEditor({
                             ) : error ? (
                                 <div className="flex flex-1 flex-col items-center justify-center gap-2 bg-white">
                                     <p className="text-red-500 text-xs max-md:px-4 max-md:text-center">{error}</p>
+                                    {dirtyRef.current && (
+                                        <p className="text-gray-500 text-xs max-md:px-4 max-md:text-center">{tf('notReloaded')}</p>
+                                    )}
                                     <button
                                         onClick={retryAfterError}
                                         className="text-xs text-blue-500 hover:underline"
                                     >
-                                        Try again
+                                        {dirtyRef.current ? tf('backToDraft') : 'Try again'}
                                     </button>
                                 </div>
                             ) : (
@@ -1398,7 +1415,7 @@ function LegacyDocumentEditor({
                                     <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
                                         <div className="flex-1 min-h-0 min-w-0 overflow-auto bg-[#e5e7eb] w-full scrollbar-hide">
                                             <iframe
-                                                ref={iframeRef}
+                                                ref={attachFrame}
                                                 className="w-full min-h-[297mm] border-0 block bg-[#e5e7eb]"
                                                 title="Document Editor"
                                                 sandbox={EDITOR_FRAME_SANDBOX}
@@ -1539,11 +1556,14 @@ function LegacyDocumentEditor({
                         ) : error ? (
                             <div className="flex flex-1 flex-col items-center justify-center gap-2 bg-white">
                                 <p className="text-red-500 text-sm max-md:px-4 max-md:text-center">{error}</p>
+                                {dirtyRef.current && (
+                                    <p className="text-gray-500 text-sm max-md:px-4 max-md:text-center">{tf('notReloaded')}</p>
+                                )}
                                 <button
                                     onClick={retryAfterError}
                                     className="text-sm text-blue-500 hover:underline"
                                 >
-                                    Try again
+                                    {dirtyRef.current ? tf('backToDraft') : 'Try again'}
                                 </button>
                             </div>
                         ) : (
@@ -1553,7 +1573,7 @@ function LegacyDocumentEditor({
                                 <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
                                     <div className="flex-1 min-h-0 min-w-0 overflow-auto bg-[#e5e7eb] w-full scrollbar-hide">
                                         <iframe
-                                            ref={iframeRef}
+                                            ref={attachFrame}
                                             className="w-full min-h-[297mm] border-0 block bg-[#e5e7eb]"
                                             title="Document Editor"
                                             sandbox={EDITOR_FRAME_SANDBOX}

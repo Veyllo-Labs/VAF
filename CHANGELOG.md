@@ -33,16 +33,18 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   16,384 cells) with "not a valid Excel file". No entity in the file is expanded. An old
   `.xls` file now says to save it as `.xlsx`, and a password-protected workbook says that
   it is one.
-- Excel workbooks are now opened in a separate program with a memory limit (1 GB by
-  default) and a time limit (60 s). A crafted file that needs more is refused, and VAF keeps
-  running. Several workbooks open side by side, as many as free memory allows
-  (`workbook_workers`, `auto`). Opening a workbook takes about 0.2 s longer, a large one
-  more, and the document view twice that. The limits cover reading a workbook; a workbook
-  opened for editing is loaded once more inside VAF, without them. On macOS the memory
-  limit is checked every few milliseconds rather than enforced by the system.
-- When the workbook reader is busy, the document view says so and lets you try again: a
-  save then writes nothing, your changes stay in the editor, and the file is no longer
-  reported as unreadable or saved to a copy.
+- Excel files are now opened by a separate program with a memory limit (1 GB) and a time
+  limit (60 s). A file that would need more is refused, and VAF keeps running. Several Excel
+  files can be opened at the same time, as many as the free memory allows
+  (`workbook_workers`). Opening an Excel file takes about a fifth of a second longer, and
+  longer for a large one; the document view opens it twice and so waits twice as long. The
+  limits cover reading a file; a file opened for editing is loaded once more inside VAF
+  without them. On macOS the memory limit is checked every few milliseconds instead of being
+  enforced by the system.
+- When Excel files cannot be read for a moment, the document view says so. If saving fails,
+  a notice "Your changes were not saved" with Save again appears above your changes, which
+  stay on screen; nothing is written and no copy is made. If the file could not be reloaded
+  while you have unsaved changes, the button reads "Back to my changes".
 
 ## [0.1.0a37] - 2026-11-23
 

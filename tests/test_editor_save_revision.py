@@ -442,7 +442,12 @@ def test_a_failed_save_keeps_the_draft_on_screen():
     assert "onClick={loadDocument}" not in src
     assert src.count("onClick={retryAfterError}") == 2
     retry = _function(src, "const retryAfterError = () =>")
-    assert retry.index("dirtyRef.current") < retry.index("loadDocument()")
+    # The exact guard: with unsaved changes, back to the draft and nothing reloaded.
+    assert ("if (dirtyRef.current) {\n            setError(null);\n            return;\n        }\n"
+            "        void loadDocument();") in retry
+    # And the button says so instead of "Try again".
+    assert src.count("{dirtyRef.current ? tf('backToDraft') : 'Try again'}") == 2
+    assert src.count("{tf('notReloaded')}") == 2
     banner = _src("web/components/EditorFileBanner.tsx")
     head = "} else if (saveError) {"
     branch = banner[banner.index(head) + len(head):]
@@ -461,3 +466,42 @@ def test_the_editor_tells_a_reader_failure_by_its_code():
                       ("reader_unavailable", "readerUnavailable")):
         assert f"'{code}') throw new Error(tf('{key}'))" in editor, (code, key)
     assert "code === 'reader_busy' || code === 'reader_unavailable'" in lib
+    # A save that cannot reach the reader says the changes are still here.
+    assert "outcome.code === 'reader_unavailable') throw new Error(tf('readerUnavailableSave'))" in editor
+
+
+def test_the_save_notice_gives_way_to_the_file_state_notices():
+    """A failed save must not hide "the file changed on disk" or "the agent opened another
+    file", whose answers (Keep mine, Discard and open) the person may need while the reader
+    stays down; and a load that succeeds clears an earlier save's failure. MUTATION: put the
+    save notice first again - red; keep it after a successful load - red."""
+    banner = _src("web/components/EditorFileBanner.tsx")
+    assert banner.index("} else if (pendingFile) {") < banner.index("} else if (saveError) {")
+    assert banner.index("} else if (externalChange) {") < banner.index("} else if (saveError) {")
+    load = _function(_src("web/components/DocumentEditor.tsx"), "const loadDocument = async")
+    assert load.index("setSaveError(null);") > load.index("setContent(text);")
+
+
+def test_a_new_iframe_is_written_from_the_draft():
+    """An error view that replaced the editor (a failed export, a failed reload) leaves a NEW
+    iframe when the draft comes back. The sheet effect ran only when the content changed, so
+    that iframe stayed blank, with no input listener: the draft was in the state but could not
+    be edited. Every mounted iframe now counts, and a new one is always written. MUTATION:
+    leave the mount count out of the effect - red; skip the rewrite for a new frame - red."""
+    src = _src("web/components/DocumentEditor.tsx")
+    assert src.count("ref={attachFrame}") == 2 and "ref={iframeRef}" not in src
+    attach = src[src.index("const attachFrame = useCallback("):]
+    attach = attach[:attach.index("}, []);")]
+    assert "iframeRef.current = el;" in attach and "setFrameGen(g => g + 1)" in attach
+    assert "}, [content, isOpen, updateSelectionFormat, frameGen]);" in src
+    assert "const contentFromIframe = contentFromIframeRef.current && !freshFrame;" in src
+
+
+def test_the_banner_text_reads_in_the_dark_theme():
+    """The dark palette folds the amber text classes it defines (600 to 800); amber-900 it
+    does not, and dark brown on the dark ground was unreadable. MUTATION: amber-900 again -
+    red."""
+    banner = _src("web/components/EditorFileBanner.tsx")
+    assert "text-amber-900" not in banner and banner.count("text-amber-800") == 2
+    css = _src("web/app/globals.css")
+    assert css.count("--acc-amber-800t:") >= 2

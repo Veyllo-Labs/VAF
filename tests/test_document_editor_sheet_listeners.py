@@ -21,7 +21,7 @@ _SRC = Path(__file__).resolve().parents[1] / "web" / "components" / "DocumentEdi
 def _sheet_effect():
     src = _SRC.read_text(encoding="utf-8")
     head = "// Update iframe content when content changes from outside"
-    tail = "}, [content, isOpen, updateSelectionFormat]);"
+    tail = "}, [content, isOpen, updateSelectionFormat, frameGen]);"
     assert head in src and tail in src, "the sheet effect moved; point this guard at its new home"
     return src.split(head, 1)[1].split(tail, 1)[0]
 

@@ -11,9 +11,11 @@ refused, and the VAF server keeps running.
 
 What runs here, in order, before the first byte of the file is read:
 
-0. Before anything else: ``RLIMIT_CORE`` 0, so a worker ended by its CPU limit or an abort
-   leaves no core file of the workbook (a piped ``core_pattern`` handler that ignores the
-   limit is the host's own boundary).
+0. Before anything else, on POSIX: ``RLIMIT_CORE`` 0, so a worker ended by its CPU limit or
+   an abort leaves no core file of the workbook (a piped ``core_pattern`` handler that
+   ignores the limit is the host's own boundary). Windows has no such limit to set: the job
+   ends a crashing worker without an error-report dialog, and whether Windows Error
+   Reporting keeps a dump is the host's local-dump setting.
 1. The real standard output moves to a private file descriptor and descriptor 1 points at
    standard error (the null device), so a stray print cannot corrupt the protocol.
 2. The reader's modules are imported, and the handshake goes out: which ``office_package``

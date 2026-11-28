@@ -106,10 +106,12 @@ Named boundaries, each with the measurement that supports it:
   a ``lease`` until it is closed. The callers pass the person's scope as ``queue_key``.
   NAMED BOUNDARY: fairness is among the WAITING. One person may hold every running slot
   (two slow loads of one person with two slots: the next person was refused after the 15 s
-  wait, at place 1); on a small host ``auto`` gives one slot. A load holds its slot for one
-  request, bounded by the worker's timeout (60 s); a stream holds its slot until it is
-  closed, each request bounded by the timeout and its worker by four times that in CPU. A
-  per-person share of the running slots is not built until a host measures the need.
+  wait, at place 1); on a small host ``auto`` gives one slot. A slot is held for the
+  worker's start (its own deadline), each request (each bounded by the worker's timeout,
+  60 s) and, for ``read`` and ``edit``, the load repeated in this process afterwards, which
+  no timeout bounds; a stream holds its slot until it is closed, each request bounded by the
+  timeout and its worker by four times that in CPU. A per-person share of the running slots
+  is not built until a host measures the need.
 - The browser pool start never waits (admit, or fall back to the shared container);
   sandbox environments are per-person containers; admin jobs (repair, backup, update)
   refuse a second job, which is correct for them; mail and calendar sync run in the

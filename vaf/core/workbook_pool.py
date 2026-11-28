@@ -34,7 +34,7 @@ mean the worker's own directory). Its environment is an allowlist (`_worker_env`
 openpyxl's two parser switches set to this process's state, so no secret of the server
 reaches a process that parses hostile bytes; its working directory is a private, empty,
 owner-only ``vaf-workbook-*`` directory, removed after it; on POSIX it leads a session of
-its own, and its core-file limit is 0. Before any byte of the file goes out, its handshake must
+its own, and its core-file limit is 0 (POSIX). Before any byte of the file goes out, its handshake must
 name the same ``office_package`` and openpyxl files, the same openpyxl version and the same
 parser flags as this process. Measured start: 0.23 to 0.26 s and 50 MB.
 

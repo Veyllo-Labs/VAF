@@ -91,7 +91,7 @@ is an allowlist (`PATH`, the locale, the temporary folder, and on Windows `SYSTE
 own state, so no secret of the server reaches a process that parses hostile bytes. Its
 working directory is one of its own (`vaf-workbook-...` in the temporary folder), empty and
 readable by this account only, removed after it; on POSIX it leads a session of its own.
-Its core-file limit is 0, set before anything is read: a worker ended by its CPU limit
+On POSIX its core-file limit is 0, set before anything is read (Windows has no such limit: the job ends a crashing worker without an error-report dialog, and whether Windows Error Reporting keeps a dump depends on the host's local-dump settings, not measured here): a worker ended by its CPU limit
 (SIGXCPU) or an abort would otherwise leave a core holding the package bytes and
 everything parsed from them, outside every VAF store, for as long as the host keeps cores
 (measured: 5.5 MB each on a host that pipes cores to systemd-coredump). The limit stops the
@@ -183,7 +183,7 @@ counts are the queue's own (waiting, served, refused for busy), so memory, time 
 **Named boundary, one person can hold every running slot.** Fairness is among those who
 WAIT: with two slots, two slow loads of one person (17.7 s each) left the next person
 refused after the 15 s wait at place 1, with none of their own requests waiting; on a
-small host `auto` gives one slot. A load or a model holds its slot for at most one request, bounded by the timeout (60 s). A stream holds its slot until it is closed: each of its requests is bounded by the timeout, and its worker by four times that in CPU, so a caller that keeps asking keeps the slot longer than one timeout. A per-person share of the
+small host `auto` gives one slot. A slot is held for the worker's whole life and more: its start (bounded by the timeout of its own), each request (each bounded by the timeout, 60 s), and for `read` and `edit` the load repeated in the VAF process afterwards, which no timeout bounds. A stream holds its slot until it is closed, each request bounded by the timeout and its worker by four times that in CPU, so a caller that keeps asking keeps the slot longer than one timeout. A per-person share of the
 running slots is not built until a host measures the need.
 
 **`workbook_workers` 0** runs every load in the VAF process with the pre-filter as its only

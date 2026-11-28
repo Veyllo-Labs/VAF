@@ -1155,7 +1155,7 @@ waits in fair order across keys, and after 15 s it gets `vaf.QueueBusy` ("workbo
 no free slot after waiting ..., try again shortly"); when 12 already wait, or 3 of this
 person's do, it gets it at once. No key is the local admin's bucket, so a lane that serves
 many people must pass each one's scope. Fairness is among those waiting: one person may hold
-every running slot. A load or a model holds its slot for at most one request, bounded by the timeout (60 s). A stream holds its slot until it is closed: each of its requests is bounded by the timeout, and its worker by four times that in CPU, so a caller that keeps asking keeps the slot longer than one timeout. Do not register a queue named `workbook`
+every running slot. A slot is held for the worker's whole life and more: its start (bounded by the timeout of its own), each request (each bounded by the timeout, 60 s), and for `read` and `edit` the load repeated in the VAF process afterwards, which no timeout bounds. A stream holds its slot until it is closed, each request bounded by the timeout and its worker by four times that in CPU, so a caller that keeps asking keeps the slot longer than one timeout. Do not register a queue named `workbook`
 yourself.
 
 **Tuning, per process** (there is no per-call memory or time argument): the config keys or

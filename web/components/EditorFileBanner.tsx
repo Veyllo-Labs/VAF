@@ -50,7 +50,7 @@ export default function EditorFileBanner({
 }) {
     const t = useTranslations('editorFile');
     const btn = 'px-2 py-0.5 rounded border text-[11px] font-medium transition-colors';
-    const quiet = `${btn} border-amber-300 bg-white text-amber-900 hover:bg-amber-100`;
+    const quiet = `${btn} border-amber-300 bg-white text-amber-800 hover:bg-amber-100`;
     const loud = `${btn} border-amber-600 bg-amber-600 text-white hover:bg-amber-700`;
     const reasons = (info?.loss || []).map(code => t.has(`loss_${code}`) ? t(`loss_${code}`) : code).join(t('separator'));
     const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
@@ -62,10 +62,6 @@ export default function EditorFileBanner({
         title = t('loadFailedTitle');
         body = t('loadFailedBody');
         if (onReload) actions.push({ label: t('reload'), onClick: onReload });
-    } else if (saveError) {
-        title = t('saveFailedTitle');
-        body = saveError;
-        if (onRetrySave) actions.push({ label: t('retrySave'), onClick: onRetrySave, primary: true });
     } else if (conflict?.code === 'copy_exists') {
         title = t('copyExistsTitle');
         body = t('copyExistsBody', { copy: fileName(conflict.path) });
@@ -86,6 +82,12 @@ export default function EditorFileBanner({
         body = t('pendingBody');
         if (onKeepDraft) actions.push({ label: t('keepMine'), onClick: onKeepDraft, primary: true });
         if (onOpenPending) actions.push({ label: t('openPending'), onClick: onOpenPending });
+    } else if (saveError) {
+        // After the file-state notices: a changed file or another file the agent opened
+        // needs its own answer first, and the draft is on screen meanwhile either way.
+        title = t('saveFailedTitle');
+        body = saveError;
+        if (onRetrySave) actions.push({ label: t('retrySave'), onClick: onRetrySave, primary: true });
     } else if (info && info.loss.length > 0) {
         title = t('lossTitle');
         body = info.editCopy
@@ -99,7 +101,7 @@ export default function EditorFileBanner({
         return null;
     }
     return (
-        <div role="status" className="flex items-start gap-2 border-b border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">
+        <div role="status" className="flex items-start gap-2 border-b border-amber-200 bg-amber-50 px-3 py-2 text-amber-800">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
             <div className="min-w-0 flex-1">
                 <p className="text-xs font-semibold">{title}</p>

@@ -89,7 +89,7 @@ XLSX_MAX_STRINGS = 1_000_000
 XLSX_MAX_ELEMENTS = 100_000
 XLSX_MAX_VALUES = 1_500_000
 # Every attribute and namespace declaration outside a row or a text read whole. One costs
-# openpyxl about 230 bytes in a part it parses whole (200,000 tags of 15 attributes: 683 MB),
+# openpyxl about 246 bytes in a part it parses whole (200,000 tags of 15 attributes: 683 MB),
 # so a tag has no free allowance: one of one attribute would add 343 MB to the values budget
 # spent in such a part. A cell format with every attribute Excel writes carries 8 attributes
 # per style entry, so the entries cap binds first (29,000 formats as Excel writes them:
@@ -169,6 +169,21 @@ _MAX_TEXT_PIECES = 100_000
 # every further one costs an attribute (13,300 rows of 1,000 cost 1,039 MB).
 _TRANSIENT_ROW_KEYS = frozenset(("r", "spans"))
 _KEPT_ROW_ATTRIBUTES = 8
+# The standard library's tree builder keeps every distinct tag and attribute name, its
+# namespace included, twice (as bytes and as text) for as long as it reads the part: 1,000
+# names in a namespace of 400 KB cost 798 MB, 1,000,000 short ones 363 MB streamed. Each
+# distinct name of a member costs twice its decoded length and this much more.
+_NAME_BYTES = 400
+# expat keeps every distinct element and attribute name of a member for as long as it reads
+# it, and the inspection reads every member, the ones no load opens too (79,800 names in one
+# of them cost the inspection 54 MB). The names come from the format's vocabulary, so an
+# honest part uses a few (112 at most in the workbooks measured); a part may use this many,
+# and this many bytes of them.
+_MAX_NAMES = 4_096
+_MAX_NAME_BYTES = 1024 * 1024
+# lxml keeps every text node of a part openpyxl parses whole at about 125 bytes, whatever
+# its length (1,000,000 values with a line end after each: 125 MB more than without).
+_NODE_BYTES = 128
 # Elements whose range openpyxl fills cell by cell in a full load: a merge makes a
 # MergedCell, a hyperlink and a comment a cell, for every position of the range.
 _AREA_ELEMENTS = frozenset(("mergeCell", "hyperlink", "comment"))
@@ -297,8 +312,28 @@ class _Refused(Exception):
 
 # The budgets, kept as a list of [cells, strings, values, entries, attributes, text bytes]
 # while counting.
-_Counts = namedtuple("_Counts", "cells strings values elements attributes text")
-_CELLS, _STRINGS, _VALUES, _ELEMENTS, _ATTRIBUTES, _TEXT = range(6)
+_Counts = namedtuple("_Counts", "cells strings values elements attributes text whole")
+_CELLS, _STRINGS, _VALUES, _ELEMENTS, _ATTRIBUTES, _TEXT, _WHOLE = range(7)
+# What a load holds at most for each unit the inspection charges, in bytes of peak resident
+# size above a bare load, measured in the shipped state (openpyxl without defusedxml, a
+# streamed sheet read to its end) apart from what is charged on its own (its attributes, its
+# text, text nodes and names), with some room: a cell or half a row 700 (a row openpyxl keeps
+# costs 1.2 KB in `read`), a shared string 250 (164), a value 120 (an empty element held
+# whole, 75), an entry 1,000 (a font object 600; a cell format as Excel writes it, 2.13 KB
+# with its attributes), an attribute 300 (246), a byte of text 1.5 (1.3 with the string
+# around it), a byte of a part read whole 1 (``fromstring(archive.read(...))`` holds the
+# part's raw bytes while lxml builds the tree; the unpacked cap bounds them, so they have no
+# budget of their own). Kept tight on purpose: the cost-oracle fuzz (scripts/excel_cost_oracle.py)
+# holds real loads to it, so a cost the inspection leaves out shows instead of hiding in
+# room, and the ceilings in docs/documents/EXCEL_WORKBOOK.md follow from it.
+_UNIT_BYTES = _Counts(cells=700, strings=250, values=120, elements=1_000, attributes=300,
+                      text=1.5, whole=1)
+
+
+def _predicted_bytes(counts) -> float:
+    """The most a load of a package the inspection counted ``counts`` for holds, in bytes
+    above a bare load."""
+    return sum(count * unit for count, unit in zip(counts, _UNIT_BYTES))
 
 
 def _width(text: str) -> int:
@@ -363,9 +398,10 @@ class _Inspection:
         self.total = [0, 0, 0, 0, 0, 0]
         self.members: dict = {}
         self.references: Counter = Counter()
+        self.nodes: dict = {}
 
     def check(self, counts, slack: int = 1) -> None:
-        cells, strings, values, elements, attributes, text = counts
+        cells, strings, values, elements, attributes, text = counts[:6]
         if cells > self.cell_limit * slack:
             raise _Refused(f"too large to open here (over {self.cell_limit:,} cells)",
                            "too_many_cells")
@@ -396,19 +432,27 @@ class _Inspection:
         # relationship of every child.
         stack: list = []
         relationships = name.endswith(".rels")
-        # The depth of the text being read (0: none): below it a run costs a value. And for a
-        # shared string, its bytes so far and the largest one's: openpyxl copies each once
-        # (``.replace('x005F_', '')``).
+        # The depth of the text being read (0: none): below it a run costs a value; whether
+        # it is a shared string; and the largest shared string's bytes, which openpyxl
+        # copies once more (``.replace('x005F_', '')``).
         text = [0, False]
-        shared = [0, 0]
+        shared = [0]
+        # The characters of that text and its widest one: openpyxl joins its runs into one
+        # string as wide as the widest of them.
+        whole = [0, 1]
         # The text since the last tag: its pieces, characters and widest character. It is
-        # charged when it ends, at the next tag or the end of the member.
+        # charged when it ends, at the next tag or the end of the member, or with its text.
         run = [0, 0, 1]
+        # The distinct names seen, by their hash, and the text nodes.
+        names: set = set()
+        name_bytes = [0]
+        self.nodes[name] = 0
         # The depth of the row or text openpyxl holds whole (0: none), and its tokens so far.
         held = [0, 0]
         # Where the last token started.
         last = [0]
-        parser = expat.ParserCreate(namespace_separator=" ")
+        # No interning: pyexpat would keep every distinct name for the whole member.
+        parser = expat.ParserCreate(namespace_separator=" ", intern=None)
         parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
 
         def invalid(*_args):
@@ -486,16 +530,29 @@ class _Inspection:
             return container
 
         def flush() -> None:
-            cost = run[1] * run[2]
-            add(_TEXT, cost)
-            if text[1]:
-                shared[0] += cost
+            self.nodes[name] += 1
+            if text[0]:
+                whole[0] += run[1]
+                whole[1] = max(whole[1], run[2])
+            else:
+                add(_TEXT, run[1] * run[2])
             run[:] = [0, 0, 1]
+
+        def named(key: str) -> None:
+            mark = hash(key)
+            if mark not in names:
+                names.add(mark)
+                name_bytes[0] += len(key)
+                if len(names) > _MAX_NAMES or name_bytes[0] > _MAX_NAME_BYTES:
+                    raise _Refused(f"too large to open here (one part uses over {_MAX_NAMES:,} "
+                                   "different names)", "too_large")
+                add(_TEXT, 2 * len(key) * _width(key) + _NAME_BYTES)
 
         def start(tag, attrs):
             if run[0]:
                 flush()
             local = tag.rpartition(" ")[2]
+            named(tag)
             container = child(attrs)
             parent = stack[-1] if stack else None
             if not text[0] and ((local == "si" and len(stack) == 1 and stack[0][0] == "sst")
@@ -515,6 +572,8 @@ class _Inspection:
                 # value's width is taken for all of a tag's, which can only charge more.
                 values = "".join(attrs.values())
                 add(_TEXT, len(values) * _width(values))
+                for key in attrs:
+                    named(key)
             # Under another name than the expected one a child costs its own name as well,
             # since the worksheet reader dispatches some names at any depth.
             if container and local in container[1]:
@@ -537,10 +596,13 @@ class _Inspection:
             if not child({}):
                 add(_ELEMENTS, 1)
 
-        def namespace(_prefix, _uri):
+        def namespace(prefix, uri):
             last[0] = parser.CurrentByteIndex
             if not hold(1):
                 add(_ATTRIBUTES, 1)
+            # lxml keeps every declaration with a copy of its namespace: 1,500 tags of 20
+            # declarations of URIs up to 20 KB cost 54 MB more than charged without it.
+            add(_TEXT, len(uri) * _width(uri) + len(prefix or ""))
 
         def characters(data):
             # A piece of text: the tree builder keeps it apart until the next tag, and the
@@ -557,11 +619,16 @@ class _Inspection:
         def end(_tag):
             if run[0]:
                 flush()
+            # A completed end tag is progress too: without it a deep nest of end tags reads as
+            # one long token and is refused for that rather than for what it holds.
             last[0] = parser.CurrentByteIndex
             if text[0] == len(stack):
+                cost = whole[0] * whole[1]
+                add(_TEXT, cost)
+                if text[1]:
+                    shared[0] = max(shared[0], cost)
                 text[0] = 0
-                shared[1] = max(shared[1], shared[0])
-                shared[0] = 0
+                whole[:] = [0, 1]
             if held[0] == len(stack):
                 held[0] = 0
             stack.pop()
@@ -595,7 +662,7 @@ class _Inspection:
                 if not block:
                     if run[0]:
                         flush()
-                    add(_TEXT, shared[1])
+                    add(_TEXT, shared[0])
                     return
                 fed += len(block)
                 if fed - last[0] > _MAX_TOKEN_BYTES:
@@ -604,7 +671,8 @@ class _Inspection:
                 block = fh.read(_CHUNK)
 
 
-def _openpyxl_reads(zf: zipfile.ZipFile, mode: str, references: Counter) -> Counter:
+def _openpyxl_reads(zf: zipfile.ZipFile, mode: str, references: Counter,
+                    streamed: Counter | None = None) -> Counter:
     """How often openpyxl's load opens each member, found with openpyxl's own discovery
     rather than a walk of our own: the content types (`Manifest`), the workbook part as
     `_find_workbook_part` picks it, the sheets as `WorkbookParser.find_sheets` yields them
@@ -645,9 +713,11 @@ def _openpyxl_reads(zf: zipfile.ZipFile, mode: str, references: Counter) -> Coun
 
     manifest = Manifest.from_tree(fromstring(zf.read(ARC_CONTENT_TYPES)))
     reads = Counter([ARC_CONTENT_TYPES, ARC_CORE, ARC_CUSTOM, ARC_STYLE, ARC_THEME])
+    streamed = Counter() if streamed is None else streamed
     strings = manifest.find(SHARED_STRINGS)
     if strings is not None:
         reads[strings.PartName[1:]] += 1
+        streamed[strings.PartName[1:]] += 1
     book = _find_workbook_part(manifest).PartName[1:]
     package = WorkbookPackage.from_tree(fromstring(zf.read(book)))
     parser = WorkbookParser(zf, book, keep_links=mode == "edit")
@@ -661,6 +731,8 @@ def _openpyxl_reads(zf: zipfile.ZipFile, mode: str, references: Counter) -> Coun
     for (part, chart), times in entries.items():
         path, deps = deps_of(part)
         reads.update({part: times, path: times})
+        if not chart:
+            streamed[part] += times
         for rel in deps if chart or mode != "stream" else ():
             # As `ExcelReader` reads them: the comments, drawings and pivot tables by their
             # relationship's type (`RelationshipList.find`, a chartsheet only its drawings),
@@ -702,11 +774,21 @@ def _inspect(zf: zipfile.ZipFile, mode: str, max_cells: int, max_unpacked: int) 
     infos = zf.infolist()
     for info in infos:
         inspection.member(zf, info)
-    reads = _openpyxl_reads(zf, mode, inspection.references)
-    total = _Counts(*(sum(inspection.members[name][budget] * times
-                          for name, times in reads.items()) for budget in range(6)))
-    inspection.check(total)
+    streamed: Counter = Counter()
+    reads = _openpyxl_reads(zf, mode, inspection.references, streamed)
+    counts = [sum(inspection.members[name][budget] * times for name, times in reads.items())
+              for budget in range(6)]
+    # Every part openpyxl parses whole rather than row by row: lxml keeps each of its text
+    # nodes at 125 bytes, and ``fromstring(archive.read(...))`` holds the part's raw bytes
+    # while it builds the tree (1,500 tags of namespace declarations: 151 MB where their
+    # URIs as text were charged 112), which the unpacked cap bounds.
     sizes = {info.filename: info.file_size for info in infos}
+    whole = {name: times - streamed[name] for name, times in reads.items()}
+    counts[_TEXT] += _NODE_BYTES * sum(inspection.nodes.get(name, 0) * times
+                                       for name, times in whole.items())
+    counts.append(sum(sizes[name] * times for name, times in whole.items()))
+    total = _Counts(*counts)
+    inspection.check(total)
     _refuse_unpacked(sum(sizes.values()) + sum(sizes[name] * (times - 1)
                                                for name, times in reads.items()),
                      max_unpacked)

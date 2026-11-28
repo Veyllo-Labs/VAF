@@ -707,7 +707,8 @@ def test_a_long_text_is_no_long_token(tmp_path):
 # adds fails the guard below until it is placed here.
 _EXPAT_HANDLERS = {
     "StartElementHandler": ("set", "a tag, charged by what openpyxl builds of it, with its "
-                                   "attributes"),
+                                   "attributes, and each distinct name once, which the tree "
+                                   "builder keeps twice; the parser itself keeps no name"),
     "EndElementHandler": ("set", "closes the open element"),
     "StartNamespaceDeclHandler": ("set", "a namespace declaration, charged as an attribute"),
     "CommentHandler": ("set", "lxml keeps a comment in a part openpyxl parses whole"),
@@ -748,6 +749,8 @@ def test_every_expat_handler_is_accounted_for(monkeypatch):
     monkeypatch.setattr(office_package.expat, "ParserCreate", keep)
     _totals(_small())
     parser = made[0]
+    # No interning, or the inspection would keep every distinct name itself.
+    assert parser.intern is None
     offered = {name for name in dir(parser) if name.endswith("Handler")}
     assert offered == set(_EXPAT_HANDLERS)
     for name, (use, _reason) in _EXPAT_HANDLERS.items():
@@ -1390,7 +1393,8 @@ def _shared_picture() -> bytes:
     PIL = pytest.importorskip("PIL.Image")
 
     buf = io.BytesIO()
-    PIL.new("RGB", (40, 30), "red").save(buf, "PNG")
+    # Noise, so the picture outweighs the text of the package's names and its bytes decide.
+    PIL.frombytes("RGB", (200, 200), random.Random(7).randbytes(120_000)).save(buf, "PNG")
     wb = openpyxl.Workbook()
     wb.active["A1"] = 1
     wb.active.add_image(Image(io.BytesIO(buf.getvalue())), "C3")
@@ -1557,7 +1561,7 @@ def test_a_file_at_every_cap_stays_bounded(tmp_path):
     At a tenth the peak of Python allocations is 100 MB (the package's fixed share
     included) and the peak resident size 119 MB, lxml's memory included; the guard holds
     them under 130 MB and, where Linux reports it, 160 MB. At full size, with drawn content
-    so no ratio refuses it, the costliest composition measured 1,216 MB resident
+    so no ratio refuses it, the costliest composition measured 1,022 MB resident
     (docs/documents/EXCEL_WORKBOOK.md). The same rows counted once must be refused.
     MUTATION: count a row once - red."""
     def probe(step):
@@ -1909,6 +1913,10 @@ shapes = {
     "between_comments": sheet(row + b"ab\\n<!---->" * 60_000 + row.replace(b"1", b"2")),
     # An honest cell text of 32,767 characters with a line end after each.
     "honest": with_shared_strings(base, b"a\\n" * 16_383 + b"a"),
+    # 1,000 distinct names in a namespace of 400 KB, in a member no load opens: the tree
+    # builder would keep each twice, the inspection's own parser once.
+    "names": rewrite(base, add={"xl/unused.xml": b'<x xmlns:p="' + b"u" * 400_000 + b'">'
+                                + b"".join(b"<p:e%d/>" % k for k in range(1_000)) + b"</x>"}),
 }
 for name, data in shapes.items():
     path = sys.argv[2] + name + ".xlsx"
@@ -1938,6 +1946,8 @@ def test_text_in_many_pieces_is_refused_in_the_shipped_state(tmp_path):
             assert f"refused {name} {mode} too large to open here (one text in over 100,000 " \
                    "pieces)" in out, out
     assert "OPENED honest stream 32767" in out and "OPENED honest read 32767" in out, out
+    assert "refused names stream too large to open here (one part uses over 4,096 different " \
+           "names)" in out, out
 
 
 def _rows(attributes: bytes, n: int) -> bytes:
@@ -1966,6 +1976,11 @@ def test_a_row_openpyxl_keeps_costs_its_attributes_past_eight():
     assert _totals(_rows(excel, 50)).attributes == base
     # r and 999 more: 992 past the eight free ones, on each of five rows.
     assert _totals(_rows(hostile, 5)).attributes == base + 5 * 992
+    # Attributes in a namespace never make a row kept; twenty plain ones cost twelve.
+    namespaced = b' spans="1:1"' + b"".join(b' x14ac:n%d="1"' % k for k in range(10))
+    assert _totals(_rows(namespaced, 1)).attributes == base
+    twenty = b"".join(b' a%d="1"' % k for k in range(19))
+    assert _totals(_rows(twenty, 1)).attributes == base + 12
 
 
 def test_a_large_libreoffice_sheet_opens(tmp_path):
@@ -1974,6 +1989,121 @@ def test_a_large_libreoffice_sheet_opens(tmp_path):
     attributes on a kept row - red."""
     data = _rows(_LIBREOFFICE_ROW, 300_000)
     assert open_workbook(_write(tmp_path, data), mode="stream") is not None
+
+
+def _raw(data: bytes, member: str = "xl/styles.xml") -> int:
+    """The unpacked size of a member: a part openpyxl parses whole costs its raw bytes too,
+    which ``fromstring(archive.read(...))`` holds while lxml builds the tree."""
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        return zf.getinfo(member).file_size
+
+
+def test_a_distinct_name_costs_its_length_once():
+    """The tree builder openpyxl reads sheets and shared strings with keeps every distinct
+    tag and attribute name, its namespace included, twice for as long as it reads the part
+    (1,000 names in a namespace of 400 KB: 798 MB), so each distinct name of a member costs
+    twice its length and 400 bytes, once. MUTATION: charge no names - red."""
+    keys = [b"n%d" % k for k in range(300)]
+    tag = b'<x' + b"".join(b' %s="1"' % key for key in keys) + b"/>"
+
+    def styled(body: bytes) -> bytes:
+        return rewrite(_small(), {"xl/styles.xml": replace(b"</styleSheet>",
+                                                           body + b"</styleSheet>")})
+    name = "http://schemas.openxmlformats.org/spreadsheetml/2006/main x"
+    once = _totals(styled(tag)).text - _totals(styled(b"")).text
+    assert once == (sum(2 * len(key) + 400 for key in keys) + 2 * len(name) + 400
+                    + len(keys) * 1)
+    # The same names again cost their values only.
+    assert _totals(styled(tag * 2)).text - _totals(styled(tag)).text == len(keys)
+
+
+@pytest.mark.parametrize("shape", ["many", "long"])
+def test_a_part_holds_a_bounded_number_of_names(tmp_path, shape):
+    """expat keeps every distinct name of a member while the inspection reads it, a member no
+    load opens included (79,800 names cost the inspection 54 MB; found by the cost-oracle
+    fuzz), and an honest part uses 112 at most. So a part may use 4,096, or 1 MB of them.
+    MUTATION: drop the bound - red."""
+    if shape == "many":
+        body = b"<x>" + b"".join(b"<e%d/>" % k for k in range(5_000)) + b"</x>"
+    else:
+        body = b'<x xmlns:p="' + b"u" * 400_000 + b'">' + b"<p:a/><p:b/><p:c/>" + b"</x>"
+    data = rewrite(_small(), add={"xl/unused.xml": body})
+    with pytest.raises(OfficeFileUnreadable, match="different names") as refused:
+        open_workbook(_write(tmp_path, data), mode="stream")
+    assert refused.value.reason == "too_large"
+    # 4,096 of them are fine.
+    fine = rewrite(_small(), add={"xl/unused.xml": b"<x>" + b"".join(
+        b"<e%d/>" % k for k in range(4_000)) + b"</x>"})
+    assert open_workbook(_write(tmp_path, fine, "fine.xlsx"), mode="stream") is not None
+
+
+def test_a_text_costs_the_width_of_its_widest_run():
+    """openpyxl joins the runs of a string into one, as wide as the widest of them: one emoji
+    run beside 999 letters stores all 1,000 characters at four bytes (5,000 such strings:
+    1,318 MB against 1,113 MB), one CJK character at two. The copy of the largest shared
+    string is as wide. MUTATION: charge each run at its own width - red."""
+    letters = b"a" * 999
+    for wide, width in (("\U0001F600".encode(), 4), ("\u4e2d".encode(), 2)):
+        runs = b"<r><t>" + wide + b"</t></r><r><t>" + letters + b"</t></r>"
+        shared = rewrite(with_shared_strings(_small()), {"xl/sharedStrings.xml": replace(
+            b"<si><t>hello</t></si>", b"<si>" + runs + b"</si>")})
+        plain = rewrite(with_shared_strings(_small()), {"xl/sharedStrings.xml": replace(
+            b"<si><t>hello</t></si>", b"<si><r><t>b</t></r><r><t>" + letters + b"</t></r></si>")})
+        # 1,000 characters at the string's width, and its copy.
+        assert _totals(shared).text - _totals(plain).text == 2 * 1_000 * (width - 1)
+        inline = _sheet_body(b'<row r="1"><c r="A1" t="inlineStr"><is>' + runs + b"</is></c></row>")
+        inline_plain = _sheet_body(b'<row r="1"><c r="A1" t="inlineStr"><is><r><t>b</t></r><r><t>'
+                                   + letters + b"</t></r></is></c></row>")
+        assert _totals(inline).text - _totals(inline_plain).text == 1_000 * (width - 1)
+
+
+def test_a_namespace_declaration_costs_its_namespace():
+    """lxml keeps every namespace declaration with a copy of its URI, so a declaration costs
+    an attribute and its URI as text (1,500 tags of 20 declarations of URIs up to 20 KB:
+    74 MB where 20 MB were charged; found by the cost-oracle fuzz). MUTATION: charge the
+    declaration only - red."""
+    def declared(uri: bytes) -> bytes:
+        return rewrite(_small(), {"xl/styles.xml": replace(b"</styleSheet>", b"".join(
+            b'<x xmlns:p%d="%s%d"/>' % (k, uri, k) for k in range(50)) + b"</styleSheet>")})
+    grown = _totals(declared(b"u" * 2_000)).text - _totals(declared(b"u")).text
+    assert grown == 50 * 1_999
+
+
+def test_a_text_node_in_a_part_read_whole_costs_its_node():
+    """lxml keeps every text node of a part openpyxl parses whole at about 125 bytes, however
+    short (a line end after each of 1,000,000 values: 125 MB more), so such a node costs 128
+    bytes more than its text; a sheet, read a row at a time, does not. MUTATION: no charge
+    for a node - red; charge one in a sheet too - red."""
+    def styled(gap: bytes) -> bytes:
+        return rewrite(_small(), {"xl/styles.xml": replace(b"</styleSheet>", b"<w>" + (
+            b"<x/>" + gap) * 100 + b"</w></styleSheet>")})
+    assert _totals(styled(b"\n  ")).text - _totals(styled(b"")).text == 100 * (128 + 3)
+    # And its raw bytes, which lxml is handed whole, are a part's own cost in the model.
+    assert (_totals(styled(b"\n  ")).whole - _totals(styled(b"")).whole
+            == _raw(styled(b"\n  ")) - _raw(styled(b"")))
+    def sheet(gap: bytes) -> bytes:
+        return _sheet_body(b"".join(b'<row r="%d"/>' % r + gap for r in range(1, 101)))
+    assert _totals(sheet(b"\n  ")).text - _totals(sheet(b"")).text == 100 * 3
+
+
+def test_the_cost_oracle_holds_real_loads_to_the_model():
+    """A seeded slice of scripts/excel_cost_oracle.py: random packages across every axis the
+    inspection charges, each mode it admits loaded for real in the shipped parser state,
+    its peak resident size held to the model the inspection charged plus 16 MB. The long
+    run is the script itself. MUTATION: leave a cost out of the model - red in the long run
+    (the slice is too short to promise it)."""
+    if not Path("/proc/self/status").exists():
+        pytest.skip("the peak resident size is read from /proc")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("excel_cost_oracle",
+                                                  REPO / "scripts" / "excel_cost_oracle.py")
+    oracle = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(oracle)
+    stats: dict = {}
+    over = oracle.run(draws=4, seed=514010, factor=1.0, slack=16.0, report=lambda _: None,
+                      stats=stats)
+    assert over == [], over
+    assert stats["loads"] >= 4, stats
 
 
 def test_text_costs_its_decoded_width(tmp_path):
@@ -1990,10 +2120,12 @@ def test_text_costs_its_decoded_width(tmp_path):
     # 10,000 + 40,000 for the two texts and 40,000 for the copy of the larger, against the
     # five characters of "hello" and their copy.
     assert grown == 10_000 + 40_000 + 40_000 - 10
-    # An attribute's value is text too: 9,999 letters and an emoji, at four bytes each.
-    valued = rewrite(_small(), {"xl/styles.xml": replace(b"</styleSheet>", b'<x a="' + wide
-                                                         + b'"/></styleSheet>')})
-    assert _totals(valued).text - _totals(_small()).text == 40_000
+    # An attribute's value is text too: 9,999 letters and an emoji are four bytes each,
+    # 10,000 letters one.
+    def valued(value: bytes) -> bytes:
+        return rewrite(_small(), {"xl/styles.xml": replace(b"</styleSheet>", b'<x a="' + value
+                                                           + b'"/></styleSheet>')})
+    assert _totals(valued(wide)).text - _totals(valued(plain)).text == 40_000 - 10_000
     big = with_shared_strings(_small(), b"a" * 300_000 + "\U0001F600".encode())
     with pytest.raises(OfficeFileUnreadable, match="over 2 MB of text") as refused:
         open_workbook(_write(tmp_path, big), mode="stream", max_unpacked_bytes=2 << 20)

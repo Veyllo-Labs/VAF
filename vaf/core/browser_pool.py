@@ -67,6 +67,7 @@ before it is handed out, on the same profile volume.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import threading
@@ -74,7 +75,7 @@ import time
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
-from vaf.core import containers
+from vaf.core import containers, memory_admission
 from vaf.core.log_helper import append_domain_log
 
 _NAME_PREFIX = "vaf-browser-u-"
@@ -113,54 +114,25 @@ class PoolExhausted(RuntimeError):
 def _config_get(key: str):
     """One config value, or None where there is no readable config (an embedder
     without a config file, a test with no home). The single seam the tests stub."""
-    try:
-        from vaf.core.config import Config
-        return Config.get(key)
-    except Exception:
-        return None
+    return memory_admission.config_get(key)
 
 
 def _setting(env_var: str, config_key: str):
-    """One pool knob: the environment override first, then the config key.
-
-    The env var is the operator's escape hatch (pin it in a deployment without
-    writing the config file), the config key is what Settings writes. Returns
-    None when neither answers. An explicit 0 is a REAL value here ("pool off",
-    "no memory floor"), so this never folds a value away with `or <default>` -
-    that idiom would silently turn a deliberate 0 back into the default.
-    """
-    raw = os.environ.get(env_var)
-    if raw is not None and str(raw).strip() != "":
-        return raw
-    return _config_get(config_key)
+    """One pool knob: the environment override first, then the config key
+    (`memory_admission.setting`, through `_config_get`). The env var is the
+    operator's escape hatch, the config key is what Settings writes."""
+    return memory_admission.setting(env_var, config_key, config_get=_config_get)
 
 
 def _pool_setting() -> tuple:
-    """(mode, ceiling) from `browser_pool_max`: "auto" (any case, any surrounding
-    whitespace), unset or unreadable is auto up to AUTO_CEILING; an integer (or an
-    integer string) N > 0 is fixed at N; 0 or a negative number is off.
-
-    Unreadable falls to auto, the default, the way an unreadable value always fell
-    to the default here. A bool is read as the integer it is, as before."""
+    """(mode, ceiling) from `browser_pool_max` (`memory_admission.parse_count`):
+    "auto", unset or unreadable is auto up to AUTO_CEILING; N > 0 is fixed at N;
+    0 or a negative number is off."""
     try:
         raw = _setting("VAF_BROWSER_POOL_MAX", "browser_pool_max")
     except Exception:
         raw = None
-    if raw is None:
-        return "auto", AUTO_CEILING
-    try:
-        if isinstance(raw, (int, float)):
-            n = int(raw)
-        else:
-            text = str(raw).strip()
-            if text.lower() == "auto":
-                return "auto", AUTO_CEILING
-            n = int(text)
-    except Exception:
-        return "auto", AUTO_CEILING
-    if n <= 0:
-        return "off", 0
-    return "fixed", n
+    return memory_admission.parse_count(raw, AUTO_CEILING)
 
 
 def pool_mode() -> str:
@@ -174,29 +146,11 @@ def pool_max() -> int:
     return _pool_setting()[1]
 
 
-def admission_room(mode: str, ceiling: int, running: int,
-                   free_mb: Optional[int], floor_mb: int,
-                   reserve_mb: int = INSTANCE_MEMORY_MB) -> int:
-    """Pure: how many more instances may start now. The one rule both the
-    admission and the status row read; `running` includes the ones still starting.
-
-    fixed: up to the ceiling, while free memory is above the floor (or cannot be
-    read). auto: whichever admits more of two rules, clamped to the ceiling - the
-    former default (AUTO_BASELINE under the same floor-only condition), or the
-    reservation (`free - floor` holds the cap of every running instance and of
-    each new one). Without a memory reading the reservation admits nothing, so
-    auto is exactly the baseline there."""
-    running = max(0, int(running))
-    if mode not in ("fixed", "auto") or ceiling <= 0:
-        return 0
-    above_floor = free_mb is None or free_mb >= floor_mb
-    if mode == "fixed":
-        return max(0, ceiling - running) if above_floor else 0
-    baseline = max(0, min(AUTO_BASELINE, ceiling) - running) if above_floor else 0
-    reserved = 0
-    if free_mb is not None and reserve_mb > 0:
-        reserved = max(0, (free_mb - floor_mb) // reserve_mb - running)
-    return max(0, min(max(baseline, reserved), ceiling - running))
+# The one rule both the admission and the status row read (`memory_admission`), with
+# this pool's reservation and baseline: how many more instances may start now, `running`
+# including the ones still starting.
+admission_room = functools.partial(memory_admission.admission_room,
+                                   reserve_mb=INSTANCE_MEMORY_MB, baseline=AUTO_BASELINE)
 
 
 def _limit_reason(mode: str, ceiling: int, running: int,

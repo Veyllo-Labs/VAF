@@ -720,59 +720,26 @@ class ServerManager:
         """Destructor: Clean up job object handle on Windows."""
         if hasattr(self, 'system') and self.system == "Windows" and hasattr(self, '_job_handle') and self._job_handle:
             try:
-                import ctypes
-                ctypes.windll.kernel32.CloseHandle(self._job_handle)
+                from vaf.core import win_job
+                win_job.close(self._job_handle)
             except Exception:
                 pass
     
     def _create_job_object(self):
         """
-        Windows-specific: Create a Job Object to ensure child processes terminate with parent.
-        This prevents orphaned llama-server processes when the terminal is closed.
+        Windows-specific: the Job Object the server process is put into (vaf/core/win_job.py).
+
+        Deliberate: a job without limits. The hand-built structure this replaces was 128
+        bytes, 16 short of the real JOBOBJECT_EXTENDED_LIMIT_INFORMATION on 64-bit (its I/O
+        counters were 32 bytes instead of 48), so Windows refused the call and its
+        kill-on-close flag never took effect: a model server has always outlived the
+        process that started it, and the next start reuses a healthy one
+        (`_cleanup_orphan_server`). Asking for kill_on_close here would end the server with
+        the first VAF process that exits or drops this manager.
         """
         try:
-            import ctypes
-            from ctypes import wintypes
-            
-            # Windows API constants
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
-            
-            # Create Job Object
-            job_name = None  # Anonymous job
-            self._job_handle = ctypes.windll.kernel32.CreateJobObjectW(None, job_name)
-            
-            if not self._job_handle:
-                return  # Failed to create job, continue anyway
-            
-            # Configure job to kill all processes when the job handle is closed
-            class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
-                _fields_ = [
-                    ("BasicLimitInformation", ctypes.c_byte * 64),  # JOBOBJECT_BASIC_LIMIT_INFORMATION
-                    ("IoInfo", ctypes.c_byte * 32),  # IO_COUNTERS
-                    ("ProcessMemoryLimit", ctypes.c_size_t),
-                    ("JobMemoryLimit", ctypes.c_size_t),
-                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
-                    ("PeakJobMemoryUsed", ctypes.c_size_t),
-                ]
-            
-            job_info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
-            # Set the flag in BasicLimitInformation.LimitFlags (offset 16 bytes, DWORD)
-            limit_flags_offset = 16
-            ctypes.memmove(
-                ctypes.addressof(job_info) + limit_flags_offset,
-                ctypes.byref(wintypes.DWORD(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)),
-                ctypes.sizeof(wintypes.DWORD)
-            )
-            
-            # Set job information
-            JobObjectExtendedLimitInformation = 9
-            ctypes.windll.kernel32.SetInformationJobObject(
-                self._job_handle,
-                JobObjectExtendedLimitInformation,
-                ctypes.byref(job_info),
-                ctypes.sizeof(job_info)
-            )
-            
+            from vaf.core import win_job
+            self._job_handle = win_job.create_job(None)
         except Exception:
             # If job object creation fails, continue without it
             # The process will still be managed via PID tracking
@@ -1965,12 +1932,8 @@ class ServerManager:
                 # Windows: Add process to job object for automatic cleanup
                 if self.system == "Windows" and self._job_handle:
                     try:
-                        import ctypes
-                        process_handle = int(self.process._handle)
-                        ctypes.windll.kernel32.AssignProcessToJobObject(
-                            self._job_handle,
-                            process_handle
-                        )
+                        from vaf.core import win_job
+                        win_job.assign(self._job_handle, self.process)
                     except Exception:
                         # Failed to assign to job, but process is still running
                         # Fall back to manual cleanup
@@ -2328,11 +2291,12 @@ class ServerManager:
                 pass
             self._log_file = None
         
-        # Windows: Close job object handle (this will automatically terminate all processes in the job)
+        # Windows: close the job handle. The job carries no kill-on-close (see
+        # `_create_job_object`): the server was ended by the taskkill above.
         if self.system == "Windows" and self._job_handle:
             try:
-                import ctypes
-                ctypes.windll.kernel32.CloseHandle(self._job_handle)
+                from vaf.core import win_job
+                win_job.close(self._job_handle)
                 self._job_handle = None
             except Exception:
                 pass

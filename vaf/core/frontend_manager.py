@@ -8,7 +8,6 @@ import socket
 import subprocess
 import threading
 import platform
-import ctypes
 from datetime import datetime
 from pathlib import Path
 from vaf.core.config import Config
@@ -33,64 +32,8 @@ class FrontendManager:
             return None
 
         try:
-            kernel32 = ctypes.windll.kernel32
-
-            # Create Job Object
-            job_name = f"VAFFrontendJob_{os.getpid()}"
-            job_handle = kernel32.CreateJobObjectW(None, job_name)
-            if not job_handle:
-                return None
-
-            # Configure to kill all processes when job is closed
-            # JOBOBJECT_EXTENDED_LIMIT_INFORMATION structure
-            class JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
-                _fields_ = [
-                    ("PerProcessUserTimeLimit", ctypes.c_uint64),
-                    ("PerJobUserTimeLimit", ctypes.c_uint64),
-                    ("LimitFlags", ctypes.c_uint32),
-                    ("MinimumWorkingSetSize", ctypes.c_size_t),
-                    ("MaximumWorkingSetSize", ctypes.c_size_t),
-                    ("ActiveProcessLimit", ctypes.c_uint32),
-                    ("Affinity", ctypes.c_size_t),
-                    ("PriorityClass", ctypes.c_uint32),
-                    ("SchedulingClass", ctypes.c_uint32),
-                ]
-
-            class IO_COUNTERS(ctypes.Structure):
-                _fields_ = [
-                    ("ReadOperationCount", ctypes.c_uint64),
-                    ("WriteOperationCount", ctypes.c_uint64),
-                    ("OtherOperationCount", ctypes.c_uint64),
-                    ("ReadTransferCount", ctypes.c_uint64),
-                    ("WriteTransferCount", ctypes.c_uint64),
-                    ("OtherTransferCount", ctypes.c_uint64),
-                ]
-
-            class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
-                _fields_ = [
-                    ("BasicLimitInformation", JOBOBJECT_BASIC_LIMIT_INFORMATION),
-                    ("IoInfo", IO_COUNTERS),
-                    ("ProcessMemoryLimit", ctypes.c_size_t),
-                    ("JobMemoryLimit", ctypes.c_size_t),
-                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
-                    ("PeakJobMemoryUsed", ctypes.c_size_t),
-                ]
-
-            # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
-            info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
-            info.BasicLimitInformation.LimitFlags = 0x2000
-
-            # JobObjectExtendedLimitInformation = 9
-            result = kernel32.SetInformationJobObject(
-                job_handle, 9, ctypes.byref(info), ctypes.sizeof(info)
-            )
-
-            if result:
-                return job_handle
-            else:
-                kernel32.CloseHandle(job_handle)
-                return None
-
+            from vaf.core import win_job
+            return win_job.create_job(f"VAFFrontendJob_{os.getpid()}", kill_on_close=True)
         except Exception:
             return None
 
@@ -100,13 +43,8 @@ class FrontendManager:
             return False
 
         try:
-            kernel32 = ctypes.windll.kernel32
-            # Get process handle with PROCESS_SET_QUOTA | PROCESS_TERMINATE
-            handle = kernel32.OpenProcess(0x0100 | 0x0001, False, process.pid)
-            if handle:
-                result = kernel32.AssignProcessToJobObject(self._job_handle, handle)
-                kernel32.CloseHandle(handle)
-                return bool(result)
+            from vaf.core import win_job
+            return win_job.assign_pid(self._job_handle, process.pid)
         except Exception:
             pass
         return False
@@ -402,7 +340,8 @@ class FrontendManager:
             # Method 1: Close Job Object (kills ALL child processes automatically)
             if self._job_handle:
                 try:
-                    ctypes.windll.kernel32.CloseHandle(self._job_handle)
+                    from vaf.core import win_job
+                    win_job.close(self._job_handle)
                     self._job_handle = None
                 except Exception:
                     pass

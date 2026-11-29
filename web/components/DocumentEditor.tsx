@@ -284,9 +284,13 @@ function unwrapHighlights(root: ParentNode): void {
 
 /** The sheet's HTML as the document holds it: the body without the highlight spans the editor
  *  draws over marked passages (inline styles that a save of an .html file would keep). The
- *  frame itself keeps them; a copy is unwrapped. */
+ *  frame itself keeps them; a copy is unwrapped. The copy lives in an inert document of its
+ *  own: a clone in the frame's live document restarts the load of every audio and video in
+ *  it on each keystroke (a request per key to whatever host an .html file names), and each
+ *  unwrap step there updates every live Range the highlights left behind (up to a second a
+ *  key on 500 marked paragraphs). */
 function editorBodyHtml(doc: Document): string {
-    const copy = doc.body.cloneNode(true) as HTMLElement;
+    const copy = doc.implementation.createHTMLDocument('').importNode(doc.body, true) as HTMLElement;
     unwrapHighlights(copy);
     return copy.innerHTML;
 }
@@ -678,6 +682,8 @@ function LegacyDocumentEditor({
         // run, not only a rewriting one: the cleanup of the previous run cancelled its timers,
         // and the re-run a frame's mount triggers writes nothing, so a late image would leave
         // the frame too short.
+        // Typing re-arms them too; the cleanup cancels the earlier ones, so at most one per
+        // delay is pending.
         requestAnimationFrame(() => requestAnimationFrame(sizeIframe));
         const lateTimers = [120, 400, 800, 1500].map((ms) => window.setTimeout(sizeIframe, ms));
         try { doc.fonts?.ready?.then(sizeIframe).catch(() => { /* ignore */ }); } catch { /* ignore */ }

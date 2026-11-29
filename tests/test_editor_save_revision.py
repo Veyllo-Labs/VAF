@@ -577,12 +577,22 @@ def test_the_highlight_spans_never_reach_the_document():
     as typed copied them into the content, and a Save of an .html file kept them. The content
     is read from a copy with the spans unwrapped, and the frame keeps its decoration.
     MUTATION: read doc.body.innerHTML in captureContent again - red; unwrap the frame's own
-    body instead of a copy - red."""
+    body instead of a copy - red; copy it inside the frame's live document - red."""
     src = _src("web/components/DocumentEditor.tsx")
     helper = src[src.index("function editorBodyHtml(doc: Document): string {"):]
     helper = helper[:helper.index("\n}\n")]
-    assert "const copy = doc.body.cloneNode(true) as HTMLElement;" in helper
+    # A copy in an inert document of its own, never in the frame's live one: there a clone
+    # reloads every audio and video on each keystroke, and each unwrap step updates the live
+    # Ranges the highlights left. MUTATION: cloneNode on the frame body - red.
+    assert ("const copy = doc.implementation.createHTMLDocument('').importNode(doc.body, true)"
+            " as HTMLElement;") in helper
+    assert "cloneNode" not in helper
     assert "unwrapHighlights(copy);" in helper and "return copy.innerHTML;" in helper
+    # Only the editor's own highlight spans are unwrapped: a person's own coloured spans stay.
+    # MUTATION: widen the selector to every span - red.
+    unwrap = src[src.index("function unwrapHighlights(root: ParentNode): void {"):]
+    unwrap = unwrap[:unwrap.index("\n}\n")]
+    assert "root.querySelectorAll('span[data-highlight]')" in unwrap
     capture = src[src.index("const captureContent = () => {"):]
     capture = capture[:capture.index("};")]
     assert "const html = editorBodyHtml(doc);" in capture and "doc.body.innerHTML" not in capture

@@ -3651,6 +3651,7 @@
     "grid": "{name} 시트",
     "sheets": "시트",
     "loading": "통합 문서를 여는 중…",
+    "loadingPage": "불러오는 중…",
     "retry": "다시 시도",
     "errorTitle": "이 통합 문서를 표시할 수 없어요",
     "readerBusy": "지금은 문서 읽기 기능이 사용 중이에요. 잠시 후 다시 시도해 주세요.",

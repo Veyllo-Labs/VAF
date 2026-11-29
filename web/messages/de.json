@@ -3651,6 +3651,7 @@
     "grid": "Tabellenblatt {name}",
     "sheets": "Tabellenblätter",
     "loading": "Arbeitsmappe wird geöffnet…",
+    "loadingPage": "Wird geladen…",
     "retry": "Erneut versuchen",
     "errorTitle": "Die Arbeitsmappe lässt sich nicht anzeigen",
     "readerBusy": "Der Dokumentleser ist gerade ausgelastet. Versuche es gleich noch einmal.",

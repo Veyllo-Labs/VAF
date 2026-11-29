@@ -209,6 +209,8 @@ export interface FrozenCarry {
 export interface GridLine {
     index: number;
     size: number;
+    /** The file stores this row's height: it is drawn at exactly that height. */
+    fixed?: boolean;
 }
 
 export interface MergeAnchor {
@@ -236,6 +238,14 @@ export interface GridLayout {
 
 export function key(row: number, col: number): string {
     return `${row},${col}`;
+}
+
+/** An ascending list cut after `edge`: the part up to it and the part past it, each only
+ *  when it has entries. */
+function splitAt(lines: number[], edge: number): number[][] {
+    if (!(edge > 0) || lines[0] > edge || lines[lines.length - 1] <= edge) return [lines];
+    const cut = lines.findIndex(v => v > edge);
+    return [lines.slice(0, cut), lines.slice(cut)];
 }
 
 /** The entries of an ascending list from `lo` to `hi`, found by bisection: a merge costs its
@@ -303,7 +313,7 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
             const info = rowInfo.get(r);
             if (info?.hidden) continue;
             const auto = largestPt.has(r) ? autoRowHeightPx(largestPt.get(r) as number) : 0;
-            rows.push({ index: r, size: info ? info.height_px : Math.max(window.default_row_height_px, auto) });
+            rows.push({ index: r, size: info ? info.height_px : Math.max(window.default_row_height_px, auto), fixed: !!info });
         }
     }
 
@@ -317,6 +327,8 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
     // such a file early (its package check counts merge areas), but the client does not rely
     // on that. Past the budget the remaining merges are drawn as plain cells.
     let budget = MERGE_WORK_PER_CELL * Math.max(1, rows.length * visibleCols.length);
+    const frozenRowEdge = Math.max(0, useCarry && carry ? carry.frozen_rows : window.frozen_rows);
+    const frozenColEdge = Math.max(0, window.frozen_cols);
     const hit = (r: number, c: number) => {
         const k = key(r, c);
         return covered.has(k) || anchors.has(k);
@@ -355,24 +367,37 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
             if (overlaps) continue;
             budget -= area;
             for (const r of mRows) for (const c of mCols) covered.add(key(r, c));
-            const anchorKey = key(mRows[0], mCols[0]);
-            covered.delete(anchorKey);
             const realTop = Math.min(m.min_row, m.max_row);
             const realLeft = Math.min(m.min_col, m.max_col);
-            anchors.set(anchorKey, {
-                rowSpan: mRows.length,
-                colSpan: mCols.length,
-                showsContent: realTop >= first && realLeft >= firstCol,
-                lastRow: mRows[mRows.length - 1],
-                lastCol: mCols[mCols.length - 1],
-            });
-            if (realTop >= first && realLeft >= firstCol) {
-                // The content is the real top-left cell's, drawn at the first visible cell.
-                const top = cells.get(key(realTop, realLeft));
-                if (top && anchorKey !== key(realTop, realLeft)) cells.set(anchorKey, { ...top, row: mRows[0], col: mCols[0] });
-            } else {
-                cells.delete(anchorKey);
-            }
+            const ownContent = realTop >= first && realLeft >= firstCol;
+            const top = ownContent ? cells.get(key(realTop, realLeft)) : undefined;
+            // A merge that crosses a freeze edge is drawn as one piece on each side of it:
+            // the frozen piece stays put with the rest of the frozen band, the other scrolls.
+            // As one cell it could stay put on neither axis, and what scrolled under the band
+            // showed through the hole it left there.
+            const rowPieces = splitAt(mRows, frozenRowEdge);
+            const colPieces = splitAt(mCols, frozenColEdge);
+            rowPieces.forEach((pr, i) => colPieces.forEach((pc, j) => {
+                const anchorKey = key(pr[0], pc[0]);
+                covered.delete(anchorKey);
+                const lead = i === 0 && j === 0;
+                anchors.set(anchorKey, {
+                    rowSpan: pr.length,
+                    colSpan: pc.length,
+                    showsContent: lead && ownContent,
+                    lastRow: pr[pr.length - 1],
+                    lastCol: pc[pc.length - 1],
+                });
+                if (lead && ownContent) {
+                    // The content is the real top-left cell's, drawn at the first visible cell.
+                    if (top && anchorKey !== key(realTop, realLeft)) cells.set(anchorKey, { ...top, row: pr[0], col: pc[0] });
+                } else if (top) {
+                    // The other pieces carry the merge's fill and borders, not its text.
+                    cells.set(anchorKey, { ...top, row: pr[0], col: pc[0], kind: 'empty', value: null, formula: '', display: '', hyperlink: '' });
+                } else {
+                    cells.delete(anchorKey);
+                }
+            }));
         }
     }
 
@@ -587,14 +612,53 @@ export function safeHref(target: unknown): string | null {
     return SAFE_SCHEMES.has(parsed.protocol) ? target : null;
 }
 
-/** A cell as a reference and its content, for the chat: `'Overview 2026'!B5: 1,798.25 €`,
- *  with the formula after it when there is one. A sheet name that is not a plain word is
- *  quoted as Excel quotes it. */
-export function cellReferenceText(sheet: string, ref: string, cell: CellModel | null | undefined): string {
-    const name = /^[A-Za-z_][A-Za-z0-9_.]*$/.test(sheet) ? sheet : `'${sheet.replace(/'/g, "''")}'`;
+/** The most a cell puts into the chat. A cell holds up to 32,767 characters, and the chip
+ *  shows 30 of them: text from the file the reader never saw must not ride into the
+ *  model's context at full length under one click. */
+export const REFERENCE_TEXT_MAX = 2000;
+
+/** A cell as a reference and its content, for the chat, in Excel's form for a cell of a
+ *  named workbook: `'[cash-book.xlsx]Overview 2026'!B5: 1,798.25 €`, with the formula after
+ *  it when there is one, so two attached workbooks are told apart. A plain sheet name alone
+ *  stays bare, anything else is quoted (a form Excel reads back); what follows the reference
+ *  is cut at `REFERENCE_TEXT_MAX` characters. */
+export function cellReferenceText(sheet: string, ref: string, cell: CellModel | null | undefined, file?: string): string {
+    const plain = (file ? `[${file}]` : '') + sheet;
+    const name = /^[A-Za-z_][A-Za-z0-9_.]*$/.test(sheet) && !file ? sheet : `'${plain.replace(/'/g, "''")}'`;
     const shown = cell?.display ?? '';
     const formula = cell?.formula ? ` (${cell.formula})` : '';
-    return `${name}!${ref}: ${shown}${formula}`;
+    const body = `${shown}${formula}`;
+    const capped = body.length > REFERENCE_TEXT_MAX ? `${body.slice(0, REFERENCE_TEXT_MAX)}…` : body;
+    return `${name}!${ref}: ${capped}`;
+}
+
+/** The height a cell's content is clipped to, or undefined where the row may grow. Only a
+ *  row that must keep its height is clipped: one whose height the file stores (Excel clips
+ *  there too) and a frozen row, whose height the sticky offsets add up. Any other row grows
+ *  with wrapped text, as Excel's auto height does. */
+export function rowClip(layout: GridLayout, firstRow: number, lastRow: number): number | undefined {
+    let height = 0;
+    for (const line of layout.rows) {
+        if (line.index < firstRow || line.index > lastRow) continue;
+        if (!line.fixed && line.index > layout.frozenRows) return undefined;
+        height += line.size;
+    }
+    return height;
+}
+
+/** The selection to keep on a new page: the same cell when it is drawn, the merge it now
+ *  lies in when a merge covers it, otherwise the page's first cell. */
+export function validSelection(layout: GridLayout, sel: { row: number; col: number } | null): { row: number; col: number } | null {
+    if (!sel) return firstCell(layout);
+    const rowDrawn = layout.rows.some(r => r.index === sel.row);
+    const colDrawn = layout.cols.some(c => c.index === sel.col);
+    if (!rowDrawn || !colDrawn) return firstCell(layout);
+    if (!layout.covered.has(key(sel.row, sel.col))) return sel;
+    for (const [k, a] of layout.anchors) {
+        const [ar, ac] = k.split(',').map(Number);
+        if (sel.row >= ar && sel.row <= a.lastRow && sel.col >= ac && sel.col <= a.lastCol) return { row: ar, col: ac };
+    }
+    return firstCell(layout);
 }
 
 /** The first cell of a page that is drawn: where the selection starts, as A1 in Excel. It is

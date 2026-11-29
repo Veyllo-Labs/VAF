@@ -3651,6 +3651,7 @@
     "grid": "工作表 {name}",
     "sheets": "工作表",
     "loading": "正在打开工作簿…",
+    "loadingPage": "正在加载…",
     "retry": "重试",
     "errorTitle": "无法显示此工作簿",
     "readerBusy": "文档读取程序正忙，请稍后再试。",

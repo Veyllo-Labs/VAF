@@ -39,7 +39,6 @@ import {
     cellReferenceText,
     columnLetter,
     errorKey,
-    firstCell,
     formatBadge,
     formulaBarText,
     frozenCarry,
@@ -48,10 +47,12 @@ import {
     layoutWindow,
     modelUrl,
     pageLinks,
+    rowClip,
     rowHeaderWidthPx,
     safeHex,
     safeHref,
     spillPx,
+    validSelection,
     visibleTabs,
     warningCodes,
 } from '@/lib/workbookGrid';
@@ -108,15 +109,18 @@ function textWidth(text: string, font: string): number | null {
 
 /** A number or date wider than its column shows as a row of #, as in Excel, never cut in
  *  half. Decided from the text metrics before layout: measuring the laid-out cells and
- *  marking them made a dense page lay itself out twice (7.9 s against 3.1 s measured). */
-function fitNumber(text: string, css: React.CSSProperties, widthPx: number): string {
+ *  marking them made a dense page lay itself out twice (7.9 s against 3.1 s measured).
+ *  Where Calibri and Carlito are missing, Excel's widths decide (the fallback's scaled to
+ *  Calibri's digits), and a number that fits there but not in the wider fallback is drawn
+ *  narrowed to the column (`squeeze`), never overflowing it. */
+export function fitNumber(text: string, css: React.CSSProperties, widthPx: number): { text: string; squeeze?: number } {
     const font = `${css.fontStyle || 'normal'} ${css.fontWeight || '400'} ${css.fontSize || '14.67px'} ${css.fontFamily || FONT_FALLBACK}`;
     const room = widthPx - 6 - (typeof css.paddingLeft === 'string' ? parseFloat(css.paddingLeft) - 3 || 0 : 0);
     const measured = textWidth(text, font);
-    const width = measured === null ? null : measured * metricScale();
-    if (width === null || width <= room) return text;
+    if (measured === null || measured <= room) return { text };
+    if (measured * metricScale() <= room) return { text, squeeze: Math.max(0.5, room / measured) };
     const hash = textWidth('#', font) || 8;
-    return '#'.repeat(Math.max(1, Math.floor(room / hash)));
+    return { text: '#'.repeat(Math.max(1, Math.floor(room / hash))) };
 }
 
 let metricScaleValue: number | undefined;
@@ -211,20 +215,20 @@ const GridRow = memo(function GridRow({
             if (!filled) css.backgroundColor = '#ffffff';
         }
         const spill = spillPx(cell, style, layout);
-        // The content never makes the row taller than the model says (Excel clips it too), so
-        // the frozen rows' sticky offsets match what the table draws.
-        let spanHeight = row.size;
-        if (anchor && anchor.rowSpan > 1) {
-            spanHeight = 0;
-            for (const line of layout.rows) if (line.index >= r && line.index <= anchor.lastRow) spanHeight += line.size;
-        }
+        // A title spilling over the empty cells of a frozen row must lie above them: each of
+        // them is sticky with an opaque background of its own and would cover the text.
+        if (sticky && spill > 0) css.zIndex = (css.zIndex as number) + 1;
+        // A row that must keep its height (stored in the file, or frozen) clips its content;
+        // any other row grows with wrapped text.
+        const clip = rowClip(layout, r, anchor ? anchor.lastRow : r);
         const number = !!cell && (cell.kind === 'number' || cell.kind === 'date');
         let width = col.size;
         if (anchor && anchor.colSpan > 1) {
             width = 0;
             for (const other of layout.cols) if (other.index >= c && other.index <= anchor.lastCol) width += other.size;
         }
-        const text = number ? fitNumber(cell?.display ?? '', css, width) : (cell?.display ?? '');
+        const fitted = number ? fitNumber(cell?.display ?? '', css, width) : { text: cell?.display ?? '' };
+        const text = fitted.text;
         const href = safeHref(cell?.hyperlink);
         const selected = selectedCol === c;
         // The defaults live once in globals.css (`.vaf-xl-grid td`), not in 50,000 inline
@@ -251,9 +255,11 @@ const GridRow = memo(function GridRow({
                 style={Object.keys(css).length ? css : undefined}
             >
                 {text !== '' && (
-                    <div style={{ maxHeight: spanHeight, ...(spill > 0 ? { width: col.size + spill - 6 } : {}) }}>
+                    <div style={clip !== undefined || spill > 0 ? { maxHeight: clip, width: spill > 0 ? col.size + spill - 6 : undefined } : undefined}>
                         {href ? (
                             <a href={href} target="_blank" rel="noopener noreferrer" style={{ color: 'inherit', textDecoration: 'inherit' }}>{text}</a>
+                        ) : fitted.squeeze ? (
+                            <span style={{ display: 'inline-block', transform: `scaleX(${fitted.squeeze})`, transformOrigin: 'left' }}>{text}</span>
                         ) : text}
                     </div>
                 )}
@@ -386,15 +392,19 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
     // The tab clicked lights up at once, before its sheet has arrived.
     const shownSheet = loading && sheet != null ? sheet : currentSheet;
 
-    // Each page opens with its first cell selected, as Excel opens on A1, so the formula bar
-    // shows something from the start.
+    // Each new sheet or page opens with its first cell selected, as Excel opens on A1. Until
+    // it arrives the old selection stays (a failed switch keeps the page and its selection);
+    // a reload keeps the selected cell when it is still drawn, or the merge now holding it.
+    const resetSelection = useRef(false);
     useEffect(() => {
         if (!layout) return;
-        setSelected(prev => (prev && layout.rows.some(r => r.index === prev.row) ? prev : firstCell(layout)));
+        const reset = resetSelection.current;
+        resetSelection.current = false;
+        setSelected(prev => validSelection(layout, reset ? null : prev));
     }, [layout]);
 
     const selectSheet = (index: number) => {
-        setSelected(null);
+        resetSelection.current = true;
         setFirstRow(1);
         // The same sheet again (its switch failed): ask again rather than change nothing.
         if (index === sheet) setAttempt(n => n + 1);
@@ -402,7 +412,7 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
         gridRef.current?.scrollTo({ top: 0, left: 0 });
     };
     const goToRow = (row: number) => {
-        setSelected(null);
+        resetSelection.current = true;
         setFirstRow(row);
         gridRef.current?.scrollTo({ top: 0 });
     };
@@ -501,11 +511,29 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
         </button>
     );
 
+    const addToChatButton = (dark: boolean) => onInsertCell && (
+        <button
+            type="button"
+            disabled={!selected || !window_}
+            onClick={() => { if (selected && window_) onInsertCell(cellReferenceText(window_.name, selectedRef, selectedCell, name)); }}
+            title={t('addToChatTitle')}
+            aria-label={t('addToChatTitle')}
+            className={cn(
+                'touch-target justify-center flex items-center gap-1 text-xs px-2 py-1 rounded disabled:opacity-40 shrink-0',
+                dark ? 'bg-[#3e3e3e] hover:bg-[#4e4e4e] text-gray-100' : 'border border-gray-200 bg-white text-gray-700 hover:bg-gray-50',
+            )}
+        >
+            <MessageSquarePlus className="w-3.5 h-3.5" />
+            <span className="max-md:hidden">{t('addToChat')}</span>
+        </button>
+    );
+
     const header = (
         <div className="flex items-center gap-2 px-3 py-2 max-lg:pl-12 bg-[#2d2d2d] border-b border-[#3e3e3e] shrink-0 text-white">
             <FileSpreadsheet className="w-4 h-4 text-green-400 shrink-0" aria-hidden />
             <span className="flex-1 min-w-0 text-sm font-medium text-gray-200 truncate" title={filePath}>{name}</span>
             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-green-600/30 text-green-300 shrink-0">{badge}</span>
+            {addToChatButton(true)}
             {downloadButton(true)}
             {fullscreenButton(true)}
             {variant === 'dock' && onClose && (
@@ -527,18 +555,7 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
             <FileSpreadsheet className="w-3.5 h-3.5 text-green-600 shrink-0" aria-hidden />
             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-green-100 text-green-700 shrink-0">{badge}</span>
             <span className="flex-1" />
-            {onInsertCell && (
-                <button
-                    type="button"
-                    disabled={!selected || !window_}
-                    onClick={() => { if (selected && window_) onInsertCell(cellReferenceText(window_.name, selectedRef, selectedCell)); }}
-                    title={t('addToChatTitle')}
-                    className="touch-target justify-center flex items-center gap-1 text-xs px-2 py-1 rounded border border-gray-200 bg-white text-gray-700 hover:bg-gray-50 disabled:opacity-40 shrink-0"
-                >
-                    <MessageSquarePlus className="w-3.5 h-3.5" />
-                    <span className="max-md:hidden">{t('addToChat')}</span>
-                </button>
-            )}
+            {addToChatButton(false)}
             {downloadButton(false)}
             {fullscreenButton(false)}
         </div>
@@ -665,7 +682,7 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                         {loading && (
                             <div className="flex items-center gap-1.5">
                                 <Loader2 className="w-3 h-3 animate-spin text-[#217346]" />
-                                <span>{t('loading')}</span>
+                                <span>{t('loadingPage')}</span>
                             </div>
                         )}
                         {window_ && window_.max_col > window_.last_col && (

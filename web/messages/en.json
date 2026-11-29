@@ -3651,6 +3651,7 @@
     "grid": "Sheet {name}",
     "sheets": "Sheets",
     "loading": "Opening the workbook…",
+    "loadingPage": "Loading…",
     "retry": "Try again",
     "errorTitle": "The workbook cannot be shown",
     "readerBusy": "The document reader is busy right now. Try again in a moment.",

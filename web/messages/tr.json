@@ -3651,6 +3651,7 @@
     "grid": "{name} sayfası",
     "sheets": "Sayfalar",
     "loading": "Çalışma kitabı açılıyor…",
+    "loadingPage": "Yükleniyor…",
     "retry": "Tekrar dene",
     "errorTitle": "Çalışma kitabı gösterilemiyor",
     "readerBusy": "Belge okuyucu şu anda meşgul. Birazdan tekrar dene.",

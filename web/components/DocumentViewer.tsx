@@ -24,10 +24,27 @@ function isDocxWithData(doc: DocumentViewerDocument): boolean {
 
 const AUTO_COLLAPSE_MS = 3000;
 
+/** How long an attached workbook waits for the server's answer that carries its path
+ *  before the card shows what it has (the socket can be down, or the chat refused). */
+export const WORKBOOK_PENDING_MS = 15000;
+
 /** An attached workbook between the upload and the server's answer that carries its saved
- *  path: the grid follows, so the card says so instead of flashing the extracted text. */
-function WorkbookPending() {
+ *  path: the grid follows, so the card says so instead of flashing the extracted text. An
+ *  answer that does not come in `WORKBOOK_PENDING_MS` ends the wait: the text is shown. */
+function WorkbookPending({ content }: { content?: string }) {
     const t = useTranslations('spreadsheet');
+    const [expired, setExpired] = useState(false);
+    useEffect(() => {
+        const timer = setTimeout(() => setExpired(true), WORKBOOK_PENDING_MS);
+        return () => clearTimeout(timer);
+    }, []);
+    if (expired) {
+        return (
+            <pre className="w-full max-w-full whitespace-pre-wrap break-words font-sans text-sm text-gray-800 m-0 flex-1 min-h-0">
+                {content || '(No text content)'}
+            </pre>
+        );
+    }
     return (
         <div className="flex flex-1 min-h-[200px] items-center justify-center gap-2 text-gray-500">
             <Loader2 size={18} className="animate-spin" />
@@ -553,12 +570,16 @@ export default function DocumentViewer({
 }: DocumentViewerProps) {
     const [selectedId, setSelectedId] = useState<string | null>(null);
     // Workbooks the spreadsheet viewer may not read (a file the document_viewer tool pushed
-    // from outside the served roots) or that are gone: they show their text, as before.
-    const [unreadableSheets, setUnreadableSheets] = useState<ReadonlySet<string>>(() => new Set());
-    const markUnreadable = React.useCallback((id: string) => {
-        setUnreadableSheets(prev => (prev.has(id) ? prev : new Set(prev).add(id)));
+    // from outside the served roots) or that are gone: they show their text, as before. Kept
+    // by document AND path, so a new path for the same document gets a fresh try.
+    const [unreadableSheets, setUnreadableSheets] = useState<ReadonlyMap<string, string>>(() => new Map());
+    const markUnreadable = React.useCallback((id: string, path: string) => {
+        setUnreadableSheets(prev => (prev.get(id) === path ? prev : new Map(prev).set(id, path)));
     }, []);
-    const sheetPathOf = (doc: DocumentViewerDocument) => (unreadableSheets.has(doc.id) ? null : spreadsheetPath(doc));
+    const sheetPathOf = (doc: DocumentViewerDocument) => {
+        const path = spreadsheetPath(doc);
+        return path !== null && unreadableSheets.get(doc.id) === path ? null : path;
+    };
     const [listExpanded, setListExpanded] = useState(true);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const contentAreaRef = useRef<HTMLDivElement>(null);
@@ -795,12 +816,12 @@ export default function DocumentViewer({
                                                                 filePath={sheetPath}
                                                                 title={doc.name}
                                                                 onDownload={onDownload ?? (() => {})}
-                                                                onUnavailable={() => markUnreadable(doc.id)}
+                                                                onUnavailable={() => markUnreadable(doc.id, sheetPath)}
                                                                 onInsertCell={onInsertSelection ? (text) => onInsertSelection(text, { start: 0, end: text.length, documentId: doc.id }) : undefined}
                                                             />
                                                             </div>
                                                         ) : isWorkbookPending(doc) ? (
-                                                            <WorkbookPending />
+                                                            <WorkbookPending content={doc.content} />
                                                         ) : isImg ? (
                                                             <div className="flex flex-1 min-h-0 items-center justify-center">
                                                                 <img src={doc.content} alt={doc.name} className="max-w-full max-h-full object-contain rounded shadow-sm" />
@@ -1071,12 +1092,12 @@ export default function DocumentViewer({
                                                                 filePath={sheetPathOverlay}
                                                                 title={doc.name}
                                                                 onDownload={onDownload ?? (() => {})}
-                                                                onUnavailable={() => markUnreadable(doc.id)}
+                                                                onUnavailable={() => markUnreadable(doc.id, sheetPathOverlay)}
                                                                 onInsertCell={onInsertSelection ? (text) => onInsertSelection(text, { start: 0, end: text.length, documentId: doc.id }) : undefined}
                                                             />
                                                         </div>
                                                     ) : isWorkbookPending(doc) ? (
-                                                        <WorkbookPending />
+                                                        <WorkbookPending content={doc.content} />
                                                     ) : isImg ? (
                                                         <div className="flex flex-1 min-h-0 items-center justify-center">
                                                             <img src={doc.content} alt={doc.name} className="max-w-full max-h-full object-contain rounded shadow-sm" />

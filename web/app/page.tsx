@@ -4435,8 +4435,13 @@ function VAFDashboardContent() {
         setShowSubAgentPanel(true);
     }, []);
     // A workbook belongs to the chat it was opened in: every session transition (a switch,
-    // New Chat) closes it, or the next chat's attachments would wait behind it.
+    // New Chat) closes it, or the next chat's attachments would wait behind it. The chat on
+    // screen getting its first id (null to id, when its first reply arrives) is no switch.
+    const spreadsheetSessionRef = useRef<string | null>(null);
     useEffect(() => {
+        const previous = spreadsheetSessionRef.current;
+        spreadsheetSessionRef.current = currentSessionId;
+        if (previous === null) return;
         setSpreadsheetViewerState(prev => (prev.isOpen ? { ...prev, isOpen: false } : prev));
     }, [currentSessionId]);
 

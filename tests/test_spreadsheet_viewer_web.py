@@ -1,0 +1,631 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""The spreadsheet viewer's browser half (web/lib/workbookGrid.ts, SpreadsheetViewer.tsx,
+DocumentViewer.tsx, web/app/page.tsx).
+
+The layout, the CSS mapping, the link check and the paging are the web's REAL code,
+transpiled with the app's own TypeScript and run in node (the pattern of
+tests/test_working_shots_web.py); skipped without node. Three of them take untrusted input
+from the file and are fuzzed with a fixed seed: `safeHref` (a URL check, against the WHATWG
+parser the browser applies to `href`), `cellCss` (a colour and font sanitizer) and
+`layoutWindow` (geometry). `VAF_FUZZ_DRAWS` raises the draw count outside the suite. The
+wiring in the components and the page is pinned at the source.
+
+MUTATIONS, each turns the named test red:
+- iterate a merge's whole range before clipping -> test_a_huge_merge_is_clipped_first;
+- let a later overlapping merge win -> test_overlapping_merges_first_wins;
+- forget the hidden-line subtraction -> test_merge_spans_subtract_hidden_lines;
+- `background` instead of `backgroundColor`, or drop `safeHex` -> test_bad_colours_are_dropped;
+- prefer font_color over display_color -> test_cell_css_from_style;
+- offsets not cumulative -> test_frozen_offsets_are_cumulative;
+- drop the carry -> test_frozen_rows_carry_to_later_pages;
+- check the scheme with startsWith('http') -> test_safe_href;
+- show hidden sheets -> test_visible_tabs;
+- next = first_row + 500 -> test_page_links;
+- drop locale from modelUrl, or from the viewer's call -> test_the_ui_language_is_sent;
+- add dangerouslySetInnerHTML, bind a window keydown, drop vaf-doc-paper -> test_viewer_static_rules;
+- drop path from sidebar_documents_restored, leave an inline viewer list, put the chip after
+  the download fallback -> test_page_wiring;
+- embed only in the dock chain -> test_document_viewer_embeds_in_both_chains;
+- accept the server's no-path sentence -> test_spreadsheet_path_requires_an_absolute_path;
+- add a field to a dataclass in Python only -> test_the_ts_mirror_matches_the_dataclasses;
+- drop one key from th.json -> test_every_spreadsheet_key_in_every_catalogue.
+"""
+import dataclasses
+import json
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+MODULE = ROOT / "web" / "lib" / "workbookGrid.ts"
+VIEWER = ROOT / "web" / "components" / "SpreadsheetViewer.tsx"
+DOCVIEW = ROOT / "web" / "components" / "DocumentViewer.tsx"
+PAGE = ROOT / "web" / "app" / "page.tsx"
+MESSAGES = ROOT / "web" / "messages"
+_TS = ROOT / "web" / "node_modules" / "typescript"
+LOCALES = ("de", "en", "ja", "ko", "th", "tr", "zh")
+
+
+def _src(path: Path) -> str:
+    return path.read_bytes().decode("utf-8").replace("\r\n", "\n")
+
+
+def _js(expr: str, data=None):
+    """Evaluate ``expr`` with the module's exports as ``x`` and ``data`` (JSON) as ``d``."""
+    if shutil.which("node") is None or not _TS.is_dir():
+        pytest.skip("node or web/node_modules/typescript is not installed")
+    script = (
+        "const ts = require(process.argv[1]);"
+        "const fs = require('fs');"
+        "const src = fs.readFileSync(process.argv[2], 'utf8');"
+        "const js = ts.transpileModule(src, {compilerOptions: {module: ts.ModuleKind.CommonJS,"
+        " target: ts.ScriptTarget.ES2019}}).outputText;"
+        "const m = {exports: {}}; new Function('module', 'exports', js)(m, m.exports);"
+        "const d = JSON.parse(fs.readFileSync(0, 'utf8'));"
+        "const r = new Function('x', 'd', 'return (' + process.argv[3] + ');')(m.exports, d);"
+        "process.stdout.write(JSON.stringify(r === undefined ? null : r));"
+    )
+    out = subprocess.run(["node", "-e", script, str(_TS), str(MODULE), expr],
+                         input=json.dumps(data), capture_output=True, text=True, check=True,
+                         timeout=120).stdout
+    return json.loads(out)
+
+
+# The layout as plain JSON: rows, cols, anchors and covered keys.
+_LAYOUT = ("((l) => ({rows: l.rows, cols: l.cols, anchors: Object.fromEntries(l.anchors),"
+           " covered: [...l.covered].sort(), cells: [...l.cells.keys()].sort(),"
+           " frozenRows: l.frozenRows, frozenCols: l.frozenCols}))")
+
+
+def _window(**kw):
+    w = {"index": 0, "name": "S", "first_row": 1, "first_col": 1, "last_row": 10, "last_col": 5,
+         "max_row": 10, "max_col": 5, "truncated": False, "frozen_rows": 0, "frozen_cols": 0,
+         "show_gridlines": True, "default_col_width_px": 64, "default_row_height_px": 20,
+         "columns": [], "rows": [], "merges": [], "cells": []}
+    w.update(kw)
+    if not kw.get("columns"):
+        w["columns"] = [{"index": c, "letter": chr(64 + c) if c <= 26 else "Z", "width_px": 64,
+                         "hidden": False} for c in range(w["first_col"], w["last_col"] + 1)]
+    return w
+
+
+def _merge(r0, c0, r1, c1):
+    return {"min_row": r0, "min_col": c0, "max_row": r1, "max_col": c1}
+
+
+@pytest.fixture(scope="module")
+def screenshot_model(tmp_path_factory):
+    """The framework's model of the screenshot workbook, as the route serves it."""
+    pytest.importorskip("openpyxl")
+    from test_workbook_view_route import _cash_book
+    from vaf.core.workbook_model import read_workbook
+    folder = tmp_path_factory.mktemp("home-ab12cd34")
+    target = folder / "book.xlsx"
+    target.write_bytes(_cash_book())
+    with pytest.MonkeyPatch.context() as own:
+        own.setenv("VAF_WORKBOOK_WORKERS", "0")
+        return read_workbook(target, max_rows=500, max_cols=100).to_dict()
+
+
+# ---- layout ------------------------------------------------------------------------------
+
+def test_merge_spans_and_covered(screenshot_model):
+    layout = _js(f"{_LAYOUT}(x.layoutWindow(d.sheet))", screenshot_model)
+    assert layout["anchors"]["1,1"] == {"rowSpan": 1, "colSpan": 3, "showsContent": True,
+                                         "lastRow": 1, "lastCol": 3}
+    assert "1,2" in layout["covered"] and "1,3" in layout["covered"]
+    assert {c["index"]: c["size"] for c in layout["cols"]}[1] == 266
+    assert layout["frozenRows"] == 3
+
+
+def test_merge_spans_subtract_hidden_lines():
+    w = _window(rows=[{"index": 2, "height_px": 20, "hidden": True}],
+                columns=[{"index": c, "letter": "ABCDE"[c - 1], "width_px": 64, "hidden": c == 2}
+                         for c in range(1, 6)],
+                merges=[_merge(1, 1, 3, 3)])
+    layout = _js(f"{_LAYOUT}(x.layoutWindow(d))", w)
+    assert 2 not in [r["index"] for r in layout["rows"]]
+    assert 2 not in [c["index"] for c in layout["cols"]]
+    assert layout["anchors"]["1,1"]["rowSpan"] == 2 and layout["anchors"]["1,1"]["colSpan"] == 2
+
+
+def test_a_huge_merge_is_clipped_first():
+    """A merge over the whole sheet costs the page's cells, and so do 200 more like it: each
+    is clipped before anything iterates it (unclipped, each would walk 1,048,576 rows)."""
+    w = _window(last_row=500, last_col=100, max_row=1048576, max_col=16384,
+                merges=[_merge(1, 1, 1048576, 16384)] * 201)
+    took, anchors, anchor, covered = _js(
+        "((t0) => { const l = x.layoutWindow(d); return [Date.now() - t0, l.anchors.size,"
+        " l.anchors.get('1,1'), l.covered.size]; })(Date.now())", w)
+    assert anchors == 1 and anchor["rowSpan"] == 500 and anchor["colSpan"] == 100
+    assert covered == 500 * 100 - 1
+    # Measured 28 to 31 ms on the development machine, about 3 s with the clip removed; the
+    # bound leaves a slow CI runner room and still tells the two apart.
+    assert took < 500, took
+
+
+def test_overlapping_merges_first_wins():
+    w = _window(merges=[_merge(2, 2, 4, 4), _merge(1, 1, 3, 3), _merge(5, 1, 6, 2)])
+    layout = _js(f"{_LAYOUT}(x.layoutWindow(d))", w)
+    assert set(layout["anchors"]) == {"2,2", "5,1"}
+    assert layout["anchors"]["2,2"]["rowSpan"] == 3
+
+
+def test_a_later_merge_over_an_earlier_anchor_is_ignored():
+    """Fuzz regression (seed 515, draw 1): a later merge that overlapped only the earlier
+    merge's anchor cell was accepted, and the anchor's cell was drawn twice."""
+    w = _window(merges=[_merge(2, 1, 3, 1), _merge(1, 1, 2, 2)])
+    layout = _js(f"{_LAYOUT}(x.layoutWindow(d))", w)
+    assert set(layout["anchors"]) == {"2,1"}
+    assert layout["covered"] == ["3,1"]
+
+
+def test_an_anchor_above_the_page_is_one_empty_cell():
+    w = _window(first_row=501, last_row=520, max_row=520,
+                merges=[_merge(499, 1, 502, 2)],
+                cells=[{"row": 501, "col": 1, "ref": "A501", "kind": "text", "value": "x",
+                        "formula": "", "display": "x", "display_color": "", "align": "left",
+                        "style": 0, "hyperlink": ""}])
+    layout = _js(f"{_LAYOUT}(x.layoutWindow(d))", w)
+    assert layout["anchors"]["501,1"] == {"rowSpan": 2, "colSpan": 2, "showsContent": False,
+                                          "lastRow": 502, "lastCol": 2}
+    assert "501,1" not in layout["cells"]
+
+
+def test_the_grid_is_padded_to_a_sheet():
+    layout = _js(f"{_LAYOUT}(x.layoutWindow(d))", _window(last_row=3, last_col=3, max_row=3, max_col=3))
+    assert len(layout["rows"]) >= 40 and len(layout["cols"]) >= 12
+
+
+_FUZZ_LAYOUT = r"""((draws, seed) => {
+  let s = seed >>> 0;
+  const rnd = () => { s = (s + 0x6D2B79F5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const int = (a, b) => a + Math.floor(rnd() * (b - a + 1));
+  const bad = [];
+  for (let i = 0; i < draws; i++) {
+    const first_row = int(1, 3) === 1 ? int(2, 900) : 1;
+    const nr = int(1, 60), nc = int(1, 60);
+    const w = {index: 0, name: 'S', first_row, first_col: 1, last_row: first_row + nr - 1,
+      last_col: nc, max_row: first_row + nr - 1 + int(0, 5), max_col: nc,
+      truncated: first_row > 1, frozen_rows: int(0, 4), frozen_cols: int(0, 3), show_gridlines: true,
+      default_col_width_px: 64, default_row_height_px: 20, columns: [], rows: [], merges: [], cells: []};
+    for (let c = 1; c <= nc; c++) w.columns.push({index: c, letter: 'X', width_px: int(0, 200), hidden: rnd() < 0.15});
+    for (let r = first_row; r <= w.last_row; r++) if (rnd() < 0.15) w.rows.push({index: r, height_px: int(0, 60), hidden: rnd() < 0.6});
+    const nm = int(0, 30);
+    for (let k = 0; k < nm; k++) {
+      const huge = rnd() < 0.1;
+      const a = int(first_row - 5 < 1 ? 1 : first_row - 5, w.last_row + 5), b = huge ? 1048576 : int(1, w.last_row + 8);
+      const c = int(1, nc + 3), e = huge ? 16384 : int(1, nc + 5);
+      w.merges.push({min_row: a, min_col: c, max_row: b, max_col: e});
+    }
+    for (let k = 0; k < int(0, 40); k++) { const r = int(first_row, w.last_row), c = int(1, nc);
+      w.cells.push({row: r, col: c, ref: 'A1', kind: 'text', value: 'v', formula: '', display: 'v', display_color: '', align: 'left', style: 0, hyperlink: ''}); }
+    const carry = first_row > 1 && rnd() < 0.5 ? {frozen_rows: int(1, 3), rows: [], cells: [], merges: [{min_row: 1, min_col: 1, max_row: int(1, 9), max_col: int(1, 4)}]} : null;
+    let l; const t0 = Date.now();
+    try { l = x.layoutWindow(w, carry); } catch (err) { bad.push(['threw', i, String(err)]); continue; }
+    if (Date.now() - t0 > 200) bad.push(['slow', i, Date.now() - t0]);
+    const rowIdx = l.rows.map(r => r.index), colIdx = l.cols.map(c => c.index);
+    const count = new Map();
+    for (const r of rowIdx) for (const c of colIdx) {
+      const k = r + ',' + c;
+      if (l.covered.has(k)) continue;
+      const an = l.anchors.get(k);
+      if (!an) { count.set(k, (count.get(k) || 0) + 1); continue; }
+      const ri = rowIdx.indexOf(r), ci = colIdx.indexOf(c);
+      if (ri + an.rowSpan > rowIdx.length || ci + an.colSpan > colIdx.length) { bad.push(['span past window', i, k]); continue; }
+      for (let a = 0; a < an.rowSpan; a++) for (let b = 0; b < an.colSpan; b++) {
+        const kk = rowIdx[ri + a] + ',' + colIdx[ci + b]; count.set(kk, (count.get(kk) || 0) + 1); }
+    }
+    for (const r of rowIdx) for (const c of colIdx) { const n = count.get(r + ',' + c) || 0;
+      if (n !== 1) { bad.push(['rendered ' + n + ' times', i, r + ',' + c]); break; } }
+    if (bad.length > 5) break;
+  }
+  return bad;
+})"""
+
+
+def _draws(default: int) -> int:
+    return int(os.environ.get("VAF_FUZZ_DRAWS") or default)
+
+
+def test_every_page_cell_is_rendered_exactly_once_fuzz():
+    assert _js(f"{_FUZZ_LAYOUT}({_draws(500)}, 515)") == []
+
+
+# ---- styles ------------------------------------------------------------------------------
+
+_STYLE = {"bold": False, "italic": False, "underline": "none", "strike": False, "font_name": "",
+          "font_size_pt": None, "font_color": "", "fill_color": "", "align_h": "general",
+          "align_v": "", "wrap": False, "indent": 0, "border_top": None, "border_right": None,
+          "border_bottom": None, "border_left": None, "number_format": "General"}
+
+
+def _style(**kw):
+    s = dict(_STYLE)
+    s.update(kw)
+    return s
+
+
+def _cell(**kw):
+    c = {"row": 1, "col": 1, "ref": "A1", "kind": "text", "value": "x", "formula": "",
+         "display": "x", "display_color": "", "align": "left", "style": 0, "hyperlink": ""}
+    c.update(kw)
+    return c
+
+
+def test_cell_css_from_style():
+    css = _js("x.cellCss(d[0], d[1])", [
+        _cell(kind="number", align="right", display_color="#FF0000"),
+        _style(bold=True, italic=True, underline="double", strike=True, font_size_pt=16,
+               fill_color="#D9D9D9", font_color="#0000FF", font_name="Calibri", wrap=True,
+               indent=2, align_v="center")])
+    assert css["fontWeight"] == "700" and css["fontStyle"] == "italic"
+    assert css["textDecoration"] == "underline double line-through"
+    assert css["fontSize"] == "21.33px"
+    assert css["backgroundColor"] == "#D9D9D9"
+    assert css["color"] == "#FF0000"
+    assert css["textAlign"] == "right" and css["verticalAlign"] == "middle"
+    assert css["whiteSpace"] == "normal" and css["paddingLeft"] == "21px"
+    assert css["fontFamily"].startswith("Calibri, Calibri, Carlito")
+    plain = _js("x.cellCss(d[0], d[1])", [_cell(), _style(underline="single", font_color="#0000FF")])
+    assert plain["textDecoration"] == "underline" and plain["color"] == "#0000FF"
+    assert plain["fontSize"] == "14.67px" and plain["verticalAlign"] == "bottom" and plain["whiteSpace"] == "nowrap"
+
+
+def test_border_mapping():
+    got = _js("d.map(s => x.borderCss({style: s, color: s === 'thin' ? '#123456' : ''}))",
+              ["thin", "hair", "medium", "thick", "dashed", "mediumDashed", "dotted", "double",
+               "dashDot", "dashDotDot", "slantDashDot", "mediumDashDot", "mediumDashDotDot",
+               "nonsense"])
+    assert got == [
+        {"width": "1px", "style": "solid", "color": "#123456"},
+        {"width": "1px", "style": "dotted", "color": "#000000"},
+        {"width": "2px", "style": "solid", "color": "#000000"},
+        {"width": "3px", "style": "solid", "color": "#000000"},
+        {"width": "1px", "style": "dashed", "color": "#000000"},
+        {"width": "2px", "style": "dashed", "color": "#000000"},
+        {"width": "1px", "style": "dotted", "color": "#000000"},
+        {"width": "3px", "style": "double", "color": "#000000"},
+        {"width": "1px", "style": "dashed", "color": "#000000"},
+        {"width": "1px", "style": "dashed", "color": "#000000"},
+        {"width": "2px", "style": "dashed", "color": "#000000"},
+        {"width": "2px", "style": "dashed", "color": "#000000"},
+        {"width": "2px", "style": "dashed", "color": "#000000"},
+        None,
+    ]
+
+
+_FUZZ_CSS = r"""((draws, seed) => {
+  let s = seed >>> 0;
+  const rnd = () => { s = (s + 0x6D2B79F5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const pick = a => a[Math.floor(rnd() * a.length)];
+  const junk = () => { let o = ''; const n = Math.floor(rnd() * 24); for (let i = 0; i < n; i++) o += String.fromCharCode(Math.floor(rnd() * 0x2FF)); return o; };
+  const colours = () => pick(['#D9D9D9', '#12345', '#1234567', 'red', 'url(x)', 'url(javascript:a)', 'expression(alert(1))',
+    'var(--x)', '#GGGGGG', ' #FFFFFF', '#FFFFFF;background:url(x)', '', null, 12, {}, junk(), '#' + junk()]);
+  const allowed = new Set(x.CELL_CSS_KEYS);
+  const hex = /^#[0-9A-Fa-f]{6}$/;
+  const bad = [];
+  for (let i = 0; i < draws; i++) {
+    const style = {bold: rnd() < .5, italic: rnd() < .5, underline: pick(['none', 'single', 'double', junk()]), strike: rnd() < .5,
+      font_name: pick(['Calibri', 'Arial;}body{x:url(y)', junk(), '"Times"', '']), font_size_pt: pick([11, 16, -3, 1e9, NaN, null, '12']),
+      font_color: colours(), fill_color: colours(), align_h: pick(['left', 'general', 'constructor', '__proto__', junk()]),
+      align_v: pick(['top', 'center', 'toString', junk()]), wrap: rnd() < .5, indent: pick([0, 3, -1, 1e9, NaN]),
+      border_top: rnd() < .5 ? {style: pick(['thin', 'double', 'constructor', junk()]), color: colours()} : pick([null, 'x', 7]),
+      border_right: {style: 'thin', color: colours()}, border_bottom: null, border_left: {style: junk(), color: colours()}, number_format: 'General'};
+    const cell = {display_color: colours(), align: pick(['left', 'right', '__proto__', junk()])};
+    let css;
+    try { css = x.cellCss(cell, style); } catch (e) { bad.push(['threw', i, String(e)]); continue; }
+    for (const [k, v] of Object.entries(css)) {
+      if (!allowed.has(k)) bad.push(['key', i, k]);
+      if (typeof v !== 'string') bad.push(['not a string', i, k]);
+      if (/color/i.test(k) && !hex.test(v)) bad.push(['colour', i, k, v]);
+      if (/url\(|expression\(|var\(/i.test(v)) bad.push(['function', i, k, v]);
+    }
+    const family = (css.fontFamily || '').split(', Calibri, Carlito')[0];
+    if (css.fontFamily !== x.FONT_FALLBACK && !/^[A-Za-z0-9 _-]*$/.test(family)) bad.push(['font', i, css.fontFamily]);
+    if (bad.length > 5) break;
+  }
+  return bad;
+})"""
+
+
+def test_bad_colours_are_dropped():
+    css = _js("d.map(c => x.cellCss({display_color: c}, {fill_color: c, font_color: c,"
+              " border_top: {style: 'thin', color: c}}))",
+              ["red", "url(x)", "#12345", "#1234567", "#12345g", "#00ff00"])
+    for one in css[:5]:
+        assert "color" not in one and "backgroundColor" not in one
+        assert one["borderTopColor"] == "#000000"
+    assert css[5]["color"] == css[5]["backgroundColor"] == "#00ff00"
+    assert all("background" not in one for one in css)
+
+
+def test_the_css_sanitizer_holds_under_fuzz():
+    assert _js(f"{_FUZZ_CSS}({_draws(3000)}, 515)") == []
+
+
+def test_font_name_is_filtered():
+    css = _js("x.cellCss(null, {font_name: d})", "Arial'; } body { background: url(x) /* é")
+    assert css["fontFamily"] == "Arial  body  background urlx, Calibri, Carlito, Arial, sans-serif"
+
+
+def test_text_spills_only_into_empty_cells():
+    w = _window(cells=[_cell(row=1, col=1, display="a long title"),
+                       _cell(row=1, col=4, ref="D1", display="stop"),
+                       _cell(row=2, col=1, ref="A2", kind="number", display="12", align="right")])
+    got = _js("((l) => [x.spillPx(l.cells.get('1,1'), d.s, l), x.spillPx(l.cells.get('2,1'), d.s, l),"
+              " x.spillPx(l.cells.get('1,1'), {wrap: true}, l)])(x.layoutWindow(d.w))",
+              {"w": w, "s": _STYLE})
+    assert got == [128, 0, 0]
+
+
+# ---- frozen panes ------------------------------------------------------------------------
+
+def test_frozen_offsets_are_cumulative():
+    w = _window(frozen_rows=3, frozen_cols=2,
+                rows=[{"index": 1, "height_px": 30, "hidden": False},
+                      {"index": 2, "height_px": 20, "hidden": True}],
+                columns=[{"index": c, "letter": "ABCDE"[c - 1], "width_px": 50 + c, "hidden": False}
+                         for c in range(1, 6)])
+    got = _js("((o) => [[...o.top], [...o.left]])(x.frozenOffsets(x.layoutWindow(d), 20, 40))", w)
+    assert got == [[[1, 20], [3, 50]], [[1, 40], [2, 91]]]
+
+
+def test_frozen_rows_carry_to_later_pages():
+    page1 = _window(last_row=500, max_row=2000, truncated=True, frozen_rows=3,
+                    merges=[_merge(1, 1, 1, 3)],
+                    cells=[_cell(row=1, col=1, display="Title"), _cell(row=3, col=1, ref="A3", display="Item"),
+                           _cell(row=9, col=1, ref="A9", display="body")])
+    page2 = _window(first_row=501, last_row=1000, max_row=2000, truncated=True, frozen_rows=3)
+    got = _js(f"((c) => [c.cells.map(x => x.ref), {_LAYOUT}(x.layoutWindow(d[1], c))])(x.frozenCarry(d[0], []))",
+              [page1, page2])
+    refs, layout = got
+    assert refs == ["A1", "A3"]
+    assert [r["index"] for r in layout["rows"][:5]] == [1, 2, 3, 501, 502]
+    assert layout["anchors"]["1,1"]["colSpan"] == 3 and layout["frozenRows"] == 3
+    assert {"1,1", "3,1"} <= set(layout["cells"])
+    assert _js("x.frozenCarry(d, [])", page2) is None
+
+
+def test_carried_rows_keep_their_own_styles():
+    """Each page's styles are a list of their own: a carried cell names its style in the
+    first page's list, never in the page it is drawn on (seen in the screenshot of page 2:
+    the bold title and the grey header lost their format)."""
+    title = _style(bold=True, font_size_pt=16)
+    italic = _style(italic=True)
+    page1 = _window(last_row=500, max_row=2000, truncated=True, frozen_rows=1,
+                    cells=[_cell(row=1, col=1, display="Title", style=1)])
+    page2 = _window(first_row=501, last_row=1000, max_row=2000, truncated=True, frozen_rows=1,
+                    cells=[_cell(row=501, col=1, ref="A501", display="body", style=1)])
+    got = _js("((c) => { const l = x.layoutWindow(d.p2, c, d.s2);"
+              " return [l.styles[l.cells.get('1,1').style], l.styles[l.cells.get('501,1').style]]; })"
+              "(x.frozenCarry(d.p1, d.s1))",
+              {"p1": page1, "p2": page2, "s1": [_STYLE, title], "s2": [_STYLE, italic]})
+    assert got == [title, italic]
+
+
+# ---- formula bar, links, tabs, paging ----------------------------------------------------
+
+def test_formula_bar_text():
+    got = _js("d.map(c => x.formulaBarText(c))", [
+        _cell(kind="number", value=1798.25, formula="=SUM(B4:B4)", display="1,798.25 €"),
+        _cell(kind="number", value=1798.25, display="1,798.25 €"),
+        _cell(kind="number", value=0.1 + 0.2, display="0.3"),
+        _cell(kind="bool", value=True, display="TRUE"),
+        _cell(kind="date", value="2026-03-01T00:00:00", display="3/1/2026"),
+        _cell(kind="text", value="paid in cash", display="paid in cash"),
+        None,
+    ])
+    assert got == ["=SUM(B4:B4)", "1798.25", "0.3", "TRUE", "3/1/2026", "paid in cash", ""]
+
+
+def test_safe_href():
+    refused = ["javascript:alert(1)", "JAVASCRIPT:alert(1)", " javascript:alert(1)",
+               "java\tscript:alert(1)", "\x01javascript:x", "data:text/html,x", "file:///etc/passwd",
+               "vbscript:x", "#Sheet!A1", "Sheet2!A1", "//evil.example/x", "", "blob:x",
+               "httpfoo:alert(1)", "mailtox:1"]
+    assert _js("d.map(u => x.safeHref(u))", refused) == [None] * len(refused)
+    kept = ["https://example.com/a?b=1", "http://example.com", "mailto:alice@example.com",
+            " https://example.com/lead"]
+    assert _js("d.map(u => x.safeHref(u))", kept) == kept
+    assert _js("[x.safeHref(null), x.safeHref(7), x.safeHref({})]") == [None, None, None]
+
+
+_FUZZ_HREF = r"""((draws, seed) => {
+  let s = seed >>> 0;
+  const rnd = () => { s = (s + 0x6D2B79F5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const pick = a => a[Math.floor(rnd() * a.length)];
+  const noise = ['\t', '\n', '\r', '\0', '\u200b', '\u00ad', '%09', '&#9;', '\u0001', ' '];
+  const allowed = new Set(['http:', 'https:', 'mailto:']);
+  const bad = [];
+  for (let i = 0; i < draws; i++) {
+    let scheme = pick(['http', 'https', 'mailto', 'javascript', 'vbscript', 'data', 'file', 'blob', 'ftp']);
+    scheme = [...scheme].map(ch => (rnd() < .3 ? ch.toUpperCase() : ch) + (rnd() < .15 ? pick(noise) : '')).join('');
+    let lead = ''; for (let k = Math.floor(rnd() * 3); k > 0; k--) lead += pick([' ', '\u0001', '\u001f', '\t', '\u00a0']);
+    let tail = ''; for (let k = Math.floor(rnd() * 200); k > 0; k--) tail += String.fromCharCode(Math.floor(rnd() * 0x7f));
+    const input = lead + scheme + pick([':', '://', '&#58;', '%3a', ':/']) + tail;
+    let out;
+    try { out = x.safeHref(input); } catch (e) { bad.push(['threw', input]); continue; }
+    if (out === null) continue;
+    if (out !== input) { bad.push(['changed', input]); continue; }
+    let proto; try { proto = new URL(out).protocol; } catch (e) { bad.push(['unparsable', input]); continue; }
+    if (!allowed.has(proto)) bad.push(['scheme', proto, input]);
+    if (bad.length > 5) break;
+  }
+  return bad;
+})"""
+
+
+def test_safe_href_holds_under_fuzz():
+    assert _js(f"{_FUZZ_HREF}({_draws(3000)}, 515)") == []
+
+
+def test_visible_tabs():
+    sheets = [{"index": i, "name": n, "state": st, "kind": "worksheet", "max_row": 1, "max_col": 1,
+               "tab_color": ""} for i, (n, st) in enumerate(
+        [("A", "visible"), ("B", "hidden"), ("C", "veryHidden"), ("D", "visible")])]
+    assert _js("x.visibleTabs(d, 0).map(s => s.name)", sheets) == ["A", "D"]
+    assert _js("x.visibleTabs(d, 1).map(s => s.name)", sheets) == ["A", "B", "D"]
+    assert _js("x.visibleTabs(d, 2).map(s => s.name)", sheets) == ["A", "D"]
+
+
+def test_page_links():
+    first = _window(first_row=1, last_row=500, max_row=20000, truncated=True)
+    last = _window(first_row=19501, last_row=20000, max_row=20000, truncated=True)
+    odd = _window(first_row=20001, last_row=20010, max_row=20010, truncated=True)
+    assert _js("[x.pageLinks(d[0], 500), x.pageLinks(d[1], 500), x.pageLinks(d[2], 500)]",
+               [first, last, odd]) == [{"prev": None, "next": 501}, {"prev": 19001, "next": None},
+                                       {"prev": 19501, "next": None}]
+
+
+def test_the_ui_language_is_sent():
+    """A forgotten locale shows every reader en-US: the request carries the UI language."""
+    url = _js("x.modelUrl('/b', 'C:\\\\Users\\\\a b\\\\x.xlsx', 2, 501, 'de')")
+    assert url.startswith("/b/api/file/xlsx-model?")
+    q = dict(p.split("=", 1) for p in url.split("?", 1)[1].split("&"))
+    assert q == {"path": "C%3A%5CUsers%5Ca+b%5Cx.xlsx", "first_row": "501", "sheet": "2", "locale": "de"}
+    src = _src(VIEWER)
+    assert re.search(r"const locale = useLocale\(\);", src)
+    assert "modelUrl(getApiBase(), filePath, sheet, firstRow, locale)" in src
+    assert re.search(r"\[filePath, sheet, firstRow, locale, reloadKey, attempt\]", src)
+
+
+def test_spreadsheet_path_requires_an_absolute_path():
+    got = _js("d.map(doc => x.spreadsheetPath(doc))", [
+        {"name": "book.xlsx", "path": "/home/user/Documents/VAF_Projects/ab12cd34/s/attachments/1_book.xlsx"},
+        {"name": "Book.XLSM", "path": "C:\\Users\\user\\Documents\\b.xlsm"},
+        {"name": "book.xlsx", "path": "Hochgeladen über Web-UI (kein lokaler Pfad)"},
+        {"name": "book.xlsx", "path": "relative/book.xlsx"},
+        {"name": "letter.docx", "path": "/home/user/letter.docx"},
+        {"name": "book.xlsx"},
+    ])
+    assert got[0].endswith("1_book.xlsx") and got[1].endswith("b.xlsm")
+    assert got[2:] == [None, None, None, None]
+    assert _js("['a.xlsx', 'A.XLSM', 'a.xls', 'a.xlsx.txt', 'C:\\\\a\\\\b.xlsx'].map(x.isSpreadsheetFile)") == [
+        True, True, False, False, True]
+
+
+def test_error_codes_have_words():
+    from vaf.core.office_package import OfficeFileUnreadable
+    codes = list(OfficeFileUnreadable.REASONS) + ["reader_busy", "reader_unavailable",
+                                                  "not_installed", "no_sheet", "error"]
+    keys = _js("d.map(c => x.errorKey(c, 500))", codes)
+    assert "error" not in keys[:-1], dict(zip(codes, keys))
+    assert _js("[x.errorKey(undefined, 403), x.errorKey(undefined, 404), x.errorKey('nope', 400)]") == [
+        "forbidden", "notFound", "error"]
+    en = json.loads((MESSAGES / "en.json").read_bytes())["spreadsheet"]
+    assert all(k in en for k in keys + ["forbidden", "notFound"])
+
+
+def test_every_warning_code_has_a_note():
+    from vaf.core import workbook_model
+    src = Path(workbook_model.__file__).read_bytes().decode()
+    codes = {row[0] for row in workbook_model._PART_WARNINGS}
+    codes |= set(re.findall(r'\(\s*"([a-z_]+)",\s*"(?:info|warning)"', src))
+    codes |= {"chartsheet", "unknown_locale"}
+    listed = set(_js("x.WARNING_CODES"))
+    assert codes <= listed, codes - listed
+    en = json.loads((MESSAGES / "en.json").read_bytes())["spreadsheet"]
+    assert all(f"warn_{c}" in en for c in listed)
+
+
+# ---- the model mirror --------------------------------------------------------------------
+
+def _ts_interfaces(src: str) -> dict:
+    found = {}
+    for m in re.finditer(r"export interface (\w+) \{\n(.*?)\n\}", src, re.S):
+        found[m.group(1)] = [line.strip().split(":")[0].rstrip("?")
+                             for line in m.group(2).splitlines() if line.strip()]
+    return found
+
+
+def test_the_ts_mirror_matches_the_dataclasses():
+    from vaf.core import workbook_model as wm
+    ts = _ts_interfaces(_src(MODULE))
+    for cls in (wm.WorkbookWarning, wm.SheetInfo, wm.ColumnInfo, wm.RowInfo, wm.MergedRange,
+                wm.CellModel, wm.CellStyle, wm.SheetWindow, wm.WorkbookModel):
+        assert ts.get(cls.__name__) == [f.name for f in dataclasses.fields(cls)], cls.__name__
+
+
+# ---- the components and the page, at the source ------------------------------------------
+
+def test_viewer_static_rules():
+    src = _src(VIEWER)
+    assert "dangerouslySetInnerHTML" not in src
+    assert not re.search(r"addEventListener\(\s*['\"]keydown", src)
+    assert "window.onkeydown" not in src and "document.onkeydown" not in src
+    assert re.search(r"useEscapeLayer\(\{ active: expanded, level: 60, onEscape: exitFullscreen \}\)", src)
+    assert "createPortal(" in src and "document.body" in src
+    assert "latestGate()" in src and "gate.isLatest(token)" in src
+    assert 'className="vaf-doc-paper' in src
+    assert "useTranslations('spreadsheet')" in src
+    assert "safeHref(cell?.hyperlink)" in src and 'rel="noopener noreferrer"' in src
+    assert "onKeyDown={onGridKeyDown}" in src and "tabIndex={0}" in src
+    # Wide numbers become ####, decided from the text metrics before layout: measuring the
+    # laid-out cells made a dense page lay itself out twice. The common cell style is one
+    # rule in globals.css, not 50,000 inline copies.
+    assert 'className="vaf-xl-grid relative isolate ' in src
+    assert "const text = number ? fitNumber(cell?.display ?? '', css, width)" in src
+    assert "scrollWidth" not in src and "useLayoutEffect" not in src
+    assert ".vaf-xl-grid td {" in _src(ROOT / "web" / "app" / "globals.css")
+    assert "for (const [prop, value] of DEFAULT_CELL_CSS)" in src
+    # No user-visible English in the JSX: every text node is a translation, a value from
+    # the file, or the two symbols (the format badge and "fx").
+    for text in re.findall(r">\s*([A-Za-z][A-Za-z .,'!?-]*?)\s*</", src):
+        assert text in ("fx",), text
+    used = set(re.findall(r"\bt\('([A-Za-z_]+)'", src))
+    en = json.loads((MESSAGES / "en.json").read_bytes())["spreadsheet"]
+    assert used and used <= set(en), used - set(en)
+
+
+def test_page_wiring():
+    src = _src(PAGE)
+    chips = src[src.index("{/* File chips:"):]
+    chips = chips[:chips.index("</div>\n                                                            )}")]
+    assert chips.index("isSpreadsheetFile(f.path)") < chips.index("isCodeFile(f.path)")
+    assert chips.index("isSpreadsheetFile(f.path)") < chips.index("onClick={() => safeDownloadFile(f.path, f.name)}\n                                                                                className=\"inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-blue-200")
+    assert "onClick={() => openSpreadsheetViewer(f.path, f.name)}" in chips
+    ready = src[src.index("else if (data.type === 'document_ready')"):]
+    ready = ready[:ready.index("else if (data.type === 'editor_apply_edit')")]
+    assert "if (isSpreadsheetFile(fp))" in ready and "openSpreadsheetViewer(fp" in ready
+    assert "'xlsx'" not in ready
+    created = src[src.index("else if (data.type === 'file_created')"):]
+    created = created[:created.index("else if (data.type ===", 10)]
+    assert "prev.isOpen && prev.filePath === data.filePath ? { ...prev, nonce: prev.nonce + 1 }" in created
+    assert "spreadsheetViewerState.isOpen" in src[src.index("const anyViewerOpen ="):src.index("const anyDockPanelOpen =")]
+    assert src.count("documentEditorState.isOpen || documentViewerState.isOpen") == 1
+    assert len(re.findall(r"!documentEditorState\.isOpen && !documentViewerState\.isOpen", src)) == 0
+    for handler in ("sidebar_documents_set", "sidebar_documents_restored"):
+        body = src[src.index(f"else if (data.type === '{handler}')"):]
+        body = body[:body.index("else if (data.type ===", 10)]
+        assert "...(typeof c.path === 'string' && { path: c.path })" in body, handler
+    assert src.count("onDownload={safeDownloadFile}") == 2
+    chain = src[src.index(") : htmlViewerState.isOpen ? ("):]
+    assert chain.index(") : codeViewerState.isOpen ? (") < chain.index(") : spreadsheetViewerState.isOpen ? (") \
+        < chain.index(") : documentViewerState.isOpen ? (")
+
+
+def test_document_viewer_embeds_in_both_chains():
+    src = _src(DOCVIEW)
+    assert src.count('<SpreadsheetViewer variant="embedded"') == 2
+    for name in ("sheetPath", "sheetPathOverlay"):
+        branch = src.index(f"{{{name} ? (")
+        assert branch < src.index("PdfWithHighlights\n", branch), name
+    assert src.count("spreadsheetPath(doc)") == 2
+
+
+def test_every_spreadsheet_key_in_every_catalogue():
+    en = json.loads((MESSAGES / "en.json").read_bytes())["spreadsheet"]
+    for loc in LOCALES:
+        got = json.loads((MESSAGES / f"{loc}.json").read_bytes()).get("spreadsheet", {})
+        assert set(got) == set(en), (loc, set(en) ^ set(got))
+        assert all(isinstance(v, str) and v.strip() for v in got.values()), loc

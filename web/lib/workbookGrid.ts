@@ -1,0 +1,575 @@
+// SPDX-FileCopyrightText: 2026 Veyllo GmbH
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Additional permissions and terms under AGPL Section 7: see LICENSING.md
+
+/**
+ * The spreadsheet viewer's pure half: the workbook model's types and everything that turns
+ * one page of it into a grid, with no React. The model is the server's
+ * (vaf/core/workbook_model.py, served by GET /api/file/xlsx-model); the display text of
+ * every cell is rendered there, in the reader's locale, so nothing here formats a number.
+ *
+ * Everything that comes from the file is untrusted geometry and text:
+ * - merges are clipped to the page before anything iterates them, so a merge over the whole
+ *   sheet costs at most the page's cells; overlapping merges never throw (the first wins);
+ * - a colour reaches CSS only as `#RRGGBB` (`safeHex`), and only in `color`,
+ *   `backgroundColor` and the border colours, never as a shorthand or `url(...)`;
+ * - a font name keeps only letters, digits, space, `_` and `-`;
+ * - a hyperlink becomes a link only for http, https and mailto (`safeHref`).
+ *
+ * The types mirror the dataclasses field by field; tests/test_spreadsheet_viewer_web.py
+ * fails when the two drift. One field per line, which that guard reads.
+ */
+
+// ---- the model (mirror of vaf/core/workbook_model.py) ---------------------------------------
+
+export interface WorkbookWarning {
+    id: string;
+    code: string;
+    message: string;
+    severity: 'info' | 'warning';
+    sheet: string;
+}
+
+export interface SheetInfo {
+    index: number;
+    name: string;
+    state: string;
+    kind: 'worksheet' | 'chartsheet';
+    max_row: number;
+    max_col: number;
+    tab_color: string;
+}
+
+export interface ColumnInfo {
+    index: number;
+    letter: string;
+    width_px: number;
+    hidden: boolean;
+}
+
+export interface RowInfo {
+    index: number;
+    height_px: number;
+    hidden: boolean;
+}
+
+export interface MergedRange {
+    min_row: number;
+    min_col: number;
+    max_row: number;
+    max_col: number;
+}
+
+export interface BorderSide {
+    style: string;
+    color: string;
+}
+
+export interface CellModel {
+    row: number;
+    col: number;
+    ref: string;
+    kind: 'empty' | 'number' | 'text' | 'bool' | 'date' | 'error';
+    value: unknown;
+    formula: string;
+    display: string;
+    display_color: string;
+    align: string;
+    style: number;
+    hyperlink: string;
+}
+
+export interface CellStyle {
+    bold: boolean;
+    italic: boolean;
+    underline: string;
+    strike: boolean;
+    font_name: string;
+    font_size_pt: number | null;
+    font_color: string;
+    fill_color: string;
+    align_h: string;
+    align_v: string;
+    wrap: boolean;
+    indent: number;
+    border_top: BorderSide | null;
+    border_right: BorderSide | null;
+    border_bottom: BorderSide | null;
+    border_left: BorderSide | null;
+    number_format: string;
+}
+
+export interface SheetWindow {
+    index: number;
+    name: string;
+    first_row: number;
+    first_col: number;
+    last_row: number;
+    last_col: number;
+    max_row: number;
+    max_col: number;
+    truncated: boolean;
+    frozen_rows: number;
+    frozen_cols: number;
+    show_gridlines: boolean;
+    default_col_width_px: number;
+    default_row_height_px: number;
+    columns: ColumnInfo[];
+    rows: RowInfo[];
+    merges: MergedRange[];
+    cells: CellModel[];
+}
+
+export interface WorkbookModel {
+    schema_version: number;
+    source_format: 'xlsx' | 'xlsm';
+    locale: string;
+    date1904: boolean;
+    active_sheet: number;
+    sheets: SheetInfo[];
+    sheet: SheetWindow | null;
+    styles: CellStyle[];
+    warnings: WorkbookWarning[];
+}
+
+// ---- which files and which paths ----------------------------------------------------------
+
+/** An Excel workbook the viewer shows, by its name or path (Windows or POSIX). */
+export function isSpreadsheetFile(path: string): boolean {
+    return /\.(xlsx|xlsm)$/i.test(path || '');
+}
+
+/** The real path of an attached workbook, or null. The server marks an attachment it could
+ *  not persist with a sentence instead of a path, which is not absolute. */
+export function spreadsheetPath(doc: { name?: string; path?: unknown }): string | null {
+    const path = typeof doc.path === 'string' ? doc.path : '';
+    if (!isSpreadsheetFile(doc.name || '') && !isSpreadsheetFile(path)) return null;
+    return /^(\/|[A-Za-z]:[\\/])/.test(path) ? path : null;
+}
+
+/** The route of one page of one sheet. `locale` is the reader's UI language: the server
+ *  renders numbers and dates in it, and without it every reader would get en-US. */
+export function modelUrl(base: string, path: string, sheet: number | null, firstRow: number, locale: string): string {
+    const q = new URLSearchParams({ path, first_row: String(Math.max(1, Math.floor(firstRow) || 1)) });
+    if (sheet != null && sheet >= 0) q.set('sheet', String(Math.floor(sheet)));
+    if (locale) q.set('locale', locale);
+    return `${base}/api/file/xlsx-model?${q.toString()}`;
+}
+
+/** The format badge's word: the file's own extension, upper case. */
+export function formatBadge(path: string): string {
+    return /\.xlsm$/i.test(path || '') ? 'XLSM' : 'XLSX';
+}
+
+/** The sheets that get a tab: the visible ones, and the one on screen even when it is
+ *  hidden. A very hidden sheet is never offered. */
+export function visibleTabs(sheets: SheetInfo[], current: number): SheetInfo[] {
+    return (sheets || []).filter(s => s.state === 'visible' || (s.index === current && s.state !== 'veryHidden'));
+}
+
+/** A column's letters from its number (1 = A, 27 = AA). */
+export function columnLetter(col: number): string {
+    let n = Math.max(1, Math.floor(col));
+    let out = '';
+    while (n > 0) {
+        const r = (n - 1) % 26;
+        out = String.fromCharCode(65 + r) + out;
+        n = Math.floor((n - 1) / 26);
+    }
+    return out;
+}
+
+// ---- the grid ------------------------------------------------------------------------------
+
+/** The display is at least this large, so a small table still reads as a sheet. */
+export const MIN_GRID_COLS = 12;
+export const MIN_GRID_ROWS = 40;
+
+/** Rows from an earlier page of the same sheet that stay on top: its frozen rows, with the
+ *  styles of that page (every page's style list is its own). */
+export interface FrozenCarry {
+    rows: RowInfo[];
+    cells: CellModel[];
+    merges: MergedRange[];
+    frozen_rows: number;
+    styles: CellStyle[];
+}
+
+export interface GridLine {
+    index: number;
+    size: number;
+}
+
+export interface MergeAnchor {
+    rowSpan: number;
+    colSpan: number;
+    /** False when the merge's own top-left cell is not on this page (above it, or left of
+     *  it): the visible part shows as one empty cell. */
+    showsContent: boolean;
+    /** The merge's last row and column as clipped, for the borders of its right and bottom edge. */
+    lastRow: number;
+    lastCol: number;
+}
+
+export interface GridLayout {
+    rows: GridLine[];
+    cols: GridLine[];
+    cells: Map<string, CellModel>;
+    /** The styles every cell's `style` indexes: the page's own, then the carried page's. */
+    styles: CellStyle[];
+    anchors: Map<string, MergeAnchor>;
+    covered: Set<string>;
+    frozenRows: number;
+    frozenCols: number;
+}
+
+export function key(row: number, col: number): string {
+    return `${row},${col}`;
+}
+
+/** The entries of an ascending list from `lo` to `hi`, found by bisection: a merge costs its
+ *  own visible lines, not a pass over the page's. */
+function between(sorted: number[], lo: number, hi: number): number[] {
+    let a = 0;
+    let b = sorted.length;
+    while (a < b) {
+        const m = (a + b) >> 1;
+        if (sorted[m] < lo) a = m + 1; else b = m;
+    }
+    let end = a;
+    while (end < sorted.length && sorted[end] <= hi) end++;
+    return sorted.slice(a, end);
+}
+
+/** The rendered rows and columns of a page (hidden ones left out), the cells by coordinate,
+ *  and the merges as anchors with their spans. With a carry, the frozen rows of the sheet's
+ *  first page come first, so a frozen header stays on page 2 and later. */
+export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, styles: CellStyle[] = []): GridLayout {
+    const firstCol = window.first_col;
+    const lastCol = Math.max(window.last_col, firstCol + MIN_GRID_COLS - 1);
+    const lastRow = Math.max(window.last_row, window.first_row + MIN_GRID_ROWS - 1);
+    const useCarry = !!carry && carry.frozen_rows > 0 && window.first_row > carry.frozen_rows;
+
+    const colInfo = new Map<number, ColumnInfo>();
+    for (const c of window.columns || []) colInfo.set(c.index, c);
+    const cols: GridLine[] = [];
+    for (let c = firstCol; c <= lastCol; c++) {
+        const info = colInfo.get(c);
+        if (info?.hidden) continue;
+        cols.push({ index: c, size: info ? info.width_px : window.default_col_width_px });
+    }
+
+    const rowInfo = new Map<number, RowInfo>();
+    const cells = new Map<string, CellModel>();
+    const allStyles = [...(styles || [])];
+    // [first, last, merges] per band: the carried frozen rows, then the page itself.
+    const bands: Array<[number, number, MergedRange[]]> = [];
+    if (useCarry && carry) {
+        for (const r of carry.rows || []) if (r.index <= carry.frozen_rows) rowInfo.set(r.index, r);
+        // A carried cell names its style in the carried page's list, which follows the page's own.
+        const offset = allStyles.length;
+        allStyles.push(...(carry.styles || []));
+        for (const cell of carry.cells || []) {
+            if (cell.row <= carry.frozen_rows) cells.set(key(cell.row, cell.col), { ...cell, style: cell.style + offset });
+        }
+        bands.push([1, carry.frozen_rows, carry.merges || []]);
+    }
+    for (const r of window.rows || []) rowInfo.set(r.index, r);
+    for (const cell of window.cells || []) cells.set(key(cell.row, cell.col), cell);
+    bands.push([window.first_row, lastRow, window.merges || []]);
+
+    const rows: GridLine[] = [];
+    for (const [first, last] of bands) {
+        for (let r = first; r <= last; r++) {
+            const info = rowInfo.get(r);
+            if (info?.hidden) continue;
+            rows.push({ index: r, size: info ? info.height_px : window.default_row_height_px });
+        }
+    }
+
+    const visibleCols = cols.map(c => c.index);
+    const anchors = new Map<string, MergeAnchor>();
+    const covered = new Set<string>();
+    for (const [first, last, merges] of bands) {
+        const bandRows = rows.filter(r => r.index >= first && r.index <= last).map(r => r.index);
+        for (const m of merges) {
+            // Clip BEFORE iterating: a merge over the whole sheet costs the page's cells.
+            const r0 = Math.max(Math.min(m.min_row, m.max_row), first);
+            const r1 = Math.min(Math.max(m.min_row, m.max_row), last);
+            const c0 = Math.max(Math.min(m.min_col, m.max_col), firstCol);
+            const c1 = Math.min(Math.max(m.min_col, m.max_col), lastCol);
+            if (!(r0 <= r1 && c0 <= c1)) continue;
+            const mRows = between(bandRows, r0, r1);
+            const mCols = between(visibleCols, c0, c1);
+            if (mRows.length === 0 || mCols.length === 0) continue;
+            if (mRows.length === 1 && mCols.length === 1 && m.min_row === m.max_row && m.min_col === m.max_col) continue;
+            // A malformed file can overlap merges: the first in list order wins. An earlier
+            // merge's anchor is not in `covered`, so it is asked for on its own.
+            let overlaps = false;
+            for (const r of mRows) {
+                for (const c of mCols) {
+                    const k = key(r, c);
+                    if (covered.has(k) || anchors.has(k)) { overlaps = true; break; }
+                }
+                if (overlaps) break;
+            }
+            if (overlaps) continue;
+            for (const r of mRows) for (const c of mCols) covered.add(key(r, c));
+            const anchorKey = key(mRows[0], mCols[0]);
+            covered.delete(anchorKey);
+            const realTop = Math.min(m.min_row, m.max_row);
+            const realLeft = Math.min(m.min_col, m.max_col);
+            anchors.set(anchorKey, {
+                rowSpan: mRows.length,
+                colSpan: mCols.length,
+                showsContent: realTop >= first && realLeft >= firstCol,
+                lastRow: mRows[mRows.length - 1],
+                lastCol: mCols[mCols.length - 1],
+            });
+            if (realTop >= first && realLeft >= firstCol) {
+                // The content is the real top-left cell's, drawn at the first visible cell.
+                const top = cells.get(key(realTop, realLeft));
+                if (top && anchorKey !== key(realTop, realLeft)) cells.set(anchorKey, { ...top, row: mRows[0], col: mCols[0] });
+            } else {
+                cells.delete(anchorKey);
+            }
+        }
+    }
+
+    const frozenRows = useCarry && carry ? carry.frozen_rows : window.frozen_rows;
+    return { rows, cols, cells, styles: allStyles, anchors, covered, frozenRows: Math.max(0, frozenRows), frozenCols: Math.max(0, window.frozen_cols) };
+}
+
+/** The frozen rows of a page, kept for the later pages of the same sheet. */
+export function frozenCarry(window: SheetWindow, styles: CellStyle[]): FrozenCarry | null {
+    const n = window.frozen_rows;
+    if (!(n > 0) || window.first_row !== 1) return null;
+    return {
+        frozen_rows: n,
+        styles: styles || [],
+        rows: (window.rows || []).filter(r => r.index <= n),
+        cells: (window.cells || []).filter(c => c.row <= n),
+        merges: (window.merges || []).filter(m => Math.min(m.min_row, m.max_row) <= n),
+    };
+}
+
+/** The sticky offsets of the frozen rows (`top`) and columns (`left`), cumulative from the
+ *  headers. */
+export function frozenOffsets(layout: GridLayout, colHeaderPx: number, rowHeaderPx: number): {
+    top: Map<number, number>; left: Map<number, number>;
+} {
+    const top = new Map<number, number>();
+    const left = new Map<number, number>();
+    let y = colHeaderPx;
+    for (const r of layout.rows) {
+        if (r.index > layout.frozenRows) break;
+        top.set(r.index, y);
+        y += r.size;
+    }
+    let x = rowHeaderPx;
+    for (const c of layout.cols) {
+        if (c.index > layout.frozenCols) break;
+        left.set(c.index, x);
+        x += c.size;
+    }
+    return { top, left };
+}
+
+/** The row-number column's width for the largest row number on screen. */
+export function rowHeaderWidthPx(lastRow: number): number {
+    const digits = String(Math.max(1, Math.floor(lastRow || 1))).length;
+    return Math.max(32, digits * 8 + 16);
+}
+
+// ---- styles to CSS -------------------------------------------------------------------------
+
+const HEX = /^#[0-9A-Fa-f]{6}$/;
+
+/** A colour from the file, or undefined: only `#RRGGBB` reaches CSS. */
+export function safeHex(color: unknown): string | undefined {
+    return typeof color === 'string' && HEX.test(color) ? color : undefined;
+}
+
+/** Every key `cellCss` may produce. */
+export const CELL_CSS_KEYS = [
+    'fontWeight', 'fontStyle', 'textDecoration', 'fontSize', 'fontFamily', 'color',
+    'backgroundColor', 'textAlign', 'verticalAlign', 'whiteSpace', 'paddingLeft',
+    'borderTopStyle', 'borderTopWidth', 'borderTopColor',
+    'borderRightStyle', 'borderRightWidth', 'borderRightColor',
+    'borderBottomStyle', 'borderBottomWidth', 'borderBottomColor',
+    'borderLeftStyle', 'borderLeftWidth', 'borderLeftColor',
+] as const;
+
+export type CellCss = Partial<Record<(typeof CELL_CSS_KEYS)[number], string>>;
+
+export const FONT_FALLBACK = 'Calibri, Carlito, Arial, sans-serif';
+
+/** Excel's border styles as CSS: width, style, colour (an empty colour is black). */
+export function borderCss(side: BorderSide | null | undefined): { width: string; style: string; color: string } | null {
+    if (!side || typeof side !== 'object') return null;
+    const map: Record<string, [string, string]> = {
+        thin: ['1px', 'solid'],
+        hair: ['1px', 'dotted'],
+        medium: ['2px', 'solid'],
+        thick: ['3px', 'solid'],
+        dashed: ['1px', 'dashed'],
+        mediumDashed: ['2px', 'dashed'],
+        dotted: ['1px', 'dotted'],
+        double: ['3px', 'double'],
+        dashDot: ['1px', 'dashed'],
+        dashDotDot: ['1px', 'dashed'],
+        slantDashDot: ['2px', 'dashed'],
+        mediumDashDot: ['2px', 'dashed'],
+        mediumDashDotDot: ['2px', 'dashed'],
+    };
+    const style = typeof side.style === 'string' ? side.style : '';
+    if (!Object.prototype.hasOwnProperty.call(map, style)) return null;
+    const [width, css] = map[style];
+    return { width, style: css, color: safeHex(side.color) ?? '#000000' };
+}
+
+const H_ALIGN: Record<string, string> = {
+    left: 'left', right: 'right', center: 'center', centerContinuous: 'center',
+    justify: 'justify', distributed: 'justify', fill: 'left', general: 'left',
+};
+const V_ALIGN: Record<string, string> = {
+    top: 'top', center: 'middle', bottom: 'bottom', justify: 'middle', distributed: 'middle',
+};
+
+function own(map: Record<string, string>, k: unknown): string | undefined {
+    return typeof k === 'string' && Object.prototype.hasOwnProperty.call(map, k) ? map[k] : undefined;
+}
+
+/** A cell's CSS from its style. Only the keys in `CELL_CSS_KEYS`, every colour checked. */
+export function cellCss(cell: CellModel | null | undefined, style: CellStyle | null | undefined): CellCss {
+    const css: CellCss = {};
+    const s = style && typeof style === 'object' ? style : null;
+    if (s?.bold) css.fontWeight = '700';
+    if (s?.italic) css.fontStyle = 'italic';
+    const deco: string[] = [];
+    if (s && typeof s.underline === 'string' && s.underline !== 'none' && s.underline !== '') {
+        deco.push(s.underline === 'double' || s.underline === 'doubleAccounting' ? 'underline double' : 'underline');
+    }
+    if (s?.strike) deco.push('line-through');
+    if (deco.length) css.textDecoration = deco.join(' ');
+    const pt = s && typeof s.font_size_pt === 'number' && isFinite(s.font_size_pt) && s.font_size_pt > 0
+        ? Math.min(s.font_size_pt, 409) : 11;
+    css.fontSize = `${Math.round(pt * 96 / 72 * 100) / 100}px`;
+    const name = s && typeof s.font_name === 'string' ? s.font_name.replace(/[^A-Za-z0-9 _-]/g, '').trim().slice(0, 64) : '';
+    css.fontFamily = name ? `${name}, ${FONT_FALLBACK}` : FONT_FALLBACK;
+    const color = safeHex(cell?.display_color) ?? safeHex(s?.font_color);
+    if (color) css.color = color;
+    const fill = safeHex(s?.fill_color);
+    if (fill) css.backgroundColor = fill;
+    const align = own(H_ALIGN, cell?.align) ?? own(H_ALIGN, s?.align_h);
+    if (align) css.textAlign = align;
+    css.verticalAlign = own(V_ALIGN, s?.align_v) ?? 'bottom';
+    css.whiteSpace = s?.wrap ? 'normal' : 'nowrap';
+    const indent = s && typeof s.indent === 'number' && isFinite(s.indent) ? Math.max(0, Math.min(s.indent, 250)) : 0;
+    if (indent > 0) css.paddingLeft = `${indent * 9 + 3}px`;
+    const sides: Array<['Top' | 'Right' | 'Bottom' | 'Left', BorderSide | null | undefined]> = [
+        ['Top', s?.border_top], ['Right', s?.border_right], ['Bottom', s?.border_bottom], ['Left', s?.border_left],
+    ];
+    for (const [side, value] of sides) {
+        const b = borderCss(value);
+        if (!b) continue;
+        css[`border${side}Style`] = b.style;
+        css[`border${side}Width`] = b.width;
+        css[`border${side}Color`] = b.color;
+    }
+    return css;
+}
+
+/** How many pixels a cell's text may run into the empty cells on its right, as Excel lets a
+ *  left-aligned text that does not wrap. 0 when it clips: numbers never spill (Excel's `###`
+ *  is not drawn), right and centred text do not spill here. */
+export function spillPx(cell: CellModel | undefined, style: CellStyle | undefined, layout: GridLayout): number {
+    if (!cell || cell.kind !== 'text' || !cell.display) return 0;
+    if (style?.wrap) return 0;
+    const align = cell.align || style?.align_h || 'general';
+    if (align !== 'left' && align !== 'general') return 0;
+    if (layout.anchors.has(key(cell.row, cell.col))) return 0;
+    const at = layout.cols.findIndex(c => c.index === cell.col);
+    if (at < 0) return 0;
+    let px = 0;
+    for (let i = at + 1; i < layout.cols.length; i++) {
+        const k = key(cell.row, layout.cols[i].index);
+        if (layout.covered.has(k) || layout.anchors.has(k)) break;
+        const next = layout.cells.get(k);
+        if (next && next.display !== '' && next.kind !== 'empty') break;
+        px += layout.cols[i].size;
+    }
+    return px;
+}
+
+// ---- what the formula bar, the links and the paging show -----------------------------------
+
+/** The formula bar's text: the formula, or the value as Excel shows it there. */
+export function formulaBarText(cell: CellModel | null | undefined): string {
+    if (!cell) return '';
+    if (cell.formula) return cell.formula;
+    const v = cell.value;
+    if (cell.kind === 'number' && typeof v === 'number' && isFinite(v)) return Number(v.toPrecision(15)).toString();
+    if (cell.kind === 'bool' && typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
+    if (cell.kind === 'date' || cell.kind === 'error') return cell.display || (v == null ? '' : String(v));
+    if (typeof v === 'string') return v;
+    return cell.display || '';
+}
+
+const SAFE_SCHEMES = new Set(['http:', 'https:', 'mailto:']);
+
+/** A hyperlink's target when it is a web or mail link, else null (the cell shows its text).
+ *  Read with the WHATWG parser the browser applies to `href`; a place in the workbook
+ *  (`#Sheet!A1`) has no scheme and stays text. */
+export function safeHref(target: unknown): string | null {
+    if (typeof target !== 'string' || target === '') return null;
+    let parsed: URL;
+    try {
+        parsed = new URL(target);
+    } catch {
+        return null;
+    }
+    return SAFE_SCHEMES.has(parsed.protocol) ? target : null;
+}
+
+/** Where the previous and the next page of a sheet start; null where there is none.
+ *  `pageRows` is the server's page size (the route's `X-VAF-Page-Rows` header). */
+export function pageLinks(window: SheetWindow, pageRows: number): { prev: number | null; next: number | null } {
+    const size = pageRows > 0 ? pageRows : Math.max(1, window.last_row - window.first_row + 1);
+    return {
+        prev: window.first_row > 1 ? Math.max(1, window.first_row - size) : null,
+        next: window.last_row < window.max_row ? window.last_row + 1 : null,
+    };
+}
+
+/** The warnings the viewer explains, one note per code present, in a stable order. */
+export const WARNING_CODES = [
+    'charts', 'images', 'shapes', 'macros', 'form_controls', 'slicers', 'external_links',
+    'threaded_comments', 'conditional_formatting', 'chartsheet', 'no_cached_values',
+    'unknown_locale',
+] as const;
+
+export function warningCodes(warnings: WorkbookWarning[] | undefined): string[] {
+    const present = new Set((warnings || []).map(w => w && w.code));
+    return WARNING_CODES.filter(c => present.has(c));
+}
+
+/** The refusal codes the route answers with, mapped to the viewer's message keys. Anything
+ *  else is the generic error. */
+export function errorKey(code: unknown, status: number): string {
+    switch (code) {
+        case 'reader_busy': return 'readerBusy';
+        case 'reader_unavailable': return 'readerUnavailable';
+        case 'not_installed': return 'notInstalled';
+        case 'invalid': return 'invalid';
+        case 'xls': return 'oldFormat';
+        case 'encrypted': return 'encrypted';
+        case 'too_large':
+        case 'too_many_cells': return 'tooLarge';
+        case 'no_sheet': return 'noSheet';
+        default:
+            if (status === 403) return 'forbidden';
+            if (status === 404) return 'notFound';
+            return 'error';
+    }
+}

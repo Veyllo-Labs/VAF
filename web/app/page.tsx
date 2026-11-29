@@ -14,7 +14,7 @@ import {
     Settings, Mic, MicOff, Check, ChevronRight, Zap, Volume2, Square, Wrench, FileText, Calendar, ScrollText, AlarmClock, Terminal, Inbox,
     Folder, FolderOpen, FolderPlus, Download, Upload, RefreshCw, ArrowLeft, Info, Search, X, Users, UserMinus,
     Lock, Unlock, Globe, Code2, MousePointer2, Microscope, PenLine, BookOpen,
-    Copy, RotateCcw, Smartphone,
+    Copy, RotateCcw, Smartphone, FileSpreadsheet,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { cn, getApiBase, getWsBase } from '@/lib/utils';
@@ -62,6 +62,7 @@ import DocumentEditor from '@/components/DocumentEditor';
 import DocumentViewer, { CHIP_BG_CLASSES, type InsertedSelectionRange } from '@/components/DocumentViewer';
 import CodeViewer, { isCodeFile, isTextFile } from '@/components/CodeViewer';
 import HtmlViewer, { isHtmlFile } from '@/components/HtmlViewer';
+import SpreadsheetViewer, { isSpreadsheetFile } from '@/components/SpreadsheetViewer';
 import ImageViewer, { isImageFile, type ImageMark } from '@/components/ImageViewer';
 import { ToolMessage } from '@/components/ToolMessage';
 import VAFWorkflowRuntime from '@/components/workflows/VAFWorkflowRuntime';
@@ -2739,6 +2740,7 @@ function VAFDashboardContent() {
     const tAuth = useTranslations('auth');
     const tStatus = useTranslations('status');
     const tMain = useTranslations('main');
+    const tSheet = useTranslations('spreadsheet');
     const tLocalEngine = useTranslations('localEngine');
     const tNav = useTranslations('nav');
     const tCommon = useTranslations('common');
@@ -3289,7 +3291,7 @@ function VAFDashboardContent() {
     const isStoppingGenerationRef = useRef(false);
     const sidebarListRef = useRef<HTMLDivElement>(null);
     const sidebarDocsSyncedForSessionRef = useRef<string | null>(null);
-    type DocumentViewerDoc = { id: string; name: string; mimeType?: string; data?: string; content?: string; htmlContent?: string };
+    type DocumentViewerDoc = { id: string; name: string; mimeType?: string; data?: string; content?: string; htmlContent?: string; path?: string };
 
     const [ws, setWs] = useState<WebSocket | null>(null);
     const wsSocketRef = useRef<WebSocket | null>(null); // so cleanup can close when effect re-runs before async completes
@@ -4414,6 +4416,25 @@ function VAFDashboardContent() {
         isOpen: false, filePath: '',
     });
 
+    // Spreadsheet viewer state (read-only Excel view of an .xlsx/.xlsm by path). `nonce` reloads
+    // the same file: the agent rewrote it, or it was opened again.
+    const [spreadsheetViewerState, setSpreadsheetViewerState] = useState<{ isOpen: boolean; filePath: string; title?: string; nonce: number }>({
+        isOpen: false, filePath: '', nonce: 0,
+    });
+    // The one opener: every surface that shows a workbook by path comes through here.
+    const openSpreadsheetViewer = useCallback((path: string, title?: string) => {
+        setImageViewerState(prev => (prev.isOpen ? { ...prev, isOpen: false } : prev));
+        setHtmlViewerState(prev => (prev.isOpen ? { ...prev, isOpen: false } : prev));
+        setCodeViewerState(prev => (prev.isOpen ? { ...prev, isOpen: false } : prev));
+        setSpreadsheetViewerState(prev => ({
+            isOpen: true,
+            filePath: path,
+            title: title || path.split(/[\\/]/).pop() || path,
+            nonce: prev.filePath === path ? prev.nonce + 1 : prev.nonce,
+        }));
+        setShowSubAgentPanel(true);
+    }, []);
+
     // Image Viewer state (dedicated viewer for image files — NOT the DocumentViewer,
     // and never synced as a sidebar document, so images are not RAG-indexed as text).
     // `description` holds the one-time vision description (shown in the viewer AND sent to
@@ -4470,7 +4491,7 @@ function VAFDashboardContent() {
         // Text formats (.md/.txt/...) open in the CodeViewer instead (with a
         // Markdown preview toggle there), so every path opens them consistently.
         const docExts = new Set([
-            'pdf', 'docx', 'xlsx', 'pptx', 'rtf', 'csv',
+            'pdf', 'docx', 'xlsx', 'xlsm', 'pptx', 'rtf', 'csv',
         ]);
         // HTML → HtmlViewer (rendered Preview/Source toggle), like the file-chip flow — not raw code.
         if (isHtmlFile(name)) {
@@ -4491,7 +4512,7 @@ function VAFDashboardContent() {
             const blob = await res.blob();
             const mimeType = blob.type || 'application/octet-stream';
             const isImage = /^(png|jpe?g|gif|webp|svg|bmp|ico)$/.test(ext);
-            const isBinaryDoc = /^(pdf|docx|xlsx|pptx)$/.test(ext);
+            const isBinaryDoc = /^(pdf|docx|xlsx|xlsm|pptx)$/.test(ext);
             // The backend extracts the agent-visible text from `data` (base64), so
             // every opened doc carries `data`. The DocumentViewer additionally
             // renders binary docs from `data`, images/markdown/html from `content`.
@@ -6721,12 +6742,16 @@ function VAFDashboardContent() {
                     const fp = data.filePath || '';
                     // Office/HTML documents open in the DocumentEditor; text formats
                     // (.md/.txt/...) open in the CodeViewer (with a Markdown preview
-                    // toggle) so every path routes them the same way.
-                    const docExts = ['html', 'htm', 'docx', 'xlsx', 'pptx', 'rtf'];
+                    // toggle) so every path routes them the same way. A workbook opens in
+                    // the read-only spreadsheet viewer: the table editor would save back
+                    // only text cells and show a different picture of the file.
+                    const docExts = ['html', 'htm', 'docx', 'pptx', 'rtf'];
                     const ext = (fp.split('/').pop() || '').split('.').pop()?.toLowerCase() || '';
                     const isDocumentFile = docExts.includes(ext);
                     if (sid) {
-                        if (!isDocumentFile && (isCodeFile(fp) || isTextFile(fp))) {
+                        if (isSpreadsheetFile(fp)) {
+                            if (sid === activeSid) openSpreadsheetViewer(fp, data.title || undefined);
+                        } else if (!isDocumentFile && (isCodeFile(fp) || isTextFile(fp))) {
                             // Code files → CodeViewer (not DocumentEditor)
                             if (sid === activeSid) {
                                 setCodeViewerState({ isOpen: true, filePath: fp, title: data.title || fp.split('/').pop() || 'Code' });
@@ -6761,6 +6786,7 @@ function VAFDashboardContent() {
                             if (sid === activeSid) {
                                 setShowSubAgentPanel(true);
                                 setDocumentViewerStateForSession(sid, (prev) => ({ ...prev, isOpen: false }));
+                                setSpreadsheetViewerState(prev => (prev.isOpen ? { ...prev, isOpen: false } : prev));
                             }
                         }
                     }
@@ -6793,7 +6819,7 @@ function VAFDashboardContent() {
                     setInsertedSelections(prev => prev.filter((_, i) => i !== selectionIndex));
                 }
                 else if (data.type === 'sidebar_documents_set') {
-                    const contents = (data.contents || []) as Array<{ name: string; content: string; data?: string; mimeType?: string; htmlContent?: string }>;
+                    const contents = (data.contents || []) as Array<{ name: string; content: string; data?: string; mimeType?: string; htmlContent?: string; path?: unknown }>;
                     const sid = data.sessionId || activeSessionId;
                     clearDocPreviewWait(sid);
                     const updater = (prev: { isOpen: boolean; documents: DocumentViewerDoc[] }) => {
@@ -6821,19 +6847,25 @@ function VAFDashboardContent() {
                                     ...(c.data != null && { data: c.data }),
                                     ...(c.mimeType != null && { mimeType: c.mimeType }),
                                     ...(typeof c.htmlContent === 'string' && c.htmlContent.length > 0 && { htmlContent: c.htmlContent }),
+                                    // The persisted file: an attached workbook is drawn from it.
+                                    ...(typeof c.path === 'string' && { path: c.path }),
                                 };
                             }),
                         };
                     };
                     if (sid) setDocumentViewerStateForSession(sid, updater);
                     else setDocumentViewerState(updater);
-                    if (contents.length > 0) setShowSubAgentPanel(true);
+                    if (contents.length > 0) {
+                        setShowSubAgentPanel(true);
+                        // The newer view wins the dock: the attachments, not a workbook opened earlier.
+                        setSpreadsheetViewerState(prev => (prev.isOpen ? { ...prev, isOpen: false } : prev));
+                    }
                 }
                 else if (data.type === 'sidebar_documents_restored') {
                     // Server sends previously-saved sidebar documents when a session is loaded
                     // (e.g. after page refresh). Only restore if the sidebar is currently empty
                     // so we don't overwrite a freshly-attached document.
-                    const contents = (data.contents || []) as Array<{ name: string; content: string; mimeType?: string }>;
+                    const contents = (data.contents || []) as Array<{ name: string; content: string; mimeType?: string; path?: unknown }>;
                     const sid = data.sessionId || activeSessionId;
                     if (contents.length > 0) {
                         const updater = (prev: { isOpen: boolean; documents: DocumentViewerDoc[] }) => {
@@ -6845,6 +6877,7 @@ function VAFDashboardContent() {
                                     name: c.name,
                                     content: c.content ?? '',
                                     ...(c.mimeType != null && { mimeType: c.mimeType }),
+                                    ...(typeof c.path === 'string' && { path: c.path }),
                                 })),
                             };
                         };
@@ -8048,6 +8081,9 @@ function VAFDashboardContent() {
                             if (prev.some(f => f.path === data.filePath)) return prev;
                             return [...prev, newChip];
                         });
+                        // The workbook on screen was just written again (the agent edited it):
+                        // the viewer loads it afresh.
+                        setSpreadsheetViewerState(prev => (prev.isOpen && prev.filePath === data.filePath ? { ...prev, nonce: prev.nonce + 1 } : prev));
                         // Attach right away IF the answer this file belongs to already
                         // exists. It usually does not - files are announced from inside a
                         // tool call - and then the chip waits in createdFiles for its turn
@@ -9534,7 +9570,10 @@ function VAFDashboardContent() {
     // Mobile: the right dock (sub-agent + document/code/browser viewers) is hidden <lg. A mini-bar opens it
     // as a full-screen sheet on demand; reset the sheet once every dock panel has closed, so the next one
     // doesn't auto-reopen full-screen.
-    const anyDockPanelOpen = subAgentState.isOpen || documentEditorState.isOpen || documentViewerState.isOpen || codeViewerState.isOpen || htmlViewerState.isOpen || imageViewerState.isOpen;
+    // ONE list of the dock's viewers: `anyViewerOpen` is every viewer and editor, which all take
+    // render priority over the sub-agent window; `anyDockPanelOpen` adds that window.
+    const anyViewerOpen = documentEditorState.isOpen || documentViewerState.isOpen || codeViewerState.isOpen || htmlViewerState.isOpen || imageViewerState.isOpen || spreadsheetViewerState.isOpen;
+    const anyDockPanelOpen = subAgentState.isOpen || anyViewerOpen;
 
     // What the browser button reports and what it toggles. Deliberately "the browser window
     // is open" and NOT "the browser window is visible": the dock has one slot and gives every
@@ -11347,6 +11386,29 @@ function VAFDashboardContent() {
                                                                                 <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
                                                                                 {f.name}
                                                                             </button>
+                                                                        ) : isSpreadsheetFile(f.path) ? (
+                                                                            // A workbook opens in the spreadsheet viewer; the arrow beside
+                                                                            // it still downloads with one click, as every binary chip does.
+                                                                            <span key={fi} className="inline-flex items-stretch rounded-full border border-green-200 bg-green-50 text-green-700 text-xs font-medium overflow-hidden">
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => openSpreadsheetViewer(f.path, f.name)}
+                                                                                    title={tSheet('openChip')}
+                                                                                    className="inline-flex items-center gap-1.5 pl-3 pr-2 py-1.5 hover:bg-green-100 transition-colors"
+                                                                                >
+                                                                                    <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                                                                                    {f.name}
+                                                                                </button>
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => safeDownloadFile(f.path, f.name)}
+                                                                                    title={tSheet('downloadChip', { name: f.name })}
+                                                                                    aria-label={tSheet('downloadChip', { name: f.name })}
+                                                                                    className="inline-flex items-center px-2 border-l border-green-200 hover:bg-green-100 transition-colors"
+                                                                                >
+                                                                                    <Download className="w-3.5 h-3.5" />
+                                                                                </button>
+                                                                            </span>
                                                                         ) : isHtmlFile(f.path) ? (
                                                                             <button
                                                                                 key={fi}
@@ -12367,7 +12429,7 @@ function VAFDashboardContent() {
                                 "hidden lg:flex h-full items-stretch overflow-hidden",
                                 // The width transition must not chase the pointer during a drag.
                                 dockResizing ? "transition-none" : "transition-all duration-300 ease-out",
-                                (subAgentState.isOpen || documentEditorState.isOpen || documentViewerState.isOpen || codeViewerState.isOpen || htmlViewerState.isOpen || imageViewerState.isOpen)
+                                anyDockPanelOpen
                                     // Wide window ONLY while the SubAgentWindow itself renders a
                                     // custom view (coder/research data or a browser frame). The
                                     // viewers/editors take render priority over the SubAgentWindow,
@@ -12388,8 +12450,7 @@ function VAFDashboardContent() {
                                         // t=60/100/150/220ms).
                                         ? "lg:!w-[var(--vaf-dock-w)] min-w-0 max-w-[9999px] opacity-100"
                                         : ((subAgentState.coder || subAgentState.research || subAgentState.document || subAgentState.librarian || subAgentState.browserFrame || subAgentState.browser)
-                                            && !documentEditorState.isOpen && !documentViewerState.isOpen
-                                            && !codeViewerState.isOpen && !htmlViewerState.isOpen && !imageViewerState.isOpen
+                                            && !anyViewerOpen
                                             ? "w-[72%] min-w-[760px] max-w-[1400px] opacity-100"
                                             : "w-[58%] min-w-[704px] max-w-[1000px] opacity-100"))
                                     : "w-0 min-w-0 max-w-0 opacity-0 pointer-events-none",
@@ -12401,7 +12462,7 @@ function VAFDashboardContent() {
                                     ? "max-lg:!flex max-lg:fixed max-lg:inset-0 max-lg:z-[70] max-lg:!w-full max-lg:!max-w-none max-lg:!min-w-0 max-lg:!opacity-100 max-lg:!pointer-events-auto max-lg:h-[100dvh] max-lg:bg-white"
                                     : ""
                             )}
-                            aria-hidden={!subAgentState.isOpen && !documentEditorState.isOpen && !documentViewerState.isOpen && !codeViewerState.isOpen && !htmlViewerState.isOpen && !imageViewerState.isOpen}
+                            aria-hidden={!anyDockPanelOpen}
                         >
                             {/* Mobile sheet: back-to-chat button (the desktop dock has no such button) */}
                             {subAgentSheetOpen && (
@@ -12445,6 +12506,16 @@ function VAFDashboardContent() {
                                     onContentLoad={(content) => setCodeViewerState(prev => ({ ...prev, loadedContent: content }))}
                                     onRetarget={(path) => setCodeViewerState(prev => ({ ...prev, filePath: path, title: path.split(/[\\/]/).pop() || prev.title }))}
                                 />
+                            ) : spreadsheetViewerState.isOpen ? (
+                                <SpreadsheetViewer
+                                    key={`${spreadsheetViewerState.filePath}-${spreadsheetViewerState.nonce}`}
+                                    variant="dock"
+                                    filePath={spreadsheetViewerState.filePath}
+                                    title={spreadsheetViewerState.title}
+                                    reloadKey={spreadsheetViewerState.nonce}
+                                    onDownload={safeDownloadFile}
+                                    onClose={() => setSpreadsheetViewerState(prev => ({ ...prev, isOpen: false }))}
+                                />
                             ) : documentViewerState.isOpen ? (
                                 <DocumentViewer
                                     isOpen={documentViewerState.isOpen}
@@ -12459,6 +12530,7 @@ function VAFDashboardContent() {
                                     insertedSelections={insertedSelections}
                                     indexStatus={activeAttachmentIndexStatus}
                                     previewNotice={docPreviewNotice}
+                                    onDownload={safeDownloadFile}
                                     canClose={!isIndexing}
                                     onLearnDocument={(name) => {
                                         if (ws && currentSessionId) {

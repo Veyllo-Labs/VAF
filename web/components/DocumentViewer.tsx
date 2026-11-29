@@ -9,6 +9,8 @@ import mammoth from 'mammoth';
 import { X, FileText, Plus, Trash2, ChevronRight, ChevronLeft, List, Loader2, GraduationCap, Check } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { markdownFramePolicy, renderMarkdownDocument } from '@/lib/markdownImages';
+import { spreadsheetPath } from '@/lib/workbookGrid';
+import SpreadsheetViewer from '@/components/SpreadsheetViewer';
 
 const PdfWithHighlights = dynamic(() => import('@/components/PdfWithHighlights'), { ssr: false });
 
@@ -30,6 +32,10 @@ export type DocumentViewerDocument = {
     data?: string;
     /** Pre-rendered HTML for Office docs (docx/xlsx/pptx) from backend. */
     htmlContent?: string;
+    /** The file the server persisted for this attachment; a workbook with one is drawn by
+     *  the spreadsheet viewer from it. Without a saved file it holds the server's "no local
+     *  path" sentence, which is not a path. */
+    path?: string;
 };
 
 /** One inserted selection: text plus range in a specific document, for persistent highlight. */
@@ -75,6 +81,8 @@ export type DocumentViewerProps = {
      *  ("Waiting for the preview: place 2, about 1 s"), already translated. Shown in
      *  the header status instead of the index label while set. */
     previewNotice?: string;
+    /** The page's binary download lane, for an attached workbook's Download button. */
+    onDownload?: (path: string, name: string) => void;
 };
 
 const FILE_ACCEPT = '.pdf,.docx,.xlsx,.pptx,.txt,.md,.json,.csv,.html,.htm';
@@ -523,6 +531,7 @@ export default function DocumentViewer({
     insertedSelections = [],
     indexStatus,
     previewNotice,
+    onDownload,
 }: DocumentViewerProps) {
     const [selectedId, setSelectedId] = useState<string | null>(null);
     const [listExpanded, setListExpanded] = useState(true);
@@ -726,9 +735,10 @@ export default function DocumentViewer({
                                             // the report on a dark page. The -light variant + an
                                             // explicit color-scheme keeps it white everywhere.
                                             const displayHtml = htmlContent ?? (isDocxWithData(doc) ? null : officeHtml) ?? (mdHtml ? `<!DOCTYPE html><html data-color-mode="light" data-light-theme="light"><head>${markdownFrameHead()}<meta charset="utf-8"/><meta name="color-scheme" content="light"/><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/github-markdown-css/5.2.0/github-markdown-light.min.css"/><style>:root{color-scheme:light}html,body{background:#fff}.markdown-body{box-sizing:border-box;min-width:200px;max-width:980px;margin:0 auto;padding:45px;background:#fff;color:#1f2328;}</style></head><body>${mdHtml}</body></html>` : null);
+                                            const sheetPath = spreadsheetPath(doc);
                                             const showPdf = isPdfWithData(doc);
                                             const showDocx = isDocxWithData(doc);
-                                            const showAsDocument = showPdf || showDocx || !!displayHtml;
+                                            const showAsDocument = !!sheetPath || showPdf || showDocx || !!displayHtml;
                                             return (
                                                 <div
                                                     key={`${doc.id}-${index}`}
@@ -753,7 +763,11 @@ export default function DocumentViewer({
                                                                 <span className="text-[9px] text-gray-400" title="Select text → colored attachment to chat">Select → Attachment</span>
                                                             )}
                                                         </div>
-                                                        {isImg ? (
+                                                        {sheetPath ? (
+                                                            <div className="h-[calc(100vh-8rem)] min-h-[320px] flex flex-col">
+                                                                <SpreadsheetViewer variant="embedded" filePath={sheetPath} title={doc.name} onDownload={onDownload ?? (() => {})} />
+                                                            </div>
+                                                        ) : isImg ? (
                                                             <div className="flex flex-1 min-h-0 items-center justify-center">
                                                                 <img src={doc.content} alt={doc.name} className="max-w-full max-h-full object-contain rounded shadow-sm" />
                                                             </div>
@@ -991,9 +1005,10 @@ export default function DocumentViewer({
                                             ? `<div class="markdown-body">${renderMarkdownDocument(doc.content)}</div>`
                                             : null;
                                         const displayHtml = htmlContent ?? (isDocxWithData(doc) ? null : officeHtml) ?? (mdHtml ? `<!DOCTYPE html><html><head>${markdownFrameHead()}<meta charset="utf-8"/><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/github-markdown-css/5.2.0/github-markdown.min.css"/><style>.markdown-body{box-sizing:border-box;min-width:200px;max-width:980px;margin:0 auto;padding:45px;}</style></head><body>${mdHtml}</body></html>` : null);
+                                        const sheetPathOverlay = spreadsheetPath(doc);
                                         const showPdfOverlay = isPdfWithData(doc);
                                         const showDocxOverlay = isDocxWithData(doc);
-                                        const showAsDocumentOverlay = showPdfOverlay || showDocxOverlay || !!displayHtml;
+                                        const showAsDocumentOverlay = !!sheetPathOverlay || showPdfOverlay || showDocxOverlay || !!displayHtml;
                                         return (
                                             <div
                                                 key={`${doc.id}-${index}`}
@@ -1015,7 +1030,11 @@ export default function DocumentViewer({
                                                     <div className="text-xs text-gray-400 font-mono mb-2 shrink-0">
                                                         {doc.name}
                                                     </div>
-                                                    {isImg ? (
+                                                    {sheetPathOverlay ? (
+                                                        <div className="h-[calc(100vh-8rem)] min-h-[320px] flex flex-col">
+                                                            <SpreadsheetViewer variant="embedded" filePath={sheetPathOverlay} title={doc.name} onDownload={onDownload ?? (() => {})} />
+                                                        </div>
+                                                    ) : isImg ? (
                                                         <div className="flex flex-1 min-h-0 items-center justify-center">
                                                             <img src={doc.content} alt={doc.name} className="max-w-full max-h-full object-contain rounded shadow-sm" />
                                                         </div>

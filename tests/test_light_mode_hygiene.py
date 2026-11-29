@@ -58,6 +58,9 @@ _ALLOWED = {
         "the code viewer wears Monaco's own vs-dark chrome, a protected surface that stays dark",
     "web/components/HtmlViewer.tsx":
         "same editor chrome, around an iframe that carries its own document",
+    "web/components/SpreadsheetViewer.tsx":
+        "the HTML viewer's dark header chrome, the same in both themes, above a light paper "
+        "(vaf-doc-paper) that draws the workbook's own colours, Excel's green included",
     "web/components/SettingsModal.tsx":
         "the embedded Monaco editor's tones (#1e1e1e, #252526, #d4d4d4) belong to vs-dark",
     "web/components/settings/CustomToolEditor.tsx":

@@ -923,9 +923,20 @@ def open_workbook(path, *, mode: str = "read", max_bytes: int = OFFICE_OPEN_MAX_
     or answers out of protocol; and the OSError of reading the file (answer it with
     `vaf.describe_error`)."""
     _check_mode(mode)
-    openpyxl = _import_openpyxl()
+    _import_openpyxl()
     data = _package_bytes(path, max_bytes).getvalue()
     _refuse_ole2(data)
+    return _open_package(data, mode, max_unpacked_bytes=max_unpacked_bytes,
+                         max_cells=max_cells, queue_key=queue_key)
+
+
+def _open_package(data: bytes, mode: str, *, max_unpacked_bytes: int, max_cells: int,
+                  queue_key=None):
+    """`open_workbook` on package bytes already read and past the OLE2 check: for a caller
+    that holds the bytes already (`workbook_text` falling back to ``stream``), so the file is
+    not read twice."""
+    _check_mode(mode)
+    openpyxl = _import_openpyxl()
     from vaf.core import workbook_pool
     if not workbook_pool.isolated():
         names = _checked_package(data, mode, max_unpacked_bytes, max_cells)

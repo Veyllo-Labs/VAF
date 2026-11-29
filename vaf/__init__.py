@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from .core.threat_db import UploadVerdict, inspect_upload, record_threat
     from .core.trust import (list_standing_grants, mark_trusted_dir, revoke_standing_grants,
                              set_tool_policy)
-    from .core.workbook_model import WorkbookModel, read_workbook
+    from .core.workbook_model import WorkbookModel, read_workbook, workbook_text
     from .core.workbook_pool import ReaderUnavailable, WorkbookStream
     from .core.tool_dispatch import (ToolCallHooks, ToolCallOutcome, ToolCaller, ToolRequest,
                                      advise_tools,
@@ -78,7 +78,7 @@ __all__ = ["__version__", "Agent", "AuditFinding", "AuditReport", "BOOKKEEPING_K
            "set_account_directory_resolver",
            "set_confirmation_bypass_resolver", "set_tool_policy", "stop_account_work",
            "stop_session", "stored_turn_copy", "strip_think_blocks", "terminal_text",
-           "unread_counts", "user_jail"]
+           "unread_counts", "user_jail", "workbook_text"]
 
 
 def __getattr__(name):
@@ -400,7 +400,7 @@ def __getattr__(name):
         return {"UploadVerdict": UploadVerdict, "inspect_upload": inspect_upload,
                 "record_threat": record_threat}[name]
     if name in ("OfficeFileUnreadable", "ReaderUnavailable", "WorkbookModel", "WorkbookStream",
-                "open_workbook", "read_workbook"):
+                "open_workbook", "read_workbook", "workbook_text"):
         # Excel workbooks: one capped opener and the model of what a sheet shows. Exported
         # because FOUR in-tree readers (the file reader, the librarian, the editor's HTML
         # view and its loss report) each hand-rolled an openpyxl load with no cap, and a
@@ -420,6 +420,14 @@ def __getattr__(name):
             # it as "try again", not as an unreadable workbook.
             from .core.workbook_pool import ReaderUnavailable, WorkbookStream
             return {"ReaderUnavailable": ReaderUnavailable, "WorkbookStream": WorkbookStream}[name]
+        if name == "workbook_text":
+            # A workbook as framed, budgeted text for a model: both in-tree readers (the file
+            # reader and the librarian) hand-rolled the same values-only text, and reading
+            # every sheet through read_workbook from outside costs one full load per sheet
+            # (five sheets: 16.65 s against 3.33 s for one load), so the windows are rendered
+            # in the worker from one load.
+            from .core.workbook_model import workbook_text
+            return workbook_text
         from .core.workbook_model import WorkbookModel, read_workbook
         return {"WorkbookModel": WorkbookModel, "read_workbook": read_workbook}[name]
     if name == "extract_pdf_markdown":

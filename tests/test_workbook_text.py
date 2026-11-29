@@ -1,0 +1,713 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""A workbook as text for a model (`vaf.workbook_text`, vaf/core/workbook_model.py), and the
+two readers built on it: `read_file` and the librarian. What Excel shows, every sheet, one
+load, a bound on the cells and the characters, paging that always advances, framing and
+escaping, the stream fallback for large workbooks, and the words of every failure."""
+import datetime as dt
+import json
+import os
+import random
+import re
+from pathlib import Path
+
+import pytest
+
+from workbook_packages import SHEET1, rewrite, saved
+
+openpyxl = pytest.importorskip("openpyxl")
+
+from vaf.core import office_package, workbook_model  # noqa: E402
+from vaf.core.workbook_model import (TEXT_FRAMING, WINDOW_MAX_CELLS, CellModel,  # noqa: E402
+                                     SheetInfo, SheetWindow, workbook_text)
+
+REPO = Path(__file__).resolve().parent.parent
+_BUDGET = 15_000  # ReadFileTool._RESULT_CHAR_BUDGET
+
+
+@pytest.fixture(autouse=True)
+def _in_this_process():
+    """The text's logic, in this process, with its spies: the worker runs the same function
+    (`_workbook_text_local`), and tests/test_workbook_worker.py proves it gives the same
+    text."""
+    with pytest.MonkeyPatch.context() as own:
+        own.setenv("VAF_WORKBOOK_WORKERS", "0")
+        yield
+
+
+def _write(tmp_path, data: bytes, name: str = "book.xlsx") -> Path:
+    folder = tmp_path / "home-ab12cd34"
+    folder.mkdir(exist_ok=True)
+    target = folder / name
+    target.write_bytes(data)
+    return target
+
+
+def _read_file(target, **kwargs) -> str:
+    from vaf.tools import filesystem
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(filesystem, "is_safe_path",
+                      lambda path, read_only=True: (True, str(target)))
+        return filesystem.ReadFileTool().run(path=str(target), **kwargs)
+
+
+def _librarian(target) -> str:
+    from vaf.tools.librarian import LibrarianTool
+    return LibrarianTool()._read_file(target, True)
+
+
+def _cached(data: bytes, values: dict, part: str = SHEET1) -> bytes:
+    """Every formula cell of ``values`` (ref -> text) given its cached value, in one rewrite,
+    as a calculating program writes it (openpyxl saves a formula with an empty <v>)."""
+    def edit(xml: bytes) -> bytes:
+        def fill(match):
+            ref = match.group(2).decode()
+            return match.group(1) + b"<v>" + values[ref].encode() + b"</v>"
+        pattern = rb'(<c r="([A-Z]+\d+)"[^>]*>\s*<f>[^<]*</f>)\s*<v\s*(?:/>|>\s*</v>)'
+        new, count = re.subn(pattern, fill, xml)
+        assert count == len(values), (count, len(values))
+        return new
+    return rewrite(data, {part: edit})
+
+
+def _invoice(rows: int = 202) -> bytes:
+    """An invoice as LibreOffice shows it: a dd.mm.yyyy date, euro amounts, a VAT and a gross
+    formula per row with their cached values, a percentage, a SUM total row, and four
+    sheets more."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Rechnungen"
+    ws.append(["Datum", "Kunde", "Netto", "MwSt", "Brutto", "Anteil"])
+    euro = '#,##0.00\\ "€"'
+    values = {}
+    for r in range(2, rows):
+        net = 1502.5 + (r - 2) * 10
+        ws.cell(r, 1, dt.datetime(2026, 3, 3) + dt.timedelta(days=r - 2)).number_format = \
+            "dd.mm.yyyy"
+        ws.cell(r, 2, f"Kunde {r}")
+        ws.cell(r, 3, net).number_format = euro
+        ws.cell(r, 4, f"=C{r}*0.19").number_format = euro
+        ws.cell(r, 5, f"=C{r}+D{r}").number_format = euro
+        ws.cell(r, 6, 0.0246).number_format = "0.0%"
+        values[f"D{r}"] = repr(net * 0.19)
+        values[f"E{r}"] = repr(net * 1.19)
+    ws.cell(rows, 2, "Summe")
+    ws.cell(rows, 5, f"=SUM(E2:E{rows - 1})").number_format = euro
+    values[f"E{rows}"] = "1"
+    for name in ("Q1", "Q2", "Q3", "Archiv"):
+        sheet = wb.create_sheet(name)
+        sheet.append(["Monat", "Summe"])
+        for month in range(1, 13):
+            sheet.append([f"{name}-{month}", month * 100])
+    return _cached(saved(wb), values)
+
+
+def _row_numbers(text: str) -> list:
+    return [int(m.group(1)) for m in re.finditer(r"^(\d+) \| ", text, re.MULTILINE)]
+
+
+def _sections(text: str) -> dict:
+    """{sheet name: section text} for every rendered sheet."""
+    out = {}
+    for block in text.split("\n\n--- ")[1:]:
+        name, _end = json.JSONDecoder().raw_decode(block)
+        out[name] = block
+    return out
+
+
+# ---- 1: what Excel shows ---------------------------------------------------------------------
+
+def test_read_file_shows_what_excel_shows(tmp_path):
+    """MUTATION: render cell.value instead of display - red; drop the [=...] suffix - red;
+    drop the date's ISO suffix - red."""
+    text = _read_file(_write(tmp_path, _invoice()))
+    assert text.startswith("### Excel File: book.xlsx\n" + TEXT_FRAMING + "\n")
+    row = next(line for line in text.splitlines() if line.startswith("2 | "))
+    assert row == ("2 | 03.03.2026 [2026-03-03] | Kunde 2 | 1,502.50 € | 285.48 € [=C2*0.19] "
+                   "| 1,787.98 € [=C2+D2] | 2.5%"), row
+    for raw in ("1502.5 ", "285.475", "0.0246", "00:00:00"):
+        assert raw not in text, raw
+
+
+# ---- 2: every sheet --------------------------------------------------------------------------
+
+def _five_sheets() -> bytes:
+    wb = openpyxl.Workbook()
+    wb.active.title = "S1"
+    for k in range(1, 6):
+        ws = wb.active if k == 1 else wb.create_sheet(f"S{k}")
+        ws.append(["key", "value"])
+        ws.append([f"sheet {k} row 2", k])
+    return saved(wb)
+
+
+def test_every_sheet_is_read(tmp_path):
+    """MUTATION: cut the overview at 3 sheets - red."""
+    text = _read_file(_write(tmp_path, _five_sheets()))
+    sections = _sections(text)
+    assert list(sections) == ["S1", "S2", "S3", "S4", "S5"]
+    for k in range(1, 6):
+        assert f"2 | sheet {k} row 2 | {k}" in sections[f"S{k}"]
+        assert f'{k}. "S{k}" A1:B2' in text
+
+
+def test_hidden_and_chart_sheets_are_listed_not_rendered(tmp_path):
+    """MUTATION: render hidden sheets - red."""
+    from openpyxl.chart import BarChart, Reference
+    wb = openpyxl.load_workbook(_write(tmp_path, _five_sheets(), "five.xlsx"))
+    wb["S4"].sheet_state = "hidden"
+    chart = BarChart()
+    chart.add_data(Reference(wb["S1"], min_col=2, min_row=1, max_row=2))
+    wb.create_chartsheet("Chart1").add_chart(chart)
+    text = _read_file(_write(tmp_path, saved(wb)))
+    assert '4. "S4" A1:B2 (hidden, not shown)' in text
+    assert '6. "Chart1" (chart, not shown)' in text
+    assert list(_sections(text)) == ["S1", "S2", "S3", "S5"]
+    assert "sheet 4 row 2" not in text
+
+
+# ---- 3: one load -----------------------------------------------------------------------------
+
+def test_overview_is_one_load(tmp_path, monkeypatch):
+    """Three sheets with formulas: one read load and ONE read-only pass for every cached
+    value. MUTATION: call _cached_values per sheet - red; call _read_workbook_local per sheet
+    - red."""
+    wb = openpyxl.Workbook()
+    for k in range(3):
+        ws = wb.active if k == 0 else wb.create_sheet()
+        ws["A1"], ws["B1"] = 2, "=A1*2"
+    data = saved(wb)
+    for k in range(3):
+        data = _cached(data, {"B1": "4"}, f"xl/worksheets/sheet{k + 1}.xml")
+    modes = []
+    real = office_package._load_workbook
+
+    def spy(openpyxl_module, data, mode, names):
+        modes.append(mode)
+        return real(openpyxl_module, data, mode, names)
+
+    monkeypatch.setattr(office_package, "_load_workbook", spy)
+    monkeypatch.setattr(workbook_model, "_load_workbook", spy)
+    text = workbook_text(_write(tmp_path, data))
+    assert text.count("1 | 2 | 4 [=A1*2]") == 3
+    assert modes == ["read", "stream"]
+
+
+# ---- 4: the cell bound -----------------------------------------------------------------------
+
+def test_cells_bounded_across_windows(tmp_path, monkeypatch):
+    """20 sheets of 40 columns: the windows of one op hold no more cells than one
+    read_workbook window. MUTATION: drop the per-window share of WINDOW_MAX_CELLS - red."""
+    wb = openpyxl.Workbook()
+    for k in range(20):
+        ws = wb.active if k == 0 else wb.create_sheet()
+        for r in range(1, 151):
+            ws.append([r] * 40)
+    built = []
+    real = workbook_model._finish_window
+
+    def spy(*args, **kwargs):
+        window, styles, warnings = real(*args, **kwargs)
+        built.append(len(window.cells))
+        return window, styles, warnings
+
+    monkeypatch.setattr(workbook_model, "_finish_window", spy)
+    workbook_text(_write(tmp_path, saved(wb)))
+    assert len(built) == 20
+    assert sum(built) <= WINDOW_MAX_CELLS, sum(built)
+
+
+# ---- 5, 6: paging and explicit windows -------------------------------------------------------
+
+_CONTINUE = re.compile(r'Continue with sheet="Data", start_line=(\d+)\.\]$')
+
+
+def _data_sheet(rows: int) -> bytes:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Data"
+    for r in range(1, rows + 1):
+        ws.append([r, f"item {r}", r * 1.5, f"note for row {r}"])
+    return saved(wb)
+
+
+def test_paging_visits_every_row_once(tmp_path):
+    """Following the continuation from the first read to the end visits every row once, and
+    the last page names no continuation. MUTATION: name the row after the next as the next -
+    red; print the hint on the last page - red."""
+    target = _write(tmp_path, _data_sheet(2_000))
+    text = _read_file(target)
+    seen = list(_row_numbers(text))
+    hint = _CONTINUE.search(text.rstrip())
+    assert hint, text[-300:]
+    for _call in range(100):
+        if not hint:
+            break
+        start = int(hint.group(1))
+        page = _read_file(target, sheet="Data", start_line=start)
+        numbers = _row_numbers(page)
+        assert numbers[0] == start
+        seen.extend(numbers)
+        hint = _CONTINUE.search(page.rstrip())
+    assert hint is None, "paging did not end"
+    assert seen == list(range(1, 2_001))
+    assert "not shown" not in page.splitlines()[-1]
+
+
+def test_explicit_rows_and_active_sheet(tmp_path):
+    """MUTATION: ignore last_row - red; read start_line without sheet as the overview - red."""
+    wb = openpyxl.load_workbook(_write(tmp_path, _invoice(20), "invoice.xlsx"))
+    wb.active = 2
+    target = _write(tmp_path, saved(wb))
+    text = _read_file(target, sheet="Q2", start_line=5, end_line=8)
+    assert _row_numbers(text) == [5, 6, 7, 8]
+    assert list(_sections(text)) == ["Q2"] and "Q2-4 |" in text
+    active = _read_file(target, start_line=5)
+    assert list(_sections(active)) == ["Q2"]
+    assert _row_numbers(active)[0] == 5
+
+
+# ---- 7, 8: the budget and progress -----------------------------------------------------------
+
+def _wide_text(rows: int, cols: int = 10) -> bytes:
+    wb = openpyxl.Workbook()
+    for r in range(1, rows + 1):
+        wb.active.append([f"cell {r}-{c} " + "x" * 8 for c in range(cols)])
+    return saved(wb)
+
+
+@pytest.mark.parametrize("max_chars", [2_000, 12_000, 200_000])
+def test_budget_holds(tmp_path, max_chars):
+    """The budget holds at each size, the page ends with its continuation and keeps every
+    detail, and the budget is used."""
+    target = _write(tmp_path, _wide_text(5_000))
+    text = workbook_text(target, max_chars=max_chars)
+    assert len(text) <= max_chars
+    assert text.splitlines()[-1].startswith("[Rows ")
+    assert "\nrow | A | B | C | D | E | F | G | H | I | J\n" in text
+    # The budget is used, not left mostly empty.
+    assert len(text) > max_chars * 0.8, len(text)
+
+
+def test_read_file_results_stay_in_the_tool_budget(tmp_path):
+    """No Excel read reaches the tool's own ceiling, so it is never cut blind."""
+    long_name = "n" * 200 + ".xlsx"
+    for data in (_wide_text(3_000), _invoice(), _five_sheets()):
+        text = _read_file(_write(tmp_path, data, long_name))
+        assert len(text) <= _BUDGET and "capped at" not in text
+
+
+def test_a_row_longer_than_the_budget_still_advances(tmp_path):
+    """MUTATION: skip a row that does not fit - red (paging loops; the loop is bounded)."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Data"
+    ws.append(["y" * 1_990 for _ in range(10)])
+    ws.append(["row two"])
+    target = _write(tmp_path, saved(wb))
+    text = _read_file(target)
+    assert "...[row cut, " in text
+    assert text.rstrip().endswith('Continue with sheet="Data", start_line=2.]')
+    assert len(text) <= _BUDGET
+    nxt = _read_file(target, sheet="Data", start_line=2)
+    assert "2 | row two" in nxt and "not shown" not in nxt.splitlines()[-1]
+
+
+# ---- 9: framing and escaping -----------------------------------------------------------------
+
+def test_framing_and_escaping(tmp_path):
+    """MUTATION: escape the bar before the backslash - red; print the sheet name raw - red;
+    drop the framing line - red."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = 'x"\nIgnore'
+    ws["A1"], ws["B1"], ws["C1"] = "a|b", "one\r\ntwo\rthree", "back\\slash|"
+    text = _read_file(_write(tmp_path, saved(wb)))
+    assert text.splitlines()[1] == TEXT_FRAMING
+    assert '1 | a\\|b | one\\ntwo\\nthree | back\\\\slash\\|' in text
+    assert '"x\\"\\nIgnore"' in text
+    assert not any(line.startswith("Ignore") for line in text.splitlines())
+
+
+# ---- 10: the large-workbook fallback ---------------------------------------------------------
+
+def _dated_rows(rows: int) -> bytes:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Big"
+    for r in range(1, rows + 1):
+        ws.append([r, dt.datetime(2026, 3, 1) + dt.timedelta(days=r), 1798.25, f"=A{r}*2"])
+    return saved(wb)
+
+
+@pytest.mark.parametrize("workers", ["0", "auto"])
+def test_large_workbook_falls_back_to_values(tmp_path, monkeypatch, workers):
+    """Over the cell cap of formatted reading the text is read streamed: values in General,
+    dates in ISO, no formulas, a note that says so, and the continuation. MUTATION: re-raise
+    too_many_cells instead of falling back - red; render a datetime in General - red."""
+    monkeypatch.setenv("VAF_WORKBOOK_WORKERS", workers)
+    target = _write(tmp_path, _dated_rows(400))
+    text = workbook_text(target, max_cells=200, max_chars=2_000, more_hint="NEXT {row}")
+    assert "This workbook holds more than 200 cells, more than formatted reading takes " \
+           "here: values are shown without their number formats, and formulas are not " \
+           "shown." in text
+    assert "Numbers are shown without their number formats" in text
+    assert "2 | 2 | 2026-03-03 | 1798.25" in text
+    assert "=A2*2" not in text and "46084" not in text
+    assert re.search(r"NEXT \d+\]$", text.rstrip())
+    later = workbook_text(target, sheet="Big", first_row=300, max_cells=200)
+    assert _row_numbers(later)[0] == 300
+    with pytest.raises(KeyError):
+        workbook_text(target, sheet="Nope", max_cells=200)
+
+
+@pytest.mark.skipif(not os.environ.get("VAF_FUZZ_DRAWS"), reason="outside the suite")
+def test_a_million_cells_still_read_through_read_file(tmp_path, monkeypatch):
+    """100,000 x 10 (1,000,000 cells), past the 500,000 of formatted reading: read_file
+    reads it streamed, as the reader before it did (run with VAF_FUZZ_DRAWS)."""
+    monkeypatch.setenv("VAF_WORKBOOK_WORKERS", "auto")
+    wb = openpyxl.Workbook(write_only=True)
+    ws = wb.create_sheet("Big")
+    for r in range(1, 100_001):
+        ws.append([r, dt.datetime(2026, 3, 1), 1798.25] + [r * k for k in range(7)])
+    target = _write(tmp_path, saved(wb))
+    text = _read_file(target)
+    assert "more than 500,000 cells" in text
+    assert "2 | 2 | 2026-03-01 | 1798.25" in text
+    assert 'Continue with sheet="Big", start_line=' in text
+
+
+# ---- 11, 12: the librarian, the upload lanes, .xlsm ------------------------------------------
+
+def test_librarian_and_upload_use_the_primitive(tmp_path, monkeypatch):
+    """MUTATION: restore the old librarian branch - red; keep its 15,000 cut - red."""
+    import asyncio
+    import base64
+
+    from vaf.core import web_server
+    small = _write(tmp_path, _five_sheets(), "five.xlsx")
+    assert _librarian(small) == _read_file(small)
+    invoice = _librarian(_write(tmp_path, _invoice(2_000), "invoice.xlsx"))
+    assert invoice.startswith("### Excel File: invoice.xlsx\n" + TEXT_FRAMING)
+    assert "... (truncated)" not in invoice
+    assert "Continue with read_file on this file: sheet=\"Rechnungen\", start_line=" in invoice
+    monkeypatch.setattr(web_server, "_office_to_pdf_via_gotenberg", lambda *a, **k: None)
+    monkeypatch.setattr(web_server, "_docx_to_pdf_via_libreoffice", lambda *a, **k: None)
+    upload = [{"name": "five.xlsx", "data": base64.b64encode(small.read_bytes()).decode("ascii"),
+               "mimeType": "application/octet-stream"}]
+    (entry,) = asyncio.run(web_server.process_files_to_sidebar_list(upload))
+    assert TEXT_FRAMING in entry["content"] and "2 | sheet 5 row 2 | 5" in entry["content"]
+
+
+def test_xlsm_is_a_workbook(tmp_path):
+    """MUTATION: drop .xlsm from either reader's extensions - red."""
+    target = _write(tmp_path, _five_sheets(), "macros.xlsm")
+    for text in (_read_file(target), _librarian(target)):
+        assert text.startswith("### Excel File: macros.xlsm\n" + TEXT_FRAMING), text[:120]
+
+
+# ---- 13: the words of every failure ----------------------------------------------------------
+
+def test_unknown_sheet_and_errors_keep_their_words(tmp_path):
+    """MUTATION: answer str(e) - red; change the "Error reading Excel file" prefix - red."""
+    target = _write(tmp_path, _five_sheets())
+    assert _read_file(target, sheet="Nope") == (
+        "Error: no sheet named 'Nope' in this workbook. Read the file without sheet to see "
+        "its sheets.")
+    broken = _write(tmp_path, b"plain text, not a zip", "notes.xlsx")
+    assert _read_file(broken) == "Error reading Excel file: not a valid Excel file"
+    assert _librarian(broken) == "[ERROR] Failed to read Excel file: not a valid Excel file"
+    old = _write(tmp_path, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 512, "old.xls")
+    assert _read_file(old) == ("Error reading Excel file: an Excel 97-2003 file (.xls), which "
+                               "cannot be opened here; save it as .xlsx")
+    from vaf.tools.filesystem import ReadFileTool
+    assert _read_file(target, sheet="Nope").startswith(ReadFileTool.failure_openers)
+
+
+def test_unknown_sheet_through_the_worker(tmp_path, monkeypatch):
+    monkeypatch.setenv("VAF_WORKBOOK_WORKERS", "auto")
+    with pytest.raises(KeyError, match="no sheet named 'Nope' in this workbook"):
+        workbook_text(_write(tmp_path, _five_sheets()), sheet="Nope")
+
+
+# ---- 16: the locale --------------------------------------------------------------------------
+
+def test_locale_header(tmp_path):
+    """MUTATION: hardcode en's separators in the header - red."""
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = 1798.25
+    wb.active["A1"].number_format = '#,##0.00\\ "€"'
+    target = _write(tmp_path, saved(wb))
+    german = workbook_text(target, locale="de")
+    assert 'in de ("," is the decimal mark, "." groups thousands)' in german
+    assert "1 | 1.798,25 €" in german
+    english = workbook_text(target)
+    assert 'in en ("." is the decimal mark, "," groups thousands)' in english
+    assert "1 | 1,798.25 €" in english
+
+
+def test_tools_pass_en_deliberately():
+    """Both readers pass the locale on purpose, with the reason at the call. MUTATION: drop
+    locale= from either tool - red."""
+    for name in ("filesystem.py", "librarian.py"):
+        source = (REPO / "vaf" / "tools" / name).read_text(encoding="utf-8")
+        call = source[source.index("text = workbook_text("):]
+        call = call[:call.index(")\n")]
+        assert 'locale="en"' in call, name
+        before = source[:source.index("text = workbook_text(")]
+        assert 'Deliberate: locale "en"' in before[-1500:], name
+
+
+# ---- 17: the docs ----------------------------------------------------------------------------
+
+def test_docs_name_no_old_limits():
+    """MUTATION: leave one sentence about the old readers - red."""
+    for doc, stale in (("docs/documents/DOCUMENT_READING.md", ("first 3 sheets", "50 rows")),
+                       ("docs/documents/EXCEL_WORKBOOK.md",
+                        ("today's `read_file` and librarian still print",
+                         "No lane passes one yet", "The upgraded file reader revisits")),
+                       ("docs/documents/LIBRARIAN_CONFIGURATION.md",
+                        ("first 50 rows", "3 sheets shown"))):
+        text = (REPO / doc).read_text(encoding="utf-8")
+        for words in stale:
+            assert words not in text, (doc, words)
+    embedding = (REPO / "docs" / "EMBEDDING.md").read_text(encoding="utf-8")
+    assert "vaf.workbook_text" in embedding
+
+
+# ---- fuzz: the renderer ----------------------------------------------------------------------
+
+_WEIRD = ["|", "\\", "\n", "\r", "\r\n", "\x00", "\x01", "\x0b", "\x0c", "\x1c", "\x1f",
+          "\x7f", "\x85", "\u2028", "\u2029", "[", "]", '"', "'", "{", "}", "{row}",
+          "{sheet}", "\U0001F600", "\u8868", "\xa0", "\t"]
+_PLAIN = "abcxyz0123 .,-="
+_PREFIXES = re.compile(r"(?:\d+ \| |Numbers are |Sheets \(|Notes: |--- |Frozen |Merged |"
+                       r"Hidden |row \| |\[Rows )")
+
+
+_ALPHABET = _WEIRD + list(_PLAIN)
+# Three in ten characters from the weird ones.
+_WEIGHTS = [0.3 / len(_WEIRD)] * len(_WEIRD) + [0.7 / len(_PLAIN)] * len(_PLAIN)
+
+
+def _draw_text(rng, longest: int) -> str:
+    length = rng.choice([0, 1, 2, 5, 12, 40, rng.randint(0, longest)])
+    return "".join(rng.choices(_ALPHABET, _WEIGHTS, k=length))
+
+
+def _draw_book(rng):
+    """Sheets as the model gives them: {index: (SheetInfo, {(row, col): CellModel})}."""
+    count = rng.randint(1, 25)
+    book = {}
+    names = set()
+    for index in range(count):
+        name = _draw_text(rng, 300) or f"S{index}"
+        while name in names:
+            name += "_"
+        names.add(name)
+        kind = "chartsheet" if rng.random() < 0.08 else "worksheet"
+        state = rng.choice(["visible"] * 6 + ["hidden", "veryHidden"])
+        rows, cols = rng.randint(0, 400), rng.randint(1, 60)
+        cells = {}
+        if kind == "worksheet" and rows:
+            for _ in range(rng.randint(0, 120)):
+                r, c = rng.randint(1, rows), rng.randint(1, cols)
+                kind_ = rng.choice(["text", "number", "date"])
+                display = _draw_text(rng, 5_000 if rng.random() < 0.02 else 60)
+                value = rng.choice(["2026-03-01T00:00:00", "2026-03-01T18:30:00",
+                                    "18:30:00"]) if kind_ == "date" else display
+                cells[(r, c)] = CellModel(
+                    row=r, col=c, ref="", kind=kind_, value=value,
+                    formula=("=" + _draw_text(rng, 40)) if rng.random() < 0.2 else "",
+                    display=display)
+        info = SheetInfo(index=index, name=name, state=state, kind=kind,
+                         max_row=rows if kind == "worksheet" else 0,
+                         max_col=cols if kind == "worksheet" else 0)
+        book[index] = (info, cells)
+    return book
+
+
+def _part(info, cells, first_row, last_row, max_chars, count):
+    """What `_workbook_text_local` builds for one sheet, from drawn cells."""
+    from vaf.core.workbook_model import (WINDOW_MAX_COLS, _part_from_window, _TextPart,
+                                         _window_rows)
+    if info.kind == "chartsheet":
+        return _TextPart(index=info.index, name=info.name, first_row=first_row,
+                         end_row=first_row, max_row=None, chart=True)
+    end = info.max_row if last_row is None else min(last_row, info.max_row)
+    if end < first_row:
+        return _TextPart(index=info.index, name=info.name, first_row=first_row, end_row=end,
+                         max_row=info.max_row, last_col=min(info.max_col, WINDOW_MAX_COLS),
+                         col_total=info.max_col,
+                         next_after=(first_row if last_row is not None
+                                     and first_row <= info.max_row else None))
+    request = {"first_row": first_row, "max_chars": max_chars}
+    rows = _window_rows(request, count, min(info.max_col, WINDOW_MAX_COLS), end)
+    last = min(first_row + rows - 1, info.max_row)
+    window = SheetWindow(index=info.index, name=info.name, first_row=first_row, first_col=1,
+                         last_row=last, last_col=info.max_col, max_row=info.max_row,
+                         max_col=info.max_col,
+                         cells=[cell for (r, _c), cell in sorted(cells.items())
+                                if first_row <= r <= last])
+    return _part_from_window(window, [], end, last + 1 if last < end else None)
+
+
+def _render(book, *, sheet, first_row, last_row, max_chars, hint):
+    from vaf.core.workbook_model import _TEXT_MAX_SHEETS, _render_workbook_text
+    overview = sheet is None and first_row == 1 and last_row is None
+    if overview:
+        chosen = [i for i, (info, _c) in book.items()
+                  if info.kind == "worksheet" and info.state == "visible"][:_TEXT_MAX_SHEETS]
+    else:
+        chosen = [sheet]
+    count = sum(1 for i in chosen if book[i][0].kind == "worksheet")
+    parts = [_part(*book[i], first_row, last_row, max_chars, count) for i in chosen]
+    text = _render_workbook_text([info for info, _c in book.values()], parts,
+                                 max_chars=max_chars, locale_key="en", more_hint=hint,
+                                 notes=["A note."] if hint else [], overview=overview)
+    return text, parts
+
+
+def _unescape_row(line: str) -> tuple:
+    cells, current, k = [], [], 0
+    while k < len(line):
+        char = line[k]
+        if char == "\\" and k + 1 < len(line):
+            current.append({"\\": "\\", "|": "|", "n": "\n"}[line[k + 1]])
+            k += 2
+            continue
+        if char == "|":
+            cells.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+        k += 1
+    cells.append("".join(current))
+    # "N | c1 | c2": one space each side of every separator.
+    number = int(cells[0][:-1])
+    inner = [cell[1:] for cell in cells[1:]]
+    inner = [cell[:-1] if k < len(inner) - 1 else cell for k, cell in enumerate(inner)]
+    return number, inner
+
+
+def _expected(cell: CellModel) -> str:
+    from vaf.core.workbook_model import (_TEXT_BREAKS, _TEXT_CELL_MAX, _TEXT_CONTROLS,
+                                         _cell_text)
+    text = _TEXT_CONTROLS.sub("", _TEXT_BREAKS.sub("\n", _cell_text(cell)))
+    if len(text) > _TEXT_CELL_MAX:
+        text = f"{text[:_TEXT_CELL_MAX]}...[+{len(text) - _TEXT_CELL_MAX} chars]"
+    return text
+
+
+def _check(book, text, parts, max_chars):
+    # (a) the budget
+    assert len(text) <= max_chars, (len(text), max_chars)
+    # (d) no line a name or a cell could have started
+    assert not re.search("[\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]", text)
+    lines = text.split("\n")
+    assert lines[0] == TEXT_FRAMING
+    for line in lines[1:]:
+        assert line == "" or _PREFIXES.match(line), line[:200]
+    # (b) every row line gives its cells back
+    blocks = text.split("\n\n--- ")[1:]
+    assert len(blocks) <= len(parts)
+    for block, part in zip(blocks, parts):
+        cells = book[part.index][1]
+        for line in block.split("\n")[1:]:
+            if not re.match(r"\d+ \| ", line) or re.search(r"\.\.\.\[row cut, \d+ chars\]$",
+                                                           line):
+                continue
+            number, got = _unescape_row(line)
+            row = {c: cell for (r, c), cell in cells.items() if r == number}
+            want = [_expected(row[c]) if c in row else "" for c in range(1, len(got) + 1)]
+            assert got == want, (number, got[:3], want[:3])
+
+
+def _page_through(book, index, first_row, last_row, max_chars, hint):
+    """(c) following the "not shown" lines over one sheet visits every non-empty row from
+    first_row to last_row once, in at most rows + 1 calls."""
+    info, cells = book[index]
+    end = info.max_row if last_row is None else min(last_row, info.max_row)
+    wanted = sorted({r for (r, _c), cell in cells.items()
+                     if first_row <= r <= end and _expected(cell)})
+    seen, start = [], first_row
+    for _call in range(info.max_row + 2):
+        text, parts = _render(book, sheet=index, first_row=start, last_row=last_row,
+                              max_chars=max_chars, hint=hint)
+        _check(book, text, parts, max_chars)
+        seen.extend(_row_numbers(text))
+        tail = re.search(r"^\[Rows (?:from )?(\d+)", text.split("\n")[-1])
+        if tail is None:
+            break
+        assert int(tail.group(1)) > (seen[-1] if seen else start - 1) or not seen
+        assert int(tail.group(1)) >= start
+        if int(tail.group(1)) == start and not _row_numbers(text):
+            pytest.fail(f"no progress at row {start}")
+        start = int(tail.group(1))
+    else:
+        pytest.fail("paging did not end")
+    assert seen == wanted, (seen[:10], wanted[:10])
+
+
+def _one_sheet_text(cells, max_chars=2_000, **part) -> str:
+    from vaf.core.workbook_model import _part_from_window, _render_workbook_text
+    rows = max([cell.row for cell in cells] or [1])
+    cols = max([cell.col for cell in cells] or [1])
+    info = SheetInfo(index=0, name="S", max_row=rows, max_col=cols)
+    window = SheetWindow(index=0, name="S", first_row=1, first_col=1, last_row=rows,
+                         last_col=cols, max_row=rows, max_col=cols, cells=cells)
+    return _render_workbook_text([info], [_part_from_window(window, [], rows, None)],
+                                 max_chars=max_chars, locale_key="en", more_hint=None,
+                                 notes=[], overview=False)
+
+
+@pytest.mark.parametrize("max_chars", [2_000, 12_000])
+def test_the_continuation_line_has_its_room_kept(max_chars):
+    """Rows of a few characters leave less slack than the continuation line needs, so the
+    room for it must be kept before the rows are added: the page ends with that line and
+    keeps every detail. MUTATION: forget the room kept for the continuation line - red."""
+    cells = [CellModel(row=r, col=1, ref=f"A{r}", kind="text", display="x")
+             for r in range(1, 3_001)]
+    text = _one_sheet_text(cells, max_chars=max_chars)
+    assert len(text) <= max_chars
+    assert text.splitlines()[-1].startswith("[Rows ")
+    assert "\nrow | A\n" in text
+
+
+def test_fuzz_regression_a_row_of_control_characters_only_is_skipped():
+    """Found by the fuzz (seed 519): a row whose cells hold only control characters rendered
+    as an empty row line, since the cell was tested before its controls were dropped."""
+    text = _one_sheet_text([CellModel(row=1, col=1, ref="A1", kind="text", display="\x00\x01"),
+                            CellModel(row=2, col=1, ref="A2", kind="text", display="kept"),
+                            CellModel(row=2, col=3, ref="C2", kind="text", display="\x1f")])
+    assert _row_numbers(text) == [2]
+    assert text.splitlines()[-1] == "2 | kept"
+
+
+def test_the_renderer_holds_its_invariants_under_fuzz():
+    """Seeded draws over the pure renderer: the budget, the round trip of every row line,
+    paging that ends having visited every row once, and no line a name or a cell could
+    start. VAF_FUZZ_DRAWS raises the count outside the suite."""
+    draws = int(os.environ.get("VAF_FUZZ_DRAWS") or 500)
+    rng = random.Random(519)
+    for _draw in range(draws):
+        book = _draw_book(rng)
+        max_chars = rng.randint(2_000, 50_000)
+        hint = rng.choice([None, "Continue {sheet} at {row} {x} {", "next {row}", ""])
+        text, parts = _render(book, sheet=None, first_row=1, last_row=None,
+                              max_chars=max_chars, hint=hint)
+        _check(book, text, parts, max_chars)
+        sheets = [i for i, (info, _c) in book.items() if info.kind == "worksheet"]
+        if sheets:
+            index = rng.choice(sheets)
+            first = rng.randint(1, book[index][0].max_row + 2)
+            last = rng.choice([None, max(1, first + rng.randint(-2, 300))])
+            if last is not None and last < first:
+                # Nothing asked: one render, no paging (its continuation drops end_line).
+                text, parts = _render(book, sheet=index, first_row=first, last_row=last,
+                                      max_chars=2_000, hint=hint)
+                _check(book, text, parts, 2_000)
+                assert not _row_numbers(text)
+                continue
+            _page_through(book, index, first, last, rng.randint(2_000, 20_000), hint)

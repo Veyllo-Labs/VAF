@@ -18,7 +18,7 @@ What runs where:
   inspection, openpyxl's discovery and load, the model, the cached-value pass and every
   row a stream gives.
 - ``read_workbook`` runs entirely in the worker and its model comes back as JSON, checked
-  field by field. ``stream`` is a `WorkbookStream` whose rows come from the worker in
+  field by field; ``workbook_text`` runs there too and only its text comes back. ``stream`` is a `WorkbookStream` whose rows come from the worker in
   batches. ``read`` and ``edit`` return a live openpyxl workbook, which cannot cross a
   process boundary: the worker makes the very load first under the limits (same code, same
   bytes, same arguments, measured the same to within 1 %), and only once it survived is
@@ -94,7 +94,8 @@ from vaf.core.workbook_worker import (FRAME_MAX, IDLE_EXIT, MODEL_FRAME_MAX, ROW
 
 __all__ = ["DEFAULT_MIN_FREE_MB", "DEFAULT_WORKERS", "DEFAULT_WORKER_MEMORY_MB",
            "DEFAULT_WORKER_TIMEOUT_S", "ReaderUnavailable", "WORKBOOK_WAIT_S", "WorkbookStream",
-           "isolated", "loss_reasons", "open_stream", "probe_then", "read_model"]
+           "isolated", "loss_reasons", "open_stream", "probe_then", "read_model",
+           "read_text"]
 
 # The defaults live here as well as in Config.DEFAULTS, for an embedder without a config
 # file; a guard test pins the two copies together.
@@ -657,28 +658,60 @@ def probe_then(data: bytes, mode: str, load: Callable[[bool], object], *,
         lease.release()
 
 
-def read_model(data: bytes, request: dict, *, max_unpacked_bytes: int, max_cells: int,
-               queue_key=None) -> dict:
-    """`read_workbook` in the worker: the model's dictionary as the worker answered it. An
-    unknown sheet raises KeyError."""
+def _one_request(op: str, data: bytes, request: dict, frame_limit: int,
+                 accept: Callable[[dict, "_Worker"], object], *, max_unpacked_bytes: int,
+                 max_cells: int, queue_key=None):
+    """One worker, one request of ``op`` on ``data``, inside one admission: what ``accept``
+    makes of the answer, which it checks (raising ``worker.out_of_protocol()`` for anything
+    else). The worker's ``no_sheet`` answer raises KeyError."""
     lease = _queue().lease(queue_key, deadline_s=WORKBOOK_WAIT_S)
     try:
         settings = _admitted(lease)
         worker = _start(settings, settings["timeout_s"])
         try:
-            answer = worker.ask(_header("model", settings, data, settings["timeout_s"],
+            answer = worker.ask(_header(op, settings, data, settings["timeout_s"],
                                         request=request, max_unpacked_bytes=max_unpacked_bytes,
-                                        max_cells=max_cells), data, MODEL_FRAME_MAX)
+                                        max_cells=max_cells), data, frame_limit)
             if set(answer) == {"error", "message"} and answer["error"] == "no_sheet":
                 text = answer["message"]
                 raise KeyError(text if _printable(text) else "no such sheet in this workbook")
-            if set(answer) != {"model"}:
-                raise worker.out_of_protocol()
-            return answer["model"]
+            return accept(answer, worker)
         finally:
             worker.end(grace_s=2.0)
     finally:
         lease.release()
+
+
+def read_model(data: bytes, request: dict, *, max_unpacked_bytes: int, max_cells: int,
+               queue_key=None) -> dict:
+    """`read_workbook` in the worker: the model's dictionary as the worker answered it. An
+    unknown sheet raises KeyError."""
+    def accept(answer: dict, worker: _Worker) -> dict:
+        if set(answer) != {"model"}:
+            raise worker.out_of_protocol()
+        return answer["model"]
+
+    return _one_request("model", data, request, MODEL_FRAME_MAX, accept,
+                        max_unpacked_bytes=max_unpacked_bytes, max_cells=max_cells,
+                        queue_key=queue_key)
+
+
+def read_text(data: bytes, request: dict, *, max_unpacked_bytes: int, max_cells: int,
+              queue_key=None) -> str:
+    """`workbook_text` in the worker: the text it answered, which must be one string of at
+    most the request's ``max_chars`` (200,000 at most, so one ordinary frame holds it). An
+    unknown sheet raises KeyError."""
+    limit = int(request["max_chars"])
+
+    def accept(answer: dict, worker: _Worker) -> str:
+        text = answer.get("text")
+        if set(answer) != {"text"} or type(text) is not str or len(text) > limit:
+            raise worker.out_of_protocol()
+        return text
+
+    return _one_request("text", data, request, FRAME_MAX, accept,
+                        max_unpacked_bytes=max_unpacked_bytes, max_cells=max_cells,
+                        queue_key=queue_key)
 
 
 def open_stream(data: bytes, *, max_unpacked_bytes: int, queue_key=None) -> "WorkbookStream":

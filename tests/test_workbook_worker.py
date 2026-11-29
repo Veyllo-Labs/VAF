@@ -94,10 +94,12 @@ def _running() -> int:
 
 
 def _open(path, mode, keep=True, **kwargs):
-    """One load in ``mode`` (``model`` is `read_workbook`), a stream read to its end (its
-    rows kept, or only counted with ``keep=False``)."""
+    """One load in ``mode`` (``model`` is `read_workbook`, ``text`` is `workbook_text`), a
+    stream read to its end (its rows kept, or only counted with ``keep=False``)."""
     if mode == "model":
         return vaf.read_workbook(path, **kwargs)
+    if mode == "text":
+        return vaf.workbook_text(path, **kwargs)
     book = vaf.open_workbook(path, mode=mode, **kwargs)
     if mode == "stream":
         # closing(): with the worker off this is openpyxl's own read-only workbook, which has
@@ -132,7 +134,7 @@ def _in_time(call, seconds: float):
 
 # ---- AC 1: nothing parses in the server --------------------------------------------------------
 
-@pytest.mark.parametrize("mode", ["stream", "read", "edit", "model"])
+@pytest.mark.parametrize("mode", ["stream", "read", "edit", "model", "text"])
 def test_nothing_parses_in_the_server(tmp_path, monkeypatch, mode):
     """With workers on, this process runs no zip over the package, no inspection and no
     openpyxl load for ``stream`` and the model; for ``read`` and ``edit`` exactly one load,
@@ -304,7 +306,7 @@ class _Rss:
         return self.peak - self.base
 
 
-@pytest.mark.parametrize("mode", ["read", "edit", "stream", "model"])
+@pytest.mark.parametrize("mode", ["read", "edit", "stream", "model", "text"])
 @pytest.mark.parametrize("bomb", ["honest", "foreign_rows", "content_types"])
 def test_a_bomb_dies_in_the_worker_and_the_server_stays_flat(tmp_path, monkeypatch, bombs,
                                                               bomb, mode):
@@ -558,7 +560,7 @@ def test_workers_off_runs_in_this_process(tmp_path, monkeypatch):
     started = []
     monkeypatch.setattr(workbook_pool, "_start", lambda *a: started.append(a))
     target = _write(tmp_path, _small())
-    for mode in ("stream", "read", "edit", "model"):
+    for mode in ("stream", "read", "edit", "model", "text"):
         result = _open(target, mode)
         assert result is not None
     assert started == []
@@ -711,15 +713,17 @@ def _typed(rows):
 @pytest.mark.parametrize("name", sorted(_CORPUS))
 def test_honest_files_open_alike_in_the_worker(tmp_path, monkeypatch, name):
     """Through the worker and in this process (``workbook_workers`` 0): the model's
-    dictionary is equal, the streamed rows are equal value for value and type for type, and
+    dictionary and the text are equal, the streamed rows are equal value for value and type for type, and
     the ``read`` and ``edit`` workbooks hold the same cells and styles. MUTATION: the stream
     codec sends a datetime as text - red."""
     target = _write(tmp_path, _CORPUS[name](), f"{name}.xlsx")
-    through = {mode: _open(target, mode) for mode in ("model", "stream", "read", "edit")}
+    modes = ("model", "text", "stream", "read", "edit")
+    through = {mode: _open(target, mode) for mode in modes}
     with pytest.MonkeyPatch.context() as off:
         off.setenv("VAF_WORKBOOK_WORKERS", "0")
-        here = {mode: _open(target, mode) for mode in ("model", "stream", "read", "edit")}
+        here = {mode: _open(target, mode) for mode in modes}
     assert through["model"].to_dict() == here["model"].to_dict()
+    assert through["text"] == here["text"]
     assert _typed(through["stream"]) == _typed(here["stream"])
     for mode in ("read", "edit"):
         assert _cells(through[mode]) == _cells(here[mode])
@@ -848,6 +852,40 @@ def test_an_answer_out_of_protocol_ends_the_worker(tmp_path, monkeypatch):
     assert book.closed and _running() == 0
 
 
+@pytest.mark.parametrize("answer", [{"text": "x" * 2_001}, {"text": 1}, {"text": None},
+                                    {"text": "ok", "more": 1}, {"model": {}}, {}])
+def test_text_answer_out_of_protocol(tmp_path, monkeypatch, answer):
+    """The text op's answer is one string of at most the request's max_chars and nothing
+    else; anything else ends the worker and is the reader's failure, never text handed on.
+    MUTATION: accept any answer in read_text - red."""
+    workers = _Workers(monkeypatch)
+    real = workbook_pool._Worker.ask
+
+    def ask(worker, request, package=None, limit=workbook_worker.FRAME_MAX):
+        real(worker, request, package, limit)
+        return dict(answer)
+
+    monkeypatch.setattr(workbook_pool._Worker, "ask", ask)
+    with pytest.raises(RuntimeError, match="the workbook reader answered out of protocol"):
+        vaf.workbook_text(_write(tmp_path, _small()), max_chars=2_000)
+    assert workers.started[0].killed == "protocol"
+    _gone(workers.started[0])
+    assert _running() == 0
+
+
+def test_text_answer_in_protocol_is_handed_on(tmp_path, monkeypatch):
+    """The other side of the check above: an answer of exactly ``{"text": str}`` within the
+    bound is what workbook_text returns."""
+    real = workbook_pool._Worker.ask
+
+    def ask(worker, request, package=None, limit=workbook_worker.FRAME_MAX):
+        real(worker, request, package, limit)
+        return {"text": "y" * 2_000}
+
+    monkeypatch.setattr(workbook_pool._Worker, "ask", ask)
+    assert vaf.workbook_text(_write(tmp_path, _small()), max_chars=2_000) == "y" * 2_000
+
+
 def test_the_model_is_rebuilt_strictly(tmp_path):
     """The model the worker answers becomes a model again only with exactly the dataclass
     fields, each of its declared type. MUTATION: accept extra fields - red; accept a bool for
@@ -925,13 +963,41 @@ def test_the_readers_text_is_the_same_through_the_worker(tmp_path, monkeypatch):
         off.setenv("VAF_WORKBOOK_WORKERS", "0")
         here = _readers(target, off)
     assert through == here
-    assert "2026-03-01 00:00:00 | Rent | 1798.25 | True" in through[0]
+    assert "2 | 2026-03-01 0:00:00 [2026-03-01] | Rent | 1798.25 | TRUE" in through[0]
+    # openpyxl saved the formula without a cached value: shown, not computed.
+    assert "4 |  | Total | [=SUM(C2:C3)]" in through[0]
     assert _running() == 0
 
 
-def test_readers_pass_the_scope_and_close_the_stream(tmp_path, monkeypatch):
-    """Each reader hands its person's scope over as the queue key and closes the stream
-    itself. MUTATION: pass no key from read_file - red; drop read_file's close() - red."""
+def test_readers_pass_the_scope(tmp_path, monkeypatch):
+    """Each reader hands its person's scope over as the queue key of the text it reads.
+    MUTATION: pass no key from read_file - red; from the librarian - red."""
+    target = _ledger(tmp_path)
+    keys = []
+    real = workbook_pool.read_text
+
+    def read_text(data, request, **kwargs):
+        keys.append(kwargs.get("queue_key"))
+        return real(data, request, **kwargs)
+
+    monkeypatch.setattr(workbook_pool, "read_text", read_text)
+    from vaf.tools import filesystem
+    from vaf.tools.librarian import LibrarianTool
+    monkeypatch.setattr(filesystem, "is_safe_path",
+                        lambda path, read_only=True: (True, str(target)))
+    filesystem.ReadFileTool()._read(path=str(target), user_scope_id="scope-ab12cd34")
+    assert keys == ["scope-ab12cd34"]
+    LibrarianTool()._read_file(target, True, queue_key="scope-ab12cd34")
+    assert keys == ["scope-ab12cd34"] * 2
+    assert _running() == 0
+    # The librarian's own fast path hands over its caller's scope.
+    source = (REPO / "vaf" / "tools" / "librarian.py").read_text(encoding="utf-8")
+    assert 'queue_key=getattr(caller, "user_scope_id", None)' in source
+
+
+def test_the_html_view_passes_the_scope_and_closes_the_stream(tmp_path, monkeypatch):
+    """The editor's HTML view streams the workbook with its person's scope and closes the
+    stream itself. MUTATION: drop the close() in _xlsx_to_html - red."""
     target = _ledger(tmp_path)
     keys, closed = [], []
     real_open = office_package.open_workbook
@@ -947,20 +1013,9 @@ def test_readers_pass_the_scope_and_close_the_stream(tmp_path, monkeypatch):
 
     monkeypatch.setattr(office_package, "open_workbook", opener)
     monkeypatch.setattr(WorkbookStream, "close", close)
-    from vaf.tools import filesystem
-    from vaf.tools.librarian import LibrarianTool
-    monkeypatch.setattr(filesystem, "is_safe_path",
-                        lambda path, read_only=True: (True, str(target)))
-    filesystem.ReadFileTool()._read(path=str(target), user_scope_id="scope-ab12cd34")
-    assert keys == ["scope-ab12cd34"] and len(closed) == 1
-    LibrarianTool()._read_file(target, True, queue_key="scope-ab12cd34")
-    assert keys[-1] == "scope-ab12cd34" and len(closed) == 2
-    # The librarian's own fast path hands over its caller's scope.
-    source = (REPO / "vaf" / "tools" / "librarian.py").read_text(encoding="utf-8")
-    assert 'queue_key=getattr(caller, "user_scope_id", None)' in source
     from vaf.core import web_server
     web_server._xlsx_to_html(target, queue_key="scope-ab12cd34")
-    assert keys[-1] == "scope-ab12cd34" and len(closed) == 3
+    assert keys == ["scope-ab12cd34"] and len(closed) == 1
 
 
 def test_the_as_html_route_waits_for_its_person(tmp_path, monkeypatch):
@@ -1671,14 +1726,11 @@ def test_a_reader_behind_a_launcher_is_put_in_the_job(monkeypatch, assigned):
 
 
 def test_a_failed_read_still_closes_the_stream(tmp_path, monkeypatch):
-    """A read that fails half-way (a sheet that cannot be read) closes its stream before
-    the tool answers, so the worker and the admission are free at once. MUTATION: close
-    only after the loop - red."""
-    from vaf.tools import filesystem
-    from vaf.tools.librarian import LibrarianTool
+    """The one stream the text still opens, the fallback for a workbook over the cell cap of
+    formatted reading: a read that fails half-way closes it before the error is raised, so
+    the worker and the admission are free at once. MUTATION: drop the close in
+    _workbook_text_stream's finally - red."""
     target = _ledger(tmp_path)
-    monkeypatch.setattr(filesystem, "is_safe_path",
-                        lambda path, read_only=True: (True, str(target)))
     closed = []
     real_close = WorkbookStream.close
     monkeypatch.setattr(WorkbookStream, "close", lambda stream: (closed.append(1),
@@ -1688,10 +1740,9 @@ def test_a_failed_read_still_closes_the_stream(tmp_path, monkeypatch):
         raise OfficeFileUnreadable("not a valid Excel file")
 
     monkeypatch.setattr(WorkbookStream, "__getitem__", broken)
-    text = filesystem.ReadFileTool()._read(path=str(target), user_scope_id="scope-ab12cd34")
-    assert "not a valid Excel file" in text and closed == [1]
-    text = LibrarianTool()._read_file(target, True, queue_key="scope-ab12cd34")
-    assert "not a valid Excel file" in text and closed == [1, 1]
+    with pytest.raises(OfficeFileUnreadable, match="not a valid Excel file"):
+        vaf.workbook_text(target, max_cells=1, queue_key="scope-ab12cd34")
+    assert closed == [1] and _running() == 0
 
 
 class _AnswerArrives:

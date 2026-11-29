@@ -79,7 +79,7 @@ def test_facade_exports_exactly_the_documented_surface():
         "set_account_directory_resolver", "set_confirmation_bypass_resolver",
         "set_tool_policy", "stop_account_work", "stop_session", "stored_turn_copy",
         "strip_think_blocks",
-        "terminal_text", "unread_counts", "user_jail",
+        "terminal_text", "unread_counts", "user_jail", "workbook_text",
     ]
     assert dir(vaf) == sorted(vaf.__all__)
 
@@ -109,6 +109,7 @@ def test_the_newly_public_names_actually_resolve():
     assert vaf.OfficeFileUnreadable is op.OfficeFileUnreadable
     assert vaf.read_workbook is wm.read_workbook
     assert vaf.WorkbookModel is wm.WorkbookModel
+    assert vaf.workbook_text is wm.workbook_text
     import vaf.core.workbook_pool as wp
     assert vaf.WorkbookStream is wp.WorkbookStream
     assert vaf.ReaderUnavailable is wp.ReaderUnavailable

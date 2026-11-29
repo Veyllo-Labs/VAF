@@ -110,6 +110,7 @@ EXPORTED = [
     "terminal_text",
     "unread_counts",
     "user_jail",
+    "workbook_text",
 ]
 
 
@@ -173,6 +174,7 @@ def test_the_workbook_names_are_the_engine_objects_themselves():
     assert vaf.OfficeFileUnreadable is op.OfficeFileUnreadable
     assert vaf.read_workbook is wm.read_workbook
     assert vaf.WorkbookModel is wm.WorkbookModel
+    assert vaf.workbook_text is wm.workbook_text
     import vaf.core.workbook_pool as wp  # re-export source named in EMBEDDING.md
     assert vaf.WorkbookStream is wp.WorkbookStream
     assert vaf.ReaderUnavailable is wp.ReaderUnavailable

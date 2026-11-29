@@ -446,14 +446,13 @@ Agent: [Reads and displays specific section]
 ```
 User: "Show me the sales data from Q4_report.xlsx"
 
-Agent: [Reads Excel file with 3 sheets shown]
-       
-       Sheet: Summary, Revenue, Expenses
-       [Shows first 50 rows of each]
+Agent: [Reads every sheet: Summary, Revenue, Expenses, each cell as Excel shows it,
+        formulas next to their values; a long sheet ends with the rows left out]
 
-User: "What's in the Revenue sheet?"
+User: "What's in the Revenue sheet from row 300 on?"
 
-Agent: [Provides detailed summary of Revenue data]
+Agent: [Reads the Revenue sheet from row 300 with read_file(sheet="Revenue",
+        start_line=300) and summarises it]
 ```
 
 ### Workflow 3: Configuration Adjustment

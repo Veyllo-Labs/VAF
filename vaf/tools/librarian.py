@@ -1293,7 +1293,7 @@ Remove duplicates and ensure smooth flow.
             return Path(unix_m.group(1).rstrip(' .,;:!?'))
 
         # 5. Known-extension relative path (conservative — avoids grabbing random words)
-        _EXTS = r'pdf|docx?|xlsx?|pptx?|txt|md|json|xml|csv|log|py|js|ts|sh|yaml|yml|ini|cfg|toml|env'
+        _EXTS = r'pdf|docx?|xls[xm]?|pptx?|txt|md|json|xml|csv|log|py|js|ts|sh|yaml|yml|ini|cfg|toml|env'
         rel_m = re.search(rf'\b([\w./\\-]+\.(?:{_EXTS}))\b', task, re.IGNORECASE)
         if rel_m:
             return Path(rel_m.group(1))
@@ -1729,45 +1729,20 @@ Remove duplicates and ensure smooth flow.
             # Excel Files (.xlsx, .xlsm, .xls); an .xlsm is a workbook with macros, read the
             # same way (no macro ever runs), never as text
             # ═══════════════════════════════════════════════════════════
-            elif ext in ['.xlsx', '.xlsm', '.xls']:
+            elif ext in ('.xlsx', '.xlsm', '.xls'):
                 try:
-                    from vaf.core.office_package import open_workbook
-                    wb = open_workbook(file_path, mode="stream", queue_key=queue_key)
-                    try:
-                    
-                        content = []
-                        content.append(f"**Sheets:** {', '.join(wb.sheetnames)}\n")
-                    
-                        # Read first 3 sheets
-                        for sheet_name in wb.sheetnames[:3]:
-                            sheet = wb[sheet_name]
-                            content.append(f"\n--- Sheet: {sheet_name} ---")
-                        
-                            # Get dimensions
-                            max_row = min(sheet.max_row, 50)  # Limit to 50 rows
-                            max_col = min(sheet.max_column, 20)  # Limit to 20 columns
-                        
-                            # Read data
-                            for row in sheet.iter_rows(min_row=1, max_row=max_row, max_col=max_col, values_only=True):
-                                row_text = " | ".join([str(cell) if cell is not None else "" for cell in row])
-                                if row_text.strip():
-                                    content.append(row_text)
-                    
-                        if len(wb.sheetnames) > 3:
-                            content.append(f"\n... ({len(wb.sheetnames) - 3} more sheets not shown)")
-                    finally:
-                        # A streamed workbook holds its worker and its admission until
-                        # closed, a failed read included.
-                        wb.close()
-                    
-                    full_text = "\n".join(content)
-                    
-                    # Truncate if too long
-                    if len(full_text) > 15000:
-                        full_text = full_text[:15000] + "\n\n... (truncated)"
-                    
-                    return f"### Excel File: {file_path.name}\n{full_text}"
-                    
+                    from vaf.core.workbook_model import workbook_text
+                    # The overview of every sheet, as read_file shows it: the chat upload,
+                    # Telegram, cloud storage and the document viewer all read through here.
+                    # Its own budget, so no cut here. Deliberate: locale "en", for the
+                    # reasons at read_file's Excel branch (the reader is the model; the
+                    # header states the separators and every date carries its ISO value).
+                    text = workbook_text(
+                        file_path, max_chars=12_000, locale="en",
+                        more_hint="Continue with read_file on this file: sheet={sheet}, "
+                                  "start_line={row}.",
+                        queue_key=queue_key)
+                    return f"### Excel File: {file_path.name}\n{text}"
                 except ImportError:
                     return "[ERROR] Excel support not installed. Run: pip install \"vaf[docs]\""
                 except Exception as e:
@@ -2395,7 +2370,7 @@ home: {self.home}
 </context>
 
 <tools>
-- read_file(path, first_page?, last_page?): Reads a file's contents. **SUPPORTS: PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), and text files.** For PDFs pass first_page/last_page (1-indexed) to read a page range - the result header names the pages covered and how to continue.
+- read_file(path, first_page?, last_page?, sheet?, start_line?, end_line?): Reads a file's contents. **SUPPORTS: PDF, Word (.docx), Excel (.xlsx, .xlsm), PowerPoint (.pptx), and text files.** For PDFs pass first_page/last_page (1-indexed) to read a page range - the result header names the pages covered and how to continue. For Excel: sheet by name, rows with start_line/end_line.
 - write_file(path, content): Writes content to a file
 - list_files(path, sort_by='name'|'date'|'size', limit=100): Lists files and folders in a directory. Use this to see what folders exist on a drive.
 - tree(path, depth): Shows directory tree structure. Use this to explore folder structure on a drive.
@@ -2408,7 +2383,7 @@ home: {self.home}
 <document_capabilities>
 - PDF files (.pdf): Extracts text with headings/tables; the default window is the first 50 pages, an explicit first_page/last_page range reads ANY slice of the document (the header always names which pages of how many were read)
 - Word documents (.docx): Reads paragraphs and tables
-- Excel files (.xlsx, .xls): Reads all sheets and cells (up to 3 sheets, 50 rows each)
+- Excel files (.xlsx, .xlsm): every sheet, values as Excel shows them, formulas; one sheet with sheet=<name>, rows with start_line/end_line
 - PowerPoint (.pptx): Extracts text from slides (up to 20 slides)
 - Text files: All text-based formats (txt, md, json, xml, csv, etc.)
 </document_capabilities>

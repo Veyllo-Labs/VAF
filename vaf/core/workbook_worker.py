@@ -33,7 +33,8 @@ What runs here, in order, before the first byte of the file is read:
 Then one operation: ``probe`` (the pre-filter and the load a ``read`` or ``edit`` caller is
 about to make, answered with whether the package holds a macro part), ``loss`` (what an
 editor's HTML view of the workbook would lose, as reason codes), ``model``
-(`read_workbook`, answered as its JSON), or ``stream`` (the read-only workbook, kept open to
+(`read_workbook`, answered as its JSON), ``text`` (`workbook_text`, answered as its text),
+or ``stream`` (the read-only workbook, kept open to
 answer requests for dimensions and batches of rows until it is closed or a request does not
 come within the timeout). One load per process: a process never serves a second workbook.
 
@@ -441,6 +442,12 @@ def _run(header: dict, data: bytes, out, inp, clock) -> dict:
                 f"too large to open here (its model is over {MODEL_FRAME_MAX >> 20} MB)",
                 "too_large")
         return encoded
+    if op == "text":
+        from vaf.core.workbook_model import _workbook_text_local
+        try:
+            return {"text": _workbook_text_local(data, header["request"], unpacked, cells)}
+        except KeyError as e:
+            return {"error": "no_sheet", "message": str(e.args[0]) if e.args else ""}
     names = _checked_package(data, "stream", unpacked, cells)
     workbook = _load_workbook(_import_openpyxl(), data, "stream", names)
     del data

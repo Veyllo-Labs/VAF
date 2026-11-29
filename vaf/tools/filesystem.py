@@ -937,14 +937,17 @@ Example: research_agent says "Saved to: C:\\...\\report.html" → use read_file(
 Large files are never a reason to stop: a big text file returns a first window
 plus a structure index (headings with line numbers) - continue with
 start_line/end_line to read any part. PDFs work the same with first_page/last_page.
+Excel workbooks show every sheet with the values as Excel displays them and their formulas;
+read one sheet with sheet=<name> and rows with start_line/end_line.
 For semantic analysis across many files, consider librarian_agent instead."""
 
     parameters = {
         "type": "object",
         "properties": {
             "path": {"type": "string"},
-            "start_line": {"type": "integer", "description": "First line to return (1-indexed). Use to read a file in sections."},
-            "end_line": {"type": "integer", "description": "Last line to return (inclusive). Omit to read to end of file."},
+            "start_line": {"type": "integer", "description": "First line to return (1-indexed), for an Excel sheet the first row. Use to read a file in sections."},
+            "end_line": {"type": "integer", "description": "Last line to return (inclusive), for an Excel sheet the last row. Omit to read to end of file."},
+            "sheet": {"type": "string", "description": "Excel only: the name of the sheet to read, as listed in the sheet list. With start_line/end_line, rows of that sheet."},
             "first_page": {"type": "integer", "description": "PDF only: first page to read (1-indexed). Default 1."},
             "last_page": {"type": "integer", "description": "PDF only: last page to read (inclusive). Omit for the default window from first_page."},
         },
@@ -1099,45 +1102,34 @@ For semantic analysis across many files, consider librarian_agent instead."""
                     return f"Error reading Word document: {describe_error(e)}"
             
             # ═══════════════════════════════════════════════════════════
-            # Excel Files (.xlsx, .xls)
+            # Excel Files (.xlsx, .xlsm, .xls)
             # ═══════════════════════════════════════════════════════════
-            elif ext in ['.xlsx', '.xls']:
+            elif ext in ('.xlsx', '.xlsm', '.xls'):
                 try:
-                    from vaf.core.office_package import open_workbook
-                    wb = open_workbook(res, mode="stream", queue_key=kwargs.get("user_scope_id"))
-                    try:
-                    
-                        content = []
-                        content.append(f"**Sheets:** {', '.join(wb.sheetnames)}\n")
-                    
-                        # Read first 3 sheets
-                        for sheet_name in wb.sheetnames[:3]:
-                            sheet = wb[sheet_name]
-                            content.append(f"\n--- Sheet: {sheet_name} ---")
-                        
-                            # Get dimensions
-                            max_row = min(sheet.max_row, 50)
-                            max_col = min(sheet.max_column, 20)
-                        
-                            # Read data
-                            for row in sheet.iter_rows(min_row=1, max_row=max_row, max_col=max_col, values_only=True):
-                                row_text = " | ".join([str(cell) if cell is not None else "" for cell in row])
-                                if row_text.strip():
-                                    content.append(row_text)
-                    
-                        if len(wb.sheetnames) > 3:
-                            content.append(f"\n... ({len(wb.sheetnames) - 3} more sheets not shown)")
-                    finally:
-                        # A streamed workbook holds its worker and its admission until
-                        # closed, a failed read included.
-                        wb.close()
-                    
-                    full_text = "\n".join(content)
-                    # No local cut: _cap_result is the one ceiling, and it names the facts.
-                    return f"### Excel File: {file_path.name}\n{full_text}"
-                    
+                    from vaf.core.workbook_model import workbook_text
+                    sheet = kwargs.get('sheet')
+                    # Every sheet as Excel shows it, with formulas, framed as data and
+                    # budgeted below _RESULT_CHAR_BUDGET; one sheet and its rows with
+                    # sheet / start_line / end_line. An .xls is refused in the opener's words.
+                    # Deliberate: locale "en". The reader is the model, which reads en
+                    # grouping most reliably (in de "1.798" is one thousand seven hundred
+                    # and ninety-eight, a silent wrong total when misread); the header states
+                    # the separators, every date carries its ISO value, the person still sees
+                    # their language in the viewer and in the reply, and the only language
+                    # lookup a tool has creates a workspace folder for a nameless tenant.
+                    text = workbook_text(
+                        res, sheet=str(sheet) if sheet not in (None, "") else None,
+                        first_row=int(start_line or 1),
+                        last_row=int(end_line) if end_line is not None else None,
+                        max_chars=self._TEXT_WINDOW_CHARS, locale="en",
+                        more_hint="Continue with sheet={sheet}, start_line={row}.",
+                        queue_key=kwargs.get("user_scope_id"))
+                    return f"### Excel File: {file_path.name}\n{text}"
                 except ImportError:
                     return "Error: Excel support not installed. Run: pip install \"vaf[docs]\""
+                except KeyError as e:
+                    message = e.args[0] if e.args else "no such sheet in this workbook"
+                    return f"Error: {message}. Read the file without sheet to see its sheets."
                 except Exception as e:
                     return f"Error reading Excel file: {describe_error(e)}"
             

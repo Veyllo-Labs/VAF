@@ -31,6 +31,15 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   selected cell; a macro workbook (`.xlsm`) can be attached as well. Large sheets are shown
   250 rows at a time, with the frozen header rows kept on top.
 
+### Changed
+
+- **The agent reads Excel workbooks as Excel shows them**: `read_file`, the librarian and
+  every chat upload now read all sheets (not the first three), show numbers, dates and
+  percentages with their formats (`1,798.25 €`, not `1798.25`), show each formula next to
+  its value, and page through large sheets with `sheet` and `start_line` instead of
+  stopping at 50 rows. `.xlsm` files are read as workbooks. Embedders get the same text
+  from `vaf.workbook_text`.
+
 ### Fixed
 
 - Reading an Excel file in the file reader, the librarian and the document view now checks

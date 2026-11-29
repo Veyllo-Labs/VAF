@@ -69,13 +69,14 @@ def _route_body(src: str, route: str) -> str:
 
 
 def test_every_read_route_asks_the_one_decision():
-    """/api/file, /api/file/as-html and /api/file/docx-model: the converters used to check the
-    roots only, so any account read another's project files through them."""
+    """/api/file, /api/file/as-html, /api/file/docx-model and /api/file/xlsx-model: the
+    converters used to check the roots only, so any account read another's project files
+    through them."""
     import vaf.core.web_server as ws
 
     src = Path(inspect.getfile(ws)).read_bytes().decode()
     for route in ('@app.get("/api/file")', '@app.get("/api/file/as-html")', '@app.get("/api/file/docx-model")',
-                  '@app.post("/api/image/describe")'):
+                  '@app.get("/api/file/xlsx-model")', '@app.post("/api/image/describe")'):
         assert "_allowed_file_path(path, request)" in _route_body(src, route), route
     assert '@app.get("/api/download")' not in src, (
         "/api/download is back: it served .html/.svg inline on the app's origin and checked no owner")

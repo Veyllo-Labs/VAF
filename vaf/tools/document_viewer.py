@@ -207,7 +207,8 @@ class DocumentEditorTool(BaseTool):
     side_effect_class = "none"
     description = """Open a document in the Document Editor panel so the user can view and edit it.
 Use when the user asks to "open", "show in editor", or "edit" a document.
-Pass the full file path. The document opens in the right-hand Document Editor (single-file editor)."""
+Pass the full file path. The document opens in the right-hand Document Editor (single-file editor).
+An Excel workbook (.xlsx, .xlsm) opens read-only in the spreadsheet viewer."""
 
     parameters = {
         "type": "object",
@@ -262,6 +263,10 @@ Pass the full file path. The document opens in the right-hand Document Editor (s
         # refused by /api/file, and claiming success for something that cannot happen
         # is a false statement in the model's context - the same shape as a cosmetic
         # refusal, one level up, in the conversation instead of the filesystem.
+        if path.suffix.lower() in (".xlsx", ".xlsm"):
+            # The web UI routes a workbook to its read-only spreadsheet viewer: the tool must
+            # not promise an edit the person cannot make there.
+            return f'Asked the Web UI to open "{path.name}" in the spreadsheet viewer (read-only).'
         return f'Asked the Web UI to open "{path.name}" in the Document Editor.'
 
 

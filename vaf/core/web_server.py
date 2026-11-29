@@ -4347,9 +4347,9 @@ async def describe_image(request: Request):
 
 def _allowed_file_path(path_str: str, request: Request, *, mode: str = "read",
                        must_exist: bool = True):
-    """The one decision for a local file a route reads or writes for the caller: the three read
-    routes (``/api/file``, ``/as-html``, ``/docx-model``), the image description and the four
-    save routes. Returns the resolved Path or raises HTTPException.
+    """The one decision for a local file a route reads or writes for the caller: the four read
+    routes (``/api/file``, ``/as-html``, ``/docx-model``, ``/xlsx-model``), the image description
+    and the four save routes. Returns the resolved Path or raises HTTPException.
 
     1. Under one of the served roots (``Platform.served_file_roots``), for everyone.
     2. An admin stops there. Any other account is held to its own file jail, the rule its agent
@@ -4760,6 +4760,76 @@ async def get_file_as_docx_model(request: Request, path: str = Query(..., descri
         raise HTTPException(status_code=503, detail=f"DOCX support not installed: {e}")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to convert docx to native model: {describe_error(e)}")
+
+
+# The spreadsheet viewer's page: the server's numbers, not the client's. 250 rows, because the
+# browser draws a page as one table: a dense page of 500 x 100 (50,000 cells, 8.2 MB of JSON)
+# took 2.2 to 2.5 s to draw after it arrived, measured in a production build in headless
+# Chromium on four cores at the lowest priority, over the 2 s a page may take; 250 x 100
+# took 1.4 to 1.7 s, a 3,000-cell page 0.2 s and the 59-row cash book 0.09 s. It stays
+# inside the model's WINDOW_MAX_CELLS (50,000), so a page is never clipped by the cell cap,
+# and first_col is always 1, so frozen columns are always inside it. Columns past CV are not
+# shown (named boundary in docs/documents/EXCEL_WORKBOOK.md, "The viewer in the web UI").
+XLSX_VIEW_ROWS = 250
+XLSX_VIEW_COLS = 100
+XLSX_PAGE_ROWS_HEADER = "X-VAF-Page-Rows"
+
+# A UI language as the viewer sends it ("de", "de-DE"); anything else is refused by the
+# query's validation instead of reaching the formatter's own fallback.
+_XLSX_VIEW_LOCALE = r"^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})?$"
+
+
+def _xlsx_view_refusal(status: int, code: str, message: str) -> HTTPException:
+    """One refusal of the viewer's route: a code the viewer words in the reader's language,
+    and English words for any other caller."""
+    return HTTPException(status_code=status, detail={"code": code, "message": message})
+
+
+@app.get("/api/file/xlsx-model")
+async def get_file_xlsx_model(
+        request: Request,
+        path: str = Query(..., description="Path to the .xlsx or .xlsm to show"),
+        sheet: Optional[int] = Query(None, ge=0, description="Sheet index from 0; none for the active sheet"),
+        first_row: int = Query(1, ge=1, le=1_048_576, description="First row of the page"),
+        locale: Optional[str] = Query(None, max_length=16, pattern=_XLSX_VIEW_LOCALE,
+                                      description="The reader's language for numbers and dates")):
+    """The workbook model of one page of one sheet, for the spreadsheet viewer: every sheet,
+    the page's cells with their display text in ``locale`` (a locale tag in a number format
+    wins), styles, widths, merges and frozen panes. The load waits in the framework's
+    ``workbook`` queue under the caller's scope and runs in the workbook worker."""
+    target = _allowed_file_path(path, request)
+    if target.suffix.lower() not in (".xlsx", ".xlsm"):
+        raise HTTPException(status_code=400, detail="Only .xlsx and .xlsm can be shown here")
+    key = _request_scope(request)
+    from fastapi.responses import JSONResponse
+
+    from vaf.core.office_package import OfficeFileUnreadable
+    from vaf.core.workbook_model import read_workbook
+
+    def _load():
+        return read_workbook(target, sheet=sheet, first_row=first_row, max_rows=XLSX_VIEW_ROWS,
+                             max_cols=XLSX_VIEW_COLS, locale=locale, queue_key=key).to_dict()
+
+    try:
+        model = await asyncio.to_thread(_load)
+    except _reader_unavailable() as e:
+        # Nothing about the file: the workbook reader is busy or cannot start.
+        raise HTTPException(status_code=503, detail=_reader_unavailable_detail(e))
+    except ImportError:
+        raise _xlsx_view_refusal(503, "not_installed",
+                                 "Excel support is not installed here (vaf[docs]).")
+    except OfficeFileUnreadable as e:
+        # The reason is the opener's stable code (invalid, xls, encrypted, too_large,
+        # too_many_cells); its words name no path.
+        raise _xlsx_view_refusal(422, e.reason, describe_error(e))
+    except KeyError:
+        raise _xlsx_view_refusal(404, "no_sheet", "This workbook has no such sheet.")
+    except Exception as e:
+        raise _xlsx_view_refusal(500, "error", f"Failed to read the workbook: {describe_error(e)}")
+    # The agent can rewrite the file while it is on screen: never served from a cache. The
+    # page size goes along, so the viewer's "previous page" keeps no copy of it.
+    return JSONResponse(model, headers={"Cache-Control": "no-store",
+                                        XLSX_PAGE_ROWS_HEADER: str(XLSX_VIEW_ROWS)})
 
 
 class FileSaveRequest(BaseModel):
@@ -11361,7 +11431,12 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
                 if mime_type:
                     entry["mimeType"] = mime_type
                 suf = file_ext.lower()
-                if suf in (".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp"):
+                # A workbook with a real path is drawn by the spreadsheet viewer from that
+                # path (/api/file/xlsx-model): no preview is converted for it, which saves a
+                # Gotenberg slot and seconds per upload for a picture nobody would see.
+                # Without a path the preview chain below stays its only view.
+                viewer_workbook = suf in (".xlsx", ".xlsm") and persisted_path is not None
+                if suf in (".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp") and not viewer_workbook:
                     # Prefer Gotenberg (LibreOffice in Docker): full design fidelity, DOCX/XLSX/PPTX → PDF.
                     # It waits its turn in the preview queue; the event fields are built
                     # here, per file, and handed over as arguments.

@@ -103,7 +103,8 @@ Named boundaries, each with the measurement that supports it:
   ``workbook``: eight slots, 12 waiting, 3 of them per person, a 15 s wait, and an
   ``admit`` that holds the memory reservation of every running worker (the shared rule in
   vaf/core/memory_admission.py). A streamed workbook keeps its worker, and so its slot, in
-  a ``lease`` until it is closed. The callers pass the person's scope as ``queue_key``.
+  a ``lease`` until it is closed. The callers pass the person's scope as ``queue_key``;
+  the spreadsheet viewer's route (``/api/file/xlsx-model``) is one, one load per page.
   NAMED BOUNDARY: fairness is among the WAITING. One person may hold every running slot
   (two slow loads of one person with two slots: the next person was refused after the 15 s
   wait, at place 1); on a small host ``auto`` gives one slot. A slot is held for the

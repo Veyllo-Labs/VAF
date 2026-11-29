@@ -716,6 +716,39 @@ def test_an_office_file_that_is_no_package_answers_without_the_path(tmp_path, mo
             assert str(home) not in answer.text and str(home.resolve()) not in answer.text
 
 
+@pytest.mark.parametrize("name, content", [
+    ("notes.xlsx", b"plain text, not a zip"),
+    ("empty.xlsx", b""),
+    ("letter.xlsx", "docx"),
+    ("deck.xlsm", "pptx"),
+])
+def test_the_spreadsheet_viewer_route_answers_without_the_path(tmp_path, monkeypatch, name, content):
+    """The viewer's route answers a workbook it cannot read with the opener's words and its
+    code, never with the folder. MUTATION: answer ``str(e)`` of an OSError, or open from the
+    path in vaf/core/office_package.py."""
+    from fastapi.testclient import TestClient
+
+    from vaf.core.platform import Platform
+    from vaf.core.web_server import app
+
+    monkeypatch.setenv("VAF_WORKBOOK_WORKERS", "0")
+    data = content if isinstance(content, bytes) else _office_package(tmp_path, content)
+    home = tmp_path / "home-ab12cd34"
+    docs = home / "Documents"
+    docs.mkdir(parents=True)
+    (docs / name).write_bytes(data)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setattr(Platform, "served_file_roots", staticmethod(lambda: [docs.resolve()]))
+    monkeypatch.setattr("vaf.api.user_routes.caller_is_admin", lambda request: True)
+    client = TestClient(app, raise_server_exceptions=False, client=("127.0.0.1", 50000))
+    for spelled in (str(docs / name), "~/Documents/" + name, f"{docs}/./{name}"):
+        answer = client.get("/api/file/xlsx-model", params={"path": spelled})
+        assert answer.status_code == 422, (spelled, answer.status_code, answer.text[:200])
+        assert answer.json()["detail"] == {"code": "invalid", "message": "not a valid Excel file"}
+        assert str(home) not in answer.text and str(home.resolve()) not in answer.text
+
+
 @pytest.mark.parametrize("name, kind, label", [
     ("deck.docx", "pptx", "Word"),
     ("template.docx", "template", "Word"),

@@ -385,14 +385,18 @@ def _pick_sheet(sheetnames, active_index, sheet) -> int:
                        f"(counted from 0)")
     if isinstance(sheet, str) and sheet in sheetnames:
         return sheetnames.index(sheet)
-    raise KeyError(f"no sheet named {str(sheet)[:60]!r} in this workbook"
-                   + _sheets_named(sheetnames))
+    prefix = f"no sheet named {str(sheet)[:60]!r} in this workbook"
+    raise KeyError(prefix + _sheets_named(sheetnames, _ERROR_MAX - len(prefix)))
 
 
-def _sheets_named(sheetnames) -> str:
+# What a worker's message may carry (workbook_pool._MESSAGE_MAX): the whole error fits it.
+_ERROR_MAX = 300
+
+
+def _sheets_named(sheetnames, room: int) -> str:
     """The sheets an unknown-sheet error names, so the caller can pick one at once: ASCII
-    JSON strings (one line, whatever the file's names hold), as many as fit the 300
-    printable characters a worker's message may carry."""
+    JSON strings (one line, whatever the file's names hold), as many as fit ``room``
+    characters, the rest counted."""
     import json
     names = [json.dumps(name[:40]) for name in sheetnames]
     head = f" (its {len(names)} sheets: "
@@ -400,11 +404,12 @@ def _sheets_named(sheetnames) -> str:
     for name in names:
         more = len(names) - len(shown) - 1
         tail = f" and {more} more)" if more else ")"
-        if 60 + 40 + len(head) + len(", ".join(shown + [name])) + len(tail) > 290:
+        if len(head) + len(", ".join(shown + [name])) + len(tail) > room:
             break
         shown.append(name)
     rest = len(names) - len(shown)
-    return head + ", ".join(shown) + (f" and {rest} more)" if rest else ")")
+    text = head + ", ".join(shown) + (f" and {rest} more)" if rest else ")")
+    return text if len(text) <= room else ""
 
 
 def _cached_values(openpyxl, data, names, wanted_by_sheet: dict) -> dict:
@@ -849,6 +854,10 @@ _TEXT_HINT_MAX = 300
 _TEXT_DEFAULT_HINT = "Ask for sheet {sheet} from row {row}."
 # One cell holds up to 32,767 characters; a model gets its first 2,000 and the count cut.
 _TEXT_CELL_MAX = 2_000
+# A cell's raw characters read at most, whatever cleaning keeps of them; and a sheet's rows
+# are read until the characters scanned pass this many times the budget.
+_TEXT_SCAN_MAX = 4 * _TEXT_CELL_MAX
+_TEXT_SCAN_FACTOR = 4
 # A sheet name is shown at most this long, quoted. Excel allows 31 characters, a file written
 # by another program can carry far longer ones (openpyxl only warns).
 _TEXT_NAME_MAX = 110
@@ -940,17 +949,21 @@ def _value_text(value, locale_key: str) -> str:
 def _text_cell(raw: str) -> str:
     """One cell as it stands in a row line: line breaks unified and control characters
     dropped, cut at `_TEXT_CELL_MAX`, then escaped, the backslash first, then the bar, then
-    the line break. Splitting a row line on its unescaped bars gives the cells back. The
-    count after a cut is the characters not shown, as stored in the file."""
+    the line break. Splitting a row line on its unescaped bars gives the cells back.
+
+    A long cell is cleaned a piece at a time from its start until 2,000 characters are
+    there, and never past its first `_TEXT_SCAN_MAX` characters, whatever cleaning kept:
+    a cell of 32,000 control characters cleans to nothing, and scanned whole 50,000 such
+    cells cost 212 s. The count after a cut is what is not shown: the cleaned characters of
+    the scanned start past the 2,000 shown, plus every character after the scanned start as
+    the file stores it."""
     if len(raw) <= _TEXT_CELL_MAX:
         text = _clean_text(raw)
     else:
-        # Cleaning only ever shortens a text, so a long cell is cleaned a piece at a time
-        # from its start until enough is there: a 32,767-character cell is never scanned
-        # whole for the 2,000 characters shown (50,000 such cells cost 30 s scanned whole).
         pieces, kept, at = [], 0, 0
-        while at < len(raw) and kept <= _TEXT_CELL_MAX:
-            end = at + _TEXT_CELL_MAX
+        limit = min(len(raw), _TEXT_SCAN_MAX)
+        while at < limit and kept <= _TEXT_CELL_MAX:
+            end = min(at + _TEXT_CELL_MAX, limit)
             if raw[end - 1:end] == "\r" and raw[end:end + 1] == "\n":
                 end += 1   # a CR LF stays one line break
             piece = _clean_text(raw[at:end])
@@ -965,8 +978,22 @@ def _text_cell(raw: str) -> str:
     return text.replace("\\", "\\\\").replace("|", "\\|").replace("\n", "\\n")
 
 
+def _scanned(raw: str) -> int:
+    """The characters `_text_cell` reads of ``raw``: the work a cell costs, kept or not."""
+    return min(len(raw), _TEXT_SCAN_MAX + 1)
+
+
+# Every line break a reader may honour becomes "\n" and every other control character but
+# TAB is dropped, in one pass of str.translate (a regex removing them one match at a time
+# was 40 times slower on a cell of control characters only). The same rules as
+# _TEXT_BREAKS and _TEXT_CONTROLS, which the hint and the tests use.
+_TEXT_CLEAN = {**{code: None for code in (*range(0x00, 0x09), *range(0x0B, 0x20),
+                                          *range(0x7F, 0xA0))},
+               0x0D: "\n", 0x85: "\n", 0x2028: "\n", 0x2029: "\n"}
+
+
 def _clean_text(raw: str) -> str:
-    return _TEXT_CONTROLS.sub("", _TEXT_BREAKS.sub("\n", raw))
+    return raw.replace("\r\n", "\n").translate(_TEXT_CLEAN)
 
 
 @dataclass
@@ -993,27 +1020,35 @@ class _TextPart:
     chart: bool = False
 
 
-def _row_cells(texts) -> list:
-    """A row's escaped cells up to its last non-empty one ([] for a row with none). Tested
-    after the escaping: a cell of control characters only is empty once they are dropped."""
+def _row_cells(texts) -> tuple:
+    """``(cells, scanned)``: a row's escaped cells up to its last non-empty one ([] for a
+    row with none), and the characters reading them cost. Tested after the escaping: a cell
+    of control characters only is empty once they are dropped, and still costs its scan."""
+    texts = list(texts)
     cells = [_text_cell(text) if text else "" for text in texts]
     while cells and not cells[-1]:
         cells.pop()
-    return cells
+    return cells, sum(_scanned(text) for text in texts)
 
 
 def _take_rows(rows, max_chars: Optional[int]) -> tuple:
-    """``(kept, next_row)``: the rows ``(number, escaped cells)`` of ``rows``, in order, up to
-    and including the first that brings their row lines past ``max_chars``. No more can be
-    shown, so no more are escaped or kept, whatever the window read (a window of 50,000
-    cells of 2,000 characters each is about 100 MB of row text); ``next_row`` is the row
-    after the last one kept, or None when ``rows`` ended first."""
+    """``(kept, next_row)``: of ``rows`` (``(number, escaped cells, characters scanned)``, a
+    row that cleaned to nothing included), in order, the rows with cells, up to and
+    including the first row that brings either their row text past ``max_chars`` or the
+    characters scanned past `_TEXT_SCAN_FACTOR` times ``max_chars``. No more can be shown,
+    so no more are read: a window of 50,000 cells of 2,000 characters is about 100 MB of row
+    text, and rows of control characters show nothing however much they cost. ``next_row``
+    is the row after the last one read, so a page always moves on, or None when ``rows``
+    ended first."""
     kept: list = []
-    used = 0
-    for number, cells in rows:
-        kept.append((number, cells))
-        used += len(_row_line(number, cells)) + 1
-        if max_chars is not None and used > max_chars:
+    used = scanned_all = 0
+    for number, cells, scanned in rows:
+        scanned_all += scanned
+        if cells:
+            kept.append((number, cells))
+            used += len(_row_line(number, cells)) + 1
+        if max_chars is not None and (used > max_chars
+                                      or scanned_all > _TEXT_SCAN_FACTOR * max_chars):
             return kept, number + 1
     return kept, None
 
@@ -1030,10 +1065,9 @@ def _part_from_window(window: SheetWindow, notes, end_row: int,
             texts = {col: text for col, text in texts.items() if text}
             if not texts:
                 continue
-            escaped = _row_cells(texts.get(col, "") for col in range(window.first_col,
-                                                                     max(texts) + 1))
-            if escaped:
-                yield number, escaped
+            escaped, scanned = _row_cells(texts.get(col, "") for col in range(
+                window.first_col, max(texts) + 1))
+            yield number, escaped, scanned
 
     rows, cut_at = _take_rows(escaped_rows(), max_chars)
     if cut_at is not None and cut_at <= end_row:
@@ -1121,9 +1155,12 @@ def _sheets_line(sheets, rendered: set, overview: bool, budget: int) -> str:
         marks = []
         if info.kind == "chartsheet":
             marks.append("chart")
+            if overview:
+                marks.append("not shown")
         elif info.state != "visible":
-            marks.append("hidden")
-        if overview and info.index not in rendered:
+            # Shown when named: the overview leaves it out, a read of it by name shows it.
+            marks.append("hidden, shown when named" if overview else "hidden")
+        elif overview and info.index not in rendered:
             marks.append("not shown")
         span = (f" A1:{_col_letter(info.max_col)}{info.max_row}"
                 if info.kind == "worksheet" and info.max_row > 0 and info.max_col > 0 else "")
@@ -1269,18 +1306,18 @@ def _render_workbook_text(sheets: list, parts: list, *, max_chars: int, locale_k
             if count == 0 and parts and not overview:
                 break
             text = _render_level(sheets, plans[:count], level, max_chars, locale_key,
-                                 notes, overview, values_only)
+                                 notes, overview, values_only, template)
             if text is not None:
                 return text
     # Unreachable at TEXT_MIN_CHARS and above; a last bound all the same.
     text = _render_level(sheets, [], 2, max_chars, locale_key, [], overview, values_only,
-                         force=True)
+                         template, force=True)
     cut = text.rfind("\n", 0, max_chars + 1)
     return text if len(text) <= max_chars else text[:max(cut, 0)]
 
 
 def _render_level(sheets, plans, level, max_chars, locale_key, notes, overview,
-                  values_only, force: bool = False):
+                  values_only, template: str, force: bool = False):
     rendered = {plan.part.index for plan in plans}
     head = [TEXT_FRAMING, _numbers_line(locale_key, values_only),
             _sheets_line(sheets, rendered, overview,
@@ -1288,6 +1325,15 @@ def _render_level(sheets, plans, level, max_chars, locale_key, notes, overview,
     if notes and level < 2:
         head.append(_sentences("Notes: ", list(notes), max_chars // 10))
     used = len("\n".join(head))
+    # Visible worksheets the overview leaves out (past the twentieth, or for the budget):
+    # the text ends with how to read them, one sheet at a time.
+    left_out = [info for info in sheets if overview and info.kind == "worksheet"
+                and info.state == "visible" and info.index not in rendered]
+    closing = ""
+    if left_out:
+        closing = (f"[Sheets marked not shown are read one at a time. "
+                   f"{_hint(template, left_out[0].name, 1)}]")
+        used += len(closing) + 2
     fixed = sum(plan.base + plan.ns for plan in plans)
     if not force:
         if used + fixed > max_chars:
@@ -1313,6 +1359,8 @@ def _render_level(sheets, plans, level, max_chars, locale_key, notes, overview,
     lines = list(head)
     for k, plan in enumerate(plans):
         lines.extend(plan.section(granted.get(k, [])))
+    if closing:
+        lines.extend(["", closing])
     text = "\n".join(lines)
     if len(text) > max_chars and not force:
         return None
@@ -1534,9 +1582,10 @@ def _workbook_text_stream(package, request: dict, *, max_unpacked_bytes: int,
                         min_row=first_row, max_row=first_row + asked - 1, max_col=cols,
                         values_only=True)):
                     rows_read[0] = offset + 1
-                    cells = _row_cells(_value_text(value, locale_key) for value in values)
-                    if cells:
-                        yield first_row + offset, cells
+                    cells, scanned = _row_cells(_value_text(value, locale_key)
+                                                for value in values)
+                    if cells or scanned:
+                        yield first_row + offset, cells, scanned
 
             part.rows, cut_at = _take_rows(streamed_rows(), max_chars)
             last_read = first_row + asked - 1

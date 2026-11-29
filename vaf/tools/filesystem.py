@@ -939,7 +939,8 @@ plus a structure index (headings with line numbers) - continue with
 start_line/end_line to read any part. PDFs work the same with first_page/last_page.
 Excel workbooks show every visible sheet with the values as Excel displays them and their
 formulas; read one sheet with sheet=<name> (a hidden one too) and rows with
-start_line/end_line. Their numbers come in en notation: quote them to the person in theirs.
+start_line/end_line. Their numbers come in English notation: quote them to the person in
+theirs.
 For semantic analysis across many files, consider librarian_agent instead."""
 
     parameters = {
@@ -1118,8 +1119,12 @@ For semantic analysis across many files, consider librarian_agent instead."""
                     # the separators, every date carries its ISO value, the person still sees
                     # their language in the viewer and in the reply, and the only language
                     # lookup a tool has creates a workspace folder for a nameless tenant.
+                    # The checked target (is_safe_path resolved it): the workbook is opened
+                    # without following a link, so one reached through a link in the jail
+                    # reads as a text file does.
                     text = workbook_text(
-                        res, sheet=str(sheet) if sheet not in (None, "") else None,
+                        os.path.realpath(res),
+                        sheet=str(sheet) if sheet not in (None, "") else None,
                         first_row=int(start_line or 1),
                         last_row=int(end_line) if end_line is not None else None,
                         max_chars=self._TEXT_WINDOW_CHARS, locale="en",
@@ -1130,7 +1135,7 @@ For semantic analysis across many files, consider librarian_agent instead."""
                     return "Error: Excel support not installed. Run: pip install \"vaf[docs]\""
                 except KeyError as e:
                     message = e.args[0] if e.args else "no such sheet in this workbook"
-                    return f"Error: {message}. Name one of these as sheet."
+                    return f"Error: {message}. Name one of its sheets; a read without sheet lists them all."
                 except Exception as e:
                     return f"Error reading Excel file: {describe_error(e)}"
             

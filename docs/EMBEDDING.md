@@ -1158,8 +1158,9 @@ What you get back per call:
   `iter_rows(min_row=None, max_row=None, min_col=None, max_col=None, values_only=True)`,
   `sheet_meta` (`{"kinds": [...], "states": [...], "active": n}`: each sheet's kind and
   state in workbook order and the active sheet's index; a chartsheet's `max_row` and
-  `max_column` are None) and `close()` (also a `with` block). Rows come in batches of at most 1,000 and are the
-  values openpyxl gives, of the same types; `values_only=False` raises `ValueError`. It
+  `max_column` are None) and `close()` (also a `with` block). Rows come in batches of
+  at most 1,000 and are the values openpyxl gives, of the same types;
+  `values_only=False` raises `ValueError`. It
   holds a worker and one admission until you close it (a finalizer closes a dropped one),
   and a worker that waits a whole `workbook_worker_timeout_s` for your next request ends
   itself: a later call raises `ValueError("the streamed workbook was closed")`. With the

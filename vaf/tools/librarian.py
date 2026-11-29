@@ -97,9 +97,18 @@ def _sheet_window(task: str) -> dict:
                 found["sheet"] = match.group(1)
         else:
             found["sheet"] = match.group(2)
+        # The rows are read outside the sheet's own value: a sheet named "start_line=119"
+        # sets no row.
+        task = task[:match.start()] + " " + task[match.end():]
     for name, number in _LINE_ARG.findall(task):
         found[name] = int(number)
     return found
+
+
+def _without_sheet_window(task: str) -> str:
+    """``task`` with its workbook arguments taken out, for the path extraction: a Windows
+    path is taken up to the line's end, and ``sheet="Invoices"`` after it would end in it."""
+    return _LINE_ARG.sub(" ", _SHEET_ARG.sub(" ", task))
 
 
 class LibrarianTool(BaseTool):
@@ -987,7 +996,7 @@ Remove duplicates and ensure smooth flow.
             r"content of",
         ]
 
-        file_path = self._extract_file_path(task)
+        file_path = self._extract_file_path(_without_sheet_window(task))
 
         read_pattern_hit = any(re.search(p, task_lower) for p in read_patterns)
         if read_pattern_hit:
@@ -1765,8 +1774,12 @@ Remove duplicates and ensure smooth flow.
                     # Its own budget, so no cut here. Deliberate: locale "en", for the
                     # reasons at read_file's Excel branch (the reader is the model; the
                     # header states the separators and every date carries its ISO value).
+                    # The checked target (is_safe_path resolved it): opened without
+                    # following a link, a workbook reached through one in the jail reads as
+                    # a text file does.
                     text = workbook_text(
-                        file_path, sheet=sheet or None, first_row=int(start_line or 1),
+                        os.path.realpath(file_path), sheet=sheet or None,
+                        first_row=int(start_line or 1),
                         last_row=int(end_line) if end_line is not None else None,
                         max_chars=12_000, locale="en",
                         more_hint="Continue with read_file on this file: sheet={sheet}, "
@@ -1775,6 +1788,9 @@ Remove duplicates and ensure smooth flow.
                     return f"### Excel File: {file_path.name}\n{text}"
                 except ImportError:
                     return "[ERROR] Excel support not installed. Run: pip install \"vaf[docs]\""
+                except KeyError as e:
+                    message = e.args[0] if e.args else "no such sheet in this workbook"
+                    return f"[ERROR] {message}. Name one of its sheets; a read without sheet lists them all."
                 except Exception as e:
                     return f"[ERROR] Failed to read Excel file: {describe_error(e)}"
             

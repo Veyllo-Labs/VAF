@@ -161,7 +161,7 @@ def test_hidden_and_chart_sheets_are_listed_not_rendered(tmp_path):
     chart.add_data(Reference(wb["S1"], min_col=2, min_row=1, max_row=2))
     wb.create_chartsheet("Chart1").add_chart(chart)
     text = _read_file(_write(tmp_path, saved(wb)))
-    assert '4. "S4" A1:B2 (hidden, not shown)' in text
+    assert '4. "S4" A1:B2 (hidden, shown when named)' in text
     assert '6. "Chart1" (chart, not shown)' in text
     assert list(_sections(text)) == ["S1", "S2", "S3", "S5"]
     assert "sheet 4 row 2" not in text
@@ -380,26 +380,35 @@ def test_a_million_cells_still_read_through_read_file(tmp_path, monkeypatch):
 
 # ---- the cost of long cells, and continuation past a window --------------------------------
 
-def _long_shared_cells(rows: int = 2_000, cols: int = 10) -> bytes:
-    """Every cell of ``rows`` x ``cols`` points at ONE shared string of 32,000 bars: a small
-    file whose cells, read one by one, are 640 million characters."""
+def _long_shared_cells(rows: int = 2_000, cols: int = 10, text: bytes = b"|" * 32_000) -> bytes:
+    """Every cell of ``rows`` x ``cols`` points at ONE shared string (32,000 bars by
+    default): a small file whose cells, read one by one, are 640 million characters."""
     wb = openpyxl.Workbook()
     wb.active["A1"] = "x"
     letters = [chr(ord("A") + k) for k in range(cols)]
     body = b"".join(b'<row r="%d">' % r + b"".join(
         b'<c r="%s%d" t="s"><v>0</v></c>' % (letter.encode(), r) for letter in letters)
         + b"</row>" for r in range(1, rows + 1))
-    return rewrite(with_shared_strings(saved(wb), b"|" * 32_000), {
+    return rewrite(with_shared_strings(saved(wb), text), {
         SHEET1: lambda _: (b'<worksheet xmlns="' + MAIN_NS + b'"><sheetData>' + body
                            + b"</sheetData></worksheet>")})
 
 
+# U+0081 is a C1 control XML allows: a cell of them cleans to nothing.
+_LONG_CELLS = {"bars": b"|" * 32_000, "controls": "\u0081".encode() * 32_000,
+               "controls and one shown": "\u0081".encode() * 31_999 + b"a",
+               "short controls": "\u0081".encode() * 2_000}
+
+
+@pytest.mark.parametrize("cell", sorted(_LONG_CELLS))
 @pytest.mark.parametrize("max_cells", [None, 100])
-def test_long_cells_cost_what_is_shown(tmp_path, monkeypatch, max_cells):
-    """2,000 rows of ten cells of 32,000 characters each: the text cleans and escapes only
-    what it can show, a few rows of 2,000-character starts, on the formatted path and on the
-    streamed fallback (which runs in this process). MUTATION: clean each cell whole - red;
-    keep every row of the window - red."""
+def test_long_cells_cost_what_is_shown(tmp_path, monkeypatch, max_cells, cell):
+    """2,000 rows of ten cells of 32,000 characters each: the text reads only what it can
+    show, a few rows of at most 8,000-character starts, on the formatted path and on the
+    streamed fallback (which runs in this process), also when the cells hold only control
+    characters that clean to nothing. MUTATION: clean each cell whole - red; keep every row
+    of the window - red; scan a cell until enough is kept, without a cap - red; charge rows
+    by their text only - red; leave rows that clean to nothing uncharged - red."""
     cleaned = []
     real = workbook_model._clean_text
 
@@ -408,11 +417,12 @@ def test_long_cells_cost_what_is_shown(tmp_path, monkeypatch, max_cells):
         return real(raw)
 
     monkeypatch.setattr(workbook_model, "_clean_text", counted)
-    target = _write(tmp_path, _long_shared_cells())
+    target = _write(tmp_path, _long_shared_cells(text=_LONG_CELLS[cell]))
     kwargs = {} if max_cells is None else {"max_cells": max_cells}
     text = workbook_text(target, more_hint="NEXT {row}", **kwargs)
     assert len(text) <= 12_000
-    assert text.rstrip().endswith("NEXT 2]")
+    # The page moves on: a later row to continue from, however little it showed.
+    assert int(re.search(r"NEXT (\d+)\]$", text.rstrip()).group(1)) >= 2
     assert sum(cleaned) < 100_000, sum(cleaned)
 
 
@@ -537,6 +547,108 @@ def test_every_tool_lane_passes_its_person_and_every_chat_lane_takes_xlsm():
         assert '".xlsx", ".xlsm",' in source, bridge
 
 
+@pytest.mark.skipif(os.name == "nt", reason="makes a symlink")
+def test_a_workbook_reached_through_a_link_in_the_jail_is_read(tmp_path):
+    """read_file and the librarian open the target the path check resolved, so a workbook
+    reached through a link reads as a text file reached the same way does. MUTATION: open
+    the path as given - red."""
+    real = _write(tmp_path, _five_sheets(), "real.xlsx")
+    link = real.with_name("link.xlsx")
+    link.symlink_to(real)
+    assert "2 | sheet 3 row 2 | 3" in _read_file(link)
+    assert "2 | sheet 3 row 2 | 3" in _librarian(link)
+
+
+def test_the_unknown_sheet_error_fits_long_names(tmp_path):
+    """The names are budgeted against the message's real start: a 31-character CJK name,
+    188 characters as JSON, is named when it fits, and the message stays within the 300
+    characters a worker carries."""
+    wb = openpyxl.Workbook()
+    wb.active.title = "\u8868" * 31
+    with pytest.raises(KeyError) as unknown:
+        workbook_text(_write(tmp_path, saved(wb)), sheet="Nope")
+    message = unknown.value.args[0]
+    assert json.dumps("\u8868" * 31) in message and len(message) <= 300
+
+
+def test_the_librarian_names_an_unknown_sheet_in_words(tmp_path):
+    """The librarian answers an unknown sheet as read_file does, not as a repr."""
+    from vaf.tools.librarian import LibrarianTool
+    out = LibrarianTool()._read_file(_write(tmp_path, _five_sheets()), True, sheet="Nope")
+    assert out == ('[ERROR] no sheet named \'Nope\' in this workbook (its 5 sheets: "S1", "S2", '
+                   '"S3", "S4", "S5"). Name one of its sheets; a read without sheet lists them '
+                   'all.')
+
+
+def test_the_librarian_task_arguments(tmp_path):
+    """The row arguments are read outside a quoted sheet name, and the path is taken from the
+    task without the workbook arguments: a Windows path runs to the line's end, a quoted
+    path keeps its spaces. MUTATION: read rows inside the sheet's value - red; extract the
+    path from the whole task - red."""
+    from types import SimpleNamespace
+
+    from vaf.tools import librarian
+    assert librarian._sheet_window('sheet="start_line=119"') == {"sheet": "start_line=119"}
+    assert librarian._sheet_window('sheet="Q2", start_line=5') == {"sheet": "Q2",
+                                                                   "start_line": 5}
+    tool = librarian.LibrarianTool()
+    tool._emit_librarian_state = lambda *a, **k: None
+    asked = []
+    tool._read_file = lambda file_path, *args, **kwargs: asked.append((str(file_path),
+                                                                      kwargs)) or "read"
+    for task, path in (
+            ('read file C:\\Data\\book.xlsx sheet="Invoices", start_line=119',
+             "C:\\Data\\book.xlsx"),
+            ('read file "C:\\My Data\\book.xlsx" sheet="Invoices", start_line=119',
+             "C:\\My Data\\book.xlsx"),
+            ("read file C:\\My Data\\book.xlsx, sheet=Q4 end_line=9", "C:\\My Data\\book.xlsx"),
+            ('read file "/home/user/My Data/book.xlsx" sheet="Q2"', "/home/user/My Data/book.xlsx")):
+        asked.clear()
+        tool._try_direct_execution(task, SimpleNamespace(user_scope_id=None))
+        assert [name for name, _kwargs in asked] == [str(Path(path))], (task, asked)
+        assert asked[0][1].get("sheet") in ("Invoices", "Q4", "Q2"), asked
+
+
+def test_sheets_past_the_overview_say_how_to_read_them(tmp_path):
+    """Past the twentieth visible sheet the overview lists them as not shown and ends with
+    how to read one. MUTATION: drop the closing line - red."""
+    wb = openpyxl.Workbook()
+    wb.active.title = "S1"
+    wb.active["A1"] = 1
+    for k in range(2, 23):
+        wb.create_sheet(f"S{k}")["A1"] = k
+    text = _read_file(_write(tmp_path, saved(wb)))
+    assert '21. "S21" A1:A1 (not shown)' in text
+    assert text.splitlines()[-1] == ('[Sheets marked not shown are read one at a time. '
+                                     'Continue with sheet="S21", start_line=1.]')
+    assert len(text) <= _BUDGET
+
+
+def test_the_discord_bridge_reads_an_xlsm(tmp_path, monkeypatch):
+    """A Discord document named .xlsm reaches the agent as the workbook text. MUTATION: drop
+    .xlsm from the bridge's extensions - red."""
+    import asyncio
+    from types import SimpleNamespace
+
+    discord_bridge = pytest.importorskip("vaf.api.discord_bridge")
+    added = []
+    monkeypatch.setattr(discord_bridge, "TaskQueue",
+                        lambda: SimpleNamespace(add=lambda **kw: added.append(kw)))
+    monkeypatch.setattr(discord_bridge, "_store_discord_message", lambda *a, **k: None)
+    data = _five_sheets()
+
+    async def read():
+        return data
+
+    message = SimpleNamespace(author=SimpleNamespace(id=7, name="someone"),
+                              channel=SimpleNamespace(id=8), id=9)
+    attachment = SimpleNamespace(filename="book.xlsm", read=read, content_type="")
+    assert asyncio.run(discord_bridge._handle_discord_document(message, attachment,
+                                                               "s-ab12cd34", ""))
+    (task,) = added
+    assert TEXT_FRAMING in task["input_text"] and "2 | sheet 5 row 2 | 5" in task["input_text"]
+
+
 def test_xlsm_is_a_workbook(tmp_path):
     """MUTATION: drop .xlsm from either reader's extensions - red."""
     target = _write(tmp_path, _five_sheets(), "macros.xlsm")
@@ -553,7 +665,7 @@ def test_unknown_sheet_and_errors_keep_their_words(tmp_path):
     target = _write(tmp_path, _five_sheets())
     assert _read_file(target, sheet="Nope") == (
         'Error: no sheet named \'Nope\' in this workbook (its 5 sheets: "S1", "S2", "S3", '
-        '"S4", "S5"). Name one of these as sheet.')
+        '"S4", "S5"). Name one of its sheets; a read without sheet lists them all.')
     broken = _write(tmp_path, b"plain text, not a zip", "notes.xlsx")
     assert _read_file(broken) == "Error reading Excel file: not a valid Excel file"
     assert _librarian(broken) == "[ERROR] Failed to read Excel file: not a valid Excel file"
@@ -636,7 +748,7 @@ _WEIRD = ["|", "\\", "\n", "\r", "\r\n", "\x00", "\x01", "\x0b", "\x0c", "\x1c",
           "{sheet}", "\U0001F600", "\u8868", "\xa0", "\t"]
 _PLAIN = "abcxyz0123 .,-="
 _PREFIXES = re.compile(r"(?:\d+ \| |Numbers are |Sheets \(|Notes: |--- |Frozen |Merged |"
-                       r"Hidden |row \| |\[Rows )")
+                       r"Hidden |row \| |\[Rows |\[Sheets marked not shown )")
 
 
 _ALPHABET = _WEIRD + list(_PLAIN)
@@ -667,7 +779,8 @@ def _draw_book(rng):
             for _ in range(rng.randint(0, 120)):
                 r, c = rng.randint(1, rows), rng.randint(1, cols)
                 kind_ = rng.choice(["text", "number", "date"])
-                display = _draw_text(rng, 5_000 if rng.random() < 0.02 else 60)
+                display = _draw_text(rng, rng.choice([5_000, 9_000]) if rng.random() < 0.02
+                                     else 60)
                 value = rng.choice(["2026-03-01T00:00:00", "2026-03-01T18:30:00",
                                     "18:30:00"]) if kind_ == "date" else display
                 cells[(r, c)] = CellModel(
@@ -703,7 +816,8 @@ def _part(info, cells, first_row, last_row, max_chars, count):
                          max_col=info.max_col,
                          cells=[cell for (r, _c), cell in sorted(cells.items())
                                 if first_row <= r <= last])
-    return _part_from_window(window, [], end, last + 1 if last < end else None)
+    return _part_from_window(window, [], end, last + 1 if last < end else None,
+                             max_chars=max_chars)
 
 
 def _render(book, *, sheet, first_row, last_row, max_chars, hint):
@@ -752,13 +866,15 @@ def _expected(cell: CellModel) -> str:
 
 
 def _gives_back(got: str, want: str) -> bool:
-    """A row's cell gives back its text: whole, or, past 2,000 characters, its first 2,000
-    followed by the count of the rest."""
+    """A row's cell gives back its text: whole, or cut, a start of it of at most 2,000
+    characters (2,000 when its scanned start holds that many) followed by the count of the
+    rest."""
     from vaf.core.workbook_model import _TEXT_CELL_MAX
-    if len(want) <= _TEXT_CELL_MAX:
+    marker = re.search(r"\.\.\.\[\+\d+ chars\]$", got)
+    if marker is None:
         return got == want
-    return (got[:_TEXT_CELL_MAX] == want[:_TEXT_CELL_MAX]
-            and re.fullmatch(r"\.\.\.\[\+\d+ chars\]", got[_TEXT_CELL_MAX:]) is not None)
+    shown = got[:marker.start()]
+    return len(shown) <= _TEXT_CELL_MAX and want.startswith(shown)
 
 
 def _check(book, text, parts, max_chars):

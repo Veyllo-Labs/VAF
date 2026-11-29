@@ -725,7 +725,7 @@ def test_the_fallback_keeps_the_sheets_kinds_states_and_active_sheet(tmp_path, m
     target = _write(tmp_path, _sheets_of_every_kind())
     text = vaf.workbook_text(target, max_cells=1)
     assert "more than 1 cells" in text
-    assert '3. "Secret" (hidden, not shown)' in text and "hidden content" not in text
+    assert '3. "Secret" (hidden, shown when named)' in text and "hidden content" not in text
     assert '4. "Chart1" (chart, not shown)' in text
     assert "1 | archive row 1" in text and "1 | data row 1 | 1" in text
     rows = vaf.workbook_text(target, first_row=5, max_cells=1)

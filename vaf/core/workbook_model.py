@@ -385,12 +385,24 @@ def _pick_sheet(sheetnames, active_index, sheet) -> int:
                        f"(counted from 0)")
     if isinstance(sheet, str) and sheet in sheetnames:
         return sheetnames.index(sheet)
-    prefix = f"no sheet named {str(sheet)[:60]!r} in this workbook"
+    prefix = f"no sheet named {_asked_name(str(sheet))} in this workbook"
     raise KeyError(prefix + _sheets_named(sheetnames, _ERROR_MAX - len(prefix)))
 
 
 # What a worker's message may carry (workbook_pool._MESSAGE_MAX): the whole error fits it.
 _ERROR_MAX = 300
+# The caller's sheet name in the error, at most this long as written: repr escapes, so its
+# written form is what is bounded (60 line separators write as 362 characters).
+_ASKED_NAME_MAX = 80
+
+
+def _asked_name(name: str) -> str:
+    """The name the caller asked for, as the error writes it: its repr, cut until that is at
+    most `_ASKED_NAME_MAX` characters."""
+    name = name[:_ASKED_NAME_MAX]
+    while len(repr(name)) > _ASKED_NAME_MAX:
+        name = name[:-1]
+    return repr(name)
 
 
 def _sheets_named(sheetnames, room: int) -> str:
@@ -1178,14 +1190,23 @@ def _dash_line(part: _TextPart, shown_last: Optional[int]) -> str:
     if part.end_row < part.first_row:
         return f"--- {q}: no rows asked (from row {part.first_row} to row {part.end_row}) ---"
     of = f" of {part.max_row}" if part.max_row is not None else ""
-    pieces = [f"rows {part.first_row}-{shown_last if shown_last is not None else part.end_row}{of}"]
+    # Nothing shown and rows to come: the rows read end before the continuation, and they
+    # held no text (a window of empty rows, or a scan that ran out on cells that clean to
+    # nothing), so the header says where they end rather than where the sheet does.
+    empty_read = (shown_last is None and not part.rows and part.next_after is not None
+                  and part.next_after > part.first_row)
+    last = (shown_last if shown_last is not None
+            else part.next_after - 1 if empty_read else part.end_row)
+    pieces = [f"rows {part.first_row}-{last}{of}"]
     if part.last_col >= part.first_col:
         columns = f"columns {_col_letter(part.first_col)}-{_col_letter(part.last_col)}"
         if part.col_total > part.last_col:
             columns += (f" of {part.col_total} (columns past {_col_letter(part.last_col)} are "
                         "not shown here)")
         pieces.append(columns)
-    tail = ": no values" if shown_last is None and not part.rows and not part.next_after else ""
+    tail = (": no text in these rows" if empty_read
+            else ": no values" if shown_last is None and not part.rows and not part.next_after
+            else "")
     return f"--- {q} {', '.join(pieces)}{tail} ---"
 
 
@@ -1331,7 +1352,7 @@ def _render_level(sheets, plans, level, max_chars, locale_key, notes, overview,
                 and info.state == "visible" and info.index not in rendered]
     closing = ""
     if left_out:
-        closing = (f"[Sheets marked not shown are read one at a time. "
+        closing = (f"[Worksheets marked not shown are read one at a time. "
                    f"{_hint(template, left_out[0].name, 1)}]")
         used += len(closing) + 2
     fixed = sum(plan.base + plan.ns for plan in plans)

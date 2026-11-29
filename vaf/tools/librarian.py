@@ -79,8 +79,19 @@ def _is_destruction_request(task: str) -> bool:
     return False
 
 
-_SHEET_ARG = re.compile(r'\bsheet\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s,;"]+))')
-_LINE_ARG = re.compile(r"\b(start_line|end_line)\s*=\s*(\d{1,7})\b")
+# An argument starts the task or follows white space, a comma or a semicolon: inside a path
+# (".../sheet=notes.txt", "/data/start_line=3.txt") the same text is part of a name.
+_SHEET_ARG = re.compile(r'(?<![^\s,;])sheet\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s,;"]+))')
+_LINE_ARG = re.compile(r"(?<![^\s,;])(start_line|end_line)\s*=\s*(\d{1,7})\b")
+# A quoted path, as _extract_file_path takes one: nothing inside it is an argument.
+_QUOTED_PATH = re.compile(r"""(["'`])(?:[A-Za-z]:[/\\]|/|~/)[^\n]*?\1""")
+
+
+def _arguments(pattern, task: str) -> list:
+    """The matches of ``pattern`` in ``task`` that lie outside every quoted path."""
+    paths = [m.span() for m in _QUOTED_PATH.finditer(task)]
+    return [m for m in pattern.finditer(task)
+            if not any(start <= m.start() < end for start, end in paths)]
 
 
 def _sheet_window(task: str) -> dict:
@@ -88,8 +99,9 @@ def _sheet_window(task: str) -> dict:
     read's continuation prints them (``sheet="Invoices", start_line=119``): forwarded to the
     Excel reader, which reads the overview without them. A quoted name is a JSON string."""
     found: dict = {}
-    match = _SHEET_ARG.search(task)
-    if match:
+    sheets = _arguments(_SHEET_ARG, task)
+    if sheets:
+        match = sheets[0]
         if match.group(1) is not None:
             try:
                 found["sheet"] = json.loads('"' + match.group(1) + '"')
@@ -100,15 +112,19 @@ def _sheet_window(task: str) -> dict:
         # The rows are read outside the sheet's own value: a sheet named "start_line=119"
         # sets no row.
         task = task[:match.start()] + " " + task[match.end():]
-    for name, number in _LINE_ARG.findall(task):
-        found[name] = int(number)
+    for match in _arguments(_LINE_ARG, task):
+        found[match.group(1)] = int(match.group(2))
     return found
 
 
 def _without_sheet_window(task: str) -> str:
     """``task`` with its workbook arguments taken out, for the path extraction: a Windows
-    path is taken up to the line's end, and ``sheet="Invoices"`` after it would end in it."""
-    return _LINE_ARG.sub(" ", _SHEET_ARG.sub(" ", task))
+    path is taken up to the line's end, and ``sheet="Invoices"`` after it would end in it.
+    A path keeps its own text, quoted or not."""
+    for pattern in (_SHEET_ARG, _LINE_ARG):
+        for match in reversed(_arguments(pattern, task)):
+            task = task[:match.start()] + " " + task[match.end():]
+    return task
 
 
 class LibrarianTool(BaseTool):

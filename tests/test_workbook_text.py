@@ -571,6 +571,41 @@ def test_the_unknown_sheet_error_fits_long_names(tmp_path):
     assert json.dumps("\u8868" * 31) in message and len(message) <= 300
 
 
+def test_the_unknown_sheet_error_bounds_the_name_asked_for(tmp_path):
+    """The name asked for is bounded as the error writes it: repr escapes, and 60 line
+    separators write as 362 characters. MUTATION: bound the name by its own length - red."""
+    with pytest.raises(KeyError) as unknown:
+        workbook_text(_write(tmp_path, _five_sheets()), sheet="\u2028" * 60)
+    message = unknown.value.args[0]
+    assert len(message) <= 300 and message.isprintable()
+    assert message.endswith('(its 5 sheets: "S1", "S2", "S3", "S4", "S5")')
+
+
+@pytest.mark.parametrize("max_cells", [None, 100])
+def test_rows_without_text_say_where_they_end(tmp_path, max_cells):
+    """A sheet stopped by its scan before any row had text: the header ends at the row
+    before the continuation and says the rows held no text, so the two lines agree.
+    MUTATION: give the sheet's end in the header - red."""
+    target = _write(tmp_path, _long_shared_cells(rows=400, text="\u0081".encode() * 2_000))
+    kwargs = {} if max_cells is None else {"max_cells": max_cells}
+    text = workbook_text(target, sheet="Sheet", more_hint="NEXT {row}", **kwargs)
+    lines = text.splitlines()
+    # The file names no size, so the streamed fallback knows none: "of 400" only formatted.
+    assert lines[-2].startswith('--- "Sheet" rows 1-3')
+    assert lines[-2].endswith(": no text in these rows ---")
+    assert re.fullmatch(r'\[Rows (4-400|from 4) of "Sheet" not shown\. NEXT 4\]', lines[-1])
+
+
+def test_clean_text_keeps_the_rules_of_the_regexes():
+    """The translate table and the regexes behind the hint and the fuzz oracle agree on
+    every code point, and on the line break pairs. MUTATION: drop a code point from the
+    table - red; map one more - red."""
+    from vaf.core.workbook_model import _TEXT_BREAKS, _TEXT_CONTROLS, _clean_text
+    every = "".join(chr(code) for code in range(0x110000) if not 0xD800 <= code <= 0xDFFF)
+    for text in (every, "a\r\nb\r\r\nc\n\rd\u2028e\x85\r", "\r\n" * 3):
+        assert _clean_text(text) == _TEXT_CONTROLS.sub("", _TEXT_BREAKS.sub("\n", text))
+
+
 def test_the_librarian_names_an_unknown_sheet_in_words(tmp_path):
     """The librarian answers an unknown sheet as read_file does, not as a repr."""
     from vaf.tools.librarian import LibrarianTool
@@ -583,8 +618,9 @@ def test_the_librarian_names_an_unknown_sheet_in_words(tmp_path):
 def test_the_librarian_task_arguments(tmp_path):
     """The row arguments are read outside a quoted sheet name, and the path is taken from the
     task without the workbook arguments: a Windows path runs to the line's end, a quoted
-    path keeps its spaces. MUTATION: read rows inside the sheet's value - red; extract the
-    path from the whole task - red."""
+    path keeps its spaces, and a path keeps its own text. MUTATION: read rows inside the
+    sheet's value - red; extract the path from the whole task - red; take arguments out of a
+    quoted path - red; match an argument inside a path name - red."""
     from types import SimpleNamespace
 
     from vaf.tools import librarian
@@ -607,6 +643,20 @@ def test_the_librarian_task_arguments(tmp_path):
         tool._try_direct_execution(task, SimpleNamespace(user_scope_id=None))
         assert [name for name, _kwargs in asked] == [str(Path(path))], (task, asked)
         assert asked[0][1].get("sheet") in ("Invoices", "Q4", "Q2"), asked
+    # A path keeps its own text: an argument-like name inside it is neither an argument nor
+    # taken out of it, quoted or not.
+    for task, path in (('read file "/home/alice/sheet=notes.txt"', "/home/alice/sheet=notes.txt"),
+                       ("read file '/home/alice/my sheet=1 start_line=2.txt'",
+                        "/home/alice/my sheet=1 start_line=2.txt"),
+                       ("read file /home/alice/start_line=3.txt",
+                        str(tool._extract_file_path("read file /home/alice/start_line=3.txt"))),
+                       ("read file /home/alice/sheet=x.txt",
+                        str(tool._extract_file_path("read file /home/alice/sheet=x.txt")))):
+        asked.clear()
+        tool._try_direct_execution(task, SimpleNamespace(user_scope_id=None))
+        assert asked == [(str(Path(path)), {"first_page": None, "last_page": None,
+                                            "enable_chunking": True,
+                                            "queue_key": None})], (task, asked)
 
 
 def test_sheets_past_the_overview_say_how_to_read_them(tmp_path):
@@ -619,7 +669,7 @@ def test_sheets_past_the_overview_say_how_to_read_them(tmp_path):
         wb.create_sheet(f"S{k}")["A1"] = k
     text = _read_file(_write(tmp_path, saved(wb)))
     assert '21. "S21" A1:A1 (not shown)' in text
-    assert text.splitlines()[-1] == ('[Sheets marked not shown are read one at a time. '
+    assert text.splitlines()[-1] == ('[Worksheets marked not shown are read one at a time. '
                                      'Continue with sheet="S21", start_line=1.]')
     assert len(text) <= _BUDGET
 
@@ -748,7 +798,7 @@ _WEIRD = ["|", "\\", "\n", "\r", "\r\n", "\x00", "\x01", "\x0b", "\x0c", "\x1c",
           "{sheet}", "\U0001F600", "\u8868", "\xa0", "\t"]
 _PLAIN = "abcxyz0123 .,-="
 _PREFIXES = re.compile(r"(?:\d+ \| |Numbers are |Sheets \(|Notes: |--- |Frozen |Merged |"
-                       r"Hidden |row \| |\[Rows |\[Sheets marked not shown )")
+                       r"Hidden |row \| |\[Rows |\[Worksheets marked not shown )")
 
 
 _ALPHABET = _WEIRD + list(_PLAIN)

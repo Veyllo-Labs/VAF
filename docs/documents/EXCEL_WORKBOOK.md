@@ -263,9 +263,9 @@ The file is opened from its bytes, never from its path: openpyxl's errors then n
 ### The pre-filter
 
 Before openpyxl loads anything, in this order, the first three steps in the VAF process
-(the first by the file's size before the request waits in the queue, then by the bytes
-read inside its lease) and the rest in the worker. The pre-filter gives cheap, clear refusals with words of their
-own; it is not the guarantee, the worker's limits are:
+(the first by the file's size before the request waits in the queue, then by the bytes read
+inside its lease) and the rest in the worker. The pre-filter gives cheap, clear refusals
+with words of their own; it is not the guarantee, the worker's limits are:
 
 1. At most `OFFICE_OPEN_MAX_BYTES` (100 MB) are read; a larger file is refused.
 2. An OLE2 container (`D0 CF 11 E0 A1 B1 1A E1`) is named: a password-protected workbook
@@ -979,33 +979,34 @@ row | A | B | C | D | E | F
 every visible worksheet in workbook order, at most 20; hidden and very hidden sheets
 ("hidden, shown when named"), chartsheets and the sheets past the twentieth ("not shown")
 are in the sheet list only, and when a visible worksheet is left out the text ends with a
-line saying they are read one at a time, with the caller's hint for the first of them.
-Otherwise one
-sheet (a name, an index from 0, or None for the active sheet, as in `read_workbook`), from
-`first_row` to `last_row`; a hidden sheet is shown when it is named. Up to 200 columns (`GR`)
-are shown; a sheet header names the columns past them. Before a sheet's rows come its frozen
-rows, the merges that touch its window (ten at most), its hidden columns (twenty at most)
-and the model's sheet warnings as sentences; the workbook's warnings are the `Notes:` line.
+line saying worksheets marked not shown are read one at a time, with the caller's hint for
+the first of them. Otherwise one sheet (a name, an index from 0, or None for the active
+sheet, as in `read_workbook`), from `first_row` to `last_row`; a hidden sheet is shown when
+it is named. Up to 200 columns (`GR`) are shown; a sheet header names the columns past
+them. Before a sheet's rows come its frozen rows, the merges that touch its window (ten at
+most), its hidden columns (twenty at most) and the model's sheet warnings as sentences; the
+workbook's warnings are the `Notes:` line.
 
 **The layout, line by line.** A row line is `<row> | <cell> | <cell> ...` over the sheet's
 columns from A; trailing empty cells are dropped and a row with no non-empty cell is
 skipped, so row numbers keep gaps visible. A cell is its display, then ` [=formula]`, then
 ` [<ISO 8601>]` for a date or time (a trailing `T00:00:00` dropped). The ISO value is there
 because a file's own `mm/dd/yyyy` stays month-first in every locale; only the value settles
-which date it is. A formula whose file cached no value is the formula alone, and the sheet's
-notes say so. Inside a cell `\` becomes `\\`, `|` becomes `\|` and every line break
+which date it is. A formula whose file cached no value is the formula alone, and the
+sheet's notes say so. Inside a cell `\` becomes `\\`, `|` becomes `\|` and every line break
 (CR LF, LF, CR and the Unicode line, paragraph and next-line breaks) becomes `\n`, in that
 order; every other control character but TAB is dropped, and a cell is cut at 2,000
 characters with `...[+N chars]`. A long cell is cleaned a piece at a time from its start
 until 2,000 characters are there, and never past its first 8,000 characters, whatever
 cleaning kept of them: a cell of 32,000 C1 control characters (which XML allows) cleans to
-nothing, and 50,000 such cells scanned whole cost 212 s. So N counts two things: the cleaned
-characters of the scanned start past the 2,000 shown, and every character after the scanned
-start as the file stores it (unscanned, so control characters among them included).
-Cleaning is one `str.translate` pass, not a regex removing one match at a time. A sheet name is always a JSON string (C1 controls and the
-Unicode separators escaped too), cut past 110 characters with the length it had. So no cell
-and no sheet name can start a line of its own: every line opens with one of the fixed
-prefixes, and splitting a row line on its unescaped bars gives the cells back.
+nothing, and 50,000 such cells scanned whole cost 212 s. So N counts two things: the
+cleaned characters of the scanned start past the 2,000 shown, and every character after the
+scanned start as the file stores it (unscanned, so control characters among them included).
+Cleaning is one `str.translate` pass, not a regex removing one match at a time. A sheet
+name is always a JSON string (C1 controls and the Unicode separators escaped too), cut past
+110 characters with the length it had. So no cell and no sheet name can start a line of its
+own: every line opens with one of the fixed prefixes, and splitting a row line on its
+unescaped bars gives the cells back.
 
 **The budget.** The text never exceeds `max_chars`, header and notes included. Rows are
 added while they fit, with room kept for the closing line that names the rows left out
@@ -1034,8 +1035,10 @@ of one `read_workbook` window (8.4 MB of JSON at the cap, inside the worker). Of
 rows are read until either their text passes `max_chars` or the characters scanned for them
 pass four times `max_chars`, a row that cleaned to nothing counted too: no more of them can
 be shown, and the row after the last one read is the continuation, so a page always moves
-on. Escaping all 50,000 cells of a window of long cells was 30 s of CPU, of a window of
-control characters 212 s.
+on. A page that read rows without text says where they end: its header names the rows read
+("rows 1-3 of 400, ...: no text in these rows"), and the next line the rows after them.
+Escaping all 50,000 cells of a window of long cells was 30 s of CPU, of a window of control
+characters 212 s.
 
 **Paging, and its cost.** A page is asked for by its arguments, `sheet` and `first_row`
 (and `last_row`); there is no page token, because the arguments are the whole state. Every

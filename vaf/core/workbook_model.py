@@ -52,7 +52,7 @@ from vaf.core.excel_numfmt import (DEFAULT_PALETTE, builtin_format, format_value
 from vaf.core.office_package import (OFFICE_OPEN_MAX_BYTES, XLSX_MAX_CELLS,
                                      XLSX_MAX_UNPACKED_BYTES, OfficeFileUnreadable,
                                      _checked_package, _import_openpyxl, _load_workbook,
-                                     _package_bytes, _refuse_ole2)
+                                     _package_reader)
 
 __all__ = ["CellModel", "CellStyle", "ColumnInfo", "MergedRange", "RowInfo", "SheetInfo",
            "SheetWindow", "WINDOW_MAX_CELLS", "WINDOW_MAX_COLS", "WINDOW_MAX_ROWS",
@@ -433,15 +433,14 @@ def read_workbook(path, *, sheet=None, first_row: int = 1, first_col: int = 1,
     `open_workbook` raises (ImportError naming ``vaf[docs]``, OfficeFileUnreadable,
     `vaf.QueueBusy`, RuntimeError when the worker cannot start, the OSError of reading)."""
     _import_openpyxl()
-    data = _package_bytes(path, max_bytes).getvalue()
-    _refuse_ole2(data)
+    read = _package_reader(path, max_bytes)
     request = {"sheet": sheet, "first_row": first_row, "first_col": first_col,
                "max_rows": max_rows, "max_cols": max_cols, "locale": locale}
     from vaf.core import workbook_pool
     if not workbook_pool.isolated():
-        return _read_workbook_local(data, request, max_unpacked_bytes, max_cells)
+        return _read_workbook_local(read(), request, max_unpacked_bytes, max_cells)
     return _model_from_dict(workbook_pool.read_model(
-        data, request, max_unpacked_bytes=max_unpacked_bytes, max_cells=max_cells,
+        read, request, max_unpacked_bytes=max_unpacked_bytes, max_cells=max_cells,
         queue_key=queue_key))
 
 
@@ -1305,19 +1304,20 @@ def workbook_text(path, *, sheet=None, first_row: int = 1, last_row: Optional[in
     with a note saying so. Raises KeyError for a sheet the workbook does not have, and what
     `read_workbook` raises."""
     _import_openpyxl()
-    data = _package_bytes(path, max_bytes).getvalue()
-    _refuse_ole2(data)
+    read = _package_reader(path, max_bytes)
     request = _text_request(sheet, first_row, last_row, max_chars, locale, more_hint)
     from vaf.core import workbook_pool
     try:
         if not workbook_pool.isolated():
-            return _workbook_text_local(data, request, max_unpacked_bytes, max_cells)
-        return workbook_pool.read_text(data, request, max_unpacked_bytes=max_unpacked_bytes,
+            return _workbook_text_local(read(), request, max_unpacked_bytes, max_cells)
+        return workbook_pool.read_text(read, request, max_unpacked_bytes=max_unpacked_bytes,
                                        max_cells=max_cells, queue_key=queue_key)
     except OfficeFileUnreadable as e:
         if e.reason != "too_many_cells":
             raise
-    return _workbook_text_stream(data, request, max_unpacked_bytes=max_unpacked_bytes,
+    # The stream takes a lease of its own and reads the file again inside it: no copy is
+    # held while it waits.
+    return _workbook_text_stream(read, request, max_unpacked_bytes=max_unpacked_bytes,
                                  max_cells=max_cells, queue_key=queue_key)
 
 
@@ -1397,7 +1397,7 @@ def _workbook_text_local(data: bytes, request: dict, max_unpacked_bytes: int,
         wb.close()
 
 
-def _workbook_text_stream(data: bytes, request: dict, *, max_unpacked_bytes: int,
+def _workbook_text_stream(read, request: dict, *, max_unpacked_bytes: int,
                           max_cells: int, queue_key) -> str:
     """The text of a workbook over the cell cap of formatted reading, read streamed (as the
     file readers read every workbook before this text existed): values without their number
@@ -1410,7 +1410,7 @@ def _workbook_text_stream(data: bytes, request: dict, *, max_unpacked_bytes: int
     first_row, last_row = request["first_row"], request["last_row"]
     overview = _overview(request)
     locale_key, known = resolve_locale(request["locale"])
-    book = _open_package(data, "stream", max_unpacked_bytes=max_unpacked_bytes,
+    book = _open_package(read, "stream", max_unpacked_bytes=max_unpacked_bytes,
                          max_cells=max_cells, queue_key=queue_key)
     try:
         sheetnames = list(book.sheetnames)
@@ -1530,17 +1530,17 @@ def loss_reasons(path, *, max_sheets: int, max_rows: int, max_cols: int,
     needs runs in the worker, which answers only the codes, so no openpyxl runs in this
     process for it. Raises what `read_workbook` raises."""
     _import_openpyxl()
-    data = _package_bytes(path, max_bytes).getvalue()
-    _refuse_ole2(data)
+    read = _package_reader(path, max_bytes)
     limits = {"max_sheets": int(max_sheets), "max_rows": int(max_rows),
               "max_cols": int(max_cols)}
     from vaf.core import workbook_pool
     if not workbook_pool.isolated():
+        data = read()
         names = _checked_package(data, "read", max_unpacked_bytes, max_cells)
         wb = _load_workbook(_import_openpyxl(), data, "read", names)
         try:
             return _html_loss_reasons(wb, **limits)
         finally:
             wb.close()
-    return workbook_pool.loss_reasons(data, limits, max_unpacked_bytes=max_unpacked_bytes,
+    return workbook_pool.loss_reasons(read, limits, max_unpacked_bytes=max_unpacked_bytes,
                                       max_cells=max_cells, queue_key=queue_key)

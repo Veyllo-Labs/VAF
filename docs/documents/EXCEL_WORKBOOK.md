@@ -43,11 +43,26 @@ namespace); only a process boundary bounds the classes nobody has found yet.
 | Step | VAF process | Worker |
 |---|---|---|
 | mode check (`ValueError`), openpyxl `ImportError` naming `vaf[docs]` | yes, before the file is touched | |
-| read at most `max_bytes` from the path; its `OSError` is the caller's | yes: the path never leaves the process | gets the bytes only |
+| the file's size from `stat` (over `max_bytes` refused at once) and the `OSError` of a missing or unreadable path, the caller's | yes, before the queue | |
+| admission in the `workbook` queue | yes, before the bytes are read | |
+| read at most `max_bytes` from the path, inside the lease | yes: the path never leaves the process | gets the bytes only |
 | OLE2 signature (`.xls`, a password-protected workbook) | yes: one compare and one search | |
 | the zip, the unpacked checks, the inspection, openpyxl's discovery (the pre-filter) | no | yes, first |
 | openpyxl's load, the model, the cached-value pass, the streamed rows | only the final `read` / `edit` load, see below | yes |
-| admission, queue, deadline, watchdog, kill, refusal mapping | yes | |
+| deadline, watchdog, kill, refusal mapping | yes | |
+
+**The lease comes before the read.** A request takes its admission first and reads the
+file's bytes only once it holds it (`office_package._package_reader`, called by the pool
+inside the lease), for every way in: `read_workbook`, `workbook_text`, `open_workbook` in
+every mode and the loss report. Read first, a request kept its copy of up to 100 MB while
+it waited for up to 15 s, and one refused as busy had read the whole file for nothing:
+measured, of ten parallel pages from one account five were refused as busy in 0.1 s, each
+after reading the whole file, and memory admission does not count such copies (only the
+server's thread pool, about twenty, bounded them). Before the queue only the cheap checks
+run: the size from `stat`, which refuses a file over `max_bytes` at once (the read enforces
+the bound again, since the size can change in between), and the `OSError` of a missing
+path. `workbook_text`'s streamed fallback takes a lease of its own and reads the file again
+inside it.
 
 **Per mode.**
 - `read_workbook` runs entirely in the worker. Its model comes back as one JSON frame (at
@@ -235,7 +250,8 @@ The file is opened from its bytes, never from its path: openpyxl's errors then n
 ### The pre-filter
 
 Before openpyxl loads anything, in this order, the first three steps in the VAF process
-and the rest in the worker. The pre-filter gives cheap, clear refusals with words of their
+(the first by the file's size before the request waits in the queue, then by the bytes
+read inside its lease) and the rest in the worker. The pre-filter gives cheap, clear refusals with words of their
 own; it is not the guarantee, the worker's limits are:
 
 1. At most `OFFICE_OPEN_MAX_BYTES` (100 MB) are read; a larger file is refused.

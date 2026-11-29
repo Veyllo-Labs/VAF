@@ -219,6 +219,11 @@ class OfficeFileUnreadable(ValueError):
         self.reason = reason if reason in self.REASONS else "invalid"
 
 
+def _file_too_large(max_bytes: int) -> OfficeFileUnreadable:
+    return OfficeFileUnreadable(
+        f"too large to open here (over {max_bytes // (1024 * 1024)} MB)", "too_large")
+
+
 def _package_bytes(path, max_bytes: int) -> io.BytesIO:
     # Read once, up to one byte past the bound: a size asked before the read could change
     # before it. An OSError (missing, no permission) is the caller's to answer, through
@@ -226,9 +231,28 @@ def _package_bytes(path, max_bytes: int) -> io.BytesIO:
     with open(Path(path), "rb") as fh:
         data = fh.read(max_bytes + 1)
     if len(data) > max_bytes:
-        raise OfficeFileUnreadable(
-            f"too large to open here (over {max_bytes // (1024 * 1024)} MB)", "too_large")
+        raise _file_too_large(max_bytes)
     return io.BytesIO(data)
+
+
+def _package_reader(path, max_bytes: int):
+    """The read of a workbook's bytes, deferred until its load is admitted: the
+    ``workbook`` queue takes its lease first and calls the reader inside it, so a request
+    that waits, or is refused as busy, holds no copy of the file (up to 100 MB each, which
+    memory admission does not count). Now, before any wait, only the cheap checks: the file's
+    size from ``stat`` (over ``max_bytes`` is refused at once; the read enforces the bound
+    again, since the size can change in between) and the OSError of a missing or unreadable
+    path, so neither waits in the queue for nothing. The reader returns the bytes past the
+    OLE2 check."""
+    if Path(path).stat().st_size > max_bytes:
+        raise _file_too_large(max_bytes)
+
+    def read() -> bytes:
+        data = _package_bytes(path, max_bytes).getvalue()
+        _refuse_ole2(data)
+        return data
+
+    return read
 
 
 def _open(path, max_bytes: int, label: str, opener, not_found):
@@ -924,31 +948,38 @@ def open_workbook(path, *, mode: str = "read", max_bytes: int = OFFICE_OPEN_MAX_
     `vaf.describe_error`)."""
     _check_mode(mode)
     _import_openpyxl()
-    data = _package_bytes(path, max_bytes).getvalue()
-    _refuse_ole2(data)
-    return _open_package(data, mode, max_unpacked_bytes=max_unpacked_bytes,
-                         max_cells=max_cells, queue_key=queue_key)
+    return _open_package(_package_reader(path, max_bytes), mode,
+                         max_unpacked_bytes=max_unpacked_bytes, max_cells=max_cells,
+                         queue_key=queue_key)
 
 
-def _open_package(data: bytes, mode: str, *, max_unpacked_bytes: int, max_cells: int,
+def _open_package(read, mode: str, *, max_unpacked_bytes: int, max_cells: int,
                   queue_key=None):
-    """`open_workbook` on package bytes already read and past the OLE2 check: for a caller
-    that holds the bytes already (`workbook_text` falling back to ``stream``), so the file is
-    not read twice."""
+    """`open_workbook` on a `_package_reader`, which the worker pool calls once the load is
+    admitted (`workbook_text` falls back to ``stream`` through here with the reader it
+    already holds)."""
     _check_mode(mode)
     openpyxl = _import_openpyxl()
     from vaf.core import workbook_pool
     if not workbook_pool.isolated():
+        data = read()
         names = _checked_package(data, mode, max_unpacked_bytes, max_cells)
         return _load_workbook(openpyxl, data, mode, names)
     if mode == "stream":
-        return workbook_pool.open_stream(data, max_unpacked_bytes=max_unpacked_bytes,
+        return workbook_pool.open_stream(read, max_unpacked_bytes=max_unpacked_bytes,
                                          queue_key=queue_key)
+    held: dict = {}
+
+    def read_held() -> bytes:
+        held["data"] = read()
+        return held["data"]
 
     def load(vba: bool):
         # The same bytes and the same arguments the worker's load survived; its answer says
         # whether the package holds the macro part, so the inspection is not run here.
-        return _load_workbook(openpyxl, data, mode, ("xl/vbaProject.bin",) if vba else ())
+        return _load_workbook(openpyxl, held["data"], mode,
+                              ("xl/vbaProject.bin",) if vba else ())
 
-    return workbook_pool.probe_then(data, mode, load, max_unpacked_bytes=max_unpacked_bytes,
+    return workbook_pool.probe_then(read_held, mode, load,
+                                    max_unpacked_bytes=max_unpacked_bytes,
                                     max_cells=max_cells, queue_key=queue_key)

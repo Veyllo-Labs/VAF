@@ -1184,7 +1184,9 @@ the load waits for in the `workbook` queue (`vaf.resource_queue`, see "Sharing a
 resource fairly"). Workers run side by side as free memory allows; at capacity a caller
 waits in fair order across keys, and after 15 s it gets `vaf.QueueBusy` ("workbook is busy:
 no free slot after waiting ..., try again shortly"); when 12 already wait, or 3 of this
-person's do, it gets it at once. No key is the local admin's bucket, so a lane that serves
+person's do, it gets it at once. The file is read only once the load is admitted, so a
+waiting or refused call holds no copy of it; its size and a missing path are checked
+before it waits, and answered at once. No key is the local admin's bucket, so a lane that serves
 many people must pass each one's scope. Fairness is among those waiting: one person may hold
 every running slot. A slot is held for the worker's whole life and more: its start (bounded by the timeout of its own), each request (each bounded by the timeout, 60 s), and for `read` and `edit` the load repeated in the VAF process afterwards, which no timeout bounds. A stream holds its slot until it is closed, each request bounded by the timeout and its worker by four times that in CPU, so a caller that keeps asking keeps the slot longer than one timeout. Do not register a queue named `workbook`
 yourself.

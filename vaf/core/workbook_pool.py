@@ -11,9 +11,11 @@ gives cheap, clear refusals and is no longer the guarantee.
 
 What runs where:
 
-- In this process: the mode check, the openpyxl ``ImportError``, reading at most
-  ``max_bytes`` of the file (the path never leaves this process), the OLE2 check, the
-  admission, the deadline, the watchdog, the kill and the mapping of a refusal.
+- In this process: the mode check, the openpyxl ``ImportError``, the file's size, the
+  admission, then reading at most ``max_bytes`` of the file (the path never leaves this
+  process) and the OLE2 check, the deadline, the watchdog, the kill and the mapping of a
+  refusal. The bytes are read only once the lease is held: a request that waits, or is
+  refused as busy, holds no copy of the file.
 - In the worker (vaf/core/workbook_worker.py): the zip, the unpacked checks, the
   inspection, openpyxl's discovery and load, the model, the cached-value pass and every
   row a stream gives.
@@ -633,7 +635,14 @@ def _start(settings: dict, cpu_s: float) -> _Worker:
 
 # ---- the three ways in -----------------------------------------------------------------------
 
-def probe_then(data: bytes, mode: str, load: Callable[[bool], object], *,
+def _package(source) -> bytes:
+    """The package bytes of a request: ``source`` itself, or what the reader
+    (`office_package._package_reader`) returns. Called only once the lease is held, so a
+    request that waits or is refused as busy has read nothing of the file."""
+    return source() if callable(source) else source
+
+
+def probe_then(source, mode: str, load: Callable[[bool], object], *,
                max_unpacked_bytes: int, max_cells: int, queue_key=None):
     """``read`` and ``edit``: the worker makes the load under the limits, then ``load(vba)``
     makes it here, inside the same admission. NAMED BOUNDARY: the worker's load is capped,
@@ -643,6 +652,7 @@ def probe_then(data: bytes, mode: str, load: Callable[[bool], object], *,
     lease = _queue().lease(queue_key, deadline_s=WORKBOOK_WAIT_S)
     try:
         settings = _admitted(lease)
+        data = _package(source)
         worker = _start(settings, settings["timeout_s"])
         try:
             answer = worker.ask(_header("probe", settings, data, settings["timeout_s"],
@@ -658,7 +668,7 @@ def probe_then(data: bytes, mode: str, load: Callable[[bool], object], *,
         lease.release()
 
 
-def _one_request(op: str, data: bytes, request: dict, frame_limit: int,
+def _one_request(op: str, source, request: dict, frame_limit: int,
                  accept: Callable[[dict, "_Worker"], object], *, max_unpacked_bytes: int,
                  max_cells: int, queue_key=None):
     """One worker, one request of ``op`` on ``data``, inside one admission: what ``accept``
@@ -667,6 +677,7 @@ def _one_request(op: str, data: bytes, request: dict, frame_limit: int,
     lease = _queue().lease(queue_key, deadline_s=WORKBOOK_WAIT_S)
     try:
         settings = _admitted(lease)
+        data = _package(source)
         worker = _start(settings, settings["timeout_s"])
         try:
             answer = worker.ask(_header(op, settings, data, settings["timeout_s"],
@@ -682,7 +693,7 @@ def _one_request(op: str, data: bytes, request: dict, frame_limit: int,
         lease.release()
 
 
-def read_model(data: bytes, request: dict, *, max_unpacked_bytes: int, max_cells: int,
+def read_model(source, request: dict, *, max_unpacked_bytes: int, max_cells: int,
                queue_key=None) -> dict:
     """`read_workbook` in the worker: the model's dictionary as the worker answered it. An
     unknown sheet raises KeyError."""
@@ -691,12 +702,12 @@ def read_model(data: bytes, request: dict, *, max_unpacked_bytes: int, max_cells
             raise worker.out_of_protocol()
         return answer["model"]
 
-    return _one_request("model", data, request, MODEL_FRAME_MAX, accept,
+    return _one_request("model", source, request, MODEL_FRAME_MAX, accept,
                         max_unpacked_bytes=max_unpacked_bytes, max_cells=max_cells,
                         queue_key=queue_key)
 
 
-def read_text(data: bytes, request: dict, *, max_unpacked_bytes: int, max_cells: int,
+def read_text(source, request: dict, *, max_unpacked_bytes: int, max_cells: int,
               queue_key=None) -> str:
     """`workbook_text` in the worker: the text it answered, which must be one string of at
     most the request's ``max_chars`` (200,000 at most, so one ordinary frame holds it). An
@@ -709,18 +720,19 @@ def read_text(data: bytes, request: dict, *, max_unpacked_bytes: int, max_cells:
             raise worker.out_of_protocol()
         return text
 
-    return _one_request("text", data, request, FRAME_MAX, accept,
+    return _one_request("text", source, request, FRAME_MAX, accept,
                         max_unpacked_bytes=max_unpacked_bytes, max_cells=max_cells,
                         queue_key=queue_key)
 
 
-def open_stream(data: bytes, *, max_unpacked_bytes: int, queue_key=None) -> "WorkbookStream":
+def open_stream(source, *, max_unpacked_bytes: int, queue_key=None) -> "WorkbookStream":
     """``stream``: a `WorkbookStream` served by a worker that holds one admission until the
     stream is closed."""
     from vaf.core.office_package import XLSX_MAX_CELLS
     lease = _queue().lease(queue_key, deadline_s=WORKBOOK_WAIT_S)
     try:
         settings = _admitted(lease)
+        data = _package(source)
         cpu_s = settings["timeout_s"] * STREAM_CPU_FACTOR
         worker = _start(settings, cpu_s)
     except BaseException:
@@ -743,7 +755,7 @@ def open_stream(data: bytes, *, max_unpacked_bytes: int, queue_key=None) -> "Wor
     return WorkbookStream(worker, lease, names)
 
 
-def loss_reasons(data: bytes, limits: dict, *, max_unpacked_bytes: int, max_cells: int,
+def loss_reasons(source, limits: dict, *, max_unpacked_bytes: int, max_cells: int,
                  queue_key=None) -> list:
     """The editor's loss report in the worker: the ``read`` load and the walk over its
     cells run there, and only reason codes come back (vaf/core/workbook_model.py,
@@ -752,6 +764,7 @@ def loss_reasons(data: bytes, limits: dict, *, max_unpacked_bytes: int, max_cell
     lease = _queue().lease(queue_key, deadline_s=WORKBOOK_WAIT_S)
     try:
         settings = _admitted(lease)
+        data = _package(source)
         worker = _start(settings, settings["timeout_s"])
         try:
             answer = worker.ask(_header("loss", settings, data, settings["timeout_s"],

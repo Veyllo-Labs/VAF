@@ -567,6 +567,73 @@ def test_workers_off_runs_in_this_process(tmp_path, monkeypatch):
     assert not isinstance(vaf.open_workbook(target, mode="stream"), WorkbookStream)
 
 
+def _busy_call(target, call):
+    if call == "loss":
+        return workbook_model.loss_reasons(target, max_sheets=5, max_rows=100, max_cols=10)
+    return _open(target, call)
+
+
+@pytest.mark.parametrize("call", ["model", "text", "stream", "read", "edit", "loss"])
+def test_a_busy_request_has_read_nothing_of_the_file(tmp_path, monkeypatch, call):
+    """The lease comes before the read: with the one slot taken by someone else, a request
+    refused as busy has not read the file, so a queue of waiting requests holds no copies of
+    up to 100 MB each, which memory admission does not count. Once the slot is free the same
+    request reads the file exactly once. MUTATION: read the bytes before the lease - red."""
+    monkeypatch.setenv("VAF_WORKBOOK_WORKERS", "1")
+    monkeypatch.setattr(workbook_pool, "WORKBOOK_WAIT_S", 0.2)
+    target = _write(tmp_path, _small())
+    reads = []
+    real = office_package._package_bytes
+
+    def counted(path, max_bytes):
+        reads.append(Path(path).name)
+        return real(path, max_bytes)
+
+    monkeypatch.setattr(office_package, "_package_bytes", counted)
+    held = workbook_pool._queue().lease("scope-other", deadline_s=5)
+    try:
+        with pytest.raises(fair_queue.QueueBusy):
+            _busy_call(target, call)
+        assert reads == []
+    finally:
+        held.release()
+    _busy_call(target, call)
+    assert reads == [target.name]
+    assert _running() == 0
+
+
+def test_the_size_and_the_path_are_checked_before_the_queue(tmp_path, monkeypatch):
+    """A file over max_bytes by its size, and a missing one, are answered at once, without
+    a lease: neither waits in the queue for a read that cannot succeed. MUTATION: drop the
+    size check in _package_reader - red."""
+    leases = []
+    real = workbook_pool._queue
+
+    def queue():
+        q = real()
+
+        class Spy:
+            def lease(self, *args, **kwargs):
+                leases.append(args)
+                return q.lease(*args, **kwargs)
+
+        return Spy()
+
+    monkeypatch.setattr(workbook_pool, "_queue", queue)
+    target = _write(tmp_path, _small())
+    for call in (lambda: vaf.read_workbook(target, max_bytes=1_000),
+                 lambda: vaf.workbook_text(target, max_bytes=1_000),
+                 lambda: vaf.open_workbook(target, mode="stream", max_bytes=1_000)):
+        with pytest.raises(OfficeFileUnreadable) as refused:
+            call()
+        assert refused.value.reason == "too_large"
+    with pytest.raises(FileNotFoundError):
+        vaf.workbook_text(target.with_name("missing.xlsx"))
+    assert leases == []
+    vaf.workbook_text(target)
+    assert len(leases) == 1
+
+
 def test_waiters_take_turns_by_key(monkeypatch, fake_workers):
     """One place: alice holds it, two more of hers wait, then bob: bob goes before her third.
     MUTATION: pass no key from probe_then - red."""

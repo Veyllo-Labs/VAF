@@ -49,7 +49,9 @@ EXPORTED = [
     "UploadVerdict",
     "VoiceTurnEngine",
     "WaitInfo",
+    "WorkbookEdit",
     "WorkbookModel",
+    "WorkbookOperationError",
     "WorkbookStream",
     "WriteRefused",
     "__version__",
@@ -62,6 +64,7 @@ EXPORTED = [
     "derive_peer_id",
     "describe_error",
     "describe_room_entry",
+    "edit_workbook",
     "egress_session",
     "extract_pdf_markdown",
     "fold_room_owners",
@@ -175,6 +178,11 @@ def test_the_workbook_names_are_the_engine_objects_themselves():
     assert vaf.read_workbook is wm.read_workbook
     assert vaf.WorkbookModel is wm.WorkbookModel
     assert vaf.workbook_text is wm.workbook_text
+    import vaf.core.workbook_edit as we  # re-export source named in EMBEDDING.md
+    assert vaf.edit_workbook is we.edit_workbook
+    assert vaf.WorkbookEdit is we.WorkbookEdit
+    assert vaf.WorkbookOperationError is we.WorkbookOperationError
+    assert issubclass(vaf.WorkbookOperationError, ValueError)
     import vaf.core.workbook_pool as wp  # re-export source named in EMBEDDING.md
     assert vaf.WorkbookStream is wp.WorkbookStream
     assert vaf.ReaderUnavailable is wp.ReaderUnavailable

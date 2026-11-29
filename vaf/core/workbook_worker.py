@@ -34,7 +34,9 @@ Then one operation: ``probe`` (the pre-filter and the load a ``read`` or ``edit`
 about to make, answered with whether the package holds a macro part), ``loss`` (what an
 editor's HTML view of the workbook would lose, as reason codes), ``model``
 (`read_workbook`, answered as its JSON), ``text`` (`workbook_text`, answered as its text),
-or ``stream`` (the read-only workbook, kept open to
+``edit`` (`edit_workbook`: the ``edit`` load, the operations, the save and the readback,
+answered as its fields and then the saved workbook as one raw frame, or as the failed
+operation), or ``stream`` (the read-only workbook, kept open to
 answer requests for dimensions and batches of rows until it is closed or a request does not
 come within the timeout). One load per process: a process never serves a second workbook.
 
@@ -52,8 +54,8 @@ value and type; a string never becomes a tagged object, whatever it looks like.
 
 Imports at module level are the standard library only; the reader's modules are imported in
 `main`. The process imports, of VAF, exactly this module, ``office_package``,
-``workbook_model``, ``excel_numfmt`` and ``docx_native_model``: no config, no log helper,
-nothing that reads the home folder.
+``workbook_model``, ``workbook_edit``, ``excel_numfmt`` and ``docx_native_model``: no config,
+no log helper, nothing that reads the home folder.
 """
 from __future__ import annotations
 
@@ -366,7 +368,7 @@ def main() -> None:
     out = os.fdopen(out_fd, "wb")
     inp = sys.stdin.buffer
     try:
-        from vaf.core import office_package, workbook_model  # noqa: F401
+        from vaf.core import office_package, workbook_edit, workbook_model  # noqa: F401
         import openpyxl
         import openpyxl.xml
     except BaseException:
@@ -442,6 +444,17 @@ def _run(header: dict, data: bytes, out, inp, clock) -> dict:
                 f"too large to open here (its model is over {MODEL_FRAME_MAX >> 20} MB)",
                 "too_large")
         return encoded
+    if op == "edit":
+        from vaf.core.workbook_edit import WorkbookOperationError, _edit_local
+        try:
+            answer, saved = _edit_local(data, header["request"], unpacked, cells)
+        except WorkbookOperationError as e:
+            return {"error": "operation", "index": e.index, "op": e.op,
+                    "message": str(e)[:300]}
+        del data
+        # The fields first, then the workbook itself as one raw frame (written by main).
+        write_frame(out, {"edited": answer})
+        return saved
     if op == "text":
         from vaf.core.workbook_model import _workbook_text_local
         try:

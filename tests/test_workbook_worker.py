@@ -93,13 +93,20 @@ def _running() -> int:
     return 0 if queue is None else queue.metrics()["running"]
 
 
+# One edit operation, the same for every file: the load, the save and the readback run.
+_EDIT_OPS = [{"op": "set_values", "start": "A1", "values": [["edited"]]}]
+
+
 def _open(path, mode, keep=True, **kwargs):
-    """One load in ``mode`` (``model`` is `read_workbook`, ``text`` is `workbook_text`), a
-    stream read to its end (its rows kept, or only counted with ``keep=False``)."""
+    """One load in ``mode`` (``model`` is `read_workbook`, ``text`` is `workbook_text`,
+    ``edit_op`` is `edit_workbook`), a stream read to its end (its rows kept, or only counted
+    with ``keep=False``)."""
     if mode == "model":
         return vaf.read_workbook(path, **kwargs)
     if mode == "text":
         return vaf.workbook_text(path, **kwargs)
+    if mode == "edit_op":
+        return vaf.edit_workbook(path, _EDIT_OPS, **kwargs)
     book = vaf.open_workbook(path, mode=mode, **kwargs)
     if mode == "stream":
         # closing(): with the worker off this is openpyxl's own read-only workbook, which has
@@ -134,7 +141,7 @@ def _in_time(call, seconds: float):
 
 # ---- AC 1: nothing parses in the server --------------------------------------------------------
 
-@pytest.mark.parametrize("mode", ["stream", "read", "edit", "model", "text"])
+@pytest.mark.parametrize("mode", ["stream", "read", "edit", "model", "text", "edit_op"])
 def test_nothing_parses_in_the_server(tmp_path, monkeypatch, mode):
     """With workers on, this process runs no zip over the package, no inspection and no
     openpyxl load for ``stream`` and the model; for ``read`` and ``edit`` exactly one load,
@@ -234,7 +241,8 @@ def test_the_worker_imports_only_the_reader(tmp_path, monkeypatch):
     vaf.open_workbook(_write(tmp_path, _small()), mode="read")
     assert set(seen[0]["modules"]) == {
         "vaf", "vaf.version", "vaf.core", "vaf.core.workbook_worker", "vaf.core.office_package",
-        "vaf.core.workbook_model", "vaf.core.excel_numfmt", "vaf.core.docx_native_model"}
+        "vaf.core.workbook_model", "vaf.core.workbook_edit", "vaf.core.excel_numfmt",
+        "vaf.core.docx_native_model"}
     assert seen[0]["isolated"] is True
 
 
@@ -306,7 +314,7 @@ class _Rss:
         return self.peak - self.base
 
 
-@pytest.mark.parametrize("mode", ["read", "edit", "stream", "model", "text"])
+@pytest.mark.parametrize("mode", ["read", "edit", "stream", "model", "text", "edit_op"])
 @pytest.mark.parametrize("bomb", ["honest", "foreign_rows", "content_types"])
 def test_a_bomb_dies_in_the_worker_and_the_server_stays_flat(tmp_path, monkeypatch, bombs,
                                                               bomb, mode):
@@ -334,12 +342,14 @@ def test_a_bomb_dies_in_the_worker_and_the_server_stays_flat(tmp_path, monkeypat
 
 # ---- AC 4: a kill is reported, not hung -------------------------------------------------------
 
-def test_a_slow_load_is_cut_at_the_timeout(monkeypatch, bombs):
+@pytest.mark.parametrize("mode", ["read", "edit_op"])
+def test_a_slow_load_is_cut_at_the_timeout(monkeypatch, bombs, mode):
     """A request over the timeout (1 s here) is refused for time within the timeout and two
-    seconds, and nothing of the worker is left."""
+    seconds, and nothing of the worker is left; an edit (load, operations, save, readback)
+    is one such request."""
     monkeypatch.setenv("VAF_WORKBOOK_WORKER_TIMEOUT_S", "1")
     workers = _Workers(monkeypatch)
-    out = _in_time(lambda: vaf.open_workbook(bombs["honest"], mode="read"), 10)
+    out = _in_time(lambda: _open(bombs["honest"], mode), 10)
     assert isinstance(out.get("error"), OfficeFileUnreadable), out
     assert str(out["error"]) == "too large to open here (it takes longer than 1 s to read)"
     assert out["seconds"] < 3.0
@@ -573,7 +583,7 @@ def _busy_call(target, call):
     return _open(target, call)
 
 
-@pytest.mark.parametrize("call", ["model", "text", "stream", "read", "edit", "loss"])
+@pytest.mark.parametrize("call", ["model", "text", "stream", "read", "edit", "loss", "edit_op"])
 def test_a_busy_request_has_read_nothing_of_the_file(tmp_path, monkeypatch, call):
     """The lease comes before the read: with the one slot taken by someone else, a request
     refused as busy has not read the file, so a queue of waiting requests holds no copies of

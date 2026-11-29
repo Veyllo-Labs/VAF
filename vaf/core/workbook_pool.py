@@ -20,8 +20,12 @@ What runs where:
   inspection, openpyxl's discovery and load, the model, the cached-value pass and every
   row a stream gives.
 - ``read_workbook`` runs entirely in the worker and its model comes back as JSON, checked
-  field by field; ``workbook_text`` runs there too and only its text comes back. ``stream`` is a `WorkbookStream` whose rows come from the worker in
-  batches. ``read`` and ``edit`` return a live openpyxl workbook, which cannot cross a
+  field by field; ``workbook_text`` runs there too and only its text comes back.
+  ``edit_workbook`` runs there whole (the ``edit`` load, the operations, the save and the
+  readback, one request): its fields come back checked field by field and the saved
+  workbook as one raw frame of at most ``max_bytes``, so this process holds the input and
+  the output bytes and parses neither. ``stream`` is a `WorkbookStream` whose rows come from
+  the worker in batches. ``read`` and ``edit`` return a live openpyxl workbook, which cannot cross a
   process boundary: the worker makes the very load first under the limits (same code, same
   bytes, same arguments, measured the same to within 1 %), and only once it survived is
   that load made here, the inspection skipped. That costs about 60 % more time (the
@@ -96,8 +100,8 @@ from vaf.core.workbook_worker import (FRAME_MAX, IDLE_EXIT, MODEL_FRAME_MAX, ROW
 
 __all__ = ["DEFAULT_MIN_FREE_MB", "DEFAULT_WORKERS", "DEFAULT_WORKER_MEMORY_MB",
            "DEFAULT_WORKER_TIMEOUT_S", "ReaderUnavailable", "WORKBOOK_WAIT_S", "WorkbookStream",
-           "isolated", "loss_reasons", "open_stream", "probe_then", "read_model",
-           "read_text"]
+           "edit_package", "isolated", "loss_reasons", "open_stream", "probe_then",
+           "read_model", "read_text"]
 
 # The defaults live here as well as in Config.DEFAULTS, for an embedder without a config
 # file; a guard test pins the two copies together.
@@ -552,6 +556,22 @@ class _Worker:
             raise self._refused(message)
         return message
 
+    def raw_frame(self, limit: int) -> bytes:
+        """The next frame's raw bytes (the saved workbook of an ``edit``), under a deadline
+        of its own: a frame over ``limit`` is out of protocol, a worker that ended answers
+        as its end says."""
+        self._arm()
+        try:
+            try:
+                return read_frame(self.proc.stdout, limit)
+            except (ReaderGone, OSError, ValueError):
+                raise self._ended() from None
+            except ProtocolError:
+                self.kill("protocol")
+                raise ReaderUnavailable(_OUT_OF_PROTOCOL) from None
+        finally:
+            self._disarm()
+
     def out_of_protocol(self) -> RuntimeError:
         self.kill("protocol")
         return ReaderUnavailable(_OUT_OF_PROTOCOL)
@@ -670,10 +690,13 @@ def probe_then(source, mode: str, load: Callable[[bool], object], *,
 
 def _one_request(op: str, source, request: dict, frame_limit: int,
                  accept: Callable[[dict, "_Worker"], object], *, max_unpacked_bytes: int,
-                 max_cells: int, queue_key=None):
+                 max_cells: int, queue_key=None,
+                 after: Optional[Callable[["_Worker", object], object]] = None):
     """One worker, one request of ``op`` on ``data``, inside one admission: what ``accept``
     makes of the answer, which it checks (raising ``worker.out_of_protocol()`` for anything
-    else). The worker's ``no_sheet`` answer raises KeyError."""
+    else). The worker's ``no_sheet`` answer raises KeyError. ``after(worker, accepted)``, when
+    given, runs before the worker ends and reads what follows the answer (`raw_frame`); its
+    result is returned instead."""
     lease = _queue().lease(queue_key, deadline_s=WORKBOOK_WAIT_S)
     try:
         settings = _admitted(lease)
@@ -686,7 +709,8 @@ def _one_request(op: str, source, request: dict, frame_limit: int,
             if set(answer) == {"error", "message"} and answer["error"] == "no_sheet":
                 text = answer["message"]
                 raise KeyError(text if _printable(text) else "no such sheet in this workbook")
-            return accept(answer, worker)
+            accepted = accept(answer, worker)
+            return accepted if after is None else after(worker, accepted)
         finally:
             worker.end(grace_s=2.0)
     finally:
@@ -728,6 +752,84 @@ def read_text(source, request: dict, *, max_unpacked_bytes: int, max_cells: int,
     return _one_request("text", source, request, FRAME_MAX, accept,
                         max_unpacked_bytes=max_unpacked_bytes, max_cells=max_cells,
                         queue_key=queue_key)
+
+
+# What an edit's answer may hold, field by field: the worker parsed a hostile file.
+_EDIT_FIELDS = {"sheets", "changes", "formula_cells", "formula_count", "lost", "warnings",
+                "readback", "size", "source_format"}
+_EDIT_LIST_MAX = 1_001
+_EDIT_SHEETS_MAX = 4_096
+_SHEET_NAME_MAX = 1_024
+
+
+def _lines_ok(items, most: int = _EDIT_LIST_MAX) -> bool:
+    return type(items) is list and len(items) <= most and all(_printable(i) for i in items)
+
+
+def _edit_answer_ok(edited, readback_chars: int, max_out: int) -> bool:
+    """The ``edited`` fields exactly as `workbook_edit._edit_local` makes them."""
+    from vaf.core.workbook_edit import LOSS_CODES
+    from vaf.core.workbook_model import TEXT_FRAMING
+    if type(edited) is not dict or set(edited) != _EDIT_FIELDS:
+        return False
+    sheets, readback, size = edited["sheets"], edited["readback"], edited["size"]
+    lost, count = edited["lost"], edited["formula_count"]
+    if not (type(sheets) is list and 0 < len(sheets) <= _EDIT_SHEETS_MAX
+            and all(type(name) is str and 0 < len(name) <= _SHEET_NAME_MAX
+                    for name in sheets)):
+        return False
+    if not (_lines_ok(edited["changes"]) and _lines_ok(edited["formula_cells"])
+            and _lines_ok(edited["warnings"])):
+        return False
+    if not (type(lost) is list and len(lost) <= len(LOSS_CODES)
+            and all(type(code) is str and code in LOSS_CODES for code in lost)):
+        return False
+    if edited["source_format"] not in ("xlsx", "xlsm") or type(edited["source_format"]) is not str:
+        return False
+    if type(count) is not int or count < 0 or type(size) is not int or not 0 < size <= max_out:
+        return False
+    if type(readback) is not str or len(readback) > readback_chars:
+        return False
+    # Empty, or the shape the text renderer makes: the framing line first, no break but "\n".
+    return readback == "" or (readback.startswith(TEXT_FRAMING + "\n")
+                              and readback.splitlines() == readback.split("\n"))
+
+
+def edit_package(source, request: dict, *, max_unpacked_bytes: int, max_cells: int,
+                 queue_key=None) -> tuple:
+    """`edit_workbook` in the worker: (its checked fields, the saved bytes). The fields come
+    as one frame and the workbook as one raw frame of at most ``request["max_out"]`` bytes,
+    whose length must be the ``size`` the fields named; anything else ends the worker and
+    raises `ReaderUnavailable`. A failed operation raises `WorkbookOperationError`."""
+    from vaf.core.workbook_edit import WorkbookOperationError
+    max_out = int(request["max_out"])
+    readback_chars = int(request["readback_chars"] or 0)
+    count = len(request["operations"])
+
+    def accept(answer: dict, worker: _Worker):
+        if set(answer) == {"error", "index", "op", "message"} and answer["error"] == "operation":
+            index, op, text = answer["index"], answer["op"], answer["message"]
+            if not ((index is None or (type(index) is int and 0 <= index < count))
+                    and (op is None or type(op) is str) and _printable(text)):
+                raise worker.out_of_protocol()
+            error = WorkbookOperationError(index, op, "")
+            error.args = (text,)
+            error.reason = text
+            raise error
+        if set(answer) != {"edited"} or not _edit_answer_ok(answer["edited"], readback_chars,
+                                                            max_out):
+            raise worker.out_of_protocol()
+        return answer["edited"]
+
+    def after(worker: _Worker, edited: dict):
+        saved = worker.raw_frame(max_out)
+        if len(saved) != edited["size"]:
+            raise worker.out_of_protocol()
+        return edited, saved
+
+    return _one_request("edit", source, request, FRAME_MAX, accept,
+                        max_unpacked_bytes=max_unpacked_bytes, max_cells=max_cells,
+                        queue_key=queue_key, after=after)
 
 
 def open_stream(source, *, max_unpacked_bytes: int, queue_key=None) -> "WorkbookStream":

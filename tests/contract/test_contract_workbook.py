@@ -218,3 +218,48 @@ def test_the_model_serialises_to_plain_json(tmp_path):
     assert json.loads(json.dumps(payload)) == payload
     assert payload["sheet"]["cells"][0]["formula"] == "=1+1"
     assert [w["code"] for w in payload["warnings"]] == ["no_cached_values"]
+
+
+def test_edit_workbook_signature():
+    """`vaf.edit_workbook(path, operations, *, readback_chars=4000, max_bytes=,
+    max_unpacked_bytes=, max_cells=, queue_key=None)`, every option keyword-only; the result
+    and the error class as EMBEDDING.md names them."""
+    edit = inspect.signature(vaf.edit_workbook).parameters
+    assert list(edit) == ["path", "operations", "readback_chars", "max_bytes",
+                          "max_unpacked_bytes", "max_cells", "queue_key"]
+    assert all(edit[name].kind is inspect.Parameter.KEYWORD_ONLY for name in list(edit)[2:])
+    assert edit["readback_chars"].default == 4_000
+    assert edit["max_bytes"].default == 100 * 1024 * 1024
+    assert edit["max_cells"].default == 500_000
+    assert edit["queue_key"].default is None
+    assert {f.name for f in dataclasses.fields(vaf.WorkbookEdit)} == {
+        "data", "source_revision", "source_format", "sheets", "changes", "formula_cells",
+        "formula_count", "lost", "warnings", "readback"}
+    assert issubclass(vaf.WorkbookOperationError, ValueError)
+    error = vaf.WorkbookOperationError(2, "format", "fill must be a colour like #D9D9D9")
+    assert str(error) == "operation 3 (format): fill must be a colour like #D9D9D9"
+    assert (error.index, error.op) == (2, "format")
+
+
+def test_edit_workbook_writes_no_file_and_names_no_path(tmp_path):
+    """The edit returns the saved bytes and writes nothing; a refused operation's text names
+    no folder; a malformed list is refused before the file is opened."""
+    openpyxl = pytest.importorskip("openpyxl")
+    edit = vaf.edit_workbook(None, [{"op": "set_values", "start": "A1",
+                                     "values": [["Item", "Amount"], ["Rent", 900]]}])
+    assert edit.source_revision is None and edit.sheets == ["Sheet1"]
+    book = openpyxl.load_workbook(io.BytesIO(edit.data))
+    assert book.active["B2"].value == 900
+    target = tmp_path / "home-ab12cd34" / "book.xlsx"
+    target.parent.mkdir()
+    target.write_bytes(edit.data)
+    again = vaf.edit_workbook(target, [{"op": "set_values", "start": "A3",
+                                        "values": [["Food", 250]]}])
+    assert list(target.parent.iterdir()) == [target] and target.read_bytes() == edit.data
+    import hashlib
+    assert again.source_revision == hashlib.sha256(edit.data).hexdigest()
+    with pytest.raises(vaf.WorkbookOperationError) as refused:
+        vaf.edit_workbook(target, [{"op": "format", "range": "A1", "fill": "grey"}])
+    assert str(tmp_path) not in str(refused.value)
+    with pytest.raises(vaf.WorkbookOperationError):
+        vaf.edit_workbook(tmp_path / "missing.xlsx", [])

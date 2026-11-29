@@ -8,6 +8,8 @@ measure, what they refuse, and what they deliberately leave out.
 |---|---|---|
 | The opener, with the package caps | `vaf/core/office_package.py` | `vaf.open_workbook`, `vaf.OfficeFileUnreadable` |
 | The workbook model, and its text for a model | `vaf/core/workbook_model.py` | `vaf.read_workbook`, `vaf.WorkbookModel`, `vaf.workbook_text` |
+| The editor: operations applied in the worker | `vaf/core/workbook_edit.py` | `vaf.edit_workbook`, `vaf.WorkbookEdit`, `vaf.WorkbookOperationError` |
+| The agent's spreadsheet tool | `vaf/tools/spreadsheet.py` | `edit_spreadsheet` (a tool, not a facade name) |
 | The display formatter and colours | `vaf/core/excel_numfmt.py` | internal (see below) |
 | The worker process every load runs in | `vaf/core/workbook_pool.py`, `vaf/core/workbook_worker.py` | `vaf.WorkbookStream` (what `stream` returns), the `workbook` queue |
 
@@ -105,6 +107,10 @@ again inside it.
   stays under the cap costs the server up to the cap (60 rows in a foreign namespace, a
   38 MB file that passed the default cap: +926 MB in the server, 14.3 s). Use `stream` or
   `read_workbook` where the server must stay flat; both keep all parsing in the worker.
+- `edit_workbook` runs entirely in the worker too (its own operation, `edit`): the `edit`
+  load, the operations, the save and the readback are one request, and its fields come back
+  checked field by field, then the saved workbook as one raw frame of at most `max_bytes`
+  whose length must be the size the fields named. See "Editing: `edit_workbook`".
 - The editor's loss report (what saving a workbook from its HTML view would lose, in
   `web_server.py`) runs in the worker as its own operation (`loss`): the `read` load and
   the walk over its cells happen there, and only reason codes come back
@@ -131,7 +137,7 @@ kernel's own core file and is honoured by systemd-coredump (measured: no core af
 change); a host whose `core_pattern` pipes dumps to a handler that ignores the limit can
 still receive one. `PR_SET_DUMPABLE` is not used, because it would make the worker's
 `/proc` entry root's and blind the watchdog. Of
-VAF it imports exactly `office_package`, `workbook_model`, `excel_numfmt`,
+VAF it imports exactly `office_package`, `workbook_model`, `workbook_edit`, `excel_numfmt`,
 `docx_native_model` and itself: no config, no log helper, no home folder. A worker serves
 one load and exits, so nothing of one person's workbook stays in a process that serves the
 next. Measured start: 0.23 to 0.26 s and 50 MB; a round trip for a small file 0.20 to
@@ -1100,6 +1106,216 @@ columns past `GR` (the 200th) are named as not shown and cannot be reached throu
 can find again (`NEXT {row}`) and reads the row from it; a text without its hint shows every
 row asked for.
 
+## Editing: `edit_workbook`
+
+`edit_workbook(path, operations, *, readback_chars=4000, max_bytes, max_unpacked_bytes,
+max_cells, queue_key=None)` applies a list of operations to one load of the workbook at
+`path` (None: a new workbook with one sheet, `Sheet1`), saves once, all or nothing, and
+returns a `WorkbookEdit`; it writes no file, the caller writes `data`. The agent's
+spreadsheet tool (`edit_spreadsheet`, below) and the grid editor edit through it; before it,
+the only edit path a stranger could be pointed at was `open_workbook(mode="edit")`, whose
+load and save run uncapped in the caller's process.
+
+**One worker request.** Load, operations, save and readback are one request of the worker
+(the operation `edit`): one admission in the `workbook` queue, bounded by the memory cap,
+the request timeout and the CPU limit. The server holds only the input and the output bytes
+(each at most `max_bytes`, 100 MB) and parses neither. The list is checked first, in the
+calling process (`check_operations`), so a malformed list starts no worker. A failed
+operation answers `{"error": "operation", "index", "op", "message"}` and raises
+`WorkbookOperationError` ("operation 3 (format): <reason>", a `ValueError` naming no path);
+a save over `max_bytes` is refused as `too_large` ("too large to save here (over 100 MB)").
+Every field of the answer is checked as a worker answer is: the `lost` codes and the format
+against their vocabularies, each line printable and at most 300 characters, at most 1,001
+entries a list, the readback a string of at most `readback_chars` that opens with the
+framing line and breaks lines only at `\n`, and a raw frame whose length is the size named;
+anything else ends the worker as out of protocol. With `workbook_workers` 0 the same body
+(`_edit_local`) runs in-process.
+
+Measured before it existed, in-process with openpyxl 3.1.5 at the lowest priority on four
+cores, one edit (edit-mode load, 100 cells written, 2 rows inserted, save):
+
+| Workbook | Load | Operations | Save | Peak added |
+|---|---|---|---|---|
+| 50 x 5 | 0.01 s | 0.00 s | 0.00 s | 0.1 MB |
+| 10,000 x 10 grid (0.55 MB) | 0.77 s | 0.16 s | 0.58 s | 33 MB |
+| 120,000 LibreOffice rows (2.46 MB) | 3.84 s | 3.44 s | 3.89 s | 541 MB |
+
+Through the worker the 541 MB sit inside the 1,024 MB cap and the 11.2 s inside the 60 s
+timeout. Measured through it, the same edit with the readback took 3.6 s for the grid and
+14.1 s for the 120,000-row sheet, while the server's resident size rose by 0.6 MB and
+2.5 MB, the size of the saved bytes it holds. An edit costs more than a read (252 MB for the same sheet), so a file near the
+pre-filter's ceiling may open for reading and be refused for memory on an edit, as "too
+large".
+
+**The operations** (JSON objects; `sheet` defaults to the active sheet, and a name matches
+ignoring case; ranges are A1):
+
+| `op` | Fields | Effect |
+|---|---|---|
+| `set_values` | `start`, `values` (a list of rows; a list of plain values is one row) | Writes the block from `start`. A number or a boolean is stored as given; `"=..."` is a formula; `"'..."` the rest as literal text (Excel's prefix, kept as the cell's quote prefix); a strict ISO `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM[:SS]` from 1900 on is a date, with the locale short date (built-in id 14) or the short date and time (id 22) as its number format when the cell is General; any other string is text (`00123` too, and `#N/A`). `""` empties the value and keeps the style; `null` leaves the cell, so a sparse block can be written. A cell inside a merge other than its top-left is refused. |
+| `format` | `range` and any of `bold`, `italic`, `underline`, `strike`, `font_size` (1-409), `font_color`, `fill` (`#RRGGBB`), `number_format` (at most 255 characters), `align` (`general`, `left`, `center`, `right`), `valign` (`top`, `center`, `bottom`), `wrap`, `border` (`none`, `thin`, `medium`, `thick`, `double`, `dashed`, `dotted`: all four sides of every cell) with `border_color`, `merge`, `column_width` (0-255 characters), `row_height` (0-409 pt) | Only the named properties change: font, fill, border and alignment are copied with the change, never replaced whole. A whole-column (`B:B`) or whole-row (`3:3`) range formats the used part of it. `column_width` is stored as Excel stores a width typed in its dialog (the characters plus 5 px of padding at Calibri 11's 7 px digit: 30 is 30.7109375, 215 px), and 0 hides the column; `row_height` 0 hides the row. `merge: true` merges and keeps the top-left value (a warning counts the values dropped), and refuses a range overlapping another merge; `merge: false` unmerges every merge the range touches. |
+| `add_sheet` | `name`, optional `index` | A worksheet at `index` (from 0), or last. |
+| `rename_sheet` | `sheet`, `name` | Renames it and rewrites every reference to the old name (below). |
+| `insert_rows` | `row` (1-1,048,576), `count` (1-10,000, default 1) | Empty rows before `row`, adjusted as Excel adjusts them (below). Refused when the sheet's last row plus `count` passes 1,048,576. |
+| `freeze` | `cell` | `ws.freeze_panes`; `A1` unfreezes. |
+
+Sheet names are 1 to 31 characters, none of `: \ / ? * [ ]`, not starting or ending with
+`'`, not `History` (Excel keeps it), unique ignoring case. A1 goes through one strict
+`parse_range`: an anchored pattern of at most 64 characters for a cell, a range, whole
+columns or whole rows, `$` allowed, columns up to `XFD`, rows up to 1,048,576 without a
+leading zero, bounds put in order; never openpyxl's `range_boundaries`, which reads
+`A1:CV00000010000` as 1,000,000 cells.
+
+**Caps, each with its reason.** At most 200 operations and 4 MB of JSON in one call (a
+model's list for one load). At most 100,000 written and formatted cells in one call,
+whole-column ranges counted after clipping, in the worker: a styled cell costs about 1 KB
+in openpyxl, so they stay far inside the cap. Excel's own limits for the rest: 32,767
+characters of text and 8,192 of a formula; a text with a control character Excel cannot
+store (U+0000 to U+001F but tab, line feed and carriage return) is refused.
+
+**Inserting rows, adjusted as Excel does.** openpyxl's own `insert_rows` moves the cells and
+adjusts nothing else (measured, after `ws.insert_rows(6, 2)` on a sheet with
+`B11 = SUM(B2:B10)`: the moved `B13` still read `=SUM(B2:B10)`, a cross-sheet
+`=Data!B11+Data!B6` still pointed at the now empty `B11`, and the merge, the row heights,
+the validation, the conditional format, the table, the auto filter, the defined name, the
+print titles and the freeze were unchanged; a moved cell's hyperlink kept its old `ref`, so
+the saved file put the link on the old cell). It also makes a cell for every position of
+the used range below the row first, so the move here is its own: the cells from the bottom
+up. Then, on the inserting sheet: row heights and the other row properties, merges (moved,
+or grown when they span the inserted rows), data validation and conditional format ranges,
+tables and their filters, the sheet's auto filter, the print titles and print area, the
+hyperlinks of the moved cells, and the freeze when its first scrolling row lies below
+`row`; and everywhere in the workbook every formula, defined name, validation and
+conditional format formula and chart series that points at the sheet. The rule
+(`rewrite_references`): a row at or below `row` gains `count`, `$` rows too; a range
+spanning `row` grows (`B2:B10` with 2 rows at 6 becomes `B2:B12`); a range ending just
+above stays; an end past 1,048,576 is clamped and a start past it becomes `#REF!`; whole
+columns stay. Comments move with their cells.
+
+**Renaming a sheet** replaces the prefix of every reference to it, quoted when the new name
+needs it (`='Data 2026'!B11`): formulas on every sheet, defined names, validation and
+conditional format formulas, chart series references and internal hyperlink locations
+(`'Data'!A1`, `#Data!A1`). A reference on the sheet itself without a prefix stays as it is.
+
+**What the rewrite leaves, as Excel leaves it:** names, structured references
+(`T1[Col]`), 3D references (`Sheet1:Sheet3!A1`), external references, and text, the text of
+`INDIRECT` too. A formula the tokenizer cannot read (openpyxl's tokenizer does not read `@`
+before a quoted sheet name) is left as it is and named in the warnings; nothing changes
+byte for byte when nothing applies. An array formula's text and range are rewritten; a data
+table formula is left and warned. Formulas on other sheets that do not name the sheet
+(compared ignoring case, in its quoted spelling too) are skipped without tokenizing; the
+rest cost about 35 microseconds each, so at most about 17 s at the 500,000-cell cap, inside
+the timeout.
+
+**The formula policy.** Formulas come from model text, which a mail or a page can steer,
+into a file the person opens in Excel. So a formula written by `set_values` is refused when
+it uses, outside a string literal, a function that reaches a network service or runs a
+program when the file is opened or recalculated (`WEBSERVICE`, `IMAGE`, `RTD`, `CALL`,
+`REGISTER`, `REGISTER.ID`, `EXEC`, `STOCKHISTORY`, `TRANSLATE`, `DETECTLANGUAGE`; with a
+prefix or not, in any case), a reference to another workbook (`[1]S!A1`,
+`'C:\x\[b.xlsx]S'!A1`) or to a path (a quoted sheet holding `\`, `/` or a drive), a DDE
+link (`cmd|'/c calc'!A1`), the `@` operator (Excel stores implicit intersection in another
+form), and `LET` and `LAMBDA`, whose parameter names need an `_xlpm.` encoding this writer
+does not produce. Its syntax goes through openpyxl's tokenizer, which does not balance
+parentheses on its own, so the balance of parentheses and braces is checked here, and a
+formula ending in an operator is refused. `="WEBSERVICE"` is text and passes. Formulas
+already in the file are not judged: the edit does not write them.
+
+**Functions Excel added after 2007** are stored under a prefix: written bare, Excel shows
+`#NAME?`. `FILTER` and `SORT` become `_xlfn._xlws.NAME`, every name in `FUTURE_FUNCTIONS`
+`_xlfn.NAME` (`XLOOKUP`, `IFS`, `TEXTJOIN`, `MAXIFS`, `STDEV.S`, `CONCAT` and the rest), an
+already prefixed name stays, and any other name openpyxl does not know is written as it is
+with the warning "unknown function NAME: Excel may show #NAME?". The table is what
+LibreOffice 26.8.3.1 writes: one `=NAME(1)` for every name of openpyxl's `FORMULAE` and of
+Microsoft's list of such functions, imported from CSV with formulas evaluated
+(`soffice --headless --infilter="CSV:44,34,76,1,,1033,false,false,false,false,false,0,true"
+--convert-to xlsx`) on 2026-11-29: it wrote 129 names with a prefix, and those are the
+table (125), less `FILTER` and `SORT` (the `_xlws.` pair) and `LET` and `WEBSERVICE`, which
+are refused; 23 names Microsoft lists that LibreOffice does not know (`BYROW`, `MAP`,
+`REGEXTEST` and others) are added from Microsoft's list. LibreOffice writes eight functions
+openpyxl does not list bare (`IMCOSH` and the other complex trigonometric ones), so they
+are written bare and not warned. A function Excel adds later warns as unknown until it is
+added: no broken file, a `#NAME?` at worst.
+
+**The loss comparison.** The package's warning codes (see "Warnings") over the input and
+over the saved bytes, in the worker; `lost` is the difference. Measured: the edit save keeps
+charts, pictures and macros (`vbaProject.bin` kept, the content type stays
+`macroEnabled`) and loses shapes, slicers and threaded comments. Charts are kept but
+re-serialised by openpyxl, which may drop formatting it does not model (a named boundary).
+The spreadsheet tool redirects an in-place save that would lose something to a copy.
+
+**Cached values are dropped.** Every save drops every cached formula value and sets
+`fullCalcOnLoad="1"` (measured: `<v>5</v>` becomes empty), so Excel and LibreOffice
+calculate on opening and a reader that does not calculate, the viewer among them, shows
+formula cells empty until then. `formula_cells` lists every formula the edit wrote or
+rewrote (`Sheet!A1` after every operation, at most 1,000 and `+N more`) and
+`formula_count` every formula of the saved workbook: the seam for a recalculation pass,
+which the tool's answer reaches through one function, `_formula_note`.
+
+**The readback.** The rows the last `set_values`, `format` or `insert_rows` touched, at most
+31 from the first, rendered by `workbook_text`'s own body (`_workbook_text_local`) from the
+saved bytes in the same worker request, so it costs no second admission: `locale="en"` (the
+reader is the model, see "Text for a model"), `max_chars=readback_chars` (clamped to
+2,000..200,000; 0 for none) and the continuation `Continue with read_file on this file:
+sheet={sheet}, start_line={row}.`. When rows follow the 31 asked, the readback ends with
+the same `[Rows ... not shown. ...]` line the text writes for a window cut by the budget,
+so the next call is always named. With only sheets added or renamed it is the overview.
+A readback that fails becomes a warning; the save stands. Columns past `GR` (the 200th) are
+not in it, and the warnings say so when an operation wrote there; `read_workbook(first_col=)`
+reaches them.
+
+**Checked against LibreOffice.** Outside the suite, 20 workbooks of 300 drawn formulas each
+(references of every form on the inserting sheet and another, `$` marks, whole rows and
+columns, sheet names in another case), rows inserted once by `edit_workbook` and once by
+LibreOffice 26.8.3.1 through UNO (`Rows.insertByIndex`, saved as xlsx), the reference sets
+compared with the spelling normalised (LibreOffice writes `#REF!` without the sheet and a
+range over every row as whole columns): 6,000 formulas, no mismatch. The seeded fuzz tests
+(`tests/test_workbook_edit_fuzz.py`) hold the rule against the grammar's own tree, an insert
+below every row against the identical text, a rename against its reverse, `parse_range`
+against openpyxl's reading of the well-formed subset, the policy against where the refused
+construct stands, and `check_operations` against random JSON.
+
+**CLI boundary.** `vaf run` and the interactive CLI build the same agent, whose tools are
+loaded from `vaf/tools/`, so the CLI chat has `edit_spreadsheet` with no CLI code; its answer
+names the saved path and carries the readback, which a terminal shows as it is. A `vaf
+sheet` command is not built: `vaf/cli` holds nothing for workbooks and no lane asked for
+one.
+
+### The agent's tool: `edit_spreadsheet`
+
+`vaf/tools/spreadsheet.py` is the path policy around `edit_workbook`, with no openpyxl call
+of its own: `category="documents"`, `permission_level="write"`, `file_access="write"`, and
+`identity_kwargs` `session_id`, `user_role`, `user_scope_id`. It answers with
+`result_is_deliverable` (the funnel's 2,000-character cap would cut the readback in the
+middle) and keeps its answer under 9,000 characters itself. Reading stays with `read_file`
+(`sheet=`, `start_line=`), which shows the values as Excel shows them.
+
+1. A share or device path is refused while it is text; the source is screened with the read
+   rule before anything touches the disk; the suffix must be `.xlsx` or `.xlsm` (a new
+   workbook `.xlsx`). A relative path means the chat's workspace
+   (`resolve_agent_output_dir`; the output folder `VAF_Documents` in a lane with no chat).
+2. Where the result goes: a path that does not exist is the new file; a file inside the
+   workspace, not under its `attachments/`, is the agent's own and is replaced in place;
+   any other file (another folder of the person's, an upload, a room's shared folder) is
+   never written, and the result is `<stem> (bearbeitet)<ext>` in the workspace, the copy
+   the document editor's lossy save also writes (`file_revision.edit_copy_path`). `save_as`
+   names the result in the workspace instead: a bare, portable name, the source's suffix.
+   A copy or `save_as` target that exists is refused, naming it, before the edit runs.
+3. An own file whose save would lose something (`lost`) is written to its copy beside it,
+   and the answer names what the in-place save would have lost.
+4. The write: the destination screened with the write rule, then
+   `write_if_revision(dest, data, base)`, atomic, with the revision that was read as `base`
+   for an in-place save (a file changed meanwhile is not written: "the file changed while
+   it was being edited; nothing was saved; call again") and None for a new file or a copy.
+5. `notify_file_created`: the chat chip, which opens the spreadsheet viewer and reloads a
+   viewer showing that path.
+
+The answer: `Saved <path>` (and for a copy, that the original is unchanged), one numbered
+line per operation, the warnings, what the save does not keep, the formula sentence, that
+the file appears as a chip in the chat, then the readback. A source in a skill folder, which
+only the read jail opens, is refused by the write jail installed around `run` (a named
+boundary: an edit of a skill's workbook is a skill's own tool's job).
+
 ## Security
 
 - **Bytes only.** openpyxl is handed an `io.BytesIO` in every mode, never a path or an open
@@ -1167,3 +1383,8 @@ extra the calls raise an `ImportError` naming `vaf[docs]` before touching the fi
 - `_package_bytes` opens whatever path it is handed: a FIFO blocks the open, and
   `/dev/zero` reads 100 MB before it is refused. Callers contain the path first.
 - The other zip readers (EPUB, OpenDocument) have none of these caps.
+- Editing (`edit_workbook`): deleting rows, inserting or deleting columns, moving chart and
+  picture anchors with inserted rows, pivot table sources, rewriting 3D references,
+  writing `LET` and `LAMBDA`, page breaks moving with inserted rows, and editing a source
+  in a skill folder. openpyxl re-serialises the charts it keeps, which may drop chart
+  formatting it does not model.

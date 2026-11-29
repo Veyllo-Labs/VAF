@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from .core.threat_db import UploadVerdict, inspect_upload, record_threat
     from .core.trust import (list_standing_grants, mark_trusted_dir, revoke_standing_grants,
                              set_tool_policy)
+    from .core.workbook_edit import WorkbookEdit, WorkbookOperationError, edit_workbook
     from .core.workbook_model import WorkbookModel, read_workbook, workbook_text
     from .core.workbook_pool import ReaderUnavailable, WorkbookStream
     from .core.tool_dispatch import (ToolCallHooks, ToolCallOutcome, ToolCaller, ToolRequest,
@@ -55,12 +56,13 @@ __all__ = ["__version__", "Agent", "AuditFinding", "AuditReport", "BOOKKEEPING_K
            "TurnRound",
            "TurnStatus",
            "UnsafeName",
-           "UploadVerdict", "VoiceTurnEngine", "WaitInfo", "WorkbookModel", "WorkbookStream",
+           "UploadVerdict", "VoiceTurnEngine", "WaitInfo", "WorkbookEdit", "WorkbookModel",
+           "WorkbookOperationError", "WorkbookStream",
            "WriteRefused",
            "account_allows_tool", "add_revocation_listener", "advise_tools",
            "build_capability_addendum",
            "code_audit", "contained_path", "derive_peer_id", "describe_error",
-           "describe_room_entry", "egress_session", "extract_pdf_markdown",
+           "describe_room_entry", "edit_workbook", "egress_session", "extract_pdf_markdown",
            "fold_room_owners", "fold_room_tasks", "fold_room_votes", "get_environment_manager",
            "inspect_upload",
            "install_thread_excepthook", "invited_rooms", "is_error_reply", "is_host_config",
@@ -399,8 +401,9 @@ def __getattr__(name):
         from .core.threat_db import UploadVerdict, inspect_upload, record_threat
         return {"UploadVerdict": UploadVerdict, "inspect_upload": inspect_upload,
                 "record_threat": record_threat}[name]
-    if name in ("OfficeFileUnreadable", "ReaderUnavailable", "WorkbookModel", "WorkbookStream",
-                "open_workbook", "read_workbook", "workbook_text"):
+    if name in ("OfficeFileUnreadable", "ReaderUnavailable", "WorkbookEdit", "WorkbookModel",
+                "WorkbookOperationError", "WorkbookStream", "edit_workbook", "open_workbook",
+                "read_workbook", "workbook_text"):
         # Excel workbooks: one capped opener and the model of what a sheet shows. Exported
         # because FOUR in-tree readers (the file reader, the librarian, the editor's HTML
         # view and its loss report) each hand-rolled an openpyxl load with no cap, and a
@@ -420,6 +423,17 @@ def __getattr__(name):
             # it as "try again", not as an unreadable workbook.
             from .core.workbook_pool import ReaderUnavailable, WorkbookStream
             return {"ReaderUnavailable": ReaderUnavailable, "WorkbookStream": WorkbookStream}[name]
+        if name in ("WorkbookEdit", "WorkbookOperationError", "edit_workbook"):
+            # Editing a workbook as a list of operations, in the worker: load, operations,
+            # save and readback are one capped request. The only edit path before was
+            # open_workbook(mode="edit"), whose load and save run uncapped in the caller's
+            # process (+541 MB for an honest 2.46 MB file), and openpyxl moves cells on a
+            # row insert while adjusting none of the eleven things that point at them; the
+            # agent's spreadsheet tool and the grid editor both edit through this.
+            from .core.workbook_edit import WorkbookEdit, WorkbookOperationError, edit_workbook
+            return {"WorkbookEdit": WorkbookEdit,
+                    "WorkbookOperationError": WorkbookOperationError,
+                    "edit_workbook": edit_workbook}[name]
         if name == "workbook_text":
             # A workbook as framed, budgeted text for a model: both in-tree readers (the file
             # reader and the librarian) hand-rolled the same values-only text, and reading

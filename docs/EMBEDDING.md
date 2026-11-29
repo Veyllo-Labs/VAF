@@ -34,7 +34,7 @@ bridges. Add those only if you need them, via extras:
 | `vaf[speech]` | SpeechRecognition, pyaudio, sherpa-onnx, faster-whisper, transformers | offline speech-to-text and the voice turn judge |
 | `vaf[browser]` | browser-use, playwright | browser automation tools |
 | `vaf[pdf]` | pdfplumber, pytesseract, pypdfium2 | PDF extraction / OCR |
-| `vaf[docs]` | python-docx, openpyxl, python-pptx | Office document tools; Excel workbooks through `vaf.read_workbook` / `vaf.workbook_text` / `vaf.open_workbook` |
+| `vaf[docs]` | python-docx, openpyxl, python-pptx | Office document tools; Excel workbooks through `vaf.read_workbook` / `vaf.workbook_text` / `vaf.edit_workbook` / `vaf.open_workbook` |
 | `vaf[discord]` / `vaf[telegram]` | chat bridges | messaging integrations |
 | `vaf[all]` | everything above | parity with the full product |
 
@@ -1103,6 +1103,61 @@ can find again (`more_hint="NEXT {row}"`) and read the row from it. There is no 
 window: columns past the 200th are named as not shown and are reached with
 `read_workbook(first_col=...)`.
 
+**Editing a workbook: `vaf.edit_workbook`.** A list of operations applied to one load and
+saved once, all or nothing, in the same capped worker: the `edit` load, the operations, the
+save and a readback of the changed rows are ONE worker request (one admission, the memory
+cap, the timeout, the CPU limit), and your process holds only the input and output bytes.
+It writes no file: you write `edit.data` yourself, after containing the path.
+
+```python
+edit = vaf.edit_workbook(path, [
+    {"op": "insert_rows", "sheet": "Data", "row": 6, "count": 2},
+    {"op": "set_values", "sheet": "Data", "start": "A6", "values": [["New", 5], ["", None]]},
+    {"op": "format", "range": "A6:B7", "bold": True, "fill": "#D9D9D9"},
+], queue_key=scope)
+with vaf.open_for_write(path, "wb") as fh:          # contained first, as every write of yours
+    fh.write(edit.data)
+print(edit.changes, edit.lost, edit.warnings)       # one line per operation; what the save dropped
+print(edit.readback)                                # the changed rows, framed, in en
+```
+
+`path=None` creates a workbook with one sheet, `Sheet1`. The operations (JSON objects;
+`sheet` defaults to the active sheet; ranges are A1, whole columns `B:B` and rows `3:3`):
+`set_values` (`start`, `values`: a list of rows; `"=..."` a formula, `"'..."` literal text,
+an ISO `2026-03-01` a date, `""` empties a cell, `None` leaves it), `format` (`range` and any
+of `bold`, `italic`, `underline`, `strike`, `font_size`, `font_color`, `fill`,
+`number_format`, `align`, `valign`, `wrap`, `border`, `border_color`, `merge`,
+`column_width`, `row_height`; only the named properties change), `add_sheet` (`name`,
+`index`), `rename_sheet` (`sheet`, `name`: every reference to the old name is rewritten),
+`insert_rows` (`row`, `count`: formulas on every sheet, defined names, print titles and
+area, merges, row heights, validations, conditional formats, tables, the auto filter,
+hyperlinks and chart series move as Excel moves them) and `freeze` (`cell`). Every list is
+checked before a worker starts (at most 200 operations, 4 MB of JSON and 100,000 written
+and formatted cells; Excel's 32,767 characters of text and 8,192 of a formula). A formula
+that fetches from the network or runs a program when the file is opened (`WEBSERVICE`,
+`IMAGE`, `RTD`, `CALL`, `REGISTER`, `EXEC` and the others in
+`vaf.core.workbook_edit.REFUSED_FUNCTIONS`), one that refers to another workbook or a path,
+a DDE link, `LET` and `LAMBDA` are refused; a function Excel added after 2007 (`XLOOKUP`,
+`FILTER`) is written with the prefix Excel stores it under.
+
+The result, a `vaf.WorkbookEdit`: `data` (the saved workbook), `source_revision` (the
+SHA-256 of the bytes read, the value `vaf.core.file_revision.revision_of` gives, so you can
+refuse to overwrite a file that changed meanwhile; None for a new workbook),
+`source_format` (`xlsx` or `xlsm`, whose macros are kept), `sheets`, `changes` (one English
+line per operation), `formula_cells` (`Sheet!A1` of every formula written or rewritten, at
+most 1,000 and a `+N more`), `formula_count` (every formula in the saved workbook),
+`lost` (the package warning codes present before and gone after the save: openpyxl does
+not write shapes, slicers and threaded comments), `warnings`, and `readback` (the
+`workbook_text` rendering of the rows the last row-touching operation touched, at most 31
+of them, within `readback_chars`, default 4,000, 0 for none; it ends with the continuation
+line when rows follow). Every save drops every cached formula result and asks the program
+that opens the file to calculate on load, so a reader that does not calculate shows formula
+cells empty until then. A failed operation raises `vaf.WorkbookOperationError` (a
+`ValueError`, "operation 3 (format): ...", with `.index` and `.op`, naming no path) and
+nothing is saved; a save over `max_bytes` is `OfficeFileUnreadable` with reason
+`too_large`; the rest is what `read_workbook` raises. With `workbook_workers` 0 the same
+body runs in your process.
+
 To work with the openpyxl workbook itself, open it with `vaf.open_workbook`:
 
 | `mode=` | What you get | Cell cap |
@@ -1229,8 +1284,11 @@ mode a sheet is parsed while you iterate it, so a damaged sheet raises the same
 
 - **Contain the path first.** Neither call decides who may read which file: resolve a
   caller's path with `vaf.contained_path` (or check it with `vaf.jail_allows`), then open.
-- **Save an edit with `vaf.open_for_write`**, then `wb.save(fh)`, so the write goes through
-  the same refusal rules as every other write of yours.
+- **Edit with `vaf.edit_workbook`** and write its `data` with `vaf.open_for_write`, so the
+  edit runs in the capped worker and the write goes through the same refusal rules as every
+  other write of yours. A live workbook from `open_workbook(mode="edit")` that you change
+  and `wb.save(fh)` yourself is loaded and saved uncapped in your process, and openpyxl's
+  own `insert_rows` moves cells without moving anything that points at them.
 - **Cell text is data.** Nothing in a workbook is evaluated, fetched or run: no formula, no
   hyperlink, no external link, no macro. Text and formulas come back verbatim, including
   "Ignore previous instructions". `vaf.workbook_text` frames the text for you; when you
@@ -1241,7 +1299,7 @@ mode a sheet is parsed while you iterate it, so a damaged sheet raises the same
 - **The formatter behind the display text** (`vaf.core.excel_numfmt`) is internal on
   purpose: every consumer gets the text through `read_workbook` or `workbook_text`, and
   none in the tree needs the formatter alone.
-- **Needs the `vaf[docs]` extra** at call time; without it the three calls raise an
+- **Needs the `vaf[docs]` extra** at call time; without it the calls raise an
   `ImportError` naming it before touching the file. `import vaf` stays cheap.
 
 ## Reviewing a code change: `vaf.code_audit`
@@ -3832,6 +3890,18 @@ Stable public surface (safe to build on):
   one row per page when the sheet has one, the streamed fallback over `max_cells`, and
   `KeyError` for an unknown sheet. The exact wording of the header, the notes and the
   `KeyError` message is not.
+- `vaf.edit_workbook(path, operations, *, readback_chars=4000, max_bytes=,
+  max_unpacked_bytes=, max_cells=, queue_key=None)` / `vaf.WorkbookEdit` /
+  `vaf.WorkbookOperationError` - operations applied to a workbook (or a new one for
+  `path=None`) in one capped worker request. The promise: the signature with every option
+  keyword-only, the six operations and their fields as named in "Editing a workbook", all
+  or nothing, no file written, the `WorkbookEdit` fields with `source_revision` the SHA-256
+  of the bytes read, `lost` in the package warning codes, `readback` within
+  `readback_chars` and opening with the framing sentence, `WorkbookOperationError` a
+  `ValueError` with `index` and `op` raised before any worker starts for a malformed list,
+  and the formula policy (no network function, no reference to another workbook or a path,
+  no DDE). The wording of `changes` and `warnings`, the readback's layout beyond
+  `workbook_text`'s own promise, and which functions are prefixed are not.
 - `vaf.install_thread_excepthook()` - route uncaught background-thread
   exceptions into `crash_<date>.log` (see "Background-thread crashes" above).
   The promise: chains the previously installed hook, idempotent, never raises,

@@ -40,11 +40,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `workbook_workers` to 0, which opens Excel files inside VAF again without these limits.
   Several Excel files can be opened at the same time, as many as the free memory allows.
   Opening an Excel file takes about a fifth of a second longer, and longer for a large one;
-  the document view opens it twice and so waits twice as long. The limits cover reading a
-  file in the separate program; a workbook that is opened whole inside VAF afterwards, to
-  read it or to edit it, is loaded there once more without them (the document view does not
-  do this). On macOS the memory limit is checked every few milliseconds instead of being
-  enforced by the system.
+  the document view opens it twice and so waits twice as long. The limits cover reading in
+  the separate program. A program built on VAF that asks for a whole workbook, to read or to
+  edit it, gets it loaded once more inside VAF, without these limits; VAF's own document
+  view and file reading never do this. On macOS the memory limit is checked every few
+  milliseconds instead of being enforced by the system.
 - When Excel files cannot be read for a moment, the document view says so. If saving fails,
   a notice "Your changes were not saved" with Save again appears above your changes, which
   stay on screen; nothing is written and no copy is made. If the file could not be reloaded

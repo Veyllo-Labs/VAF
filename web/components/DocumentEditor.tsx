@@ -272,14 +272,27 @@ function extractEditorBodyAndHeadStyles(html: string): { bodyInner: string; head
 }
 
 
-function injectHighlightsInBody(body: HTMLElement, segments: { start: number; end: number; colorIndex: number }[], doc: Document): void {
-    const existing = body.querySelectorAll('span[data-highlight]');
-    existing.forEach((span) => {
+/** Take the highlight spans (marked passages, a decoration) out of ``root``, keeping their text. */
+function unwrapHighlights(root: ParentNode): void {
+    root.querySelectorAll('span[data-highlight]').forEach((span) => {
         const parent = span.parentNode;
         if (!parent) return;
         while (span.firstChild) parent.insertBefore(span.firstChild, span);
         parent.removeChild(span);
     });
+}
+
+/** The sheet's HTML as the document holds it: the body without the highlight spans the editor
+ *  draws over marked passages (inline styles that a save of an .html file would keep). The
+ *  frame itself keeps them; a copy is unwrapped. */
+function editorBodyHtml(doc: Document): string {
+    const copy = doc.body.cloneNode(true) as HTMLElement;
+    unwrapHighlights(copy);
+    return copy.innerHTML;
+}
+
+function injectHighlightsInBody(body: HTMLElement, segments: { start: number; end: number; colorIndex: number }[], doc: Document): void {
+    unwrapHighlights(body);
     if (segments.length === 0) return;
     const textNodes = getTextNodesInOrder(body);
     const totalLen = textNodes.length ? textNodes[textNodes.length - 1].end : 0;
@@ -499,8 +512,6 @@ function LegacyDocumentEditor({
             onClose();
         }
     }, [onClose]);
-    /** When true, the last content update came from the iframe (user typing). Skip rewriting iframe to avoid focus loss. */
-    const contentFromIframeRef = useRef(false);
     /** Saved selection when user clicks toolbar (so we can restore and execCommand). */
     const savedSelectionRef = useRef<{ doc: Document; range: Range } | null>(null);
     const [selectedAttachmentId, setSelectedAttachmentId] = useState<string | null>(null);
@@ -630,21 +641,20 @@ function LegacyDocumentEditor({
         const doc = iframeRef.current.contentDocument;
         if (!doc) return;
         const sizeIframe = () => resizeEditorIframe(iframeRef.current);
-        // Whether this run may skip the rewrite is decided once, here, and the flag is
-        // consumed either way. The listeners further down are attached on EVERY run,
-        // because the cleanup of the previous run has already removed them: a run that only
-        // consumed the flag and returned left the body without its input listener after the
-        // first keystroke, so nothing typed after it reached the state that Save and the
-        // agent read, and the browser's own undo went unnoticed by it as well.
+        // Whether this run rewrites the sheet is decided once, here, by content alone. The
+        // listeners further down are attached on EVERY run, because the cleanup of the
+        // previous run has already removed them: a run that returned early left the body
+        // without its input listener after the first keystroke, so nothing typed after it
+        // reached the state that Save and the agent read.
         // A newly mounted iframe is always written: what it shows did not come from it. The
-        // same frame is written only when the content differs from what it shows, so neither
-        // the re-run its own mount triggers (frameGen) nor typing writes it again.
+        // same frame is written only when the content differs from what it shows (what was
+        // written into it, or typed or formatted in it), so neither the re-run its own mount
+        // triggers (frameGen) nor typing writes it again, and an outside change (the agent's,
+        // a sync) is never skipped: a flag "the last change came from the frame" stayed set
+        // after a toolbar command on a caret changed nothing, and swallowed the next one.
         const freshFrame = lastFrameElRef.current !== iframeRef.current;
         lastFrameElRef.current = iframeRef.current;
-        const contentFromIframe = contentFromIframeRef.current;
-        contentFromIframeRef.current = false;
-        const rewrite = freshFrame || (!contentFromIframe && content !== writtenContentRef.current);
-        let lateTimers: number[] = [];
+        const rewrite = freshFrame || content !== writtenContentRef.current;
         if (rewrite) {
             writtenContentRef.current = content;
             const { bodyInner, headInjectHtml } = extractEditorBodyAndHeadStyles(content);
@@ -662,21 +672,23 @@ function LegacyDocumentEditor({
             ensureA4EditorStyles(doc);
             doc.body.contentEditable = 'true';
             doc.body.style.outline = 'none';
-
-            // Size the iframe to the content once layout settles (and after webfonts/images),
-            // so the outer panel scrolls through the one long sheet.
-            requestAnimationFrame(() => requestAnimationFrame(sizeIframe));
-            lateTimers = [120, 400, 800, 1500].map((ms) => window.setTimeout(sizeIframe, ms));
-            try { doc.fonts?.ready?.then(sizeIframe).catch(() => { /* ignore */ }); } catch { /* ignore */ }
         }
+        // Size the iframe to the content once layout settles (and after webfonts and images
+        // that load late), so the outer panel scrolls through the one long sheet. On EVERY
+        // run, not only a rewriting one: the cleanup of the previous run cancelled its timers,
+        // and the re-run a frame's mount triggers writes nothing, so a late image would leave
+        // the frame too short.
+        requestAnimationFrame(() => requestAnimationFrame(sizeIframe));
+        const lateTimers = [120, 400, 800, 1500].map((ms) => window.setTimeout(sizeIframe, ms));
+        try { doc.fonts?.ready?.then(sizeIframe).catch(() => { /* ignore */ }); } catch { /* ignore */ }
 
         const focusBodyOnMouseDown = (e: MouseEvent) => {
             if (doc.body.contains(e.target as Node)) doc.body.focus();
         };
         doc.body.addEventListener('mousedown', focusBodyOnMouseDown);
         const captureContent = () => {
-            contentFromIframeRef.current = true;
-            const html = doc.body.innerHTML;   // body IS the flow, no decorations to strip
+            // The body IS the flow; only the highlight spans drawn over it are left out.
+            const html = editorBodyHtml(doc);
             writtenContentRef.current = html;
             setContent(html);
             onContentChangeRef.current?.(html);
@@ -1047,8 +1059,10 @@ function LegacyDocumentEditor({
         }
         try {
             doc.execCommand(command, false, value ?? '');
-            contentFromIframeRef.current = true;
-            const html = doc.body.innerHTML;
+            // What the frame shows now, so its own state is never written back into it, and
+            // an outside change that follows always is.
+            const html = editorBodyHtml(doc);
+            writtenContentRef.current = html;
             setContent(html);
             onContentChangeRef.current?.(html);
             resizeEditorIframe(iframeRef.current);

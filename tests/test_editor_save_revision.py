@@ -502,8 +502,7 @@ def test_a_new_iframe_is_written_from_the_draft():
     assert "}, [insertedSelections, content, isOpen, frameGen]);" in src
     assert "const freshFrame = lastFrameElRef.current !== iframeRef.current;" in src
     assert "lastFrameGenRef" not in src
-    assert ("const rewrite = freshFrame || (!contentFromIframe && content !== "
-            "writtenContentRef.current);") in src
+    assert "const rewrite = freshFrame || content !== writtenContentRef.current;" in src
     assert "if (rewrite) {\n            writtenContentRef.current = content;" in src
     capture = src[src.index("const captureContent = () => {"):]
     capture = capture[:capture.index("};")]
@@ -536,3 +535,57 @@ def test_the_banner_text_reads_in_the_dark_theme():
     assert "text-amber-900" not in banner and banner.count("text-amber-800") == 2
     css = _src("web/app/globals.css")
     assert css.count("--acc-amber-800t:") >= 2
+
+
+def _sheet_effect(src: str) -> str:
+    head = "// Update iframe content when content changes from outside"
+    return src[src.index(head):src.index("}, [content, isOpen, updateSelectionFormat, frameGen]);")]
+
+
+def test_a_toolbar_command_on_a_caret_never_swallows_the_next_outside_change():
+    """Bold or a font size on a collapsed caret changes nothing in the sheet: no input
+    event, and React drops setContent of the same HTML, so the effect never ran to clear the
+    flag "the last change came from the frame" the command had set. The agent's next change
+    (replace_editor_selection, the initialContent sync) was then not written into the frame,
+    and a Save sent text the person never saw. The decision is by content alone, and the
+    command records what the frame shows. MUTATION: decide by a "came from the frame" flag
+    again - red; leave the command's HTML unrecorded - red."""
+    src = _src("web/components/DocumentEditor.tsx")
+    assert "contentFromIframe" not in src
+    command = src[src.index("const execEditorCommand = useCallback("):]
+    command = command[:command.index("}, [updateSelectionFormat]);")]
+    assert "const html = editorBodyHtml(doc);\n            writtenContentRef.current = html;" in command
+
+
+def test_late_images_are_sized_on_every_run():
+    """The sizing that waits for late fonts and images was scheduled only by a run that
+    rewrote the sheet; the re-run a frame's own mount triggers cancelled it in its cleanup and
+    wrote nothing, so a picture that loaded late left the frame too short. It is scheduled on
+    every run. MUTATION: schedule it inside the rewrite again - red."""
+    effect = _sheet_effect(_src("web/components/DocumentEditor.tsx"))
+    rewrite = effect[effect.index("if (rewrite) {"):]
+    block = rewrite[:rewrite.index("\n        }\n")]
+    timers = "const lateTimers = [120, 400, 800, 1500].map((ms) => window.setTimeout(sizeIframe, ms));"
+    assert timers in effect and timers not in block
+    assert "doc.fonts?.ready?.then(sizeIframe)" in effect and "doc.fonts" not in block
+    cleanup = effect[effect.index("return () => {"):]
+    assert "lateTimers.forEach((t) => clearTimeout(t));" in cleanup
+
+
+def test_the_highlight_spans_never_reach_the_document():
+    """A marked passage is drawn as spans with inline styles in the frame; reading the body
+    as typed copied them into the content, and a Save of an .html file kept them. The content
+    is read from a copy with the spans unwrapped, and the frame keeps its decoration.
+    MUTATION: read doc.body.innerHTML in captureContent again - red; unwrap the frame's own
+    body instead of a copy - red."""
+    src = _src("web/components/DocumentEditor.tsx")
+    helper = src[src.index("function editorBodyHtml(doc: Document): string {"):]
+    helper = helper[:helper.index("\n}\n")]
+    assert "const copy = doc.body.cloneNode(true) as HTMLElement;" in helper
+    assert "unwrapHighlights(copy);" in helper and "return copy.innerHTML;" in helper
+    capture = src[src.index("const captureContent = () => {"):]
+    capture = capture[:capture.index("};")]
+    assert "const html = editorBodyHtml(doc);" in capture and "doc.body.innerHTML" not in capture
+    assert src.count("editorBodyHtml(doc)") == 2
+    inject = src[src.index("function injectHighlightsInBody("):]
+    assert "unwrapHighlights(body);" in inject[:inject.index("\n}\n")]

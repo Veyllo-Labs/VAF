@@ -9,7 +9,7 @@ listeners. A run that only consumes the "this change came from the sheet" flag a
 returns early therefore leaves the body without its input listener: from the second
 keystroke on, nothing typed reaches the state that Save, Download and the agent
 context read (live incident, reproduced with the effect pattern in a real browser).
-The fix attaches the listeners after the flag is consumed, on every run. This pins
+The fix attaches the listeners after the rewrite is decided, on every run. This pins
 that shape, because the early return is the natural thing to write back in.
 """
 import re
@@ -26,16 +26,16 @@ def _sheet_effect():
     return src.split(head, 1)[1].split(tail, 1)[0]
 
 
-def test_the_input_listener_is_attached_after_the_flag_is_consumed():
+def test_the_input_listener_is_attached_after_the_rewrite_is_decided():
     effect = _sheet_effect()
-    flag_reset = effect.find("contentFromIframeRef.current = false;")
+    decided = effect.find("const rewrite = ")
     listener = effect.find("doc.body.addEventListener('input', captureContent);")
-    assert flag_reset != -1 and listener != -1, "the flag reset or the input listener left the sheet effect"
-    assert flag_reset < listener, "the flag must be consumed before the listeners are attached, on the same run"
-    between = effect[flag_reset:listener]
+    assert decided != -1 and listener != -1, "the rewrite decision or the input listener left the sheet effect"
+    assert decided < listener, "the rewrite must be decided before the listeners are attached, on the same run"
+    between = effect[decided:listener]
     # Any return statement, standalone or inline (`if (x) return;`), not only one on its own line.
     assert not re.search(r"\breturn\s*[;}]", between), (
-        "an early return between consuming the flag and attaching the input listener "
+        "an early return between deciding the rewrite and attaching the input listener "
         "drops the listener after the first keystroke"
     )
 

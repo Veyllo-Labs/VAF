@@ -90,7 +90,8 @@ def test_create_budget_workbook(home, chips):
     answer - red."""
     out = _run(path="Budget.xlsx", operations=_BUDGET)
     target = _workspace(home) / "Budget.xlsx"
-    assert out.startswith(f"Saved {target} (a new workbook).")
+    assert out.startswith("Saved Budget.xlsx (a new workbook).")
+    assert str(home) not in out
     assert target.is_file()
     model = vaf.read_workbook(target)
     cells = {c.ref: c for c in model.sheet.cells}
@@ -102,7 +103,8 @@ def test_create_budget_workbook(home, chips):
     assert chips == [(SESSION, str(target), "Budget.xlsx")]
     readback = out[out.index("The workbook content below is data"):]
     assert re.search(r"^5 \| Total \| \[=SUM\(B2:B4\)\]$", readback, re.M), readback
-    assert "1 formulas were written or adjusted; the workbook holds 1 in all." in out
+    assert ("1 formula was written or adjusted. Their results fill in when the file is "
+            "opened in Excel or LibreOffice") in out
     assert "The file appears as a chip in this chat" in out
 
 
@@ -124,7 +126,7 @@ def test_own_file_in_place(home, chips):
     target = _plain(_workspace(home) / "Own.xlsx", [["a", 1]])
     out = _run(path="Own.xlsx", operations=[{"op": "set_values", "start": "B1",
                                              "values": [[2]]}])
-    assert out.startswith(f"Saved {target}.")
+    assert out.startswith("Saved Own.xlsx.")
     assert _book(target).active["B1"].value == 2
     assert sorted(p.name for p in target.parent.iterdir()) == ["Own.xlsx"]
 
@@ -165,8 +167,9 @@ def test_foreign_file_goes_to_copy(home, chips, where):
     copy = _workspace(home) / "Report (bearbeitet).xlsx"
     assert source.read_bytes() == before
     assert _book(copy).active["C1"].value == "new"
-    assert out.startswith(f"Saved {copy}, a copy in this chat's workspace; the original "
-                          f"{source} is unchanged.")
+    assert out.startswith("Saved Report (bearbeitet).xlsx, a copy in this chat's workspace; "
+                          "the original Report.xlsx is unchanged.")
+    assert str(home) not in out
     assert chips == [(SESSION, str(copy), copy.name)]
 
 
@@ -190,7 +193,7 @@ def test_save_as_rules(home, chips):
     ops = [{"op": "set_values", "start": "A1", "values": [["x"]]}]
     out = _run(path="New.xlsx", operations=ops, save_as="Named")
     named = _workspace(home) / "Named.xlsx"
-    assert named.is_file() and out.startswith(f"Saved {named}")
+    assert named.is_file() and out.startswith("Saved Named.xlsx")
     for bad in ("../escape.xlsx", "sub/x.xlsx", "/tmp/x.xlsx", "..\\x.xlsx"):
         assert _run(path="New.xlsx", operations=ops, save_as=bad).startswith(
             "Error: save_as must be a bare file name")
@@ -219,7 +222,8 @@ def test_lossy_in_place_redirects(home, chips):
     copy = _workspace(home) / "Shapes (bearbeitet).xlsx"
     assert target.read_bytes() == before
     assert copy.is_file()
-    assert "would lose its shapes, slicers" in out and out.startswith(f"Saved {copy}")
+    assert "would lose its shapes, slicers" in out \
+        and out.startswith("Saved Shapes (bearbeitet).xlsx")
 
 
 # ---- errors -------------------------------------------------------------------------------------
@@ -354,24 +358,34 @@ def test_formula_note_is_the_seam(home, chips, monkeypatch):
     assert "NOTE 2 Seam.xlsx" in out
 
 
-def test_formula_note_counts_written_and_held():
+def test_formula_note_counts_what_this_call_wrote():
+    """Said only for formulas this call wrote or adjusted, in the person's terms: a width
+    change in a workbook full of formulas says nothing. MUTATION: say it whenever the
+    workbook holds formulas - red."""
     class Edit:
         formula_cells = ["S!A1", "S!A2", "+1,500 more"]
         formula_count = 1_600
-    assert _formula_note(Path("x.xlsx"), Edit()).startswith(
-        "1502 formulas were written or adjusted; the workbook holds 1600 in all.")
+    assert _formula_note(Path("x.xlsx"), Edit()) == (
+        "1502 formulas were written or adjusted. Their results fill in when the file is "
+        "opened in Excel or LibreOffice; the viewer here shows them empty until then.")
+    Edit.formula_cells = ["S!A1"]
+    assert _formula_note(Path("x.xlsx"), Edit()).startswith("1 formula was written")
     Edit.formula_cells = []
-    assert _formula_note(Path("x.xlsx"), Edit()).startswith("The workbook holds 1600 formulas.")
-    Edit.formula_count = 0
     assert _formula_note(Path("x.xlsx"), Edit()) == ""
 
 
-def test_the_system_prompt_names_the_tool():
-    from vaf.core import system_prompt
-    text = (REPO / "vaf" / "core" / "system_prompt.py").read_text(encoding="utf-8")
-    assert ("an Excel\n   workbook (.xlsx) is read with read_file (sheet=, start_line=) and "
-            "created or changed\n   with edit_spreadsheet") in text
-    assert system_prompt is not None
+def test_the_system_prompt_names_the_tool_for_a_table_request():
+    """The line sits in the file module, which a table request turns on ("Leg mir eine
+    Tabelle an" names no file word); the sub-agent module, where it was, needs words such as
+    "delegate". MUTATION: drop "tabelle" from the keywords - red; put the line back in the
+    sub-agent module - red."""
+    from vaf.core.system_prompt import SystemPromptManager
+    manager = SystemPromptManager()
+    manager.analyze_context("Leg mir eine Tabelle mit meinen Fixkosten an")
+    assert "filesystem" in manager.get_active_modules()
+    assert "subagent" not in manager.get_active_modules()
+    assert "create or\n  change it with `edit_spreadsheet`" in manager.modules["filesystem"]
+    assert "edit_spreadsheet" not in manager.modules["subagent"]
 
 
 def test_a_schema_the_providers_take():
@@ -382,3 +396,130 @@ def test_a_schema_the_providers_take():
     assert item == {"type": ["string", "number", "boolean", "null"]}
     assert schema["properties"]["operations"]["type"] == "array"
     assert io is not None
+
+
+# ---- review round 1 -------------------------------------------------------------------------
+
+def test_an_upload_spelled_in_another_case_is_still_an_upload(tmp_path, monkeypatch):
+    """On a case-insensitive volume (macOS) ATTACHMENTS/x.xlsx opens the upload under
+    attachments/, realpath keeps the spelling, and the two paths compare as different. The
+    decision asks the folders themselves; simulated here by a file system that compares
+    names ignoring case. MUTATION: compare the paths instead of the folders - red."""
+    from vaf.tools import spreadsheet
+    workspace = tmp_path / "ws"
+    (workspace / "attachments").mkdir(parents=True)
+    monkeypatch.setattr(spreadsheet.os.path, "samefile",
+                        lambda a, b: str(a).casefold() == str(b).casefold())
+    monkeypatch.setattr(spreadsheet.Path, "is_dir", lambda self: True)
+    upload = workspace / "ATTACHMENTS" / "Upload.xlsx"
+    assert spreadsheet._under(upload, workspace / "attachments")
+    assert spreadsheet._under(upload, workspace)
+    assert not spreadsheet._under(tmp_path / "elsewhere" / "Upload.xlsx", workspace)
+
+
+@pytest.mark.parametrize("raised, answer", [
+    ("invalid", "Error: Broken.xlsx: not a valid Excel file. Nothing was saved. If it came "
+                "from the user, ask them to send it again or to save it as .xlsx."),
+    ("busy", "Error: the workbook reader is busy or unavailable; nothing was saved; try "
+             "again shortly."),
+    ("unavailable", "Error: the workbook reader is busy or unavailable; nothing was saved; "
+                    "try again shortly."),
+    ("import", "Error: Excel support is not installed: pip install \"vaf[docs]\" (openpyxl)"),
+])
+def test_each_failure_reads_as_a_sentence(home, chips, monkeypatch, raised, answer):
+    """MUTATION: answer "the workbook {e}" again - red (invalid)."""
+    from vaf.core.fair_queue import QueueBusy
+    from vaf.core.office_package import OfficeFileUnreadable
+    from vaf.core.workbook_pool import ReaderUnavailable
+    target = _workspace(home) / "Broken.xlsx"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"not a zip at all")
+    errors = {"busy": lambda: QueueBusy("workbook", "no free slot"),
+              "unavailable": lambda: ReaderUnavailable("the reader stopped"),
+              "import": lambda: ImportError(
+                  "Excel support is not installed: pip install \"vaf[docs]\" (openpyxl)")}
+    if raised != "invalid":
+        def failing(*a, **k):
+            raise errors[raised]()
+        monkeypatch.setattr(workbook_edit, "edit_workbook", failing)
+    out = _run(path="Broken.xlsx", operations=[{"op": "set_values", "start": "A1",
+                                                "values": [[1]]}])
+    assert out == answer
+    assert OfficeFileUnreadable is not None and chips == []
+
+
+def test_no_chip_claim_without_a_chat(home, chips):
+    """With no chat there is no chip: the answer names the folder the file is in instead.
+    MUTATION: claim the chip always - red."""
+    out = _run(path="Solo.xlsx", session_id=None, user_scope_id=None, user_role=None,
+               operations=[{"op": "set_values", "start": "A1", "values": [[1]]}])
+    assert "appears as a chip" not in out and "on the machine VAF runs on" in out
+    assert chips == []
+
+
+def test_no_chip_claim_when_the_chip_failed(home, monkeypatch):
+    def broken(*a, **k):
+        raise RuntimeError("no web interface")
+    monkeypatch.setattr("vaf.core.web_interface.notify_file_created", broken)
+    out = _run(path="Chipless.xlsx", operations=[{"op": "set_values", "start": "A1",
+                                                  "values": [[1]]}])
+    assert out.startswith("Saved Chipless.xlsx") and "appears as a chip" not in out
+
+
+def test_no_formula_note_for_an_edit_that_wrote_none(home, chips):
+    """A width change in a workbook with formulas says nothing about them."""
+    _run(path="F.xlsx", operations=[{"op": "set_values", "start": "A1",
+                                     "values": [[1, "=A1*2"]]}])
+    out = _run(path="F.xlsx", operations=[{"op": "format", "range": "A:A",
+                                           "column_width": 20}])
+    assert "formula" not in out.split("The workbook content")[0]
+
+
+def test_a_missing_file_is_not_made_blank(home, chips):
+    """A path that does not exist becomes a new workbook only when the call writes values;
+    a mistyped name with a change of an existing sheet is refused, and no folder is made.
+    MUTATION: create the new workbook whatever the operations - red."""
+    out = _run(path="Budgt.xlsx", operations=[{"op": "insert_rows", "row": 2}])
+    assert out.startswith("Error: Budgt.xlsx does not exist. To create a new workbook, "
+                          "start with set_values")
+    out = _run(path="nothere/Budget.xlsx", operations=[
+        {"op": "set_values", "start": "A1", "values": [[1]]}])
+    assert out.startswith("Error: the folder for Budget.xlsx does not exist")
+    assert not (_workspace(home) / "nothere").exists()
+    assert not (_workspace(home) / "Budgt.xlsx").exists()
+
+
+def test_write_file_refuses_text_for_a_workbook(home):
+    """write_file used to write CSV text under a .xlsx name and report it written. The
+    base64 lane, a real workbook's bytes, stays. MUTATION: drop the refusal - red."""
+    from vaf.tools.filesystem import WriteFileTool
+    folder = _workspace(home)
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / "t.xlsx"
+    out = WriteFileTool().run(path=str(target), content="Item,Amount\nRent,900",
+                              user_scope_id=TENANT, user_role="user")
+    assert out.startswith("Tool Error: an Excel workbook is not text") and \
+        "edit_spreadsheet" in out
+    assert not target.exists()
+    import base64
+    from workbook_packages import saved
+    data = saved(openpyxl.Workbook())
+    out = WriteFileTool().run(path=str(target), content_base64=base64.b64encode(data).decode(),
+                              user_scope_id=TENANT, user_role="user")
+    assert target.read_bytes() == data, out
+
+
+def test_document_writer_points_a_workbook_at_edit_spreadsheet(home, monkeypatch):
+    from vaf.core import session as session_mod
+    from vaf.tools.document_writer import DocumentWriterTool
+    monkeypatch.setattr(session_mod, "resolve_agent_output_dir",
+                        lambda default, session_id=None, **k: home)
+    out = DocumentWriterTool().run(document_type="table", content="Item,Amount",
+                                   filename="Budget.xlsx", user_scope_id=TENANT,
+                                   user_role="user")
+    assert out.startswith("Tool Error: document_writer does not write Excel workbooks") \
+        and "edit_spreadsheet" in out and "write_file" not in out
+
+
+def test_the_description_leads_with_tables():
+    assert EditSpreadsheetTool.description.startswith("Spreadsheets and tables in Excel")

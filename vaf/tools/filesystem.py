@@ -1317,6 +1317,15 @@ class WriteFileTool(BaseTool):
             return "Tool Error: provide content (text) or content_base64 (binary)."
         else:
             _data = (content or "").encode("utf-8")
+            # An Excel workbook is a zip package: text written under its name is a file
+            # Excel cannot open, reported here as written (CSV text saved as Budget.xlsx).
+            if os.path.splitext(str(path or ""))[1].lower() in (".xlsx", ".xlsm"):
+                from vaf.core.tool_dispatch import advise_tools
+                advise_tools("edit_spreadsheet")
+                return ("Tool Error: an Excel workbook is not text, so write_file does not "
+                        "write one from content. Create or change it with edit_spreadsheet "
+                        "(values, formulas, formats), or pass the workbook's own bytes as "
+                        "content_base64.")
         # Main-agent calls inject the chat workspace: a relative path ("chart.svg")
         # resolves there instead of against the process cwd (which is the protected
         # VAF root when the backend runs from the repo, so it would be denied).

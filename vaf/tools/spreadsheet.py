@@ -38,19 +38,18 @@ _SUFFIXES = (".xlsx", ".xlsm")
 
 
 def _formula_note(dest: Path, edit) -> str:
-    """The sentence about the workbook's formulas after the save, or "" when it has none.
-    The one place a recalculation pass replaces: every save drops the cached results."""
-    if not edit.formula_count:
-        return ""
+    """The sentence about the formulas this call wrote or adjusted, or "" when it touched
+    none (a width change says nothing about formulas it did not write). The one place a
+    recalculation pass replaces: a save keeps no calculated results."""
     written = len([name for name in edit.formula_cells if not name.startswith("+")])
     more = next((name for name in edit.formula_cells if name.startswith("+")), "")
     if more:
         written += int(more[1:].split()[0].replace(",", ""))
-    head = (f"{written} formulas were written or adjusted; the workbook holds "
-            f"{edit.formula_count} in all." if written
-            else f"The workbook holds {edit.formula_count} formulas.")
-    return (f"{head} Their results are not calculated here, so they show empty until the "
-            "file is recalculated (Excel and LibreOffice calculate them on opening).")
+    if not written:
+        return ""
+    what = "1 formula was" if written == 1 else f"{written} formulas were"
+    return (f"{what} written or adjusted. Their results fill in when the file is opened in "
+            "Excel or LibreOffice; the viewer here shows them empty until then.")
 
 
 class EditSpreadsheetTool(BaseTool):
@@ -65,7 +64,8 @@ class EditSpreadsheetTool(BaseTool):
     result_is_deliverable = True
     failure_openers = ("Error:", "Access denied:", "Invalid path")
     description = (
-        "Creates or changes an Excel workbook (.xlsx, .xlsm): writes values and formulas, "
+        "Spreadsheets and tables in Excel: creates or changes a workbook (.xlsx, .xlsm), "
+        "for any table the user wants as an Excel file. Writes values and formulas, "
         "formats cells (bold, colours, number formats, borders, merges, column widths, row "
         "heights), adds and renames sheets, inserts rows (every reference moves as in "
         "Excel) and freezes panes, in one call of a list of operations, all or nothing. "
@@ -83,8 +83,10 @@ class EditSpreadsheetTool(BaseTool):
         "row_height}\n"
         "- {op: add_sheet, name, index}, {op: rename_sheet, sheet, name}, "
         "{op: insert_rows, row, count, sheet}, {op: freeze, cell: \"A2\"}\n"
-        "Formulas that fetch from the internet or run a program (WEBSERVICE, IMAGE, RTD, "
-        "CALL, links to other workbooks, DDE) are refused."
+        "Formulas are written as the file stores them: English function names and commas "
+        "between arguments (=SUM(B2:B4), not =SUMME(B2;B4)). Formulas that fetch from the "
+        "internet or run a program (WEBSERVICE, IMAGE, RTD, CALL, links to other workbooks, "
+        "DDE) are refused."
     )
     parameters = {
         "type": "object",
@@ -175,8 +177,18 @@ class EditSpreadsheetTool(BaseTool):
 
         if not exists and source.suffix.lower() != ".xlsx":
             return "Error: a new workbook is written as .xlsx."
-        own = exists and _inside(real, real_workspace) \
-            and not _inside(real, real_workspace / "attachments")
+        if not exists:
+            # A mistyped name would otherwise become a blank workbook beside the real one.
+            if isinstance(operations, list) and not any(
+                    isinstance(op, dict) and op.get("op") == "set_values" for op in operations):
+                return (f"Error: {source.name} does not exist. To create a new workbook, start "
+                        "with set_values; to change an existing one, check its name with "
+                        "list_files.")
+            if not source.parent.is_dir():
+                return (f"Error: the folder for {source.name} does not exist; pass a bare file "
+                        "name for this chat's workspace or an existing folder.")
+        own = exists and _under(real, real_workspace) \
+            and not _under(real, real_workspace / "attachments")
         if not exists:
             dest, base, mode = source, None, "new"
         elif own:
@@ -205,7 +217,8 @@ class EditSpreadsheetTool(BaseTool):
             return screened
         if base is None and mode != "new" and dest.exists():
             return (f"Error: {dest.name} already exists in this chat's workspace; edit that "
-                    f"file (path={_quoted(str(dest))}) or pass another save_as.")
+                    f"file (path={_quoted(_shown(dest, real_workspace))}) or pass another "
+                    "save_as.")
 
         from vaf.core.fair_queue import QueueBusy
         from vaf.core.office_package import OfficeFileUnreadable
@@ -216,7 +229,10 @@ class EditSpreadsheetTool(BaseTool):
         except WorkbookOperationError as e:
             return f"Error: {e}. Nothing was saved."
         except OfficeFileUnreadable as e:
-            return f"Error: the workbook {e}. Nothing was saved."
+            name = source.name if exists else dest.name
+            advice = (" If it came from the user, ask them to send it again or to save it as "
+                      ".xlsx." if e.reason in ("invalid", "xls") else "")
+            return f"Error: {name}: {e}. Nothing was saved.{advice}"
         except (QueueBusy, ReaderUnavailable):
             return ("Error: the workbook reader is busy or unavailable; nothing was saved; try "
                     "again shortly.")
@@ -236,14 +252,14 @@ class EditSpreadsheetTool(BaseTool):
             if dest.exists():
                 return (f"Error: saving {real.name} would lose its {', '.join(redirected)}, "
                         f"so the edit goes to a copy, and {dest.name} already exists; edit "
-                        f"that file (path={_quoted(str(dest))}). Nothing was saved.")
+                        f"that file (path={_quoted(_shown(dest, real_workspace))}). Nothing "
+                        "was saved.")
 
         from vaf.core.file_revision import RevisionConflict, write_if_revision
         safe, screened = is_safe_path(str(dest))
         if not safe:
             return screened
         try:
-            dest.parent.mkdir(parents=True, exist_ok=True)
             write_if_revision(dest, edit.data,
                               edit.source_revision if base == "source" else None)
         except RevisionConflict:
@@ -251,17 +267,20 @@ class EditSpreadsheetTool(BaseTool):
                 return ("Error: the file changed while it was being edited; nothing was "
                         "saved; call again.")
             return (f"Error: {dest.name} already exists in this chat's workspace; edit that "
-                    f"file (path={_quoted(str(dest))}) or pass another save_as.")
+                    f"file (path={_quoted(_shown(dest, real_workspace))}) or pass another "
+                    "save_as.")
         except OSError as e:
             return f"Error: {describe_error(e)}. Nothing was saved."
 
+        chip = False
         if session_id:
             try:
                 from vaf.core.web_interface import notify_file_created
                 notify_file_created(session_id, str(dest), title=dest.name)
-            except Exception:
-                pass
-        return self._answer(dest, real, mode, edit, redirected)
+                chip = True
+            except Exception as e:
+                self.log(f"[CHIP] the file chip was not sent: {type(e).__name__}")
+        return self._answer(dest, real, mode, edit, redirected, real_workspace, chip)
 
     @staticmethod
     def _workspace(session_id, scope) -> Path:
@@ -270,10 +289,13 @@ class EditSpreadsheetTool(BaseTool):
         return Path(resolve_agent_output_dir(Platform.documents_dir() / "VAF_Documents",
                                              session_id, user_scope_id=scope))
 
-    def _answer(self, dest: Path, source: Path, mode: str, edit, redirected) -> str:
-        head = f"Saved {dest}"
+    def _answer(self, dest: Path, source: Path, mode: str, edit, redirected,
+                workspace: Path, chip: bool) -> str:
+        # The answer names files, not the server's folders: the person often reads it on
+        # another device, and path= takes a name relative to the workspace.
+        head = f"Saved {_shown(dest, workspace)}"
         if mode == "copy":
-            head += (f", a copy in this chat's workspace; the original {source} is "
+            head += (f", a copy in this chat's workspace; the original {source.name} is "
                      "unchanged.")
         elif mode == "lossy":
             head += (f", a copy beside the original: saving {source.name} in place would "
@@ -290,8 +312,11 @@ class EditSpreadsheetTool(BaseTool):
         note = _formula_note(dest, edit)
         if note:
             tail.append(note)
-        tail.append("The file appears as a chip in this chat, where the user can open and "
-                    "download it.")
+        if chip:
+            tail.append("The file appears as a chip in this chat, where the user can open and "
+                        "download it.")
+        else:
+            tail.append(f"It is in {workspace} on the machine VAF runs on.")
         readback = edit.readback
         room = self._ANSWER_MAX - len(head) - sum(len(t) + 1 for t in tail) - len(readback) - 8
         middle = []
@@ -317,6 +342,30 @@ def _inside(path: Path, folder: Path) -> bool:
         return True
     except ValueError:
         return False
+
+
+def _under(path: Path, folder: Path) -> bool:
+    """Whether ``path`` lies in ``folder``, decided by the folders themselves: on a
+    case-insensitive volume (macOS's default) ``ATTACHMENTS/x.xlsx`` opens the upload under
+    ``attachments/`` while the two spellings compare as different paths, and
+    ``os.path.realpath`` does not correct the case there."""
+    if _inside(path, folder):
+        return True
+    try:
+        if not folder.is_dir():
+            return False
+        return any(os.path.samefile(parent, folder) for parent in path.parents
+                   if parent.is_dir())
+    except OSError:
+        return False
+
+
+def _shown(path: Path, workspace: Path) -> str:
+    """A file as an answer names it: relative to the chat's workspace when it lies there."""
+    try:
+        return path.relative_to(workspace).as_posix()
+    except ValueError:
+        return str(path)
 
 
 def _quoted(value) -> str:

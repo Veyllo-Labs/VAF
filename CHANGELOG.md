@@ -35,9 +35,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   rows, new and renamed sheets, and inserted rows with every reference moved as Excel moves
   it, and it shows the rows it changed. The result lands in the chat as a file you open in
   the spreadsheet viewer and download from any device. A workbook from elsewhere is never
-  changed; the agent edits a copy in the chat. Formulas that would fetch from the internet
-  or run a program when the file is opened are refused. For your own code the same edit is
-  `vaf.edit_workbook(path, operations)`, which runs in the capped workbook worker.
+  changed; the agent edits a copy in the chat, named `<name> (bearbeitet).xlsx`. Formulas
+  that would fetch from the internet or run a program when the file is opened are refused.
 
 ### Changed
 

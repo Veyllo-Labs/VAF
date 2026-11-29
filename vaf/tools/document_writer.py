@@ -129,6 +129,14 @@ For large/complex documents, use document_agent instead."""
             _by_format = {"word": ".docx", "markdown": ".md", "text": ".txt"}
             file_path = file_path.with_suffix(_by_format.get(format_type.lower(), ".txt"))
             suffix = file_path.suffix
+        if suffix in (".xlsx", ".xlsm"):
+            from vaf.core.tool_dispatch import advise_tools
+            advise_tools("edit_spreadsheet")
+            return (
+                f"Tool Error: document_writer does not write Excel workbooks - "
+                f"'{file_path.name}' is one. Create or change it with edit_spreadsheet "
+                "(values, formulas, formats); it is saved in this chat's workspace."
+            )
         if suffix not in self._ALLOWED_SUFFIXES:
             return (
                 f"Tool Error: document_writer only writes .txt, .md and .docx documents - "

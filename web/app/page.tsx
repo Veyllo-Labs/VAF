@@ -1152,7 +1152,7 @@ function toolAvatarMode(rawName: string): AvatarMode | null {
     if (n === 'browser_agent') return 'browsing';                                                   // globe
     if (['web_search', 'webfetch', 'web_fetch', 'read_file', 'find_files', 'github_get_file', 'github_search_files', 'github_get_file_structure'].includes(n)) return 'searching';   // magnifier over a document
     if (['bash', 'python_exec', 'python_sandbox'].includes(n)) return 'executing';                  // terminal + spinner
-    if (['write_file', 'document_writer', 'document_editor', 'move_file', 'github_update_file', 'replace_editor_text', 'replace_editor_selection'].includes(n)) return 'writing';   // editor types
+    if (['write_file', 'document_writer', 'edit_spreadsheet', 'document_editor', 'move_file', 'github_update_file', 'replace_editor_text', 'replace_editor_selection'].includes(n)) return 'writing';   // editor types
     if (['memory_save', 'memory_search', 'add_memory', 'update_codex'].includes(n)) return 'remembering';   // recall dots
     if (n.startsWith('send_') || n === 'whatsapp_call') return 'uploading';                         // packets rise out
     return null;

@@ -169,6 +169,10 @@ NEWLY_IDENTIFIED = {
     # when the chat became a declared key instead of a name branch: a workflow step has no
     # chat, so it is assigned None, and a model-supplied one cannot point at another chat.
     "analyze_image": ('session_id', 'user_role', 'user_scope_id'),
+    # Added with the tool itself. A workflow step edits a workbook under the workflow
+    # owner's write jail; with no chat (session_id None) its result lands in the owner's
+    # output folder and no chip is announced.
+    "edit_spreadsheet": ('session_id', 'user_role', 'user_scope_id'),
     # Added with the tool itself. The drafts a chat wrote; in a workflow step there is no
     # chat (session_id None), so it lists what still waits for the workflow owner.
     "list_drafts": ('session_id', 'user_scope_id', 'username'),

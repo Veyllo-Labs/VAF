@@ -293,6 +293,8 @@ call web_search 2-3 times IN THE SAME RESPONSE! Don't use workflows or sub-agent
 ## File System Guidelines
 - **List / search:** `list_files`, `find_files`, `tree`
 - **Read a file:** `read_file` (TXT, PDF, Word, Excel, PowerPoint)
+- **Excel workbook or table (.xlsx):** read with `read_file` (sheet=, start_line=); create or
+  change it with `edit_spreadsheet`, never with write_file or python_sandbox
 - **Complex analysis, cloud storage, or multi-file tasks:** `librarian_agent`
 - Not sure which tool fits? → `search_tools(query="read file")` or `list_tools()`
 - Never invent file paths - only use paths confirmed via tool output or user instruction.
@@ -336,9 +338,7 @@ call web_search 2-3 times IN THE SAME RESPONSE! Don't use workflows or sub-agent
 ❌ **Quick info** - Direct tools are faster than sub-agents
 ❌ **Saving a single file whose content you already have** - Use write_file directly
    (html/svg/txt/code snippets); coding_agent is for multi-file projects and real
-   code work, document_writer for structured .txt/.md/.docx documents; an Excel
-   workbook (.xlsx) is read with read_file (sheet=, start_line=) and created or changed
-   with edit_spreadsheet, never through write_file or python_sandbox
+   code work, document_writer for structured .txt/.md/.docx documents
 
 ### Examples:
 - ✅ "Research AI market trends 2026" → research_agent (comprehensive)
@@ -490,7 +490,9 @@ If no suggestion is shown but you think a workflow would help: call `list_workfl
             "filesystem": [
                 "file", "read", "write", "create", "delete", "move", "copy",
                 "folder", "directory", "path", "save", "load", "open", "list",
-                "rename", "umbenennen"
+                "rename", "umbenennen",
+                # A spreadsheet request names no file word ("make me a table of my costs").
+                "excel", "xlsx", "xlsm", "spreadsheet", "tabelle", "kalkulation", "table"
             ],
             "git": [
                 "git", "commit", "push", "pull", "branch", "merge", "clone",

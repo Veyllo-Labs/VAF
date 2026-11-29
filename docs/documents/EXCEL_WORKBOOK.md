@@ -671,11 +671,13 @@ and draws them above the page it shows. A reload of the file (the agent changed 
 on the first page again, which is the page that brings them.
 
 **Row heights.** A row with a stored height keeps it, and a cell that needs more is clipped
-to it, as in Excel. A row without one is as tall as its largest font makes it in Excel's
-auto height (1.3125 times the size: 11 pt is 20 px, 16 pt 28 px), not the sheet's default:
-the table would grow it anyway, and the sticky offsets of the frozen rows add up exactly
-the heights drawn (before, a 16 pt title in frozen row 1 made row 2 slide under it while
-the grid scrolled).
+to it, as in Excel. A row without one is at least as tall as its largest font makes it in
+Excel's auto height (1.3125 times the size: 11 pt is 20 px, 16 pt 28 px), not the sheet's
+default, and it grows with wrapped text as Excel's auto height does (openpyxl writes
+`wrap_text` without a height, the usual shape of a workbook the agent wrote). A frozen row
+keeps that height and clips: the sticky offsets of the frozen rows add up exactly the
+heights drawn (before, a 16 pt title in frozen row 1 made row 2 slide under it while the
+grid scrolled). `rowClip` decides it.
 
 **Styles to CSS** (`cellCss`): bold, italic, single and double underline, strike, the size
 in points times 96/72 (11 pt when none), the font name with only letters, digits, space,
@@ -687,8 +689,13 @@ in points times 96/72 (11 pt when none), the font name with only letters, digits
 colour reaches CSS only as `#RRGGBB`, and only in `color`, `backgroundColor` and the border
 colours. Gridlines are drawn as a 1 px inset line, not as a border, so a border in the
 file always wins over them, and a filled cell hides them, as in Excel. A text that does not
-wrap runs into the empty cells to its right; a merge shows its top-left cell over its
-visible part, with the borders of its right and bottom edge. A merge is clipped to the
+wrap runs into the empty cells to its right, in a frozen row too (the spilling cell lies
+above its sticky neighbours, whose own backgrounds would cover it); a merge shows its
+top-left cell over its visible part, with the borders of its right and bottom edge. A merge
+that crosses a freeze edge is drawn as one piece on each side of it: the frozen piece stays
+put with the text, the other scrolls with the merge's fill and borders, as in Excel. As one
+cell it could stay put on neither axis, and what scrolled under the frozen band showed
+through the hole it left there, next to the wrong row number. A merge is clipped to the
 page before anything iterates it, so a merge over the whole sheet costs the page's cells
 (201 of them: 28 to 31 ms); overlapping merges in a damaged file never throw, the first
 wins. The merges together are held to a work budget, `MERGE_WORK_PER_CELL` (4) steps per
@@ -725,8 +732,9 @@ only an earlier merge's top-left cell was accepted.
 - a link to a place in the workbook (`#Sheet!A1`) is text, not a jump;
 - conditional formatting, pictures, charts, shapes and form controls are not drawn; a note
   under the grid says which of them the workbook holds (one per warning code);
-- a merged cell that crosses the edge of the frozen rows stays put sideways only, and one
-  that crosses the edge of the frozen columns stays on top only;
+- the second piece of a merge split at a freeze edge selects as a cell of its own (empty),
+  where Excel selects the whole merge;
+- a frozen row with wrapped text and no stored height is clipped at its font's height;
 - fonts other than Calibri fall back to Carlito and Arial when the machine lacks them, so
   text inside a cell can be a little wider or narrower than in Excel; the column widths
   are exact.

@@ -109,6 +109,8 @@ MAX_ROW = 1_048_576
 MAX_COL = 16_384
 MAX_INSERT = 10_000
 MAX_NUMBER_FORMAT = 255
+# Excel's largest number is 9.99999999999999E+307.
+_EXCEL_NUMBER_MAX = 1e308
 # The formulas `formula_cells` lists by name; the rest are counted.
 FORMULA_CELLS_LISTED = 1_000
 # The rows a readback shows past the first one touched.
@@ -292,6 +294,40 @@ def _tokens(text: str) -> list:
     return Tokenizer(text).items
 
 
+# What the tokenizer folds into one whitespace token (it keeps the run's first character).
+_SPACES = " \n"
+
+
+def _spans(source: str, tokens) -> Optional[list]:
+    """Each token's (start, end) in ``source``: a whitespace token takes the whole run of
+    spaces and line breaks it stands for. None when the tokens do not cover the source
+    exactly, which is a text this module leaves as it is."""
+    pos, spans = 1, []
+    for token in tokens:
+        if token.type == "WHITE-SPACE":
+            end = pos
+            while end < len(source) and source[end] in _SPACES:
+                end += 1
+            if end == pos:
+                return None
+        else:
+            if not source.startswith(token.value, pos):
+                return None
+            end = pos + len(token.value)
+        spans.append((pos, end))
+        pos = end
+    return spans if pos == len(source) else None
+
+
+def _joined(source: str, spans, changed: dict) -> str:
+    """``source`` with the tokens in ``changed`` (index -> new text) replaced and every other
+    byte as it was, the whitespace runs included."""
+    out = [source[:1]]
+    for index, (first, last) in enumerate(spans):
+        out.append(changed[index] if index in changed else source[first:last])
+    return "".join(out)
+
+
 def _strip_quoted(text: str) -> str:
     """``text`` without its string literals and quoted sheet names: what a DDE ``|`` is
     looked for in when the tokenizer could not read the formula."""
@@ -308,14 +344,37 @@ def _strip_quoted(text: str) -> str:
     return "".join(out)
 
 
+def _hidden_character(text: str) -> Optional[str]:
+    """The first character outside a string literal that is whitespace other than a space
+    or a line break, or an invisible format character (Unicode Cf): such a character can sit
+    inside a function's token, where a name check would not see the function."""
+    import unicodedata
+    in_text = False
+    for char in text:
+        if char == '"':
+            in_text = not in_text
+            continue
+        if in_text:
+            continue
+        if (char.isspace() and char not in _SPACES) or unicodedata.category(char) == "Cf":
+            return char
+    return None
+
+
 _OPERAND = re.compile(r"(?P<at>@?)(?:(?P<prefix>'(?:[^']|'')+'|[^'!]+)!)?(?P<body>.+)",
                       re.S)
+# Every sheet or workbook qualifier inside one operand, not only its first.
+_QUALIFIER = re.compile(r"('(?:[^']|'')+'|[^'!:]+)!")
 _CELL = re.compile(r"(\$?)([A-Za-z]{1,3})(\$?)([0-9]+)")
 _ROWREF = re.compile(r"(\$?)([0-9]+)")
 _COLREF = re.compile(r"(\$?)([A-Za-z]{1,3})")
 _PLAIN_SHEET = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*")
 _CELL_LIKE = re.compile(r"[A-Za-z]{1,3}[0-9]+|[Rr][0-9]*[Cc]?[0-9]*|[Cc][0-9]*")
-_DRIVE = re.compile(r"'[A-Za-z]:")
+_DRIVE = re.compile(r"'?[A-Za-z]:")
+# HYPERLINK's target: written as text, to the web, a mail address or a place in the file.
+_LINK_TARGETS = ("https://", "http://", "mailto:", "#")
+_SEMICOLON = ("uses ; between arguments: write formulas as the file stores them, with commas "
+              "and English function names (=SUM(A1,A2), not =SUMME(A1;A2))")
 
 
 def _function_name(value: str) -> tuple:
@@ -330,7 +389,11 @@ def _function_name(value: str) -> tuple:
 
 
 def _base_name(name: str) -> str:
-    upper = name.upper().lstrip("@")
+    """A function's name as the policy compares it: upper case, without ``@``, whitespace,
+    invisible characters and the storage prefixes."""
+    import unicodedata
+    upper = "".join(char for char in name.upper().lstrip("@")
+                    if not char.isspace() and unicodedata.category(char) != "Cf")
     for prefix in _PREFIXES:
         if upper.startswith(prefix):
             return upper[len(prefix):]
@@ -346,23 +409,75 @@ def _quote_sheet(name: str) -> str:
     return "'" + name.replace("'", "''") + "'"
 
 
+def _unquoted(prefix: str) -> str:
+    return prefix[1:-1].replace("''", "'") if prefix.startswith("'") else prefix
+
+
 def _prefix_name(prefix: str) -> Optional[str]:
     """The sheet a prefix names, or None for a 3D or external prefix."""
-    if prefix.startswith("'"):
-        name = prefix[1:-1].replace("''", "'")
-    else:
-        name = prefix
+    name = _unquoted(prefix)
     if ":" in name or "[" in name or "]" in name:
         return None
     return name
 
 
+def _check_qualifiers(text: str) -> None:
+    """Every ``x!`` qualifier in a piece of a formula: none may name another workbook, a
+    path or a DDE server."""
+    for match in _QUALIFIER.finditer(text):
+        qualifier = match.group(1)
+        if "[" in qualifier or "]" in qualifier:
+            raise ValueError("refers to another workbook, which Excel would open or update; "
+                             "that is refused here")
+        if "\\" in qualifier or "/" in qualifier \
+                or (qualifier.startswith("'") and _DRIVE.match(qualifier)):
+            raise ValueError("refers to a file path, which Excel would open; that is "
+                             "refused here")
+    if "|" in _strip_quoted(text):
+        raise ValueError("holds a DDE link (|), which runs a program when the file is "
+                         "opened; that is refused here")
+
+
+def _next_solid(tokens, index: int) -> int:
+    while index < len(tokens) and tokens[index].type == "WHITE-SPACE":
+        index += 1
+    return index
+
+
+def _check_hyperlink(tokens, index: int) -> None:
+    """HYPERLINK(target, ...): the target must be one text literal to the web, a mail address
+    or a place in the workbook. A computed target can carry the sheet's data to a host, and a
+    file or share path makes Windows send the account's login, on the person's click."""
+    first = _next_solid(tokens, index + 1)
+    after = _next_solid(tokens, first + 1)
+    ok = (first < len(tokens) and tokens[first].type == "OPERAND"
+          and tokens[first].subtype == "TEXT" and after < len(tokens)
+          and ((tokens[after].type == "SEP" and tokens[after].value == ",")
+               or tokens[after].subtype == "CLOSE"))
+    if ok:
+        target = tokens[first].value[1:-1].replace('""', '"').strip().lower()
+        ok = target.startswith(_LINK_TARGETS)
+    if not ok:
+        raise ValueError("uses HYPERLINK with a target that is not one plain web, mail or "
+                         'in-workbook address written as text (=HYPERLINK("https://...", '
+                         '"label")); a computed or file target is refused here')
+
+
 def _policy(tokens) -> None:
     """Refuse a formula that reaches outside the file (see the module docstring); ValueError
     with the reason."""
-    for token in tokens:
+    arrays = 0
+    for index, token in enumerate(tokens):
+        if token.type == "ARRAY":
+            arrays += 1 if token.subtype == "OPEN" else -1
+        if token.type == "SEP" and token.value == ";" and arrays <= 0:
+            raise ValueError(_SEMICOLON)
         if token.type == "FUNC" and token.subtype == "OPEN" and token.value.endswith("("):
-            _lead, name = _function_name(token.value)
+            lead, name = _function_name(token.value)
+            if "!" in name:
+                raise ValueError("calls a function of another sheet or workbook, which this "
+                                 "writer does not allow")
+            _check_qualifiers(lead)
             base = _base_name(name)
             if base in REFUSED_FUNCTIONS:
                 raise ValueError(f"uses {base}, which reaches a network service or runs a "
@@ -371,31 +486,36 @@ def _policy(tokens) -> None:
             if base in _UNENCODED:
                 raise ValueError(f"uses {base}, whose parameter names this writer cannot "
                                  "store; write the formula without it")
+            if base == "HYPERLINK":
+                _check_hyperlink(tokens, index)
         if token.type == "OPERAND" and token.subtype == "RANGE":
             value = token.value
             if value.startswith("@"):
                 raise ValueError("uses the @ operator, which Excel stores in another form; "
                                  "write the formula without it")
             match = _OPERAND.fullmatch(value)
-            prefix = match.group("prefix") if match else None
-            if _base_name(match.group("body") if match else value) in (REFUSED_FUNCTIONS
-                                                                      | _UNENCODED):
-                raise ValueError(f"names {_base_name(match.group('body') if match else value)}"
-                                 ", a function refused here")
-            if "|" in _strip_quoted(value):
-                raise ValueError("holds a DDE link (|), which runs a program when the file "
-                                 "is opened; that is refused here")
-            if prefix is not None:
-                if "[" in prefix or "]" in prefix:
-                    raise ValueError("refers to another workbook, which Excel would open or "
-                                     "update; that is refused here")
-                if prefix.startswith("'") and ("\\" in prefix or "/" in prefix
-                                               or _DRIVE.match(prefix)):
-                    raise ValueError("refers to a file path, which Excel would open; that "
-                                     "is refused here")
-            elif value.startswith("[") and "!" in value:
+            body = _base_name(match.group("body") if match else value)
+            if body in REFUSED_FUNCTIONS | _UNENCODED:
+                raise ValueError(f"names {body}, a function refused here")
+            _check_qualifiers(value)
+            if value.startswith("[") and "!" in value:
                 raise ValueError("refers to another workbook, which Excel would open or "
                                  "update; that is refused here")
+
+
+def _operators_follow_values(tokens) -> bool:
+    """Every infix operator follows a value: an operand, a closing parenthesis or a postfix
+    ``%``. The tokenizer reads ``==1`` and ``=1==2`` without complaint; Excel repairs them."""
+    previous = None
+    for token in tokens:
+        if token.type == "WHITE-SPACE":
+            continue
+        if token.type == "OPERATOR-INFIX" and not (
+                previous is not None and (previous.type in ("OPERAND", "OPERATOR-POSTFIX")
+                                          or previous.subtype == "CLOSE")):
+            return False
+        previous = token
+    return True
 
 
 def _balanced(tokens) -> bool:
@@ -420,6 +540,10 @@ def prepare_formula(text: str) -> tuple:
         raise ValueError(f"is longer than Excel's {MAX_FORMULA:,} characters")
     if not text[1:].strip():
         raise ValueError("is empty")
+    hidden = _hidden_character(text)
+    if hidden is not None:
+        raise ValueError(f"holds the character U+{ord(hidden):04X} outside a text; write "
+                         "formulas with plain spaces and line breaks")
     try:
         tokens = _tokens(text)
     except TokenizerError as e:
@@ -429,6 +553,9 @@ def prepare_formula(text: str) -> tuple:
         raise ValueError(f"is not valid: {_reason_text(e)}") from None
     except Exception:
         raise ValueError("is not valid") from None
+    spans = _spans(text, tokens)
+    if spans is None:
+        raise ValueError("is not valid")
     if not _balanced(tokens):
         raise ValueError("is not valid: its parentheses or braces do not match")
     last = next((t for t in reversed(tokens) if t.type != "WHITE-SPACE"), None)
@@ -436,10 +563,12 @@ def prepare_formula(text: str) -> tuple:
         raise ValueError("is empty")
     if last.type in ("OPERATOR-INFIX", "OPERATOR-PREFIX") or last.type == "SEP":
         raise ValueError("is not valid: it ends with an operator")
+    if not _operators_follow_values(tokens):
+        raise ValueError("is not valid: an operator stands where a value belongs (==1)")
     _policy(tokens)
     warnings = []
-    changed = False
-    for token in tokens:
+    changed: dict = {}
+    for index, token in enumerate(tokens):
         if not (token.type == "FUNC" and token.subtype == "OPEN"
                 and token.value.endswith("(")):
             continue
@@ -448,16 +577,15 @@ def prepare_formula(text: str) -> tuple:
             continue
         base = name.upper()
         if base in _XLWS:
-            token.value = f"{lead}_xlfn._xlws.{base}("
-            changed = True
+            changed[index] = f"{lead}_xlfn._xlws.{base}("
         elif base in FUTURE_FUNCTIONS:
-            token.value = f"{lead}_xlfn.{base}("
-            changed = True
+            changed[index] = f"{lead}_xlfn.{base}("
         elif base not in FORMULAE and base not in _PLAIN_NOT_IN_OPENPYXL:
-            warnings.append(f"unknown function {_shown(base, 40)}: Excel may show #NAME?")
+            warnings.append(f"unknown function {_shown(base, 40)}: Excel may show #NAME? "
+                            "(function names are written in English: SUM, not SUMME)")
     if not changed:
         return text, warnings
-    return "=" + "".join(token.value for token in tokens), warnings
+    return _joined(text, spans, changed), warnings
 
 
 def _reason_text(error) -> str:
@@ -539,12 +667,40 @@ def _is_ref(letters: str, digits: str) -> bool:
     return _col_number(letters) <= MAX_COL and _row_ok(digits)
 
 
-def _rewrite_operand(value: str, home: Optional[str], rename, insert) -> Optional[str]:
-    """One RANGE operand after the rename or the insert, or None when it stays as it is."""
+def _target_of(rename, insert) -> Optional[str]:
+    return rename[0] if rename is not None else insert.sheet if insert is not None else None
+
+
+def _rewrite_3d(at, prefix, body, rename, insert, notes) -> Optional[str]:
+    """A 3D reference (``Sheet1:Sheet3!A1``): a renamed end sheet is renamed, as Excel does.
+    On an insert it is left, and named: which sheets lie between its ends is the workbook's
+    order, which a text alone does not carry."""
+    first, _, last = _unquoted(prefix).partition(":")
+    if insert is not None:
+        notes.append(f"the 3D reference {_shown(at + prefix + '!' + body, 60)} was left as "
+                     "it is")
+        return None
+    old, new = rename
+    ends = [new if end.casefold() == old.casefold() else end for end in (first, last)]
+    if ends == [first, last]:
+        return None
+    joined = f"{ends[0]}:{ends[1]}"
+    needs = any(_quote_sheet(end) != end for end in ends)
+    quoted = "'" + joined.replace("'", "''") + "'" if needs else joined
+    return f"{at}{quoted}!{body}"
+
+
+def _rewrite_operand(value: str, home: Optional[str], rename, insert,
+                     notes: list) -> Optional[str]:
+    """One RANGE operand after the rename or the insert, or None when it stays as it is. An
+    operand naming the sheet that this rule cannot move is named in ``notes``."""
     match = _OPERAND.fullmatch(value)
     if not match:
         return None
     at, prefix, body = match.group("at"), match.group("prefix"), match.group("body")
+    if prefix is not None and "[" not in prefix and "]" not in prefix \
+            and ":" in _unquoted(prefix):
+        return _rewrite_3d(at, prefix, body, rename, insert, notes)
     if prefix is not None:
         sheet = _prefix_name(prefix)
         if sheet is None:
@@ -553,24 +709,45 @@ def _rewrite_operand(value: str, home: Optional[str], rename, insert) -> Optiona
         sheet = home
     if sheet is None:
         return None
-    new_prefix = prefix
+    second = None
+    if "!" in body:
+        # Both ends qualified (Data!A1:Data!B5): one range when both name the same sheet.
+        end = re.fullmatch(r"(?P<c1>[^:!']+):(?P<p2>'(?:[^']|'')+'|[^'!]+)!(?P<c2>[^:!']+)",
+                           body)
+        target = _target_of(rename, insert)
+        if end is None or _prefix_name(end.group("p2")) is None \
+                or _prefix_name(end.group("p2")).casefold() != sheet.casefold():
+            if target is not None and _mentions(value, target):
+                notes.append(f"the reference {_shown(at + (prefix or '') + body, 60)} was "
+                             "left as it is")
+            return None
+        second = end.group("p2")
+        body = f"{end.group('c1')}:{end.group('c2')}"
+    new_prefix, new_second = prefix, second
     new_body = body
     if rename is not None and prefix is not None and sheet.casefold() == rename[0].casefold():
         new_prefix = _quote_sheet(rename[1])
+        if second is not None:
+            new_second = new_prefix
     if insert is not None and sheet.casefold() == insert.sheet.casefold():
         shifted = _shift_body(body, insert)
         if shifted is not None:
             new_body = shifted
-    if new_prefix == prefix and new_body == body:
+    if new_prefix == prefix and new_second == second and new_body == body:
         return None
+    if second is not None and new_body != "#REF!":
+        c1, c2 = new_body.split(":")
+        new_body = f"{c1}:{new_second}!{c2}"
     return at + (f"{new_prefix}!" if new_prefix is not None else "") + new_body
 
 
 def _rewrite(text: str, home: Optional[str], rename=None, insert=None,
-             is_formula: bool = True) -> tuple:
+             is_formula: bool = True, notes: Optional[list] = None) -> tuple:
     """(the rewritten text or None when nothing changed, False when the text could not be
-    read and was left as it is)."""
+    read and was left as it is). Only the references change: every other byte, whitespace
+    runs included, stays as written."""
     from openpyxl.formula.tokenizer import TokenizerError
+    notes = [] if notes is None else notes
     source = text if is_formula else "=" + text
     if not source.startswith("="):
         return None, True
@@ -578,25 +755,25 @@ def _rewrite(text: str, home: Optional[str], rename=None, insert=None,
         tokens = _tokens(source)
     except (TokenizerError, Exception):
         return None, False
-    if "=" + "".join(token.value for token in tokens) != source:
+    spans = _spans(source, tokens)
+    if spans is None:
         return None, False
-    changed = False
-    for token in tokens:
+    changed: dict = {}
+    for index, token in enumerate(tokens):
         if token.type == "OPERAND" and token.subtype == "RANGE":
-            new = _rewrite_operand(token.value, home, rename, insert)
+            new = _rewrite_operand(token.value, home, rename, insert, notes)
         elif token.type == "FUNC" and token.subtype == "OPEN" and ":" in token.value:
             lead, name = _function_name(token.value)
-            new = _rewrite_operand(lead[:-1], home, rename, insert)
+            new = _rewrite_operand(lead[:-1], home, rename, insert, notes)
             if new is not None:
                 new = f"{new}:{name}("
         else:
             continue
         if new is not None:
-            token.value = new
-            changed = True
+            changed[index] = new
     if not changed:
         return None, True
-    out = "=" + "".join(token.value for token in tokens)
+    out = _joined(source, spans, changed)
     return (out if is_formula else out[1:]), True
 
 
@@ -607,11 +784,14 @@ def rewrite_references(text: str, home_sheet: Optional[str], *, rename=None, ins
     quoted when it needs it; a row at or below ``row`` on ``sheet`` gains ``count``, a range
     spanning it grows, an end past row 1,048,576 is clamped and a start past it becomes
     ``#REF!``. ``home_sheet`` is the sheet an unqualified reference points at (None leaves
-    unqualified ones alone). Sheet names compare ignoring case. Names, structured
-    references, 3D and external references and text (``INDIRECT``'s too) are left as they
-    are, as Excel leaves them. ``is_formula=False`` reads a text without its ``=`` (a defined
-    name, a validation formula, a chart reference). A text the tokenizer cannot read, and
-    one where nothing applies, comes back unchanged, the same object."""
+    unqualified ones alone). Sheet names compare ignoring case. A range qualified at both
+    ends (``Data!A1:Data!B5``) moves as one range; a 3D reference (``Sheet1:Sheet3!A1``) has
+    a renamed end sheet renamed and is left on an insert. Names, structured references,
+    external references and text (``INDIRECT``'s too) are left as they are, as Excel leaves
+    them. ``is_formula=False`` reads a text without its ``=`` (a defined name, a validation
+    formula, a chart reference). Only references change; every other byte, whitespace runs
+    included, stays. A text the tokenizer cannot read, and one where nothing applies, comes
+    back unchanged, the same object."""
     if insert is not None:
         insert = _Insert(*insert)
     new, _ok = _rewrite(text, home_sheet, rename, insert, is_formula)
@@ -626,10 +806,34 @@ def _int(value, low: int, high: int, what: str) -> int:
     return value
 
 
+def _finite(value) -> bool:
+    """A JSON number Excel can store: an int is compared before any conversion (a 401-digit
+    one overflows a float), a float must be finite."""
+    if type(value) is int:
+        return abs(value) < _EXCEL_NUMBER_MAX
+    return type(value) is float and math.isfinite(value) and abs(value) < _EXCEL_NUMBER_MAX
+
+
 def _number(value, low: float, high: float, what: str) -> float:
-    if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
+    if type(value) not in (int, float) or not _finite(value) or not low <= value <= high:
         raise ValueError(f"{what} must be a number from {low:g} to {high:g}")
     return float(value)
+
+
+def _number_format_readable(fmt: str) -> None:
+    """A number format the display formatter reads (vaf/core/excel_numfmt.py), with at most
+    Excel's four sections: an unterminated quote or a dangling escape in styles.xml is
+    content Excel repairs on opening."""
+    from vaf.core.excel_numfmt import DEFAULT_PALETTE, _parse
+    try:
+        sections = _parse(fmt, DEFAULT_PALETTE, "en")
+    except Exception as e:
+        reason = _reason_text(e) or "it cannot be read"
+        raise ValueError(f"number_format {_shown(fmt)} is not a format Excel reads "
+                         f"({reason})") from None
+    if len(sections) > 4:
+        raise ValueError("number_format has at most four sections (positive; negative; zero; "
+                         "text)")
 
 
 def _bool(value, what: str) -> bool:
@@ -681,8 +885,9 @@ def _cell_value(value, where: str):
     if value is None or type(value) is bool:
         return
     if type(value) in (int, float):
-        if not math.isfinite(value):
-            raise ValueError(f"{where}: a number must be finite")
+        if not _finite(value):
+            raise ValueError(f"{where}: a number must be finite and below 1E+308, Excel's "
+                             "largest")
         return
     if not isinstance(value, str):
         raise ValueError(f"{where}: a value is a number, true or false, text, \"\" or null")
@@ -763,6 +968,7 @@ def _check_one(op: dict) -> int:
                     or not fmt.isprintable():
                 raise ValueError(f"number_format must be a text of 1 to {MAX_NUMBER_FORMAT} "
                                  "characters")
+            _number_format_readable(fmt)
         if "align" in op:
             _choice(op["align"], _ALIGN, "align")
         if "valign" in op:
@@ -839,6 +1045,10 @@ def check_operations(operations) -> None:
 def _line(text: str) -> str:
     text = "".join(char if char.isprintable() else "?" for char in text)
     return text if len(text) <= _LINE_MAX else text[:_LINE_MAX - 3] + "..."
+
+
+def _counted(number: int, word: str) -> str:
+    return f"{number:,} {word}" + ("" if number == 1 else "s")
 
 
 def _name(title: str) -> str:
@@ -996,8 +1206,8 @@ def _set_values(wb, op: dict, applied: _Applied) -> str:
     last_col = start.min_col + max(width, 1) - 1
     applied.touch(ws, start.min_row, last_row, last_col)
     where = _a1(start.min_col, start.min_row, last_col, last_row)
-    note = f" ({formulas} formulas)" if formulas else ""
-    return f"set_values: wrote {written} cells in {_name(ws.title)} {where}{note}"
+    note = f" ({_counted(formulas, 'formula')})" if formulas else ""
+    return f"set_values: wrote {_counted(written, 'cell')} in {_name(ws.title)} {where}{note}"
 
 
 def _budget(applied: _Applied) -> None:
@@ -1016,7 +1226,7 @@ def _width_stored(chars: float) -> float:
 def _format(wb, op: dict, applied: _Applied) -> str:
     from copy import copy
 
-    from openpyxl.styles import Alignment, Border, Color, Font, PatternFill, Side
+    from openpyxl.styles import Color, PatternFill, Side
     ws = _sheet(wb, op)
     area = parse_range(op["range"])
     min_col, min_row, max_col, max_row = area.min_col, area.min_row, area.max_col, area.max_row
@@ -1027,8 +1237,7 @@ def _format(wb, op: dict, applied: _Applied) -> str:
     said = []
     if "column_width" in op:
         width = _width_stored(float(op["column_width"]))
-        for col in range(min_col, max_col + 1):
-            dim = ws.column_dimensions[_col_letters(col)]
+        for dim in _column_dimensions(ws, min_col, max_col):
             dim.width = width
             dim.hidden = width == 0
         said.append(f"column width {float(op['column_width']):g}")
@@ -1061,7 +1270,9 @@ def _format(wb, op: dict, applied: _Applied) -> str:
             for col in range(min_col, max_col + 1):
                 cell = ws.cell(row, col)
                 if font_keys & styled.keys():
-                    font = copy(cell.font) if cell.has_style else Font()
+                    # A cell without a style of its own shows the workbook's default
+                    # font; the change starts from it, never from a bare Font().
+                    font = copy(cell.font)
                     if "bold" in styled:
                         font.bold = styled["bold"]
                     if "italic" in styled:
@@ -1079,11 +1290,11 @@ def _format(wb, op: dict, applied: _Applied) -> str:
                 if fill is not None:
                     cell.fill = fill
                 if side is not None:
-                    border = copy(cell.border) if cell.has_style else Border()
+                    border = copy(cell.border)
                     border.left = border.right = border.top = border.bottom = side
                     cell.border = border
                 if {"align", "valign", "wrap"} & styled.keys():
-                    alignment = copy(cell.alignment) if cell.has_style else Alignment()
+                    alignment = copy(cell.alignment)
                     if "align" in styled:
                         alignment.horizontal = styled["align"]
                     if "valign" in styled:
@@ -1100,6 +1311,47 @@ def _format(wb, op: dict, applied: _Applied) -> str:
     return f"format: {_name(ws.title)} {where}: " + "; ".join(said)
 
 
+def _column_dimensions(ws, low: int, high: int) -> list:
+    """The column dimensions that cover exactly the columns ``low..high``, none overlapping
+    another. A file keeps neighbouring columns of one width as one ``<col min max>``; such a
+    group crossing the range is split at its edges into pieces with the same properties, a
+    group inside it is kept whole, and the columns no dimension covers get one. Asking
+    ``ws.column_dimensions[letter]`` instead adds a second ``<col>`` over the group, which
+    Excel repairs on opening (the group's width also lands on its other columns)."""
+    from copy import copy
+
+    from openpyxl.utils.cell import column_index_from_string
+    from openpyxl.worksheet.dimensions import ColumnDimension
+    dims = ws.column_dimensions
+    covered = []
+    for key, dim in list(dims.items()):
+        first = dim.min or column_index_from_string(key)
+        last = dim.max or first
+        if last < low or first > high:
+            continue
+        del dims[key]
+        for start, end in ((first, low - 1), (max(first, low), min(last, high)),
+                           (high + 1, last)):
+            if start > end:
+                continue
+            piece = copy(dim)
+            piece.index, piece.min, piece.max = _col_letters(start), start, end
+            dims[piece.index] = piece
+            if low <= start <= high:
+                covered.append((start, end))
+    gaps, column = [], low
+    for start, end in sorted(covered):
+        if column < start:
+            gaps.append((column, start - 1))
+        column = end + 1
+    if column <= high:
+        gaps.append((column, high))
+    for start, end in gaps:
+        dims[_col_letters(start)] = ColumnDimension(ws, index=_col_letters(start), min=start,
+                                                    max=end)
+    return [dim for dim in dims.values() if low <= (dim.min or 0) <= high]
+
+
 def _described(key: str, value) -> str:
     if type(value) is bool:
         return key if value else f"not {key}"
@@ -1113,7 +1365,7 @@ def _merge(ws, merge: bool, min_col, min_row, max_col, max_row, applied) -> str:
     if not merge:
         for mcr in overlapping:
             ws.unmerge_cells(mcr.coord)
-        return f"unmerged {len(overlapping)}"
+        return f"unmerged {_counted(len(overlapping), 'merge')}"
     if (min_col, min_row) == (max_col, max_row):
         raise ValueError("merge needs a range of more than one cell")
     if any(m.coord == wanted.coord for m in overlapping):
@@ -1121,13 +1373,16 @@ def _merge(ws, merge: bool, min_col, min_row, max_col, max_row, applied) -> str:
     if overlapping:
         raise ValueError(f"the range overlaps the merged cells {overlapping[0].coord}; "
                          "unmerge them first")
+    # openpyxl makes a placeholder for every position of the merge.
+    applied.cells += (max_col - min_col + 1) * (max_row - min_row + 1)
+    _budget(applied)
     dropped = sum(1 for (r, c), cell in ws._cells.items()
                   if min_row <= r <= max_row and min_col <= c <= max_col
                   and (r, c) != (min_row, min_col) and cell.value is not None)
     ws.merge_cells(wanted.coord)
     if dropped:
-        applied.warn(f"merging {ws.title}!{wanted.coord} dropped the values of {dropped} "
-                     "cells; only the top-left value is kept")
+        applied.warn(f"merging {ws.title}!{wanted.coord} dropped the values of "
+                     f"{_counted(dropped, 'cell')}; only the top-left value is kept")
     return "merged"
 
 
@@ -1146,9 +1401,19 @@ def _rename_sheet(wb, op: dict, applied: _Applied) -> str:
     old = ws.title
     if old == name:
         return f"rename_sheet: {_name(old)} already has that name"
+    if old.casefold() == name.casefold():
+        # openpyxl's title setter counts the sheet's own name as taken and would answer
+        # DATA1 for Data -> DATA: through a name no sheet has, then the asked one.
+        spare = next(f"vaf rename {n}" for n in range(len(wb._sheets) + 1)
+                     if all(f"vaf rename {n}" != other.casefold() for other in
+                            (t.casefold() for t in wb.sheetnames)))
+        ws.title = spare
     ws.title = name
+    if ws.title != name:
+        raise ValueError(f"the sheet could not be named {_name(name)}")
     count = _rewrite_workbook(wb, applied, rename=(old, name))
-    return f"rename_sheet: renamed {_name(old)} to {_name(name)}; rewrote {count} references"
+    return (f"rename_sheet: renamed {_name(old)} to {_name(name)}; rewrote "
+            f"{_counted(count, 'reference')}")
 
 
 def _all_formula_cells(wb):
@@ -1179,9 +1444,12 @@ def _rewrite_text(text, home, applied, where, *, rename=None, insert=None, is_fo
         return None
     if target_name is not None and not _mentions(text, target_name):
         return None
-    new, ok = _rewrite(text, home, rename, insert, is_formula)
+    notes: list = []
+    new, ok = _rewrite(text, home, rename, insert, is_formula, notes)
     if not ok:
         applied.warn(f"{where}: a formula could not be read and was left as it is")
+    for note in notes:
+        applied.warn(f"{where}: {note}")
     return new
 
 
@@ -1253,23 +1521,24 @@ def _rewrite_workbook(wb, applied: _Applied, *, rename=None, insert=None) -> int
                             count += 1
                     if formulas != list(rule.formula or ()):
                         rule.formula = formulas
-            if rename is not None:
-                for cell in ws._cells.values():
-                    link = getattr(cell, "_hyperlink", None)
-                    if link is None:
-                        continue
-                    if link.location:
-                        new = _rewrite_text(link.location, None, applied, "a hyperlink",
-                                            rename=rename, is_formula=False)
-                        if new is not None:
-                            link.location = new
-                            count += 1
-                    elif isinstance(link.target, str) and link.target.startswith("#"):
-                        new = _rewrite_text(link.target[1:], None, applied, "a hyperlink",
-                                            rename=rename, is_formula=False)
-                        if new is not None:
-                            link.target = "#" + new
-                            count += 1
+            # Internal hyperlinks go to a place in the workbook: after a rename they name
+            # the new sheet, after an insert they go where the cell they named went.
+            for cell in ws._cells.values():
+                link = getattr(cell, "_hyperlink", None)
+                if link is None:
+                    continue
+                if link.location:
+                    new = _rewrite_text(link.location, ws.title, applied, "a hyperlink",
+                                        rename=rename, insert=insert, is_formula=False)
+                    if new is not None:
+                        link.location = new
+                        count += 1
+                elif isinstance(link.target, str) and link.target.startswith("#"):
+                    new = _rewrite_text(link.target[1:], ws.title, applied, "a hyperlink",
+                                        rename=rename, insert=insert, is_formula=False)
+                    if new is not None:
+                        link.target = "#" + new
+                        count += 1
         for chart in getattr(ws, "_charts", ()):
             count += _rewrite_chart(chart, applied, rename=rename, insert=insert)
     return count
@@ -1321,6 +1590,10 @@ def _insert_rows(wb, op: dict, applied: _Applied) -> str:
     if last >= row and last + count > MAX_ROW:
         raise ValueError(f"the sheet's last row ({last:,}) would pass row {MAX_ROW:,}")
     insert = _Insert(ws.title, row, count)
+    # A merge spanning the inserted rows grows by a placeholder for every new position.
+    applied.cells += sum(count * (m.max_col - m.min_col + 1) for m in ws.merged_cells.ranges
+                         if m.min_row < row <= m.max_row)
+    _budget(applied)
     # The cells, from the bottom up: no cell lands on one not yet moved. Not openpyxl's
     # insert_rows, which first makes a cell for every position of the used range below.
     moved = sorted((key for key in ws._cells if key[0] >= row), reverse=True)
@@ -1332,9 +1605,13 @@ def _insert_rows(wb, op: dict, applied: _Applied) -> str:
         if link is not None:
             link.ref = cell.coordinate
     # Row heights and the other row properties move with their rows.
+    # A row's properties pushed past the last row are dropped, as Excel drops the formatting
+    # of the rows it pushes off the sheet (cells there were refused above).
     dims = ws.row_dimensions
     for index in sorted((k for k in list(dims.keys()) if k >= row), reverse=True):
         dim = dims.pop(index)
+        if index + count > MAX_ROW:
+            continue
         dim.index = index + count
         dims[index + count] = dim
     # Merges: moved, or grown when they span the inserted rows (new MergedCells there).
@@ -1391,8 +1668,9 @@ def _insert_rows(wb, op: dict, applied: _Applied) -> str:
                                   area.min_row + count)
     rewritten = _rewrite_workbook(wb, applied, insert=insert)
     applied.touch(ws, row, row + min(count, READBACK_ROWS), 1)
-    return (f"insert_rows: inserted {count} rows before row {row} of {_name(ws.title)}; "
-            f"moved {len(moved)} cells and rewrote {rewritten} references")
+    return (f"insert_rows: inserted {_counted(count, 'row')} before row {row} of "
+            f"{_name(ws.title)}; moved {_counted(len(moved), 'cell')} and rewrote "
+            f"{_counted(rewritten, 'reference')}")
 
 
 def _shift_conditional_formats(ws, insert: _Insert) -> None:
@@ -1504,6 +1782,11 @@ def _edit_local(data: bytes, request: dict, max_unpacked_bytes: int,
         else:
             readback_request = _text_request(None, 1, None, chars, "en", _HINT)
     sheets = list(wb.sheetnames)
+    # Plain values from here on: a sheet or a cell still referenced keeps the whole
+    # workbook alive through the readback's own load, in the same capped worker.
+    changes, warnings, wide = applied.changes, list(applied.warnings), applied.wide
+    del applied, touched
+    ws = None
     buffer = io.BytesIO()
     try:
         wb.save(buffer)
@@ -1512,7 +1795,7 @@ def _edit_local(data: bytes, request: dict, max_unpacked_bytes: int,
     except Exception as e:
         raise OfficeFileUnreadable("not a valid Excel file: the edited workbook could not be "
                                    "saved", "invalid") from e
-    del wb, applied.formula_list
+    del wb, ws
     gc.collect()
     out = buffer.getvalue()
     del buffer
@@ -1522,8 +1805,7 @@ def _edit_local(data: bytes, request: dict, max_unpacked_bytes: int,
     with zipfile.ZipFile(io.BytesIO(out)) as zf:
         after = set(_codes(out, frozenset(zf.namelist())))
     lost = [code for code in before if code not in after]
-    warnings = list(applied.warnings)
-    if applied.wide:
+    if wide:
         warnings.append("columns past GR (the 200th) are not shown in the readback or by "
                         "read_file; what was written there is saved")
     readback = ""
@@ -1538,7 +1820,7 @@ def _edit_local(data: bytes, request: dict, max_unpacked_bytes: int,
                                   + (f" ({reason})" if reason else "")
                                   + "; the edit is saved"))
             readback = ""
-    answer = {"sheets": sheets, "changes": applied.changes, "formula_cells": listed,
+    answer = {"sheets": sheets, "changes": changes, "formula_cells": listed,
               "formula_count": formula_count, "lost": lost, "warnings": warnings[:1_000],
               "readback": readback, "size": len(out), "source_format": source_format}
     return answer, out
@@ -1554,9 +1836,22 @@ def _continued(readback: str, after_rows, chars: int) -> str:
     name, last, max_row = after_rows
     if max_row <= last or readback.rsplit("\n", 1)[-1].startswith("[Rows "):
         return readback
-    line = (f"[Rows {last + 1}-{max_row} of {_text_quote(name)} not shown. "
-            f"{_hint(_hint_template(_HINT), name, last + 1)}]")
-    return readback + "\n" + line if len(readback) + 1 + len(line) <= chars else readback
+    lines = readback.split("\n")
+    following = last + 1
+
+    def closing(row: int) -> str:
+        return (f"[Rows {row}-{max_row} of {_text_quote(name)} not shown. "
+                f"{_hint(_hint_template(_HINT), name, row)}]")
+
+    # Room for the line: the last rows shown give way, and the line then names the first
+    # of them, so the next call always starts at the first row not shown.
+    while sum(len(line) + 1 for line in lines) + len(closing(following)) > chars:
+        row = re.match(r"(\d+) \| ", lines[-1]) if len(lines) > 1 else None
+        if row is None or not any(re.match(r"\d+ \| ", line) for line in lines[:-1]):
+            return readback
+        following = int(row.group(1))
+        lines.pop()
+    return "\n".join(lines + [closing(following)])
 
 
 def edit_workbook(path, operations, *, readback_chars: int = READBACK_DEFAULT_CHARS,

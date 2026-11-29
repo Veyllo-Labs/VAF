@@ -1136,9 +1136,14 @@ checked before a worker starts (at most 200 operations, 4 MB of JSON and 100,000
 and formatted cells; Excel's 32,767 characters of text and 8,192 of a formula). A formula
 that fetches from the network or runs a program when the file is opened (`WEBSERVICE`,
 `IMAGE`, `RTD`, `CALL`, `REGISTER`, `EXEC` and the others in
-`vaf.core.workbook_edit.REFUSED_FUNCTIONS`), one that refers to another workbook or a path,
-a DDE link, `LET` and `LAMBDA` are refused; a function Excel added after 2007 (`XLOOKUP`,
-`FILTER`) is written with the prefix Excel stores it under.
+`vaf.core.workbook_edit.REFUSED_FUNCTIONS`), one that refers to another workbook or a path
+in any of its qualifiers or calls a function through one, a DDE link, a `HYPERLINK` whose
+target is not one plain web, mail or in-workbook address written as text, `LET` and
+`LAMBDA` are refused, and so are whitespace other than spaces and line breaks and invisible
+characters outside a string literal (they can hide a function from the check). A `;`
+between arguments is refused with the advice to write commas and English function names,
+the form the file stores; a function Excel added after 2007 (`XLOOKUP`, `FILTER`) is written
+with the prefix Excel stores it under.
 
 The result, a `vaf.WorkbookEdit`: `data` (the saved workbook), `source_revision` (the
 SHA-256 of the bytes read, the value `vaf.core.file_revision.revision_of` gives, so you can
@@ -1149,7 +1154,8 @@ most 1,000 and a `+N more`), `formula_count` (every formula in the saved workboo
 `lost` (the package warning codes present before and gone after the save: openpyxl does
 not write shapes, slicers and threaded comments), `warnings`, and `readback` (the
 `workbook_text` rendering of the rows the last row-touching operation touched, at most 31
-of them, within `readback_chars`, default 4,000, 0 for none; it ends with the continuation
+of them, at most `readback_chars` long once that is clamped to 2,000..200,000 (default
+4,000; 0 for none, so a request for 500 gets up to 2,000); it ends with the continuation
 line when rows follow). Every save drops every cached formula result and asks the program
 that opens the file to calculate on load, so a reader that does not calculate shows formula
 cells empty until then. A failed operation raises `vaf.WorkbookOperationError` (a
@@ -3897,7 +3903,8 @@ Stable public surface (safe to build on):
   keyword-only, the six operations and their fields as named in "Editing a workbook", all
   or nothing, no file written, the `WorkbookEdit` fields with `source_revision` the SHA-256
   of the bytes read, `lost` in the package warning codes, `readback` within
-  `readback_chars` and opening with the framing sentence, `WorkbookOperationError` a
+  `readback_chars` clamped to 2,000..200,000 (0: none) and opening with the framing
+  sentence, `WorkbookOperationError` a
   `ValueError` with `index` and `op` raised before any worker starts for a malformed list,
   and the formula policy (no network function, no reference to another workbook or a path,
   no DDE). The wording of `changes` and `warnings`, the readback's layout beyond

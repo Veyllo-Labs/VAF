@@ -84,9 +84,10 @@ def _is_destruction_request(task: str) -> bool:
 _SHEET_ARG = re.compile(r'(?<![^\s,;])sheet\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s,;"]+))')
 _LINE_ARG = re.compile(r"(?<![^\s,;])(start_line|end_line)\s*=\s*(\d{1,7})\b")
 # A quoted path, as _extract_file_path takes one: nothing inside it is an argument. Its
-# opening quote has the arguments' boundary, so a quote inside an unquoted token
+# opening quote follows what an argument may follow, or a parenthesis or a colon
+# (`read ("/d/a.xlsx")`, `file:"/d/a.xlsx"`), so a quote inside an unquoted token
 # (".../sheet="z"/...") opens no path.
-_QUOTED_PATH = re.compile(r"""(?<![^\s,;])(["'`])(?:[A-Za-z]:[/\\]|/|~/)[^\n]*?\1""")
+_QUOTED_PATH = re.compile(r"""(?<![^\s,;(:])(["'`])(?:[A-Za-z]:[/\\]|/|~/)[^\n]*?\1""")
 
 
 def _outside_paths(task: str):

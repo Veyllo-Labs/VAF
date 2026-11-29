@@ -661,21 +661,54 @@ def test_the_librarian_task_arguments(tmp_path):
                                             "queue_key": None})], (task, asked)
 
 
+def _cpu_clock_step() -> float:
+    """The largest of five consecutive steps `time.process_time()` takes on this host: about
+    a microsecond on Linux, one scheduler tick (about 15.6 ms) where process time is counted
+    per tick, as on Windows."""
+    import time
+    steps, last = [], time.process_time()
+    deadline = time.perf_counter() + 1.0
+    while len(steps) < 5 and time.perf_counter() < deadline:
+        now = time.process_time()
+        if now != last:
+            steps.append(now - last)
+            last = now
+    return max(steps, default=0.0)
+
+
 def test_the_librarian_task_arguments_cost_is_linear():
-    """Many quoted paths and arguments in one long task: every match is looked up among the
-    paths by bisection and the arguments are taken out in one pass, so 1,500,000 characters
-    cost a fraction of a second; comparing each match with each path and copying the task per argument
-    took seconds (6.2 s at 80,000). MUTATION: compare each match with every path - red;
-    rebuild the task once per argument - red."""
+    """Many quoted paths and arguments in one task: 8 times the text takes at most 24 times
+    the CPU time (linear is about 8, quadratic about 64), measured in the same run, best of
+    three, so a slow host scales both sides alike. Every match is looked up among the paths
+    by bisection and the arguments are taken out in one pass; comparing each match with
+    each path and copying the task per argument took 6.2 s at 80,000 characters. The paths
+    carry an emoji, so the task is stored at four bytes a character and a copy per argument
+    stands out from the linear work (measured: 8.4 fixed, 46 to 49 for that copy, 64 for
+    the comparisons).
+    MUTATION: compare each match with every path - red; rebuild the task once per argument
+    - red."""
     import time
 
     from vaf.tools import librarian
-    task = ('"/a/b.xlsx" start_line=1 ' * 60_000)[:1_500_000]
-    started = time.monotonic()
-    found = librarian._sheet_window(task)
-    rest = librarian._without_sheet_window(task)
-    assert time.monotonic() - started < 2.5
-    assert found == {"start_line": 1} and "start_line" not in rest
+    unit = '"/a/b\U0001F600.xlsx" start_line=1 '
+
+    def took(length: int, bound=None) -> float:
+        task = (unit * (length // len(unit) + 1))[:length]
+        best = None
+        for _ in range(3):
+            started = time.process_time()
+            found = librarian._sheet_window(task)
+            rest = librarian._without_sheet_window(task)
+            spent = time.process_time() - started
+            best = spent if best is None else min(best, spent)
+            assert found == {"start_line": 1} and "start_line" not in rest
+            if bound is not None and best <= bound:
+                break   # within the bound already: the remaining runs could only lower it
+        return best
+
+    short = max(took(50_000), 4 * _cpu_clock_step())
+    long = took(400_000, bound=24 * short)
+    assert long <= 24 * short, (short, long)
 
 
 def test_a_quote_inside_an_unquoted_token_opens_no_path():
@@ -687,6 +720,19 @@ def test_a_quote_inside_an_unquoted_token_opens_no_path():
     assert librarian._sheet_window(task) == {"sheet": "'/x'", "start_line": 3902}
     tool = librarian.LibrarianTool.__new__(librarian.LibrarianTool)
     assert str(tool._extract_file_path(librarian._without_sheet_window(task))) != "/x"
+
+
+def test_a_quoted_path_after_a_parenthesis_or_a_colon_keeps_its_text():
+    """A quoted path may open after "(" or ":" too, so an argument-like name inside it is
+    not taken as the sheet, and the sheet named after it is. MUTATION: leave "(" and ":"
+    out of the quote's boundary - red."""
+    from vaf.tools import librarian
+    assert librarian._sheet_window('read ("/d/my sheet=Q.xlsx") sheet=A') == {"sheet": "A"}
+    assert librarian._sheet_window('read file:"/d/my sheet=Q.xlsx"') == {}
+    tool = librarian.LibrarianTool.__new__(librarian.LibrarianTool)
+    task = 'read file:"/d/my sheet=Q.xlsx"'
+    assert str(tool._extract_file_path(librarian._without_sheet_window(task))) == str(
+        Path("/d/my sheet=Q.xlsx"))
 
 
 def test_sheets_past_the_overview_say_how_to_read_them(tmp_path):

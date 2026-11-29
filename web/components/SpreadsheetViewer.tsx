@@ -24,7 +24,7 @@
 import React, { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocale, useTranslations } from 'next-intl';
-import { ChevronLeft, ChevronRight, Download, FileSpreadsheet, Loader2, Maximize2, MessageSquarePlus, Minimize2, X } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Download, FileSpreadsheet, Loader2, Maximize2, MessageSquarePlus, Minimize2, X } from 'lucide-react';
 import { cn, getApiBase } from '@/lib/utils';
 import { latestGate } from '@/lib/latestOnly';
 import { useEscapeLayer } from '@/hooks/useEscapeLayer';
@@ -113,12 +113,12 @@ function textWidth(text: string, font: string): number | null {
  *  Where Calibri and Carlito are missing, Excel's widths decide (the fallback's scaled to
  *  Calibri's digits), and a number that fits there but not in the wider fallback is drawn
  *  narrowed to the column (`squeeze`), never overflowing it. */
-export function fitNumber(text: string, css: React.CSSProperties, widthPx: number): { text: string; squeeze?: number } {
+export function fitNumber(text: string, css: React.CSSProperties, widthPx: number): { text: string; squeeze?: number; roomPx?: number } {
     const font = `${css.fontStyle || 'normal'} ${css.fontWeight || '400'} ${css.fontSize || '14.67px'} ${css.fontFamily || FONT_FALLBACK}`;
     const room = widthPx - 6 - (typeof css.paddingLeft === 'string' ? parseFloat(css.paddingLeft) - 3 || 0 : 0);
     const measured = textWidth(text, font);
     if (measured === null || measured <= room) return { text };
-    if (measured * metricScale() <= room) return { text, squeeze: Math.max(0.5, room / measured) };
+    if (measured * metricScale() <= room) return { text, squeeze: Math.max(0.5, room / measured), roomPx: room };
     const hash = textWidth('#', font) || 8;
     return { text: '#'.repeat(Math.max(1, Math.floor(room / hash))) };
 }
@@ -265,7 +265,11 @@ const GridRow = memo(function GridRow({
                         {href ? (
                             <a href={href} target="_blank" rel="noopener noreferrer" style={{ color: 'inherit', textDecoration: 'inherit' }}>{text}</a>
                         ) : fitted.squeeze ? (
-                            <span style={{ display: 'inline-block', transform: `scaleX(${fitted.squeeze})`, transformOrigin: 'left' }}>{text}</span>
+                            // A box exactly as wide as the room takes the cell's alignment (right
+                            // for a number); the text inside it is narrowed from its left edge.
+                            <span style={{ display: 'inline-block', width: fitted.roomPx, whiteSpace: 'nowrap', textAlign: 'left' }}>
+                                <span style={{ display: 'inline-block', transform: `scaleX(${fitted.squeeze})`, transformOrigin: 'left' }}>{text}</span>
+                            </span>
                         ) : text}
                     </div>
                 )}
@@ -341,6 +345,8 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                     const code = detail && typeof detail === 'object' ? (detail as { code?: unknown }).code : undefined;
                     const failed = errorKey(code, res.status);
                     setFailure({ key: failed });
+                    // The switch failed and its page stays: a later reload keeps the selection.
+                    resetSelection.current = false;
                     setLoading(false);
                     if (failed === 'forbidden' || failed === 'notFound') onUnavailableRef.current?.();
                     return;
@@ -517,11 +523,22 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
         </button>
     );
 
+    // Add to chat says it worked: in full screen the chip it made is behind the dialog.
+    const [added, setAdded] = useState(false);
+    useEffect(() => {
+        if (!added) return;
+        const timer = setTimeout(() => setAdded(false), 1500);
+        return () => clearTimeout(timer);
+    }, [added]);
     const addToChatButton = (dark: boolean) => onInsertCell && (
         <button
             type="button"
             disabled={!selected || !window_}
-            onClick={() => { if (selected && window_) onInsertCell(cellReferenceText(window_.name, selectedRef, selectedCell, name)); }}
+            onClick={() => {
+                if (!selected || !window_) return;
+                onInsertCell(cellReferenceText(window_.name, selectedRef, selectedCell, name));
+                setAdded(true);
+            }}
             title={t('addToChatTitle')}
             aria-label={t('addToChatTitle')}
             className={cn(
@@ -529,8 +546,9 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                 dark ? 'bg-[#3e3e3e] hover:bg-[#4e4e4e] text-gray-100' : 'border border-gray-200 bg-white text-gray-700 hover:bg-gray-50',
             )}
         >
-            <MessageSquarePlus className="w-3.5 h-3.5" />
-            <span className="max-md:hidden">{t('addToChat')}</span>
+            {added ? <Check className="w-3.5 h-3.5" /> : <MessageSquarePlus className="w-3.5 h-3.5" />}
+            <span className="max-md:hidden">{added ? t('added') : t('addToChat')}</span>
+            <span className="sr-only" aria-live="polite">{added ? t('added') : ''}</span>
         </button>
     );
 

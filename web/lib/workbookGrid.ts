@@ -192,6 +192,15 @@ export function autoRowHeightPx(pt: number): number {
     return Math.ceil(pt * 1.3125 * 96 / 72);
 }
 
+/** The most rows a sheet's frozen band holds here: one page. A file can freeze thousands
+ *  (4,000 cost 2.2 s to lay out, every one sticky); a band taller than the screen shows
+ *  nothing more, so the rest scroll as ordinary rows. */
+export const FROZEN_ROWS_MAX = 250;
+
+function frozenRowsOf(n: number): number {
+    return Math.min(FROZEN_ROWS_MAX, Math.max(0, Math.floor(n) || 0));
+}
+
 /** The display is at least this large, so a small table still reads as a sheet. */
 export const MIN_GRID_COLS = 12;
 export const MIN_GRID_ROWS = 40;
@@ -216,9 +225,6 @@ export interface GridLine {
 export interface MergeAnchor {
     rowSpan: number;
     colSpan: number;
-    /** False when the merge's own top-left cell is not on this page (above it, or left of
-     *  it): the visible part shows as one empty cell. */
-    showsContent: boolean;
     /** The merge's last row and column as clipped, for the borders of its right and bottom edge. */
     lastRow: number;
     lastCol: number;
@@ -274,7 +280,8 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
     const firstCol = window.first_col;
     const lastCol = Math.max(window.last_col, firstCol + MIN_GRID_COLS - 1);
     const lastRow = Math.max(window.last_row, window.first_row + MIN_GRID_ROWS - 1);
-    const useCarry = !!carry && carry.frozen_rows > 0 && window.first_row > carry.frozen_rows;
+    const carryRows = carry ? frozenRowsOf(carry.frozen_rows) : 0;
+    const useCarry = !!carry && carryRows > 0 && window.first_row > carryRows;
 
     const colInfo = new Map<number, ColumnInfo>();
     for (const c of window.columns || []) colInfo.set(c.index, c);
@@ -291,14 +298,14 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
     // [first, last, merges] per band: the carried frozen rows, then the page itself.
     const bands: Array<[number, number, MergedRange[]]> = [];
     if (useCarry && carry) {
-        for (const r of carry.rows || []) if (r.index <= carry.frozen_rows) rowInfo.set(r.index, r);
+        for (const r of carry.rows || []) if (r.index <= carryRows) rowInfo.set(r.index, r);
         // A carried cell names its style in the carried page's list, which follows the page's own.
         const offset = allStyles.length;
         allStyles.push(...(carry.styles || []));
         for (const cell of carry.cells || []) {
-            if (cell.row <= carry.frozen_rows) cells.set(key(cell.row, cell.col), { ...cell, style: cell.style + offset });
+            if (cell.row <= carryRows) cells.set(key(cell.row, cell.col), { ...cell, style: cell.style + offset });
         }
-        bands.push([1, carry.frozen_rows, carry.merges || []]);
+        bands.push([1, carryRows, carry.merges || []]);
     }
     for (const r of window.rows || []) rowInfo.set(r.index, r);
     for (const cell of window.cells || []) cells.set(key(cell.row, cell.col), cell);
@@ -332,7 +339,7 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
     // such a file early (its package check counts merge areas), but the client does not rely
     // on that. Past the budget the remaining merges are drawn as plain cells.
     let budget = MERGE_WORK_PER_CELL * Math.max(1, rows.length * visibleCols.length);
-    const frozenRowEdge = Math.max(0, useCarry && carry ? carry.frozen_rows : window.frozen_rows);
+    const frozenRowEdge = useCarry ? carryRows : frozenRowsOf(window.frozen_rows);
     const frozenColEdge = Math.max(0, window.frozen_cols);
     const colWidth = new Map(cols.map(c => [c.index, c.size] as [number, number]));
     const hit = (r: number, c: number) => {
@@ -394,7 +401,6 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
                 const anchor: MergeAnchor = {
                     rowSpan: pr.length,
                     colSpan: pc.length,
-                    showsContent: lead && ownContent,
                     lastRow: pr[pr.length - 1],
                     lastCol: pc[pc.length - 1],
                 };
@@ -417,13 +423,13 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
         }
     }
 
-    const frozenRows = useCarry && carry ? carry.frozen_rows : window.frozen_rows;
+    const frozenRows = useCarry ? carryRows : frozenRowsOf(window.frozen_rows);
     return { rows, cols, cells, styles: allStyles, anchors, covered, frozenRows: Math.max(0, frozenRows), frozenCols: Math.max(0, window.frozen_cols) };
 }
 
 /** The frozen rows of a page, kept for the later pages of the same sheet. */
 export function frozenCarry(window: SheetWindow, styles: CellStyle[]): FrozenCarry | null {
-    const n = window.frozen_rows;
+    const n = frozenRowsOf(window.frozen_rows);
     if (!(n > 0) || window.first_row !== 1) return null;
     return {
         frozen_rows: n,
@@ -630,22 +636,54 @@ export function safeHref(target: unknown): string | null {
 
 /** The most a cell puts into the chat. A cell holds up to 32,767 characters, and the chip
  *  shows 30 of them: text from the file the reader never saw must not ride into the
- *  model's context at full length under one click. */
+ *  model's context at full length under one click. The names around it are capped as well:
+ *  a sheet name (Excel allows 31 characters, a file can hold any number) and a file name. */
 export const REFERENCE_TEXT_MAX = 2000;
+export const REFERENCE_SHEET_MAX = 100;
+export const REFERENCE_FILE_MAX = 255;
+
+/** At most `max` code points of `text`, then `…`. Cut by code point, never inside a
+ *  surrogate pair: a lone surrogate in the chat makes the request's JSON encoding fail. */
+export function capText(text: string, max: number): string {
+    const points = Array.from(text);
+    return points.length > max ? `${points.slice(0, max).join('')}…` : text;
+}
+
+/** `text` with every lone surrogate replaced by U+FFFD (what `toWellFormed` does where the
+ *  engine has it): a lone surrogate from the file would fail the chat request's encoding. */
+export function wellFormed(text: string): string {
+    const native = (text as unknown as { toWellFormed?: () => string }).toWellFormed;
+    if (typeof native === 'function') return native.call(text);
+    let out = '';
+    for (let i = 0; i < text.length; i++) {
+        const unit = text.charCodeAt(i);
+        if (unit >= 0xd800 && unit <= 0xdbff) {
+            const next = text.charCodeAt(i + 1);
+            if (next >= 0xdc00 && next <= 0xdfff) { out += text[i] + text[i + 1]; i++; continue; }
+            out += '\uFFFD';
+        } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+            out += '\uFFFD';
+        } else {
+            out += text[i];
+        }
+    }
+    return out;
+}
 
 /** A cell as a reference and its content, for the chat, in Excel's form for a cell of a
  *  named workbook: `'[cash-book.xlsx]Overview 2026'!B5: 1,798.25 €`, with the formula after
  *  it when there is one, so two attached workbooks are told apart. A plain sheet name alone
- *  stays bare, anything else is quoted (a form Excel reads back); what follows the reference
- *  is cut at `REFERENCE_TEXT_MAX` characters. */
+ *  stays bare, anything else is quoted (a form Excel reads back). Every part is capped
+ *  (`REFERENCE_SHEET_MAX`, `REFERENCE_FILE_MAX`, `REFERENCE_TEXT_MAX`) and the result is
+ *  well formed. */
 export function cellReferenceText(sheet: string, ref: string, cell: CellModel | null | undefined, file?: string): string {
-    const plain = (file ? `[${file}]` : '') + sheet;
-    const name = /^[A-Za-z_][A-Za-z0-9_.]*$/.test(sheet) && !file ? sheet : `'${plain.replace(/'/g, "''")}'`;
+    const sheetName = capText(sheet, REFERENCE_SHEET_MAX);
+    const fileName = file ? capText(file, REFERENCE_FILE_MAX) : '';
+    const plain = (fileName ? `[${fileName}]` : '') + sheetName;
+    const name = /^[A-Za-z_][A-Za-z0-9_.]*$/.test(sheetName) && !fileName ? sheetName : `'${plain.replace(/'/g, "''")}'`;
     const shown = cell?.display ?? '';
     const formula = cell?.formula ? ` (${cell.formula})` : '';
-    const body = `${shown}${formula}`;
-    const capped = body.length > REFERENCE_TEXT_MAX ? `${body.slice(0, REFERENCE_TEXT_MAX)}…` : body;
-    return `${name}!${ref}: ${capped}`;
+    return wellFormed(`${name}!${ref}: ${capText(`${shown}${formula}`, REFERENCE_TEXT_MAX)}`);
 }
 
 /** The height a cell's content is clipped to, or undefined where the row may grow. Only a
@@ -653,9 +691,18 @@ export function cellReferenceText(sheet: string, ref: string, cell: CellModel | 
  *  there too) and a frozen row, whose height the sticky offsets add up. Any other row grows
  *  with wrapped text, as Excel's auto height does. */
 export function rowClip(layout: GridLayout, firstRow: number, lastRow: number): number | undefined {
+    // The rows are in ascending order: bisect to the first one, then walk only the span. A
+    // walk over every row for every cell cost O(rows x cells).
+    const rows = layout.rows;
+    let a = 0;
+    let b = rows.length;
+    while (a < b) {
+        const m = (a + b) >> 1;
+        if (rows[m].index < firstRow) a = m + 1; else b = m;
+    }
     let height = 0;
-    for (const line of layout.rows) {
-        if (line.index < firstRow || line.index > lastRow) continue;
+    for (let i = a; i < rows.length && rows[i].index <= lastRow; i++) {
+        const line = rows[i];
         if (!line.fixed && line.index > layout.frozenRows) return undefined;
         height += line.size;
     }

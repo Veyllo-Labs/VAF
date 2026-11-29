@@ -734,8 +734,12 @@ only an earlier merge's top-left cell was accepted.
 - a link to a place in the workbook (`#Sheet!A1`) is text, not a jump;
 - conditional formatting, pictures, charts, shapes and form controls are not drawn; a note
   under the grid says which of them the workbook holds (one per warning code);
-- the second piece of a merge split at a freeze edge selects as a cell of its own (empty),
-  where Excel selects the whole merge;
+- a piece of a merge split at a freeze edge selects as a cell of its own, where Excel
+  selects the whole merge: a piece beside the frozen columns shows its part of the text,
+  a piece below the frozen rows is empty;
+- a sheet's frozen band holds at most one page of rows (`FROZEN_ROWS_MAX`, 250): a file can
+  freeze thousands (4,000 cost 2.2 s to lay out, every one sticky), and a band taller than
+  the screen shows nothing more, so the rest scroll as ordinary rows;
 - a frozen row with wrapped text and no stored height is clipped at its font's height;
 - fonts other than Calibri fall back to Carlito and Arial when the machine lacks them, so
   text inside a cell can be a little wider or narrower than in Excel; the column widths

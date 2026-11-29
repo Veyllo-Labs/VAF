@@ -3669,6 +3669,7 @@
     "previousRows": "Previous rows",
     "nextRows": "Next rows",
     "columnsCut": "Columns after {letter} are not shown here. Download the file to see them.",
+    "added": "Added",
     "addToChat": "Add to chat",
     "addToChatTitle": "Add the selected cell to the chat",
     "warn_charts": "Charts in this workbook are not drawn here.",

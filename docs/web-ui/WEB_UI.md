@@ -1004,7 +1004,10 @@ CSS mapping are in [EXCEL_WORKBOOK.md](../documents/EXCEL_WORKBOOK.md#the-viewer
   workbook so two attachments stay apart (`'[cash-book.xlsx]Overview 2026'!B5: 1,798.25 €`,
   with its formula), as selecting text did in the old preview. At most 2,000 characters of
   the cell go along, then `…`: a cell holds up to 32,767 and the chip shows 30, and text from
-  the file the reader never saw must not reach the model whole under one click. A switch to
+  the file the reader never saw must not reach the model whole under one click. The sheet name
+  is cut at 100 characters and the file name at 255 the same way, each by whole characters (a
+  cut inside an emoji would make the chat's request fail), and the button says "Added" for a
+  moment, also to a screen reader, since in full screen the chip is behind the dialog. A switch to
   another sheet or page keeps the selection until the new one arrives (a failed switch keeps
   it); a reload keeps the selected cell while it is still drawn, or the merge now holding it.
 - Below the grid, when it applies: the paging line ("Rows 251 to 500 of 20,000", Previous,

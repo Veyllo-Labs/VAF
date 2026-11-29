@@ -3669,6 +3669,7 @@
     "previousRows": "上一组行",
     "nextRows": "下一组行",
     "columnsCut": "{letter} 列之后的列不在此显示。请下载文件查看。",
+    "added": "已添加",
     "addToChat": "添加到聊天",
     "addToChatTitle": "将所选单元格添加到聊天",
     "warn_charts": "此工作簿中的图表不会在此绘制。",

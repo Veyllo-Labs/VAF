@@ -3669,6 +3669,7 @@
     "previousRows": "이전 행",
     "nextRows": "다음 행",
     "columnsCut": "{letter} 열 이후의 열은 여기에 표시되지 않아요. 보려면 파일을 다운로드해 주세요.",
+    "added": "추가했어요",
     "addToChat": "채팅에 추가",
     "addToChatTitle": "선택한 셀을 채팅에 추가",
     "warn_charts": "이 통합 문서의 차트는 여기서 그려지지 않아요.",

@@ -31,20 +31,15 @@ export const WORKBOOK_PENDING_MS = 15000;
 /** An attached workbook between the upload and the server's answer that carries its saved
  *  path: the grid follows, so the card says so instead of flashing the extracted text. An
  *  answer that does not come in `WORKBOOK_PENDING_MS` ends the wait: the text is shown. */
-function WorkbookPending({ content }: { content?: string }) {
+function WorkbookPending({ fallback }: { fallback: React.ReactNode }) {
     const t = useTranslations('spreadsheet');
     const [expired, setExpired] = useState(false);
     useEffect(() => {
         const timer = setTimeout(() => setExpired(true), WORKBOOK_PENDING_MS);
         return () => clearTimeout(timer);
     }, []);
-    if (expired) {
-        return (
-            <pre className="w-full max-w-full whitespace-pre-wrap break-words font-sans text-sm text-gray-800 m-0 flex-1 min-h-0">
-                {content || '(No text content)'}
-            </pre>
-        );
-    }
+    // The document's own text view, with its identity: selecting in it attaches to the chat.
+    if (expired) return <>{fallback}</>;
     return (
         <div className="flex flex-1 min-h-[200px] items-center justify-center gap-2 text-gray-500">
             <Loader2 size={18} className="animate-spin" />
@@ -662,6 +657,20 @@ export default function DocumentViewer({
         [insertedSelections]
     );
 
+    /** A document as its text, the one text view of both layouts: `data-document-id` is what
+     *  lets a selection in it be attached to the chat. */
+    const textView = (doc: DocumentViewerDocument) => (
+        <pre
+            data-document-id={doc.id}
+            className={cn(
+                'w-full max-w-full whitespace-pre-wrap break-words font-sans text-sm text-gray-800 m-0 flex-1 min-h-0',
+                INSERTION_COLOR_CLASSES[insertedSelectionsCount % INSERTION_COLOR_CLASSES.length]
+            )}
+        >
+            {getContentWithHighlightsForDoc(doc) ?? (doc.content ?? '(No text content)')}
+        </pre>
+    );
+
     const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const files = e.target.files ? Array.from(e.target.files) : [];
         if (files.length) {
@@ -821,7 +830,7 @@ export default function DocumentViewer({
                                                             />
                                                             </div>
                                                         ) : isWorkbookPending(doc) ? (
-                                                            <WorkbookPending content={doc.content} />
+                                                            <WorkbookPending fallback={textView(doc)} />
                                                         ) : isImg ? (
                                                             <div className="flex flex-1 min-h-0 items-center justify-center">
                                                                 <img src={doc.content} alt={doc.name} className="max-w-full max-h-full object-contain rounded shadow-sm" />
@@ -853,15 +862,7 @@ export default function DocumentViewer({
                                                                 insertedSelectionsCount={insertedSelectionsCount}
                                                             />
                                                         ) : (
-                                                            <pre
-                                                                data-document-id={doc.id}
-                                                                className={cn(
-                                                                    'w-full max-w-full whitespace-pre-wrap break-words font-sans text-sm text-gray-800 m-0 flex-1 min-h-0',
-                                                                    INSERTION_COLOR_CLASSES[insertedSelectionsCount % INSERTION_COLOR_CLASSES.length]
-                                                                )}
-                                                            >
-                                                                {getContentWithHighlightsForDoc(doc) ?? (doc.content ?? '(No text content)')}
-                                                            </pre>
+                                                            textView(doc)
                                                         )}
                                                     </div>
                                                 </div>
@@ -1097,7 +1098,7 @@ export default function DocumentViewer({
                                                             />
                                                         </div>
                                                     ) : isWorkbookPending(doc) ? (
-                                                        <WorkbookPending content={doc.content} />
+                                                        <WorkbookPending fallback={textView(doc)} />
                                                     ) : isImg ? (
                                                         <div className="flex flex-1 min-h-0 items-center justify-center">
                                                             <img src={doc.content} alt={doc.name} className="max-w-full max-h-full object-contain rounded shadow-sm" />
@@ -1129,15 +1130,7 @@ export default function DocumentViewer({
                                                             insertedSelectionsCount={insertedSelectionsCount}
                                                         />
                                                     ) : (
-                                                        <pre
-                                                            data-document-id={doc.id}
-                                                            className={cn(
-                                                                'w-full max-w-full whitespace-pre-wrap break-words font-sans text-sm text-gray-800 m-0 flex-1 min-h-0',
-                                                                INSERTION_COLOR_CLASSES[insertedSelectionsCount % INSERTION_COLOR_CLASSES.length]
-                                                            )}
-                                                        >
-                                                            {getContentWithHighlightsForDoc(doc) ?? (doc.content ?? '(No text content)')}
-                                                        </pre>
+                                                        textView(doc)
                                                     )}
                                                 </div>
                                             </div>

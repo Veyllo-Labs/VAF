@@ -117,8 +117,7 @@ def screenshot_model(tmp_path_factory):
 
 def test_merge_spans_and_covered(screenshot_model):
     layout = _js(f"{_LAYOUT}(x.layoutWindow(d.sheet))", screenshot_model)
-    assert layout["anchors"]["1,1"] == {"rowSpan": 1, "colSpan": 3, "showsContent": True,
-                                         "lastRow": 1, "lastCol": 3}
+    assert layout["anchors"]["1,1"] == {"rowSpan": 1, "colSpan": 3, "lastRow": 1, "lastCol": 3}
     assert "1,2" in layout["covered"] and "1,3" in layout["covered"]
     assert {c["index"]: c["size"] for c in layout["cols"]}[1] == 266
     assert layout["frozenRows"] == 3
@@ -191,8 +190,7 @@ def test_an_anchor_above_the_page_is_one_empty_cell():
                         "formula": "", "display": "x", "display_color": "", "align": "left",
                         "style": 0, "hyperlink": ""}])
     layout = _js(f"{_LAYOUT}(x.layoutWindow(d))", w)
-    assert layout["anchors"]["501,1"] == {"rowSpan": 2, "colSpan": 2, "showsContent": False,
-                                          "lastRow": 502, "lastCol": 2}
+    assert layout["anchors"]["501,1"] == {"rowSpan": 2, "colSpan": 2, "lastRow": 502, "lastCol": 2}
     assert "501,1" not in layout["cells"]
 
 
@@ -465,6 +463,31 @@ def test_cell_reference_for_the_chat():
         "'[cash-book.xlsx]Months'!B5: 12"
 
 
+def test_the_whole_reference_is_capped_and_well_formed():
+    """The sheet and file names are capped too (a sheet name of 20,017 characters went
+    through whole), every cut is by code point (a surrogate pair split at 2,000 left a lone
+    high surrogate, and the chat request's JSON encoding failed), and the result is well
+    formed even when the file's own text holds a lone surrogate."""
+    smile = "\U0001F600"
+    got = _js("[x.cellReferenceText(d.long, 'A1', d.cell, d.file).length, x.REFERENCE_SHEET_MAX, x.REFERENCE_FILE_MAX]",
+              {"long": "S" * 20017, "file": "f" * 400 + ".xlsx", "cell": _cell(display="x")})
+    length, sheet_max, file_max = got
+    assert (sheet_max, file_max) == (100, 255)
+    assert length == len("'[") + file_max + 1 + len("]") + sheet_max + 1 + len("'!A1: x")
+    for expr in ("x.cellReferenceText('S', 'A1', d.body)", "x.cellReferenceText(d.sheet, 'A1', null)",
+                 "x.cellReferenceText('S', 'A1', null, d.file)"):
+        text = _js(f"(() => {{ const s = {expr}; return [s, s === s.toWellFormed()]; }})()",
+                   {"body": _cell(display="a" * 1999 + smile + "tail"),
+                    "sheet": "a" * 99 + smile + "tail", "file": "a" * 254 + smile + "tail"})
+        assert text[1], expr
+        assert smile + "…" in text[0], expr
+    # A lone surrogate from the file comes out as U+FFFD, with and without toWellFormed.
+    lone = _js("[x.wellFormed(d), (() => { const f = String.prototype.toWellFormed;"
+               " delete String.prototype.toWellFormed; try { return x.wellFormed(d); }"
+               " finally { String.prototype.toWellFormed = f; } })()]", "a\ud800b\udc00c" + smile)
+    assert lone == ["a\ufffdb\ufffdc" + smile] * 2
+
+
 def test_a_cell_puts_at_most_its_cap_into_the_chat():
     """A cell can hold 32,767 characters and the chip shows 30: what goes into the model's
     context under one click is capped, the formula included."""
@@ -489,19 +512,58 @@ def test_a_merge_across_a_freeze_edge_is_split_there():
     shape, piece = layout
     # The text runs across the whole merge: the frozen piece draws its first 64 px, the
     # piece beside it the rest, shifted left by the frozen piece's width, as Excel draws it.
-    assert shape["anchors"]["1,1"] == {"rowSpan": 1, "colSpan": 1, "showsContent": True, "lastRow": 1, "lastCol": 1,
+    assert shape["anchors"]["1,1"] == {"rowSpan": 1, "colSpan": 1, "lastRow": 1, "lastCol": 1,
                                        "textWidthPx": 320, "textOffsetPx": 0}
-    assert shape["anchors"]["1,2"] == {"rowSpan": 1, "colSpan": 4, "showsContent": True, "lastRow": 1, "lastCol": 5,
+    assert shape["anchors"]["1,2"] == {"rowSpan": 1, "colSpan": 4, "lastRow": 1, "lastCol": 5,
                                        "textWidthPx": 320, "textOffsetPx": 64}
     assert piece["display"] == "Title" and piece["style"] == 1
     # Freeze at B4 (three rows), A2:A6 crosses the row edge.
     w = _window(frozen_rows=3, frozen_cols=1, merges=[_merge(2, 1, 6, 1)])
     shape = _js(f"{_LAYOUT}(x.layoutWindow(d))", w)
     assert shape["anchors"]["2,1"]["rowSpan"] == 2 and shape["anchors"]["4,1"]["rowSpan"] == 3
-    assert shape["anchors"]["4,1"]["showsContent"] is False
     # Inside one side of the edges it stays one cell.
     assert _js(f"{_LAYOUT}(x.layoutWindow(d))", _window(frozen_rows=3, merges=[_merge(1, 1, 3, 3)]))["anchors"] == {
-        "1,1": {"rowSpan": 3, "colSpan": 3, "showsContent": True, "lastRow": 3, "lastCol": 3}}
+        "1,1": {"rowSpan": 3, "colSpan": 3, "lastRow": 3, "lastCol": 3}}
+
+
+def test_a_merge_across_both_freeze_edges():
+    """A1:C3 with the freeze at B2: four pieces. The two in the first row carry the text,
+    laid out over the whole merge (192 px) and shifted by what lies before them; the two
+    below the frozen rows carry the fill only."""
+    fill = _style(fill_color="#D9D9D9")
+    w = _window(frozen_rows=1, frozen_cols=1, merges=[_merge(1, 1, 3, 3)],
+                cells=[_cell(row=1, col=1, display="Title", style=1)])
+    shape, cells = _js(f"((l) => [{_LAYOUT}(l), ['1,1', '1,2', '2,1', '2,2'].map(k => l.cells.get(k))])"
+                       "(x.layoutWindow(d.w, null, d.s))", {"w": w, "s": [_STYLE, fill]})
+    assert shape["anchors"] == {
+        "1,1": {"rowSpan": 1, "colSpan": 1, "lastRow": 1, "lastCol": 1, "textWidthPx": 192, "textOffsetPx": 0},
+        "1,2": {"rowSpan": 1, "colSpan": 2, "lastRow": 1, "lastCol": 3, "textWidthPx": 192, "textOffsetPx": 64},
+        "2,1": {"rowSpan": 2, "colSpan": 1, "lastRow": 3, "lastCol": 1},
+        "2,2": {"rowSpan": 2, "colSpan": 2, "lastRow": 3, "lastCol": 3},
+    }
+    assert [c["display"] for c in cells] == ["Title", "Title", "", ""]
+    assert all(c["style"] == 1 for c in cells)
+    assert shape["covered"] == ["1,3", "2,3", "3,1", "3,2", "3,3"]
+
+
+def test_row_clips_cost_only_their_rows_and_the_frozen_band_is_one_page():
+    """rowClip walked every row for every cell, and a file may freeze thousands of rows:
+    4,000 took 2.2 s. It bisects now, and the band holds at most FROZEN_ROWS_MAX rows."""
+    w = _window(last_row=4000, last_col=10, max_row=4000, max_col=10, frozen_rows=4000)
+    # Row reads counted through a Proxy, not a clock: deterministic on any runner. Measured
+    # (wall clock, node): 2 ms bisecting against 108 ms walking at this size.
+    reads, cells, frozen, cap, sticky = _js(
+        "((l) => { const rows = l.rows; let reads = 0;"
+        " l.rows = new Proxy(rows, {get(t, k, r) { if (typeof k === 'string' && /^[0-9]+$/.test(k)) reads += 1;"
+        " return Reflect.get(t, k, r); }});"
+        " let n = 0, cells = 0;"
+        " for (const r of rows) for (const c of l.cols) { cells += 1; if (x.rowClip(l, r.index, r.index) !== undefined) n += 1; }"
+        " return [reads, cells, l.frozenRows, x.FROZEN_ROWS_MAX, n]; })(x.layoutWindow(d))", w)
+    assert frozen == cap == 250
+    assert sticky == 250 * 12  # ten columns, padded to the grid's twelve
+    assert reads < 20 * cells, (reads, cells)
+    carry = _js("x.frozenCarry(d, []).frozen_rows", _window(last_row=500, frozen_rows=4000))
+    assert carry == 250
 
 
 def test_only_rows_that_keep_their_height_clip_their_content():
@@ -706,6 +768,13 @@ def test_viewer_static_rules():
     assert "maxHeight: clip" in src and "maxHeight: spanHeight" not in src
     # A spilling title in a frozen row lies above its sticky neighbours.
     assert "if (sticky && spill > 0) css.zIndex = (css.zIndex as number) + 1;" in src
+    # A squeezed number sits in a box as wide as the room, so its alignment holds.
+    assert "width: fitted.roomPx, whiteSpace: 'nowrap', textAlign: 'left'" in src
+    # A failed switch keeps its page, and with it the selection for a later reload.
+    assert re.search(r"setFailure\(\{ key: failed \}\);\s+// [^\n]*\s+resetSelection\.current = false;", src)
+    # Add to chat says it worked, also to a screen reader.
+    assert '<span className="sr-only" aria-live="polite">{added ? t(\'added\') : \'\'}</span>' in src
+    assert "setTimeout(() => setAdded(false), 1500)" in src
     # Each piece of a merge split at the frozen columns shows its part of the one text.
     assert "width: anchor?.textWidthPx ? anchor.textWidthPx - 6" in src and "marginLeft: anchor?.textOffsetPx ? -anchor.textOffsetPx : undefined" in src
     # A switch keeps the selection until the new page arrives; a reload re-checks it.
@@ -793,7 +862,11 @@ def test_document_viewer_embeds_in_both_chains():
     assert "return path !== null && unreadableSheets.get(doc.id) === path ? null : path;" in src
     # The wait for the path ends: after it the text is shown.
     assert "setTimeout(() => setExpired(true), WORKBOOK_PENDING_MS)" in src
-    assert src.count("<WorkbookPending content={doc.content} />") == 2
+    # The text view after the wait is the document's own, with its identity.
+    assert src.count("<WorkbookPending fallback={textView(doc)} />") == 2
+    assert "if (expired) return <>{fallback}</>;" in src
+    assert src.count("textView(doc)") == 4
+    assert re.search(r"const textView = \(doc: DocumentViewerDocument\) => \(\s+<pre\s+data-document-id=\{doc\.id\}", src)
     # Select, then attach: the selected cell goes to the chat, read-only.
     assert src.count("onInsertCell={onInsertSelection ? (text) => onInsertSelection(text, { start: 0, end: text.length, documentId: doc.id }) : undefined}") == 2
     assert "doc.path === undefined && !!doc.data && isSpreadsheetFile(doc.name || '')" in src

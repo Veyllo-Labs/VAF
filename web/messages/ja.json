@@ -3669,6 +3669,7 @@
     "previousRows": "前の行",
     "nextRows": "次の行",
     "columnsCut": "{letter}列より後の列はここには表示されません。表示するにはファイルをダウンロードしてください。",
+    "added": "追加しました",
     "addToChat": "チャットに追加",
     "addToChatTitle": "選択中のセルをチャットに追加",
     "warn_charts": "このブックのグラフはここでは描画されません。",

@@ -10,7 +10,9 @@
  *
  * Everything that comes from the file is untrusted geometry and text:
  * - merges are clipped to the page before anything iterates them, so a merge over the whole
- *   sheet costs at most the page's cells; overlapping merges never throw (the first wins);
+ *   sheet costs at most the page's cells, and all merges together do at most
+ *   `MERGE_WORK_PER_CELL` steps per page cell, however many the file has; overlapping merges
+ *   never throw (the first wins);
  * - a colour reaches CSS only as `#RRGGBB` (`safeHex`), and only in `color`,
  *   `backgroundColor` and the border colours, never as a shorthand or `url(...)`;
  * - a font name keeps only letters, digits, space, `_` and `-`;
@@ -181,6 +183,15 @@ export function columnLetter(col: number): string {
 
 // ---- the grid ------------------------------------------------------------------------------
 
+/** The merges' whole work in `layoutWindow` is at most this many steps per page cell. */
+export const MERGE_WORK_PER_CELL = 4;
+
+/** The height Excel gives a row from its largest font when the file stores none: about
+ *  1.3125 times the font size (Calibri 11 pt: 15 pt; 16 pt: 21 pt), in pixels. */
+export function autoRowHeightPx(pt: number): number {
+    return Math.ceil(pt * 1.3125 * 96 / 72);
+}
+
 /** The display is at least this large, so a small table still reads as a sheet. */
 export const MIN_GRID_COLS = 12;
 export const MIN_GRID_ROWS = 40;
@@ -278,21 +289,44 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
     for (const cell of window.cells || []) cells.set(key(cell.row, cell.col), cell);
     bands.push([window.first_row, lastRow, window.merges || []]);
 
+    // A row without a stored height is as tall as its largest font makes it in Excel, not the
+    // sheet's default: the table would grow it anyway, and the frozen rows' sticky offsets
+    // must add up what is really drawn.
+    const largestPt = new Map<number, number>();
+    for (const cell of cells.values()) {
+        const pt = allStyles[cell.style]?.font_size_pt;
+        if (typeof pt === 'number' && isFinite(pt) && pt > (largestPt.get(cell.row) ?? 0)) largestPt.set(cell.row, Math.min(pt, 409));
+    }
     const rows: GridLine[] = [];
     for (const [first, last] of bands) {
         for (let r = first; r <= last; r++) {
             const info = rowInfo.get(r);
             if (info?.hidden) continue;
-            rows.push({ index: r, size: info ? info.height_px : window.default_row_height_px });
+            const auto = largestPt.has(r) ? autoRowHeightPx(largestPt.get(r) as number) : 0;
+            rows.push({ index: r, size: info ? info.height_px : Math.max(window.default_row_height_px, auto) });
         }
     }
 
     const visibleCols = cols.map(c => c.index);
     const anchors = new Map<string, MergeAnchor>();
     const covered = new Set<string>();
+    // The merges' whole work (the lines each one spans, the cells it checks and claims) is
+    // held to a few times the page's cells. Each merge is clipped and bounded by the page,
+    // but many merges that each collide with an earlier one only at their far corner were
+    // scanned almost whole before they were refused: 5,000 took 7.2 s. The server refuses
+    // such a file early (its package check counts merge areas), but the client does not rely
+    // on that. Past the budget the remaining merges are drawn as plain cells.
+    let budget = MERGE_WORK_PER_CELL * Math.max(1, rows.length * visibleCols.length);
+    const hit = (r: number, c: number) => {
+        const k = key(r, c);
+        return covered.has(k) || anchors.has(k);
+    };
+    bandLoop:
     for (const [first, last, merges] of bands) {
         const bandRows = rows.filter(r => r.index >= first && r.index <= last).map(r => r.index);
         for (const m of merges) {
+            budget -= 1;
+            if (budget <= 0) break bandLoop;
             // Clip BEFORE iterating: a merge over the whole sheet costs the page's cells.
             const r0 = Math.max(Math.min(m.min_row, m.max_row), first);
             const r1 = Math.min(Math.max(m.min_row, m.max_row), last);
@@ -301,19 +335,25 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
             if (!(r0 <= r1 && c0 <= c1)) continue;
             const mRows = between(bandRows, r0, r1);
             const mCols = between(visibleCols, c0, c1);
+            budget -= mRows.length + mCols.length;
             if (mRows.length === 0 || mCols.length === 0) continue;
             if (mRows.length === 1 && mCols.length === 1 && m.min_row === m.max_row && m.min_col === m.max_col) continue;
             // A malformed file can overlap merges: the first in list order wins. An earlier
             // merge's anchor is not in `covered`, so it is asked for on its own.
-            let overlaps = false;
-            for (const r of mRows) {
-                for (const c of mCols) {
-                    const k = key(r, c);
-                    if (covered.has(k) || anchors.has(k)) { overlaps = true; break; }
+            // The four corners first: a collision there is found without a scan.
+            const rEnd = mRows[mRows.length - 1];
+            const cEnd = mCols[mCols.length - 1];
+            let overlaps = hit(mRows[0], mCols[0]) || hit(mRows[0], cEnd) || hit(rEnd, mCols[0]) || hit(rEnd, cEnd);
+            const area = mRows.length * mCols.length;
+            if (!overlaps && budget < 2 * area) break bandLoop;
+            for (let i = 0; !overlaps && i < mRows.length; i++) {
+                for (let j = 0; j < mCols.length; j++) {
+                    budget -= 1;
+                    if (hit(mRows[i], mCols[j])) { overlaps = true; break; }
                 }
-                if (overlaps) break;
             }
             if (overlaps) continue;
+            budget -= area;
             for (const r of mRows) for (const c of mCols) covered.add(key(r, c));
             const anchorKey = key(mRows[0], mCols[0]);
             covered.delete(anchorKey);
@@ -504,12 +544,27 @@ export function spillPx(cell: CellModel | undefined, style: CellStyle | undefine
 
 // ---- what the formula bar, the links and the paging show -----------------------------------
 
-/** The formula bar's text: the formula, or the value as Excel shows it there. */
-export function formulaBarText(cell: CellModel | null | undefined): string {
+/** The decimal separator of a locale ("," in de and tr), "." when it cannot be told. */
+export function decimalSeparator(locale: string | undefined): string {
+    try {
+        const part = new Intl.NumberFormat(locale || 'en').formatToParts(1.5).find(x => x.type === 'decimal');
+        return part?.value || '.';
+    } catch {
+        return '.';
+    }
+}
+
+/** The formula bar's text: the formula, or the value as Excel shows it there: a number at
+ *  15 significant digits, without grouping, with the reader's decimal separator. */
+export function formulaBarText(cell: CellModel | null | undefined, locale?: string): string {
     if (!cell) return '';
     if (cell.formula) return cell.formula;
     const v = cell.value;
-    if (cell.kind === 'number' && typeof v === 'number' && isFinite(v)) return Number(v.toPrecision(15)).toString();
+    if (cell.kind === 'number' && typeof v === 'number' && isFinite(v)) {
+        const plain = Number(v.toPrecision(15)).toString().replace('e', 'E');
+        const sep = decimalSeparator(locale);
+        return sep === '.' ? plain : plain.replace('.', sep);
+    }
     if (cell.kind === 'bool' && typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
     if (cell.kind === 'date' || cell.kind === 'error') return cell.display || (v == null ? '' : String(v));
     if (typeof v === 'string') return v;
@@ -530,6 +585,22 @@ export function safeHref(target: unknown): string | null {
         return null;
     }
     return SAFE_SCHEMES.has(parsed.protocol) ? target : null;
+}
+
+/** A cell as a reference and its content, for the chat: `'Overview 2026'!B5: 1,798.25 €`,
+ *  with the formula after it when there is one. A sheet name that is not a plain word is
+ *  quoted as Excel quotes it. */
+export function cellReferenceText(sheet: string, ref: string, cell: CellModel | null | undefined): string {
+    const name = /^[A-Za-z_][A-Za-z0-9_.]*$/.test(sheet) ? sheet : `'${sheet.replace(/'/g, "''")}'`;
+    const shown = cell?.display ?? '';
+    const formula = cell?.formula ? ` (${cell.formula})` : '';
+    return `${name}!${ref}: ${shown}${formula}`;
+}
+
+/** The first cell of a page that is drawn: where the selection starts, as A1 in Excel. It is
+ *  never covered by a merge: a merge's anchor is always its own first drawn cell. */
+export function firstCell(layout: GridLayout): { row: number; col: number } | null {
+    return layout.rows.length && layout.cols.length ? { row: layout.rows[0].index, col: layout.cols[0].index } : null;
 }
 
 /** Where the previous and the next page of a sheet start; null where there is none.

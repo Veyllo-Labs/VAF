@@ -4,12 +4,13 @@
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 
 import React, { useState, useRef, useEffect } from 'react';
+import { useTranslations } from 'next-intl';
 import dynamic from 'next/dynamic';
 import mammoth from 'mammoth';
 import { X, FileText, Plus, Trash2, ChevronRight, ChevronLeft, List, Loader2, GraduationCap, Check } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { markdownFramePolicy, renderMarkdownDocument } from '@/lib/markdownImages';
-import { spreadsheetPath } from '@/lib/workbookGrid';
+import { isSpreadsheetFile, spreadsheetPath } from '@/lib/workbookGrid';
 import SpreadsheetViewer from '@/components/SpreadsheetViewer';
 
 const PdfWithHighlights = dynamic(() => import('@/components/PdfWithHighlights'), { ssr: false });
@@ -22,6 +23,23 @@ function isDocxWithData(doc: DocumentViewerDocument): boolean {
 }
 
 const AUTO_COLLAPSE_MS = 3000;
+
+/** An attached workbook between the upload and the server's answer that carries its saved
+ *  path: the grid follows, so the card says so instead of flashing the extracted text. */
+function WorkbookPending() {
+    const t = useTranslations('spreadsheet');
+    return (
+        <div className="flex flex-1 min-h-[200px] items-center justify-center gap-2 text-gray-500">
+            <Loader2 size={18} className="animate-spin" />
+            <span className="text-sm">{t('loading')}</span>
+        </div>
+    );
+}
+
+/** Still waiting for the server's answer: a workbook with its bytes but no `path` yet. */
+function isWorkbookPending(doc: DocumentViewerDocument): boolean {
+    return doc.path === undefined && !!doc.data && isSpreadsheetFile(doc.name || '');
+}
 
 export type DocumentViewerDocument = {
     id: string;
@@ -85,7 +103,7 @@ export type DocumentViewerProps = {
     onDownload?: (path: string, name: string) => void;
 };
 
-const FILE_ACCEPT = '.pdf,.docx,.xlsx,.pptx,.txt,.md,.json,.csv,.html,.htm';
+const FILE_ACCEPT = '.pdf,.docx,.xlsx,.xlsm,.pptx,.txt,.md,.json,.csv,.html,.htm';
 
 /** Extract raw HTML from content (librarian wraps in ``` or content may be raw HTML). */
 function extractHtmlContent(content: string): string | null {
@@ -534,6 +552,13 @@ export default function DocumentViewer({
     onDownload,
 }: DocumentViewerProps) {
     const [selectedId, setSelectedId] = useState<string | null>(null);
+    // Workbooks the spreadsheet viewer may not read (a file the document_viewer tool pushed
+    // from outside the served roots) or that are gone: they show their text, as before.
+    const [unreadableSheets, setUnreadableSheets] = useState<ReadonlySet<string>>(() => new Set());
+    const markUnreadable = React.useCallback((id: string) => {
+        setUnreadableSheets(prev => (prev.has(id) ? prev : new Set(prev).add(id)));
+    }, []);
+    const sheetPathOf = (doc: DocumentViewerDocument) => (unreadableSheets.has(doc.id) ? null : spreadsheetPath(doc));
     const [listExpanded, setListExpanded] = useState(true);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const contentAreaRef = useRef<HTMLDivElement>(null);
@@ -735,7 +760,7 @@ export default function DocumentViewer({
                                             // the report on a dark page. The -light variant + an
                                             // explicit color-scheme keeps it white everywhere.
                                             const displayHtml = htmlContent ?? (isDocxWithData(doc) ? null : officeHtml) ?? (mdHtml ? `<!DOCTYPE html><html data-color-mode="light" data-light-theme="light"><head>${markdownFrameHead()}<meta charset="utf-8"/><meta name="color-scheme" content="light"/><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/github-markdown-css/5.2.0/github-markdown-light.min.css"/><style>:root{color-scheme:light}html,body{background:#fff}.markdown-body{box-sizing:border-box;min-width:200px;max-width:980px;margin:0 auto;padding:45px;background:#fff;color:#1f2328;}</style></head><body>${mdHtml}</body></html>` : null);
-                                            const sheetPath = spreadsheetPath(doc);
+                                            const sheetPath = sheetPathOf(doc);
                                             const showPdf = isPdfWithData(doc);
                                             const showDocx = isDocxWithData(doc);
                                             const showAsDocument = !!sheetPath || showPdf || showDocx || !!displayHtml;
@@ -765,8 +790,17 @@ export default function DocumentViewer({
                                                         </div>
                                                         {sheetPath ? (
                                                             <div className="h-[calc(100vh-8rem)] min-h-[320px] flex flex-col">
-                                                                <SpreadsheetViewer variant="embedded" filePath={sheetPath} title={doc.name} onDownload={onDownload ?? (() => {})} />
+                                                                <SpreadsheetViewer
+                                                                variant="embedded"
+                                                                filePath={sheetPath}
+                                                                title={doc.name}
+                                                                onDownload={onDownload ?? (() => {})}
+                                                                onUnavailable={() => markUnreadable(doc.id)}
+                                                                onInsertCell={onInsertSelection ? (text) => onInsertSelection(text, { start: 0, end: text.length, documentId: doc.id }) : undefined}
+                                                            />
                                                             </div>
+                                                        ) : isWorkbookPending(doc) ? (
+                                                            <WorkbookPending />
                                                         ) : isImg ? (
                                                             <div className="flex flex-1 min-h-0 items-center justify-center">
                                                                 <img src={doc.content} alt={doc.name} className="max-w-full max-h-full object-contain rounded shadow-sm" />
@@ -1005,7 +1039,7 @@ export default function DocumentViewer({
                                             ? `<div class="markdown-body">${renderMarkdownDocument(doc.content)}</div>`
                                             : null;
                                         const displayHtml = htmlContent ?? (isDocxWithData(doc) ? null : officeHtml) ?? (mdHtml ? `<!DOCTYPE html><html><head>${markdownFrameHead()}<meta charset="utf-8"/><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/github-markdown-css/5.2.0/github-markdown.min.css"/><style>.markdown-body{box-sizing:border-box;min-width:200px;max-width:980px;margin:0 auto;padding:45px;}</style></head><body>${mdHtml}</body></html>` : null);
-                                        const sheetPathOverlay = spreadsheetPath(doc);
+                                        const sheetPathOverlay = sheetPathOf(doc);
                                         const showPdfOverlay = isPdfWithData(doc);
                                         const showDocxOverlay = isDocxWithData(doc);
                                         const showAsDocumentOverlay = !!sheetPathOverlay || showPdfOverlay || showDocxOverlay || !!displayHtml;
@@ -1032,8 +1066,17 @@ export default function DocumentViewer({
                                                     </div>
                                                     {sheetPathOverlay ? (
                                                         <div className="h-[calc(100vh-8rem)] min-h-[320px] flex flex-col">
-                                                            <SpreadsheetViewer variant="embedded" filePath={sheetPathOverlay} title={doc.name} onDownload={onDownload ?? (() => {})} />
+                                                            <SpreadsheetViewer
+                                                                variant="embedded"
+                                                                filePath={sheetPathOverlay}
+                                                                title={doc.name}
+                                                                onDownload={onDownload ?? (() => {})}
+                                                                onUnavailable={() => markUnreadable(doc.id)}
+                                                                onInsertCell={onInsertSelection ? (text) => onInsertSelection(text, { start: 0, end: text.length, documentId: doc.id }) : undefined}
+                                                            />
                                                         </div>
+                                                    ) : isWorkbookPending(doc) ? (
+                                                        <WorkbookPending />
                                                     ) : isImg ? (
                                                         <div className="flex flex-1 min-h-0 items-center justify-center">
                                                             <img src={doc.content} alt={doc.name} className="max-w-full max-h-full object-contain rounded shadow-sm" />

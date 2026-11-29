@@ -1615,6 +1615,7 @@ Remove duplicates and ensure smooth flow.
                 '.pdf': config.get('librarian_max_pdf_size_mb', 50) * 1024 * 1024,
                 '.docx': config.get('librarian_max_doc_size_mb', 20) * 1024 * 1024,
                 '.xlsx': config.get('librarian_max_excel_size_mb', 30) * 1024 * 1024,
+                '.xlsm': config.get('librarian_max_excel_size_mb', 30) * 1024 * 1024,
                 '.pptx': config.get('librarian_max_doc_size_mb', 20) * 1024 * 1024,
                 'text': config.get('librarian_max_text_size_kb', 500) * 1024,
             }
@@ -1725,9 +1726,10 @@ Remove duplicates and ensure smooth flow.
                     return f"[ERROR] Failed to read Word document: {describe_error(e)}"
             
             # ═══════════════════════════════════════════════════════════
-            # Excel Files (.xlsx, .xls)
+            # Excel Files (.xlsx, .xlsm, .xls); an .xlsm is a workbook with macros, read the
+            # same way (no macro ever runs), never as text
             # ═══════════════════════════════════════════════════════════
-            elif ext in ['.xlsx', '.xls']:
+            elif ext in ['.xlsx', '.xlsm', '.xls']:
                 try:
                     from vaf.core.office_package import open_workbook
                     wb = open_workbook(file_path, mode="stream", queue_key=queue_key)

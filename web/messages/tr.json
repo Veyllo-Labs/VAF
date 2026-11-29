@@ -3668,6 +3668,8 @@
     "previousRows": "Önceki satırlar",
     "nextRows": "Sonraki satırlar",
     "columnsCut": "{letter} sütunundan sonraki sütunlar burada gösterilmiyor. Görmek için dosyayı indir.",
+    "addToChat": "Sohbete ekle",
+    "addToChatTitle": "Seçili hücreyi sohbete ekle",
     "warn_charts": "Bu çalışma kitabındaki grafikler burada çizilmiyor.",
     "warn_images": "Bu çalışma kitabındaki resimler burada gösterilmiyor.",
     "warn_shapes": "Şekiller ve metin kutuları burada çizilmiyor.",

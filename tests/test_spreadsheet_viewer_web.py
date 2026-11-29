@@ -150,6 +150,24 @@ def test_a_huge_merge_is_clipped_first():
     assert took < 500, took
 
 
+def test_late_conflicting_merges_stay_within_a_work_budget():
+    """Each merge that collides with an earlier one only at its far corner used to be
+    scanned cell by cell before it was rejected: 5,000 of them took 7.2 s on the client
+    (the server refuses such a file from 25 merges on, 21 took 19 ms). The client keeps a
+    work budget of its own, so it never depends on the server staying strict."""
+    # At the far corner (the corners are checked first) and in the middle, where only a
+    # scan finds the collision and the budget is what ends it.
+    for first in (_merge(250, 99, 250, 100), _merge(125, 50, 125, 51)):
+        w = _window(last_row=250, last_col=100, max_row=250, max_col=100,
+                    merges=[first] + [_merge(1 + k % 120, 1 + k // 120, 250, 100) for k in range(5000)])
+        took, anchors, uncovered = _js(
+            "((t0) => { const l = x.layoutWindow(d); let n = 0;"
+            " for (const r of l.rows) for (const c of l.cols) if (!l.covered.has(r.index + ',' + c.index)) n += 1;"
+            " return [Date.now() - t0, l.anchors.size, n]; })(Date.now())", w)
+        assert anchors == 1 and uncovered == 250 * 100 - 1, (first, anchors, uncovered)
+        assert took < 500, (first, took)
+
+
 def test_overlapping_merges_first_wins():
     w = _window(merges=[_merge(2, 2, 4, 4), _merge(1, 1, 3, 3), _merge(5, 1, 6, 2)])
     layout = _js(f"{_LAYOUT}(x.layoutWindow(d))", w)
@@ -379,6 +397,20 @@ def test_frozen_offsets_are_cumulative():
     assert got == [[[1, 20], [3, 50]], [[1, 40], [2, 91]]]
 
 
+def test_a_large_font_row_is_as_tall_as_excel_draws_it():
+    """A row without a stored height grows with its largest font, as Excel's auto height
+    does (16 pt: 21 pt, 28 px), so the sticky offsets of the frozen rows below it match
+    what the table draws (seen: frozen row 2 cut off under a 16 pt title while scrolling).
+    A stored height stays as stored; the cell is clipped to it."""
+    w = _window(frozen_rows=3, rows=[{"index": 3, "height_px": 15, "hidden": False}],
+                cells=[_cell(row=1, col=1, display="Title", style=1),
+                       _cell(row=2, col=1, ref="A2", display="small", style=0),
+                       _cell(row=3, col=1, ref="A3", display="Big but stored", style=1)])
+    got = _js("((l) => [l.rows.slice(0, 4).map(r => r.size), [...x.frozenOffsets(l, 20, 40).top]])"
+              "(x.layoutWindow(d.w, null, d.s))", {"w": w, "s": [_STYLE, _style(bold=True, font_size_pt=16)]})
+    assert got == [[28, 20, 15, 20], [[1, 20], [2, 48], [3, 68]]]
+
+
 def test_frozen_rows_carry_to_later_pages():
     page1 = _window(last_row=500, max_row=2000, truncated=True, frozen_rows=3,
                     merges=[_merge(1, 1, 1, 3)],
@@ -413,6 +445,29 @@ def test_carried_rows_keep_their_own_styles():
 
 
 # ---- formula bar, links, tabs, paging ----------------------------------------------------
+
+def test_formula_bar_in_the_readers_language():
+    """Excel's formula bar shows the locale's decimal separator, without grouping."""
+    cells = [_cell(kind="number", value=1798.25, display="1.798,25 €"),
+             _cell(kind="number", value=1e21, display="1E+21")]
+    assert _js("[x.formulaBarText(d[0], 'de'), x.formulaBarText(d[0], 'tr'), x.formulaBarText(d[0], 'en'),"
+               " x.formulaBarText(d[0]), x.formulaBarText(d[1], 'de')]", cells) == [
+        "1798,25", "1798,25", "1798.25", "1798.25", "1E+21"]
+
+
+def test_cell_reference_for_the_chat():
+    got = _js("[x.cellReferenceText('Overview 2026', 'B5', d[0]), x.cellReferenceText('Sheet1', 'B6', d[1]),"
+              " x.cellReferenceText(\"Bob's\", 'A1', null)]",
+              [_cell(display="1,798.25 €"), _cell(display="1,798.25 €", formula="=SUM(B4:B4)")])
+    assert got == ["'Overview 2026'!B5: 1,798.25 €", "Sheet1!B6: 1,798.25 € (=SUM(B4:B4))", "'Bob''s'!A1: "]
+
+
+def test_the_first_drawn_cell_is_selected_first():
+    w = _window(merges=[_merge(1, 1, 1, 3)],
+                columns=[{"index": c, "letter": "ABCDE"[c - 1], "width_px": 64, "hidden": c == 1} for c in range(1, 6)])
+    assert _js("x.firstCell(x.layoutWindow(d))", w) == {"row": 1, "col": 2}
+    assert _js("x.firstCell(x.layoutWindow(d))", _window()) == {"row": 1, "col": 1}
+
 
 def test_formula_bar_text():
     got = _js("d.map(c => x.formulaBarText(c))", [
@@ -577,6 +632,32 @@ def test_viewer_static_rules():
     assert "const text = number ? fitNumber(cell?.display ?? '', css, width)" in src
     assert "scrollWidth" not in src and "useLayoutEffect" not in src
     assert ".vaf-xl-grid td {" in _src(ROOT / "web" / "app" / "globals.css")
+    # Sticky per axis: a merge that crosses the freeze edge is not pinned on that axis.
+    assert "if (stickyTop) css.top = top;" in src and "if (frozenCol) css.left = left.get(c);" in src
+    # The content never makes a row taller than the model, so the sticky offsets hold.
+    assert "maxHeight: spanHeight" in src
+    # Full screen is a modal: focus moves in, Tab stays in, and comes back on leaving.
+    assert 'role="dialog"' in src and 'aria-modal="true"' in src and "onKeyDown={onFullscreenKeyDown}" in src
+    assert "if (expanded) fullscreenRef.current?.focus();" in src
+    assert "else if (wasExpanded.current) toggleRef.current?.focus();" in src
+    # A failed switch or page keeps the page and offers Retry.
+    assert "{failure && !loading && (" in src and "setAttempt(n => n + 1)" in src
+    assert "{(window_?.truncated || notes.length > 0 || failure || loading) && (" in src
+    assert "if (index === sheet) setAttempt(n => n + 1);" in src
+    # The active cell for assistive technology, and indices as the sheet counts them.
+    assert "aria-activedescendant={selected ? `${gridId}-cell` : undefined}" in src
+    assert "aria-rowindex={r + 1}" in src and "aria-colindex={c + 1}" in src
+    # 403 or 404 hands the document back to its caller's fallback.
+    assert "if (failed === 'forbidden' || failed === 'notFound') onUnavailableRef.current?.();" in src
+    # A reload starts on the first page, which is the one that brings the frozen rows.
+    assert re.search(r"carries\.current = new Map\(\);\s+setFirstRow\(1\);", src)
+    assert "const shownSheet = loading && sheet != null ? sheet : currentSheet;" in src
+    assert "const barText = formulaBarText(selectedCell, locale);" in src
+    assert "measured * metricScale()" in src
+    # Only a keyboard move scrolls to the selection; the preselected first cell does not.
+    assert "if (!selected || !scrollToSelection.current) return;" in src
+    # Loading and error states are app text, outside the light paper.
+    assert re.search(r'const paper = model\s+\? <div className="vaf-doc-paper', src)
     assert "for (const [prop, value] of DEFAULT_CELL_CSS)" in src
     # No user-visible English in the JSX: every text node is a translation, a value from
     # the file, or the two symbols (the format badge and "fx").
@@ -609,6 +690,9 @@ def test_page_wiring():
         body = body[:body.index("else if (data.type ===", 10)]
         assert "...(typeof c.path === 'string' && { path: c.path })" in body, handler
     assert src.count("onDownload={safeDownloadFile}") == 2
+    # Every session transition closes the workbook of the chat before.
+    assert re.search(r"useEffect\(\(\) => \{\s+setSpreadsheetViewerState\(prev => \(prev\.isOpen \? \{ \.\.\.prev, isOpen: false \} : prev\)\);\s+\}, \[currentSessionId\]\);", src)
+    assert ".xlsx,.xlsm," in src[src.index("const ACCEPT_ATTACHMENTS"):]
     chain = src[src.index(") : htmlViewerState.isOpen ? ("):]
     assert chain.index(") : codeViewerState.isOpen ? (") < chain.index(") : spreadsheetViewerState.isOpen ? (") \
         < chain.index(") : documentViewerState.isOpen ? (")
@@ -616,11 +700,18 @@ def test_page_wiring():
 
 def test_document_viewer_embeds_in_both_chains():
     src = _src(DOCVIEW)
-    assert src.count('<SpreadsheetViewer variant="embedded"') == 2
+    assert src.count('variant="embedded"') == 2
     for name in ("sheetPath", "sheetPathOverlay"):
         branch = src.index(f"{{{name} ? (")
-        assert branch < src.index("PdfWithHighlights\n", branch), name
-    assert src.count("spreadsheetPath(doc)") == 2
+        assert branch < src.index("isWorkbookPending(doc) ? (", branch) < src.index("PdfWithHighlights\n", branch), name
+    assert src.count("sheetPathOf(doc)") == 2
+    assert "(unreadableSheets.has(doc.id) ? null : spreadsheetPath(doc))" in src
+    # A workbook the viewer may not read (403, 404) falls back to its text, as before.
+    assert src.count("onUnavailable={() => markUnreadable(doc.id)}") == 2
+    # Select, then attach: the selected cell goes to the chat, read-only.
+    assert src.count("onInsertCell={onInsertSelection ? (text) => onInsertSelection(text, { start: 0, end: text.length, documentId: doc.id }) : undefined}") == 2
+    assert "doc.path === undefined && !!doc.data && isSpreadsheetFile(doc.name || '')" in src
+    assert ".xlsx,.xlsm," in src[src.index("const FILE_ACCEPT"):]
 
 
 def test_every_spreadsheet_key_in_every_catalogue():

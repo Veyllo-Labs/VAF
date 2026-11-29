@@ -3668,6 +3668,8 @@
     "previousRows": "Vorherige Zeilen",
     "nextRows": "Nächste Zeilen",
     "columnsCut": "Spalten nach {letter} werden hier nicht gezeigt. Lade die Datei herunter, um sie zu sehen.",
+    "addToChat": "In den Chat",
+    "addToChatTitle": "Ausgewählte Zelle in den Chat übernehmen",
     "warn_charts": "Diagramme dieser Arbeitsmappe werden hier nicht gezeichnet.",
     "warn_images": "Bilder dieser Arbeitsmappe werden hier nicht gezeigt.",
     "warn_shapes": "Formen und Textfelder werden hier nicht gezeichnet.",

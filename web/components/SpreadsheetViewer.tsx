@@ -21,10 +21,10 @@
  * (`vaf-doc-paper`); cell colours are the file's own.
  */
 
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocale, useTranslations } from 'next-intl';
-import { ChevronLeft, ChevronRight, Download, FileSpreadsheet, Loader2, Maximize2, Minimize2, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, FileSpreadsheet, Loader2, Maximize2, MessageSquarePlus, Minimize2, X } from 'lucide-react';
 import { cn, getApiBase } from '@/lib/utils';
 import { latestGate } from '@/lib/latestOnly';
 import { useEscapeLayer } from '@/hooks/useEscapeLayer';
@@ -36,8 +36,10 @@ import {
     type WorkbookModel,
     FONT_FALLBACK,
     cellCss,
+    cellReferenceText,
     columnLetter,
     errorKey,
+    firstCell,
     formatBadge,
     formulaBarText,
     frozenCarry,
@@ -65,6 +67,12 @@ export type SpreadsheetViewerProps = {
     onDownload: (path: string, name: string) => void;
     /** Bumped when the file changed on disk (the agent rewrote it): the page loads again. */
     reloadKey?: number;
+    /** The viewer may not read this file (403) or it is gone (404), so the caller can show
+     *  what it has instead (the Document Viewer: the attachment's text, as before). */
+    onUnavailable?: () => void;
+    /** Adds the selected cell (its reference and what it shows) to the chat, read-only: the
+     *  Document Viewer's "select, then attach" for a workbook. */
+    onInsertCell?: (text: string) => void;
 };
 
 const COL_HEADER_PX = 20;
@@ -104,10 +112,33 @@ function textWidth(text: string, font: string): number | null {
 function fitNumber(text: string, css: React.CSSProperties, widthPx: number): string {
     const font = `${css.fontStyle || 'normal'} ${css.fontWeight || '400'} ${css.fontSize || '14.67px'} ${css.fontFamily || FONT_FALLBACK}`;
     const room = widthPx - 6 - (typeof css.paddingLeft === 'string' ? parseFloat(css.paddingLeft) - 3 || 0 : 0);
-    const width = textWidth(text, font);
+    const measured = textWidth(text, font);
+    const width = measured === null ? null : measured * metricScale();
     if (width === null || width <= room) return text;
     const hash = textWidth('#', font) || 8;
     return '#'.repeat(Math.max(1, Math.floor(room / hash)));
+}
+
+let metricScaleValue: number | undefined;
+
+/** 1 where Calibri or its metric twin Carlito is installed. Elsewhere the fallback (Arial)
+ *  is wider, and a number that fits in Excel would turn into ####: its widths are scaled
+ *  to Calibri's digit width (7 px at 11 pt). */
+function metricScale(): number {
+    if (metricScaleValue !== undefined) return metricScaleValue;
+    const sample = '0123456789,.';
+    const plain = textWidth(sample, '14.67px monospace');
+    const has = (family: string) => {
+        const w = textWidth(sample, `14.67px ${family}, monospace`);
+        return w !== null && plain !== null && Math.abs(w - plain) > 0.5;
+    };
+    if (plain === null || has('Calibri') || has('Carlito')) {
+        metricScaleValue = 1;
+    } else {
+        const digits = textWidth('0000000000', `14.67px ${FONT_FALLBACK}`);
+        metricScaleValue = digits && digits > 70 ? 70 / digits : 1;
+    }
+    return metricScaleValue;
 }
 
 type Selected = { row: number; col: number } | null;
@@ -124,6 +155,8 @@ type RowProps = {
     lastFrozenCol: number;
     rowHeaderPx: number;
     selectedCol: number;
+    /** The id prefix of the grid's cells, for the selected cell's `aria-activedescendant`. */
+    gridId: string;
 };
 
 function shadow(parts: Array<string | false>): string | undefined {
@@ -133,7 +166,7 @@ function shadow(parts: Array<string | false>): string | undefined {
 
 /** One row of the grid. Memoised: a click re-renders only the rows whose selection changed. */
 const GridRow = memo(function GridRow({
-    row, layout, styles, gridlines, top, left, lastFrozenRow, lastFrozenCol, rowHeaderPx, selectedCol,
+    row, layout, styles, gridlines, top, left, lastFrozenRow, lastFrozenCol, rowHeaderPx, selectedCol, gridId,
 }: RowProps) {
     const r = row.index;
     const frozenRow = top !== undefined;
@@ -158,8 +191,11 @@ const GridRow = memo(function GridRow({
         }
         const lastRowOfSpan = anchor ? anchor.lastRow : r;
         const lastColOfSpan = anchor ? anchor.lastCol : c;
+        // Each axis on its own: a merge that crosses the freeze edge on one axis still stays
+        // put on the other, and is never pinned on the axis it crosses.
+        const stickyTop = frozenRow && (!anchor || layout.frozenRows >= anchor.lastRow);
         const frozenCol = left.has(c) && (!anchor || left.has(anchor.lastCol));
-        const sticky = (frozenRow && (!anchor || layout.frozenRows >= anchor.lastRow)) || frozenCol;
+        const sticky = stickyTop || frozenCol;
         const filled = !!css.backgroundColor;
         const freezeLines = [
             lastFrozenRow && lastRowOfSpan === r && `inset 0 -1px 0 ${FREEZE_LINE}`,
@@ -169,12 +205,19 @@ const GridRow = memo(function GridRow({
         if (freezeLines.some(Boolean)) css.boxShadow = shadow([gridline && `inset -1px -1px 0 ${GRIDLINE}`, ...freezeLines]);
         if (sticky) {
             css.position = 'sticky';
-            if (frozenRow) css.top = top;
+            if (stickyTop) css.top = top;
             if (frozenCol) css.left = left.get(c);
-            css.zIndex = frozenRow && frozenCol ? 12 : 10;
+            css.zIndex = stickyTop && frozenCol ? 12 : 10;
             if (!filled) css.backgroundColor = '#ffffff';
         }
         const spill = spillPx(cell, style, layout);
+        // The content never makes the row taller than the model says (Excel clips it too), so
+        // the frozen rows' sticky offsets match what the table draws.
+        let spanHeight = row.size;
+        if (anchor && anchor.rowSpan > 1) {
+            spanHeight = 0;
+            for (const line of layout.rows) if (line.index >= r && line.index <= anchor.lastRow) spanHeight += line.size;
+        }
         const number = !!cell && (cell.kind === 'number' || cell.kind === 'date');
         let width = col.size;
         if (anchor && anchor.colSpan > 1) {
@@ -198,7 +241,9 @@ const GridRow = memo(function GridRow({
             <td
                 key={c}
                 data-k={k}
+                id={selected ? `${gridId}-cell` : undefined}
                 role="gridcell"
+                aria-colindex={c + 1}
                 aria-selected={selected || undefined}
                 className={gridline && !css.boxShadow ? 'vaf-xl-g' : undefined}
                 rowSpan={anchor && anchor.rowSpan > 1 ? anchor.rowSpan : undefined}
@@ -206,7 +251,7 @@ const GridRow = memo(function GridRow({
                 style={Object.keys(css).length ? css : undefined}
             >
                 {text !== '' && (
-                    <div style={spill > 0 ? { width: col.size + spill - 6 } : undefined}>
+                    <div style={{ maxHeight: spanHeight, ...(spill > 0 ? { width: col.size + spill - 6 } : {}) }}>
                         {href ? (
                             <a href={href} target="_blank" rel="noopener noreferrer" style={{ color: 'inherit', textDecoration: 'inherit' }}>{text}</a>
                         ) : text}
@@ -225,14 +270,14 @@ const GridRow = memo(function GridRow({
         fontSize: 11, textAlign: 'center', padding: 0, width: rowHeaderPx,
     };
     return (
-        <tr style={{ height: row.size }}>
-            <th scope="row" role="rowheader" style={headerCss}>{r}</th>
+        <tr style={{ height: row.size }} aria-rowindex={r + 1}>
+            <th scope="row" role="rowheader" aria-colindex={1} style={headerCss}>{r}</th>
             {tds}
         </tr>
     );
 });
 
-export default function SpreadsheetViewer({ filePath, title, variant, onClose, onDownload, reloadKey = 0 }: SpreadsheetViewerProps) {
+export default function SpreadsheetViewer({ filePath, title, variant, onClose, onDownload, reloadKey = 0, onUnavailable, onInsertCell }: SpreadsheetViewerProps) {
     const t = useTranslations('spreadsheet');
     // The UI language renders the numbers and dates on the server; a forgotten locale would
     // silently show every reader en-US.
@@ -250,12 +295,25 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
     const [selected, setSelected] = useState<Selected>(null);
     const [expanded, setExpanded] = useState(false);
     const gateRef = useRef(latestGate());
+    const onUnavailableRef = useRef(onUnavailable);
+    onUnavailableRef.current = onUnavailable;
     const carries = useRef(new Map<number, FrozenCarry | null>());
     const gridRef = useRef<HTMLDivElement>(null);
+    const gridId = useId();
+    // Full screen is a modal: focus moves into it, Tab stays inside, and leaving it (button
+    // or Escape) gives focus back to the button that opened it.
+    const fullscreenRef = useRef<HTMLDivElement>(null);
+    const toggleRef = useRef<HTMLButtonElement>(null);
+    const wasExpanded = useRef(false);
+    // Only a keyboard move scrolls the grid to the selection: the first cell selected on open
+    // (a merged title can be wider than a phone) must not move the sheet sideways.
+    const scrollToSelection = useRef(false);
 
     useEffect(() => {
-        // A changed file starts over: its frozen rows may be others now.
+        // A changed file starts over on its first page: its frozen rows may be others now, and
+        // only a first page brings them (a reload on page 2 would show it without them).
         carries.current = new Map();
+        setFirstRow(1);
     }, [filePath, reloadKey]);
 
     useEffect(() => {
@@ -269,8 +327,10 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                 if (!res.ok || !body || typeof body !== 'object') {
                     const detail = body && typeof body === 'object' ? (body as { detail?: unknown }).detail : undefined;
                     const code = detail && typeof detail === 'object' ? (detail as { code?: unknown }).code : undefined;
-                    setFailure({ key: errorKey(code, res.status) });
+                    const failed = errorKey(code, res.status);
+                    setFailure({ key: failed });
                     setLoading(false);
+                    if (failed === 'forbidden' || failed === 'notFound') onUnavailableRef.current?.();
                     return;
                 }
                 const next = body as WorkbookModel;
@@ -289,6 +349,27 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
 
     const exitFullscreen = useCallback(() => setExpanded(false), []);
     useEscapeLayer({ active: expanded, level: 60, onEscape: exitFullscreen });
+    useEffect(() => {
+        if (expanded) fullscreenRef.current?.focus();
+        else if (wasExpanded.current) toggleRef.current?.focus();
+        wasExpanded.current = expanded;
+    }, [expanded]);
+    const onFullscreenKeyDown = (e: React.KeyboardEvent) => {
+        if (e.key !== 'Tab' || !fullscreenRef.current) return;
+        const focusable = Array.from(fullscreenRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'));
+        if (focusable.length === 0) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        const active = document.activeElement;
+        if (e.shiftKey && (active === first || active === fullscreenRef.current)) {
+            e.preventDefault();
+            last.focus();
+        } else if (!e.shiftKey && active === last) {
+            e.preventDefault();
+            first.focus();
+        }
+    };
 
     const window_ = model?.sheet ?? null;
     const currentSheet = window_ ? window_.index : (sheet ?? model?.active_sheet ?? 0);
@@ -301,12 +382,24 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
 
     const selectedCell = selected && layout ? layout.cells.get(key(selected.row, selected.col)) : undefined;
     const selectedRef = selected ? `${columnLetter(selected.col)}${selected.row}` : '';
-    const barText = formulaBarText(selectedCell);
+    const barText = formulaBarText(selectedCell, locale);
+    // The tab clicked lights up at once, before its sheet has arrived.
+    const shownSheet = loading && sheet != null ? sheet : currentSheet;
+
+    // Each page opens with its first cell selected, as Excel opens on A1, so the formula bar
+    // shows something from the start.
+    useEffect(() => {
+        if (!layout) return;
+        setSelected(prev => (prev && layout.rows.some(r => r.index === prev.row) ? prev : firstCell(layout)));
+    }, [layout]);
 
     const selectSheet = (index: number) => {
         setSelected(null);
         setFirstRow(1);
+        // The same sheet again (its switch failed): ask again rather than change nothing.
+        if (index === sheet) setAttempt(n => n + 1);
         setSheet(index);
+        gridRef.current?.scrollTo({ top: 0, left: 0 });
     };
     const goToRow = (row: number) => {
         setSelected(null);
@@ -349,11 +442,13 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
         const fromCol = move[1] > 0 && a ? a.lastCol : selected.col;
         const ri = Math.max(0, Math.min(rowIds.length - 1, rowIds.indexOf(fromRow) + move[0]));
         const ci = Math.max(0, Math.min(colIds.length - 1, colIds.indexOf(fromCol) + move[1]));
+        scrollToSelection.current = true;
         setSelected(anchorOf(rowIds[ri], colIds[ci]));
     };
 
     useEffect(() => {
-        if (!selected) return;
+        if (!selected || !scrollToSelection.current) return;
+        scrollToSelection.current = false;
         const el = gridRef.current?.querySelector(`td[data-k="${selected.row},${selected.col}"]`);
         if (el && 'scrollIntoView' in el) (el as HTMLElement).scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }, [selected]);
@@ -381,7 +476,7 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
             onClick={() => onDownload(filePath, name)}
             title={t('downloadTitle', { name })}
             className={cn(
-                'flex items-center gap-1 text-xs px-2 py-1 rounded transition-colors shrink-0',
+                'touch-target justify-center flex items-center gap-1 text-xs px-2 py-1 rounded transition-colors shrink-0',
                 dark ? 'bg-[#3e3e3e] hover:bg-[#4e4e4e] text-gray-100' : 'border border-gray-200 bg-white text-gray-700 hover:bg-gray-50',
             )}
         >
@@ -392,6 +487,7 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
 
     const fullscreenButton = (dark: boolean) => (
         <button
+            ref={toggleRef}
             type="button"
             onClick={() => setExpanded(v => !v)}
             title={expanded ? t('exitFullscreen') : t('fullscreen')}
@@ -418,7 +514,7 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                     onClick={() => { setExpanded(false); onClose(); }}
                     title={t('close')}
                     aria-label={t('close')}
-                    className="p-1 rounded hover:bg-[#3e3e3e] text-gray-400 hover:text-gray-200 transition-colors shrink-0"
+                    className="touch-target flex items-center justify-center p-1 rounded hover:bg-[#3e3e3e] text-gray-300 hover:text-white transition-colors shrink-0"
                 >
                     <X className="w-3.5 h-3.5" />
                 </button>
@@ -431,6 +527,18 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
             <FileSpreadsheet className="w-3.5 h-3.5 text-green-600 shrink-0" aria-hidden />
             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-green-100 text-green-700 shrink-0">{badge}</span>
             <span className="flex-1" />
+            {onInsertCell && (
+                <button
+                    type="button"
+                    disabled={!selected || !window_}
+                    onClick={() => { if (selected && window_) onInsertCell(cellReferenceText(window_.name, selectedRef, selectedCell)); }}
+                    title={t('addToChatTitle')}
+                    className="touch-target justify-center flex items-center gap-1 text-xs px-2 py-1 rounded border border-gray-200 bg-white text-gray-700 hover:bg-gray-50 disabled:opacity-40 shrink-0"
+                >
+                    <MessageSquarePlus className="w-3.5 h-3.5" />
+                    <span className="max-md:hidden">{t('addToChat')}</span>
+                </button>
+            )}
             {downloadButton(false)}
             {fullscreenButton(false)}
         </div>
@@ -440,7 +548,7 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
     if (failure && !model) {
         body = (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center bg-white">
-                <p className="text-sm font-semibold text-gray-800">{t('errorTitle')}</p>
+                <p className="text-sm font-semibold text-gray-900">{t('errorTitle')}</p>
                 <p role="alert" className="text-sm text-gray-600 max-w-md">{t(failure.key)}</p>
                 <div className="flex gap-2">
                     <button type="button" onClick={() => setAttempt(n => n + 1)} className="text-xs px-3 py-1.5 rounded border border-gray-300 bg-white text-gray-700 hover:bg-gray-50">{t('retry')}</button>
@@ -472,14 +580,17 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                         ref={gridRef}
                         role="grid"
                         aria-label={t('grid', { name: window_.name })}
-                        aria-rowcount={window_.max_row}
-                        aria-colcount={window_.max_col}
+                        // Counted as the sheet is, with the header row and column: row r is
+                        // aria-rowindex r + 1, column c aria-colindex c + 1, also on later pages.
+                        aria-rowcount={Math.max(window_.max_row, lastRowIndex) + 1}
+                        aria-colcount={Math.max(window_.max_col, layout.cols.length ? layout.cols[layout.cols.length - 1].index : 0) + 1}
+                        aria-activedescendant={selected ? `${gridId}-cell` : undefined}
                         tabIndex={0}
                         onKeyDown={onGridKeyDown}
                         onMouseDown={onGridMouseDown}
                         // `isolate`: the sticky headers' z-indexes stay inside the grid, so they
                         // never draw over what sits beside it (the Document Viewer's list).
-                        className="vaf-xl-grid relative isolate flex-1 min-h-0 overflow-auto bg-white focus:outline-none overscroll-contain"
+                        className="vaf-xl-grid relative isolate flex-1 min-h-0 overflow-auto bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#217346] overscroll-contain"
                     >
                         <table style={{ tableLayout: 'fixed', borderCollapse: 'collapse', width: tableWidth, color: '#000000', fontFamily: FONT_FALLBACK, fontSize: '14.67px' }}>
                             <colgroup>
@@ -487,7 +598,7 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                                 {layout.cols.map(c => <col key={c.index} style={{ width: c.size }} />)}
                             </colgroup>
                             <thead>
-                                <tr style={{ height: COL_HEADER_PX }}>
+                                <tr style={{ height: COL_HEADER_PX }} aria-rowindex={1}>
                                     <th style={{ position: 'sticky', top: 0, left: 0, zIndex: 40, background: HEADER_BG, boxShadow: `inset -1px -1px 0 ${HEADER_LINE}`, padding: 0 }} aria-hidden />
                                     {layout.cols.map(c => {
                                         const on = selected?.col === c.index;
@@ -497,6 +608,7 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                                                 key={c.index}
                                                 scope="col"
                                                 role="columnheader"
+                                                aria-colindex={c.index + 1}
                                                 style={{
                                                     position: 'sticky', top: 0, left: frozen ? offsets.left.get(c.index) : undefined,
                                                     zIndex: frozen ? 35 : 30,
@@ -527,6 +639,7 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                                         lastFrozenCol={lastFrozenColIndex}
                                         rowHeaderPx={rowHeaderPx}
                                         selectedCol={selected?.row === r.index ? selected.col : -1}
+                                        gridId={gridId}
                                     />
                                 ))}
                             </tbody>
@@ -536,7 +649,7 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                     <div className="flex flex-1 items-center justify-center p-6 text-sm text-gray-600 bg-white">{t('warn_chartsheet')}</div>
                 )}
                 {/* Paging and notes */}
-                {(window_?.truncated || notes.length > 0 || (loading && model)) && (
+                {(window_?.truncated || notes.length > 0 || failure || loading) && (
                     <div className="shrink-0 border-t border-[#d4d4d4] bg-[#fafafa] px-2 py-1 text-[11px] text-[#444] space-y-0.5">
                         {window_ && window_.truncated && window_.last_row >= window_.first_row && (
                             <div className="flex items-center gap-2 flex-wrap">
@@ -547,20 +660,32 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                                 <button type="button" disabled={links.next == null || loading} onClick={() => links.next != null && goToRow(links.next)} className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-[#d4d4d4] bg-white disabled:opacity-40">
                                     {t('nextRows')}<ChevronRight className="w-3 h-3" />
                                 </button>
-                                {loading && <Loader2 className="w-3 h-3 animate-spin text-[#217346]" />}
+                            </div>
+                        )}
+                        {loading && (
+                            <div className="flex items-center gap-1.5">
+                                <Loader2 className="w-3 h-3 animate-spin text-[#217346]" />
+                                <span>{t('loading')}</span>
                             </div>
                         )}
                         {window_ && window_.max_col > window_.last_col && (
                             <div>{t('columnsCut', { letter: columnLetter(window_.last_col) })}</div>
                         )}
-                        {failure && <div role="alert" className="text-[#9a3412]">{t(failure.key)}</div>}
+                        {failure && !loading && (
+                            // A failed sheet switch or page keeps the last good page on screen
+                            // and says so, with a way to ask again.
+                            <div role="alert" className="flex items-center gap-2 flex-wrap text-[#9a3412]">
+                                <span>{t(failure.key)}</span>
+                                <button type="button" onClick={() => setAttempt(n => n + 1)} className="px-1.5 py-0.5 rounded border border-[#d4d4d4] bg-white text-[#444]">{t('retry')}</button>
+                            </div>
+                        )}
                         {notes.map(code => <div key={code}>{t(`warn_${code}`)}</div>)}
                     </div>
                 )}
                 {/* Sheet tabs */}
-                <div role="tablist" aria-label={t('sheets')} className="flex items-stretch gap-px overflow-x-auto overscroll-x-contain bg-[#e9e9e9] border-t border-[#c8c8c8] px-2 shrink-0 h-8">
+                <div role="tablist" aria-label={t('sheets')} className="flex items-stretch gap-px overflow-x-auto overscroll-x-contain bg-[#e9e9e9] border-t border-[#c8c8c8] px-2 shrink-0 h-8 max-md:h-11">
                     {tabs.map(s => {
-                        const active = s.index === currentSheet;
+                        const active = s.index === shownSheet;
                         const strip = safeHex(s.tab_color);
                         return (
                             <button
@@ -568,7 +693,7 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                                 type="button"
                                 role="tab"
                                 aria-selected={active}
-                                onClick={() => { if (!active) selectSheet(s.index); }}
+                                onClick={() => { if (s.index !== shownSheet || failure) selectSheet(s.index); }}
                                 className={cn(
                                     'px-3 text-[12px] whitespace-nowrap shrink-0 border-x border-transparent transition-colors',
                                     active ? 'bg-white font-semibold text-[#217346] border-[#c8c8c8]' : 'text-[#444] hover:bg-[#f5f5f5]',
@@ -584,7 +709,11 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
         );
     }
 
-    const paper = <div className="vaf-doc-paper flex flex-1 min-h-0 flex-col bg-white">{body}</div>;
+    // The paper (formula bar, grid, tabs) stays light in dark mode; the loading and error
+    // states are the app's own text and fold with the theme.
+    const paper = model
+        ? <div className="vaf-doc-paper flex flex-1 min-h-0 flex-col bg-white">{body}</div>
+        : <div className="flex flex-1 min-h-0 flex-col bg-white">{body}</div>;
 
     if (expanded && typeof document !== 'undefined') {
         // A portal: the dock carries a transform, which would trap a fixed child in it.
@@ -592,7 +721,15 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
             <>
                 {variant === 'embedded' ? <div className="h-full min-h-[200px]" /> : null}
                 {createPortal(
-                    <div className="fixed inset-0 z-[60] flex flex-col bg-white">
+                    <div
+                        ref={fullscreenRef}
+                        role="dialog"
+                        aria-modal="true"
+                        aria-label={name}
+                        tabIndex={-1}
+                        onKeyDown={onFullscreenKeyDown}
+                        className="fixed inset-0 z-[60] flex flex-col bg-white focus:outline-none"
+                    >
                         {header}
                         {paper}
                     </div>,

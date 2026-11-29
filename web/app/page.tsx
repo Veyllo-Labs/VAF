@@ -4434,6 +4434,11 @@ function VAFDashboardContent() {
         }));
         setShowSubAgentPanel(true);
     }, []);
+    // A workbook belongs to the chat it was opened in: every session transition (a switch,
+    // New Chat) closes it, or the next chat's attachments would wait behind it.
+    useEffect(() => {
+        setSpreadsheetViewerState(prev => (prev.isOpen ? { ...prev, isOpen: false } : prev));
+    }, [currentSessionId]);
 
     // Image Viewer state (dedicated viewer for image files — NOT the DocumentViewer,
     // and never synced as a sidebar document, so images are not RAG-indexed as text).
@@ -8892,7 +8897,7 @@ function VAFDashboardContent() {
         });
     };
 
-    const ACCEPT_ATTACHMENTS = 'image/*,.pdf,.docx,.xlsx,.pptx,.txt,.md,.json,.csv,.py,.js,.ts,.tsx,.jsx,.html,.htm,.css,.scss,.yaml,.yml,.sh,.sql,.xml,.go,.rs,.java,.cpp,.c,.rb,.php';
+    const ACCEPT_ATTACHMENTS = 'image/*,.pdf,.docx,.xlsx,.xlsm,.pptx,.txt,.md,.json,.csv,.py,.js,.ts,.tsx,.jsx,.html,.htm,.css,.scss,.yaml,.yml,.sh,.sql,.xml,.go,.rs,.java,.cpp,.c,.rb,.php';
     const acceptedExtensions = useMemo(() => new Set(ACCEPT_ATTACHMENTS.split(',').map(ext => ext.trim().toLowerCase())), []);
 
     /** Stage image files as previews in the input bar (sent alongside next message). */

@@ -369,6 +369,18 @@ def test_a_docx_with_a_session_still_converts(converters, tmp_path):
     assert converters[0] == "gotenberg"
 
 
+def test_the_librarian_reads_an_xlsm_as_a_workbook(tmp_path):
+    """An .xlsm is attachable now; the agent must get its cells, not the zip's bytes as text.
+    MUTATION: drop '.xlsm' from the librarian's Excel branch."""
+    from vaf.tools.librarian import LibrarianTool
+    target = tmp_path / "home-ab12cd34" / "macro.xlsm"
+    target.parent.mkdir()
+    target.write_bytes(_cash_book())
+    text = LibrarianTool()._read_file(target, True)
+    assert "Overview 2026" in text and "Rent" in text, text[:300]
+    assert "PK\x03\x04" not in text and "[Content_Types]" not in text, text[:300]
+
+
 # ---- the document_editor tool -----------------------------------------------------------
 
 @pytest.mark.parametrize("name, words", [

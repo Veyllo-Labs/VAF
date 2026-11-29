@@ -579,6 +579,8 @@ def test_the_unknown_sheet_error_bounds_the_name_asked_for(tmp_path):
     message = unknown.value.args[0]
     assert len(message) <= 300 and message.isprintable()
     assert message.endswith('(its 5 sheets: "S1", "S2", "S3", "S4", "S5")')
+    # A cut name says so inside its quotes.
+    assert message.startswith("no sheet named '" + "\\u2028" * 12 + "...' in this workbook")
 
 
 @pytest.mark.parametrize("max_cells", [None, 100])
@@ -657,6 +659,34 @@ def test_the_librarian_task_arguments(tmp_path):
         assert asked == [(str(Path(path)), {"first_page": None, "last_page": None,
                                             "enable_chunking": True,
                                             "queue_key": None})], (task, asked)
+
+
+def test_the_librarian_task_arguments_cost_is_linear():
+    """Many quoted paths and arguments in one long task: every match is looked up among the
+    paths by bisection and the arguments are taken out in one pass, so 1,500,000 characters
+    cost a fraction of a second; comparing each match with each path and copying the task per argument
+    took seconds (6.2 s at 80,000). MUTATION: compare each match with every path - red;
+    rebuild the task once per argument - red."""
+    import time
+
+    from vaf.tools import librarian
+    task = ('"/a/b.xlsx" start_line=1 ' * 60_000)[:1_500_000]
+    started = time.monotonic()
+    found = librarian._sheet_window(task)
+    rest = librarian._without_sheet_window(task)
+    assert time.monotonic() - started < 2.5
+    assert found == {"start_line": 1} and "start_line" not in rest
+
+
+def test_a_quote_inside_an_unquoted_token_opens_no_path():
+    """A quoted path opens only where an argument could start, so a quote inside an unquoted
+    token cannot swallow a later sheet argument as a path. MUTATION: let a quoted path open
+    anywhere - red."""
+    from vaf.tools import librarian
+    task = 'lies, /alice/a b/sheet="z"/r e.xlsm,sheet="\'/x\'", start_line=3902 and'
+    assert librarian._sheet_window(task) == {"sheet": "'/x'", "start_line": 3902}
+    tool = librarian.LibrarianTool.__new__(librarian.LibrarianTool)
+    assert str(tool._extract_file_path(librarian._without_sheet_window(task))) != "/x"
 
 
 def test_sheets_past_the_overview_say_how_to_read_them(tmp_path):

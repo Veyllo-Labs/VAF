@@ -83,15 +83,32 @@ def _is_destruction_request(task: str) -> bool:
 # (".../sheet=notes.txt", "/data/start_line=3.txt") the same text is part of a name.
 _SHEET_ARG = re.compile(r'(?<![^\s,;])sheet\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s,;"]+))')
 _LINE_ARG = re.compile(r"(?<![^\s,;])(start_line|end_line)\s*=\s*(\d{1,7})\b")
-# A quoted path, as _extract_file_path takes one: nothing inside it is an argument.
-_QUOTED_PATH = re.compile(r"""(["'`])(?:[A-Za-z]:[/\\]|/|~/)[^\n]*?\1""")
+# A quoted path, as _extract_file_path takes one: nothing inside it is an argument. Its
+# opening quote has the arguments' boundary, so a quote inside an unquoted token
+# (".../sheet="z"/...") opens no path.
+_QUOTED_PATH = re.compile(r"""(?<![^\s,;])(["'`])(?:[A-Za-z]:[/\\]|/|~/)[^\n]*?\1""")
+
+
+def _outside_paths(task: str):
+    """A test whether a match lies outside every quoted path of ``task``. The spans come out
+    of one scan sorted and apart, so each match is looked up by bisection: linear in the
+    task, where comparing each match with each span was quadratic (an 80,000-character task
+    took 6.2 s)."""
+    import bisect
+    spans = [m.span() for m in _QUOTED_PATH.finditer(task)]
+    starts = [start for start, _end in spans]
+
+    def outside(match) -> bool:
+        k = bisect.bisect_right(starts, match.start()) - 1
+        return k < 0 or match.start() >= spans[k][1]
+
+    return outside
 
 
 def _arguments(pattern, task: str) -> list:
     """The matches of ``pattern`` in ``task`` that lie outside every quoted path."""
-    paths = [m.span() for m in _QUOTED_PATH.finditer(task)]
-    return [m for m in pattern.finditer(task)
-            if not any(start <= m.start() < end for start, end in paths)]
+    outside = _outside_paths(task)
+    return [m for m in pattern.finditer(task) if outside(m)]
 
 
 def _sheet_window(task: str) -> dict:
@@ -122,8 +139,9 @@ def _without_sheet_window(task: str) -> str:
     path is taken up to the line's end, and ``sheet="Invoices"`` after it would end in it.
     A path keeps its own text, quoted or not."""
     for pattern in (_SHEET_ARG, _LINE_ARG):
-        for match in reversed(_arguments(pattern, task)):
-            task = task[:match.start()] + " " + task[match.end():]
+        outside = _outside_paths(task)
+        # One pass that keeps a match inside a path: no copy of the task per argument.
+        task = pattern.sub(lambda m: " " if outside(m) else m.group(0), task)
     return task
 
 

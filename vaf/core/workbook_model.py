@@ -398,11 +398,13 @@ _ASKED_NAME_MAX = 80
 
 def _asked_name(name: str) -> str:
     """The name the caller asked for, as the error writes it: its repr, cut until that is at
-    most `_ASKED_NAME_MAX` characters."""
+    most `_ASKED_NAME_MAX` characters, a cut name ending in "..." inside its quotes."""
+    if len(repr(name)) <= _ASKED_NAME_MAX:
+        return repr(name)
     name = name[:_ASKED_NAME_MAX]
-    while len(repr(name)) > _ASKED_NAME_MAX:
+    while len(repr(name + "...")) > _ASKED_NAME_MAX:
         name = name[:-1]
-    return repr(name)
+    return repr(name + "...")
 
 
 def _sheets_named(sheetnames, room: int) -> str:

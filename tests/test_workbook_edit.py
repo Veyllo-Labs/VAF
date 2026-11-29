@@ -262,8 +262,16 @@ def inserted(tmp_path_factory):
     folder = tmp_path_factory.mktemp("insert-ab12cd34")
     target = folder / "book.xlsx"
     target.write_bytes(_measured())
+    # Module scope runs before the per-test guard that puts the queue registry back, so the
+    # queue this edit registers is taken out here: a later test registers its own.
+    from vaf.core import fair_queue
+    with fair_queue._registry_lock:
+        before = dict(fair_queue._registry)
     edit = vaf.edit_workbook(target, [{"op": "insert_rows", "sheet": "Data", "row": 6,
                                        "count": 2}])
+    with fair_queue._registry_lock:
+        fair_queue._registry.clear()
+        fair_queue._registry.update(before)
     return edit, _book(edit.data)
 
 
@@ -777,7 +785,7 @@ def test_import_vaf_stays_light():
 
 def test_embedding_edit_example(tmp_path):
     """The example under "Editing a workbook" in docs/EMBEDDING.md runs as written."""
-    text = (REPO / "docs" / "EMBEDDING.md").read_bytes().decode("utf-8")
+    text = (REPO / "docs" / "EMBEDDING.md").read_text(encoding="utf-8")
     start = text.index("```python\nedit = vaf.edit_workbook(")
     block = text[start + len("```python\n"):text.index("```", start + 10)]
     target = _write(tmp_path, _measured())

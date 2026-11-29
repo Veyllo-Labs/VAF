@@ -368,7 +368,7 @@ def test_formula_note_counts_written_and_held():
 
 def test_the_system_prompt_names_the_tool():
     from vaf.core import system_prompt
-    text = (REPO / "vaf" / "core" / "system_prompt.py").read_bytes().decode()
+    text = (REPO / "vaf" / "core" / "system_prompt.py").read_text(encoding="utf-8")
     assert ("an Excel\n   workbook (.xlsx) is read with read_file (sheet=, start_line=) and "
             "created or changed\n   with edit_spreadsheet") in text
     assert system_prompt is not None

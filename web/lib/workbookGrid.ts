@@ -192,10 +192,34 @@ export function autoRowHeightPx(pt: number): number {
     return Math.ceil(pt * 1.3125 * 96 / 72);
 }
 
-/** The most rows a sheet's frozen band holds here: one page. A file can freeze thousands
- *  (4,000 cost 2.2 s to lay out, every one sticky); a band taller than the screen shows
- *  nothing more, so the rest scroll as ordinary rows. */
+/** The most rows a sheet's frozen band is ever built from: one page. It bounds the cost (a
+ *  file can freeze thousands; 4,000 cost 2.2 s to lay out, every one sticky). What stays
+ *  sticky is bounded by height on top of it (`stickyCut`). */
 export const FROZEN_ROWS_MAX = 250;
+
+/** How far a frozen band may reach into the grid: rows stay sticky while they fit in this
+ *  share of its height, columns in this share of its width. A band taller than that hides
+ *  what scrolls under it (250 frozen rows are 5,000 px against a 772 px grid); everything
+ *  past it scrolls as ordinary rows and columns, so every cell can be reached. */
+export const STICKY_HEIGHT_SHARE = 1 / 3;
+export const STICKY_WIDTH_SHARE = 1 / 2;
+
+/** The last frozen line (row or column number, at most `frozen`) that stays sticky: the
+ *  frozen lines in order, as long as their sizes together fit in `budgetPx`. 0 when not even
+ *  the first fits; `frozen` when the budget is not finite. */
+export function stickyCut(lines: GridLine[], frozen: number, budgetPx: number): number {
+    if (!(frozen > 0)) return 0;
+    if (!Number.isFinite(budgetPx)) return frozen;
+    let used = 0;
+    let cut = 0;
+    for (const line of lines) {
+        if (line.index > frozen) break;
+        used += line.size;
+        if (used > budgetPx) return cut;
+        cut = line.index;
+    }
+    return frozen;
+}
 
 function frozenRowsOf(n: number): number {
     return Math.min(FROZEN_ROWS_MAX, Math.max(0, Math.floor(n) || 0));
@@ -276,7 +300,8 @@ function between(sorted: number[], lo: number, hi: number): number[] {
 /** The rendered rows and columns of a page (hidden ones left out), the cells by coordinate,
  *  and the merges as anchors with their spans. With a carry, the frozen rows of the sheet's
  *  first page come first, so a frozen header stays on page 2 and later. */
-export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, styles: CellStyle[] = []): GridLayout {
+export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, styles: CellStyle[] = [],
+                             sticky: { rowsPx?: number; colsPx?: number } = {}): GridLayout {
     const firstCol = window.first_col;
     const lastCol = Math.max(window.last_col, firstCol + MIN_GRID_COLS - 1);
     const lastRow = Math.max(window.last_row, window.first_row + MIN_GRID_ROWS - 1);
@@ -329,6 +354,15 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
         }
     }
 
+    // The frozen band, bounded by height: rows past the cut scroll as ordinary rows. On a
+    // later page the carried rows past it are left out (the first page has them).
+    const rowCut = stickyCut(rows, useCarry ? carryRows : frozenRowsOf(window.frozen_rows), sticky.rowsPx ?? Infinity);
+    if (useCarry) {
+        for (let i = rows.length - 1; i >= 0; i--) if (rows[i].index <= carryRows && rows[i].index > rowCut) rows.splice(i, 1);
+        bands[0][1] = rowCut;
+    }
+    const colCut = stickyCut(cols, Math.max(0, window.frozen_cols), sticky.colsPx ?? Infinity);
+
     const visibleCols = cols.map(c => c.index);
     const anchors = new Map<string, MergeAnchor>();
     const covered = new Set<string>();
@@ -339,8 +373,8 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
     // such a file early (its package check counts merge areas), but the client does not rely
     // on that. Past the budget the remaining merges are drawn as plain cells.
     let budget = MERGE_WORK_PER_CELL * Math.max(1, rows.length * visibleCols.length);
-    const frozenRowEdge = useCarry ? carryRows : frozenRowsOf(window.frozen_rows);
-    const frozenColEdge = Math.max(0, window.frozen_cols);
+    const frozenRowEdge = rowCut;
+    const frozenColEdge = colCut;
     const colWidth = new Map(cols.map(c => [c.index, c.size] as [number, number]));
     const hit = (r: number, c: number) => {
         const k = key(r, c);
@@ -423,8 +457,7 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
         }
     }
 
-    const frozenRows = useCarry ? carryRows : frozenRowsOf(window.frozen_rows);
-    return { rows, cols, cells, styles: allStyles, anchors, covered, frozenRows: Math.max(0, frozenRows), frozenCols: Math.max(0, window.frozen_cols) };
+    return { rows, cols, cells, styles: allStyles, anchors, covered, frozenRows: rowCut, frozenCols: colCut };
 }
 
 /** The frozen rows of a page, kept for the later pages of the same sheet. */

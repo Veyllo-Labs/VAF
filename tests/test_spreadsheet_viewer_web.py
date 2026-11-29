@@ -566,6 +566,50 @@ def test_row_clips_cost_only_their_rows_and_the_frozen_band_is_one_page():
     assert carry == 250
 
 
+def test_the_sticky_band_is_bounded_by_height():
+    """250 frozen rows are a 5,000 px band against a 772 px grid: what scrolls under it can
+    never be reached. Rows stay sticky only while they fit in the budget; every row past it
+    scrolls as an ordinary row."""
+    lines = [{"index": i, "size": 20} for i in range(1, 401)]
+    got = _js("[x.stickyCut(d, 400, 257), x.stickyCut(d, 400, 240), x.stickyCut(d, 5, Infinity),"
+              " x.stickyCut(d, 400, 10), x.stickyCut(d, 3, 1000), x.stickyCut(d, 0, 1000)]", lines)
+    assert got == [12, 12, 5, 0, 3, 0]
+    # A tall first row: not even it fits.
+    assert _js("x.stickyCut(d, 3, 100)", [{"index": 1, "size": 300}, {"index": 2, "size": 20}]) == 0
+    # A hidden frozen row costs nothing: the cut can still be the whole band.
+    assert _js("x.stickyCut(d, 4, 60)", [{"index": 1, "size": 20}, {"index": 3, "size": 20}, {"index": 4, "size": 20}]) == 4
+
+
+def test_the_layout_keeps_only_the_band_that_fits_on_every_page():
+    """Page 1: rows past the cut are ordinary rows. Page 2: the carried rows past the cut are
+    left out, so the page's own rows come right under the band. Frozen columns alike."""
+    page1 = _window(last_row=250, last_col=30, max_row=2000, max_col=30, truncated=True,
+                    frozen_rows=400, frozen_cols=20)
+    budget = {"rowsPx": 257, "colsPx": 300}
+    got = _js("((l) => [l.frozenRows, l.frozenCols, [...x.frozenOffsets(l, 20, 40).top.keys()].length,"
+              " [...x.frozenOffsets(l, 20, 40).left.keys()].length, l.rows.length])"
+              "(x.layoutWindow(d.w, null, [], d.b))", {"w": page1, "b": budget})
+    assert got == [12, 4, 12, 4, 250]
+    carry = _js("x.frozenCarry(d, [])", page1)
+    page2 = _window(first_row=251, last_row=500, last_col=30, max_row=2000, max_col=30, truncated=True,
+                    frozen_rows=400, frozen_cols=20)
+    rows = _js("((l) => [l.frozenRows, l.rows.map(r => r.index).slice(0, 14)])(x.layoutWindow(d.w, d.c, [], d.b))",
+               {"w": page2, "c": carry, "b": budget})
+    assert rows == [12, list(range(1, 13)) + [251, 252]]
+
+
+def test_the_frozen_caps_hold_for_a_hand_built_carry_and_a_merge():
+    """A carry that names 4,000 frozen rows is held to FROZEN_ROWS_MAX, and so is the edge a
+    merge is split at."""
+    carry = {"frozen_rows": 4000, "rows": [], "cells": [], "merges": [], "styles": []}
+    page2 = _window(first_row=251, last_row=300, max_row=4000, truncated=True, frozen_rows=4000)
+    assert _js("((l) => [l.frozenRows, l.rows[249].index, l.rows[250].index])(x.layoutWindow(d.w, d.c))",
+               {"w": page2, "c": carry}) == [250, 250, 251]
+    page1 = _window(last_row=300, max_row=4000, frozen_rows=4000, merges=[_merge(240, 1, 260, 1)])
+    anchors = _js(f"{_LAYOUT}(x.layoutWindow(d)).anchors", page1)
+    assert anchors["240,1"]["lastRow"] == 250 and anchors["251,1"]["rowSpan"] == 10
+
+
 def test_only_rows_that_keep_their_height_clip_their_content():
     """Wrapped text in a row the file stores no height for grows the row, as Excel's auto
     height does (openpyxl writes wrap_text without a height); a stored height and a frozen
@@ -575,6 +619,10 @@ def test_only_rows_that_keep_their_height_clip_their_content():
     got = _js("((l) => [x.rowClip(l, 1, 1), x.rowClip(l, 2, 2), x.rowClip(l, 3, 3), x.rowClip(l, 2, 3), x.rowClip(l, 3, 3)])"
               "(x.layoutWindow(d.w, null, d.s))", {"w": w, "s": [_STYLE, _style(wrap=True)]})
     assert got == [20, None, 30, None, 30]
+    # The span's upper bound: rows 3 and 4 add up, row 5 (stored too) does not join them.
+    w = _window(rows=[{"index": 3, "height_px": 30, "hidden": False}, {"index": 4, "height_px": 40, "hidden": False},
+                      {"index": 5, "height_px": 50, "hidden": False}])
+    assert _js("((l) => [x.rowClip(l, 3, 4), x.rowClip(l, 4, 4)])(x.layoutWindow(d))", w) == [70, 40]
 
 
 def test_the_selection_survives_a_new_page_when_it_still_exists():
@@ -772,9 +820,17 @@ def test_viewer_static_rules():
     assert "width: fitted.roomPx, whiteSpace: 'nowrap', textAlign: 'left'" in src
     # A failed switch keeps its page, and with it the selection for a later reload.
     assert re.search(r"setFailure\(\{ key: failed \}\);\s+// [^\n]*\s+resetSelection\.current = false;", src)
-    # Add to chat says it worked, also to a screen reader.
-    assert '<span className="sr-only" aria-live="polite">{added ? t(\'added\') : \'\'}</span>' in src
-    assert "setTimeout(() => setAdded(false), 1500)" in src
+    # The same when the request itself fails.
+    assert re.search(r"setFailure\(\{ key: 'error' \}\);\s+setLoading\(false\);\s+// [^\n]*\s+resetSelection\.current = false;", src)
+    # Add to chat says it worked, also to a screen reader, from beside the button: a named
+    # button's children are not read out.
+    assert re.search(r"</button>\s+\{/\*[^*]*\*/\}\s+<span className=\"sr-only\" aria-live=\"polite\">\{added \? t\('added'\) : ''\}</span>", src)
+    # Every insertion restarts the 1.5 s: a count, not a flag.
+    assert "setAddedCount(n => n + 1);" in src and "setTimeout(() => setAddedCount(0), 1500)" in src
+    # The frozen band is bounded by the grid's measured size.
+    assert "layoutWindow(window_, carries.current.get(window_.index) ?? null, model?.styles ?? [], stickyBudget)" in src
+    assert "rowsPx: Math.max(COL_HEADER_PX, gridBox.h * STICKY_HEIGHT_SHARE)" in src
+    assert "new ResizeObserver(" in src
     # Each piece of a merge split at the frozen columns shows its part of the one text.
     assert "width: anchor?.textWidthPx ? anchor.textWidthPx - 6" in src and "marginLeft: anchor?.textOffsetPx ? -anchor.textOffsetPx : undefined" in src
     # A switch keeps the selection until the new page arrives; a reload re-checks it.
@@ -866,7 +922,10 @@ def test_document_viewer_embeds_in_both_chains():
     assert src.count("<WorkbookPending fallback={textView(doc)} />") == 2
     assert "if (expired) return <>{fallback}</>;" in src
     assert src.count("textView(doc)") == 4
-    assert re.search(r"const textView = \(doc: DocumentViewerDocument\) => \(\s+<pre\s+data-document-id=\{doc\.id\}", src)
+    assert re.search(r"const textView = \(doc: DocumentViewerDocument\) => \(doc\.content \? \(\s+<pre\s+data-document-id=\{doc\.id\}", src)
+    # The placeholder is outside the selectable text.
+    assert '<p className="m-0 text-sm text-gray-400 select-none">(No text content)</p>' in src
+    assert "{getContentWithHighlightsForDoc(doc) ?? doc.content}" in src
     # Select, then attach: the selected cell goes to the chat, read-only.
     assert src.count("onInsertCell={onInsertSelection ? (text) => onInsertSelection(text, { start: 0, end: text.length, documentId: doc.id }) : undefined}") == 2
     assert "doc.path === undefined && !!doc.data && isSpreadsheetFile(doc.name || '')" in src

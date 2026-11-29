@@ -996,7 +996,8 @@ CSS mapping are in [EXCEL_WORKBOOK.md](../documents/EXCEL_WORKBOOK.md#the-viewer
   selected, as Excel opens on A1.
 - The grid: column letters and row numbers, column widths and row heights from the file,
   fills, fonts, borders, alignment, merged cells, frozen rows and columns that stay put while
-  the grid scrolls, gridlines (or none when the sheet hides them), numbers too wide for their
+  the grid scrolls (as many as fit in a third of the grid's height and half of its width; the
+  rest of a larger freeze scrolls, so no cell is out of reach), gridlines (or none when the sheet hides them), numbers too wide for their
   column as `####`. A click selects a cell, the arrow keys move the selection (the grid names
   the active cell to a screen reader, `aria-activedescendant`), and a web or mail link in a
   cell opens in a new tab. Inside the Document Viewer (and its full screen), **Add to chat**

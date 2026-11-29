@@ -659,7 +659,7 @@ export default function DocumentViewer({
 
     /** A document as its text, the one text view of both layouts: `data-document-id` is what
      *  lets a selection in it be attached to the chat. */
-    const textView = (doc: DocumentViewerDocument) => (
+    const textView = (doc: DocumentViewerDocument) => (doc.content ? (
         <pre
             data-document-id={doc.id}
             className={cn(
@@ -667,9 +667,12 @@ export default function DocumentViewer({
                 INSERTION_COLOR_CLASSES[insertedSelectionsCount % INSERTION_COLOR_CLASSES.length]
             )}
         >
-            {getContentWithHighlightsForDoc(doc) ?? (doc.content ?? '(No text content)')}
+            {getContentWithHighlightsForDoc(doc) ?? doc.content}
         </pre>
-    );
+    ) : (
+        // Outside the selectable text: selecting it must not put the placeholder in the chat.
+        <p className="m-0 text-sm text-gray-400 select-none">(No text content)</p>
+    ));
 
     const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const files = e.target.files ? Array.from(e.target.files) : [];

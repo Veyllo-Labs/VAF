@@ -737,9 +737,15 @@ only an earlier merge's top-left cell was accepted.
 - a piece of a merge split at a freeze edge selects as a cell of its own, where Excel
   selects the whole merge: a piece beside the frozen columns shows its part of the text,
   a piece below the frozen rows is empty;
-- a sheet's frozen band holds at most one page of rows (`FROZEN_ROWS_MAX`, 250): a file can
-  freeze thousands (4,000 cost 2.2 s to lay out, every one sticky), and a band taller than
-  the screen shows nothing more, so the rest scroll as ordinary rows;
+- a frozen band stays put only as far as it fits: its rows while they fill at most a third
+  of the grid's height, its columns while they fill at most half of its width (`stickyCut`,
+  the grid as measured). The frozen rows and columns past that scroll as ordinary ones, and
+  a later page carries only the rows that stay put, so every cell can be reached. Excel
+  pins a freeze larger than the window whole, and what lies under it cannot be scrolled to
+  (250 frozen rows are 5,000 px against a 772 px grid; measured: rows 38 to 249 of a
+  400-row freeze were out of reach). Before any of that, the band is built from at most one
+  page of rows (`FROZEN_ROWS_MAX`, 250), which bounds its cost: a file can freeze thousands
+  (4,000 cost 2.2 s to lay out);
 - a frozen row with wrapped text and no stored height is clipped at its font's height;
 - fonts other than Calibri fall back to Carlito and Arial when the machine lacks them, so
   text inside a cell can be a little wider or narrower than in Excel; the column widths

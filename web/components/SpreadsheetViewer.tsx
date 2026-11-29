@@ -52,6 +52,8 @@ import {
     safeHex,
     safeHref,
     spillPx,
+    STICKY_HEIGHT_SHARE,
+    STICKY_WIDTH_SHARE,
     validSelection,
     visibleTabs,
     warningCodes,
@@ -362,6 +364,8 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                 if (!gate.isLatest(token)) return;
                 setFailure({ key: 'error' });
                 setLoading(false);
+                // The switch failed and its page stays: a later reload keeps the selection.
+                resetSelection.current = false;
             });
     }, [filePath, sheet, firstRow, locale, reloadKey, attempt]);
 
@@ -392,7 +396,26 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
     const window_ = model?.sheet ?? null;
     const currentSheet = window_ ? window_.index : (sheet ?? model?.active_sheet ?? 0);
     const tabs = useMemo(() => visibleTabs(model?.sheets ?? [], currentSheet), [model, currentSheet]);
-    const layout = useMemo(() => (window_ ? layoutWindow(window_, carries.current.get(window_.index) ?? null, model?.styles ?? []) : null), [window_, model]);
+    // The frozen band may reach a third into the grid's height and half into its width (the
+    // grid as measured; before the first measurement, what is safe on a phone).
+    const [gridBox, setGridBox] = useState<{ h: number; w: number }>({ h: 690, w: 390 });
+    useEffect(() => {
+        const el = gridRef.current;
+        if (!el || typeof ResizeObserver === 'undefined') return;
+        const observer = new ResizeObserver(() => {
+            // In steps of 20 px: every new size lays the page out again.
+            const h = Math.round(el.clientHeight / 20) * 20;
+            const w = Math.round(el.clientWidth / 20) * 20;
+            setGridBox(prev => (prev.h === h && prev.w === w ? prev : { h, w }));
+        });
+        observer.observe(el);
+        return () => observer.disconnect();
+    }, [!!model?.sheet, expanded]); // eslint-disable-line react-hooks/exhaustive-deps
+    const stickyBudget = useMemo(() => ({
+        rowsPx: Math.max(COL_HEADER_PX, gridBox.h * STICKY_HEIGHT_SHARE),
+        colsPx: Math.max(64, gridBox.w * STICKY_WIDTH_SHARE),
+    }), [gridBox]);
+    const layout = useMemo(() => (window_ ? layoutWindow(window_, carries.current.get(window_.index) ?? null, model?.styles ?? [], stickyBudget) : null), [window_, model, stickyBudget]);
     const lastRowIndex = layout && layout.rows.length ? layout.rows[layout.rows.length - 1].index : 1;
     const rowHeaderPx = rowHeaderWidthPx(lastRowIndex);
     const offsets = useMemo(() => (layout ? frozenOffsets(layout, COL_HEADER_PX, rowHeaderPx) : null), [layout, rowHeaderPx]);
@@ -524,20 +547,23 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
     );
 
     // Add to chat says it worked: in full screen the chip it made is behind the dialog.
-    const [added, setAdded] = useState(false);
+    // A count, not a flag: every insertion restarts the 1.5 s (a second click within them
+    // changes the state again), and the cleanup ends the timer on unmount.
+    const [addedCount, setAddedCount] = useState(0);
+    const added = addedCount > 0;
     useEffect(() => {
-        if (!added) return;
-        const timer = setTimeout(() => setAdded(false), 1500);
+        if (!addedCount) return;
+        const timer = setTimeout(() => setAddedCount(0), 1500);
         return () => clearTimeout(timer);
-    }, [added]);
-    const addToChatButton = (dark: boolean) => onInsertCell && (
+    }, [addedCount]);
+    const addToChatButton = (dark: boolean) => onInsertCell && (<>
         <button
             type="button"
             disabled={!selected || !window_}
             onClick={() => {
                 if (!selected || !window_) return;
                 onInsertCell(cellReferenceText(window_.name, selectedRef, selectedCell, name));
-                setAdded(true);
+                setAddedCount(n => n + 1);
             }}
             title={t('addToChatTitle')}
             aria-label={t('addToChatTitle')}
@@ -548,9 +574,10 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
         >
             {added ? <Check className="w-3.5 h-3.5" /> : <MessageSquarePlus className="w-3.5 h-3.5" />}
             <span className="max-md:hidden">{added ? t('added') : t('addToChat')}</span>
-            <span className="sr-only" aria-live="polite">{added ? t('added') : ''}</span>
         </button>
-    );
+        {/* Beside the button, not in it: a named button's children are not read out. */}
+        <span className="sr-only" aria-live="polite">{added ? t('added') : ''}</span>
+    </>);
 
     const header = (
         <div className="flex items-center gap-2 px-3 py-2 max-lg:pl-12 bg-[#2d2d2d] border-b border-[#3e3e3e] shrink-0 text-white">

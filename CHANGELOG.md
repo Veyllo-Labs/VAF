@@ -49,6 +49,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   a notice "Your changes were not saved" with Save again appears above your changes, which
   stay on screen; nothing is written and no copy is made. If the file could not be reloaded
   while you have unsaved changes, the button reads "Back to my changes".
+- The document editor no longer misses a change the agent makes after you pressed Bold or
+  a font size with nothing selected (the change now shows, and a later save sends what you
+  see), and saving an HTML file no longer keeps the colour marking of passages you marked
+  for the agent.
 
 ## [0.1.0a37] - 2026-11-23
 

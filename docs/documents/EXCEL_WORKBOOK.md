@@ -667,7 +667,15 @@ the English message.
 **Paging.** A sheet longer than a page shows "Rows 251 to 500 of 20,000" with Previous
 and Next. The rows a sheet freezes stay on top of every page: the viewer keeps the frozen
 rows of a sheet's first page, with that page's styles (each page's style list is its own),
-and draws them above the page it shows.
+and draws them above the page it shows. A reload of the file (the agent changed it) starts
+on the first page again, which is the page that brings them.
+
+**Row heights.** A row with a stored height keeps it, and a cell that needs more is clipped
+to it, as in Excel. A row without one is as tall as its largest font makes it in Excel's
+auto height (1.3125 times the size: 11 pt is 20 px, 16 pt 28 px), not the sheet's default:
+the table would grow it anyway, and the sticky offsets of the frozen rows add up exactly
+the heights drawn (before, a 16 pt title in frozen row 1 made row 2 slide under it while
+the grid scrolled).
 
 **Styles to CSS** (`cellCss`): bold, italic, single and double underline, strike, the size
 in points times 96/72 (11 pt when none), the font name with only letters, digits, space,
@@ -683,7 +691,15 @@ wrap runs into the empty cells to its right; a merge shows its top-left cell ove
 visible part, with the borders of its right and bottom edge. A merge is clipped to the
 page before anything iterates it, so a merge over the whole sheet costs the page's cells
 (201 of them: 28 to 31 ms); overlapping merges in a damaged file never throw, the first
-wins. A hyperlink is a link only for `http`, `https` and `mailto` (`safeHref`, read with the
+wins. The merges together are held to a work budget, `MERGE_WORK_PER_CELL` (4) steps per
+page cell, whatever the file holds: many merges that each collide with an earlier one only
+at their far end were scanned almost whole before they were refused (5,000 of them: 7.2 s
+in node), and the corners checked first plus the budget bring that to 1 ms, and to under
+500 ms when the collision sits in the middle. Measured through a real file, the server
+already refuses that shape from 25 merges on (`too_many_cells`: the package check counts
+merge areas against the cell cap), and the worst file it serves (21 merges) took 19 ms to
+lay out; the budget is there so that the client does not depend on it. Past the budget the
+remaining merges are drawn as plain cells. A hyperlink is a link only for `http`, `https` and `mailto` (`safeHref`, read with the
 parser the browser applies to `href`); everything else, a place in the workbook included,
 shows as text.
 
@@ -709,7 +725,8 @@ only an earlier merge's top-left cell was accepted.
 - a link to a place in the workbook (`#Sheet!A1`) is text, not a jump;
 - conditional formatting, pictures, charts, shapes and form controls are not drawn; a note
   under the grid says which of them the workbook holds (one per warning code);
-- a merged cell that crosses the edge of the frozen rows or columns does not stay on top;
+- a merged cell that crosses the edge of the frozen rows stays put sideways only, and one
+  that crosses the edge of the frozen columns stays on top only;
 - fonts other than Calibri fall back to Carlito and Arial when the machine lacks them, so
   text inside a cell can be a little wider or narrower than in Excel; the column widths
   are exact.

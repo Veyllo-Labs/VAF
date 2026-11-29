@@ -27,8 +27,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   headers, sheet tabs, a formula bar, full screen and a download button. A workbook the
   agent creates opens there from its green chat chip (the arrow beside it still downloads
   it at once) and reloads when the agent changes it; a workbook you attach or open from the
-  workspace shows the same table instead of a PDF preview. Large sheets are shown 250 rows
-  at a time, with the frozen header rows kept on top.
+  workspace shows the same table instead of a PDF preview, with **Add to chat** for the
+  selected cell; a macro workbook (`.xlsm`) can be attached as well. Large sheets are shown
+  250 rows at a time, with the frozen header rows kept on top.
 
 ### Fixed
 

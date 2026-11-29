@@ -121,13 +121,14 @@ The workbook viewer (`web/components/SpreadsheetViewer.tsx`, see section 7b of
 Its dark header carries `max-lg:pl-12`, so the sheet's back chevron at `top-2 left-2` sits
 beside the file name instead of over it. **Full screen** is `max-lg:hidden`: the sheet already
 is the whole screen. The **Download** label is `max-md:hidden`, which leaves the icon (its
-`title` names the file), so the name keeps its room at 390 px. The grid and the sheet tabs
+`title` names the file), so the name keeps its room at 390 px. Close, Download and Add to chat carry `.touch-target` (44 px on a
+touch screen only), and the tab strip is `max-md:h-11`. The grid and the sheet tabs
 scroll with the finger (`overflow-auto`, `overscroll-contain`, so a swipe at the grid's edge
 does not pull the page); the row numbers and column letters stay put while it scrolls, as on
 a desktop. Inside the Document Viewer the embedded variant has no header of its own, only a
 toolbar line, which wraps nothing at 390 px. The chat's green workbook chip is the same on
-every width. Nothing here is behind a mobile-only branch: the desktop renders the same
-classes, so it is unchanged.
+every width. Every mobile difference is `max-md:`, `max-lg:` or touch-only
+(`.touch-target` sits under `pointer: coarse`), so the desktop is unchanged.
 
 ## Reusable patterns (copy the class strings)
 

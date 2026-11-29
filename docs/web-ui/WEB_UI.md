@@ -975,9 +975,13 @@ CSS mapping are in [EXCEL_WORKBOOK.md](../documents/EXCEL_WORKBOOK.md#the-viewer
 - The agent's `document_editor` tool on a workbook (`document_ready`) opens the viewer, not the
   Document Editor: the editor would write back only text cells. The tool says so in its result
   ("... in the spreadsheet viewer (read-only)").
-- A workbook attached with the paperclip, opened from the workspace window or pushed by the
-  `document_viewer` tool shows the same grid inside the Document Viewer (see Attached
-  workbooks under section 8).
+- A workbook attached with the paperclip (`.xlsx` and `.xlsm`), opened from the workspace
+  window or pushed by the `document_viewer` tool shows the same grid inside the Document
+  Viewer (see Attached workbooks under section 8). A file the viewer may not read (the tool
+  can push one from outside the served folders, see Security) or one that is gone shows its
+  text there, as before.
+- The workbook belongs to the chat it was opened in: switching chats or starting a new one
+  closes it.
 - The dock shows one viewer at a time, in the order image, HTML, code, spreadsheet, Document
   Viewer, Document Editor, agent window: a newer image, HTML or code view wins and closing it
   shows the workbook again; new attachments put the Document Viewer in front.
@@ -987,17 +991,24 @@ CSS mapping are in [EXCEL_WORKBOOK.md](../documents/EXCEL_WORKBOOK.md#the-viewer
   (the page's one binary download lane: the desktop window's Save dialog, otherwise the
   browser's download), **Full screen** and **Close**.
 - The formula bar: the selected cell's reference and its formula, or its value as Excel shows
-  it there (`1798.25` for a cell that reads `1,798.25 €`).
+  it there, with the interface language's decimal separator and no grouping (`1798.25`, in
+  German `1798,25`, for a cell that reads `1,798.25 €`). A page opens with its first cell
+  selected, as Excel opens on A1.
 - The grid: column letters and row numbers, column widths and row heights from the file,
   fills, fonts, borders, alignment, merged cells, frozen rows and columns that stay put while
   the grid scrolls, gridlines (or none when the sheet hides them), numbers too wide for their
-  column as `####`. A click selects a cell, the arrow keys move the selection, and a web or
-  mail link in a cell opens in a new tab.
+  column as `####`. A click selects a cell, the arrow keys move the selection (the grid names
+  the active cell to a screen reader, `aria-activedescendant`), and a web or mail link in a
+  cell opens in a new tab. Inside the Document Viewer, **Add to chat** puts the selected cell
+  into the chat as a chip (`'Overview 2026'!B5: 1,798.25 €`, with its formula), as selecting
+  text did in the old preview.
 - Below the grid, when it applies: the paging line ("Rows 251 to 500 of 20,000", Previous,
   Next) and one note per thing the viewer does not draw (charts, pictures, shapes, macros,
   conditional formatting and the rest).
 - The sheet tabs at the bottom: the visible sheets, the active one white with green text, a
-  sheet's own tab colour as a strip. A hidden sheet gets no tab.
+  sheet's own tab colour as a strip. A hidden sheet gets no tab. A click lights its tab at
+  once and opens the sheet at its top left; a sheet or page that fails to load leaves the last
+  one on screen with the reason and **Try again**.
 
 **Numbers in your language.** The viewer sends the interface language with every request, and
 the server renders numbers and dates in it (`1.798,25 €` in German); a language named in the
@@ -1006,8 +1017,9 @@ number format itself wins.
 **When the agent changes the workbook** (`file_created` for the path on screen), the viewer
 loads it again.
 
-**Full screen** puts the same viewer over the whole window; Escape or the button leaves it
-(the shared Escape ladder, level 60). Below `lg` the button is hidden: the panel is already a
+**Full screen** puts the same viewer over the whole window as a modal dialog: focus moves into
+it and Tab stays inside; Escape or the button leaves it (the shared Escape ladder, level 60)
+and gives focus back to the button. Below `lg` the button is hidden: the panel is already a
 full-screen sheet there (see [MOBILE_UI.md](MOBILE_UI.md)).
 
 **Errors** are worded by the route's code in the interface language: the reader is busy or
@@ -1016,8 +1028,8 @@ password-protected, too large, the sheet is gone, no access, not found. Try agai
 stay offered.
 
 **Theme.** The formula bar, the grid and the tabs are paper (`vaf-doc-paper`) and stay light in
-dark mode; the cell colours are the file's own. The header is dark in both themes, like the
-HTML Viewer's.
+dark mode; the cell colours are the file's own. The loading and error states are the app's
+own text and follow the theme. The header is dark in both themes, like the HTML Viewer's.
 
 ### 8. Document Editor
 

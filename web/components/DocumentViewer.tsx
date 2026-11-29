@@ -671,7 +671,7 @@ export default function DocumentViewer({
         </pre>
     ) : (
         // Outside the selectable text: selecting it must not put the placeholder in the chat.
-        <p className="m-0 text-sm text-gray-400 select-none">(No text content)</p>
+        <p className="m-0 text-sm text-gray-500 select-none">(No text content)</p>
     ));
 
     const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {

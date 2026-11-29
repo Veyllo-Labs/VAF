@@ -598,6 +598,23 @@ def test_the_layout_keeps_only_the_band_that_fits_on_every_page():
     assert rows == [12, list(range(1, 13)) + [251, 252]]
 
 
+def test_merges_split_where_the_sticky_band_ends():
+    """The band ends at the sticky cut, not at the file's freeze: a merge across the cut is
+    split there on either axis (as one cell it would leave a hole where the band stays put),
+    and a merge wholly past the cut stays whole. The row and column budgets differ, so
+    neither can stand in for the other."""
+    w = _window(last_row=40, last_col=12, max_row=40, max_col=12, frozen_rows=20, frozen_cols=10,
+                merges=[_merge(10, 1, 15, 1), _merge(16, 1, 18, 1), _merge(30, 1, 30, 5)])
+    got = _js(f"((l) => [l.frozenRows, l.frozenCols, {_LAYOUT}(l).anchors])(x.layoutWindow(d.w, null, [], d.b))",
+              {"w": w, "b": {"rowsPx": 257, "colsPx": 130}})
+    rows, cols, anchors = got
+    assert (rows, cols) == (12, 2)
+    assert anchors["10,1"] == {"rowSpan": 3, "colSpan": 1, "lastRow": 12, "lastCol": 1}
+    assert anchors["13,1"] == {"rowSpan": 3, "colSpan": 1, "lastRow": 15, "lastCol": 1}
+    assert anchors["16,1"] == {"rowSpan": 3, "colSpan": 1, "lastRow": 18, "lastCol": 1}
+    assert anchors["30,1"]["colSpan"] == 2 and anchors["30,3"]["colSpan"] == 3
+
+
 def test_the_frozen_caps_hold_for_a_hand_built_carry_and_a_merge():
     """A carry that names 4,000 frozen rows is held to FROZEN_ROWS_MAX, and so is the edge a
     merge is split at."""
@@ -819,9 +836,17 @@ def test_viewer_static_rules():
     # A squeezed number sits in a box as wide as the room, so its alignment holds.
     assert "width: fitted.roomPx, whiteSpace: 'nowrap', textAlign: 'left'" in src
     # A failed switch keeps its page, and with it the selection for a later reload.
-    assert re.search(r"setFailure\(\{ key: failed \}\);\s+// [^\n]*\s+resetSelection\.current = false;", src)
-    # The same when the request itself fails.
-    assert re.search(r"setFailure\(\{ key: 'error' \}\);\s+setLoading\(false\);\s+// [^\n]*\s+resetSelection\.current = false;", src)
+    # A failed switch keeps its page and selection, and remembers it was a switch; both the
+    # failed answer and the failed request.
+    assert len(re.findall(r"failedSwitch\.current = resetSelection\.current;\s+resetSelection\.current = false;", src)) == 2
+    # The reset is consumed by the answer to the switch and its first layout only, never by
+    # a layout of the old page rebuilt for a new size.
+    assert "if (resetSelection.current) resetFor.current = next;" in src
+    assert "const reset = resetFor.current !== null && resetFor.current === model;" in src
+    assert "const reset = resetSelection.current;" not in src
+    # Try again re-arms a failed switch; a failed reload of the shown page keeps the selection.
+    assert "resetSelection.current = failedSwitch.current;" in src
+    assert src.count("onClick={retry}") == 2 and "onClick={() => setAttempt(n => n + 1)}" not in src
     # Add to chat says it worked, also to a screen reader, from beside the button: a named
     # button's children are not read out.
     assert re.search(r"</button>\s+\{/\*[^*]*\*/\}\s+<span className=\"sr-only\" aria-live=\"polite\">\{added \? t\('added'\) : ''\}</span>", src)
@@ -924,7 +949,7 @@ def test_document_viewer_embeds_in_both_chains():
     assert src.count("textView(doc)") == 4
     assert re.search(r"const textView = \(doc: DocumentViewerDocument\) => \(doc\.content \? \(\s+<pre\s+data-document-id=\{doc\.id\}", src)
     # The placeholder is outside the selectable text.
-    assert '<p className="m-0 text-sm text-gray-400 select-none">(No text content)</p>' in src
+    assert '<p className="m-0 text-sm text-gray-500 select-none">(No text content)</p>' in src
     assert "{getContentWithHighlightsForDoc(doc) ?? doc.content}" in src
     # Select, then attach: the selected cell goes to the chat, read-only.
     assert src.count("onInsertCell={onInsertSelection ? (text) => onInsertSelection(text, { start: 0, end: text.length, documentId: doc.id }) : undefined}") == 2

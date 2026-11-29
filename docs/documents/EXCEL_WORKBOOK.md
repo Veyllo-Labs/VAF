@@ -665,8 +665,9 @@ every code in the reader's language (`spreadsheet.*` in `web/messages/*.json`), 
 the English message.
 
 **Paging.** A sheet longer than a page shows "Rows 251 to 500 of 20,000" with Previous
-and Next. The rows a sheet freezes stay on top of every page: the viewer keeps the frozen
-rows of a sheet's first page, with that page's styles (each page's style list is its own),
+and Next. The rows a sheet freezes stay on top of every page, as far as they fit (see the
+frozen band under the named boundaries): the viewer keeps those frozen rows of a sheet's
+first page, with that page's styles (each page's style list is its own),
 and draws them above the page it shows. A reload of the file (the agent changed it) starts
 on the first page again, which is the page that brings them.
 
@@ -692,11 +693,12 @@ file always wins over them, and a filled cell hides them, as in Excel. A text th
 wrap runs into the empty cells to its right, in a frozen row too (the spilling cell lies
 above its sticky neighbours, whose own backgrounds would cover it); a merge shows its
 top-left cell over its visible part, with the borders of its right and bottom edge. A merge
-that crosses a freeze edge is drawn as one piece on each side of it: the frozen piece stays
+that crosses the edge of the band that stays put (the freeze, as far as it fits) is drawn as
+one piece on each side of it: the frozen piece stays
 put, the other scrolls, both with the merge's fill and borders, as in Excel. Across the
 frozen columns the text is laid out over the whole merge and each piece shows its part of
-it, so a title reads as one line; across the frozen rows the text stays in the frozen piece. As one
-cell it could stay put on neither axis, and what scrolled under the frozen band showed
+it, so a title reads as one line; across the frozen rows the text stays in the frozen piece.
+As one cell it could stay put on neither axis, and what scrolled under the frozen band showed
 through the hole it left there, next to the wrong row number. A merge is clipped to the
 page before anything iterates it, so a merge over the whole sheet costs the page's cells
 (201 of them: 28 to 31 ms); overlapping merges in a damaged file never throw, the first

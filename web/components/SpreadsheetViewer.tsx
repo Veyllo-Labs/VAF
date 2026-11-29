@@ -347,7 +347,9 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                     const code = detail && typeof detail === 'object' ? (detail as { code?: unknown }).code : undefined;
                     const failed = errorKey(code, res.status);
                     setFailure({ key: failed });
-                    // The switch failed and its page stays: a later reload keeps the selection.
+                    // The switch failed and its page stays: a later reload keeps the selection,
+                    // and Try again asks for the switch again (`retry`).
+                    failedSwitch.current = resetSelection.current;
                     resetSelection.current = false;
                     setLoading(false);
                     if (failed === 'forbidden' || failed === 'notFound') onUnavailableRef.current?.();
@@ -357,6 +359,11 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                 if (next.sheet && next.sheet.first_row === 1) carries.current.set(next.sheet.index, frozenCarry(next.sheet, next.styles || []));
                 setPageRows(Number(res.headers.get('X-VAF-Page-Rows')) || 0);
                 setModel(next);
+                // The reset belongs to this answer: only its first layout selects the first
+                // cell, never a layout of the old page rebuilt for a new size meanwhile.
+                if (resetSelection.current) resetFor.current = next;
+                resetSelection.current = false;
+                failedSwitch.current = false;
                 setFailure(null);
                 setLoading(false);
             })
@@ -364,7 +371,9 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                 if (!gate.isLatest(token)) return;
                 setFailure({ key: 'error' });
                 setLoading(false);
-                // The switch failed and its page stays: a later reload keeps the selection.
+                // The switch failed and its page stays: a later reload keeps the selection,
+                // and Try again asks for the switch again (`retry`).
+                failedSwitch.current = resetSelection.current;
                 resetSelection.current = false;
             });
     }, [filePath, sheet, firstRow, locale, reloadKey, attempt]);
@@ -430,13 +439,24 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
     // Each new sheet or page opens with its first cell selected, as Excel opens on A1. Until
     // it arrives the old selection stays (a failed switch keeps the page and its selection);
     // a reload keeps the selected cell when it is still drawn, or the merge now holding it.
+    // `resetSelection`: a switch to another sheet or page is asked for; `resetFor`: the answer
+    // that switch got, whose first layout starts on its first cell; `failedSwitch`: the last
+    // failed request was such a switch, so Try again asks for it again.
     const resetSelection = useRef(false);
+    const resetFor = useRef<WorkbookModel | null>(null);
+    const failedSwitch = useRef(false);
     useEffect(() => {
         if (!layout) return;
-        const reset = resetSelection.current;
-        resetSelection.current = false;
+        const reset = resetFor.current !== null && resetFor.current === model;
+        if (reset) resetFor.current = null;
         setSelected(prev => validSelection(layout, reset ? null : prev));
-    }, [layout]);
+    }, [layout]); // eslint-disable-line react-hooks/exhaustive-deps
+    // Try again: a failed switch is asked for again as a switch; a failed reload of the page
+    // on screen keeps its selection.
+    const retry = () => {
+        resetSelection.current = failedSwitch.current;
+        setAttempt(n => n + 1);
+    };
 
     const selectSheet = (index: number) => {
         resetSelection.current = true;
@@ -619,7 +639,7 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                 <p className="text-sm font-semibold text-gray-900">{t('errorTitle')}</p>
                 <p role="alert" className="text-sm text-gray-600 max-w-md">{t(failure.key)}</p>
                 <div className="flex gap-2">
-                    <button type="button" onClick={() => setAttempt(n => n + 1)} className="text-xs px-3 py-1.5 rounded border border-gray-300 bg-white text-gray-700 hover:bg-gray-50">{t('retry')}</button>
+                    <button type="button" onClick={retry} className="text-xs px-3 py-1.5 rounded border border-gray-300 bg-white text-gray-700 hover:bg-gray-50">{t('retry')}</button>
                     <button type="button" onClick={() => onDownload(filePath, name)} className="text-xs px-3 py-1.5 rounded bg-[#217346] text-white hover:bg-[#1b5e3a]">{t('download')}</button>
                 </div>
             </div>
@@ -744,7 +764,7 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                             // and says so, with a way to ask again.
                             <div role="alert" className="flex items-center gap-2 flex-wrap text-[#9a3412]">
                                 <span>{t(failure.key)}</span>
-                                <button type="button" onClick={() => setAttempt(n => n + 1)} className="px-1.5 py-0.5 rounded border border-[#d4d4d4] bg-white text-[#444]">{t('retry')}</button>
+                                <button type="button" onClick={retry} className="px-1.5 py-0.5 rounded border border-[#d4d4d4] bg-white text-[#444]">{t('retry')}</button>
                             </div>
                         )}
                         {notes.map(code => <div key={code}>{t(`warn_${code}`)}</div>)}

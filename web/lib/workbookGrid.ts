@@ -222,6 +222,11 @@ export interface MergeAnchor {
     /** The merge's last row and column as clipped, for the borders of its right and bottom edge. */
     lastRow: number;
     lastCol: number;
+    /** A merge split at the frozen columns: its text is laid out over the whole merge
+     *  (`textWidthPx`) and each piece shows its part of it, shifted left by the width of the
+     *  pieces before it (`textOffsetPx`), so the title reads as one line across the edge. */
+    textWidthPx?: number;
+    textOffsetPx?: number;
 }
 
 export interface GridLayout {
@@ -329,6 +334,7 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
     let budget = MERGE_WORK_PER_CELL * Math.max(1, rows.length * visibleCols.length);
     const frozenRowEdge = Math.max(0, useCarry && carry ? carry.frozen_rows : window.frozen_rows);
     const frozenColEdge = Math.max(0, window.frozen_cols);
+    const colWidth = new Map(cols.map(c => [c.index, c.size] as [number, number]));
     const hit = (r: number, c: number) => {
         const k = key(r, c);
         return covered.has(k) || anchors.has(k);
@@ -377,17 +383,27 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
             // showed through the hole it left there.
             const rowPieces = splitAt(mRows, frozenRowEdge);
             const colPieces = splitAt(mCols, frozenColEdge);
+            const widthOf = (lines: number[]) => lines.reduce((sum, c) => sum + (colWidth.get(c) ?? 0), 0);
+            const fullWidth = colPieces.length > 1 ? widthOf(mCols) : 0;
+            let offset = 0;
             rowPieces.forEach((pr, i) => colPieces.forEach((pc, j) => {
                 const anchorKey = key(pr[0], pc[0]);
                 covered.delete(anchorKey);
-                const lead = i === 0 && j === 0;
-                anchors.set(anchorKey, {
+                // The first row of pieces carries the text: across the column edge it runs on.
+                const lead = i === 0 && (j === 0 || fullWidth > 0);
+                const anchor: MergeAnchor = {
                     rowSpan: pr.length,
                     colSpan: pc.length,
                     showsContent: lead && ownContent,
                     lastRow: pr[pr.length - 1],
                     lastCol: pc[pc.length - 1],
-                });
+                };
+                if (fullWidth > 0 && i === 0) {
+                    anchor.textWidthPx = fullWidth;
+                    anchor.textOffsetPx = offset;
+                    offset += widthOf(pc);
+                }
+                anchors.set(anchorKey, anchor);
                 if (lead && ownContent) {
                     // The content is the real top-left cell's, drawn at the first visible cell.
                     if (top && anchorKey !== key(realTop, realLeft)) cells.set(anchorKey, { ...top, row: pr[0], col: pc[0] });

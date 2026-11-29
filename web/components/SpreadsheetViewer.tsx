@@ -222,8 +222,8 @@ const GridRow = memo(function GridRow({
         // any other row grows with wrapped text.
         const clip = rowClip(layout, r, anchor ? anchor.lastRow : r);
         const number = !!cell && (cell.kind === 'number' || cell.kind === 'date');
-        let width = col.size;
-        if (anchor && anchor.colSpan > 1) {
+        let width = anchor?.textWidthPx ?? col.size;
+        if (anchor && anchor.colSpan > 1 && !anchor.textWidthPx) {
             width = 0;
             for (const other of layout.cols) if (other.index >= c && other.index <= anchor.lastCol) width += other.size;
         }
@@ -255,7 +255,13 @@ const GridRow = memo(function GridRow({
                 style={Object.keys(css).length ? css : undefined}
             >
                 {text !== '' && (
-                    <div style={clip !== undefined || spill > 0 ? { maxHeight: clip, width: spill > 0 ? col.size + spill - 6 : undefined } : undefined}>
+                    <div style={clip !== undefined || spill > 0 || anchor?.textWidthPx ? {
+                        maxHeight: clip,
+                        // A merge split at the frozen columns: its text spans the whole merge, and
+                        // this piece shows its part of it.
+                        width: anchor?.textWidthPx ? anchor.textWidthPx - 6 : (spill > 0 ? col.size + spill - 6 : undefined),
+                        marginLeft: anchor?.textOffsetPx ? -anchor.textOffsetPx : undefined,
+                    } : undefined}>
                         {href ? (
                             <a href={href} target="_blank" rel="noopener noreferrer" style={{ color: 'inherit', textDecoration: 'inherit' }}>{text}</a>
                         ) : fitted.squeeze ? (

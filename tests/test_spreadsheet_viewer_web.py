@@ -487,9 +487,13 @@ def test_a_merge_across_a_freeze_edge_is_split_there():
     layout = _js(f"((l) => [{_LAYOUT}(l), l.cells.get('1,2')])(x.layoutWindow(d.w, null, d.s))",
                  {"w": w, "s": [_STYLE, fill]})
     shape, piece = layout
-    assert shape["anchors"]["1,1"] == {"rowSpan": 1, "colSpan": 1, "showsContent": True, "lastRow": 1, "lastCol": 1}
-    assert shape["anchors"]["1,2"] == {"rowSpan": 1, "colSpan": 4, "showsContent": False, "lastRow": 1, "lastCol": 5}
-    assert piece["display"] == "" and piece["style"] == 1
+    # The text runs across the whole merge: the frozen piece draws its first 64 px, the
+    # piece beside it the rest, shifted left by the frozen piece's width, as Excel draws it.
+    assert shape["anchors"]["1,1"] == {"rowSpan": 1, "colSpan": 1, "showsContent": True, "lastRow": 1, "lastCol": 1,
+                                       "textWidthPx": 320, "textOffsetPx": 0}
+    assert shape["anchors"]["1,2"] == {"rowSpan": 1, "colSpan": 4, "showsContent": True, "lastRow": 1, "lastCol": 5,
+                                       "textWidthPx": 320, "textOffsetPx": 64}
+    assert piece["display"] == "Title" and piece["style"] == 1
     # Freeze at B4 (three rows), A2:A6 crosses the row edge.
     w = _window(frozen_rows=3, frozen_cols=1, merges=[_merge(2, 1, 6, 1)])
     shape = _js(f"{_LAYOUT}(x.layoutWindow(d))", w)
@@ -702,6 +706,8 @@ def test_viewer_static_rules():
     assert "maxHeight: clip" in src and "maxHeight: spanHeight" not in src
     # A spilling title in a frozen row lies above its sticky neighbours.
     assert "if (sticky && spill > 0) css.zIndex = (css.zIndex as number) + 1;" in src
+    # Each piece of a merge split at the frozen columns shows its part of the one text.
+    assert "width: anchor?.textWidthPx ? anchor.textWidthPx - 6" in src and "marginLeft: anchor?.textOffsetPx ? -anchor.textOffsetPx : undefined" in src
     # A switch keeps the selection until the new page arrives; a reload re-checks it.
     assert "setSelected(prev => validSelection(layout, reset ? null : prev));" in src
     assert "setSelected(null)" not in src

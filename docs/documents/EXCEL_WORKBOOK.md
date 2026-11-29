@@ -693,7 +693,9 @@ wrap runs into the empty cells to its right, in a frozen row too (the spilling c
 above its sticky neighbours, whose own backgrounds would cover it); a merge shows its
 top-left cell over its visible part, with the borders of its right and bottom edge. A merge
 that crosses a freeze edge is drawn as one piece on each side of it: the frozen piece stays
-put with the text, the other scrolls with the merge's fill and borders, as in Excel. As one
+put, the other scrolls, both with the merge's fill and borders, as in Excel. Across the
+frozen columns the text is laid out over the whole merge and each piece shows its part of
+it, so a title reads as one line; across the frozen rows the text stays in the frozen piece. As one
 cell it could stay put on neither axis, and what scrolled under the frozen band showed
 through the hole it left there, next to the wrong row number. A merge is clipped to the
 page before anything iterates it, so a merge over the whole sheet costs the page's cells

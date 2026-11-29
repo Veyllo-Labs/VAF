@@ -309,6 +309,8 @@ READ_ONLY_CALLERS = {
     ("vaf/tools/linter.py", "LinterTool.run", "True"): "lints, never fixes",
     ("vaf/tools/render_check.py", "RenderCheckTool.run", "True"): "renders a page",
     ("vaf/tools/send_telegram.py", "_resolve_path", "True"): "the attachment of every sender",
+    ("vaf/tools/spreadsheet.py", "EditSpreadsheetTool.run", "True"):
+        "the workbook it reads; the result is screened with the write rule before it is written",
     ("vaf/tools/ssh.py", "transfer_local_path", "not download"):
         "an upload reads the local file, a download writes it",
     ("vaf/tools/vision.py", "AnalyzeImageTool._image_from_path", "True"): "looks at an image",

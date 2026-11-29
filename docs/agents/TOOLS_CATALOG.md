@@ -2,7 +2,7 @@
 
 The tools the **main agent** loads by default, grouped by area. Generated from the live
 tool registry (`Agent.tools`, populated by `_load_tools()` in
-[vaf/core/agent.py](../../vaf/core/agent.py)); 137 tools, counted from a freshly
+[vaf/core/agent.py](../../vaf/core/agent.py)); 138 tools, counted from a freshly
 constructed chat agent rather than from this list's own history. The **Coder sub-agent**
 additionally loads `coder_only` file/shell tools (e.g. `bash`, `move_file`,
 `codesearch`) that are not in this list. Some tools only do anything once their
@@ -52,6 +52,7 @@ list, enumerate `Agent.tools` after constructing a `CoreAgent`.
 |------|------|--------------|
 | `document_agent` | write | Sub-agent for large structured documents (contracts, reports). |
 | `document_writer` | write | Create simple structured documents (letters, templates) as `.txt`/`.md`/`.docx` only; other extensions are rejected with a redirect to `write_file`/`coding_agent`. |
+| `edit_spreadsheet` | write | Create or change an Excel workbook (`.xlsx`, `.xlsm`) with a list of operations applied to one load and saved once, all or nothing: values and formulas, formats, merges, widths and heights, new and renamed sheets, inserted rows with every reference moved as in Excel, frozen panes (`vaf.edit_workbook`, in the workbook worker). `file_access = "write"`: the result lands in the chat's workspace, an own file in place (revision-safe), any other file never written but copied to `<stem> (bearbeitet).xlsx` there, and an own file whose save would lose shapes, slicers or threaded comments to that copy beside it. Formulas that fetch from the network or run a program on opening, references to other workbooks and DDE are refused. The answer carries the readback of the changed rows (the `workbook_text` layout, en); reading stays with `read_file` (`sheet=`, `start_line=`). The file appears as a chip in the chat. See [EXCEL_WORKBOOK.md](../documents/EXCEL_WORKBOOK.md#editing-edit_workbook). |
 | `document_editor` | read | Open a document in the editor panel for the user. |
 | `document_viewer` | read | Open a document in the viewer panel. |
 | `analyze_image` | read | Take a closer, targeted look at an image the user attached OR an image file of the person's own (`image_path`: a path relative to the chat workspace, e.g. a sandbox-exported chart, or an absolute one, e.g. a saved screenshot). `file_access = "read"`: exactly the files `read_file` may read, and `read_file` itself points an image at this tool instead of returning its bytes. Re-runs the vision backend on demand - see the vision section in [API_INTEGRATION.md](../llm/API_INTEGRATION.md). Offered on every chat turn whenever a vision backend exists (no setting); in the coder a relative `image_path` means its project, like its other file tools. |

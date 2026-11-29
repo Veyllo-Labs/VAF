@@ -1,0 +1,324 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""The agent's spreadsheet tool: creates or changes an Excel workbook through the framework's
+`vaf.edit_workbook` (vaf/core/workbook_edit.py) and saves the result in the chat's workspace,
+where it shows as a file the person opens in the spreadsheet viewer and downloads.
+
+The tool is the path policy around the primitive, nothing of openpyxl: which file is read,
+where the result goes, the revision-safe write and the chat's file chip.
+
+- A relative ``path`` means the chat's workspace (the output folder of a lane without a
+  chat). A path that does not exist is a new ``.xlsx``.
+- A file inside the workspace (not under its ``attachments/``) is the agent's own and is
+  replaced in place, atomically, and only while it is still at the revision that was read.
+- Any other file (another folder of the person's, an upload under ``attachments/``, a
+  room's shared folder) is never written: the result goes to ``<stem> (bearbeitet)<ext>`` in
+  the workspace, the same copy name the document editor's lossy save uses
+  (`vaf.core.file_revision.edit_copy_path`), so the two converge on one copy.
+- An own file whose save would lose content openpyxl cannot write (shapes, slicers,
+  threaded comments, measured) goes to that copy beside it instead, as the editor's lossy
+  save does.
+- ``save_as`` names the result in the workspace; it never replaces an existing file.
+
+The per-user boundary is the framework's: ``file_access = "write"`` installs the write jail
+around `run`, so a source in a skill folder, which only the read jail opens, is refused (a
+named boundary). The source is screened with the read rule before anything touches the
+disk, and the destination with the write rule right before the write.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Dict, List
+
+from vaf.tools.base import BaseTool
+
+_SUFFIXES = (".xlsx", ".xlsm")
+
+
+def _formula_note(dest: Path, edit) -> str:
+    """The sentence about the workbook's formulas after the save, or "" when it has none.
+    The one place a recalculation pass replaces: every save drops the cached results."""
+    if not edit.formula_count:
+        return ""
+    written = len([name for name in edit.formula_cells if not name.startswith("+")])
+    more = next((name for name in edit.formula_cells if name.startswith("+")), "")
+    if more:
+        written += int(more[1:].split()[0].replace(",", ""))
+    head = (f"{written} formulas were written or adjusted; the workbook holds "
+            f"{edit.formula_count} in all." if written
+            else f"The workbook holds {edit.formula_count} formulas.")
+    return (f"{head} Their results are not calculated here, so they show empty until the "
+            "file is recalculated (Excel and LibreOffice calculate them on opening).")
+
+
+class EditSpreadsheetTool(BaseTool):
+    name = "edit_spreadsheet"
+    category = "documents"
+    permission_level = "write"
+    side_effect_class = "reversible"
+    identity_kwargs = ("session_id", "user_role", "user_scope_id")
+    file_access = "write"
+    # The answer carries the readback, which the funnel's 2,000-character cap would cut in
+    # the middle; the tool bounds its own answer (`_ANSWER_MAX`).
+    result_is_deliverable = True
+    failure_openers = ("Error:", "Access denied:", "Invalid path")
+    description = (
+        "Creates or changes an Excel workbook (.xlsx, .xlsm): writes values and formulas, "
+        "formats cells (bold, colours, number formats, borders, merges, column widths, row "
+        "heights), adds and renames sheets, inserts rows (every reference moves as in "
+        "Excel) and freezes panes, in one call of a list of operations, all or nothing. "
+        "The result is saved in this chat's workspace and shows as a file the user can open "
+        "and download; a workbook from elsewhere (an upload, another folder) is never "
+        "changed, the edit goes to a copy in the workspace. The answer shows the changed "
+        "rows. To read a workbook use read_file (sheet=, start_line=), which shows the "
+        "values as Excel shows them, with their formulas.\n"
+        "Operations (A1 ranges; sheet defaults to the active sheet):\n"
+        "- {op: set_values, start: \"A1\", values: [[...], ...]}: \"=...\" is a formula, "
+        "\"'...\" literal text, \"2026-03-01\" a date, \"\" empties a cell, null leaves it.\n"
+        "- {op: format, range, bold, italic, underline, strike, font_size, font_color: "
+        "\"#RRGGBB\", fill: \"#RRGGBB\", number_format, align, valign, wrap, border: "
+        "thin|medium|thick|double|dashed|dotted|none, border_color, merge, column_width, "
+        "row_height}\n"
+        "- {op: add_sheet, name, index}, {op: rename_sheet, sheet, name}, "
+        "{op: insert_rows, row, count, sheet}, {op: freeze, cell: \"A2\"}\n"
+        "Formulas that fetch from the internet or run a program (WEBSERVICE, IMAGE, RTD, "
+        "CALL, links to other workbooks, DDE) are refused."
+    )
+    parameters = {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": (
+                "The workbook: a path relative to this chat's workspace, or an absolute "
+                "path. A file that does not exist is created (.xlsx).")},
+            "operations": {"type": "array", "description": (
+                "The operations, applied in order to one load and saved once."),
+                "items": {"type": "object", "properties": {
+                    "op": {"type": "string", "enum": ["set_values", "format", "add_sheet",
+                                                      "rename_sheet", "insert_rows",
+                                                      "freeze"]},
+                    "sheet": {"type": "string"},
+                    "start": {"type": "string"},
+                    "range": {"type": "string"},
+                    "cell": {"type": "string"},
+                    "name": {"type": "string"},
+                    "row": {"type": "integer"},
+                    "count": {"type": "integer"},
+                    "index": {"type": "integer"},
+                    "values": {"type": "array", "items": {"type": "array", "items": {
+                        "type": ["string", "number", "boolean", "null"]}}},
+                }, "required": ["op"]}},
+            "save_as": {"type": "string", "description": (
+                "Optional: a bare file name in this chat's workspace for the result, "
+                "instead of the file itself or its copy.")},
+        },
+        "required": ["path", "operations"],
+    }
+    input_aliases = {"operations": ["ops", "changes"], "path": ["file_path", "file"]}
+    input_examples: List[Dict] = [
+        {"path": "Budget.xlsx", "operations": [
+            {"op": "set_values", "start": "A1",
+             "values": [["Item", "Amount"], ["Rent", 900], ["Food", 250],
+                        ["Total", "=SUM(B2:B3)"]]},
+            {"op": "format", "range": "A1:B1", "bold": True, "fill": "#D9D9D9"},
+            {"op": "freeze", "cell": "A2"}]},
+        {"path": "Report.xlsx", "operations": [
+            {"op": "insert_rows", "sheet": "Data", "row": 6, "count": 1},
+            {"op": "set_values", "sheet": "Data", "start": "A6", "values": [["New", 120]]}]},
+    ]
+
+    # The answer's ceiling: the readback is at most 4,000 characters, the changes and
+    # warnings are cut to what is left.
+    _ANSWER_MAX = 9_000
+
+    def run(self, **kwargs) -> str:
+        from vaf.core.path_jail import (PathEscape, describe_error, is_remote_path,
+                                        portable_entry_name)
+
+        path = str(kwargs.get("path") or "").strip()
+        operations = kwargs.get("operations")
+        save_as = kwargs.get("save_as")
+        session_id = str(kwargs.get("session_id") or "").strip() or None
+        scope = kwargs.get("user_scope_id")
+        if not path:
+            return "Error: path is missing: name the workbook (e.g. Budget.xlsx)."
+        from vaf.tools.filesystem import REMOTE_PATH_REFUSAL, is_safe_path
+        # A share or device path is refused while it is text, before anything below asks
+        # the disk about the source or a destination derived from it.
+        if is_remote_path(path) or is_remote_path(str(save_as or "")):
+            return REMOTE_PATH_REFUSAL
+        # The path is text until the screen has answered: a share path is refused before
+        # anything resolves it (is_safe_path asks is_remote_path first).
+        workspace = self._workspace(session_id, scope)
+        candidate = os.path.expanduser(path)
+        if not os.path.isabs(candidate):
+            candidate = str(workspace / candidate)
+        safe, screened = is_safe_path(candidate, read_only=True)
+        if not safe:
+            return screened
+        source = Path(screened)
+        if source.suffix.lower() not in _SUFFIXES:
+            return (f"Error: {source.name} is not an Excel workbook (.xlsx, .xlsm). An .xls "
+                    "or .csv is read with read_file; a new workbook is written as .xlsx.")
+        try:
+            exists = source.is_file()
+            if not exists and source.exists():
+                return f"Error: {source.name} is not a file."
+        except OSError as e:
+            return f"Error: {describe_error(e)}"
+        real = Path(os.path.realpath(source)) if exists else source
+        try:
+            real_workspace = Path(os.path.realpath(workspace))
+        except OSError as e:
+            return f"Error: {describe_error(e)}"
+
+        if not exists and source.suffix.lower() != ".xlsx":
+            return "Error: a new workbook is written as .xlsx."
+        own = exists and _inside(real, real_workspace) \
+            and not _inside(real, real_workspace / "attachments")
+        if not exists:
+            dest, base, mode = source, None, "new"
+        elif own:
+            dest, base, mode = real, "source", "own"
+        else:
+            from vaf.core.file_revision import edit_copy_path
+            dest, base, mode = real_workspace / edit_copy_path(Path(real.name)).name, None, \
+                "copy"
+        if save_as not in (None, ""):
+            try:
+                name = portable_entry_name(str(save_as))
+            except PathEscape:
+                return ("Error: save_as must be a bare file name in this chat's workspace, "
+                        f"not a path (got {_quoted(save_as)}).")
+            wanted = ".xlsx" if not exists else source.suffix.lower()
+            suffix = Path(name).suffix.lower()
+            if not suffix:
+                name += wanted
+            elif suffix != wanted:
+                return f"Error: save_as must end in {wanted}, the format of the workbook."
+            dest, base, mode = real_workspace / name, None, "save_as"
+        # The destination with the write rule before anything asks the disk about it, and
+        # again right before the write.
+        safe, screened = is_safe_path(str(dest))
+        if not safe:
+            return screened
+        if base is None and mode != "new" and dest.exists():
+            return (f"Error: {dest.name} already exists in this chat's workspace; edit that "
+                    f"file (path={_quoted(str(dest))}) or pass another save_as.")
+
+        from vaf.core.fair_queue import QueueBusy
+        from vaf.core.office_package import OfficeFileUnreadable
+        from vaf.core.workbook_edit import WorkbookOperationError, edit_workbook
+        from vaf.core.workbook_pool import ReaderUnavailable
+        try:
+            edit = edit_workbook(str(real) if exists else None, operations, queue_key=scope)
+        except WorkbookOperationError as e:
+            return f"Error: {e}. Nothing was saved."
+        except OfficeFileUnreadable as e:
+            return f"Error: the workbook {e}. Nothing was saved."
+        except (QueueBusy, ReaderUnavailable):
+            return ("Error: the workbook reader is busy or unavailable; nothing was saved; try "
+                    "again shortly.")
+        except ImportError as e:
+            return f"Error: {e}"
+        except OSError as e:
+            return f"Error: {describe_error(e)}. Nothing was saved."
+
+        redirected = []
+        if mode == "own" and edit.lost:
+            from vaf.core.file_revision import edit_copy_path
+            dest, base, mode = edit_copy_path(real), None, "lossy"
+            redirected = list(edit.lost)
+            safe, screened = is_safe_path(str(dest))
+            if not safe:
+                return screened
+            if dest.exists():
+                return (f"Error: saving {real.name} would lose its {', '.join(redirected)}, "
+                        f"so the edit goes to a copy, and {dest.name} already exists; edit "
+                        f"that file (path={_quoted(str(dest))}). Nothing was saved.")
+
+        from vaf.core.file_revision import RevisionConflict, write_if_revision
+        safe, screened = is_safe_path(str(dest))
+        if not safe:
+            return screened
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            write_if_revision(dest, edit.data,
+                              edit.source_revision if base == "source" else None)
+        except RevisionConflict:
+            if base == "source":
+                return ("Error: the file changed while it was being edited; nothing was "
+                        "saved; call again.")
+            return (f"Error: {dest.name} already exists in this chat's workspace; edit that "
+                    f"file (path={_quoted(str(dest))}) or pass another save_as.")
+        except OSError as e:
+            return f"Error: {describe_error(e)}. Nothing was saved."
+
+        if session_id:
+            try:
+                from vaf.core.web_interface import notify_file_created
+                notify_file_created(session_id, str(dest), title=dest.name)
+            except Exception:
+                pass
+        return self._answer(dest, real, mode, edit, redirected)
+
+    @staticmethod
+    def _workspace(session_id, scope) -> Path:
+        from vaf.core.platform import Platform
+        from vaf.core.session import resolve_agent_output_dir
+        return Path(resolve_agent_output_dir(Platform.documents_dir() / "VAF_Documents",
+                                             session_id, user_scope_id=scope))
+
+    def _answer(self, dest: Path, source: Path, mode: str, edit, redirected) -> str:
+        head = f"Saved {dest}"
+        if mode == "copy":
+            head += (f", a copy in this chat's workspace; the original {source} is "
+                     "unchanged.")
+        elif mode == "lossy":
+            head += (f", a copy beside the original: saving {source.name} in place would "
+                     f"lose its {', '.join(redirected)}, which this editor cannot write. "
+                     f"The original is unchanged.")
+        elif mode == "new":
+            head += " (a new workbook)."
+        else:
+            head += "."
+        tail = []
+        if edit.lost and mode != "lossy":
+            tail.append(f"This save does not keep the workbook's {', '.join(edit.lost)}; the "
+                        "original still has them.")
+        note = _formula_note(dest, edit)
+        if note:
+            tail.append(note)
+        tail.append("The file appears as a chip in this chat, where the user can open and "
+                    "download it.")
+        readback = edit.readback
+        room = self._ANSWER_MAX - len(head) - sum(len(t) + 1 for t in tail) - len(readback) - 8
+        middle = []
+        for number, change in enumerate(edit.changes, 1):
+            middle.append(f"{number}. {change}")
+        middle += [f"Warning: {warning}" for warning in edit.warnings]
+        kept, used = [], 0
+        for line in middle:
+            if used + len(line) + 1 > room:
+                kept.append(f"[{len(middle) - len(kept)} more lines not shown]")
+                break
+            kept.append(line)
+            used += len(line) + 1
+        parts = [head, *kept, *tail]
+        if readback:
+            parts += ["", readback]
+        return "\n".join(parts)
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    try:
+        path.relative_to(folder)
+        return True
+    except ValueError:
+        return False
+
+
+def _quoted(value) -> str:
+    text = str(value)
+    return ascii(text if len(text) <= 200 else text[:200] + "...")

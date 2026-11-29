@@ -336,7 +336,9 @@ call web_search 2-3 times IN THE SAME RESPONSE! Don't use workflows or sub-agent
 ❌ **Quick info** - Direct tools are faster than sub-agents
 ❌ **Saving a single file whose content you already have** - Use write_file directly
    (html/svg/txt/code snippets); coding_agent is for multi-file projects and real
-   code work, document_writer for structured .txt/.md/.docx documents
+   code work, document_writer for structured .txt/.md/.docx documents; an Excel
+   workbook (.xlsx) is read with read_file (sheet=, start_line=) and created or changed
+   with edit_spreadsheet, never through write_file or python_sandbox
 
 ### Examples:
 - ✅ "Research AI market trends 2026" → research_agent (comprehensive)

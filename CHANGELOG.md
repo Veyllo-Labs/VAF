@@ -30,6 +30,14 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   workspace shows the same table instead of a PDF preview, with **Add to chat** for the
   selected cell; a macro workbook (`.xlsm`) can be attached as well. Large sheets are shown
   250 rows at a time, with the frozen header rows kept on top.
+- **The agent edits Excel workbooks**: it creates or changes workbooks with values and
+  formulas, bold, colours, number formats, borders, merged cells, column widths, frozen
+  rows, new and renamed sheets, and inserted rows with every reference moved as Excel moves
+  it, and it shows the rows it changed. The result lands in the chat as a file you open in
+  the spreadsheet viewer and download from any device. A workbook from elsewhere is never
+  changed; the agent edits a copy in the chat. Formulas that would fetch from the internet
+  or run a program when the file is opened are refused. For your own code the same edit is
+  `vaf.edit_workbook(path, operations)`, which runs in the capped workbook worker.
 
 ### Changed
 

@@ -420,6 +420,18 @@ The `librarian_agent` reads the local filesystem to answer "find / list / summar
   name exactly the files `read_file` may and no others. It used to be held to the chat
   workspace alone, which was safe and too narrow: a screenshot in the caller's own tree could
   be read but not looked at. Guarded by `tests/test_analyze_image_path.py`.
+  `edit_spreadsheet` sits under the `write` jail (`file_access = "write"`): it reads the
+  workbook it is pointed at (screened with the read rule before anything touches the disk)
+  and writes only into the caller's own chat workspace. A workbook that is not the agent's
+  own (an upload under `attachments/`, another folder of the person's, a room's shared
+  folder) is never written; its edited copy, `<stem> (bearbeitet).xlsx`, lands in the
+  caller's workspace, and a source in a skill folder, which only the `read` jail opens, is
+  refused. A formula it writes is model text, which a mail or a page can steer, in a file
+  the person opens in Excel, so a function that fetches from the network or runs a program
+  on opening (`WEBSERVICE`, `IMAGE`, `RTD`, `CALL`, `REGISTER`, `EXEC` and the others in
+  `REFUSED_FUNCTIONS`), a reference to another workbook or a path and a DDE link are
+  refused (docs/documents/EXCEL_WORKBOOK.md, "Editing"). Guarded by
+  `tests/test_spreadsheet_tool.py`.
 
 ### The coder acts as its caller
 

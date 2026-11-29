@@ -110,6 +110,9 @@ KWARGS_BASELINE = {
     # Measured when the tool was added: the identity its file_access="write" declaration needs.
     "download_file":             ("chat", ["user_role", "user_scope_id", "username"]),
     "edit_file":                 ("chat", ["user_role", "user_scope_id"]),
+    # Measured when the tool was added: the chat for its workspace and the identity its
+    # file_access="write" declaration needs.
+    "edit_spreadsheet":          ("chat", ["session_id", "user_role", "user_scope_id"]),
     "execute_workflow":          ("chat", ["_agent"]),
     "find_discord_messages":     ("chat", ["user_scope_id", "username"]),
     "find_files":                ("chat", ["user_role", "user_scope_id"]),

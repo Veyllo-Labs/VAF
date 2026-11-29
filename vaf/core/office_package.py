@@ -235,24 +235,84 @@ def _package_bytes(path, max_bytes: int) -> io.BytesIO:
     return io.BytesIO(data)
 
 
-def _package_reader(path, max_bytes: int):
-    """The read of a workbook's bytes, deferred until its load is admitted: the
-    ``workbook`` queue takes its lease first and calls the reader inside it, so a request
-    that waits, or is refused as busy, holds no copy of the file (up to 100 MB each, which
-    memory admission does not count). Now, before any wait, only the cheap checks: the file's
-    size from ``stat`` (over ``max_bytes`` is refused at once; the read enforces the bound
-    again, since the size can change in between) and the OSError of a missing or unreadable
-    path, so neither waits in the queue for nothing. The reader returns the bytes past the
-    OLE2 check."""
-    if Path(path).stat().st_size > max_bytes:
-        raise _file_too_large(max_bytes)
+_NOT_A_REGULAR_FILE = ("not a regular file (a link, a pipe or a device, or a folder that "
+                       "moved while it was opened), which is not opened here")
 
-    def read() -> bytes:
-        data = _package_bytes(path, max_bytes).getvalue()
+
+class _PackageFile:
+    """A workbook file opened now and read later: the ``workbook`` queue takes its lease
+    first and calls the reader inside it, so a request that waits, or is refused as busy,
+    holds no copy of the file (up to 100 MB each, which memory admission does not count).
+
+    The file is OPENED before the wait, through `path_jail.open_for_read`: the handle fixes
+    the file the caller checked, so a folder swapped for a link while the request waits
+    (up to the queue's 15 s) changes nothing, a link as the last component is refused, and a
+    pipe or a device is refused at once instead of blocking a slot. Its size comes from the
+    handle (over ``max_bytes`` is refused before the wait; the read enforces the bound again,
+    since the file can grow). Each call reads from the start of the same handle, so a second
+    read (the streamed fallback) reads the same file. Use it in a ``with`` block: the handle
+    is closed on every way out. A ``PathEscape`` carries the path, so it becomes an
+    `OfficeFileUnreadable` that names none."""
+
+    def __init__(self, path, max_bytes: int):
+        import os
+        from vaf.core.path_jail import PathEscape, open_for_read
+        raw = os.path.abspath(os.fspath(path))
+        try:
+            self._fh = open_for_read(raw, expect_folder=os.path.realpath(os.path.dirname(raw)))
+        except PathEscape:
+            raise OfficeFileUnreadable(_NOT_A_REGULAR_FILE, "invalid") from None
+        self.max_bytes = max_bytes
+        try:
+            if os.fstat(self._fh.fileno()).st_size > max_bytes:
+                raise _file_too_large(max_bytes)
+        except BaseException:
+            self._fh.close()
+            raise
+
+    def __call__(self) -> bytes:
+        self._fh.seek(0)
+        data = self._fh.read(self.max_bytes + 1)
+        if len(data) > self.max_bytes:
+            raise _file_too_large(self.max_bytes)
         _refuse_ole2(data)
         return data
 
-    return read
+    def close(self) -> None:
+        self._fh.close()
+
+    def __enter__(self) -> "_PackageFile":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+_SHEET_KINDS = ("worksheet", "chartsheet")
+_SHEET_STATES = ("visible", "hidden", "veryHidden")
+
+
+def _sheet_meta(workbook) -> dict:
+    """What a read-only workbook knows of its sheets without reading a row: each sheet's kind
+    (``worksheet`` or ``chartsheet``) and state, in workbook order, and the active sheet's
+    index. Read by the stream's worker for its open answer, and here with the worker off."""
+    from openpyxl.chartsheet import Chartsheet
+    sheets = [workbook[name] for name in workbook.sheetnames]
+    kinds = ["chartsheet" if isinstance(sheet, Chartsheet) else "worksheet" for sheet in sheets]
+    states = []
+    for sheet in sheets:
+        state = str(getattr(sheet, "sheet_state", None) or "visible")
+        states.append(state if state in _SHEET_STATES else "visible")
+    try:
+        active = sheets.index(workbook.active) if workbook.active is not None else 0
+    except (ValueError, IndexError):
+        active = 0
+    return {"kinds": kinds, "states": states, "active": active}
+
+
+def _package_reader(path, max_bytes: int) -> _PackageFile:
+    """The workbook at ``path`` opened now and read inside the lease (`_PackageFile`)."""
+    return _PackageFile(path, max_bytes)
 
 
 def _open(path, max_bytes: int, label: str, opener, not_found):
@@ -948,9 +1008,11 @@ def open_workbook(path, *, mode: str = "read", max_bytes: int = OFFICE_OPEN_MAX_
     `vaf.describe_error`)."""
     _check_mode(mode)
     _import_openpyxl()
-    return _open_package(_package_reader(path, max_bytes), mode,
-                         max_unpacked_bytes=max_unpacked_bytes, max_cells=max_cells,
-                         queue_key=queue_key)
+    # Every mode reads the bytes before it returns (a stream sends them to its worker at the
+    # open), so the handle closes here.
+    with _package_reader(path, max_bytes) as read:
+        return _open_package(read, mode, max_unpacked_bytes=max_unpacked_bytes,
+                             max_cells=max_cells, queue_key=queue_key)
 
 
 def _open_package(read, mode: str, *, max_unpacked_bytes: int, max_cells: int,

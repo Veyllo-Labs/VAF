@@ -937,8 +937,9 @@ Example: research_agent says "Saved to: C:\\...\\report.html" → use read_file(
 Large files are never a reason to stop: a big text file returns a first window
 plus a structure index (headings with line numbers) - continue with
 start_line/end_line to read any part. PDFs work the same with first_page/last_page.
-Excel workbooks show every sheet with the values as Excel displays them and their formulas;
-read one sheet with sheet=<name> and rows with start_line/end_line.
+Excel workbooks show every visible sheet with the values as Excel displays them and their
+formulas; read one sheet with sheet=<name> (a hidden one too) and rows with
+start_line/end_line. Their numbers come in en notation: quote them to the person in theirs.
 For semantic analysis across many files, consider librarian_agent instead."""
 
     parameters = {
@@ -947,7 +948,7 @@ For semantic analysis across many files, consider librarian_agent instead."""
             "path": {"type": "string"},
             "start_line": {"type": "integer", "description": "First line to return (1-indexed), for an Excel sheet the first row. Use to read a file in sections."},
             "end_line": {"type": "integer", "description": "Last line to return (inclusive), for an Excel sheet the last row. Omit to read to end of file."},
-            "sheet": {"type": "string", "description": "Excel only: the name of the sheet to read, as listed in the sheet list. With start_line/end_line, rows of that sheet."},
+            "sheet": {"type": "string", "description": "Excel only: the name of the sheet to read, as listed in the sheet list; a hidden sheet is read too when named. With start_line/end_line, rows of that sheet."},
             "first_page": {"type": "integer", "description": "PDF only: first page to read (1-indexed). Default 1."},
             "last_page": {"type": "integer", "description": "PDF only: last page to read (inclusive). Omit for the default window from first_page."},
         },
@@ -1129,7 +1130,7 @@ For semantic analysis across many files, consider librarian_agent instead."""
                     return "Error: Excel support not installed. Run: pip install \"vaf[docs]\""
                 except KeyError as e:
                     message = e.args[0] if e.args else "no such sheet in this workbook"
-                    return f"Error: {message}. Read the file without sheet to see its sheets."
+                    return f"Error: {message}. Name one of these as sheet."
                 except Exception as e:
                     return f"Error reading Excel file: {describe_error(e)}"
             

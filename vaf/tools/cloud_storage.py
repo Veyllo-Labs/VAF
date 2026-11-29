@@ -551,7 +551,8 @@ def _action_read(username: str, account_id: str, provider: str, file_id: Optiona
             prov.download_file(file_id, tmp_path)
             from vaf.tools.librarian import LibrarianTool
             librarian = LibrarianTool()
-            content = librarian._read_file(tmp_path, enable_chunking=True)
+            content = librarian._read_file(tmp_path, enable_chunking=True,
+                                           queue_key=user_scope_id)
             if not content or not content.strip():
                 return f"Could not extract text from '{meta.name}'. File may be binary or empty."
             return f"### Content of {meta.name}\n\n{content}"
@@ -645,7 +646,8 @@ def _action_show_in_viewer(username: str, account_id: str, provider: str, file_i
             try:
                 from vaf.tools.librarian import LibrarianTool
                 librarian = LibrarianTool()
-                content = librarian._read_file(tmp_path, enable_chunking=True) or ""
+                content = librarian._read_file(tmp_path, enable_chunking=True,
+                                               queue_key=user_scope_id) or ""
             except Exception:
                 pass
         finally:

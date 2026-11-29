@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from workbook_packages import SHEET1, rewrite, saved
+from workbook_packages import MAIN_NS, SHEET1, rewrite, saved, with_shared_strings
 
 openpyxl = pytest.importorskip("openpyxl")
 
@@ -378,6 +378,76 @@ def test_a_million_cells_still_read_through_read_file(tmp_path, monkeypatch):
     assert 'Continue with sheet="Big", start_line=' in text
 
 
+# ---- the cost of long cells, and continuation past a window --------------------------------
+
+def _long_shared_cells(rows: int = 2_000, cols: int = 10) -> bytes:
+    """Every cell of ``rows`` x ``cols`` points at ONE shared string of 32,000 bars: a small
+    file whose cells, read one by one, are 640 million characters."""
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = "x"
+    letters = [chr(ord("A") + k) for k in range(cols)]
+    body = b"".join(b'<row r="%d">' % r + b"".join(
+        b'<c r="%s%d" t="s"><v>0</v></c>' % (letter.encode(), r) for letter in letters)
+        + b"</row>" for r in range(1, rows + 1))
+    return rewrite(with_shared_strings(saved(wb), b"|" * 32_000), {
+        SHEET1: lambda _: (b'<worksheet xmlns="' + MAIN_NS + b'"><sheetData>' + body
+                           + b"</sheetData></worksheet>")})
+
+
+@pytest.mark.parametrize("max_cells", [None, 100])
+def test_long_cells_cost_what_is_shown(tmp_path, monkeypatch, max_cells):
+    """2,000 rows of ten cells of 32,000 characters each: the text cleans and escapes only
+    what it can show, a few rows of 2,000-character starts, on the formatted path and on the
+    streamed fallback (which runs in this process). MUTATION: clean each cell whole - red;
+    keep every row of the window - red."""
+    cleaned = []
+    real = workbook_model._clean_text
+
+    def counted(raw):
+        cleaned.append(len(raw))
+        return real(raw)
+
+    monkeypatch.setattr(workbook_model, "_clean_text", counted)
+    target = _write(tmp_path, _long_shared_cells())
+    kwargs = {} if max_cells is None else {"max_cells": max_cells}
+    text = workbook_text(target, more_hint="NEXT {row}", **kwargs)
+    assert len(text) <= 12_000
+    assert text.rstrip().endswith("NEXT 2]")
+    assert sum(cleaned) < 100_000, sum(cleaned)
+
+
+def _sparse() -> bytes:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Sparse"
+    for r in (1, 15_000, 20_000):
+        ws.cell(r, 1, f"row {r}")
+    return saved(wb)
+
+
+@pytest.mark.parametrize("max_cells", [None, 1])
+def test_paging_reaches_rows_past_the_window(tmp_path, max_cells):
+    """A sparse sheet whose rows lie far apart: the window ends long before the budget, and
+    only its continuation reaches the next row. Following it to the end visits every row
+    once, on the formatted path and on the streamed fallback. MUTATION: no continuation
+    after a window, formatted path - red; the same on the fallback - red."""
+    target = _write(tmp_path, _sparse())
+    kwargs = {} if max_cells is None else {"max_cells": max_cells}
+    seen, start = [], 1
+    for _call in range(40):
+        text = workbook_text(target, sheet="Sparse", first_row=start, max_chars=2_000,
+                             more_hint="NEXT {row}", **kwargs)
+        seen.extend(_row_numbers(text))
+        tail = re.search(r"NEXT (\d+)\]$", text.rstrip())
+        if tail is None:
+            break
+        assert int(tail.group(1)) > start
+        start = int(tail.group(1))
+    else:
+        pytest.fail("paging did not end")
+    assert seen == [1, 15_000, 20_000]
+
+
 # ---- 11, 12: the librarian, the upload lanes, .xlsm ------------------------------------------
 
 def test_librarian_and_upload_use_the_primitive(tmp_path, monkeypatch):
@@ -400,6 +470,73 @@ def test_librarian_and_upload_use_the_primitive(tmp_path, monkeypatch):
     assert TEXT_FRAMING in entry["content"] and "2 | sheet 5 row 2 | 5" in entry["content"]
 
 
+def test_the_chat_upload_reads_off_the_event_loop(tmp_path, monkeypatch):
+    """The chat upload reads its file in a thread, as the sidebar lane does: a workbook's
+    queue wait and its worker would otherwise stall the event loop every user's stream runs
+    on. MUTATION: call _read_file on the loop - red."""
+    import asyncio
+    import base64
+    import threading
+
+    from vaf.core import web_server
+    from vaf.tools.librarian import LibrarianTool
+    threads = []
+    monkeypatch.setattr(LibrarianTool, "_read_file",
+                        lambda self, path, *args, **kwargs: threads.append(
+                            threading.current_thread()) or "the text")
+    small = _write(tmp_path, _five_sheets(), "five.xlsx")
+    upload = [{"name": "five.xlsx", "data": base64.b64encode(small.read_bytes()).decode("ascii"),
+               "mimeType": "application/octet-stream"}]
+
+    async def upload_once():
+        return threading.current_thread(), await web_server.process_uploaded_files(upload)
+
+    loop_thread, text = asyncio.run(upload_once())
+    assert "the text" in text
+    assert threads and all(thread is not loop_thread for thread in threads)
+
+
+def test_the_librarian_fast_path_reads_the_rows_a_task_names(tmp_path, monkeypatch):
+    """A task in the form the continuation line prints reads that sheet's rows on the
+    librarian's direct path too, not the overview. MUTATION: drop the forwarded window -
+    red."""
+    from types import SimpleNamespace
+
+    from vaf.tools import librarian
+    target = _write(tmp_path, _invoice(20), "invoice.xlsx")
+    monkeypatch.setattr(librarian, "is_safe_path", lambda path, read_only=True: (True, path))
+    tool = librarian.LibrarianTool()
+    tool._emit_librarian_state = lambda *a, **k: None
+    out = tool._try_direct_execution(
+        f'Read file {target} with sheet="Q2", start_line=5, end_line=8',
+        SimpleNamespace(user_scope_id=None))
+    assert _row_numbers(out) == [5, 6, 7, 8] and list(_sections(out)) == ["Q2"], out[:400]
+    assert librarian._sheet_window('sheet="a \\"b\\"", start_line=3') == {
+        "sheet": 'a "b"', "start_line": 3}
+    assert librarian._sheet_window("sheet=Q4 end_line=9") == {"sheet": "Q4", "end_line": 9}
+
+
+def test_every_tool_lane_passes_its_person_and_every_chat_lane_takes_xlsm():
+    """Every tool that reads a file through the librarian knows its person and passes it as
+    the queue key, so a workbook waits in that person's turn, not the local admin's (the
+    upload lanes, which have no person, are the named boundary); and the chat bridges take
+    an .xlsm as the document it is. MUTATION: drop queue_key from the document viewer - red;
+    drop .xlsm from the Telegram bridge - red."""
+    import ast
+    missing = []
+    for path in sorted((REPO / "vaf" / "tools").glob("*.py")):
+        tree = ast.parse(path.read_bytes().decode("utf-8"))
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "_read_file"
+                    and not any(k.arg in ("queue_key", None) for k in node.keywords)):
+                missing.append(f"{path.name}:{node.lineno}")
+    assert missing == []
+    for bridge in ("telegram_bridge.py", "discord_bridge.py"):
+        source = (REPO / "vaf" / "api" / bridge).read_text(encoding="utf-8")
+        assert '".xlsx", ".xlsm",' in source, bridge
+
+
 def test_xlsm_is_a_workbook(tmp_path):
     """MUTATION: drop .xlsm from either reader's extensions - red."""
     target = _write(tmp_path, _five_sheets(), "macros.xlsm")
@@ -410,11 +547,13 @@ def test_xlsm_is_a_workbook(tmp_path):
 # ---- 13: the words of every failure ----------------------------------------------------------
 
 def test_unknown_sheet_and_errors_keep_their_words(tmp_path):
-    """MUTATION: answer str(e) - red; change the "Error reading Excel file" prefix - red."""
+    """An unknown sheet is answered with the sheets the workbook has, so the next call can
+    name one. MUTATION: answer str(e) - red; change the "Error reading Excel file" prefix -
+    red; leave the sheet names out - red."""
     target = _write(tmp_path, _five_sheets())
     assert _read_file(target, sheet="Nope") == (
-        "Error: no sheet named 'Nope' in this workbook. Read the file without sheet to see "
-        "its sheets.")
+        'Error: no sheet named \'Nope\' in this workbook (its 5 sheets: "S1", "S2", "S3", '
+        '"S4", "S5"). Name one of these as sheet.')
     broken = _write(tmp_path, b"plain text, not a zip", "notes.xlsx")
     assert _read_file(broken) == "Error reading Excel file: not a valid Excel file"
     assert _librarian(broken) == "[ERROR] Failed to read Excel file: not a valid Excel file"
@@ -426,9 +565,23 @@ def test_unknown_sheet_and_errors_keep_their_words(tmp_path):
 
 
 def test_unknown_sheet_through_the_worker(tmp_path, monkeypatch):
+    """Through the worker the names arrive too: the message stays within the 300 printable
+    characters a worker's message may carry, however many sheets there are and whatever
+    their names hold."""
     monkeypatch.setenv("VAF_WORKBOOK_WORKERS", "auto")
-    with pytest.raises(KeyError, match="no sheet named 'Nope' in this workbook"):
+    with pytest.raises(KeyError) as unknown:
         workbook_text(_write(tmp_path, _five_sheets()), sheet="Nope")
+    assert unknown.value.args[0] == ("no sheet named 'Nope' in this workbook (its 5 sheets: "
+                                     '"S1", "S2", "S3", "S4", "S5")')
+    wb = openpyxl.Workbook()
+    wb.active.title = "line\nbreak " + "x" * 50
+    for k in range(60):
+        wb.create_sheet(f"Sheet number {k} \u00e9")
+    with pytest.raises(KeyError) as unknown:
+        workbook_text(_write(tmp_path, saved(wb), "many.xlsx"), sheet="Nope")
+    message = unknown.value.args[0]
+    assert len(message) <= 300 and message.isprintable() and "(its 61 sheets: " in message
+    assert message.endswith(" more)") and "\\nbreak" in message
 
 
 # ---- 16: the locale --------------------------------------------------------------------------
@@ -592,12 +745,20 @@ def _unescape_row(line: str) -> tuple:
 
 
 def _expected(cell: CellModel) -> str:
-    from vaf.core.workbook_model import (_TEXT_BREAKS, _TEXT_CELL_MAX, _TEXT_CONTROLS,
-                                         _cell_text)
-    text = _TEXT_CONTROLS.sub("", _TEXT_BREAKS.sub("\n", _cell_text(cell)))
-    if len(text) > _TEXT_CELL_MAX:
-        text = f"{text[:_TEXT_CELL_MAX]}...[+{len(text) - _TEXT_CELL_MAX} chars]"
-    return text
+    """The cell's text cleaned of control characters and with every line break as "\n",
+    uncut: what its row line must give back, up to the cut."""
+    from vaf.core.workbook_model import _TEXT_BREAKS, _TEXT_CONTROLS, _cell_text
+    return _TEXT_CONTROLS.sub("", _TEXT_BREAKS.sub("\n", _cell_text(cell)))
+
+
+def _gives_back(got: str, want: str) -> bool:
+    """A row's cell gives back its text: whole, or, past 2,000 characters, its first 2,000
+    followed by the count of the rest."""
+    from vaf.core.workbook_model import _TEXT_CELL_MAX
+    if len(want) <= _TEXT_CELL_MAX:
+        return got == want
+    return (got[:_TEXT_CELL_MAX] == want[:_TEXT_CELL_MAX]
+            and re.fullmatch(r"\.\.\.\[\+\d+ chars\]", got[_TEXT_CELL_MAX:]) is not None)
 
 
 def _check(book, text, parts, max_chars):
@@ -621,7 +782,8 @@ def _check(book, text, parts, max_chars):
             number, got = _unescape_row(line)
             row = {c: cell for (r, c), cell in cells.items() if r == number}
             want = [_expected(row[c]) if c in row else "" for c in range(1, len(got) + 1)]
-            assert got == want, (number, got[:3], want[:3])
+            assert all(_gives_back(g, w) for g, w in zip(got, want)), (number, got[:3],
+                                                                       want[:3])
 
 
 def _page_through(book, index, first_row, last_row, max_chars, hint):
@@ -673,6 +835,26 @@ def test_the_continuation_line_has_its_room_kept(max_chars):
     assert len(text) <= max_chars
     assert text.splitlines()[-1].startswith("[Rows ")
     assert "\nrow | A\n" in text
+
+
+def test_fuzz_regression_a_cut_count_is_never_negative():
+    """Found by the fuzz (seed 519) once long cells were cleaned piece by piece: the last
+    piece ran past the cell's end and the count of the characters not shown went negative."""
+    from vaf.core.workbook_model import _text_cell
+    assert _text_cell("a" * 1_999 + "\x00" * 10 + "b" * 5) == "a" * 1_999 + "b...[+4 chars]"
+    assert _text_cell("c" * 2_001) == "c" * 2_000 + "...[+1 chars]"
+    assert _text_cell("d" * 1_990 + "\x01" * 20) == "d" * 1_990
+
+
+def test_fuzz_regression_a_cr_lf_across_a_piece_is_one_line_break():
+    """Found by the fuzz (seed 519, 20,000 draws) once long cells were cleaned piece by
+    piece: a piece ending in CR took the next character even when it was a second CR, so
+    the CR LF after it was split and counted as two line breaks."""
+    from vaf.core.workbook_model import _text_cell
+    raw = "\x00" * 100 + "a" * 1_899 + "\r\r\n" + "b" * 200
+    out = _text_cell(raw)
+    assert out.startswith("a" * 1_899 + "\\n\\n" + "b" * 99 + "...[+")
+    assert re.fullmatch(r"\.\.\.\[\+\d+ chars\]", out[len("a" * 1_899 + "\\n\\n" + "b" * 99):])
 
 
 def test_fuzz_regression_a_row_of_control_characters_only_is_skipped():

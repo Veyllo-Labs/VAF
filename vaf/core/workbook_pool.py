@@ -715,8 +715,13 @@ def read_text(source, request: dict, *, max_unpacked_bytes: int, max_cells: int,
     limit = int(request["max_chars"])
 
     def accept(answer: dict, worker: _Worker) -> str:
+        from vaf.core.workbook_model import TEXT_FRAMING
         text = answer.get("text")
-        if set(answer) != {"text"} or type(text) is not str or len(text) > limit:
+        # The worker parses hostile files: its text must have the shape the renderer makes,
+        # opening with the framing line and with no line break but "\n".
+        if set(answer) != {"text"} or type(text) is not str or len(text) > limit \
+                or not text.startswith(TEXT_FRAMING + "\n") \
+                or text.splitlines() != text.split("\n"):
             raise worker.out_of_protocol()
         return text
 
@@ -744,15 +749,29 @@ def open_stream(source, *, max_unpacked_bytes: int, queue_key=None) -> "Workbook
                                     max_unpacked_bytes=max_unpacked_bytes,
                                     max_cells=XLSX_MAX_CELLS), data)
         names = answer.get("sheets")
-        if set(answer) != {"sheets"} or type(names) is not list \
-                or not all(type(name) is str for name in names):
+        if set(answer) != {"sheets", "meta"} or type(names) is not list \
+                or not all(type(name) is str for name in names) \
+                or not _meta_ok(answer["meta"], len(names)):
             raise worker.out_of_protocol()
     except BaseException:
         worker.end()
         lease.release()
         raise
     worker.stream_open = True
-    return WorkbookStream(worker, lease, names)
+    return WorkbookStream(worker, lease, names, answer["meta"])
+
+
+def _meta_ok(meta, count: int) -> bool:
+    """The stream's sheet kinds, states and active index, exactly as `_sheet_meta` makes
+    them."""
+    from vaf.core.office_package import _SHEET_KINDS, _SHEET_STATES
+    if type(meta) is not dict or set(meta) != {"kinds", "states", "active"}:
+        return False
+    kinds, states, active = meta["kinds"], meta["states"], meta["active"]
+    return (type(kinds) is list and type(states) is list and len(kinds) == len(states) == count
+            and all(type(k) is str and k in _SHEET_KINDS for k in kinds)
+            and all(type(v) is str and v in _SHEET_STATES for v in states)
+            and type(active) is int and (0 <= active < count or active == count == 0))
 
 
 def loss_reasons(source, limits: dict, *, max_unpacked_bytes: int, max_cells: int,
@@ -805,15 +824,21 @@ class WorkbookStream:
     unknown name) giving a sheet with ``title``, ``max_row``, ``max_column`` and
     ``iter_rows(min_row=None, max_row=None, min_col=None, max_col=None, values_only=True)``,
     and ``close()``. Rows are tuples of the values openpyxl gives, of the same types. Use it
-    in a ``with`` block or call ``close()``: until then it holds one admission of the
+    in a ``with`` block or call ``close()``. ``sheet_meta`` is each sheet's kind
+    (``worksheet``, ``chartsheet``) and state in workbook order and the active sheet's
+    index, read at the open (``{"kinds": [...], "states": [...], "active": n}``); a
+    chartsheet's ``max_row`` and ``max_column`` are None. Until it is closed it holds one admission of the
     ``workbook`` queue and its worker. A worker that waited a whole timeout for a request
     ends itself; a later call then raises ``ValueError("the streamed workbook was closed")``.
     A failure while reading is an `OfficeFileUnreadable`, as at the open."""
 
-    def __init__(self, worker: _Worker, lease, sheetnames):
+    def __init__(self, worker: _Worker, lease, sheetnames, meta: Optional[dict] = None):
         self._worker = worker
         self._lock = threading.Lock()
         self.sheetnames = list(sheetnames)
+        # Each sheet's kind and state and the active sheet, read at the open.
+        self.sheet_meta = meta or {"kinds": ["worksheet"] * len(self.sheetnames),
+                                   "states": ["visible"] * len(self.sheetnames), "active": 0}
         self._sheets: dict = {}
         self._closer = weakref.finalize(self, _close_stream, worker, lease)
 

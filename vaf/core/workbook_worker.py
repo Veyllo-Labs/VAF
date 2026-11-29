@@ -451,7 +451,8 @@ def _run(header: dict, data: bytes, out, inp, clock) -> dict:
     names = _checked_package(data, "stream", unpacked, cells)
     workbook = _load_workbook(_import_openpyxl(), data, "stream", names)
     del data
-    write_frame(out, {"sheets": list(workbook.sheetnames)})
+    write_frame(out, {"sheets": list(workbook.sheetnames),
+                      "meta": office_package._sheet_meta(workbook)})
     _serve(workbook, out, inp, clock)
     return {"closed": True}
 
@@ -472,7 +473,9 @@ def _serve(workbook, out, inp, clock) -> None:
             return
         if op == "dims":
             sheet = workbook[request["sheet"]]
-            write_frame(out, {"dims": [sheet.max_row, sheet.max_column]})
+            # A chartsheet has no size: None, rather than ending the stream.
+            write_frame(out, {"dims": [getattr(sheet, "max_row", None),
+                                       getattr(sheet, "max_column", None)]})
             continue
         if op != "rows":
             raise ValueError("an unknown request")

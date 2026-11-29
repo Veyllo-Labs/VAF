@@ -357,8 +357,11 @@ def test_sheets_by_name_index_and_unknown(tmp_path):
     target = _write(tmp_path, _cash_book())
     assert read_workbook(target, sheet="March").sheet.name == "March"
     assert read_workbook(target, sheet=2).sheet.name == "Archive"
-    with pytest.raises(KeyError, match="no sheet named 'Nope'"):
+    with pytest.raises(KeyError) as unknown:
         read_workbook(target, sheet="Nope")
+    # The message names the sheets there are, so the next call can name one.
+    assert unknown.value.args[0] == ("no sheet named 'Nope' in this workbook (its 3 sheets: "
+                                     '"Cash book", "March", "Archive")')
     with pytest.raises(KeyError, match="no sheet number 7"):
         read_workbook(target, sheet=7)
 

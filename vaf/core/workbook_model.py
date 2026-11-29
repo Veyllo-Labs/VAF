@@ -385,7 +385,26 @@ def _pick_sheet(sheetnames, active_index, sheet) -> int:
                        f"(counted from 0)")
     if isinstance(sheet, str) and sheet in sheetnames:
         return sheetnames.index(sheet)
-    raise KeyError(f"no sheet named {sheet!r} in this workbook")
+    raise KeyError(f"no sheet named {str(sheet)[:60]!r} in this workbook"
+                   + _sheets_named(sheetnames))
+
+
+def _sheets_named(sheetnames) -> str:
+    """The sheets an unknown-sheet error names, so the caller can pick one at once: ASCII
+    JSON strings (one line, whatever the file's names hold), as many as fit the 300
+    printable characters a worker's message may carry."""
+    import json
+    names = [json.dumps(name[:40]) for name in sheetnames]
+    head = f" (its {len(names)} sheets: "
+    shown: list = []
+    for name in names:
+        more = len(names) - len(shown) - 1
+        tail = f" and {more} more)" if more else ")"
+        if 60 + 40 + len(head) + len(", ".join(shown + [name])) + len(tail) > 290:
+            break
+        shown.append(name)
+    rest = len(names) - len(shown)
+    return head + ", ".join(shown) + (f" and {rest} more)" if rest else ")")
 
 
 def _cached_values(openpyxl, data, names, wanted_by_sheet: dict) -> dict:
@@ -433,15 +452,15 @@ def read_workbook(path, *, sheet=None, first_row: int = 1, first_col: int = 1,
     `open_workbook` raises (ImportError naming ``vaf[docs]``, OfficeFileUnreadable,
     `vaf.QueueBusy`, RuntimeError when the worker cannot start, the OSError of reading)."""
     _import_openpyxl()
-    read = _package_reader(path, max_bytes)
     request = {"sheet": sheet, "first_row": first_row, "first_col": first_col,
                "max_rows": max_rows, "max_cols": max_cols, "locale": locale}
     from vaf.core import workbook_pool
-    if not workbook_pool.isolated():
-        return _read_workbook_local(read(), request, max_unpacked_bytes, max_cells)
-    return _model_from_dict(workbook_pool.read_model(
-        read, request, max_unpacked_bytes=max_unpacked_bytes, max_cells=max_cells,
-        queue_key=queue_key))
+    with _package_reader(path, max_bytes) as package:
+        if not workbook_pool.isolated():
+            return _read_workbook_local(package(), request, max_unpacked_bytes, max_cells)
+        return _model_from_dict(workbook_pool.read_model(
+            package, request, max_unpacked_bytes=max_unpacked_bytes, max_cells=max_cells,
+            queue_key=queue_key))
 
 
 class _Opened(NamedTuple):
@@ -921,11 +940,33 @@ def _value_text(value, locale_key: str) -> str:
 def _text_cell(raw: str) -> str:
     """One cell as it stands in a row line: line breaks unified and control characters
     dropped, cut at `_TEXT_CELL_MAX`, then escaped, the backslash first, then the bar, then
-    the line break. Splitting a row line on its unescaped bars gives the cells back."""
-    text = _TEXT_CONTROLS.sub("", _TEXT_BREAKS.sub("\n", raw))
-    if len(text) > _TEXT_CELL_MAX:
-        text = f"{text[:_TEXT_CELL_MAX]}...[+{len(text) - _TEXT_CELL_MAX} chars]"
+    the line break. Splitting a row line on its unescaped bars gives the cells back. The
+    count after a cut is the characters not shown, as stored in the file."""
+    if len(raw) <= _TEXT_CELL_MAX:
+        text = _clean_text(raw)
+    else:
+        # Cleaning only ever shortens a text, so a long cell is cleaned a piece at a time
+        # from its start until enough is there: a 32,767-character cell is never scanned
+        # whole for the 2,000 characters shown (50,000 such cells cost 30 s scanned whole).
+        pieces, kept, at = [], 0, 0
+        while at < len(raw) and kept <= _TEXT_CELL_MAX:
+            end = at + _TEXT_CELL_MAX
+            if raw[end - 1:end] == "\r" and raw[end:end + 1] == "\n":
+                end += 1   # a CR LF stays one line break
+            piece = _clean_text(raw[at:end])
+            pieces.append(piece)
+            kept += len(piece)
+            at = min(end, len(raw))
+        text = "".join(pieces)
+        rest = len(raw) - at
+        if len(text) > _TEXT_CELL_MAX or rest > 0:
+            text = (f"{text[:_TEXT_CELL_MAX]}...[+{max(0, len(text) - _TEXT_CELL_MAX) + rest}"
+                    " chars]")
     return text.replace("\\", "\\\\").replace("|", "\\|").replace("\n", "\\n")
+
+
+def _clean_text(raw: str) -> str:
+    return _TEXT_CONTROLS.sub("", _TEXT_BREAKS.sub("\n", raw))
 
 
 @dataclass
@@ -961,20 +1002,42 @@ def _row_cells(texts) -> list:
     return cells
 
 
+def _take_rows(rows, max_chars: Optional[int]) -> tuple:
+    """``(kept, next_row)``: the rows ``(number, escaped cells)`` of ``rows``, in order, up to
+    and including the first that brings their row lines past ``max_chars``. No more can be
+    shown, so no more are escaped or kept, whatever the window read (a window of 50,000
+    cells of 2,000 characters each is about 100 MB of row text); ``next_row`` is the row
+    after the last one kept, or None when ``rows`` ended first."""
+    kept: list = []
+    used = 0
+    for number, cells in rows:
+        kept.append((number, cells))
+        used += len(_row_line(number, cells)) + 1
+        if max_chars is not None and used > max_chars:
+            return kept, number + 1
+    return kept, None
+
+
 def _part_from_window(window: SheetWindow, notes, end_row: int,
-                      next_after: Optional[int]) -> _TextPart:
+                      next_after: Optional[int], max_chars: Optional[int] = None) -> _TextPart:
     by_row: dict = {}
     for cell in window.cells:
-        text = _cell_text(cell)
-        if text:
-            by_row.setdefault(cell.row, {})[cell.col] = text
-    rows = []
-    for number in sorted(by_row):
-        cells = by_row[number]
-        escaped = _row_cells(cells.get(col, "") for col in range(window.first_col,
-                                                                 max(cells) + 1))
-        if escaped:
-            rows.append((number, escaped))
+        by_row.setdefault(cell.row, {})[cell.col] = cell
+
+    def escaped_rows():
+        for number in sorted(by_row):
+            texts = {col: _cell_text(cell) for col, cell in by_row[number].items()}
+            texts = {col: text for col, text in texts.items() if text}
+            if not texts:
+                continue
+            escaped = _row_cells(texts.get(col, "") for col in range(window.first_col,
+                                                                     max(texts) + 1))
+            if escaped:
+                yield number, escaped
+
+    rows, cut_at = _take_rows(escaped_rows(), max_chars)
+    if cut_at is not None and cut_at <= end_row:
+        next_after = cut_at
     return _TextPart(
         index=window.index, name=window.name, first_row=window.first_row, end_row=end_row,
         max_row=window.max_row, first_col=window.first_col, last_col=window.last_col,
@@ -1304,21 +1367,22 @@ def workbook_text(path, *, sheet=None, first_row: int = 1, last_row: Optional[in
     with a note saying so. Raises KeyError for a sheet the workbook does not have, and what
     `read_workbook` raises."""
     _import_openpyxl()
-    read = _package_reader(path, max_bytes)
     request = _text_request(sheet, first_row, last_row, max_chars, locale, more_hint)
     from vaf.core import workbook_pool
-    try:
-        if not workbook_pool.isolated():
-            return _workbook_text_local(read(), request, max_unpacked_bytes, max_cells)
-        return workbook_pool.read_text(read, request, max_unpacked_bytes=max_unpacked_bytes,
-                                       max_cells=max_cells, queue_key=queue_key)
-    except OfficeFileUnreadable as e:
-        if e.reason != "too_many_cells":
-            raise
-    # The stream takes a lease of its own and reads the file again inside it: no copy is
-    # held while it waits.
-    return _workbook_text_stream(read, request, max_unpacked_bytes=max_unpacked_bytes,
-                                 max_cells=max_cells, queue_key=queue_key)
+    with _package_reader(path, max_bytes) as package:
+        try:
+            if not workbook_pool.isolated():
+                return _workbook_text_local(package(), request, max_unpacked_bytes, max_cells)
+            return workbook_pool.read_text(package, request,
+                                           max_unpacked_bytes=max_unpacked_bytes,
+                                           max_cells=max_cells, queue_key=queue_key)
+        except OfficeFileUnreadable as e:
+            if e.reason != "too_many_cells":
+                raise
+        # The stream takes a lease of its own and reads the same handle again inside it: no
+        # copy is held while it waits, and it is the file the first read read.
+        return _workbook_text_stream(package, request, max_unpacked_bytes=max_unpacked_bytes,
+                                     max_cells=max_cells, queue_key=queue_key)
 
 
 def _workbook_text_local(data: bytes, request: dict, max_unpacked_bytes: int,
@@ -1381,7 +1445,7 @@ def _workbook_text_local(data: bytes, request: dict, max_unpacked_bytes: int,
                 end = ends[index]
                 parts[index] = _part_from_window(
                     window, sheet_notes, end, window.last_row + 1 if window.last_row < end
-                    else None)
+                    else None, max_chars=request["max_chars"])
         except (MemoryError, OfficeFileUnreadable):
             raise
         except Exception as e:
@@ -1397,44 +1461,54 @@ def _workbook_text_local(data: bytes, request: dict, max_unpacked_bytes: int,
         wb.close()
 
 
-def _workbook_text_stream(read, request: dict, *, max_unpacked_bytes: int,
+def _stream_meta(book) -> dict:
+    """Each sheet's kind and state and the active sheet's index, as a streamed workbook knows
+    them without reading a row: from the worker's open answer (`vaf.WorkbookStream`), or
+    from openpyxl's own read-only workbook with the worker off."""
+    meta = getattr(book, "sheet_meta", None)
+    if meta is None:
+        from vaf.core.office_package import _sheet_meta
+        meta = _sheet_meta(book)
+    return meta
+
+
+def _workbook_text_stream(package, request: dict, *, max_unpacked_bytes: int,
                           max_cells: int, queue_key) -> str:
     """The text of a workbook over the cell cap of formatted reading, read streamed (as the
     file readers read every workbook before this text existed): values without their number
-    formats, no formulas, the same layout. Every row parses in the stream's worker; this
-    process holds one batch of rows at a time. The streamed workbook names no active sheet
-    and no sheet state, so "the active sheet" is the first one and every sheet counts as
-    visible."""
+    formats, no formulas, the same layout and the same sheets (visible worksheets in the
+    overview, the active one by default). Every row parses in the stream's worker; this
+    process holds one batch of rows at a time while it reads, and keeps the rows of a sheet
+    only until their text passes ``max_chars``, each cell cleaned only as far as it is
+    shown."""
     from vaf.core.office_package import _open_package
 
     first_row, last_row = request["first_row"], request["last_row"]
+    max_chars = request["max_chars"]
     overview = _overview(request)
     locale_key, known = resolve_locale(request["locale"])
-    book = _open_package(read, "stream", max_unpacked_bytes=max_unpacked_bytes,
+    book = _open_package(package, "stream", max_unpacked_bytes=max_unpacked_bytes,
                          max_cells=max_cells, queue_key=queue_key)
     try:
         sheetnames = list(book.sheetnames)
+        meta = _stream_meta(book)
+        kinds, states = meta["kinds"], meta["states"]
         if overview:
-            chosen = list(range(len(sheetnames)))[:_TEXT_MAX_SHEETS]
+            chosen = [index for index in range(len(sheetnames))
+                      if kinds[index] == "worksheet"
+                      and states[index] == "visible"][:_TEXT_MAX_SHEETS]
         else:
-            chosen = [_pick_sheet(sheetnames, 0, request["sheet"])]
-        dims: dict = {}
-        for index in chosen:
-            ws = book[sheetnames[index]]
-            try:
-                dims[index] = (ws.max_row, ws.max_column)
-            except AttributeError:
-                # A chartsheet: openpyxl's read-only workbook hands it out without a size.
-                dims[index] = None
-        sheets = [SheetInfo(index=index, name=name,
-                            kind="chartsheet" if index in dims and dims[index] is None
-                            else "worksheet",
+            chosen = [_pick_sheet(sheetnames, meta["active"], request["sheet"])]
+        # A chartsheet has no size: none is asked of it.
+        dims = {index: (book[sheetnames[index]].max_row, book[sheetnames[index]].max_column)
+                for index in chosen if kinds[index] == "worksheet"}
+        sheets = [SheetInfo(index=index, name=name, state=states[index], kind=kinds[index],
                             max_row=int((dims.get(index) or (0, 0))[0] or 0),
                             max_col=int((dims.get(index) or (0, 0))[1] or 0))
                   for index, name in enumerate(sheetnames)]
         parts = []
         for index in chosen:
-            if dims[index] is None:
+            if kinds[index] == "chartsheet":
                 parts.append(_TextPart(index=index, name=sheetnames[index], first_row=first_row,
                                        end_row=first_row, max_row=None, chart=True))
                 continue
@@ -1453,18 +1527,26 @@ def _workbook_text_stream(read, request: dict, *, max_unpacked_bytes: int,
                 parts.append(part)
                 continue
             asked = _window_rows(request, len(chosen), cols, end)
-            read = 0
-            for offset, values in enumerate(book[sheetnames[index]].iter_rows(
-                    min_row=first_row, max_row=first_row + asked - 1, max_col=cols,
-                    values_only=True)):
-                read = offset + 1
-                cells = _row_cells(_value_text(value, locale_key) for value in values)
-                if cells:
-                    part.rows.append((first_row + offset, cells))
+            rows_read = [0]
+
+            def streamed_rows(sheet=sheetnames[index], asked=asked):
+                for offset, values in enumerate(book[sheet].iter_rows(
+                        min_row=first_row, max_row=first_row + asked - 1, max_col=cols,
+                        values_only=True)):
+                    rows_read[0] = offset + 1
+                    cells = _row_cells(_value_text(value, locale_key) for value in values)
+                    if cells:
+                        yield first_row + offset, cells
+
+            part.rows, cut_at = _take_rows(streamed_rows(), max_chars)
             last_read = first_row + asked - 1
-            if max_row is None:
-                part.end_row = first_row + read - 1
-                part.next_after = last_read + 1 if read == asked else None
+            if cut_at is not None:
+                part.next_after = cut_at if cut_at <= end else None
+                if max_row is None:
+                    part.end_row = cut_at - 1
+            elif max_row is None:
+                part.end_row = first_row + rows_read[0] - 1
+                part.next_after = last_read + 1 if rows_read[0] == asked else None
             else:
                 part.next_after = last_read + 1 if last_read < end else None
             parts.append(part)
@@ -1530,17 +1612,18 @@ def loss_reasons(path, *, max_sheets: int, max_rows: int, max_cols: int,
     needs runs in the worker, which answers only the codes, so no openpyxl runs in this
     process for it. Raises what `read_workbook` raises."""
     _import_openpyxl()
-    read = _package_reader(path, max_bytes)
     limits = {"max_sheets": int(max_sheets), "max_rows": int(max_rows),
               "max_cols": int(max_cols)}
     from vaf.core import workbook_pool
-    if not workbook_pool.isolated():
-        data = read()
-        names = _checked_package(data, "read", max_unpacked_bytes, max_cells)
-        wb = _load_workbook(_import_openpyxl(), data, "read", names)
-        try:
-            return _html_loss_reasons(wb, **limits)
-        finally:
-            wb.close()
-    return workbook_pool.loss_reasons(read, limits, max_unpacked_bytes=max_unpacked_bytes,
-                                      max_cells=max_cells, queue_key=queue_key)
+    with _package_reader(path, max_bytes) as package:
+        if not workbook_pool.isolated():
+            data = package()
+            names = _checked_package(data, "read", max_unpacked_bytes, max_cells)
+            wb = _load_workbook(_import_openpyxl(), data, "read", names)
+            try:
+                return _html_loss_reasons(wb, **limits)
+            finally:
+                wb.close()
+        return workbook_pool.loss_reasons(package, limits,
+                                          max_unpacked_bytes=max_unpacked_bytes,
+                                          max_cells=max_cells, queue_key=queue_key)

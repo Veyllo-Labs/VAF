@@ -1097,7 +1097,11 @@ worksheets, sharing the budget so small sheets come out whole. A workbook over `
 note saying so. `locale` is as in `read_workbook`; VAF's own readers pass `"en"` because
 their reader is the model (see
 [EXCEL_WORKBOOK.md](documents/EXCEL_WORKBOOK.md#text-for-a-model-workbook_text)). An unknown
-sheet raises `KeyError`; everything else is what `read_workbook` raises.
+sheet raises `KeyError`, whose message names the workbook's sheets; everything else is
+what `read_workbook` raises. The continuation is text: to page by program, pass a hint you
+can find again (`more_hint="NEXT {row}"`) and read the row from it. There is no column
+window: columns past the 200th are named as not shown and are reached with
+`read_workbook(first_col=...)`.
 
 To work with the openpyxl workbook itself, open it with `vaf.open_workbook`:
 
@@ -1152,7 +1156,9 @@ What you get back per call:
 - `open_workbook(mode="stream")` returns a `vaf.WorkbookStream` (the live parser cannot
   cross a process): `sheetnames`, `wb[name]` with `title`, `max_row`, `max_column` and
   `iter_rows(min_row=None, max_row=None, min_col=None, max_col=None, values_only=True)`,
-  and `close()` (also a `with` block). Rows come in batches of at most 1,000 and are the
+  `sheet_meta` (`{"kinds": [...], "states": [...], "active": n}`: each sheet's kind and
+  state in workbook order and the active sheet's index; a chartsheet's `max_row` and
+  `max_column` are None) and `close()` (also a `with` block). Rows come in batches of at most 1,000 and are the
   values openpyxl gives, of the same types; `values_only=False` raises `ValueError`. It
   holds a worker and one admission until you close it (a finalizer closes a dropped one),
   and a worker that waits a whole `workbook_worker_timeout_s` for your next request ends
@@ -1184,9 +1190,11 @@ the load waits for in the `workbook` queue (`vaf.resource_queue`, see "Sharing a
 resource fairly"). Workers run side by side as free memory allows; at capacity a caller
 waits in fair order across keys, and after 15 s it gets `vaf.QueueBusy` ("workbook is busy:
 no free slot after waiting ..., try again shortly"); when 12 already wait, or 3 of this
-person's do, it gets it at once. The file is read only once the load is admitted, so a
-waiting or refused call holds no copy of it; its size and a missing path are checked
-before it waits, and answered at once. No key is the local admin's bucket, so a lane that serves
+person's do, it gets it at once. The file is opened before the call waits and read only
+once the load is admitted, so a waiting or refused call holds no copy of it, and the file
+read is the one opened, whatever is swapped in under its folder meanwhile. A missing path,
+a link as the last component, a pipe or a device and a file over `max_bytes` are answered
+at once, without a wait. No key is the local admin's bucket, so a lane that serves
 many people must pass each one's scope. Fairness is among those waiting: one person may hold
 every running slot. A slot is held for the worker's whole life and more: its start (bounded by the timeout of its own), each request (each bounded by the timeout, 60 s), and for `read` and `edit` the load repeated in the VAF process afterwards, which no timeout bounds. A stream holds its slot until it is closed, each request bounded by the timeout and its worker by four times that in CPU, so a caller that keeps asking keeps the slot longer than one timeout. Do not register a queue named `workbook`
 yourself.
@@ -3821,7 +3829,8 @@ Stable public surface (safe to build on):
   overview of every visible worksheet with no `sheet`, `first_row` 1 and no `last_row`, the
   continuation line built from `more_hint` with its first `{sheet}` and `{row}`, at least
   one row per page when the sheet has one, the streamed fallback over `max_cells`, and
-  `KeyError` for an unknown sheet. The exact wording of the header and notes is not.
+  `KeyError` for an unknown sheet. The exact wording of the header, the notes and the
+  `KeyError` message is not.
 - `vaf.install_thread_excepthook()` - route uncaught background-thread
   exceptions into `crash_<date>.log` (see "Background-thread crashes" above).
   The promise: chains the previously installed hook, idempotent, never raises,

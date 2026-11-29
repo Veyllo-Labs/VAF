@@ -1250,7 +1250,7 @@ def _run_bot():
     )
 
     # Supported document extensions for text extraction (PDF, Word, Excel, PowerPoint, text)
-    _DOCUMENT_EXTS = (".pdf", ".docx", ".xlsx", ".pptx", ".xls", ".txt", ".md", ".csv", ".json", ".xml")
+    _DOCUMENT_EXTS = (".pdf", ".docx", ".xlsx", ".xlsm", ".pptx", ".xls", ".txt", ".md", ".csv", ".json", ".xml")
 
     async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handle incoming documents (PDF, DOCX, etc.): download, extract text, pass to agent as context."""

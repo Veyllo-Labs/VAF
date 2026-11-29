@@ -79,6 +79,29 @@ def _is_destruction_request(task: str) -> bool:
     return False
 
 
+_SHEET_ARG = re.compile(r'\bsheet\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s,;"]+))')
+_LINE_ARG = re.compile(r"\b(start_line|end_line)\s*=\s*(\d{1,7})\b")
+
+
+def _sheet_window(task: str) -> dict:
+    """``sheet``, ``start_line`` and ``end_line`` as a task names them, the way a workbook
+    read's continuation prints them (``sheet="Invoices", start_line=119``): forwarded to the
+    Excel reader, which reads the overview without them. A quoted name is a JSON string."""
+    found: dict = {}
+    match = _SHEET_ARG.search(task)
+    if match:
+        if match.group(1) is not None:
+            try:
+                found["sheet"] = json.loads('"' + match.group(1) + '"')
+            except ValueError:
+                found["sheet"] = match.group(1)
+        else:
+            found["sheet"] = match.group(2)
+    for name, number in _LINE_ARG.findall(task):
+        found[name] = int(number)
+    return found
+
+
 class LibrarianTool(BaseTool):
     """
     Smart Librarian that handles file/info retrieval tasks.
@@ -983,7 +1006,8 @@ Remove duplicates and ensure smooth flow.
                         _first = _last = int(m.group(1))
                 return self._read_file(file_path, enable_chunking=True,
                                        first_page=_first, last_page=_last,
-                                       queue_key=getattr(caller, "user_scope_id", None))
+                                       queue_key=getattr(caller, "user_scope_id", None),
+                                       **_sheet_window(task))
             # Pattern matched but no path could be extracted — inject hint for LLM path
             self._read_hint_for_llm = (
                 f"\n\n[LIBRARIAN_HINT: The task appears to be a file-read request but no "
@@ -1547,7 +1571,9 @@ Remove duplicates and ensure smooth flow.
 
     def _read_file(self, file_path: Path, enable_chunking: bool = True,
                    first_page: Optional[int] = None,
-                   last_page: Optional[int] = None, queue_key=None) -> str:
+                   last_page: Optional[int] = None, queue_key=None,
+                   sheet: Optional[str] = None, start_line: Optional[int] = None,
+                   end_line: Optional[int] = None) -> str:
         """Read file contents - supports text, PDF, Word, Excel, PowerPoint.
 
         Args:
@@ -1559,6 +1585,8 @@ Remove duplicates and ensure smooth flow.
                 100-120 of an 85 MB PDF" must extract that slice, not preview.
             queue_key: Excel only - the caller's scope, the person the workbook's
                 load waits for in the shared workbook queue.
+            sheet/start_line/end_line: Excel only - one sheet and its rows, as
+                read_file takes them; without them the overview of every sheet.
         """
         safe, res = is_safe_path(str(file_path), read_only=True)
         if not safe:
@@ -1738,7 +1766,9 @@ Remove duplicates and ensure smooth flow.
                     # reasons at read_file's Excel branch (the reader is the model; the
                     # header states the separators and every date carries its ISO value).
                     text = workbook_text(
-                        file_path, max_chars=12_000, locale="en",
+                        file_path, sheet=sheet or None, first_row=int(start_line or 1),
+                        last_row=int(end_line) if end_line is not None else None,
+                        max_chars=12_000, locale="en",
                         more_hint="Continue with read_file on this file: sheet={sheet}, "
                                   "start_line={row}.",
                         queue_key=queue_key)

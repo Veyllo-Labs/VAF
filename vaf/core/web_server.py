@@ -11132,8 +11132,10 @@ async def process_uploaded_files(files: list) -> str:
                 from vaf.tools.librarian import LibrarianTool
                 librarian = LibrarianTool()
                 
-                # Read file using Librarian's _read_file method
-                content = librarian._read_file(Path(temp_path), enable_chunking=True)
+                # In a thread, as the sidebar lane below does: a read (a workbook's queue
+                # wait and its worker, a PDF's parse) must not stall the event loop that
+                # serves every other user's stream.
+                content = await asyncio.to_thread(librarian._read_file, Path(temp_path), True)
                 
                 # Format like CLI does: --- FILE: name ---\nCONTENTS\n----------------
                 formatted = (f"\n\n--- FILE: {filename} ---\n{content}"

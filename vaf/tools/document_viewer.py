@@ -130,7 +130,7 @@ Pass the full file path. The document appears in the right-hand Document Viewer 
 
         try:
             librarian = LibrarianTool()
-            content = librarian._read_file(path, enable_chunking=True)
+            content = librarian._read_file(path, enable_chunking=True, queue_key=user_scope_id)
         except Exception as e:
             return f"Error: Could not read file: {e}"
 

@@ -183,7 +183,7 @@ async def _handle_discord_document(message, attachment, session_id, caption, ext
     from pathlib import Path as _Path
     file_name = getattr(attachment, "filename", "") or "document"
     ext = _os.path.splitext(file_name.lower())[1]
-    _DOC_EXTS = (".pdf", ".docx", ".xlsx", ".pptx", ".xls", ".txt", ".md", ".csv", ".json", ".xml")
+    _DOC_EXTS = (".pdf", ".docx", ".xlsx", ".xlsm", ".pptx", ".xls", ".txt", ".md", ".csv", ".json", ".xml")
     if ext not in _DOC_EXTS:
         return False
     try:

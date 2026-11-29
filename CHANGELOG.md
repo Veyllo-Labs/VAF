@@ -34,11 +34,14 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 ### Changed
 
 - **The agent reads Excel workbooks as Excel shows them**: `read_file`, the librarian and
-  every chat upload now read all sheets (not the first three), show numbers, dates and
-  percentages with their formats (`1,798.25 €`, not `1798.25`), show each formula next to
-  its value, and page through large sheets with `sheet` and `start_line` instead of
-  stopping at 50 rows. `.xlsm` files are read as workbooks. Embedders get the same text
-  from `vaf.workbook_text`.
+  every chat upload now show every visible sheet (up to 20 at once, not the first three;
+  hidden and further sheets are listed and read by name with `sheet`), show numbers, dates
+  and percentages with their formats (`1,798.25 €`, not `1798.25`), show each formula next
+  to its value, and page through large sheets with `sheet` and `start_line` instead of
+  stopping at 50 rows. A workbook of more than 500,000 cells is still read, its values
+  without their formats and its formulas not shown. `.xlsm` files are read as workbooks,
+  also when sent through Telegram or Discord. Embedders get the same text from
+  `vaf.workbook_text`.
 
 ### Fixed
 

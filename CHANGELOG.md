@@ -21,6 +21,14 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   the language you pass as `locale=` (`1.798,25 €` in German) for VAF's seven interface
   languages, and in English without it; a locale named in the format itself wins. A
   workbook that cannot be opened says why with a stable `reason` code.
+- **Excel viewer**: workbooks open in an Excel-like viewer next to the chat, with fills,
+  bold and italic text, number formats such as `1,798.25 €` (in your interface language:
+  `1.798,25 €` in German), column widths, merged cells, frozen header rows, row and column
+  headers, sheet tabs, a formula bar, full screen and a download button. A workbook the
+  agent creates opens there from its green chat chip (the arrow beside it still downloads
+  it at once) and reloads when the agent changes it; a workbook you attach or open from the
+  workspace shows the same table instead of a PDF preview. Large sheets are shown 250 rows
+  at a time, with the frozen header rows kept on top.
 
 ### Fixed
 

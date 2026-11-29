@@ -897,7 +897,7 @@ The Code Viewer is a Monaco-based (VS Code engine) code editor in the right pane
 
 **Agent context:** While the Code Viewer is open, the full file content (up to 30 000 chars) is sent with every chat message via `codeViewerFile`. The backend stores it in `session.runtime_state["code_viewer_file"]` and the headless runner injects it into `effective_input` as a numbered-line block (`--- CURRENTLY OPEN IN CODE VIEWER: <name> ---`) before calling the agent. This means the file content is never stored in the message history (avoiding raw-text bleed into the chat UI on reload). Content comes from the already-loaded viewer state, so it works for both server-path files and browser-dragged files. A small chip (filename + line count) appears on the sent user message to indicate which file was attached.
 
-**File routing:** `.html`/`.htm` files created by the agent open in the **HTML Viewer** (see §7a below). Other code files open in the Code Viewer. Documents open in the Document Editor. **Image files** (`png/jpg/jpeg/gif/webp/svg/bmp/ico`) open in the dedicated **Image Viewer** (`web/components/ImageViewer.tsx`, green chip) - a single-image panel with the same docked-window geometry as the Document Viewer. Images are **not** synced as sidebar documents and are skipped by the attachment RAG indexer (`vaf/memory/attachment_rag.py`), so opening an image never tries to text-index it as a document.
+**File routing:** `.html`/`.htm` files created by the agent open in the **HTML Viewer** (see §7a below). Excel workbooks (`.xlsx`, `.xlsm`) open in the **Spreadsheet Viewer** (§7b). Other code files open in the Code Viewer. Documents open in the Document Editor. **Image files** (`png/jpg/jpeg/gif/webp/svg/bmp/ico`) open in the dedicated **Image Viewer** (`web/components/ImageViewer.tsx`, green chip) - a single-image panel with the same docked-window geometry as the Document Viewer. Images are **not** synced as sidebar documents and are skipped by the attachment RAG indexer (`vaf/memory/attachment_rag.py`), so opening an image never tries to text-index it as a document.
 
 **Markdown preview:** a `.md`/`.mdx` file shows its rendered preview first. A picture in it shows only when it is a file on this VAF (`/api/file`, or a sandbox or host path, which goes there); a picture from anywhere else shows as a link with a picture icon (see Images in Markdown under Security).
 
@@ -963,6 +963,62 @@ the strip shares the chips' lifetime.
 - **Download button**: saves the file locally as `text/html`.
 - Loads file content via `/api/file?path=…` if only a path is given (no pre-loaded content).
 
+### 7b. Spreadsheet Viewer
+
+An Excel workbook (`.xlsx`, `.xlsm`) shows the way Excel shows it, read-only, in the right-hand
+panel next to the chat (`web/components/SpreadsheetViewer.tsx`; the model, the route and the
+CSS mapping are in [EXCEL_WORKBOOK.md](../documents/EXCEL_WORKBOOK.md#the-viewer-in-the-web-ui)).
+
+**Where it opens.**
+- A workbook the agent writes gets a **green chip** in the chat. A click opens the viewer; the
+  arrow beside the name downloads the file at once, as every binary chip does.
+- The agent's `document_editor` tool on a workbook (`document_ready`) opens the viewer, not the
+  Document Editor: the editor would write back only text cells. The tool says so in its result
+  ("... in the spreadsheet viewer (read-only)").
+- A workbook attached with the paperclip, opened from the workspace window or pushed by the
+  `document_viewer` tool shows the same grid inside the Document Viewer (see Attached
+  workbooks under section 8).
+- The dock shows one viewer at a time, in the order image, HTML, code, spreadsheet, Document
+  Viewer, Document Editor, agent window: a newer image, HTML or code view wins and closing it
+  shows the workbook again; new attachments put the Document Viewer in front.
+
+**What it shows.**
+- A dark header like the HTML Viewer's: the file name, an `XLSX` or `XLSM` badge, **Download**
+  (the page's one binary download lane: the desktop window's Save dialog, otherwise the
+  browser's download), **Full screen** and **Close**.
+- The formula bar: the selected cell's reference and its formula, or its value as Excel shows
+  it there (`1798.25` for a cell that reads `1,798.25 €`).
+- The grid: column letters and row numbers, column widths and row heights from the file,
+  fills, fonts, borders, alignment, merged cells, frozen rows and columns that stay put while
+  the grid scrolls, gridlines (or none when the sheet hides them), numbers too wide for their
+  column as `####`. A click selects a cell, the arrow keys move the selection, and a web or
+  mail link in a cell opens in a new tab.
+- Below the grid, when it applies: the paging line ("Rows 251 to 500 of 20,000", Previous,
+  Next) and one note per thing the viewer does not draw (charts, pictures, shapes, macros,
+  conditional formatting and the rest).
+- The sheet tabs at the bottom: the visible sheets, the active one white with green text, a
+  sheet's own tab colour as a strip. A hidden sheet gets no tab.
+
+**Numbers in your language.** The viewer sends the interface language with every request, and
+the server renders numbers and dates in it (`1.798,25 €` in German); a language named in the
+number format itself wins.
+
+**When the agent changes the workbook** (`file_created` for the path on screen), the viewer
+loads it again.
+
+**Full screen** puts the same viewer over the whole window; Escape or the button leaves it
+(the shared Escape ladder, level 60). Below `lg` the button is hidden: the panel is already a
+full-screen sheet there (see [MOBILE_UI.md](MOBILE_UI.md)).
+
+**Errors** are worded by the route's code in the interface language: the reader is busy or
+cannot start, Excel support is not installed, not a valid Excel file, an Excel 97-2003 file,
+password-protected, too large, the sheet is gone, no access, not found. Try again and Download
+stay offered.
+
+**Theme.** The formula bar, the grid and the tabs are paper (`vaf-doc-paper`) and stay light in
+dark mode; the cell colours are the file's own. The header is dark in both themes, like the
+HTML Viewer's.
+
 ### 8. Document Editor
 
 The Document Editor is a rich-text editor in the right panel (dock or overlay). It supports opening files (HTML, DOCX, etc.), editing, and exporting.
@@ -980,6 +1036,8 @@ See also: [DOCUMENT_EDITOR_NATIVE_DOCX.md](../documents/DOCUMENT_EDITOR_NATIVE_D
 
 **A save never overwrites silently** (`vaf/core/file_revision.py`, `web/lib/editorFile.ts`). The three load routes (`/api/file`, `/api/file/as-html`, `/api/file/docx-model`) name the file's revision (`X-VAF-Revision`, the SHA-256 of its bytes), and every save names the revision it was edited from (`base_revision`). A file that changed meanwhile - the agent wrote it, another tab saved it, another program touched it - is not written: the route answers 409 with the current revision, the draft stays, and the banner over the editor offers **Reload** (discard the draft), **Keep mine as a copy** and **Overwrite**. The Code Viewer's live refresh notices such a change under unsaved edits at once. When the agent rewrites a file the editor holds UNSAVED changes to, the draft is kept and the banner says so (**Reload** / **Keep mine**); without unsaved changes the editor simply loads the new file. A save counts as saved only what it carried: text typed while the request was out stays unsaved (all three editors compare what they hold now with what they sent), so an agent rewrite that follows does not replace it. A save keeps the file's mode and is written atomically.
 
+**Workbooks do not open here any more.** Every lane that opened an `.xlsx` in the Document Editor (`document_ready` from the `document_editor` tool and from workflows) now opens the read-only Spreadsheet Viewer (section 7b). The editor's table path for workbooks (`/api/file/as-html`, `/api/file/save-xlsx`) stays in the code until the grid editor replaces it, and no web lane reaches it.
+
 **An office file is never overwritten with less than it had.** The editor writes back only what it shows: an Excel sheet as text cells (up to 10 sheets, 500 rows, 30 columns), a deck as plain text boxes, a Word document as its native model. When opening shows that a save would lose something - formulas, numbers and dates (they would become text), merged cells, pictures or charts, formatting, sheet names, shapes, the slide layout, rows or slides past the limit, Word content the model cannot hold, comments or tracked changes (`_office_loss_report` in `web_server.py`, `X-VAF-Loss`) - the banner says what, and the first save goes to ONE copy beside it, `<name> (bearbeitet).<ext>`. When the workbook reader cannot answer that question right now (its queue is busy or its worker cannot start), the routes answer 503 with a code (`reader_busy`, or `reader_unavailable` when the reader cannot start) and the editor words it in the person's language: opening shows that sentence instead of the document; a save writes nothing, neither the file nor a copy, and the reason shows as a notice above the editor, which stays as it was, with **Save again**. Any failed save shows that way, after the notices about the file itself (changed on disk, the agent opened another file), and a successful load clears it. The editor's error view never reloads the file over unsaved changes: with a draft its button reads **Back to my changes**, a line says the file was not reloaded, and it returns to the draft, whose sheet is written into the new frame. The editor, and with it the agent's view of the document, works on in that copy, which holds nothing the editor cannot write again, so later saves go into it and no second copy appears. Opening the original again while the copy exists offers **Open copy** (`X-VAF-Edit-Copy`), and a save of the original never replaces the copy. When the agent opens ANOTHER file while the draft has unsaved changes, the draft stays and the banner names the new file with **Keep mine** and **Discard and open** (`pendingFile` in the page's editor state), instead of replacing the draft without a word. The old HTML-to-Word save route is gone; a `.docx` always opens in the native editor.
 
 **Agent context:** When the editor is open, its plain-text content is sent with each chat message. The backend prepends it as `--- CURRENT DOCUMENT (Editor): <title> ---` so the agent sees the current document. For native DOCX sessions this plain text is derived from the native document model, not from browser HTML. You can select text in the editor (e.g. placeholders); the selection is added as a chip and sent with the message. The agent can replace that range via the `replace_editor_selection` tool when a marked region exists. Without a manual marking, the agent can still rewrite a specific sentence or paragraph from the open editor document via `replace_editor_text`, which targets an exact snippet from the current editor content.  
@@ -987,6 +1045,8 @@ For Document Viewer attachments (paperclip), the backend uses a **session-scoped
 If you want durable long-term memory from current attachments, use `learn_attached_knowledge` (requires explicit confirmation).
 
 **Indexing-status indicator:** while an attachment is being indexed into the retrieval lane, the Document Viewer header status reflects it - an amber pulsing dot with "Indexing…" during indexing, green "Ready" when ready, red "Error" on error (driven by `attachment_indexing` / `attachment_indexed` / `attachment_index_error` WebSocket events). These three labels are English in every language: the viewer has no translations of its own yet. When `learn_attached_knowledge` learns a document, the viewer slowly walks through all pages (~2s per page) until learning finishes, so the long-running operation is visibly in progress.
+
+**Attached workbooks:** a workbook (`.xlsx`, `.xlsm`) attached with the paperclip, opened from the workspace window or pushed by the `document_viewer` tool is not converted to a preview any more when the server has its file: the upload is saved in the chat's attachments folder, `sidebar_documents_set` carries that `path`, and the Document Viewer draws the workbook from it with the spreadsheet grid of section 7b (a toolbar with the badge, Download and Full screen in place of the dark header; the card shows the name). A chat reload keeps it (`sidebar_documents_restored` carries the `path` too). Without a saved file (no chat yet, or saving failed) the old preview below stays its only view. The agent keeps seeing the workbook's text, as before. An attachment is a copy: a later change of the original by the agent shows when the file is opened again, while the chip of a workbook the agent wrote shows the file itself and reloads.
 
 **Preview place:** an Office document's preview waits its turn for the converter (the `gotenberg` queue, [DOCKER_SERVICES.md](../setup/DOCKER_SERVICES.md)). When it waits longer than half a second, the same header slot shows its place instead of the index label, with an amber dot and no animation: "Waiting for the preview: place 2, about 1 s" (`docPreviewWaiting`), or "Waiting for the preview: place 2" (`docPreviewWaitingNoEta`) until the queue can estimate (driven by `document_preview_wait`). The place is kept per chat and shown for the chat on screen: the server sends it only when it changes, so a chat switched away from and back to still shows it, and it goes on the grant, on busy and when that chat's documents arrive. When the queue turns the preview away, a neutral toast (the `notice` variant of the page's toast, not the red error style: the document opens fine) says "The preview is busy right now, so report.docx is shown in a simpler layout." (`docPreviewBusy`, from `document_preview_busy`, only in the chat on screen) and the document opens in the simpler layout: DOCX through mammoth, XLSX and PPTX as HTML, ODT, ODS and ODP as their extracted text.
 

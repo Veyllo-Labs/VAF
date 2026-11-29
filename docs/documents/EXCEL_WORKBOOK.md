@@ -611,7 +611,108 @@ guessed; filling these is recalculation's job.
 (see "Isolation"): pass the person's scope as `queue_key` to `read_workbook` and
 `open_workbook`, and a load that is not admitted within 15 s raises `vaf.QueueBusy`, which
 a route answers as busy. A route must not register a queue of its own under that name: a
-second registration with other numbers is a `ValueError`.
+second registration with other numbers is a `ValueError`. The spreadsheet viewer's route,
+`GET /api/file/xlsx-model`, does exactly this (next section).
+
+## The viewer in the web UI
+
+The spreadsheet viewer (`web/components/SpreadsheetViewer.tsx`, its pure half
+`web/lib/workbookGrid.ts`) shows a workbook the way Excel does, read-only: sheet tabs, a
+formula bar, fills, fonts, number formats, column widths, merged cells, frozen panes, row
+and column headers, a download button and full screen. Where it opens and how it looks is
+in [WEB_UI.md](../web-ui/WEB_UI.md), section 7b; this section is its contract with the model.
+
+**The route.** `GET /api/file/xlsx-model?path=...&sheet=...&first_row=...&locale=...`
+(`vaf/core/web_server.py`):
+
+1. `_allowed_file_path(path, request)`, the one decision every file route asks (served
+   roots, then the account's jail, then existence);
+2. `.xlsx` or `.xlsm` only, otherwise 400;
+3. in a worker thread, `read_workbook(target, sheet=..., first_row=..., max_rows=250,
+   max_cols=100, locale=..., queue_key=<the caller's scope>)`, so the load waits in the
+   `workbook` queue as that person and runs in the workbook worker;
+4. the model's `to_dict()` with `Cache-Control: no-store` (the agent can rewrite the file
+   while it is on screen) and `X-VAF-Page-Rows: 250`, the page size, so the viewer keeps
+   no copy of it.
+
+`sheet` is an index from 0 (none: the active sheet), `first_row` 1 to 1,048,576, and
+`locale` the interface language (`de`, `de-DE`); any other text is refused by the query's
+validation. The page is the server's: 250 rows by 100 columns, inside the model's
+`WINDOW_MAX_CELLS` (50,000), so a page is never clipped by the cell cap, and it always
+starts in column A, so frozen columns are always on it. Why 250, measured in a production
+build in headless Chromium on four cores at the lowest priority: the browser drew a dense
+page of 500 by 100 numbers (50,000 cells, 8.2 MB of JSON) 2.2 to 2.5 s after it arrived,
+over the 2 s a page may take; 250 by 100 took 1.4 to 1.7 s, a page of 3,000 cells 0.2 s
+and the 59-row screenshot workbook (17 KB of JSON) 0.09 s. Two changes brought the dense page down from 7.9 s first:
+the style every cell shares is one rule in `globals.css` instead of an inline style per
+cell, and whether a number fits its column is decided from the text metrics before layout
+instead of by measuring the laid-out cells, which made the page lay itself out twice.
+
+**Refusals**, as `{"detail": {"code", "message"}}`, the words through `describe_error`
+(no folder ever):
+
+| Raised | Status | `code` |
+|---|---|---|
+| `vaf.QueueBusy` | 503 | `reader_busy` |
+| `ReaderUnavailable` | 503 | `reader_unavailable` |
+| `ImportError` (no `vaf[docs]`) | 503 | `not_installed` |
+| `OfficeFileUnreadable` | 422 | its `reason`: `invalid`, `xls`, `encrypted`, `too_large`, `too_many_cells` |
+| `KeyError` (no such sheet) | 404 | `no_sheet` |
+| anything else | 500 | `error` |
+
+The two reader codes are the ones the document editor's routes answer; the viewer words
+every code in the reader's language (`spreadsheet.*` in `web/messages/*.json`), never by
+the English message.
+
+**Paging.** A sheet longer than a page shows "Rows 251 to 500 of 20,000" with Previous
+and Next. The rows a sheet freezes stay on top of every page: the viewer keeps the frozen
+rows of a sheet's first page, with that page's styles (each page's style list is its own),
+and draws them above the page it shows.
+
+**Styles to CSS** (`cellCss`): bold, italic, single and double underline, strike, the size
+in points times 96/72 (11 pt when none), the font name with only letters, digits, space,
+`_` and `-` kept, then `Calibri, Carlito, Arial, sans-serif`; `display_color` (from a
+`[Red]` section) over the font colour; the fill; the effective horizontal alignment;
+`bottom` when the vertical one is not set; wrap; 9 px per indent level; the four borders
+(`thin` 1 px solid, `hair` 1 px dotted, `medium` 2 px, `thick` 3 px, `dashed`, `dotted`,
+`double` 3 px, the dash-dot styles as dashed at their weight, an empty colour black). Every
+colour reaches CSS only as `#RRGGBB`, and only in `color`, `backgroundColor` and the border
+colours. Gridlines are drawn as a 1 px inset line, not as a border, so a border in the
+file always wins over them, and a filled cell hides them, as in Excel. A text that does not
+wrap runs into the empty cells to its right; a merge shows its top-left cell over its
+visible part, with the borders of its right and bottom edge. A merge is clipped to the
+page before anything iterates it, so a merge over the whole sheet costs the page's cells
+(201 of them: 28 to 31 ms); overlapping merges in a damaged file never throw, the first
+wins. A hyperlink is a link only for `http`, `https` and `mailto` (`safeHref`, read with the
+parser the browser applies to `href`); everything else, a place in the workbook included,
+shows as text.
+
+**Seeded fuzz** (`tests/test_spreadsheet_viewer_web.py`, `VAF_FUZZ_DRAWS` for more): the
+layout over drawn pages, hidden lines and merges (every visible cell drawn exactly once, no
+span past the page; 20,000 draws), the CSS mapping over drawn colours and font names
+(100,000 draws) and `safeHref` over drawn schemes with mixed case, controls, tabs and
+look-alikes (200,000 draws). One mismatch was found and fixed: a later merge that overlapped
+only an earlier merge's top-left cell was accepted.
+
+**Named boundaries of the viewer:**
+
+- no virtualisation: a page is one table of up to 25,000 cells;
+- each page reads the workbook again (a page of a 200,000-cell workbook takes 1.6 to 1.8 s
+  to load); there is no API that reads several windows from one load;
+- columns after `CV` (100) are not shown; a line under the grid says so and points to the
+  download;
+- a number or date wider than its column shows `####`, as in Excel; whether it fits is
+  decided from the browser's text metrics in the cell's own font, before layout (marking
+  the laid-out cells made a dense page lay itself out twice), not by Excel's own rules for
+  when a number is shortened first;
+- right-aligned and centred text does not run into neighbouring cells;
+- a link to a place in the workbook (`#Sheet!A1`) is text, not a jump;
+- conditional formatting, pictures, charts, shapes and form controls are not drawn; a note
+  under the grid says which of them the workbook holds (one per warning code);
+- a merged cell that crosses the edge of the frozen rows or columns does not stay on top;
+- fonts other than Calibri fall back to Carlito and Arial when the machine lacks them, so
+  text inside a cell can be a little wider or narrower than in Excel; the column widths
+  are exact.
 
 ## The display text: `vaf/core/excel_numfmt.py`
 
@@ -636,8 +737,8 @@ back as `str(value)`. It is not on the facade: every consumer gets the display t
   was used. So every lane that shows a workbook to a person must pass that person's
   language: the viewer the user's interface language, the agent's spreadsheet tool and the
   upgraded file reader the session's. A lane that forgets it shows a German reader
-  `1,798.25 €`. No lane passes one yet: today's `read_file`, librarian and document view do
-  not use the model.
+  `1,798.25 €`. The spreadsheet viewer passes the interface language (see "The viewer in
+  the web UI"); today's `read_file`, librarian and document view do not use the model.
 - The locales are VAF's seven interface languages: de, en, ja, ko, th, tr and zh. Each
   brings its decimal and group separators, its date separator (an unquoted `/` in a date
   code), long and short month and day names, AM/PM words and its codes for ids 14 to 22

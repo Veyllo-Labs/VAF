@@ -168,7 +168,9 @@ These deliberately keep their light appearance:
   Do NOT try to protect such a surface by overriding individual utilities: the swap folds
   text and surfaces in OPPOSITE directions, so restoring only the background leaves the text
   folded light on white, i.e. unreadable. Pinned by
-  `tests/test_dark_mode_protected_surfaces.py`.
+  `tests/test_dark_mode_protected_surfaces.py`. The spreadsheet viewer's paper (formula bar,
+  grid, sheet tabs) carries it too; its cells draw the workbook's own colours, and its dark
+  header stays dark in both themes, like the HTML Viewer's.
 - Monaco editor (uses its own `vs-dark` theme).
 - User-content iframes and screenshots.
 - Modal scrims (`bg-black/NN`).

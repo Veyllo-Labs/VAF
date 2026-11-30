@@ -16,7 +16,7 @@ where the result goes, the revision-safe write and the chat's file chip.
   ``attachments/``, a room's shared folder) is never written: the result goes to
   ``<stem> (bearbeitet)<ext>`` in the workspace (`vaf.core.file_revision.workspace_copy_path`),
   the copy the grid editor's save of an attachment also writes
-  (`vaf.core.session.chat_attachment_workspace`), so the lanes converge on one copy.
+  (`vaf.core.session.is_chat_attachment`), so the lanes converge on one copy.
 - An own file whose save would lose content openpyxl cannot write (shapes, slicers,
   threaded comments, measured) goes to that copy beside it instead, as the editor's lossy
   save does.
@@ -323,11 +323,12 @@ class EditSpreadsheetTool(BaseTool):
             if not source.parent.is_dir():
                 return (f"Error: the folder for {_quoted(path)} does not exist; pass a bare "
                         "file name for this chat's workspace or an existing folder.")
-        # An attachment is never the agent's own, wherever it lies: the copy rule is the one
-        # the grid editor's save follows (vaf/core/session.py `chat_attachment_workspace`).
-        from vaf.core.session import chat_attachment_workspace
-        own = exists and _under(real, real_workspace) \
-            and chat_attachment_workspace(real, session_id, user_scope_id=scope) is None
+        # An attachment is never the agent's own, wherever it lies and whether or not this
+        # call knows its chat (a workflow step, a sub-agent and an automation run without
+        # one): the rule the grid editor's save follows (vaf/core/session.py).
+        from vaf.core.session import is_chat_attachment, path_in_folder
+        own = exists and path_in_folder(real, real_workspace) \
+            and not is_chat_attachment(real, user_scope_id=scope)
         if not exists:
             dest, base, mode = source, None, "new"
         elif own:
@@ -475,13 +476,6 @@ class EditSpreadsheetTool(BaseTool):
         if readback:
             parts += ["", readback]
         return "\n".join(parts)
-
-
-def _under(path: Path, folder: Path) -> bool:
-    """Whether ``path`` lies in ``folder``, decided by the folders themselves
-    (`vaf.core.session.path_in_folder`, the rule the chat attachment check uses too)."""
-    from vaf.core.session import path_in_folder
-    return path_in_folder(path, folder)
 
 
 def _shown(path: Path, *workspaces: Path) -> str:

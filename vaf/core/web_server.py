@@ -4613,7 +4613,7 @@ def _reader_unavailable_detail(error) -> dict:
     return {"code": "reader_unavailable", "message": READER_UNAVAILABLE_DETAIL}
 
 
-def _office_loss_report(target, queue_key=None) -> list:
+def _office_loss_report(target) -> list:
     """What saving this office file from the editor would LOSE, as reason codes; [] when
     nothing. The editor shows a deck as HTML and a document as its native model, and writes
     back only what it shows, so a deck with anything but plain text boxes, or a document
@@ -4622,12 +4622,9 @@ def _office_loss_report(target, queue_key=None) -> list:
     file that cannot be read counts as lossy - the safe answer. What the editor wrote itself
     has no reasons, so the copy is saved in place from then on. A workbook is not asked
     here: its save measures what it loses on the save itself (`WorkbookEdit.lost`) and
-    passes it as ``lossy`` to `_save_editor_file`. A busy workbook queue (`vaf.QueueBusy`)
-    or a reader that cannot start (`ReaderUnavailable`) is raised, not counted: it says
-    nothing about the file. ``queue_key`` is kept for callers that pass it."""
+    passes it as ``lossy`` to `_save_editor_file`."""
     suf = target.suffix.lower()
     reasons: list = []
-    unavailable = _reader_unavailable()
     try:
         if suf == ".pptx":
             from pptx.enum.shapes import MSO_SHAPE_TYPE
@@ -4654,10 +4651,6 @@ def _office_loss_report(target, queue_key=None) -> list:
                 body = z.read("word/document.xml") if "word/document.xml" in names else b""
                 if b"<w:ins " in body or b"<w:del " in body:
                     reasons.append("tracked_changes")
-    except unavailable:
-        # Says nothing about the file: the reader is busy or could not start. The caller
-        # answers "try again", it does not count the file as lossy or unreadable.
-        raise
     except Exception:
         return ["unreadable"]
     return sorted(set(reasons))
@@ -4672,7 +4665,7 @@ EDIT_COPY_HEADER = "X-VAF-Edit-Copy"
 _REVISION_MAX_BYTES = 20 * 1024 * 1024
 
 
-def _editor_headers(target, *, office: bool = False, queue_key=None) -> dict:
+def _editor_headers(target, *, office: bool = False) -> dict:
     """Revision first, content after: if the file changes in between, the editor holds newer
     content than its revision, and its save is refused rather than overwriting anything."""
     from urllib.parse import quote
@@ -4687,7 +4680,7 @@ def _editor_headers(target, *, office: bool = False, queue_key=None) -> dict:
     except OSError:
         return headers
     if office:
-        reasons = _office_loss_report(target, queue_key=queue_key)
+        reasons = _office_loss_report(target)
         if reasons:
             headers[LOSS_HEADER] = json.dumps(reasons)
             copy = edit_copy_path(target)
@@ -4705,12 +4698,11 @@ async def get_file_as_html(request: Request, path: str = Query(..., description=
     suf = target.suffix.lower()
     if suf not in (".docx", ".pptx"):
         raise HTTPException(status_code=400, detail="Only .docx and .pptx can be converted to HTML here")
-    key = _request_scope(request)
 
     def _convert():
         # Parsing the file twice (the loss report, then the HTML) is seconds for a large one:
         # in a worker thread, so every other request keeps being answered meanwhile.
-        headers = _editor_headers(target, office=True, queue_key=key)
+        headers = _editor_headers(target, office=True)
         if suf == ".docx":
             body = _docx_to_html(target)
         else:
@@ -4724,9 +4716,6 @@ async def get_file_as_html(request: Request, path: str = Query(..., description=
         return HTMLResponse(html, headers=headers)
     except ImportError as e:
         raise HTTPException(status_code=503, detail=f"Support not installed: {e}")
-    except _reader_unavailable() as e:
-        # Nothing about the file: the workbook reader is busy or cannot start.
-        raise HTTPException(status_code=503, detail=_reader_unavailable_detail(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to convert to HTML: {describe_error(e)}")
 
@@ -4876,14 +4865,8 @@ def _save_editor_file(target, data: bytes, base_revision: Optional[str], request
     from vaf.core.file_revision import (RevisionConflict, edit_copy_path, revision_of,
                                         write_if_revision)
     dest, base, redirected = target, base_revision, False
-    try:
-        if lossy is None:
-            lossy = office and target.exists() and bool(
-                _office_loss_report(target, queue_key=_request_scope(request)))
-    except _reader_unavailable() as e:
-        # The reader is busy or cannot start: nothing is written, not even to a copy (a
-        # busy queue says nothing about what the file holds); the draft stays.
-        raise HTTPException(status_code=503, detail=_reader_unavailable_detail(e))
+    if lossy is None:
+        lossy = office and target.exists() and bool(_office_loss_report(target))
     if as_copy or lossy:
         dest, base, redirected = edit_copy_path(target), None, True
         dest = _allowed_file_path(str(dest), request, mode="write", must_exist=False)
@@ -5047,93 +5030,46 @@ async def save_file_as_xlsx(request: Request):
     `edit_workbook`, so every format, formula, merge and sheet name the edits do not touch
     stays, and the formulas are calculated again.
 
-    In order: the body (at most `XLSX_SAVE_MAX_BODY`), the write decision for the path, one
-    save per account at a time (429), then in a worker thread: the file must exist; unless
-    ``as_copy`` it must still be at ``base_revision`` (409 before any worker); one workbook
-    worker request applies the edits, saves and recalculates; the revision it read is
-    checked again; a chat attachment is never written, the edit goes to the chat's copy
-    (`chat_attachment_workspace`, the agent's tool follows the same rule) with a chip in
-    the chat; any other file is written through `_save_editor_file`, to the copy beside it
-    when the save would lose something (`WorkbookEdit.lost`). The answer carries the new
-    revision, where it was written, and the recalculation (`recalc`); a failed or refused
-    recalculation is part of that answer, never a failed save."""
-    from pydantic import ValidationError
+    In order: the body (at most `XLSX_SAVE_MAX_BODY`, counted before it is parsed), one save
+    per account at a time (429), then in a worker thread, so nothing of it holds the event
+    loop: the parse, the write decision for the path, the chat (the caller's own); the file
+    must exist; unless ``as_copy`` it must still be at ``base_revision`` (409 before any
+    worker); one workbook worker request applies the edits, saves and recalculates; the
+    revision it read is checked again; a chat attachment is never written, the edit goes to
+    the chat's copy (`chat_attachment_workspace`, the agent's tool follows the same rule)
+    with a chip in the chat; any other file is written through `_save_editor_file`, to the
+    copy beside it when the save would lose something (`WorkbookEdit.lost`). The answer
+    carries the new revision, where it was written, and the recalculation (`recalc`); a
+    failed or refused recalculation is part of that answer, never a failed save. A refused
+    operation answers its `WorkbookOperationError.code`, cell and function name, which the
+    editor words in the reader's language."""
     raw = await _capped_body(request, XLSX_SAVE_MAX_BODY)
-    try:
-        body = FileSaveXlsxRequest.model_validate_json(raw)
-    except ValidationError:
-        raise _xlsx_save_refusal(422, "invalid_request", "The request is not a grid save.")
-    target = _allowed_save_path(body.path, (".xlsx", ".xlsm"), request)
     scope = _request_scope(request)
-    session_id = (body.session_id or "").strip() or None
-    if session_id is not None:
-        # The chip of an attachment's copy is written into this chat's record: only the
-        # caller's own chat (`session_access_allowed`, the rule every transport asks).
-        from vaf.api.user_routes import caller_is_admin
-        from vaf.core.session import session_access_allowed
-        allowed, _loaded = session_access_allowed(session_mgr, session_id, user_scope_id=scope,
-                                                  is_admin=caller_is_admin(request))
-        if not allowed:
-            raise HTTPException(status_code=403, detail="Session does not belong to this user")
     slot = scope or ""
     with _grid_saves_lock:
         if slot in _grid_saves:
             raise _xlsx_save_refusal(429, "save_in_progress",
                                      "Another save of this account is still running.")
         _grid_saves.add(slot)
+    # The slot is held until the save itself has ended: a request cancelled while the worker
+    # thread runs (the client went away) must not let a second save of the account start
+    # beside it. `run` is the thread's state: "waiting", "running", or "abandoned" when the
+    # request ended before the thread began, which then does nothing.
+    run = {"state": "waiting"}
+
+    def _release() -> None:
+        with _grid_saves_lock:
+            _grid_saves.discard(slot)
 
     def _save() -> dict:
-        from vaf.core.file_revision import revision_of, workspace_copy_path
-        from vaf.core.session import chat_attachment_workspace, is_chat_attachment
-        from vaf.core.workbook_edit import edit_workbook
+        with _grid_saves_lock:
+            if run["state"] == "abandoned":
+                return {}
+            run["state"] = "running"
         try:
-            if not target.is_file():
-                raise HTTPException(status_code=404, detail="File not found")
-        except OSError:
-            raise HTTPException(status_code=404, detail="File not found")
-        base = body.base_revision or None
-        conflict = {"code": "conflict", "path": str(target),
-                    "message": "The file changed on disk since it was opened."}
-        dest = None
-        if is_chat_attachment(target, user_scope_id=scope):
-            workspace = chat_attachment_workspace(target, session_id, user_scope_id=scope)
-            if workspace is None:
-                raise _xlsx_save_refusal(400, "attachment_without_chat",
-                                         "An attached workbook is saved from its chat.")
-            dest = _allowed_file_path(str(workspace_copy_path(target, workspace)), request,
-                                      mode="write", must_exist=False)
-            if dest.exists():
-                raise HTTPException(status_code=409, detail={
-                    "code": "copy_exists", "path": str(dest),
-                    "current_revision": revision_of(dest),
-                    "message": "An edited copy of this file already exists; open it instead."})
-        elif not body.as_copy and base != revision_of(target):
-            # The edits were made against `base`: no worker runs for a file changed since.
-            raise HTTPException(status_code=409,
-                                detail={**conflict, "current_revision": revision_of(target)})
-        edit = edit_workbook(target, body.operations, readback_chars=0, queue_key=scope)
-        if dest is not None:
-            # The attachment itself is never written, whatever the save would lose.
-            result = _save_editor_file(dest, edit.data, None, request, office=False,
-                                       lossy=False)
-            result.update(redirected=True, attachment_copy=True, lost=list(edit.lost))
-            try:
-                from vaf.core.web_interface import notify_file_created
-                notify_file_created(session_id, str(dest), title=dest.name)
-            except Exception as e:
-                log("WebServer", f"the copy's file chip was not sent: {type(e).__name__}")
-        else:
-            if not body.as_copy and edit.source_revision != base:
-                # Changed between the check above and the worker's read.
-                raise HTTPException(status_code=409,
-                                    detail={**conflict, "current_revision": revision_of(target)})
-            result = _save_editor_file(target, edit.data, None if body.as_copy else base,
-                                       request, office=False, lossy=bool(edit.lost),
-                                       as_copy=body.as_copy)
-            if edit.lost and result.get("redirected"):
-                result["lost"] = list(edit.lost)
-        result["recalc"] = _recalc_answer(edit)
-        return result
+            return _grid_save(request, raw, scope)
+        finally:
+            _release()
 
     from vaf.core.office_package import OfficeFileUnreadable
     from vaf.core.workbook_edit import WorkbookOperationError
@@ -5142,7 +5078,8 @@ async def save_file_as_xlsx(request: Request):
     except HTTPException:
         raise
     except WorkbookOperationError as e:
-        raise _xlsx_save_refusal(422, "operation", describe_error(e), index=e.index)
+        raise _xlsx_save_refusal(422, "operation", describe_error(e), index=e.index,
+                                 refusal=e.code, cell=e.cell, function=e.name)
     except OfficeFileUnreadable as e:
         raise _xlsx_save_refusal(422, e.reason, describe_error(e))
     except _reader_unavailable() as e:
@@ -5155,7 +5092,81 @@ async def save_file_as_xlsx(request: Request):
         raise _xlsx_save_refusal(500, "error", f"Failed to save the workbook: {describe_error(e)}")
     finally:
         with _grid_saves_lock:
-            _grid_saves.discard(slot)
+            if run["state"] == "waiting":
+                run["state"] = "abandoned"
+                _grid_saves.discard(slot)
+
+
+def _grid_save(request: Request, raw: bytes, scope) -> dict:
+    """The body of `save_file_as_xlsx`, blocking: call it in a worker thread."""
+    from pydantic import ValidationError
+
+    from vaf.core.file_revision import revision_of, workspace_copy_path
+    from vaf.core.session import (chat_attachment_workspace, is_chat_attachment,
+                                  session_access_allowed)
+    from vaf.core.workbook_edit import edit_workbook
+    try:
+        body = FileSaveXlsxRequest.model_validate_json(raw)
+    except ValidationError:
+        raise _xlsx_save_refusal(422, "invalid_request", "The request is not a grid save.")
+    target = _allowed_save_path(body.path, (".xlsx", ".xlsm"), request)
+    session_id = (body.session_id or "").strip() or None
+    if session_id is not None:
+        # The chip of an attachment's copy is written into this chat's record: only the
+        # caller's own chat (`session_access_allowed`, the rule every transport asks).
+        from vaf.api.user_routes import caller_is_admin
+        allowed, _loaded = session_access_allowed(session_mgr, session_id, user_scope_id=scope,
+                                                  is_admin=caller_is_admin(request))
+        if not allowed:
+            raise HTTPException(status_code=403, detail="Session does not belong to this user")
+    try:
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="File not found")
+    except OSError:
+        raise HTTPException(status_code=404, detail="File not found")
+    base = body.base_revision or None
+    conflict = {"code": "conflict", "path": str(target),
+                "message": "The file changed on disk since it was opened."}
+    dest = None
+    if is_chat_attachment(target, user_scope_id=scope):
+        workspace = chat_attachment_workspace(target, session_id, user_scope_id=scope)
+        if workspace is None:
+            raise _xlsx_save_refusal(400, "attachment_without_chat",
+                                     "An attached workbook is saved from its chat.")
+        dest = _allowed_file_path(str(workspace_copy_path(target, workspace)), request,
+                                  mode="write", must_exist=False)
+        if dest.exists():
+            raise HTTPException(status_code=409, detail={
+                "code": "copy_exists", "path": str(dest),
+                "current_revision": revision_of(dest),
+                "message": "An edited copy of this file already exists; open it instead."})
+    # The edits were made against `base`: no worker runs for a file changed since, an
+    # attachment included (its copy would carry cells typed against another version).
+    if not body.as_copy and base != revision_of(target):
+        raise HTTPException(status_code=409,
+                            detail={**conflict, "current_revision": revision_of(target)})
+    edit = edit_workbook(target, body.operations, readback_chars=0, queue_key=scope)
+    if not body.as_copy and edit.source_revision != base:
+        # Changed between the check above and the worker's read.
+        raise HTTPException(status_code=409,
+                            detail={**conflict, "current_revision": revision_of(target)})
+    if dest is not None:
+        # The attachment itself is never written, whatever the save would lose.
+        result = _save_editor_file(dest, edit.data, None, request, office=False, lossy=False)
+        result.update(redirected=True, attachment_copy=True, lost=list(edit.lost))
+        try:
+            from vaf.core.web_interface import notify_file_created
+            notify_file_created(session_id, str(dest), title=dest.name)
+        except Exception as e:
+            log("WebServer", f"the copy's file chip was not sent: {type(e).__name__}")
+    else:
+        result = _save_editor_file(target, edit.data, None if body.as_copy else base,
+                                   request, office=False, lossy=bool(edit.lost),
+                                   as_copy=body.as_copy)
+        if edit.lost and result.get("redirected"):
+            result["lost"] = list(edit.lost)
+    result["recalc"] = _recalc_answer(edit)
+    return result
 
 
 @app.post("/api/file/save-pptx")

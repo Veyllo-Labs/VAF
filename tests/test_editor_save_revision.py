@@ -280,7 +280,7 @@ def test_opening_and_saving_an_office_file_leave_the_event_loop_free(tree, monke
 
     from vaf.core import web_server as ws
     monkeypatch.setattr(ws, "_office_loss_report",
-                        lambda target, queue_key=None: time.sleep(0.5) or [])
+                        lambda target: time.sleep(0.5) or [])
     monkeypatch.setattr(ws, "_pptx_to_html", lambda target: "<h2>Slide 1</h2>")
     deck = tree["own"].with_name("slow.pptx")
     deck.write_bytes(b"not really a deck")

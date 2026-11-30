@@ -292,6 +292,9 @@ def test_a_refused_formula_is_an_operation_error_and_nothing_is_written(tree):
     assert refusal.status_code == 422
     assert refusal.detail["code"] == "operation" and refusal.detail["index"] == 1
     assert "WEBSERVICE" in refusal.detail["message"]
+    # The editor words it from these, in the reader's language (the message is the agent's).
+    assert (refusal.detail["refusal"], refusal.detail["cell"], refusal.detail["function"]) == (
+        "refused_function", "C4", "WEBSERVICE")
     assert str(book.parent) not in json.dumps(refusal.detail)
     assert book.read_bytes() == before
 
@@ -484,3 +487,80 @@ def test_lossy_lane_deleted():
     server = (ROOT / "vaf/core/web_server.py").read_text(encoding="utf-8")
     report = server[server.index("def _office_loss_report"):server.index("REVISION_HEADER =")]
     assert '".xlsx"' not in report and "workbook_model" not in report
+
+
+def test_the_slot_is_held_until_the_save_itself_ends(tree, monkeypatch):
+    """A request cancelled while its worker thread runs (the client went away) keeps the
+    account's slot until that thread ends, so no second save of the account runs beside it.
+    MUTATION: release the slot when the request ends - red."""
+    import threading
+    from vaf.core import web_server as ws
+    from vaf.core import workbook_edit
+    real = workbook_edit.edit_workbook
+    book = _book(tree)
+    entered, release = threading.Event(), threading.Event()
+
+    def slow(*a, **k):
+        entered.set()
+        assert release.wait(30)
+        return real(*a, **k)
+
+    monkeypatch.setattr(workbook_edit, "edit_workbook", slow)
+
+    async def go():
+        first = asyncio.create_task(ws.save_file_as_xlsx(_request(TENANT, json.dumps(
+            {"path": str(book), "operations": _EDITS, "base_revision": _rev(book)}).encode())))
+        while not entered.is_set():
+            await asyncio.sleep(0.01)
+        first.cancel()
+        try:
+            await first
+        except BaseException:
+            pass
+        held = set(ws._grid_saves)
+        release.set()
+        while ws._grid_saves:
+            await asyncio.sleep(0.02)
+        return held
+
+    held = asyncio.run(go())
+    assert held == {TENANT}
+    assert ws._grid_saves == set()
+
+
+def test_the_parse_and_the_chat_check_run_off_the_loop(tree, monkeypatch):
+    """The JSON parse of up to 512 KB and the chat's ownership check (a load of the chat's
+    file) run in the worker thread, behind the account's slot, never on the event loop: the
+    loop never stalls for the parse's 0.5 s. MUTATION: parse in the handler again - red."""
+    from vaf.core import web_server as ws
+    book = _book(tree)
+    real = ws.FileSaveXlsxRequest.model_validate_json.__func__
+
+    def slow(cls, raw):
+        time.sleep(0.5)
+        return real(cls, raw)
+
+    monkeypatch.setattr(ws.FileSaveXlsxRequest, "model_validate_json", classmethod(slow))
+    monkeypatch.setattr("vaf.core.workbook_edit.edit_workbook",
+                        lambda *a, **k: pytest.fail("stop here"))
+    stamps = []
+
+    async def go():
+        async def ticker():
+            while True:
+                stamps.append(time.monotonic())
+                await asyncio.sleep(0.02)
+
+        t = asyncio.create_task(ticker())
+        await asyncio.sleep(0.05)
+        try:
+            await ws.save_file_as_xlsx(_request(TENANT, json.dumps(
+                {"path": str(book), "operations": _EDITS,
+                 "base_revision": _rev(book)}).encode()))
+        except BaseException:
+            pass
+        t.cancel()
+
+    asyncio.run(go())
+    gaps = [b - a for a, b in zip(stamps, stamps[1:])]
+    assert gaps and max(gaps) < 0.3, max(gaps)

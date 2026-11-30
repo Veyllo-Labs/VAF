@@ -1062,10 +1062,19 @@ viewer and the Document Viewer, which would draw above it in the dock.
 - A click selects a cell; a double click, **F2**, or a click or tap on the selected cell edits
   it with its text; a typed character starts an edit with just that character. The input lies
   over the cell in the cell's font. A merged cell edits its top-left cell.
-- **Enter** and **Shift+Enter** commit and move down or up, **Tab** and **Shift+Tab** right or
-  left; the arrow keys move the caret while editing and the selection otherwise. **Escape**
-  cancels (one layer above full screen on the shared Escape ladder, level 61). Leaving the
-  cell commits. **Delete** and **Backspace** empty the selected cell and keep its format.
+- **Enter** and **Shift+Enter** commit and move down or up; while a cell is typed into, **Tab**
+  and **Shift+Tab** commit and move right or left. On a grid with nothing typed into, Tab is not
+  taken: it leaves the grid, so a keyboard reaches the paging line and the sheet tabs. The
+  arrow keys move the caret while editing and the selection otherwise. **Alt+Enter** puts a
+  line break into the text, as in Excel; a cell's existing line breaks survive an edit.
+  **Escape** cancels (one layer above full screen on the shared Escape ladder, level 61).
+  Leaving the cell, or clicking another one, commits. **Delete** and **Backspace** empty the
+  selected cell and keep its format.
+- A merged cell is edited at its top-left cell, also when a freeze splits it into two drawn
+  pieces, and a step with the keys leaves the whole merge. A piece of a merge that starts on
+  an earlier page is not edited there.
+- What is typed is never dropped: when the page changes while a cell is typed into (another
+  page, the reload after a save), the text is committed to its own cell.
 - The formula bar is an input for the selected cell: typing there edits it.
 - Numbers and short dates follow the interface language (`1.798,25` and `1.3.2026` in German,
   `1,798.25` and `3/1/2026` in English); `TRUE` and `FALSE`; a formula starts with `=` and is
@@ -1081,17 +1090,21 @@ viewer and the Document Viewer, which would draw above it in the dock.
 - At most 200 rows can change between two saves (one operation per row); the 201st is refused
   with a notice and the typed text stays in the cell.
 
-**Saving.** **Save** (Ctrl/Cmd+S, also while a cell is typed into) sends the changed cells with
-the revision they were made on. After the save the sheet loads again from the file, with the
-values calculated, and a line says what came of the formulas: how many were calculated, the
-formulas that show an error with their cells, or that they were not calculated here and why
-(each reason code of `vaf.RECALC_REASON_CODES` in the reader's language). The save stands in
-every case; a calculation that did not happen is a notice, not a failed save.
+**Saving.** **Save** (Ctrl/Cmd+S, also while a cell is typed into, the first change of a clean
+workbook included) sends the changed cells with the revision they were made on. After the save
+the sheet loads again from the file, with the values calculated, and a line says "Saved." and
+what came of the formulas: how many were calculated, the formulas that show an error with
+their cells, or that they were not calculated here, why, and what to do next and who does it
+(save again; install LibreOffice or start VAF's Docker services, for whoever runs VAF; the
+`workbook_recalc` setting), each reason code of `vaf.RECALC_REASON_CODES` in the reader's
+language. The save stands in every case; a calculation that did not happen is a notice, not a
+failed save.
 - **The file changed meanwhile** (the agent, another tab): the save is refused before anything
   runs, and the banner offers **Reload** (drop the changed cells), **Keep mine as a copy** and
   **Overwrite**. Both of the last two apply the changed cells to the file as it is now: the
   person's cells win, every other change in the file stays, because the draft is a list of cell
-  edits, not a whole file.
+  edits, not a whole file. The banner says so in a second line. **Keep mine as a copy** ends
+  with one line, "Saved as … ; … stays as it was."
 - **The agent changes the workbook** while cells are unsaved (`file_created` for that path): the
   banner says so (**Reload** / **Keep mine**); without unsaved cells the editor loads it again.
 - **A save that would lose something** the editor cannot write (shapes, slicers, threaded
@@ -1101,10 +1114,12 @@ every case; a calculation that did not happen is a notice, not a failed save.
   the chat, which appears as a chip, and the editor works on in it with one line: "Saved as …
   in this chat; the attached … stays unchanged." The agent's `edit_spreadsheet` makes the same
   copy for the same attachment.
-- **Refusals** say what to do: a formula the editor does not write (`=WEBSERVICE(...)`) names
-  the cells of the refused row with the reason and selects the first of them; the reader is
-  busy, another save of the same account is still running, the changes are too large to send
-  at once; the changed cells stay with **Save again**.
+- **Refusals** say what to do, in the reader's language: a value the editor does not write
+  (`=WEBSERVICE(...)`, a formula with `;`, a text over 32,767 characters) names its cell, what
+  was refused and what to change there, and selects that cell; no **Save again** is offered
+  for it, since the cell must change first. The reader is busy, another save of the same
+  account is still running, the changes are too large to send at once: the changed cells stay
+  with **Save again**.
 
 **What the agent sees.** The saved file (`read_file`), not the unsaved cells: the editor sends no
 document text with the chat, so the HTML text tools stay hidden for a workbook.
@@ -1128,7 +1143,7 @@ See also: [DOCUMENT_EDITOR_NATIVE_DOCX.md](../documents/DOCUMENT_EDITOR_NATIVE_D
 
 **A workbook opens in the Spreadsheet Editor** (section 7c). It is saved through its cell edits (`/api/file/save-xlsx`) and keeps everything such a save keeps; the old table view (`/api/file/as-html` for `.xlsx`), which rebuilt a new workbook from text cells, is gone.
 
-**An office file is never overwritten with less than it had.** The editor writes back only what it shows: a deck as plain text boxes, a Word document as its native model. When opening shows that a save would lose something - shapes, the slide layout, slides past the limit, Word content the model cannot hold, comments or tracked changes (`_office_loss_report` in `web_server.py`, `X-VAF-Loss`) - the banner says what, and the first save goes to ONE copy beside it, `<name> (bearbeitet).<ext>`. When the document reader cannot answer that question right now (its queue is busy or its worker cannot start), the routes answer 503 with a code (`reader_busy`, or `reader_unavailable` when the reader cannot start) and the editor words it in the person's language: opening shows that sentence instead of the document; a save writes nothing, neither the file nor a copy, and the reason shows as a notice above the editor, which stays as it was, with **Save again**. Any failed save shows that way, after the notices about the file itself (changed on disk, the agent opened another file), and a successful load clears it. The editor's error view never reloads the file over unsaved changes: with a draft its button reads **Back to my changes**, a line says the file was not reloaded, and it returns to the draft, whose sheet is written into the new frame. The editor, and with it the agent's view of the document, works on in that copy, which holds nothing the editor cannot write again, so later saves go into it and no second copy appears. Opening the original again while the copy exists offers **Open copy** (`X-VAF-Edit-Copy`), and a save of the original never replaces the copy. When the agent opens ANOTHER file while the draft has unsaved changes, the draft stays and the banner names the new file with **Keep mine** and **Discard and open** (`pendingFile` in the page's editor state), instead of replacing the draft without a word. The old HTML-to-Word save route is gone; a `.docx` always opens in the native editor.
+**An office file is never overwritten with less than it had.** The editor writes back only what it shows: a deck as plain text boxes, a Word document as its native model. When opening shows that a save would lose something - shapes, the slide layout, slides past the limit, Word content the model cannot hold, comments or tracked changes (`_office_loss_report` in `web_server.py`, `X-VAF-Loss`) - the banner says what, and the first save goes to ONE copy beside it, `<name> (bearbeitet).<ext>`. A save that fails shows the reason as a notice above the editor, which stays as it was, with **Save again** (the grid editor's 503 for a busy or unavailable workbook reader, section 7c, is worded the same way). Any failed save shows that way, after the notices about the file itself (changed on disk, the agent opened another file), and a successful load clears it. The editor's error view never reloads the file over unsaved changes: with a draft its button reads **Back to my changes**, a line says the file was not reloaded, and it returns to the draft, whose sheet is written into the new frame. The editor, and with it the agent's view of the document, works on in that copy, which holds nothing the editor cannot write again, so later saves go into it and no second copy appears. Opening the original again while the copy exists offers **Open copy** (`X-VAF-Edit-Copy`), and a save of the original never replaces the copy. When the agent opens ANOTHER file while the draft has unsaved changes, the draft stays and the banner names the new file with **Keep mine** and **Discard and open** (`pendingFile` in the page's editor state), instead of replacing the draft without a word. The old HTML-to-Word save route is gone; a `.docx` always opens in the native editor.
 
 **Agent context:** When the editor is open, its plain-text content is sent with each chat message. The backend prepends it as `--- CURRENT DOCUMENT (Editor): <title> ---` so the agent sees the current document. For native DOCX sessions this plain text is derived from the native document model, not from browser HTML. You can select text in the editor (e.g. placeholders); the selection is added as a chip and sent with the message. The agent can replace that range via the `replace_editor_selection` tool when a marked region exists. Without a manual marking, the agent can still rewrite a specific sentence or paragraph from the open editor document via `replace_editor_text`, which targets an exact snippet from the current editor content.  
 For Document Viewer attachments (paperclip), the backend uses a **session-scoped attachment retrieval lane** (scoped by `session_id` + `user_scope_id`, TTL-based) and injects a "document context active" block plus **top-k relevant snippets** into each turn. This keeps context stable for large documents and avoids prepending full attachment text every message.  

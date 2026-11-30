@@ -259,6 +259,17 @@ export interface MergeAnchor {
     textOffsetPx?: number;
 }
 
+/** The merge a drawn piece belongs to, as the workbook has it: its top-left cell (where its
+ *  value lives), its last row and column, and whether that top-left cell is on this page
+ *  (`own`). A merge split at a freeze edge is drawn as several pieces; they share this. */
+export interface LogicalMerge {
+    row: number;
+    col: number;
+    lastRow: number;
+    lastCol: number;
+    own: boolean;
+}
+
 export interface GridLayout {
     rows: GridLine[];
     cols: GridLine[];
@@ -269,6 +280,10 @@ export interface GridLayout {
     covered: Set<string>;
     frozenRows: number;
     frozenCols: number;
+    /** Each drawn piece of a merge, by its anchor key, to the merge it belongs to. */
+    logical: Map<string, LogicalMerge>;
+    /** The piece that shows a merge's text, by the key of the merge's top-left cell. */
+    leads: Map<string, string>;
 }
 
 export function key(row: number, col: number): string {
@@ -390,6 +405,8 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
     const visibleCols = cols.map(c => c.index);
     const anchors = new Map<string, MergeAnchor>();
     const covered = new Set<string>();
+    const logical = new Map<string, LogicalMerge>();
+    const leads = new Map<string, string>();
     // The merges' whole work (the lines each one spans, the cells it checks and claims) is
     // held to a few times the page's cells. Each merge is clipped and bounded by the page,
     // but many merges that each collide with an earlier one only at their far corner were
@@ -441,6 +458,10 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
             const realTop = Math.min(m.min_row, m.max_row);
             const realLeft = Math.min(m.min_col, m.max_col);
             const ownContent = realTop >= first && realLeft >= firstCol;
+            const merge: LogicalMerge = {
+                row: realTop, col: realLeft, lastRow: Math.max(m.min_row, m.max_row),
+                lastCol: Math.max(m.min_col, m.max_col), own: ownContent,
+            };
             const top = ownContent ? cells.get(key(realTop, realLeft)) : undefined;
             // A merge that crosses a freeze edge is drawn as one piece on each side of it:
             // the frozen piece stays put with the rest of the frozen band, the other scrolls.
@@ -468,6 +489,8 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
                     offset += widthOf(pc);
                 }
                 anchors.set(anchorKey, anchor);
+                logical.set(anchorKey, merge);
+                if (i === 0 && j === 0) leads.set(key(realTop, realLeft), anchorKey);
                 if (lead && ownContent) {
                     // The content is the real top-left cell's, drawn at the first visible cell.
                     if (top && anchorKey !== key(realTop, realLeft)) cells.set(anchorKey, { ...top, row: pr[0], col: pc[0] });
@@ -481,7 +504,7 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
         }
     }
 
-    return { rows, cols, cells, styles: allStyles, anchors, covered, frozenRows: rowCut, frozenCols: colCut };
+    return { rows, cols, cells, styles: allStyles, anchors, covered, frozenRows: rowCut, frozenCols: colCut, logical, leads };
 }
 
 /** The frozen rows of a page, kept for the later pages of the same sheet. */
@@ -764,21 +787,54 @@ export function anchorOf(layout: GridLayout, row: number, col: number): { row: n
     return { row, col };
 }
 
-/** One step of the selection: the arrows, and Enter and Tab, which move as Excel moves. A
- *  step leaves a merge on the side it is taken to; it stays within the drawn rows and
- *  columns; it lands on a merge's anchor. Without a selection it starts on the first cell. */
+/** The merge a drawn cell belongs to as the workbook has it, or null for a cell outside
+ *  any merge: a piece split at a freeze edge answers the whole merge. */
+export function logicalMergeOf(layout: GridLayout, row: number, col: number): LogicalMerge | null {
+    const piece = anchorOf(layout, row, col);
+    return layout.logical.get(key(piece.row, piece.col)) ?? null;
+}
+
+/** The cell an edit of a drawn cell writes to: a merge's top-left cell, wherever its drawn
+ *  piece is (`own` false when that cell is not on this page), the cell itself otherwise. */
+export function editTarget(layout: GridLayout, row: number, col: number): { row: number; col: number; own: boolean } {
+    const merge = logicalMergeOf(layout, row, col);
+    if (merge) return { row: merge.row, col: merge.col, own: merge.own };
+    const piece = anchorOf(layout, row, col);
+    return { row: piece.row, col: piece.col, own: true };
+}
+
+/** The drawn line next to `from` in the direction `d` (+1 or -1), or `from`'s own drawn
+ *  neighbour at the edge: the lines are ascending, and `from` need not be drawn. */
+function nextLine(lines: number[], from: number, d: number, current: number): number {
+    if (d > 0) {
+        for (const v of lines) if (v > from) return v;
+    } else {
+        for (let i = lines.length - 1; i >= 0; i--) if (lines[i] < from) return lines[i];
+    }
+    return current;
+}
+
+/** One step of the selection: the arrows and Enter, which move as Excel moves. A step
+ *  leaves a merge whole, on the side it is taken to, a merge split at a freeze edge too;
+ *  it stays within the drawn rows and columns; it lands on a merge's anchor. Without a
+ *  selection it starts on the first cell. */
 export function stepSelection(layout: GridLayout, selected: { row: number; col: number } | null,
                               dRow: number, dCol: number): { row: number; col: number } | null {
     const rowIds = layout.rows.map(r => r.index);
     const colIds = layout.cols.map(c => c.index);
     if (!rowIds.length || !colIds.length) return null;
     if (!selected) return { row: rowIds[0], col: colIds[0] };
-    const a = layout.anchors.get(key(selected.row, selected.col));
-    const fromRow = dRow > 0 && a ? a.lastRow : selected.row;
-    const fromCol = dCol > 0 && a ? a.lastCol : selected.col;
-    const ri = Math.max(0, Math.min(rowIds.length - 1, rowIds.indexOf(fromRow) + dRow));
-    const ci = Math.max(0, Math.min(colIds.length - 1, colIds.indexOf(fromCol) + dCol));
-    return anchorOf(layout, rowIds[ri], colIds[ci]);
+    const merge = logicalMergeOf(layout, selected.row, selected.col);
+    const piece = layout.anchors.get(key(selected.row, selected.col));
+    const top = merge ? merge.row : selected.row;
+    const left = merge ? merge.col : selected.col;
+    const bottom = merge ? merge.lastRow : piece ? piece.lastRow : selected.row;
+    const right = merge ? merge.lastCol : piece ? piece.lastCol : selected.col;
+    const row = dRow > 0 ? nextLine(rowIds, bottom, 1, selected.row)
+        : dRow < 0 ? nextLine(rowIds, top, -1, selected.row) : selected.row;
+    const col = dCol > 0 ? nextLine(colIds, right, 1, selected.col)
+        : dCol < 0 ? nextLine(colIds, left, -1, selected.col) : selected.col;
+    return anchorOf(layout, row, col);
 }
 
 /** The first cell of a page that is drawn: where the selection starts, as A1 in Excel. It is

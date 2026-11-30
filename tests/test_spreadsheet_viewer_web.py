@@ -800,7 +800,7 @@ def test_viewer_static_rules():
     # Wide numbers become ####, decided from the text metrics before layout: measuring the
     # laid-out cells made a dense page lay itself out twice. The common cell style is one
     # rule in globals.css, not 50,000 inline copies.
-    assert 'className="vaf-xl-grid relative isolate ' in src
+    assert "className={cn('vaf-xl-grid relative isolate " in src
     assert "const fitted = draft ? { text: draft.text } : number ? fitNumber(cell?.display ?? '', css, width) : { text: cell?.display ?? '' };" in src
     # The fit is decided on the width drawn; Excel's widths only narrow what fits there.
     assert "if (measured === null || measured <= room) return { text };" in src
@@ -864,7 +864,7 @@ def test_viewer_static_rules():
     # A reload starts on the first page, which is the one that brings the frozen rows.
     assert re.search(r"carries\.current = new Map\(\);\s+setFirstRow\(1\);", src)
     assert "const shownSheet = loading && sheet != null ? sheet : currentSheet;" in src
-    assert "const shownBar = barText(selectedCell, selectedEntry, locale);" in src
+    assert ": barText(selectedCell, selectedEntry, locale);" in src
     assert "measured * metricScale()" in src
     # Only a keyboard move scrolls to the selection; the preselected first cell does not.
     assert "if (!selected || !scrollToSelection.current) return;" in src

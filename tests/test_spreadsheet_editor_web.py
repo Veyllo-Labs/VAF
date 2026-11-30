@@ -157,7 +157,7 @@ _FUZZ_1 = r"""
     case 4: return Number((rnd() * 1e5).toPrecision(17));
     case 5: return (rnd() < 0.5 ? -1 : 1) * Math.pow(10, 307) * rnd();
     default: return Math.round(rnd() * 1e15) / 1e2; } };
-  const alphabet = '0123456789.,+-eE/\'= :;TtFfRrUuAaLlSsxyzäöüß€%"日本語ไทย';
+  const alphabet = '0123456789.,+-eE/\'= :;TtFfRrUuAaLlSsxyzäöüß€%"日本語ไทย\n#';
   const anyText = () => { let t = ''; const n = Math.floor(rnd() * 20); for (let i = 0; i < n; i++) t += alphabet[Math.floor(rnd() * alphabet.length)]; return t; };
   const lookAlike = (l) => pick(['1,798.25', '1.798,25', '3/1/2026', '1.3.2026', '2026-03-01',
     '2026-03-01T10:00', 'TRUE', 'false', '=A1', "'x", ' padded ', '00123', '', '1e5', '=']);
@@ -229,6 +229,9 @@ def _f516_typed(value):
     v = cell.value
     if v is None or v == "" and cell.data_type != "s":
         return {"kind": "empty"}
+    if cell.data_type == "e":
+        # An Excel error value, not a text: never the same as a typed literal "#DIV/0!".
+        return {"kind": "error", "value": v}
     if cell.data_type == "f":
         return {"kind": "formula", "text": v}
     if isinstance(v, bool):
@@ -241,6 +244,7 @@ def _f516_typed(value):
         return {"kind": "date", "iso": v.isoformat()[:len(value)]}
     if isinstance(v, _dt.date):
         return {"kind": "date", "iso": v.isoformat()}
+    assert cell.data_type == "s", (value, cell.data_type)
     return {"kind": "text", "value": v}
 
 
@@ -251,6 +255,10 @@ def test_to_operation_value_matches_f516_typing():
     MUTATION: drop the ' for a text that starts with = - red."""
     got = _js("['=x', \"'a\", '2026-03-01', 'plain', ''].map(v => x.toOperationValue({kind: 'text', value: v}))")
     assert got == ["'=x", "''a", "'2026-03-01", "plain", "'"]
+    # A typed error code is a text, stored as one, never an error value.
+    for literal in ("#DIV/0!", "#N/A", "#REF!"):
+        text = {"kind": "text", "value": literal}
+        assert _f516_typed(_js("x.toOperationValue(d)", text)) == text
     result = _js(_FUZZ_1, {"seed": 20261131, "draws": _draws(3000), "ops": _draws(3000)})
     mismatches = []
     for op in result["ops"]:
@@ -511,8 +519,9 @@ def test_every_recalc_reason_code_has_words():
 
 
 def test_recalc_notice():
-    """Calculated, the errors by cell, or not calculated with the reason; the save stands in
-    every case (a notice, never a failed save)."""
+    """Calculated, the errors by cell, or not calculated with the reason; every notice opens
+    with the save itself, a workbook without formulas included; the save stands in every case
+    (a notice, never a failed save). MUTATION: drop the "Saved." line - red."""
     got = _js("""[
       x.recalcNotice({state: 'calculated', reason_code: '', formulas: 3, calculated: 3, not_calculated: 0, pending: 0, errors: [], errors_more: 0}),
       x.recalcNotice({state: 'calculated', reason_code: '', formulas: 3, calculated: 3, not_calculated: 1, pending: 0,
@@ -521,6 +530,8 @@ def test_recalc_notice():
       x.recalcNotice({state: 'off', reason_code: 'off', formulas: 0, calculated: 0, not_calculated: 0, pending: 0, errors: [], errors_more: 0}),
       x.recalcNotice({state: 'failed', reason_code: 'brand_new', formulas: 1, calculated: 0, not_calculated: 0, pending: 0, errors: [], errors_more: 0}),
       x.recalcNotice(null),
+      x.recalcNotice({state: 'no_formulas', reason_code: '', formulas: 0, calculated: 0, not_calculated: 0, pending: 0, errors: [], errors_more: 0}),
+      x.recalcNotice({state: 'calculated', reason_code: '', formulas: 2, calculated: 0, not_calculated: 2, pending: 0, errors: [], errors_more: 0}),
     ]""")
     assert got[0] == {"lines": [{"key": "recalcCalculated", "values": {"count": 3}}], "warn": False}
     assert got[1]["warn"] is True
@@ -529,9 +540,27 @@ def test_recalc_notice():
         {"key": "recalcSomeNotCalculated", "values": {"count": 1}}]
     assert got[2] == {"lines": [{"key": "recalcNotCalculated", "values": {"count": 4},
                                  "reasonKey": "recalc_busy"}], "warn": True}
-    assert got[3] == {"lines": [], "warn": False}
+    assert got[3] == {"lines": [{"key": "saved"}], "warn": False}
     assert got[4]["lines"][0]["reasonKey"] == "recalc_unknown"
     assert got[5] == {"lines": [], "warn": False}
+    assert got[6] == {"lines": [{"key": "saved"}], "warn": False}
+    assert got[7] == {"lines": [{"key": "saved"}, {"key": "recalcSomeNotCalculated", "values": {"count": 2}}],
+                      "warn": True}
+
+
+def test_the_reason_is_part_of_its_message():
+    """The reason goes into its message through {reason}, so each language joins the
+    sentences its own way (Korean and Japanese have no space for numbers and units, which
+    is no gap between sentences). MUTATION: join with common.unitSeparator again - red."""
+    editor = _src(EDITOR)
+    assert "reason: t(line.reasonKey)" in editor and "unitSeparator" not in editor
+    for loc in LOCALES:
+        sheet = json.loads((MESSAGES / f"{loc}.json").read_bytes())["spreadsheet"]
+        assert "{reason}" in sheet["recalcNotCalculated"], loc
+        # A list of error codes ends without a full stop: #DIV/0! needs none after it.
+        assert not sheet["recalcErrors"].rstrip().endswith(("{cells}.", "{cells}。")), loc
+    de = json.loads((MESSAGES / "de.json").read_bytes())["spreadsheet"]
+    assert all("Rechner" not in v for k, v in de.items() if k.startswith("recalc_"))
 
 
 def test_save_failures_are_worded():
@@ -541,7 +570,7 @@ def test_save_failures_are_worded():
     assert got == [{"ns": "spreadsheet", "key": "saveTooLarge"},
                    {"ns": "spreadsheet", "key": "saveInProgress"},
                    {"ns": "editorFile", "key": "readerBusySave"},
-                   {"ns": "spreadsheet", "key": "invalid"},
+                   {"ns": "spreadsheet", "key": "saveUnreadable"},
                    {"ns": "spreadsheet", "key": "saveWorkbookTooLarge"},
                    {"ns": "spreadsheet", "key": "attachmentWithoutChat"}, None]
     for loc in LOCALES:
@@ -554,12 +583,14 @@ def test_save_failures_are_worded():
 # ---- AC 15: the catalogues ----------------------------------------------------------------
 
 _SPREADSHEET_KEYS = ("edit", "editTitle", "save", "saveTitle", "saving", "unsaved", "pendingMark",
-                     "cellEditor", "formulaInput", "draftFull", "operationRefused",
+                     "cellEditor", "formulaInput", "draftFull", "saved", "conflictCellsNote",
+                     "saveUnreadable",
                      "saveTooLarge", "saveInProgress", "saveWorkbookTooLarge",
                      "attachmentWithoutChat", "recalcCalculated", "recalcErrors",
                      "recalcErrorsMore", "recalcNotCalculated", "recalcSomeNotCalculated",
                      "recalc_unknown")
-_EDITOR_FILE_KEYS = ("copySavedTitle", "copySavedBody", "copySavedAttachment", "dismiss",
+_EDITOR_FILE_KEYS = ("copySavedTitle", "copySavedBody", "copySavedAttachment", "copySavedPlain",
+                     "dismiss", "pdfNotEditable", "pdfEditableFormats",
                      "loss_charts", "loss_images", "loss_shapes", "loss_macros",
                      "loss_form_controls", "loss_slicers", "loss_external_links",
                      "loss_threaded_comments")
@@ -578,6 +609,7 @@ def test_grid_editor_keys():
         for key in _EDITOR_FILE_KEYS:
             assert str(cat["editorFile"].get(key, "")).strip(), (loc, key)
         assert not set(_DELETED) & set(cat["editorFile"]), loc
+        assert "operationRefused" not in cat["spreadsheet"], loc
 
 
 # ---- AC 9 / 11 / 13: the components and the page, at the source -----------------------------
@@ -595,32 +627,38 @@ def test_editor_static_rules():
     assert "useEscapeLayer({ active: !!edit, level: 61, onEscape: cancelEdit });" in viewer
     assert "from '@/lib/editHistory'" in editor and "recordStep(" in editor
     assert "undoStep(" in editor and "redoStep(" in editor
-    assert "historyShortcut(e)" in viewer
+    assert "gridKeyCommand(" in viewer and "editKeyCommand(" in viewer
     assert "<EditorFileBanner" in editor
     assert "saveEditorFile(`${getApiBase()}/api/file/save-xlsx`" in editor
     assert not re.search(r"onContentChange\s*(\?\.)?\(|onContentChange=", editor)
     assert "onContentChange" not in _src(DOCEDIT)[_src(DOCEDIT).index("<SpreadsheetEditor"):_src(DOCEDIT).index("if (isDocxPath(props.filePath || ''))")]
     assert "session_id: sessionId ?? null" in editor
-    # A commit that changes nothing records nothing; Delete empties, keeping the style.
-    assert "if (ed.text !== ed.initial) {" in viewer
-    assert "if (e.key === 'Delete' || e.key === 'Backspace') {" in viewer
-    # A printable key starts an edit; an input method does not.
-    assert "e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && !e.nativeEvent.isComposing" in viewer
+    # A commit that changes nothing records nothing; Delete empties the merge's cell.
+    assert "if (ed.text !== ed.initial && !editing.onCommit(ed.target, ed.text, ed.original)) return false;" in viewer
+    assert "case 'clear': {" in viewer
     # A click or tap on the selected cell edits it (touch), a double click too.
-    assert "editing && !editRef.current && selected && selected.row === row && selected.col === col" in viewer
+    assert "} else if (editing && selected && selected.row === at.row && selected.col === at.col) {" in viewer
     assert "onDoubleClick={onGridDoubleClick}" in viewer
-    # The cell input and the formula bar: Excel's limit, the edit keys in one handler.
+    # The cell input and the formula bar: text areas (a line break survives), Excel's limit,
+    # the edit keys in one handler.
+    assert viewer.count("<textarea") == 2 and viewer.count('type="text"') == 0
     assert viewer.count("maxLength={CELL_TEXT_MAX}") == 2 and viewer.count("onKeyDown={onEditKeyDown}") == 2
     # The padding only while editing; the viewer's own layout otherwise.
     assert "editable ? EDIT_PADDING : undefined" in viewer
     assert "const EDIT_PADDING = { editRows: 20, editCols: 5 };" in viewer
     # The inline step logic is the pure module's now.
     assert "const anchorOf = useCallback(" not in viewer and "stepSelection(layout, selected, dRow, dCol)" in viewer
+    # Every edit writes to the merge's top-left cell, also from a piece split at a freeze edge.
+    assert viewer.count("editTarget(layout, ") >= 3
     # Every load reports its revision; the first failed load locks the save.
     assert "editingRef.current?.onLoaded(next, res.headers.get('X-VAF-Revision'));" in viewer
     assert "canSave: dirty && !saving && !loadFailed" in editor
-    # A refused operation names its cells and selects the first.
-    assert "t('operationRefused', { range })" in editor and "setFocus(" in editor
+    # A refused cell is worded from its code, never from the agent's English sentence, and
+    # is not offered again as it is.
+    assert "refusalMessage({ code: refusal.refusal, cell: refusal.cell, function: refusal.function }, range)" in editor
+    assert "setSaveError(t(message.key, message.values));" in editor and "setFocus(" in editor
+    assert "outcome.error ?? ''" not in editor
+    assert "onRetrySave={retryable ? () => void save() : undefined}" in editor
     # The save starts a new history and settles what it carried; a copy retargets.
     assert "apply({ draft: rest, history: createEditHistory<SheetDraft>() });" in editor
     assert "savedFrom: { path: filePath, lost: outcome.lost, attachment: outcome.attachmentCopy }" in editor
@@ -707,3 +745,192 @@ def test_banner_copy_saved_notice():
     lib = _src(EDITOR_FILE)
     assert "attachmentCopy: payload.attachment_copy === true," in lib
     assert "fileInfoFromResponse" in lib and "savedFrom" not in lib[lib.index("export function fileInfoFromResponse"):lib.index("/** POST one save.")]
+
+
+# ---- round 1: keys, merges, no silent loss, copy notices, refusals ---------------------------
+
+_KEY = {"ctrlKey": False, "metaKey": False, "altKey": False, "shiftKey": False}
+
+
+def test_ctrl_s_in_a_cell_commits_and_saves_the_first_edit():
+    """Ctrl/Cmd+S while a cell is typed into commits it and asks for the save, also for the
+    first edit of a clean workbook: the command carries no draft flags, and the viewer runs
+    it without any (the editor saves its draft as it is now, this commit included). The
+    chain the editor runs: the commit makes the draft, the save sends it. MUTATION: guard the
+    save with the render's canSave/dirty again - red."""
+    got = _js("""[
+      x.editKeyCommand({key: 's', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false}),
+      x.editKeyCommand({key: 'S', ctrlKey: false, metaKey: true, altKey: false, shiftKey: true}),
+      x.editKeyCommand({key: 'Enter', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false}),
+      x.editKeyCommand({key: 'Enter', ctrlKey: false, metaKey: false, altKey: false, shiftKey: true}),
+      x.editKeyCommand({key: 'Enter', ctrlKey: false, metaKey: false, altKey: true, shiftKey: false}),
+      x.editKeyCommand({key: 'Tab', ctrlKey: false, metaKey: false, altKey: false, shiftKey: true}),
+      x.editKeyCommand({key: 'Enter', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: true}),
+      x.editKeyCommand({key: 'a', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false}),
+      (() => { const next = x.draftAfterCommit(x.EMPTY_DRAFT, {sheetIndex: 0, sheetName: 'S', row: 2, col: 2},
+                 x.parseCellInput('5', 'en'), {kind: 'empty'});
+               return x.draftToOperations(next.draft).operations; })(),
+    ]""")
+    assert got[0] == got[1] == {"kind": "commit", "move": None, "save": True}
+    assert got[2] == {"kind": "commit", "move": [1, 0], "save": False}
+    assert got[3] == {"kind": "commit", "move": [-1, 0], "save": False}
+    assert got[4] == {"kind": "newline"}
+    assert got[5] == {"kind": "commit", "move": [0, -1], "save": False}
+    assert got[6] == {"kind": "none"} and got[7] == {"kind": "none"}
+    assert got[8] == [{"op": "set_values", "sheet": "S", "start": "B2", "values": [[5]]}]
+    viewer, editor = _src(VIEWER), _src(EDITOR)
+    handler = viewer[viewer.index("const onEditKeyDown = "):viewer.index("// A refused operation selects")]
+    assert "if (command.save) editing?.onSave();" in handler
+    assert "canSave" not in handler and "dirty" not in handler
+    assert "const sent = stateRef.current.draft;" in editor
+
+
+def test_tab_leaves_an_idle_grid_and_the_grid_keys():
+    """Tab is not taken on an idle grid, so a keyboard reaches the paging line and the sheet
+    tabs; Enter moves, the shortcuts and the typing keys start what they start.
+    MUTATION: take Tab on the idle grid again - red."""
+    sel = "true"
+    got = _js(f"""[
+      x.gridKeyCommand({{key: 'Tab', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false}}, true, {sel}),
+      x.gridKeyCommand({{key: 'Tab', ctrlKey: false, metaKey: false, altKey: false, shiftKey: true}}, true, {sel}),
+      x.gridKeyCommand({{key: 'Enter', ctrlKey: false, metaKey: false, altKey: false, shiftKey: true}}, true, {sel}),
+      x.gridKeyCommand({{key: 's', ctrlKey: true, metaKey: false, altKey: false, shiftKey: false}}, true, {sel}),
+      x.gridKeyCommand({{key: 'z', ctrlKey: true, metaKey: false, altKey: false, shiftKey: true}}, true, {sel}),
+      x.gridKeyCommand({{key: 'F2', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false}}, true, {sel}),
+      x.gridKeyCommand({{key: 'Backspace', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false}}, true, {sel}),
+      x.gridKeyCommand({{key: '7', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false}}, true, {sel}),
+      x.gridKeyCommand({{key: '7', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: true}}, true, {sel}),
+      x.gridKeyCommand({{key: 'ArrowLeft', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false}}, false, {sel}),
+      x.gridKeyCommand({{key: '7', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false}}, false, {sel}),
+    ]""")
+    assert got[0] == got[1] == {"kind": "none"}
+    assert got[2] == {"kind": "move", "move": [-1, 0]}
+    assert got[3] == {"kind": "save"} and got[4] == {"kind": "redo"}
+    assert got[5] == {"kind": "edit"} and got[6] == {"kind": "clear"}
+    assert got[7] == {"kind": "type", "text": "7"} and got[8] == {"kind": "none"}
+    assert got[9] == {"kind": "move", "move": [0, -1]} and got[10] == {"kind": "none"}
+    viewer = _src(VIEWER)
+    handler = viewer[viewer.index("const onGridKeyDown = "):viewer.index("useEffect(() => {\n        if (!selected || !scrollToSelection.current) return;")]
+    assert "if (command.kind === 'none') return;" in handler and "'Tab'" not in handler
+
+
+def test_a_load_without_a_revision_keeps_the_known_one():
+    """A workbook over 20 MB is served without a revision: after a save the known one stays,
+    so only the first save of such a workbook meets the conflict banner. MUTATION: adopt the
+    missing revision - red."""
+    got = _js("[x.revisionAfterLoad('a', null, false), x.revisionAfterLoad('a', null, true),"
+              " x.revisionAfterLoad(null, null, false)]")
+    assert got == [{"revision": "a", "external": False}, {"revision": "a", "external": False},
+                   {"revision": None, "external": False}]
+
+
+def test_refusal_words_cover_every_framework_code():
+    """Every refusal code the framework names (`WorkbookOperationError.CODES`) is worded in
+    every catalogue, with the cell, and the function where there is one; an unknown code reads
+    as the general one; the cell comes from the route, else from the operation's range.
+    MUTATION: drop a code from REFUSAL_KEYS - red."""
+    import vaf
+    keys = _js("x.REFUSAL_KEYS")
+    assert sorted(keys) == sorted(vaf.WorkbookOperationError.CODES)
+    for loc in LOCALES:
+        sheet = json.loads((MESSAGES / f"{loc}.json").read_bytes())["spreadsheet"]
+        for code, key_ in keys.items():
+            text = sheet.get(key_, "")
+            assert "{cell}" in text, (loc, key_)
+            if code in ("refused_function", "unencoded_function"):
+                assert "{name}" in text, (loc, key_)
+    got = _js("[x.refusalMessage({code: 'refused_function', cell: 'C4', function: 'WEBSERVICE'}, 'B4:D4'),"
+              " x.refusalMessage({code: 'brand_new', cell: '../x', function: '<b>'}, 'B4:D4'),"
+              " x.refusalMessage(null, 'A1')]")
+    assert got == [{"key": "refused_function", "values": {"cell": "C4", "name": "WEBSERVICE"}},
+                   {"key": "refused_other", "values": {"cell": "B4:D4", "name": ""}},
+                   {"key": "refused_other", "values": {"cell": "A1", "name": ""}}]
+
+
+def test_a_merge_split_at_the_freeze_is_left_whole_and_edited_at_its_anchor():
+    """A2:C2 with the freeze after column A is drawn as two pieces: a step right from either
+    leaves the whole merge (D2), a step left from D2 lands on the scrolling piece, and an edit
+    or Delete of either piece writes to A2. A merge whose top-left cell is above the page is
+    not edited there. MUTATION: step from the drawn piece's own last column - red; write to
+    the drawn piece - red."""
+    w = _window(frozen_cols=1, merges=[{"min_row": 2, "min_col": 1, "max_row": 2, "max_col": 3}],
+                cells=[{"row": 2, "col": 1, "ref": "A2", "kind": "text", "value": "title", "formula": "",
+                        "display": "title", "display_color": "", "align": "", "style": 0, "hyperlink": ""}])
+    got = _js("(() => { const l = g.layoutWindow(d); return ["
+              " [...l.anchors.keys()].sort(), g.stepSelection(l, {row: 2, col: 1}, 0, 1),"
+              " g.stepSelection(l, {row: 2, col: 2}, 0, 1), g.stepSelection(l, {row: 2, col: 4}, 0, -1),"
+              " g.editTarget(l, 2, 2), g.editTarget(l, 2, 1), g.editTarget(l, 3, 3),"
+              " l.leads.get('2,1')]; })()", w)
+    anchors, right_a, right_b, left_d, edit_b, edit_a, plain, lead = got
+    assert "2,1" in anchors and "2,2" in anchors
+    assert right_a == right_b == {"row": 2, "col": 4}
+    assert left_d == {"row": 2, "col": 2}
+    assert edit_b == edit_a == {"row": 2, "col": 1, "own": True}
+    assert plain == {"row": 3, "col": 3, "own": True}
+    assert lead == "2,1"
+    above = _window(first_row=5, last_row=20, max_row=20,
+                    merges=[{"min_row": 3, "min_col": 1, "max_row": 6, "max_col": 2}])
+    assert _js("g.editTarget(g.layoutWindow(d), 5, 1)", above) == {"row": 3, "col": 1, "own": False}
+    viewer = _src(VIEWER)
+    assert "if (!target.own) return;" in viewer
+
+
+def test_no_typed_text_is_lost_while_editing():
+    """A line break in a cell survives an edit (text areas; Alt+Enter puts one in); the edit
+    carries its own target, so a page change or the reload after a save commits it to its
+    cell instead of dropping it; a click elsewhere commits first and a refused commit keeps
+    the selection; the input over a cell is not clipped by it. MUTATION: drop the edit on a
+    page change again - red."""
+    viewer = _src(VIEWER)
+    effect = viewer[viewer.index("// A new page, sheet or reload while a cell is typed into"):viewer.index("const onEditKeyDown = ")]
+    assert "if (!commitEdit()) setEdit({ ...ed, source: 'bar' });" in effect
+    assert "editRef.current = null; setEditState(null); } }, [window_]);" not in viewer
+    assert "target: { sheetIndex: window_.index, sheetName: window_.name, row: target.row, col: target.col }," in viewer
+    down = viewer[viewer.index("const onGridMouseDown = "):viewer.index("const onGridDoubleClick = ")]
+    assert down.index("if (!commitEdit()) {") < down.index("setSelected(at);")
+    assert "focusEdit();" in down
+    assert "if (typing) css.overflow = 'visible';" in viewer
+    assert "setEdit({ ...ed, text: `${ed.text.slice(0, from)}\\n${ed.text.slice(to)}` });" in viewer
+    got = _js("[x.parseCellInput('first\\nsecond!', 'en'), x.inputText({kind: 'text', value: 'a\\nb'}, 'de')]")
+    assert got == [{"kind": "text", "value": "first\nsecond!"}, "a\nb"]
+
+
+def test_copy_notices_say_only_what_happened():
+    """Keep mine as a copy names no loss: one line, the copy and the original; a host that
+    cannot follow a copy keeps the draft and names the copy. MUTATION: show the loss text for
+    a copy that lost nothing - red."""
+    banner, editor = _src(BANNER), _src(EDITOR)
+    branch = banner[banner.index("} else if (info?.savedFrom) {"):banner.index("} else {\n        return null;")]
+    assert branch.index("if (info.savedFrom.attachment) {") < branch.index(
+        "} else if (!info.savedFrom.lost || info.savedFrom.lost.length === 0) {") < branch.index("t('copySavedBody'")
+    assert "title = t('copySavedPlain', { copy, file });" in branch
+    save = editor[editor.index("const save = useCallback("):editor.index("const reload = useCallback(")]
+    assert save.index("if (elsewhere && !onRetarget) {") < save.index("const rest = settleDraft(")
+    assert "setSavedElsewhere(outcome.path);" in save
+    assert "conflictNote={t('conflictCellsNote')}" in editor
+    assert "body = conflictNote ? `${t('conflictBody')}\\n${conflictNote}` : t('conflictBody');" in banner
+
+
+def test_round_one_ui_details():
+    """The grid's own focus ring is off while editing (the cell outline shows the focus);
+    the badge yields its room to the name on a phone while editing; the pending mark is 6 px;
+    the dismiss button sits on the notice's first line."""
+    viewer, editor = _src(VIEWER), _src(EDITOR)
+    assert "!editing && 'focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#217346]'" in viewer
+    assert "editing && 'max-md:hidden')}>{badge}</span>" in viewer
+    assert "borderTop: `6px solid ${SELECT}`" in viewer
+    assert "touch-target -my-1 flex items-center justify-center self-start" in editor
+
+
+def test_round_one_page_and_editor_wiring():
+    """The file the agent opens shows in front of the code, HTML and image views; the copy's
+    own chip keeps the save's notice; a closed workbook editor draws nothing."""
+    src = _src(PAGE)
+    ready = src[src.index("else if (data.type === 'document_ready')"):src.index("else if (data.type === 'editor_apply_edit')")]
+    for setter in ("setImageViewerState", "setHtmlViewerState", "setCodeViewerState"):
+        assert f"{setter}(prev => (prev.isOpen ? {{ ...prev, isOpen: false }} : prev));" in ready, setter
+    assert "savedFrom: prev.fileInfo.savedFrom, recalc: prev.fileInfo.recalc ?? null" in src
+    doc = _src(DOCEDIT)
+    branch = doc[doc.index("if (isSpreadsheetFile(props.filePath || '')) {"):doc.index("<SpreadsheetEditor")]
+    assert "if (!props.isOpen) return null;" in branch
+    assert "PDF files cannot be edited here." not in doc and doc.count("{tf('pdfNotEditable')}") == 2

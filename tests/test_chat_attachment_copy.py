@@ -131,6 +131,28 @@ def test_an_attachment_without_its_chat_is_never_written(chat):
     assert chat["attachment"].read_bytes() == before
 
 
+def test_a_stale_attachment_save_is_refused_like_any_other(chat, monkeypatch):
+    """The edits were made against the attachment as it was loaded: a changed attachment
+    answers 409 like any file, before any worker, and no copy is written.
+    MUTATION: skip the revision check for an attachment - red (the worker runs)."""
+    from vaf.core import workbook_edit
+    real = workbook_edit.edit_workbook
+    ran = []
+    monkeypatch.setattr(workbook_edit, "edit_workbook", lambda *a, **k: ran.append(1) or real(*a, **k))
+    opened = _rev(chat["attachment"])
+    wb = openpyxl.load_workbook(chat["attachment"])
+    wb["Months"]["B1"] = "changed"
+    wb.save(chat["attachment"])
+    refusal = _refused(path=str(chat["attachment"]), operations=_EDITS, session_id=SESSION,
+                       base_revision=opened)
+    assert refusal.status_code == 409 and refusal.detail["code"] == "conflict"
+    assert ran == [] and not chat["copy"].exists() and chat["chips"] == []
+    # Overwrite names the current revision: the cells go into the chat's copy.
+    out = _post(path=str(chat["attachment"]), operations=_EDITS, session_id=SESSION,
+                base_revision=_rev(chat["attachment"]))
+    assert out["attachment_copy"] is True and chat["copy"].is_file()
+
+
 def test_copy_name_equals_the_tools(chat):
     """The grid's copy is the copy the agent's edit_spreadsheet makes of the same
     attachment, so either lane finds the other's."""
@@ -177,6 +199,34 @@ def test_an_upload_spelled_in_another_case_is_still_an_attachment(chat, monkeypa
     assert not is_chat_attachment(nested, user_scope_id=TENANT)
 
 
+def test_the_tool_without_a_chat_id_still_never_writes_an_attachment(chat, monkeypatch):
+    """A workflow step (declared identity), a sub-agent or an automation calls the tool with
+    no session_id while VAF_SESSION_ID names the chat, so the workspace still resolves to
+    it. The attachment is never written there either: the edit is the chat's copy.
+    MUTATION: decide "own" by the chat id again (chat_attachment_workspace(...) is None) -
+    red."""
+    from vaf.tools.spreadsheet import EditSpreadsheetTool
+    monkeypatch.setenv("VAF_SESSION_ID", SESSION)
+    before = chat["attachment"].read_bytes()
+    out = EditSpreadsheetTool().run(path=str(chat["attachment"]), operations=_EDITS,
+                                    session_id=None, user_scope_id=TENANT, user_role="user")
+    assert chat["attachment"].read_bytes() == before, out[:200]
+    assert out.startswith("Saved budget (bearbeitet).xlsx, a copy"), out[:200]
+    assert chat["copy"].is_file()
+
+
+def test_a_legacy_flat_chat_folder_is_an_attachment_folder_too(chat):
+    """A chat from before the per-account folders keeps its uploads in
+    VAF_Projects/<chat>/attachments; a scoped caller who may write there (an admin) never
+    writes such an upload in place. MUTATION: check only the account's own root - red."""
+    from vaf.core.session import is_chat_attachment
+    flat = chat["home"] / "Documents" / "VAF_Projects" / "legacy-chat" / "attachments" / "x.xlsx"
+    assert is_chat_attachment(flat, user_scope_id=TENANT)
+    assert is_chat_attachment(flat, user_scope_id=None)
+    other = chat["home"] / "Documents" / "VAF_Projects" / "ffff0000" / "red654321" / "attachments" / "x.xlsx"
+    assert not is_chat_attachment(other, user_scope_id=TENANT)
+
+
 def test_one_copy_naming_expression():
     """The copy's name is written once in vaf/: `workspace_copy_path`. MUTATION: keep the
     tool's inline expression, or write a second `(bearbeitet)` literal - red."""
@@ -200,7 +250,7 @@ def test_one_copy_naming_expression():
 
 def test_tool_uses_the_shared_rule():
     src = (ROOT / "vaf/tools/spreadsheet.py").read_text(encoding="utf-8")
-    assert "chat_attachment_workspace(real, session_id, user_scope_id=scope) is None" in src
+    assert "not is_chat_attachment(real, user_scope_id=scope)" in src
     assert "workspace_copy_path(real, real_workspace)" in src
     assert '"attachments"' not in src
     server = (ROOT / "vaf/core/web_server.py").read_text(encoding="utf-8")

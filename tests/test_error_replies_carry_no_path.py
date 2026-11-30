@@ -825,54 +825,6 @@ def test_an_uploaded_office_file_of_the_wrong_type_names_no_temporary_path(tmp_p
     assert f"not a valid {label} file" in chat_text and temporary not in chat_text, chat_text[:300]
 
 
-@pytest.mark.parametrize("name, content, status, code", [
-    ("notes.xlsx", b"plain text, not a zip", 422, "invalid"),
-    ("letter.xlsx", "docx", 422, "invalid"),
-    ("deck.xlsm", "pptx", 422, "invalid"),
-    ("broken.xlsx", "crash", 500, "error"),
-])
-def test_the_grid_save_answers_without_the_path(tmp_path, monkeypatch, name, content, status,
-                                                code):
-    """The grid editor's save answers a workbook it cannot read with the opener's words and
-    its code, and an unexpected failure with its own sentence, never with the folder.
-    MUTATION: answer ``str(e)`` of the OSError instead of `describe_error` - red."""
-    from fastapi.testclient import TestClient
-
-    from vaf.core.file_revision import revision_of
-    from vaf.core.platform import Platform
-    from vaf.core.web_server import app
-
-    monkeypatch.setenv("VAF_WORKBOOK_WORKERS", "0")
-    home = tmp_path / "home-ab12cd34"
-    docs = home / "Documents"
-    docs.mkdir(parents=True)
-    target = docs / name
-    if content == "crash":
-        pytest.importorskip("openpyxl")
-        import openpyxl
-        openpyxl.Workbook().save(target)
-
-        def crash(*a, **k):
-            raise OSError(2, "No such file or directory", str(target))
-
-        monkeypatch.setattr("vaf.core.workbook_edit.edit_workbook", crash)
-    else:
-        target.write_bytes(content if isinstance(content, bytes)
-                           else _office_package(tmp_path, content))
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("USERPROFILE", str(home))
-    monkeypatch.setattr(Platform, "served_file_roots", staticmethod(lambda: [docs.resolve()]))
-    monkeypatch.setattr("vaf.api.user_routes.caller_is_admin", lambda request: True)
-    client = TestClient(app, raise_server_exceptions=False, client=("127.0.0.1", 50000))
-    for spelled in (str(target), "~/Documents/" + name, f"{docs}/./{name}"):
-        answer = client.post("/api/file/save-xlsx", json={
-            "path": spelled, "base_revision": revision_of(target),
-            "operations": [{"op": "set_values", "start": "A1", "values": [[1]]}]})
-        assert answer.status_code == status, (spelled, answer.status_code, answer.text[:200])
-        assert answer.json()["detail"]["code"] == code
-        assert str(home) not in answer.text and str(home.resolve()) not in answer.text
-
-
 @pytest.mark.parametrize("name, kind, label", [
     ("deck.docx", "pptx", "Word"),
     ("letter.pptx", "docx", "PowerPoint"),

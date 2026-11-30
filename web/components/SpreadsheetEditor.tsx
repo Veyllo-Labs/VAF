@@ -42,6 +42,7 @@ import {
     draftToOperations,
     parseCellInput,
     recalcNotice,
+    refusalMessage,
     revisionAfterLoad,
     saveFailureKey,
     settleDraft,
@@ -82,7 +83,6 @@ export default function SpreadsheetEditor({
 }: SpreadsheetEditorProps) {
     const t = useTranslations('spreadsheet');
     const tf = useTranslations('editorFile');
-    const tc = useTranslations('common');
     const locale = useLocale();
 
     // The draft and its history change together. The ref is the state as it is now, so a
@@ -116,6 +116,10 @@ export default function SpreadsheetEditor({
     const [loadFailed, setLoadFailed] = useState(false);
     const loadedOnce = useRef(false);
     const [draftFull, setDraftFull] = useState(false);
+    // A refused cell is not retried as it is; any other failure offers Save again.
+    const [retryable, setRetryable] = useState(true);
+    // A save that went to a copy this host cannot follow (no `onRetarget`).
+    const [savedElsewhere, setSavedElsewhere] = useState<string | null>(null);
     const [focus, setFocus] = useState<SheetEditing['focus']>(null);
 
     const dirty = draftSize(state.draft) > 0;
@@ -168,6 +172,7 @@ export default function SpreadsheetEditor({
         savingRef.current = true;
         setSaving(true);
         setSaveError(null);
+        setSavedElsewhere(null);
         const info = fileInfoRef.current;
         try {
             const outcome = await saveEditorFile(`${getApiBase()}/api/file/save-xlsx`, {
@@ -181,13 +186,19 @@ export default function SpreadsheetEditor({
                 if (outcome.conflict) { setConflict(outcome.conflict); return; }
                 const refusal = outcome.refusal;
                 if (refusal?.code === 'operation' && typeof refusal.index === 'number' && cells[refusal.index]) {
+                    // A refused cell is worded here, in the reader's language, from the
+                    // refusal's code: what was refused and what to change in the cell. The
+                    // route's English sentence is the agent's and is never shown. Saving
+                    // again changes nothing until the cell does, so no Save again.
                     const range = cells[refusal.index];
                     const op = operations[refusal.index];
-                    setSaveError(`${t('operationRefused', { range })}\n${outcome.error ?? ''}`.trim());
-                    const first = /^([A-Z]+)(\d+)/.exec(range);
-                    const entry = Object.values(sent.entries).find(e => e.sheetName === op.sheet && first && e.row === Number(first[2]));
-                    if (entry && first) {
-                        const col = first[1].split('').reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
+                    const message = refusalMessage({ code: refusal.refusal, cell: refusal.cell, function: refusal.function }, range);
+                    setSaveError(t(message.key, message.values));
+                    setRetryable(false);
+                    const at = /^([A-Z]+)(\d+)/.exec(message.values.cell);
+                    const entry = at && Object.values(sent.entries).find(e => e.sheetName === op.sheet && e.row === Number(at[2]));
+                    if (entry && at) {
+                        const col = at[1].split('').reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
                         setFocus(prev => ({ sheetIndex: entry.sheetIndex, row: entry.row, col, nonce: (prev?.nonce ?? 0) + 1 }));
                     }
                     return;
@@ -195,18 +206,29 @@ export default function SpreadsheetEditor({
                 const failure = saveFailureKey(outcome.refusal?.code ?? outcome.code, outcome.status);
                 const words = failure ? (failure.ns === 'editorFile' ? tf(failure.key) : t(failure.key)) : null;
                 setSaveError(words ?? (outcome.error || t('error')));
+                setRetryable(true);
                 return;
             }
             setConflict(null);
             setExternalLocal(false);
             onExternalChangeHandled?.();
+            const elsewhere = outcome.redirected && !!outcome.path && outcome.path !== filePath;
+            if (elsewhere && !onRetarget) {
+                // The edits are in the copy and this host cannot follow it: the draft stays
+                // unsaved HERE, against the original's revision, and the notice names the copy
+                // (the other editors do the same).
+                setSavedElsewhere(outcome.path);
+                return;
+            }
             // What this save carried is written; an edit made while it was out stays, and the
             // history starts again (undo covers the changes since the last save).
             const rest = settleDraft(stateRef.current.draft, sent);
             apply({ draft: rest, history: createEditHistory<SheetDraft>() });
-            if (outcome.redirected && outcome.path && outcome.path !== filePath && onRetarget) {
+            if (elsewhere && onRetarget) {
                 onRetarget(outcome.path, {
                     revision: outcome.revision, loss: [], editCopy: null, recalc: outcome.recalc,
+                    // What the in-place save would have lost, only when it lost something;
+                    // a copy the person asked for (Keep mine as a copy) names no loss.
                     savedFrom: { path: filePath, lost: outcome.lost, attachment: outcome.attachmentCopy },
                 });
                 return;
@@ -233,11 +255,10 @@ export default function SpreadsheetEditor({
     }, [apply, onExternalChangeHandled, setFileInfo]);
 
     const notice = useMemo(() => recalcNotice(fileInfo?.recalc), [fileInfo?.recalc]);
-    const noticeText = (line: { key: string; values?: Record<string, string | number>; reasonKey?: string }) => {
-        const head = t(line.key, line.values ?? {});
-        // The reason follows as a sentence of its own, with the language's own gap.
-        return line.reasonKey ? [head, t(line.reasonKey)].join(tc('unitSeparator')) : head;
-    };
+    // The reason is part of its message (`{reason}`), so each language joins the sentences
+    // its own way.
+    const noticeText = (line: { key: string; values?: Record<string, string | number>; reasonKey?: string }) =>
+        t(line.key, { ...(line.values ?? {}), ...(line.reasonKey ? { reason: t(line.reasonKey) } : {}) });
 
     const banner = (
         <>
@@ -247,7 +268,7 @@ export default function SpreadsheetEditor({
                 externalChange={externalChange || externalLocal}
                 loadFailed={loadFailed}
                 saveError={saveError}
-                onRetrySave={() => void save()}
+                onRetrySave={retryable ? () => void save() : undefined}
                 pendingFile={pendingFile}
                 onOpenPending={onOpenPending}
                 onKeepDraft={onKeepDraft}
@@ -257,8 +278,16 @@ export default function SpreadsheetEditor({
                 onOpenCopy={onOpenFile}
                 onDismiss={() => { setExternalLocal(false); onExternalChangeHandled?.(); }}
                 currentPath={filePath}
+                // Overwrite and Keep mine as a copy put the changed cells onto the file as it is
+                // now; the other editors replace the whole file.
+                conflictNote={t('conflictCellsNote')}
                 onDismissSavedFrom={() => fileInfoRef.current && setFileInfo({ ...fileInfoRef.current, savedFrom: null })}
             />
+            {savedElsewhere && (
+                <div role="status" className="shrink-0 border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-800">
+                    {tf('copySavedPlain', { copy: savedElsewhere.split(/[\\/]/).pop() || savedElsewhere, file: filePath.split(/[\\/]/).pop() || filePath })}
+                </div>
+            )}
             {draftFull && (
                 <div role="status" className="shrink-0 border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-800">
                     {t('draftFull', { rows: MAX_DRAFT_ROWS })}
@@ -274,7 +303,8 @@ export default function SpreadsheetEditor({
                         onClick={() => fileInfoRef.current && setFileInfo({ ...fileInfoRef.current, recalc: null })}
                         title={tf('dismiss')}
                         aria-label={tf('dismiss')}
-                        className="touch-target flex items-center justify-center rounded p-0.5 hover:bg-black/5 shrink-0"
+                        // On the first line, and its tap area does not stretch the row.
+                        className="touch-target -my-1 flex items-center justify-center self-start rounded p-0.5 hover:bg-black/5 shrink-0"
                     >
                         <X className="h-3 w-3" />
                     </button>

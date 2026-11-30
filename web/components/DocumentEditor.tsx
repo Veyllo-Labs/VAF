@@ -355,7 +355,9 @@ function injectHighlightsInBody(body: HTMLElement, segments: { start: number; en
 
 export default function DocumentEditor(props: DocumentEditorProps) {
     if (isSpreadsheetFile(props.filePath || '')) {
-        // A workbook is edited cell by cell in the grid; its save keeps everything else.
+        // A workbook is edited cell by cell in the grid; its save keeps everything else. A
+        // closed editor draws nothing (the grid has no closed state of its own).
+        if (!props.isOpen) return null;
         return (
             <SpreadsheetEditor
                 filePath={props.filePath || ''}
@@ -1434,10 +1436,10 @@ function LegacyDocumentEditor({
                                 <div className="flex flex-1 flex-col items-center justify-center gap-4 p-6 text-center bg-white">
                                     <FileText size={48} className="text-gray-300" />
                                     <p className="text-sm text-gray-600 max-w-md">
-                                        PDF files cannot be edited here.
+                                        {tf('pdfNotEditable')}
                                     </p>
                                     <p className="text-xs text-gray-500">
-                                        Word (.docx), PowerPoint (.pptx), and HTML (.html, .htm) are loaded and edited as HTML in the editor.
+                                        {tf('pdfEditableFormats')}
                                     </p>
                                     <p className="font-mono text-[11px] text-gray-400 break-all px-2">{filePath}</p>
                                     <a
@@ -1592,10 +1594,10 @@ function LegacyDocumentEditor({
                             <div className="flex flex-1 flex-col items-center justify-center gap-4 p-8 text-center bg-white">
                                 <FileText size={56} className="text-gray-300" />
                                 <p className="text-sm text-gray-600 max-w-md">
-                                    PDF files cannot be edited here.
+                                    {tf('pdfNotEditable')}
                                 </p>
                                 <p className="text-xs text-gray-500">
-                                    Word (.docx), PowerPoint (.pptx), and HTML (.html, .htm) are loaded and edited as HTML in the editor.
+                                    {tf('pdfEditableFormats')}
                                 </p>
                                 <p className="font-mono text-xs text-gray-400 break-all px-2">{filePath}</p>
                                 <a

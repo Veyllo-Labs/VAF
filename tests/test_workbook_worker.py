@@ -1790,26 +1790,6 @@ def test_the_admitted_settings_are_the_ones_the_load_runs_on(monkeypatch, fake_w
     assert started == [1024, 300], started
 
 
-# ---- round 12: the busy reader ----------------------------------------------------------------
-
-def test_the_save_route_waits_for_its_person(tmp_path, monkeypatch):
-    """The save's loss report waits under the authenticated person's scope. MUTATION: drop
-    the key in _save_editor_file - red."""
-    from types import SimpleNamespace
-
-    from vaf.core import web_server
-    seen = []
-    monkeypatch.setattr(web_server, "_office_loss_report",
-                        lambda target, queue_key=None: seen.append(queue_key) or [])
-    monkeypatch.setattr(web_server, "_allowed_file_path",
-                        lambda path, request, **kw: Path(path))
-    target = _write(tmp_path, _small())
-    request = SimpleNamespace(state=SimpleNamespace(user={"user_scope_id": "scope-ab12cd34"}))
-    from vaf.core.file_revision import revision_of
-    web_server._save_editor_file(target, _small(), revision_of(target), request, office=True)
-    assert seen == ["scope-ab12cd34"]
-
-
 @pytest.mark.parametrize("assigned", [1, 0])
 def test_a_reader_behind_a_launcher_is_put_in_the_job(monkeypatch, assigned):
     """On Windows a venv's python.exe starts the interpreter as its child: only the launcher

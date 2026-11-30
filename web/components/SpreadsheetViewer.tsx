@@ -35,7 +35,6 @@ import { cn, getApiBase } from '@/lib/utils';
 import { latestGate } from '@/lib/latestOnly';
 import { useEscapeLayer } from '@/hooks/useEscapeLayer';
 import { useEditShortcuts } from '@/hooks/useEditShortcuts';
-import { historyShortcut } from '@/lib/editHistory';
 import {
     type CellInput,
     type DraftEntry,
@@ -45,8 +44,9 @@ import {
     cellInputOf,
     draftAlign,
     draftKey,
+    editKeyCommand,
+    gridKeyCommand,
     inputText,
-    parseCellInput,
 } from '@/lib/workbookEdit';
 import {
     type CellModel,
@@ -59,6 +59,7 @@ import {
     cellCss,
     cellReferenceText,
     columnLetter,
+    editTarget,
     errorKey,
     formatBadge,
     frozenCarry,
@@ -299,6 +300,8 @@ const GridRow = memo(function GridRow({
         const typing = editCol === c && !!editor;
         // The pending mark and the input over the cell are placed inside it.
         if ((draft || typing) && !css.position) css.position = 'relative';
+        // The input over the cell may be wider and taller than the cell: it is not clipped.
+        if (typing) css.overflow = 'visible';
         const selected = selectedCol === c;
         // The defaults live once in globals.css (`.vaf-xl-grid td`), not in 50,000 inline
         // styles: per-cell declarations were most of a dense page's style time.
@@ -345,7 +348,7 @@ const GridRow = memo(function GridRow({
                     </div>
                 )}
                 {draft && (
-                    <span aria-hidden style={{ position: 'absolute', top: 0, right: 0, width: 0, height: 0, borderTop: `5px solid ${SELECT}`, borderLeft: '5px solid transparent' }} />
+                    <span aria-hidden style={{ position: 'absolute', top: 0, right: 0, width: 0, height: 0, borderTop: `6px solid ${SELECT}`, borderLeft: '6px solid transparent' }} />
                 )}
                 {typing && editor}
             </td>,
@@ -560,21 +563,35 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
     };
 
     // ---- typing into a cell (only with `editing`) ------------------------------------------
-    // One edit at a time: the cell it belongs to, its text, the text it started with, and
-    // where it is typed (`cell`: the input over the cell; `bar`: the formula bar). The ref
-    // holds the edit as typed now, so a blur after a commit commits nothing twice.
-    type CellEdit = { row: number; col: number; text: string; initial: string; source: 'cell' | 'bar'; caret: 'end' | 'all' };
+    // One edit at a time: the drawn cell its input lies over (`row`, `col`), the cell it
+    // writes to (`target`: a merge's top-left cell, also for a piece of a merge split at a
+    // freeze edge) with what that cell holds in the file (`original`), its text, the text it
+    // started with, and where it is typed (`cell`: the input over the cell; `bar`: the
+    // formula bar). The target travels with the edit, so a commit after the page changed
+    // (a reload after a save, another page asked for while typing) still lands on its own
+    // cell. The ref holds the edit as typed now, so a blur after a commit commits nothing
+    // twice.
+    type EditTarget = { sheetIndex: number; sheetName: string; row: number; col: number };
+    type CellEdit = { row: number; col: number; target: EditTarget; original: CellInput; text: string; initial: string; source: 'cell' | 'bar' };
     const [edit, setEditState] = useState<CellEdit | null>(null);
     const editRef = useRef<CellEdit | null>(null);
     const setEdit = (next: CellEdit | null) => { editRef.current = next; setEditState(next); };
-    const barRef = useRef<HTMLInputElement>(null);
-    const cellInputRef = useRef<HTMLInputElement>(null);
+    const barRef = useRef<HTMLTextAreaElement>(null);
+    const cellInputRef = useRef<HTMLTextAreaElement>(null);
+    // Where the caret goes after a line break was put into the text (Alt+Enter).
+    const caretRef = useRef<number | null>(null);
     const focusGrid = () => gridRef.current?.focus({ preventScroll: true });
-    const originalAt = (row: number, col: number): CellInput => cellInputOf(layout?.cells.get(key(row, col)));
     const startEdit = (row: number, col: number, text: string | null, source: 'cell' | 'bar' = 'cell') => {
-        if (!editing || !layout || editRef.current) return;
-        const initial = barText(layout.cells.get(key(row, col)), entryAt(row, col), locale);
-        setEdit({ row, col, text: text ?? initial, initial, source, caret: 'end' });
+        if (!editing || !layout || !window_ || editRef.current) return;
+        const target = editTarget(layout, row, col);
+        // A piece of a merge whose top-left cell is not on this page: its value is not here.
+        if (!target.own) return;
+        const cell = layout.cells.get(key(target.row, target.col));
+        const initial = barText(cell, entryAt(target.row, target.col), locale);
+        setEdit({
+            row, col, source, text: text ?? initial, initial, original: cellInputOf(cell),
+            target: { sheetIndex: window_.index, sheetName: window_.name, row: target.row, col: target.col },
+        });
     };
     const move = (dRow: number, dCol: number) => {
         if (!layout) return;
@@ -587,14 +604,12 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
      *  refused it (the draft is full) and the edit stays open. */
     const commitEdit = (): boolean => {
         const ed = editRef.current;
-        if (!ed || !editing || !window_) return true;
-        if (ed.text !== ed.initial) {
-            const accepted = editing.onCommit({ sheetIndex: window_.index, sheetName: window_.name, row: ed.row, col: ed.col }, ed.text, originalAt(ed.row, ed.col));
-            if (!accepted) return false;
-        }
+        if (!ed || !editing) return true;
+        if (ed.text !== ed.initial && !editing.onCommit(ed.target, ed.text, ed.original)) return false;
         setEdit(null);
         return true;
     };
+    const focusEdit = () => (editRef.current?.source === 'bar' ? barRef.current : cellInputRef.current)?.focus({ preventScroll: true });
     const cancelEdit = useCallback(() => {
         if (!editRef.current) return;
         editRef.current = null;
@@ -604,28 +619,56 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
     // Escape cancels the edit, one layer above full screen; never a window listener.
     useEscapeLayer({ active: !!edit, level: 61, onEscape: cancelEdit });
     useEffect(() => {
-        if (!edit || edit.source !== 'cell') return;
-        const input = cellInputRef.current;
-        if (!input || document.activeElement === input) return;
+        if (!edit) return;
+        const input = edit.source === 'cell' ? cellInputRef.current : barRef.current;
+        if (!input) return;
+        if (caretRef.current !== null) {
+            const at = caretRef.current;
+            caretRef.current = null;
+            input.setSelectionRange(at, at);
+            return;
+        }
+        if (edit.source !== 'cell' || document.activeElement === input) return;
         input.focus({ preventScroll: true });
         const end = input.value.length;
         input.setSelectionRange(end, end);
     }, [edit]);
-    // The edit belongs to the page it started on: a new page, sheet or file ends it unsaved.
-    useEffect(() => { if (editRef.current) { editRef.current = null; setEditState(null); } }, [window_]);
-    /** The keys an edit shares, in the cell and in the formula bar: Enter and Tab commit and
-     *  move, Ctrl/Cmd+S commits and saves. Everything else stays in the input. */
-    const onEditKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    // A new page, sheet or reload while a cell is typed into: the edit stays open when its
+    // cell is drawn on the new page; otherwise what was typed is committed to its own cell
+    // (its target travels with it), never dropped. A refused commit (the draft is full) keeps
+    // the text in the formula bar.
+    useEffect(() => {
+        const ed = editRef.current;
+        if (!ed || !layout || !window_) return;
+        const drawn = window_.index === ed.target.sheetIndex
+            && layout.rows.some(r => r.index === ed.row) && layout.cols.some(c => c.index === ed.col);
+        if (drawn) return;
+        if (!commitEdit()) setEdit({ ...ed, source: 'bar' });
+    }, [window_, layout]); // eslint-disable-line react-hooks/exhaustive-deps
+    /** The keys an edit shares, in the cell and in the formula bar (`editKeyCommand`): Enter
+     *  and Tab commit and move, Alt+Enter puts a line break into the text, Ctrl/Cmd+S
+     *  commits and saves. Everything else stays in the input. */
+    const onEditKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
         e.stopPropagation();
-        if (e.nativeEvent.isComposing) return;
-        const saveKey = (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's';
-        if (e.key === 'Enter' || e.key === 'Tab' || saveKey) {
+        const command = editKeyCommand({ key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing });
+        if (command.kind === 'newline') {
             e.preventDefault();
-            if (!commitEdit()) return;
-            if (saveKey) { focusGrid(); if (editing?.canSave || editing?.dirty) editing?.onSave(); return; }
-            if (e.key === 'Enter') move(e.shiftKey ? -1 : 1, 0); else move(0, e.shiftKey ? -1 : 1);
-            focusGrid();
+            const el = e.currentTarget;
+            const ed = editRef.current;
+            if (!ed || ed.text.length >= CELL_TEXT_MAX) return;
+            const from = el.selectionStart ?? ed.text.length;
+            const to = el.selectionEnd ?? from;
+            caretRef.current = from + 1;
+            setEdit({ ...ed, text: `${ed.text.slice(0, from)}\n${ed.text.slice(to)}` });
+            return;
         }
+        if (command.kind !== 'commit') return;
+        e.preventDefault();
+        if (!commitEdit()) return;
+        focusGrid();
+        // The editor saves the draft as it is now, this commit included.
+        if (command.save) editing?.onSave();
+        else if (command.move) move(command.move[0], command.move[1]);
     };
     // A refused operation selects its first cell, on its sheet and page: once per request
     // (`nonce`), so a later layout (a resize, another page) does not move the selection back.
@@ -638,10 +681,12 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
             return;
         }
         if (!layout) return;
-        if (layout.rows.some(r => r.index === want.row) && layout.cols.some(c => c.index === want.col)) {
+        const drawnKey = layout.leads.get(key(want.row, want.col)) ?? key(want.row, want.col);
+        const [dr, dc] = drawnKey.split(',').map(Number);
+        if (layout.rows.some(r => r.index === dr) && layout.cols.some(c => c.index === dc)) {
             focusDone.current = want.nonce;
             scrollToSelection.current = true;
-            setSelected(anchorOf(layout, want.row, want.col));
+            setSelected(anchorOf(layout, dr, dc));
         } else if (want.row < window_.first_row || want.row > window_.last_row) {
             goToRow(want.row);
         } else {
@@ -650,74 +695,60 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
         }
     }, [editing?.focus?.nonce, layout]); // eslint-disable-line react-hooks/exhaustive-deps
 
+    const cellAt = (e: React.MouseEvent): { row: number; col: number } | null => {
+        const td = (e.target as HTMLElement).closest('td[data-k]');
+        if (!td) return null;
+        const [row, col] = (td.getAttribute('data-k') || '').split(',').map(Number);
+        return Number.isFinite(row) && Number.isFinite(col) ? { row, col } : null;
+    };
     const onGridMouseDown = (e: React.MouseEvent) => {
         // A click inside the cell's own input is the input's.
-        if ((e.target as HTMLElement).closest('input')) return;
-        const td = (e.target as HTMLElement).closest('td[data-k]');
-        if (!td) return;
-        const [row, col] = (td.getAttribute('data-k') || '').split(',').map(Number);
-        if (!Number.isFinite(row) || !Number.isFinite(col)) return;
-        // A click or tap on the cell already selected edits it: a double tap is unreliable
-        // on a touch screen.
-        if (editing && !editRef.current && selected && selected.row === row && selected.col === col) {
+        if ((e.target as HTMLElement).closest('input, textarea')) return;
+        const at = cellAt(e);
+        if (!at) return;
+        if (editing && editRef.current) {
+            // The open edit is committed before the selection moves: refused (the draft is
+            // full), the selection stays on its cell and the typing goes on there.
+            if (!commitEdit()) {
+                e.preventDefault();
+                focusEdit();
+                return;
+            }
+        } else if (editing && selected && selected.row === at.row && selected.col === at.col) {
+            // A click or tap on the cell already selected edits it: a double tap is
+            // unreliable on a touch screen.
             e.preventDefault();
-            startEdit(row, col, null);
+            startEdit(at.row, at.col, null);
             return;
         }
-        setSelected({ row, col });
+        setSelected(at);
     };
     const onGridDoubleClick = (e: React.MouseEvent) => {
-        if (!editing || editRef.current || (e.target as HTMLElement).closest('input')) return;
-        const td = (e.target as HTMLElement).closest('td[data-k]');
-        if (!td) return;
-        const [row, col] = (td.getAttribute('data-k') || '').split(',').map(Number);
-        if (Number.isFinite(row) && Number.isFinite(col)) startEdit(row, col, null);
+        if (!editing || editRef.current || (e.target as HTMLElement).closest('input, textarea')) return;
+        const at = cellAt(e);
+        if (at) startEdit(at.row, at.col, null);
     };
 
     const onGridKeyDown = (e: React.KeyboardEvent) => {
         if (!layout) return;
-        if (editing) {
-            const history = historyShortcut(e);
-            if (history) {
-                e.preventDefault();
-                if (history === 'undo') editing.onUndo(); else editing.onRedo();
-                return;
-            }
-            if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') {
-                e.preventDefault();
-                if (editing.canSave) editing.onSave();
-                return;
-            }
-            if (selected) {
-                if (e.key === 'Enter' || e.key === 'Tab') {
-                    e.preventDefault();
-                    if (e.key === 'Enter') move(e.shiftKey ? -1 : 1, 0); else move(0, e.shiftKey ? -1 : 1);
-                    return;
-                }
-                if (e.key === 'F2') {
-                    e.preventDefault();
-                    startEdit(selected.row, selected.col, null);
-                    return;
-                }
-                if (e.key === 'Delete' || e.key === 'Backspace') {
-                    e.preventDefault();
-                    if (window_) editing.onCommit({ sheetIndex: window_.index, sheetName: window_.name, row: selected.row, col: selected.col }, '', originalAt(selected.row, selected.col));
-                    return;
-                }
-                // A printable key starts an edit with just that character, as in Excel. An
-                // input method starts one with F2, a double click or the formula bar.
-                if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    startEdit(selected.row, selected.col, e.key);
-                    return;
-                }
+        const command = gridKeyCommand({ key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing }, !!editing, !!selected);
+        if (command.kind === 'none') return;
+        e.preventDefault();
+        switch (command.kind) {
+            case 'undo': editing?.onUndo(); return;
+            case 'redo': editing?.onRedo(); return;
+            case 'save': editing?.onSave(); return;
+            case 'move': move(command.move[0], command.move[1]); return;
+            case 'edit': if (selected) startEdit(selected.row, selected.col, null); return;
+            case 'type': if (selected) startEdit(selected.row, selected.col, command.text); return;
+            case 'clear': {
+                if (!selected || !editing || !window_) return;
+                const target = editTarget(layout, selected.row, selected.col);
+                if (!target.own) return;
+                editing.onCommit({ sheetIndex: window_.index, sheetName: window_.name, row: target.row, col: target.col }, '',
+                    cellInputOf(layout.cells.get(key(target.row, target.col))));
             }
         }
-        const moves: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
-        const step = moves[e.key];
-        if (!step) return;
-        e.preventDefault();
-        move(step[0], step[1]);
     };
 
     useEffect(() => {
@@ -727,29 +758,41 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
         if (el && 'scrollIntoView' in el) (el as HTMLElement).scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }, [selected]);
 
-    const shownBar = barText(selectedCell, selectedEntry, locale);
+    // The formula bar shows the cell an edit would write: a merge's top-left cell.
+    const selectedTarget = selected && layout && editing ? editTarget(layout, selected.row, selected.col) : null;
+    const shownBar = selectedTarget
+        ? barText(layout?.cells.get(key(selectedTarget.row, selectedTarget.col)), entryAt(selectedTarget.row, selectedTarget.col), locale)
+        : barText(selectedCell, selectedEntry, locale);
     // The rows with unsaved edits on the sheet on screen; every other row keeps its props, so
-    // a keystroke re-renders the row it lands in.
+    // a keystroke re-renders the row it lands in. A merge's edit shows in the piece that
+    // shows the merge's text.
     const pendingRows = useMemo(() => {
         const rows = new Map<number, Map<number, { text: string; align: string }>>();
         if (!editing || !window_ || !layout) return rows;
         for (const e of Object.values(editing.draft.entries)) {
             if (e.sheetIndex !== window_.index) continue;
+            const drawn = layout.leads.get(key(e.row, e.col)) ?? key(e.row, e.col);
+            const [row, col] = drawn.split(',').map(Number);
             const cell = layout.cells.get(key(e.row, e.col));
             const style = cell ? layout.styles[cell.style] : undefined;
-            const map = rows.get(e.row) ?? new Map<number, { text: string; align: string }>();
-            map.set(e.col, { text: inputText(e.input, locale), align: draftAlign(e.input, style) });
-            rows.set(e.row, map);
+            const map = rows.get(row) ?? new Map<number, { text: string; align: string }>();
+            map.set(col, { text: inputText(e.input, locale), align: draftAlign(e.input, style) });
+            rows.set(row, map);
         }
         return rows;
     }, [editing?.draft, window_, layout, locale]); // eslint-disable-line react-hooks/exhaustive-deps
-    const editCell = edit && layout ? layout.cells.get(key(edit.row, edit.col)) : undefined;
+    const editCell = edit && layout ? layout.cells.get(key(edit.target.row, edit.target.col)) : undefined;
     const editCss = edit ? cellCss(editCell, editCell ? layout?.styles[editCell.style] : undefined) : null;
+    const editLines = edit ? edit.text.split('\n') : [];
     const cellEditor = edit && edit.source === 'cell' && editCss ? (
-        <input
+        // A text area, so a line break in the cell's text survives the edit (Alt+Enter puts
+        // one in, as in Excel); Enter commits.
+        <textarea
             ref={cellInputRef}
-            type="text"
-            aria-label={t('cellEditor', { ref: `${columnLetter(edit.col)}${edit.row}` })}
+            rows={1}
+            wrap="off"
+            spellCheck={false}
+            aria-label={t('cellEditor', { ref: `${columnLetter(edit.target.col)}${edit.target.row}` })}
             maxLength={CELL_TEXT_MAX}
             value={edit.text}
             onChange={(e) => { const ed = editRef.current; if (ed) setEdit({ ...ed, text: e.target.value }); }}
@@ -761,11 +804,13 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
             }}
             onMouseDown={(e) => e.stopPropagation()}
             style={{
-                position: 'absolute', left: 0, top: 0, zIndex: 30, height: '100%', boxSizing: 'border-box',
-                minWidth: '100%', width: `calc(${Math.min(edit.text.length + 2, 60)}ch + 8px)`,
+                position: 'absolute', left: 0, top: 0, zIndex: 30, boxSizing: 'border-box',
+                minHeight: '100%', height: `calc(${editLines.length * 1.3}em + 4px)`,
+                minWidth: '100%', width: `calc(${Math.min(Math.max(...editLines.map(l => l.length)) + 2, 60)}ch + 8px)`,
                 fontFamily: editCss.fontFamily, fontSize: editCss.fontSize, fontWeight: editCss.fontWeight as React.CSSProperties['fontWeight'],
-                fontStyle: editCss.fontStyle as React.CSSProperties['fontStyle'], color: '#000000',
+                fontStyle: editCss.fontStyle as React.CSSProperties['fontStyle'], color: '#000000', lineHeight: 1.3,
                 background: '#ffffff', border: `2px solid ${SELECT}`, padding: '0 2px', outline: 'none', margin: 0,
+                resize: 'none', overflow: 'hidden', whiteSpace: 'pre',
             }}
         />
     ) : null;
@@ -915,7 +960,8 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
         <div className="flex items-center gap-2 px-3 py-2 max-lg:pl-12 bg-[#2d2d2d] border-b border-[#3e3e3e] shrink-0 text-white">
             <FileSpreadsheet className="w-4 h-4 text-green-400 shrink-0" aria-hidden />
             <span className="flex-1 min-w-0 text-sm font-medium text-gray-200 truncate" title={filePath}>{name}</span>
-            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-green-600/30 text-green-300 shrink-0">{badge}</span>
+            {/* While editing on a phone the name needs the badge's room. */}
+            <span className={cn('text-[10px] font-mono px-1.5 py-0.5 rounded bg-green-600/30 text-green-300 shrink-0', editing && 'max-md:hidden')}>{badge}</span>
             {addToChatButton(true)}
             {editButton(true)}
             {editControls}
@@ -976,9 +1022,11 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                     <div className="px-2 flex items-center italic font-serif text-[#6b6b6b] border-r border-[#d4d4d4] shrink-0" aria-hidden>fx</div>
                     {editing ? (
                         // The formula bar edits the selected cell, as in Excel.
-                        <input
+                        <textarea
                             ref={barRef}
-                            type="text"
+                            rows={1}
+                            wrap="off"
+                            spellCheck={false}
                             aria-label={t('formulaInput')}
                             disabled={!selected}
                             maxLength={CELL_TEXT_MAX}
@@ -991,7 +1039,7 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                             onChange={(e) => { const ed = editRef.current; if (ed) setEdit({ ...ed, text: e.target.value }); }}
                             onKeyDown={onEditKeyDown}
                             onBlur={() => { if (editRef.current?.source === 'bar') commitEdit(); }}
-                            className="flex-1 min-w-0 px-2 bg-white text-[12px] text-[#1f1f1f] outline-none focus:ring-1 focus:ring-inset focus:ring-[#217346] disabled:bg-white"
+                            className="flex-1 min-w-0 px-2 py-1 bg-white text-[12px] leading-[18px] text-[#1f1f1f] outline-none resize-none overflow-hidden whitespace-pre focus:ring-1 focus:ring-inset focus:ring-[#217346] disabled:bg-white"
                         />
                     ) : (
                         <div className="flex-1 min-w-0 px-2 flex items-center select-text" title={shownBar}>
@@ -1016,7 +1064,11 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                         onDoubleClick={onGridDoubleClick}
                         // `isolate`: the sticky headers' z-indexes stay inside the grid, so they
                         // never draw over what sits beside it (the Document Viewer's list).
-                        className="vaf-xl-grid relative isolate flex-1 min-h-0 overflow-auto bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#217346] overscroll-contain"
+                        // While editing, the selected cell's outline shows where the keyboard is;
+                        // the grid's own ring would show only as a stray line under the sticky
+                        // headers.
+                        className={cn('vaf-xl-grid relative isolate flex-1 min-h-0 overflow-auto bg-white focus:outline-none overscroll-contain',
+                            !editing && 'focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#217346]')}
                     >
                         <table style={{ tableLayout: 'fixed', borderCollapse: 'collapse', width: tableWidth, color: '#000000', fontFamily: FONT_FALLBACK, fontSize: '14.67px' }}>
                             <colgroup>

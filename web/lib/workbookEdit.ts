@@ -354,10 +354,13 @@ export function settleDraft(current: SheetDraft, sent: SheetDraft): SheetDraft {
 
 /** The revision the editor keeps after a page loaded at `loaded`. A draft made against
  *  `known` keeps that revision while it is unsaved, and the file's change is reported, so
- *  the banner asks; a clean editor follows the file. */
+ *  the banner asks; a clean editor follows the file. A load that names no revision (a
+ *  workbook over 20 MB) says nothing about the file: the known one stays, so only the
+ *  first save of such a workbook meets the conflict banner. */
 export function revisionAfterLoad(known: string | null | undefined, loaded: string | null | undefined, dirty: boolean): { revision: string | null; external: boolean } {
     const k = known ?? null;
     const l = loaded ?? null;
+    if (l === null) return { revision: k, external: false };
     if (k === null || k === l) return { revision: l, external: false };
     if (dirty) return { revision: k, external: true };
     return { revision: l, external: false };
@@ -396,12 +399,17 @@ export interface RecalcAnswer {
     errors_more: number;
 }
 
-/** One line of the notice after a save: a catalogue key and its values. */
+/** One line of the notice after a save: a catalogue key and its values; `reasonKey` is
+ *  the catalogue key of the `{reason}` its message names. */
 export type NoticeLine = { key: string; values?: Record<string, string | number>; reasonKey?: string };
 
+/** The lines that say the save happened; every notice opens with one of them. */
+const SAVED_LINES = new Set(['recalcCalculated', 'recalcErrors', 'recalcErrorsMore', 'recalcNotCalculated', 'saved']);
+
 /** What the grid says after a save about its formulas: calculated, the formulas that show
- *  an error with their cells, or why they were not calculated here. The save stands in
- *  every case; this is a notice, never a failed save. */
+ *  an error with their cells, or why they were not calculated here and what to do. Every
+ *  notice opens with the save itself ("Saved."), so a save of a workbook without formulas
+ *  is confirmed too. The save stands in every case; this is a notice, never a failed save. */
 export function recalcNotice(recalc: RecalcAnswer | null | undefined): { lines: NoticeLine[]; warn: boolean } {
     if (!recalc || typeof recalc !== 'object') return { lines: [], warn: false };
     const lines: NoticeLine[] = [];
@@ -429,6 +437,7 @@ export function recalcNotice(recalc: RecalcAnswer | null | undefined): { lines: 
         warn = true;
         lines.push({ key: 'recalcSomeNotCalculated', values: { count: count(recalc.not_calculated) } });
     }
+    if (!lines.length || !SAVED_LINES.has(lines[0].key)) lines.unshift({ key: 'saved' });
     return { lines, warn };
 }
 
@@ -449,9 +458,9 @@ export function saveFailureKey(code: string | undefined, status: number | undefi
         case 'reader_busy': return { ns: 'editorFile', key: 'readerBusySave' };
         case 'reader_unavailable': return { ns: 'editorFile', key: 'readerUnavailableSave' };
         case 'not_installed': return sheet('notInstalled');
-        case 'invalid': return sheet('invalid');
-        case 'xls': return sheet('oldFormat');
-        case 'encrypted': return sheet('encrypted');
+        case 'invalid':
+        case 'xls':
+        case 'encrypted': return sheet('saveUnreadable');
         case 'too_large':
         case 'too_many_cells': return sheet('saveWorkbookTooLarge');
         case 'attachment_without_chat': return sheet('attachmentWithoutChat');
@@ -460,4 +469,102 @@ export function saveFailureKey(code: string | undefined, status: number | undefi
             if (status === 404) return sheet('notFound');
             return null;
     }
+}
+
+/** The catalogue key (`spreadsheet.*`) that words a refused cell, by the refusal's code
+ *  (`WorkbookOperationError.CODES`, sent by the save route): what was refused and what to
+ *  change in the cell. A code this table does not know reads as the general one; a guard
+ *  test fails when the framework gains a code without words here. */
+export const REFUSAL_KEYS: Record<string, string> = {
+    refused_function: 'refused_function',
+    unencoded_function: 'refused_unencoded_function',
+    another_workbook: 'refused_another_workbook',
+    file_path: 'refused_file_path',
+    dde_link: 'refused_dde_link',
+    hyperlink_target: 'refused_hyperlink_target',
+    semicolon: 'refused_semicolon',
+    decimal_comma: 'refused_decimal_comma',
+    foreign_function: 'refused_foreign_function',
+    hidden_character: 'refused_hidden_character',
+    at_operator: 'refused_at_operator',
+    formula_too_long: 'refused_formula_too_long',
+    formula_empty: 'refused_formula_empty',
+    formula_too_complex: 'refused_formula_too_complex',
+    formula_invalid: 'refused_formula_invalid',
+    text_too_long: 'refused_text_too_long',
+    control_character: 'refused_control_character',
+    number_too_large: 'refused_number_too_large',
+    value_type: 'refused_other',
+    merged_cell: 'refused_merged_cell',
+    other: 'refused_other',
+};
+
+/** A refused save's words: the catalogue key and its values (the cell, from the route or
+ *  the operation's range, and the function a refused function names). */
+export function refusalMessage(refusal: { code?: string; cell?: string; function?: string } | null | undefined,
+                               range: string): { key: string; values: Record<string, string> } {
+    const code = refusal && typeof refusal.code === 'string' ? refusal.code : 'other';
+    const key = Object.prototype.hasOwnProperty.call(REFUSAL_KEYS, code) ? REFUSAL_KEYS[code] : 'refused_other';
+    const cell = refusal && typeof refusal.cell === 'string' && /^[A-Z]{1,3}[1-9][0-9]{0,6}$/.test(refusal.cell) ? refusal.cell : range;
+    const name = refusal && typeof refusal.function === 'string' && /^[A-Z0-9_.]{1,40}$/.test(refusal.function) ? refusal.function : '';
+    return { key, values: { cell, name } };
+}
+
+// ---- the keys ----------------------------------------------------------------------------
+
+export interface KeyInfo {
+    key: string;
+    ctrlKey: boolean;
+    metaKey: boolean;
+    altKey: boolean;
+    shiftKey: boolean;
+    isComposing?: boolean;
+}
+
+/** What a key does while a cell is typed into (in the cell or in the formula bar), as in
+ *  Excel: Enter commits and moves down (Shift: up), Tab right (Shift: left), Alt+Enter puts
+ *  a line break into the text, Ctrl/Cmd+S commits and saves. Every save that follows a
+ *  commit asks for the save; whether there is something to save is the editor's to decide
+ *  from its draft as it is now, never from flags of an earlier render. */
+export type EditKeyCommand =
+    | { kind: 'commit'; move: [number, number] | null; save: boolean }
+    | { kind: 'newline' }
+    | { kind: 'none' };
+
+export function editKeyCommand(e: KeyInfo): EditKeyCommand {
+    if (e.isComposing) return { kind: 'none' };
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') return { kind: 'commit', move: null, save: true };
+    if (e.key === 'Enter' && e.altKey) return { kind: 'newline' };
+    if (e.key === 'Enter') return { kind: 'commit', move: [e.shiftKey ? -1 : 1, 0], save: false };
+    if (e.key === 'Tab') return { kind: 'commit', move: [0, e.shiftKey ? -1 : 1], save: false };
+    return { kind: 'none' };
+}
+
+/** What a key does on the grid while no cell is typed into. Tab is not taken: it leaves
+ *  the grid, so a keyboard reaches the paging line and the sheet tabs. */
+export type GridKeyCommand =
+    | { kind: 'undo' } | { kind: 'redo' } | { kind: 'save' }
+    | { kind: 'move'; move: [number, number] }
+    | { kind: 'edit' } | { kind: 'type'; text: string } | { kind: 'clear' }
+    | { kind: 'none' };
+
+export function gridKeyCommand(e: KeyInfo, editing: boolean, selected: boolean): GridKeyCommand {
+    const arrows: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
+    if (editing) {
+        const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
+        const k = e.key.toLowerCase();
+        if (mod && k === 'z') return e.shiftKey ? { kind: 'redo' } : { kind: 'undo' };
+        if (mod && k === 'y' && !e.shiftKey) return { kind: 'redo' };
+        if (mod && k === 's') return { kind: 'save' };
+        if (selected) {
+            if (e.key === 'Enter') return { kind: 'move', move: [e.shiftKey ? -1 : 1, 0] };
+            if (e.key === 'F2') return { kind: 'edit' };
+            if (e.key === 'Delete' || e.key === 'Backspace') return { kind: 'clear' };
+            // A printable key starts an edit with just that character, as in Excel. An input
+            // method starts one with F2, a double click or the formula bar.
+            if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing) return { kind: 'type', text: e.key };
+        }
+    }
+    const step = arrows[e.key];
+    return step ? { kind: 'move', move: step } : { kind: 'none' };
 }

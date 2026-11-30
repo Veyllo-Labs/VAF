@@ -503,16 +503,19 @@ def test_an_upload_spelled_in_another_case_is_still_an_upload(tmp_path, monkeypa
     attachments/, realpath keeps the spelling, and the two paths compare as different. The
     decision asks the folders themselves; simulated here by a file system that compares
     names ignoring case. MUTATION: compare the paths instead of the folders - red."""
-    from vaf.tools import spreadsheet
+    import os
+    from pathlib import Path as _Path
+
+    from vaf.core.session import path_in_folder
     workspace = tmp_path / "ws"
     (workspace / "attachments").mkdir(parents=True)
-    monkeypatch.setattr(spreadsheet.os.path, "samefile",
+    monkeypatch.setattr(os.path, "samefile",
                         lambda a, b: str(a).casefold() == str(b).casefold())
-    monkeypatch.setattr(spreadsheet.Path, "is_dir", lambda self: True)
+    monkeypatch.setattr(_Path, "is_dir", lambda self: True)
     upload = workspace / "ATTACHMENTS" / "Upload.xlsx"
-    assert spreadsheet._under(upload, workspace / "attachments")
-    assert spreadsheet._under(upload, workspace)
-    assert not spreadsheet._under(tmp_path / "elsewhere" / "Upload.xlsx", workspace)
+    assert path_in_folder(upload, workspace / "attachments")
+    assert path_in_folder(upload, workspace)
+    assert not path_in_folder(tmp_path / "elsewhere" / "Upload.xlsx", workspace)
 
 
 @pytest.mark.parametrize("raised, answer", [

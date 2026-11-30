@@ -53,10 +53,11 @@ export type SaveOutcome =
     | {
         ok: false; conflict?: SaveConflict; error?: string; code?: ReaderFailure;
         /** The HTTP status and the refusal's own code (`operation` with the index of the
-         *  operation it refused, `too_large`, `save_in_progress`, ...), for the editor that
-         *  words them itself. */
+         *  operation it refused and why: `refusal`, a code of the framework's
+         *  `WorkbookOperationError.CODES`, with its `cell` and `function`; `too_large`,
+         *  `save_in_progress`, ...), for the editor that words them itself. */
         status?: number;
-        refusal?: { code?: string; index?: number };
+        refusal?: { code?: string; index?: number; refusal?: string; cell?: string; function?: string };
     };
 
 /** A 503 the server marks as being about its document reader, not about the file:
@@ -119,9 +120,13 @@ export async function saveEditorFile(endpoint: string, body: Record<string, unkn
             ? payload.detail
             : typeof payload?.detail?.message === 'string' ? payload.detail.message : res.statusText;
         const d = payload?.detail && typeof payload.detail === 'object' ? payload.detail : null;
+        const text = (v: unknown) => (typeof v === 'string' ? v : undefined);
         const refusal = d ? {
-            code: typeof d.code === 'string' ? d.code : undefined,
+            code: text(d.code),
             index: typeof d.index === 'number' && Number.isInteger(d.index) ? d.index : undefined,
+            refusal: text(d.refusal),
+            cell: text(d.cell),
+            function: text(d.function),
         } : undefined;
         return { ok: false, error: detail || 'Save failed', code, status: res.status, refusal };
     }

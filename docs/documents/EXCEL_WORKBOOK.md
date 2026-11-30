@@ -819,9 +819,13 @@ workbook: per cell its sheet, row, column and what was typed. A save turns it in
 edited column, `null` (leave the cell) in the columns between, ordered by sheet and row
 (`draftToOperations`). `edit_workbook` takes at most 200 operations, so at most 200 rows can
 change between two saves; a 201st row is refused in the editor, with a notice. An operation
-the save refuses names its range (`B4:D4`), and the editor selects its first cell.
+the save refuses is worded from its `WorkbookOperationError.code`, cell and function in the
+reader's language, saying what to change in the cell (`refusalMessage`, one catalogue key per
+code; a guard test fails when the framework gains a code without words), and the editor
+selects that cell. The route's English sentence, written for the agent, is never shown.
 
-**What a typed text means** (`parseCellInput`), in the interface language: trimmed at its ends;
+**What a typed text means** (`parseCellInput`), in the interface language: trimmed at its ends
+(a line break inside it stays; Alt+Enter puts one in, as in Excel);
 empty is an empty cell (its value removed, its format kept); `=` and more is a formula, sent as
 typed (the file's own English form, commas between arguments); a leading `'` keeps the rest as
 text, as typed; `TRUE` and `FALSE` in any case; a number with the language's decimal and group
@@ -846,21 +850,26 @@ language types as English, as `resolve_locale` renders it.
    parsed, by its declared length and as it streams in (413 `too_large`). 200 rows of 100
    cells of about 25 characters fit; counted after decoding, a body of escapes passed the cap
    at six times its size.
-2. `_allowed_save_path` for `.xlsx` and `.xlsm` (400 for any other suffix, 403 outside the
-   account's write jail). A `session_id` must be the caller's own chat
-   (`session_access_allowed`, 403), because an attachment's copy is announced into it.
-3. One grid save per account at a time: a second one while one runs answers 429
-   `save_in_progress` at once, it does not queue. The worker pool and the calculator's own two
-   slots stay the bounds for everyone together.
-4. In a worker thread, never on the event loop: the file must exist (404). Unless `as_copy`,
-   it must still be at `base_revision`; a file changed since answers 409 `conflict` before any
-   worker runs.
+2. One grid save per account at a time: a second one while one runs answers 429
+   `save_in_progress` at once, it does not queue. The slot is held until the save itself has
+   ended, also when the request ends first (a client that went away): a running worker thread
+   cannot be cancelled, so a second save of the account would otherwise run beside it. The
+   worker pool and the calculator's own two slots stay the bounds for everyone together.
+3. Everything after that runs in a worker thread, never on the event loop (measured before:
+   the parse of a 512 KB body took 29.5 ms, the chat check of a 3.5 MB chat 17.5 to
+   19.3 ms): the parse, `_allowed_save_path` for `.xlsx` and `.xlsm` (400 for any other
+   suffix, 403 outside the account's write jail), and the `session_id`, which must be the
+   caller's own chat (`session_access_allowed`, 403), because an attachment's copy is
+   announced into it.
+4. The file must exist (404). Unless `as_copy`, it must still be at `base_revision`, a chat
+   attachment too; a file changed since answers 409 `conflict` before any worker runs.
 5. One `edit_workbook` request: the operation check, the edit load, the operations, the save
    and the recalculation (`readback_chars=0`, the same recalculation the agent's tool gets).
    The revision it read must still be `base_revision`, otherwise 409 (the revision-safe
    write behind it would refuse the same race).
 6. A chat attachment (`is_chat_attachment`: a file in the `attachments` folder of a chat
-   folder of the caller's own root) is never written: the edit goes to the chat's copy,
+   folder of the caller's own root, or of a chat from before the per-account folders,
+   `VAF_Projects/<chat>/attachments/`) is never written: the edit goes to the chat's copy,
    `<stem> (bearbeitet)<ext>` in the chat's workspace (`chat_attachment_workspace`,
    `workspace_copy_path`, the rule `edit_spreadsheet` follows too), announced with a chip; an
    existing copy answers 409 `copy_exists`, and an attachment without its chat 400. Any other
@@ -875,7 +884,8 @@ language types as English, as `resolve_locale` renders it.
    stands.
 
 Refusals by code, the words through `describe_error` (no folder): 422 `operation` with the
-operation's `index`, 422 with the opener's reason (`invalid`, `xls`, `encrypted`, `too_large`,
+operation's `index`, its `refusal` (`WorkbookOperationError.code`), `cell` and `function`, 422
+with the opener's reason (`invalid`, `xls`, `encrypted`, `too_large`,
 `too_many_cells`), 503 `reader_busy`, `reader_unavailable`, `not_installed`, 500 `error`.
 
 **Overwrite and Keep mine as a copy** after a conflict apply the person's cell edits to the
@@ -901,6 +911,12 @@ freeze at `A4` (`tests/test_xlsx_grid_save_route.py` holds the same file through
   stays text; a time is typed as an ISO date-time;
 - an input method starts an edit with F2, a double click or the formula bar, never with its
   first key;
+- a merge split at a freeze edge is drawn as pieces, but it is one merge: a step leaves it
+  whole, and an edit or Delete of any piece writes to its top-left cell; a piece whose top-left
+  cell is not on the page (the merge starts on an earlier page) is not edited there;
+- what is typed into a cell is never dropped: a page change or the reload after a save commits
+  it to its own cell (the edit carries its sheet and cell), and when it cannot be committed (the
+  draft is full) it stays in the formula bar;
 - columns past `CV` are not editable (the route's page), and the empty rows and columns to type
   into are added only where nothing of the sheet can lie under them (rows on the sheet's last
   page, columns when every used column is on the page);
@@ -1237,8 +1253,14 @@ load and save run uncapped in the caller's process.
 the request timeout and the CPU limit. The server holds only the input and the output bytes
 (each at most `max_bytes`, 100 MB) and parses neither. The list is checked first, in the
 calling process (`check_operations`), so a malformed list starts no worker. A failed
-operation answers `{"error": "operation", "index", "op", "message"}` and raises
-`WorkbookOperationError` ("operation 3 (format): <reason>", a `ValueError` naming no path);
+operation answers `{"error": "operation", "index", "op", "message", "code", "cell", "name"}`
+and raises `WorkbookOperationError` ("operation 3 (format): <reason>", a `ValueError` naming
+no path). Its `code` is one of `WorkbookOperationError.CODES` (why a value was refused:
+`refused_function`, `formula_invalid`, `semicolon`, `text_too_long`, `merged_cell`, ... or
+`other` for anything not about one written value), `cell` the cell and `name` the refused
+function: a caller that words the refusal in its own language (the grid editor) needs no
+English sentence, which is written for a model and carries its advice. The worker's three
+fields are checked like every other (a code of the vocabulary, an A1 cell, a function name);
 a save over `max_bytes` is refused as `too_large` ("too large to save here (over 100 MB)").
 Every field of the answer is checked as a worker answer is: the `lost` codes and the format
 against their vocabularies, each line printable and at most 300 characters, at most 1,001

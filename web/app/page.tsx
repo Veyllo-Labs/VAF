@@ -6810,6 +6810,11 @@ function VAFDashboardContent() {
                             // waits until the draft is saved or dropped (`openInEditor`).
                             setDocumentEditorStateForSession(sid, (prev) => openInEditor(prev, fp, data.title || 'Document', 'agent'));
                             if (sid === activeSid) {
+                                // The dock draws the image, HTML and code views above the
+                                // editor: the file the agent opened shows in front of them.
+                                setImageViewerState(prev => (prev.isOpen ? { ...prev, isOpen: false } : prev));
+                                setHtmlViewerState(prev => (prev.isOpen ? { ...prev, isOpen: false } : prev));
+                                setCodeViewerState(prev => (prev.isOpen ? { ...prev, isOpen: false } : prev));
                                 setShowSubAgentPanel(true);
                                 setDocumentViewerStateForSession(sid, (prev) => ({ ...prev, isOpen: false }));
                                 setSpreadsheetViewerState(prev => (prev.isOpen ? { ...prev, isOpen: false } : prev));
@@ -8113,14 +8118,15 @@ function VAFDashboardContent() {
                         // The grid editor on that workbook: edit_spreadsheet announces its save
                         // only here, never with document_ready. With unsaved cells the editor
                         // says the file changed; a clean one loads it again, keeping the note
-                        // of a save that went to a copy.
+                        // of a save that went to a copy and what that save said (the copy's own
+                        // chip arrives after the editor moved to it).
                         if (isSpreadsheetFile(data.filePath)) {
                             setDocumentEditorStateForSession(sid, prev => (!prev.isOpen || prev.filePath !== data.filePath ? prev
                                 : prev.dirty ? { ...prev, externalChange: true }
                                 : {
                                     ...prev,
                                     loadNonce: (prev.loadNonce ?? 0) + 1,
-                                    fileInfo: prev.fileInfo?.savedFrom ? { ...EMPTY_FILE_INFO, savedFrom: prev.fileInfo.savedFrom } : null,
+                                    fileInfo: prev.fileInfo?.savedFrom ? { ...EMPTY_FILE_INFO, savedFrom: prev.fileInfo.savedFrom, recalc: prev.fileInfo.recalc ?? null } : null,
                                     sheetDraft: null,
                                 }));
                         }

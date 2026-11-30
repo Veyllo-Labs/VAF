@@ -58,6 +58,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   available, any workbook with a formula or a defined name's definition that contains the
   letters "cell" or "info" (a reference to a sheet named Info counts). The
   admin setting `workbook_recalc` chooses `auto`, `container`, `host` or `off`.
+- **`vaf.WorkbookOperationError` says why, for a caller that words it itself**: `.code` (one of
+  `vaf.WorkbookOperationError.CODES`, such as `refused_function`, `formula_invalid` or
+  `text_too_long`), `.cell` and `.name` (the refused function) beside the English text.
 - **`vaf.recalculate_workbook(path)`, `vaf.WorkbookRecalc` and `vaf.RECALC_REASON_CODES`**:
   values for the formulas without one that LibreOffice can calculate here, for a workbook
   saved another way, written into the file's own bytes with everything else kept;
@@ -67,9 +70,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   formulas a finished pass left empty.
 - **Edit Excel workbooks in the grid**: open a workbook from its chat chip and choose Edit, or
   let the agent open it, then type into the cells as in Excel, with the formula bar, Enter,
-  Tab, the arrow keys, undo and redo. Saving keeps every format, formula, merged cell and
-  sheet name of the file and calculates the formulas again, and says which formulas show an
-  error or why they were not calculated. Numbers and dates are typed in your language
+  Tab, the arrow keys, undo and redo, and Alt+Enter for a line break. Saving keeps every
+  format, formula, merged cell and sheet name of the file and calculates the formulas again,
+  and says which formulas show an error, or why they were not calculated and what to do about
+  it. A cell that cannot be saved (a formula that would fetch from the internet, for example)
+  is named, with what to change, in your language. Numbers and dates are typed in your language
   (`1.798,25` and `1.3.2026` in German). If the file changed in the meantime, your cell
   changes are kept and you choose what happens. A save that would lose shapes or slicers goes
   to a copy beside the file. An attached workbook can be edited the same way: its first save

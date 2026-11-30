@@ -33,7 +33,10 @@ def test_every_caller_fills_the_shortcut_placeholder():
         if _CALL.search(src):
             assert "useEditShortcuts(tc('ctrlKey'))" in src, f"{p.name} names a shortcut it did not resolve"
     assert not bare, "a tooltip that renders the literal placeholder:\n" + "\n".join(bare)
-    assert len(set(callers)) == 4, sorted(set(callers))
+    # The editors with undo and redo, by name: a new one is added here on purpose (the grid
+    # editor's toolbar lives in the spreadsheet viewer it draws on).
+    assert sorted(set(callers)) == ["CodeViewer.tsx", "CustomToolEditor.tsx", "DocumentEditor.tsx",
+                                    "NativeDocxEditor.tsx", "SpreadsheetViewer.tsx"], sorted(set(callers))
 
 
 def test_the_seven_catalogues_carry_the_placeholder_and_the_control_keys_name():

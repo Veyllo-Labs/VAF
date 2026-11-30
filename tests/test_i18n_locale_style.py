@@ -673,7 +673,7 @@ _HARDCODED_COPY_DEBT = {
     "web/components/ActiveToolsPanel.tsx": 1,
     "web/components/BrowserLiveTile.tsx": 1,
     "web/components/CodeViewer.tsx": 3,
-    "web/components/DocumentEditor.tsx": 27,
+    "web/components/DocumentEditor.tsx": 23,
     "web/components/DocumentViewer.tsx": 19,
     "web/components/HtmlViewer.tsx": 3,
     "web/components/ImageViewer.tsx": 5,

@@ -34,6 +34,7 @@ export default function EditorFileBanner({
     onDismiss,
     currentPath,
     onDismissSavedFrom,
+    conflictNote,
 }: {
     info: EditorFileInfo | null;
     conflict: SaveConflict | null;
@@ -54,6 +55,8 @@ export default function EditorFileBanner({
     /** The file the editor shows now: the copy a save went to (`info.savedFrom`). */
     currentPath?: string;
     onDismissSavedFrom?: () => void;
+    /** A second line under the conflict, for an editor whose Overwrite works differently. */
+    conflictNote?: string;
 }) {
     const t = useTranslations('editorFile');
     const btn = 'px-2 py-0.5 rounded border text-[11px] font-medium transition-colors';
@@ -75,7 +78,7 @@ export default function EditorFileBanner({
         if (onOpenCopy) actions.push({ label: t('openCopy'), onClick: () => onOpenCopy(conflict.path), primary: true });
     } else if (conflict) {
         title = t('conflictTitle');
-        body = t('conflictBody');
+        body = conflictNote ? `${t('conflictBody')}\n${conflictNote}` : t('conflictBody');
         if (onReload) actions.push({ label: t('reload'), onClick: onReload });
         if (onSaveAsCopy) actions.push({ label: t('saveAsCopy'), onClick: onSaveAsCopy, primary: true });
         if (onOverwrite) actions.push({ label: t('overwrite'), onClick: onOverwrite });
@@ -110,6 +113,9 @@ export default function EditorFileBanner({
         if (info.savedFrom.attachment) {
             // One line: the attachment stays as the agent was given it.
             title = t('copySavedAttachment', { file, copy });
+        } else if (!info.savedFrom.lost || info.savedFrom.lost.length === 0) {
+            // A copy the person asked for (Keep mine as a copy): nothing was going to be lost.
+            title = t('copySavedPlain', { copy, file });
         } else {
             const lost = (info.savedFrom.lost || []).map(code => t.has(`loss_${code}`) ? t(`loss_${code}`) : code).join(t('separator'));
             title = t('copySavedTitle');

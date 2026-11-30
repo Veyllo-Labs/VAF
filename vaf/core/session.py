@@ -2566,26 +2566,31 @@ def is_chat_attachment(path, *, user_scope_id: Optional[str]) -> bool:
     """Whether ``path`` is a file the person attached to one of their chats: it lies in the
     ``attachments`` folder of a chat folder (`get_session_attachments_dir`) under the
     caller's own root, the one ``user_scope_id`` names (``VAF_Projects/<uid8>/<chat>/
-    attachments/``; without a scope, the local admin's ``VAF_Projects``, whose chats sit
-    there directly or under an account's folder). The root is built from the CALLER's
-    scope, so a path of another account is never an attachment here; that account's files
-    are the write jail's to refuse. Decided on the real path, by the folders themselves
-    (`path_in_folder`), and the folder's name ignoring case, which only ever answers
-    "attachment" more often: the safe direction, a copy instead of a write. Never raises."""
+    attachments/``), or in the flat ``VAF_Projects/<chat>/attachments/`` of a chat from
+    before the per-account folders; without a scope, the local admin's ``VAF_Projects``,
+    whose chats sit there directly or under an account's folder. Another account's
+    ``<uid8>`` folder never counts for a scoped caller; that account's files are the write
+    jail's to refuse. Decided on the real path, by the folders themselves (`path_in_folder`),
+    and the folder's name ignoring case. Every widening only ever answers "attachment" more
+    often: the safe direction, a copy instead of a write. Independent of any chat id, so a
+    lane that runs without one (a workflow step, a sub-agent, an automation) still never
+    writes an attachment. Never raises."""
     import os
+    from vaf.core.platform import Platform
     try:
-        root = get_user_projects_root(user_scope_id)
-        if root is None:
-            from vaf.core.platform import Platform
-            root = Platform.documents_dir() / "VAF_Projects"
-        parts = _relative_in(Path(os.path.realpath(path)), Path(os.path.realpath(root)))
+        projects = Platform.documents_dir() / "VAF_Projects"
+        own = get_user_projects_root(user_scope_id)
+        roots = [(own, (1,)), (projects, (1,))] if own is not None else [(projects, (1, 2))]
+        real = Path(os.path.realpath(path))
+        for root, depths in roots:
+            parts = _relative_in(real, Path(os.path.realpath(root)))
+            # <chat>/attachments/...; without a scope also <uid8>/<chat>/attachments/...
+            if parts is not None and any(len(parts) > d + 1 and parts[d].casefold() == "attachments"
+                                         for d in depths):
+                return True
     except (OSError, ValueError, RuntimeError):
         return False
-    if parts is None:
-        return False
-    # <chat>/attachments/...; without a scope also <uid8>/<chat>/attachments/...
-    depths = (1,) if user_scope_id else (1, 2)
-    return any(len(parts) > d + 1 and parts[d].casefold() == "attachments" for d in depths)
+    return False
 
 
 def chat_attachment_workspace(path, session_id: Optional[str], *,

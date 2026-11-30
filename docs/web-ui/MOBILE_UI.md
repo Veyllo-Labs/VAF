@@ -134,8 +134,11 @@ The Spreadsheet Editor (section 7c of [WEB_UI.md](WEB_UI.md)) is the same grid. 
 selected cell edits it, because a double tap is unreliable on a touch screen; the formula bar
 is an input and takes the on-screen keyboard as well. The **Edit** and **Save** labels and the
 **Unsaved changes** text are `max-md:hidden` (the icons, the dot and their `title`s stay; the
-unsaved state is still read to a screen reader), Undo and Redo are icons on every width, and
-every button carries `.touch-target`. The desktop is unchanged.
+unsaved state is still read to a screen reader), and so is the `XLSX` badge while editing, so
+the file name keeps a few characters beside eight touch targets at 390 px. Undo and Redo are
+icons on every width, and every button carries `.touch-target`. The dismiss button of the
+notice after a save sits on its first line, so its 44 px tap area does not make the one-line
+notice taller. The desktop is unchanged.
 
 ## Reusable patterns (copy the class strings)
 

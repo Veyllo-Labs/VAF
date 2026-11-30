@@ -441,9 +441,12 @@ The `librarian_agent` reads the local filesystem to answer "find / list / summar
   `<stem> (bearbeitet).xlsx`, one rule for both (`chat_attachment_workspace` in
   `vaf/core/session.py`, `workspace_copy_path` in `vaf/core/file_revision.py`). Whether a
   file is an attachment is decided from a folder built from the CALLER's scope
-  (`VAF_Projects/<uid8>/<chat>/attachments/`), so another account's chat id or file never
+  (`VAF_Projects/<uid8>/<chat>/attachments/`, and the flat `VAF_Projects/<chat>/attachments/`
+  of a chat from before the per-account folders), so another account's chat id or file never
   names an attachment of the caller's; that account's file is the write jail's to refuse
-  (403). The chat id the editor sends must be the caller's own
+  (403). The decision needs no chat id (`is_chat_attachment`): a workflow step, a sub-agent
+  or an automation calls the tool without one, and still never writes an attachment. The
+  chat id the editor sends must be the caller's own
   (`session_access_allowed`), because the copy's file chip is written into that chat's
   record. Guarded by `tests/test_chat_attachment_copy.py`.
 

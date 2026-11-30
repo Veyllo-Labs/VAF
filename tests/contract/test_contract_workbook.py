@@ -104,6 +104,9 @@ def test_the_facade_names_are_the_engine_objects_themselves():
     assert vaf.workbook_text is workbook_model.workbook_text
     import vaf.core.workbook_pool as workbook_pool  # re-export source named in EMBEDDING.md
     assert vaf.WorkbookStream is workbook_pool.WorkbookStream
+    import vaf.core.workbook_recalc as workbook_recalc  # re-export source named in EMBEDDING.md
+    assert vaf.recalculate_workbook is workbook_recalc.recalculate_workbook
+    assert vaf.WorkbookRecalc is workbook_recalc.WorkbookRecalc
 
 
 def test_a_workbook_reads_with_its_display_text(tmp_path):
@@ -221,12 +224,13 @@ def test_the_model_serialises_to_plain_json(tmp_path):
 
 
 def test_edit_workbook_signature():
-    """`vaf.edit_workbook(path, operations, *, readback_chars=4000, max_bytes=,
-    max_unpacked_bytes=, max_cells=, queue_key=None)`, every option keyword-only; the result
-    and the error class as EMBEDDING.md names them."""
+    """`vaf.edit_workbook(path, operations, *, readback_chars=4000, recalculate=True,
+    max_bytes=, max_unpacked_bytes=, max_cells=, queue_key=None)`, every option
+    keyword-only; the result and the error class as EMBEDDING.md names them."""
     edit = inspect.signature(vaf.edit_workbook).parameters
-    assert list(edit) == ["path", "operations", "readback_chars", "max_bytes",
+    assert list(edit) == ["path", "operations", "readback_chars", "recalculate", "max_bytes",
                           "max_unpacked_bytes", "max_cells", "queue_key"]
+    assert edit["recalculate"].default is True
     assert all(edit[name].kind is inspect.Parameter.KEYWORD_ONLY for name in list(edit)[2:])
     assert edit["readback_chars"].default == 4_000
     assert edit["max_bytes"].default == 100 * 1024 * 1024
@@ -234,7 +238,7 @@ def test_edit_workbook_signature():
     assert edit["queue_key"].default is None
     assert {f.name for f in dataclasses.fields(vaf.WorkbookEdit)} == {
         "data", "source_revision", "source_format", "sheets", "changes", "formula_cells",
-        "formula_count", "lost", "warnings", "readback"}
+        "formula_count", "lost", "warnings", "readback", "recalc"}
     assert issubclass(vaf.WorkbookOperationError, ValueError)
     error = vaf.WorkbookOperationError(2, "format", "fill must be a colour like #D9D9D9")
     assert str(error) == "operation 3 (format): fill must be a colour like #D9D9D9"

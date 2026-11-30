@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from .core.workbook_edit import WorkbookEdit, WorkbookOperationError, edit_workbook
     from .core.workbook_model import WorkbookModel, read_workbook, workbook_text
     from .core.workbook_pool import ReaderUnavailable, WorkbookStream
+    from .core.workbook_recalc import WorkbookRecalc, recalculate_workbook
     from .core.tool_dispatch import (ToolCallHooks, ToolCallOutcome, ToolCaller, ToolRequest,
                                      advise_tools,
                                      set_account_allowlist_resolver,
@@ -57,7 +58,7 @@ __all__ = ["__version__", "Agent", "AuditFinding", "AuditReport", "BOOKKEEPING_K
            "TurnStatus",
            "UnsafeName",
            "UploadVerdict", "VoiceTurnEngine", "WaitInfo", "WorkbookEdit", "WorkbookModel",
-           "WorkbookOperationError", "WorkbookStream",
+           "WorkbookOperationError", "WorkbookRecalc", "WorkbookStream",
            "WriteRefused",
            "account_allows_tool", "add_revocation_listener", "advise_tools",
            "build_capability_addendum",
@@ -71,7 +72,7 @@ __all__ = ["__version__", "Agent", "AuditFinding", "AuditReport", "BOOKKEEPING_K
            "list_standing_grants", "mark_trusted_dir", "markers", "model_text",
            "open_for_write", "open_workbook", "own_links_as_labels",
            "participant_key", "project_dir_refusal", "queue_metrics", "read_workbook",
-           "record_threat",
+           "recalculate_workbook", "record_threat",
            "remove_revocation_listener",
            "resource_queue", "restore_account", "returned_turn_copy", "revoke_account",
            "revoke_standing_grants",
@@ -402,8 +403,8 @@ def __getattr__(name):
         return {"UploadVerdict": UploadVerdict, "inspect_upload": inspect_upload,
                 "record_threat": record_threat}[name]
     if name in ("OfficeFileUnreadable", "ReaderUnavailable", "WorkbookEdit", "WorkbookModel",
-                "WorkbookOperationError", "WorkbookStream", "edit_workbook", "open_workbook",
-                "read_workbook", "workbook_text"):
+                "WorkbookOperationError", "WorkbookRecalc", "WorkbookStream", "edit_workbook",
+                "open_workbook", "read_workbook", "recalculate_workbook", "workbook_text"):
         # Excel workbooks: one capped opener and the model of what a sheet shows. Exported
         # because FOUR in-tree readers (the file reader, the librarian, the editor's HTML
         # view and its loss report) each hand-rolled an openpyxl load with no cap, and a
@@ -434,6 +435,16 @@ def __getattr__(name):
             return {"WorkbookEdit": WorkbookEdit,
                     "WorkbookOperationError": WorkbookOperationError,
                     "edit_workbook": edit_workbook}[name]
+        if name in ("WorkbookRecalc", "recalculate_workbook"):
+            # The values of a workbook's formulas after a save: every openpyxl save empties
+            # every formula, so every lane that saves one (the agent's tool and the grid
+            # editor through edit_workbook, which runs the same body; an embedder's own
+            # save of open_workbook(mode="edit")) shows empty cells to any reader that does
+            # not calculate. LibreOffice computes in a throwaway container or a local
+            # install, and only the values are written into the file's own bytes.
+            from .core.workbook_recalc import WorkbookRecalc, recalculate_workbook
+            return {"WorkbookRecalc": WorkbookRecalc,
+                    "recalculate_workbook": recalculate_workbook}[name]
         if name == "workbook_text":
             # A workbook as framed, budgeted text for a model: both in-tree readers (the file
             # reader and the librarian) hand-rolled the same values-only text, and reading

@@ -241,8 +241,8 @@ def test_the_worker_imports_only_the_reader(tmp_path, monkeypatch):
     vaf.open_workbook(_write(tmp_path, _small()), mode="read")
     assert set(seen[0]["modules"]) == {
         "vaf", "vaf.version", "vaf.core", "vaf.core.workbook_worker", "vaf.core.office_package",
-        "vaf.core.workbook_model", "vaf.core.workbook_edit", "vaf.core.excel_numfmt",
-        "vaf.core.docx_native_model"}
+        "vaf.core.workbook_model", "vaf.core.workbook_edit", "vaf.core.workbook_recalc",
+        "vaf.core.excel_numfmt", "vaf.core.docx_native_model"}
     assert seen[0]["isolated"] is True
 
 
@@ -1423,6 +1423,8 @@ def test_workbook_defaults_match_config():
     assert Config.DEFAULTS["workbook_worker_memory_mb"] == workbook_pool.DEFAULT_WORKER_MEMORY_MB
     assert Config.DEFAULTS["workbook_worker_timeout_s"] == workbook_pool.DEFAULT_WORKER_TIMEOUT_S
     assert Config.DEFAULTS["workbook_min_free_mb"] == workbook_pool.DEFAULT_MIN_FREE_MB
+    from vaf.core import workbook_recalc
+    assert Config.DEFAULTS["workbook_recalc"] == workbook_recalc.DEFAULT_RECALC
 
 
 def test_workbook_keys_are_admin_only():
@@ -1430,7 +1432,7 @@ def test_workbook_keys_are_admin_only():
     everyone: no non-admin account writes them. MUTATION: rename the prefix - red."""
     from vaf.core.config import Config
     for key in ("workbook_workers", "workbook_worker_memory_mb", "workbook_worker_timeout_s",
-                "workbook_min_free_mb"):
+                "workbook_min_free_mb", "workbook_recalc"):
         assert Config.is_global_config_key(key), key
 
 

@@ -4481,8 +4481,8 @@ def _docx_to_pdf_via_libreoffice(docx_path: str) -> bytes | None:
     LibreOffice is MPL 2.0 - compatible with MIT projects. Use in Docker: install libreoffice in the image.
     """
     import subprocess
-    import shutil
-    soffice = shutil.which("soffice") or shutil.which("libreoffice")
+    from vaf.core.workbook_recalc import find_soffice
+    soffice = find_soffice()
     if not soffice:
         return None
     out_dir = os.path.dirname(docx_path)

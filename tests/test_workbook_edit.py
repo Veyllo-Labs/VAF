@@ -572,7 +572,10 @@ def test_oversized_save_refused(tmp_path):
 def _good_answer():
     return {"sheets": ["Sheet1"], "changes": ["set_values: wrote 1 cell"],
             "formula_cells": [], "formula_count": 0, "lost": [], "warnings": [],
-            "readback": "", "size": 5, "source_format": "xlsx"}
+            "readback": "", "size": 5, "source_format": "xlsx",
+            "recalc": {"state": "skipped", "engine": "", "reason": "skipped", "formulas": 0,
+                       "calculated": 0, "cached": 0, "not_calculated": 0, "pending": 0,
+                       "not_calculated_refs": [], "errors": [], "errors_more": 0}}
 
 
 @pytest.mark.parametrize("change, frame", [
@@ -583,6 +586,7 @@ def _good_answer():
     ({"source_format": "xls"}, b"12345"),
     ({"size": 6}, b"12345"),
     ({"extra": 1}, b"12345"),
+    ({"recalc": {"state": "calculated"}}, b"12345"),
     ({}, b"x" * 30_000),
 ])
 def test_edit_answer_out_of_protocol(monkeypatch, change, frame):

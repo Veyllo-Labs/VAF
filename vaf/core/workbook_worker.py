@@ -34,9 +34,11 @@ Then one operation: ``probe`` (the pre-filter and the load a ``read`` or ``edit`
 about to make, answered with whether the package holds a macro part), ``loss`` (what an
 editor's HTML view of the workbook would lose, as reason codes), ``model``
 (`read_workbook`, answered as its JSON), ``text`` (`workbook_text`, answered as its text),
-``edit`` (`edit_workbook`: the ``edit`` load, the operations, the save and the readback,
-answered as its fields and then the saved workbook as one raw frame, or as the failed
-operation), or ``stream`` (the read-only workbook, kept open to
+``edit`` (`edit_workbook`: the ``edit`` load, the operations, the save, the recalculation
+and the readback, answered as its fields and then the saved workbook as one raw frame, or as
+the failed operation), ``recalc`` (`recalculate_workbook`, answered as its report and then
+the workbook with the values as one raw frame), or ``stream`` (the read-only workbook, kept
+open to
 answer requests for dimensions and batches of rows until it is closed or a request does not
 come within the timeout). One load per process: a process never serves a second workbook.
 
@@ -54,8 +56,14 @@ value and type; a string never becomes a tagged object, whatever it looks like.
 
 Imports at module level are the standard library only; the reader's modules are imported in
 `main`. The process imports, of VAF, exactly this module, ``office_package``,
-``workbook_model``, ``workbook_edit``, ``excel_numfmt`` and ``docx_native_model``: no config,
-no log helper, nothing that reads the home folder.
+``workbook_model``, ``workbook_edit``, ``workbook_recalc``, ``excel_numfmt`` and
+``docx_native_model``: no config, no log helper, nothing that reads the home folder.
+
+A recalculation starts LibreOffice (or the docker client that runs it) as this process's
+child: in its process group on POSIX and in its job on Windows, so whatever ends the worker
+ends the child. A child this process ended itself can leave a grandchild in the group
+(``soffice.bin`` under its launcher); the worker then ends its whole group once it has
+answered.
 """
 from __future__ import annotations
 
@@ -308,6 +316,9 @@ class _Clock:
             threading.Thread(target=self._idle_watch, daemon=True).start()
 
     def busy(self) -> None:
+        import time
+        # When this request began: a recalculation inside it gets what is left of it.
+        self.started = time.monotonic()
         if os.name == "posix":
             import signal
             signal.signal(signal.SIGALRM, signal.SIG_DFL)
@@ -413,7 +424,21 @@ def main() -> None:
             write_frame(out, _MEMORY_REFUSAL)
         except BaseException:
             pass
+    _end_group()
     os._exit(0)
+
+
+def _end_group() -> None:
+    """After the answer: when a recalculation's child was ended here, whatever it left in
+    this process group goes with the worker (POSIX; on Windows the job holds the tree)."""
+    recalc = sys.modules.get("vaf.core.workbook_recalc")
+    if os.name != "posix" or recalc is None or not recalc._LEFT_RUNNING[0]:
+        return
+    import signal
+    try:
+        os.killpg(0, signal.SIGKILL)
+    except OSError:
+        pass
 
 
 def _run(header: dict, data: bytes, out, inp, clock) -> dict:
@@ -444,10 +469,12 @@ def _run(header: dict, data: bytes, out, inp, clock) -> dict:
                 f"too large to open here (its model is over {MODEL_FRAME_MAX >> 20} MB)",
                 "too_large")
         return encoded
+    deadline = clock.started + float(header["timeout_s"])
     if op == "edit":
         from vaf.core.workbook_edit import WorkbookOperationError, _edit_local
         try:
-            answer, saved = _edit_local(data, header["request"], unpacked, cells)
+            answer, saved = _edit_local(data, header["request"], unpacked, cells,
+                                        deadline=deadline, in_worker=True)
         except WorkbookOperationError as e:
             return {"error": "operation", "index": e.index, "op": e.op,
                     "message": str(e)[:300]}
@@ -455,6 +482,14 @@ def _run(header: dict, data: bytes, out, inp, clock) -> dict:
         # The fields first, then the workbook itself as one raw frame (written by main).
         write_frame(out, {"edited": answer})
         return saved
+    if op == "recalc":
+        from vaf.core.workbook_recalc import _recalc_op
+        answer, result = _recalc_op(data, header["request"], unpacked, cells,
+                                    deadline=deadline, in_worker=True)
+        del data
+        # The report first, then the workbook with the values as one raw frame.
+        write_frame(out, {"recalc": answer})
+        return result
     if op == "text":
         from vaf.core.workbook_model import _workbook_text_local
         try:

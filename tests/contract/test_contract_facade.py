@@ -52,6 +52,7 @@ EXPORTED = [
     "WorkbookEdit",
     "WorkbookModel",
     "WorkbookOperationError",
+    "WorkbookRecalc",
     "WorkbookStream",
     "WriteRefused",
     "__version__",
@@ -92,6 +93,7 @@ EXPORTED = [
     "project_dir_refusal",
     "queue_metrics",
     "read_workbook",
+    "recalculate_workbook",
     "record_threat",
     "remove_revocation_listener",
     "resource_queue",
@@ -185,6 +187,9 @@ def test_the_workbook_names_are_the_engine_objects_themselves():
     assert issubclass(vaf.WorkbookOperationError, ValueError)
     import vaf.core.workbook_pool as wp  # re-export source named in EMBEDDING.md
     assert vaf.WorkbookStream is wp.WorkbookStream
+    import vaf.core.workbook_recalc as wr  # re-export source named in EMBEDDING.md
+    assert vaf.recalculate_workbook is wr.recalculate_workbook
+    assert vaf.WorkbookRecalc is wr.WorkbookRecalc
     assert vaf.ReaderUnavailable is wp.ReaderUnavailable
     assert issubclass(vaf.ReaderUnavailable, RuntimeError)
 

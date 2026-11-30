@@ -65,9 +65,13 @@ table, and the Microsoft-listed names LibreOffice does not know are added from t
 (`_FUTURE_NOT_IN_LIBREOFFICE`). Any other unknown name is written as it is, with a warning.
 
 Every save drops every cached formula value and asks the program that opens the file to
-calculate on load (measured: ``<v>5</v>`` becomes empty, ``fullCalcOnLoad="1"``), so a
-reader that does not calculate shows formula cells empty until then. ``formula_cells`` lists
-the formulas this edit wrote or rewrote, the seam for a recalculation pass.
+calculate on load (measured: ``<v>5</v>`` becomes empty, ``fullCalcOnLoad="1"``). So the same
+request recalculates after the save (vaf/core/workbook_recalc.py): LibreOffice computes, and
+only the values are written into the saved bytes, before the readback renders them;
+``recalc`` says what it did and which formulas show an error, those in ``formula_cells``
+(the formulas this edit wrote or rewrote) first. ``recalculate=False``, or the setting
+``workbook_recalc`` ``off``, leaves the formula cells empty for a reader that does not
+calculate.
 
 The module is stdlib at import time; openpyxl is imported when a workbook is edited.
 """
@@ -88,6 +92,7 @@ from vaf.core.office_package import (OFFICE_OPEN_MAX_BYTES, XLSX_MAX_CELLS,
                                      XLSX_MAX_UNPACKED_BYTES, OfficeFileUnreadable,
                                      _checked_package, _import_openpyxl, _load_workbook,
                                      _package_reader)
+from vaf.core.workbook_recalc import WorkbookRecalc
 
 __all__ = ["FUTURE_FUNCTIONS", "MAX_CELLS_PER_EDIT", "MAX_OPERATIONS", "REFUSED_FUNCTIONS",
            "WorkbookEdit", "WorkbookOperationError", "check_operations", "edit_workbook",
@@ -213,11 +218,17 @@ class WorkbookOperationError(ValueError):
         super().__init__(text)
 
 
+def _not_recalculated() -> WorkbookRecalc:
+    return WorkbookRecalc(state="skipped", reason_code="skipped",
+                          reason="the caller asked for no calculation")
+
+
 @dataclass
 class WorkbookEdit:
     """What `edit_workbook` made. ``data`` is the saved workbook, which the caller writes;
     ``source_revision`` the SHA-256 of the bytes read (as `vaf.core.file_revision.revision_of`
-    gives it), None for a new workbook."""
+    gives it), None for a new workbook. ``recalc`` is the recalculation after the save (a
+    `WorkbookRecalc` whose own ``data`` is empty: the values are in ``data`` here)."""
 
     data: bytes
     source_revision: Optional[str]
@@ -229,6 +240,7 @@ class WorkbookEdit:
     lost: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
     readback: str = ""
+    recalc: WorkbookRecalc = field(default_factory=_not_recalculated)
 
 
 # ---- A1 --------------------------------------------------------------------------------------
@@ -1962,10 +1974,13 @@ def _codes(data: bytes, names) -> list:
 
 
 def _edit_local(data: bytes, request: dict, max_unpacked_bytes: int,
-                max_cells: int) -> tuple:
+                max_cells: int, *, deadline: Optional[float] = None,
+                in_worker: bool = False) -> tuple:
     """The edit on the package bytes, in this process: the body the worker runs. ONE
-    ``edit``-mode load (or a new workbook), the operations, one save, then the readback
-    from the saved bytes. Returns (the answer's fields, the saved bytes)."""
+    ``edit``-mode load (or a new workbook), the operations, one save, the recalculation
+    (``request["recalc"]``, see vaf/core/workbook_recalc.py; ``deadline`` is the request's
+    end, None in-process), then the readback from the bytes with the values. Returns (the
+    answer's fields, the saved bytes)."""
     from vaf.core.workbook_model import _source_format, _text_request, _workbook_text_local
     openpyxl = _import_openpyxl()
     max_out = int(request["max_out"])
@@ -2023,6 +2038,15 @@ def _edit_local(data: bytes, request: dict, max_unpacked_bytes: int,
     with zipfile.ZipFile(io.BytesIO(out)) as zf:
         after = set(_codes(out, frozenset(zf.namelist())))
     lost = [code for code in before if code not in after]
+    # The values, before the readback renders the saved bytes: the save left every formula
+    # empty. A failed recalculation keeps the save and says why.
+    from vaf.core.workbook_recalc import _recalc_local, budget
+    recalculator = request.get("recalc") or {"state": "skipped"}
+    out, recalc = _recalc_local(
+        out, recalculator,
+        budget_s=budget(recalculator, deadline) if "lane" in recalculator else 0.0,
+        max_bytes=max_out, max_unpacked_bytes=max_unpacked_bytes, max_cells=max_cells,
+        written=[name for name in listed if not name.startswith("+")], in_worker=in_worker)
     if wide:
         warnings.append("columns past GR (the 200th) are not shown in the readback or by "
                         "read_file; what was written there is saved")
@@ -2040,7 +2064,8 @@ def _edit_local(data: bytes, request: dict, max_unpacked_bytes: int,
             readback = ""
     answer = {"sheets": sheets, "changes": changes, "formula_cells": listed,
               "formula_count": formula_count, "lost": lost, "warnings": warnings[:1_000],
-              "readback": readback, "size": len(out), "source_format": source_format}
+              "readback": readback, "size": len(out), "source_format": source_format,
+              "recalc": recalc}
     return answer, out
 
 
@@ -2073,7 +2098,7 @@ def _continued(readback: str, after_rows, chars: int) -> str:
 
 
 def edit_workbook(path, operations, *, readback_chars: int = READBACK_DEFAULT_CHARS,
-                  max_bytes: int = OFFICE_OPEN_MAX_BYTES,
+                  recalculate: bool = True, max_bytes: int = OFFICE_OPEN_MAX_BYTES,
                   max_unpacked_bytes: int = XLSX_MAX_UNPACKED_BYTES,
                   max_cells: int = XLSX_MAX_CELLS, queue_key=None) -> WorkbookEdit:
     """``operations`` applied to the workbook at ``path`` (None: a new workbook with one
@@ -2085,6 +2110,11 @@ def edit_workbook(path, operations, *, readback_chars: int = READBACK_DEFAULT_CH
     operation touched (at most 31), from the saved bytes, or the overview when no
     operation touched rows. ``queue_key`` is the person the edit waits for in the
     ``workbook`` queue.
+
+    ``recalculate`` (default True) fills the value of every formula after the save, in the
+    same worker request (`vaf.recalculate_workbook`'s body, by the setting
+    ``workbook_recalc``); ``recalc`` reports it, and a failed recalculation never fails the
+    edit.
 
     Raises `WorkbookOperationError` (a ValueError) for an operation that cannot be applied,
     before any worker starts when the list itself is malformed; `OfficeFileUnreadable` for a
@@ -2098,9 +2128,12 @@ def edit_workbook(path, operations, *, readback_chars: int = READBACK_DEFAULT_CH
         raise ValueError("readback_chars is a whole number, 0 for no readback")
     from vaf.core.workbook_model import _clamp_chars
     chars = _clamp_chars(readback_chars) if readback_chars else 0
+    if type(recalculate) is not bool:
+        raise ValueError("recalculate is True or False")
     request = {"operations": operations, "new": path is None, "readback_chars": chars,
                "max_out": int(max_bytes)}
     from vaf.core import workbook_pool
+    from vaf.core.workbook_recalc import from_report, recalc_request
     held: dict = {}
 
     def run(source):
@@ -2118,13 +2151,16 @@ def edit_workbook(path, operations, *, readback_chars: int = READBACK_DEFAULT_CH
                                           max_cells=max_cells, queue_key=queue_key)
 
     if path is None:
+        request["recalc"] = recalc_request(recalculate)
         answer, out = run(b"")
     else:
         with _package_reader(path, max_bytes) as package:
+            request["recalc"] = recalc_request(recalculate)
             answer, out = run(package)
     return WorkbookEdit(data=out, source_revision=held.get("revision"),
                         source_format=answer["source_format"], sheets=list(answer["sheets"]),
                         changes=list(answer["changes"]),
                         formula_cells=list(answer["formula_cells"]),
                         formula_count=int(answer["formula_count"]), lost=list(answer["lost"]),
-                        warnings=list(answer["warnings"]), readback=answer["readback"])
+                        warnings=list(answer["warnings"]), readback=answer["readback"],
+                        recalc=from_report(answer["recalc"]))

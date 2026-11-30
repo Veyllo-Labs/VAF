@@ -21,10 +21,16 @@ What runs where:
   row a stream gives.
 - ``read_workbook`` runs entirely in the worker and its model comes back as JSON, checked
   field by field; ``workbook_text`` runs there too and only its text comes back.
-  ``edit_workbook`` runs there whole (the ``edit`` load, the operations, the save and the
-  readback, one request): its fields come back checked field by field and the saved
-  workbook as one raw frame of at most ``max_bytes``, so this process holds the input and
-  the output bytes and parses neither. ``stream`` is a `WorkbookStream` whose rows come from
+  ``edit_workbook`` runs there whole (the ``edit`` load, the operations, the save, the
+  recalculation and the readback, one request): its fields come back checked field by field
+  and the saved workbook as one raw frame of at most ``max_bytes``, so this process holds
+  the input and the output bytes and parses neither. ``recalculate_workbook`` is one
+  request of its own the same way. A recalculation's LibreOffice (or the docker client that
+  runs it) is the worker's child: the worker's kill ends it, and a container run whose
+  worker never answered is removed from here (``docker rm -f``; the time limit inside the
+  container is the bound). The admission counts the worker, not that child, whose peak
+  (457 MB measured on the host, the container under its own ``--memory``) stays below the
+  cap the admission reserves. ``stream`` is a `WorkbookStream` whose rows come from
   the worker in batches. ``read`` and ``edit`` return a live openpyxl workbook, which cannot cross a
   process boundary: the worker makes the very load first under the limits (same code, same
   bytes, same arguments, measured the same to within 1 %), and only once it survived is
@@ -101,7 +107,7 @@ from vaf.core.workbook_worker import (FRAME_MAX, IDLE_EXIT, MODEL_FRAME_MAX, ROW
 __all__ = ["DEFAULT_MIN_FREE_MB", "DEFAULT_WORKERS", "DEFAULT_WORKER_MEMORY_MB",
            "DEFAULT_WORKER_TIMEOUT_S", "ReaderUnavailable", "WORKBOOK_WAIT_S", "WorkbookStream",
            "edit_package", "isolated", "loss_reasons", "open_stream", "probe_then",
-           "read_model", "read_text"]
+           "read_model", "read_text", "recalc_package"]
 
 # The defaults live here as well as in Config.DEFAULTS, for an embedder without a config
 # file; a guard test pins the two copies together.
@@ -387,10 +393,11 @@ class _Worker:
             raise ReaderUnavailable(_NOT_STARTED)
 
     def _remove_home(self) -> None:
-        try:
-            os.rmdir(self._home)
-        except OSError:
-            pass
+        """The working directory and what a request left in it: a recalculation ended with
+        its worker leaves its private folder, which on the host lane holds a copy of the
+        workbook. Links in it are removed, never followed."""
+        import shutil
+        shutil.rmtree(self._home, ignore_errors=True)
 
     # -- the start ---------------------------------------------------------------------------
 
@@ -691,21 +698,25 @@ def probe_then(source, mode: str, load: Callable[[bool], object], *,
 def _one_request(op: str, source, request: dict, frame_limit: int,
                  accept: Callable[[dict, "_Worker"], object], *, max_unpacked_bytes: int,
                  max_cells: int, queue_key=None,
-                 after: Optional[Callable[["_Worker", object], object]] = None):
+                 after: Optional[Callable[["_Worker", object], object]] = None,
+                 unanswered: Optional[Callable[[], None]] = None):
     """One worker, one request of ``op`` on ``data``, inside one admission: what ``accept``
     makes of the answer, which it checks (raising ``worker.out_of_protocol()`` for anything
     else). The worker's ``no_sheet`` answer raises KeyError. ``after(worker, accepted)``, when
     given, runs before the worker ends and reads what follows the answer (`raw_frame`); its
-    result is returned instead."""
+    result is returned instead. ``unanswered()``, when given, runs once the worker has ended
+    without answering (killed for its time or memory, stopped, out of protocol)."""
     lease = _queue().lease(queue_key, deadline_s=WORKBOOK_WAIT_S)
     try:
         settings = _admitted(lease)
         data = _package(source)
         worker = _start(settings, settings["timeout_s"])
+        answered = False
         try:
             answer = worker.ask(_header(op, settings, data, settings["timeout_s"],
                                         request=request, max_unpacked_bytes=max_unpacked_bytes,
                                         max_cells=max_cells), data, frame_limit)
+            answered = True
             if set(answer) == {"error", "message"} and answer["error"] == "no_sheet":
                 text = answer["message"]
                 raise KeyError(text if _printable(text) else "no such sheet in this workbook")
@@ -713,6 +724,8 @@ def _one_request(op: str, source, request: dict, frame_limit: int,
             return accepted if after is None else after(worker, accepted)
         finally:
             worker.end(grace_s=2.0)
+            if not answered and unanswered is not None:
+                unanswered()
     finally:
         lease.release()
 
@@ -756,7 +769,7 @@ def read_text(source, request: dict, *, max_unpacked_bytes: int, max_cells: int,
 
 # What an edit's answer may hold, field by field: the worker parsed a hostile file.
 _EDIT_FIELDS = {"sheets", "changes", "formula_cells", "formula_count", "lost", "warnings",
-                "readback", "size", "source_format"}
+                "readback", "size", "source_format", "recalc"}
 _EDIT_LIST_MAX = 1_001
 _EDIT_SHEETS_MAX = 4_096
 _SHEET_NAME_MAX = 1_024
@@ -770,7 +783,10 @@ def _edit_answer_ok(edited, readback_chars: int, max_out: int) -> bool:
     """The ``edited`` fields exactly as `workbook_edit._edit_local` makes them."""
     from vaf.core.workbook_edit import LOSS_CODES
     from vaf.core.workbook_model import TEXT_FRAMING
+    from vaf.core.workbook_recalc import report_ok
     if type(edited) is not dict or set(edited) != _EDIT_FIELDS:
+        return False
+    if not report_ok(edited["recalc"]):
         return False
     sheets, readback, size = edited["sheets"], edited["readback"], edited["size"]
     lost, count = edited["lost"], edited["formula_count"]
@@ -827,9 +843,40 @@ def edit_package(source, request: dict, *, max_unpacked_bytes: int, max_cells: i
             raise worker.out_of_protocol()
         return edited, saved
 
+    from vaf.core.workbook_recalc import remove_container
     return _one_request("edit", source, request, FRAME_MAX, accept,
                         max_unpacked_bytes=max_unpacked_bytes, max_cells=max_cells,
-                        queue_key=queue_key, after=after)
+                        queue_key=queue_key, after=after,
+                        unanswered=lambda: remove_container(request.get("recalc")))
+
+
+def recalc_package(source, request: dict, *, max_unpacked_bytes: int, max_cells: int,
+                   queue_key=None) -> tuple:
+    """`recalculate_workbook` in the worker: (its checked report, the workbook with the
+    values). The report comes as one frame and the workbook as one raw frame of at most
+    ``request["max_out"]`` bytes, whose length must be the ``size`` the report named;
+    anything else ends the worker and raises `ReaderUnavailable`."""
+    from vaf.core.workbook_recalc import remove_container, report_ok
+    max_out = int(request["max_out"])
+
+    def accept(answer: dict, worker: _Worker) -> dict:
+        recalc = answer.get("recalc")
+        if set(answer) != {"recalc"} or type(recalc) is not dict \
+                or set(recalc) != {"report", "size"} or not report_ok(recalc["report"]) \
+                or type(recalc["size"]) is not int or not 0 < recalc["size"] <= max_out:
+            raise worker.out_of_protocol()
+        return recalc
+
+    def after(worker: _Worker, recalc: dict):
+        data = worker.raw_frame(max_out)
+        if len(data) != recalc["size"]:
+            raise worker.out_of_protocol()
+        return recalc["report"], data
+
+    return _one_request("recalc", source, request, FRAME_MAX, accept,
+                        max_unpacked_bytes=max_unpacked_bytes, max_cells=max_cells,
+                        queue_key=queue_key, after=after,
+                        unanswered=lambda: remove_container(request.get("recalc")))
 
 
 def open_stream(source, *, max_unpacked_bytes: int, queue_key=None) -> "WorkbookStream":

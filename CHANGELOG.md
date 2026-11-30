@@ -44,6 +44,17 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `vaf.WorkbookEdit` report (changes, what the save could not keep, a readback of the
   changed rows). A failed operation raises `vaf.WorkbookOperationError` and nothing is
   saved.
+- **Workbooks the agent edits show their numbers**: after every edit VAF recalculates the
+  formulas with LibreOffice (from the document service's image, or LibreOffice installed on
+  the computer), so totals appear in the viewer and in the downloaded file on any device,
+  and the agent is told which cells show an error such as `#REF!`, `#DIV/0!` or `#NAME?`.
+  Without LibreOffice the agent says so instead of leaving empty cells unexplained. The
+  setting `workbook_recalc` (admin) chooses `auto`, `container`, `host` or `off`.
+- **`vaf.recalculate_workbook(path)` and `vaf.WorkbookRecalc`**: the values of every formula
+  without one, for a workbook saved another way, written into the file's own bytes with
+  everything else kept; `vaf.edit_workbook` does the same after its save
+  (`recalculate=True`) and reports it in `WorkbookEdit.recalc`, with the formulas that show
+  an error and their cells.
 
 ### Changed
 

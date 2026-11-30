@@ -280,6 +280,8 @@ When Gotenberg is running, uploaded Office documents in the Document Viewer are 
 
 The conversions wait their turn in the `gotenberg` queue (see Queues above). When the queue is too busy (no turn within 15 s, or the queue or the person's share of it full), the viewer shows a notice and the document in the same simpler layout: DOCX, XLSX and PPTX as HTML, ODT, ODS and ODP as their extracted text. The host's own LibreOffice is tried only when Gotenberg failed for another reason.
 
+**Workbook recalculation uses the same image, not the service.** After VAF saves an Excel workbook it recalculates the formulas with the LibreOffice in `gotenberg/gotenberg:8`, as a throwaway container of its own per recalculation (`docker run --rm`, `--network none`, its own memory cap, read-only, every capability dropped, the workbook on stdin and the result on stdout). It never calls the running `vaf-gotenberg` service, shares no memory or network with it, and works while the stack is stopped as long as the image is present; it never pulls the image. The setting `workbook_recalc` chooses the lane. See [EXCEL_WORKBOOK.md](../documents/EXCEL_WORKBOOK.md#recalculation-recalculate_workbook).
+
 Important: Gotenberg is a **preview/rendering** service, not the mutable editing engine for the native DOCX editor. The native DOCX editor uses VAF's own DOCX-first document model and dedicated load/save endpoints; Gotenberg remains responsible for high-fidelity Office-to-PDF rendering.
 
 **License:** Gotenberg is MIT; LibreOffice is MPL 2.0 – both are permissive/weak-copyleft and compatible with an AGPL-3.0 project like VAF.

@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import re
 import zipfile
+from pathlib import Path
 
 MAIN_NS = b"http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 SHEET1 = "xl/worksheets/sheet1.xml"
@@ -186,3 +187,28 @@ def held_rows_in_content_types(openpyxl, rows: int = 4, tags: int = 58,
     wb.active["A1"] = 1
     return rewrite(saved(wb), {"[Content_Types].xml": replace(b"</Types>",
                                                               rows_xml + b"</Types>")})
+
+
+FAKE_SOFFICE = Path(__file__).with_name("fake_soffice.py")
+FAKE_CONTAINER = "vaf-recalc-0123456789abcdef"
+
+
+def fake_recalculator(monkeypatch, *modes, lane: str = "host", max_s: float = 8,
+                      reserve_s: float = None) -> dict:
+    """Recalculation on with tests/fake_soffice.py as LibreOffice, in ``lane`` (``host``: the
+    soffice command line; ``container``: the copy on stdin, the result on stdout), each of
+    ``modes`` passed as ``--fake=<mode>``. Returns the calculator every request gets."""
+    import sys
+    from vaf.core import workbook_recalc
+    monkeypatch.setenv("VAF_WORKBOOK_RECALC", "auto")
+    argv = [sys.executable, "-I", str(FAKE_SOFFICE)]
+    if lane == "container":
+        argv.append("--container")
+    argv += [f"--fake={mode}" for mode in modes]
+    calculator = {"lane": lane, "argv": argv, "env": workbook_recalc._child_env(lane),
+                  "name": FAKE_CONTAINER if lane == "container" else "", "max_s": max_s,
+                  "reserve_s": workbook_recalc.RECALC_RESERVE_S if reserve_s is None
+                  else reserve_s}
+    monkeypatch.setattr(workbook_recalc, "find_recalculator",
+                        lambda mode=None: dict(calculator))
+    return calculator

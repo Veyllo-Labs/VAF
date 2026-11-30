@@ -21,6 +21,10 @@ where the result goes, the revision-safe write and the chat's file chip.
   save does.
 - ``save_as`` names the result in the workspace; it never replaces an existing file.
 
+After every save the framework recalculates the formulas (`WorkbookEdit.recalc`) and the
+answer says what came of it (`_formula_note`): the values, and the formulas that show an
+error with their cells, those this call wrote first.
+
 The per-user boundary is the framework's: ``file_access = "write"`` installs the write jail
 around `run`, so a source in a skill folder, which only the read jail opens, is refused (a
 named boundary). The source is screened with the read rule before anything touches the
@@ -37,19 +41,73 @@ from vaf.tools.base import BaseTool
 _SUFFIXES = (".xlsx", ".xlsm")
 
 
+# The errors the answer names; the rest are counted.
+_ERRORS_NAMED = 20
+_REFS_NAMED = 10
+
+
+def _named(refs: list, total: int) -> str:
+    text = ", ".join(refs[:_REFS_NAMED])
+    if total > min(len(refs), _REFS_NAMED):
+        text += f" and {total - min(len(refs), _REFS_NAMED):,} more"
+    return text
+
+
 def _formula_note(dest: Path, edit) -> str:
-    """The sentence about the formulas this call wrote or adjusted, or "" when it touched
-    none (a width change says nothing about formulas it did not write). The one place a
-    recalculation pass replaces: a save keeps no calculated results."""
-    written = len([name for name in edit.formula_cells if not name.startswith("+")])
-    more = next((name for name in edit.formula_cells if name.startswith("+")), "")
-    if more:
-        written += int(more[1:].split()[0].replace(",", ""))
-    if not written:
-        return ""
-    what = "1 formula was" if written == 1 else f"{written} formulas were"
-    return (f"{what} written or adjusted. Their results fill in when the file is opened in "
-            "Excel or LibreOffice; the viewer here shows them empty until then.")
+    """What the recalculation after the save did (`WorkbookEdit.recalc`), for the model:
+    the values computed and the formula errors with their cells, those this call wrote
+    first; why formulas stay empty when no calculator is here, it is switched off or it
+    failed; "" for a workbook without formulas."""
+    from vaf.core.workbook_edit import _quote_sheet
+    recalc = edit.recalc
+    parts = []
+    if recalc.state == "calculated":
+        count = recalc.calculated
+        errors = recalc.errors
+        total = len(errors) + recalc.errors_more
+        head = f"Formulas: {count:,} calculated with LibreOffice"
+        if not total:
+            parts.append(head + ", no errors.")
+        else:
+            shown = [f"{_quote_sheet(e.sheet)}!{e.ref} {e.code}"
+                     + (" (written in this call)" if e.written else "")
+                     for e in errors[:_ERRORS_NAMED]]
+            listed = ", ".join(shown)
+            if total > len(shown):
+                listed += f" and {total - len(shown):,} more"
+            # The listed errors come written-first, so the unlisted ones may be of either
+            # kind: the advice names only what the list shows.
+            ours = any(e.written for e in errors)
+            if ours and any(not e.written for e in errors):
+                advice = "Fix the ones written in this call; the others come from the file."
+            elif ours:
+                advice = "Fix the ones written in this call."
+            else:
+                advice = "They come from the file, not from this call."
+            what = "1 shows an error" if total == 1 else f"{total:,} show an error"
+            parts.append(f"{head}; {what}: {listed}. {advice}")
+    elif recalc.state in ("unavailable", "off"):
+        if edit.formula_count:
+            what = "1 formula was" if edit.formula_count == 1 \
+                else f"{edit.formula_count:,} formulas were"
+            parts.append(f"{what} saved but not calculated: {recalc.reason}. They show empty "
+                         "in the viewer and in read_file until the file is opened in Excel or "
+                         "LibreOffice, which calculate them on opening. Formula errors could "
+                         "not be checked.")
+    elif recalc.state == "failed" and recalc.pending:
+        what = "1 formula was" if recalc.pending == 1 else f"{recalc.pending:,} formulas were"
+        parts.append(f"{what} saved but not calculated: {recalc.reason}. The file is saved.")
+    if recalc.not_calculated:
+        what = "1 formula is" if recalc.not_calculated == 1 \
+            else f"{recalc.not_calculated:,} formulas are"
+        refs = _named(recalc.not_calculated_refs, recalc.not_calculated)
+        parts.append(f"{what} not calculated here ({refs}): they refer to another workbook "
+                     "or a pivot table, would fetch or run something, or gave a value this "
+                     "file cannot store; Excel calculates them on opening.")
+    if recalc.state == "calculated" and (recalc.calculated or recalc.not_calculated):
+        parts.append("The values are LibreOffice's; Excel recalculates on opening and can "
+                     "differ in rare cases (a circular reference, a spilled array).")
+    return " ".join(parts)
 
 
 class EditSpreadsheetTool(BaseTool):
@@ -72,7 +130,8 @@ class EditSpreadsheetTool(BaseTool):
         "The result is saved in this chat's workspace and shows as a file the user can open "
         "and download; a workbook from elsewhere (an upload, another folder) is never "
         "changed, the edit goes to a copy in the workspace. The answer shows the changed "
-        "rows. To read a workbook use read_file (sheet=, start_line=), which shows the "
+        "rows with the formulas' results and names every formula that shows an error "
+        "(#DIV/0!, #REF!, #NAME?). To read a workbook use read_file (sheet=, start_line=), which shows the "
         "values as Excel shows them, with their formulas.\n"
         "Operations (A1 ranges; sheet defaults to the active sheet):\n"
         "- {op: set_values, start: \"A1\", values: [[...], ...]}: \"=...\" is a formula, "

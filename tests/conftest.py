@@ -963,6 +963,28 @@ def _sandbox_env_housekeeping_off():
 
 
 @pytest.fixture(scope="session", autouse=True)
+def _workbook_recalc_off():
+    """No test recalculates a workbook with a real LibreOffice unless it asks for one.
+
+    Every workbook edit recalculates its formulas after the save (vaf/core/workbook_recalc.py),
+    with LibreOffice in a container of the document service's image or a local install.
+    Left alone, every edit test would start a container or a LibreOffice on a developer
+    machine that has one, take a second longer, and pass or fail by what is installed. The
+    tests about the recalculation set the variable themselves and run a fake LibreOffice
+    (tests/fake_soffice.py) or, where present, the real one.
+    """
+    import os
+
+    previous = os.environ.get("VAF_WORKBOOK_RECALC")
+    os.environ["VAF_WORKBOOK_RECALC"] = "off"
+    yield
+    if previous is None:
+        os.environ.pop("VAF_WORKBOOK_RECALC", None)
+    else:
+        os.environ["VAF_WORKBOOK_RECALC"] = previous
+
+
+@pytest.fixture(scope="session", autouse=True)
 def _sandbox_env_image_never_builds():
     """No test may start a build of the sandbox environment image.
 

@@ -534,6 +534,12 @@ class Config:
         "workbook_worker_memory_mb": 1024,                         # Memory one load may add in its worker (at least 256)
         "workbook_worker_timeout_s": 60,                           # One request (a load, a model, a batch of rows), in seconds (at least 5)
         "workbook_min_free_mb": 512,                               # No new worker below this free memory
+        # How formulas are recalculated after a workbook is saved (vaf/core/workbook_recalc.py,
+        # DEFAULT_RECALC pinned by the same guard): "auto" (LibreOffice in a throwaway
+        # container of the document service's image, else a LibreOffice installed here),
+        # "container", "host" or "off". Admin-only by the prefix: the host lane runs a second
+        # program on uploaded bytes outside a container, which an admin may forbid.
+        "workbook_recalc": "auto",                                 # Recalculate formulas after a save: auto, container, host or off
 
         # System Settings
         "server_mode": False,                  # True = server installation (LAN always on, no desktop UI controls)

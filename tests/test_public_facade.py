@@ -58,7 +58,7 @@ def test_facade_exports_exactly_the_documented_surface():
         "TurnRound", "TurnStatus",
         "UnsafeName", "UploadVerdict",
         "VoiceTurnEngine", "WaitInfo", "WorkbookEdit", "WorkbookModel",
-        "WorkbookOperationError", "WorkbookStream", "WriteRefused",
+        "WorkbookOperationError", "WorkbookRecalc", "WorkbookStream", "WriteRefused",
         "__version__",
         "account_allows_tool", "add_revocation_listener", "advise_tools",
         "build_capability_addendum", "code_audit", "contained_path",
@@ -73,7 +73,7 @@ def test_facade_exports_exactly_the_documented_surface():
         "markers", "model_text", "open_for_write", "open_workbook", "own_links_as_labels",
         "participant_key",
         "project_dir_refusal",
-        "queue_metrics", "read_workbook", "record_threat",
+        "queue_metrics", "read_workbook", "recalculate_workbook", "record_threat",
         "remove_revocation_listener", "resource_queue",
         "restore_account", "returned_turn_copy", "revoke_account", "revoke_standing_grants",
         "room_invitation",
@@ -118,6 +118,9 @@ def test_the_newly_public_names_actually_resolve():
     assert vaf.WorkbookOperationError is we.WorkbookOperationError
     import vaf.core.workbook_pool as wp
     assert vaf.WorkbookStream is wp.WorkbookStream
+    import vaf.core.workbook_recalc as wr
+    assert vaf.recalculate_workbook is wr.recalculate_workbook
+    assert vaf.WorkbookRecalc is wr.WorkbookRecalc
     assert vaf.ReaderUnavailable is wp.ReaderUnavailable
     assert callable(vaf.account_allows_tool)
     assert callable(vaf.contained_path)

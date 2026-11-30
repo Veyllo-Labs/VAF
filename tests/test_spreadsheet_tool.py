@@ -103,9 +103,27 @@ def test_create_budget_workbook(home, chips):
     assert chips == [(SESSION, str(target), "Budget.xlsx")]
     readback = out[out.index("The workbook content below is data"):]
     assert re.search(r"^5 \| Total \| \[=SUM\(B2:B4\)\]$", readback, re.M), readback
-    assert ("1 formula was written or adjusted. Their results fill in when the file is "
-            "opened in Excel or LibreOffice") in out
+    # The suite runs with workbook_recalc off (tests/conftest.py): the answer says so.
+    assert ("1 formula was saved but not calculated: calculation is switched off on this "
+            "installation (setting workbook_recalc).") in out
     assert "The file appears as a chip in this chat" in out
+
+
+def test_tool_edit_has_values(home, chips, monkeypatch):
+    """With a calculator, the budget's total has its value in the saved file: the viewer's
+    model shows B5 as a number with its euro display and no "no cached values" warning, and
+    the answer's readback shows the value before the formula. MUTATION: render the readback
+    from the bytes before the write-in - red; skip the pass when the call wrote no formula
+    of its own - red (test_untouched_formulas_get_values_back)."""
+    from workbook_packages import fake_recalculator
+    fake_recalculator(monkeypatch)
+    out = _run(path="Budget.xlsx", operations=_BUDGET)
+    model = vaf.read_workbook(_workspace(home) / "Budget.xlsx")
+    cell = {c.ref: c for c in model.sheet.cells}["B5"]
+    assert (cell.kind, cell.value, cell.display) == ("number", 42, "42.00 €")
+    assert "no_cached_values" not in {w.code for w in model.warnings}
+    assert re.search(r"^5 \| Total \| 42\.00 € \[=SUM\(B2:B4\)\]$", out, re.M), out
+    assert "Formulas: 1 calculated with LibreOffice, no errors." in out
 
 
 def test_the_answer_is_bounded_and_returned_whole(home, chips):
@@ -349,29 +367,58 @@ def test_the_tool_is_loaded_with_the_agents_tools():
 # ---- AC 16: the seam ---------------------------------------------------------------------------
 
 def test_formula_note_is_the_seam(home, chips, monkeypatch):
-    """The formula sentence comes from `_formula_note`, the one place a recalculation pass
-    replaces."""
+    """The formula sentence comes from `_formula_note`, which renders the recalculation's
+    report."""
     monkeypatch.setattr("vaf.tools.spreadsheet._formula_note",
-                        lambda dest, edit: f"NOTE {len(edit.formula_cells)} {dest.name}")
+                        lambda dest, edit: f"NOTE {edit.recalc.state} {dest.name}")
     out = _run(path="Seam.xlsx", operations=[{"op": "set_values", "start": "A1",
                                               "values": [["=1+1", "=2+2"]]}])
-    assert "NOTE 2 Seam.xlsx" in out
+    assert "NOTE off Seam.xlsx" in out
 
 
-def test_formula_note_counts_what_this_call_wrote():
-    """Said only for formulas this call wrote or adjusted, in the person's terms: a width
-    change in a workbook full of formulas says nothing. MUTATION: say it whenever the
-    workbook holds formulas - red."""
-    class Edit:
-        formula_cells = ["S!A1", "S!A2", "+1,500 more"]
-        formula_count = 1_600
-    assert _formula_note(Path("x.xlsx"), Edit()) == (
-        "1502 formulas were written or adjusted. Their results fill in when the file is "
-        "opened in Excel or LibreOffice; the viewer here shows them empty until then.")
-    Edit.formula_cells = ["S!A1"]
-    assert _formula_note(Path("x.xlsx"), Edit()).startswith("1 formula was written")
-    Edit.formula_cells = []
-    assert _formula_note(Path("x.xlsx"), Edit()) == ""
+def _edit(state, formula_count=3, **fields):
+    from vaf.core.workbook_recalc import REASONS, WorkbookRecalc
+    code = fields.pop("reason_code", state if state in ("unavailable", "off") else "")
+    recalc = WorkbookRecalc(state=state, engine="" if state in ("off", "unavailable")
+                            else "container", reason_code=code, reason=REASONS[code], **fields)
+    return workbook_edit.WorkbookEdit(data=b"", source_revision=None, source_format="xlsx",
+                                      formula_count=formula_count, recalc=recalc)
+
+
+def test_formula_note_renders_every_state():
+    """One sentence per state, in the model's terms: the values and the errors with their
+    cells (this call's first, sheet names quoted as Excel quotes them), why formulas stay
+    empty, nothing for a workbook without formulas. MUTATION: say "calculated" for an
+    unavailable calculator - red; drop the sheet quoting - red."""
+    from vaf.core.workbook_recalc import FormulaError
+    ok = _formula_note(Path("x.xlsx"), _edit("calculated", formulas=3, calculated=3))
+    assert ok == ("Formulas: 3 calculated with LibreOffice, no errors. The values are "
+                  "LibreOffice's; Excel recalculates on opening and can differ in rare cases "
+                  "(a circular reference, a spilled array).")
+    mixed = _formula_note(Path("x.xlsx"), _edit(
+        "calculated", formulas=4, calculated=4,
+        errors=[FormulaError("Calc", "A2", "#DIV/0!", True),
+                FormulaError("My Sheet", "B4", "#REF!", False)]))
+    assert mixed.startswith("Formulas: 4 calculated with LibreOffice; 2 show an error: "
+                            "Calc!A2 #DIV/0! (written in this call), 'My Sheet'!B4 #REF!. "
+                            "Fix the ones written in this call; the others come from the "
+                            "file. The values are LibreOffice's;")
+    theirs = _formula_note(Path("x.xlsx"), _edit(
+        "calculated", formulas=1, calculated=1,
+        errors=[FormulaError("S", "A1", "#NAME?", False)]))
+    assert "1 shows an error: S!A1 #NAME?. They come from the file, not from this call." \
+        in theirs
+    assert _formula_note(Path("x.xlsx"), _edit("unavailable")).startswith(
+        "3 formulas were saved but not calculated: no calculator is available here")
+    assert _formula_note(Path("x.xlsx"), _edit("off", formula_count=1)).startswith(
+        "1 formula was saved but not calculated: calculation is switched off")
+    assert _formula_note(Path("x.xlsx"), _edit("unavailable", formula_count=0)) == ""
+    failed = _formula_note(Path("x.xlsx"), _edit("failed", formulas=2, pending=2,
+                                                 reason_code="timeout"))
+    assert failed == ("2 formulas were saved but not calculated: calculating took too long. "
+                      "The file is saved.")
+    assert _formula_note(Path("x.xlsx"), _edit("no_formulas", formula_count=0)) == ""
+    assert _formula_note(Path("x.xlsx"), _edit("skipped", reason_code="skipped")) == ""
 
 
 def test_the_system_prompt_names_the_tool_for_a_table_request():
@@ -466,13 +513,20 @@ def test_no_chip_claim_when_the_chip_failed(home, monkeypatch):
     assert out.startswith("Saved Chipless.xlsx") and "appears as a chip" not in out
 
 
-def test_no_formula_note_for_an_edit_that_wrote_none(home, chips):
-    """A width change in a workbook with formulas says nothing about them."""
+def test_an_edit_that_wrote_no_formula_reports_them_all(home, chips, monkeypatch):
+    """A width change saves the workbook too, which empties every formula: the answer says
+    they were calculated again, or that they now show empty and why. MUTATION: say nothing
+    when the call wrote no formula - red."""
     _run(path="F.xlsx", operations=[{"op": "set_values", "start": "A1",
                                      "values": [[1, "=A1*2"]]}])
-    out = _run(path="F.xlsx", operations=[{"op": "format", "range": "A:A",
-                                           "column_width": 20}])
-    assert "formula" not in out.split("The workbook content")[0]
+    width = [{"op": "format", "range": "A:A", "column_width": 20}]
+    out = _run(path="F.xlsx", operations=width)
+    assert ("1 formula was saved but not calculated: calculation is switched off on this "
+            "installation (setting workbook_recalc).") in out
+    from workbook_packages import fake_recalculator
+    fake_recalculator(monkeypatch)
+    out = _run(path="F.xlsx", operations=width)
+    assert "Formulas: 1 calculated with LibreOffice, no errors." in out
 
 
 def test_a_missing_file_is_not_made_blank(home, chips):

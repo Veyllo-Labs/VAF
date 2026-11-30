@@ -1722,8 +1722,9 @@ both (`off`).
   user read them; reasoned from those lists, not measured on Windows), so the path keeps
   the account name, and the host lane there refuses any workbook in which a formula or a
   defined name contains the letters `cell` or `info` anywhere, in any case (`refused_copy`),
-  whatever the judge says. The Windows host lane decides this where the request is made
-  (`find_recalculator`, its `strict` field), where the worker's folder is chosen too.
+  whatever the judge says. The same holds on Linux or macOS when neither `/tmp` nor
+  `/var/tmp` qualifies. It is decided where the request is made (`find_recalculator`, its
+  `strict` field), where the worker's folder is chosen too.
   The document preview's DOCX fallback on Windows has no such rule: a Word field that
   shows the file name would show that path in the preview, to the person who uploaded the
   document. Outside a
@@ -1852,10 +1853,12 @@ LibreOffice's. A file given to `recalculate_workbook` keeps its own calculation 
 - On Windows outside the workbook worker LibreOffice is never started (`not_started`) when
   no kill-on-close job could be made for it; the moment between its start and the
   assignment to the job stays a named boundary.
-- The Windows host rule is a test for letters, not for functions: a workbook with a sheet
-  named Info, a text such as "cancelled", or a header "Cells" holds them and is not
-  calculated there (`refused_copy`, the file saved, no wrong value); with Docker, or on
-  Linux and macOS, it is.
+- The strict host rule (Windows, or wherever no private temporary folder is available) is
+  a test for letters in formulas and defined names, not for functions: `=Info!A1` (a
+  reference to a sheet named Info), `=LEN("cancelled")` or a name holding "Cells" holds
+  them, and the workbook is not calculated there (`refused_copy`, the file saved, no wrong
+  value). A sheet's name, a text cell or a header alone does not count; with Docker, or
+  with a neutral folder, the workbook is calculated.
 - A defined name called `Info` or `Cell` is read as the function of that name on every
   platform and refused, since the judge does not know the workbook's own names: its
   readers get no value, never a wrong one.

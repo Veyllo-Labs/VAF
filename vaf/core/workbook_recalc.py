@@ -23,8 +23,9 @@ its save fill those values:
    (``refused_copy``): the clean-up is a list of what is known, the allowlist the boundary
    for what is not. LibreOffice's folder lies where its path names no account
    (`workbook_worker.neutral_temp`), so a ``CELL("filename")`` the judge missed would show
-   no personal path; where there is no such folder (Windows) the host lane takes no
-   workbook that contains the letters cell or info anywhere.
+   no personal path; where there is no such folder (Windows, or no private temporary
+   folder) the host lane takes no workbook with a formula or defined name that contains
+   the letters cell or info.
 2. **Judged on that model.** A formula that refers to another workbook, a pivot table
    (``GETPIVOTDATA``), reads the machine it runs on (``CELL``, ``INFO``), or would fetch or
    run something (`workbook_edit.REFUSED_FUNCTIONS`) is not calculated here: it is cleared
@@ -373,7 +374,8 @@ def find_recalculator(mode: Optional[str] = None) -> Optional[dict]:
     ``name`` (the container's, "" on the host), ``max_s`` and ``reserve_s`` (the child's
     longest time, and what the request keeps after it), ``strict`` (the host lane where
     `workbook_worker.neutral_temp` finds no neutral folder, which is where this process
-    makes the worker's: `prepare` then takes no workbook holding the letters cell or info);
+    makes the worker's: `prepare` then takes no workbook with a formula or defined name
+    holding the letters cell or info);
     None when ``mode`` (the setting by default) is ``off`` or no calculator is present."""
     import secrets
     mode = recalc_setting() if mode is None else mode
@@ -1499,9 +1501,9 @@ def prepare(wb, end: Optional[float] = None, strict: bool = False) -> _Prepared:
 
     ``end`` is when the work must stop (a monotonic time, None: no limit); the work is
     counted (`_Work`). ``strict``: LibreOffice's scratch folder names this account
-    (`workbook_worker.neutral_temp` found no neutral folder, on Windows), so a workbook in
-    which any formula or name contains the letters ``cell`` or ``info`` anywhere is not
-    sent. Raises
+    (`workbook_worker.neutral_temp` found no neutral folder: Windows, or no private
+    temporary folder), so a workbook in which any formula or defined name contains the
+    letters ``cell`` or ``info`` is not sent. Raises
     `_NoPass` (``too_complex``, ``no_time``, ``refused_copy``). Without a formula in the
     model nothing is saved (an empty copy).
     The workbook is changed in place and is not saved anywhere else."""

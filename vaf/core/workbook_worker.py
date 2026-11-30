@@ -119,8 +119,8 @@ def neutral_temp() -> Optional[str]:
     the folders without a name in their path either let every user create files in a
     folder made there (``C:\\Windows\\Temp``) or read them (``C:\\ProgramData``) by their
     default access lists. NAMED BOUNDARY: there the path keeps the account name, and the
-    host lane refuses a workbook that contains the letters ``cell`` or ``info`` anywhere
-    (`prepare`)."""
+    host lane refuses a workbook with a formula or defined name that contains the letters
+    ``cell`` or ``info`` (`prepare`)."""
     if os.name != "posix":
         return None
     import stat

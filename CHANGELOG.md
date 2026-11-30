@@ -53,9 +53,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   the workbook still saves, but its formulas stay empty until it is opened in Excel or
   LibreOffice, and the agent is told why. A workbook too large or too slow to calculate
   here still saves, with its formulas left for Excel; that includes very large workbooks
-  of structured table references and, on Windows without Docker, any workbook that
-  contains the letters "cell" or "info" (such as a sheet named Info). The admin setting `workbook_recalc`
-  chooses `auto`, `container`, `host` or `off`.
+  of structured table references and, on Windows without Docker or where no private
+  temporary folder is available, any workbook with a formula or defined name that
+  contains the letters "cell" or "info" (a reference to a sheet named Info counts). The
+  admin setting `workbook_recalc` chooses `auto`, `container`, `host` or `off`.
 - **`vaf.recalculate_workbook(path)`, `vaf.WorkbookRecalc` and `vaf.RECALC_REASON_CODES`**:
   values for the formulas without one that LibreOffice can calculate here, for a workbook
   saved another way, written into the file's own bytes with everything else kept;

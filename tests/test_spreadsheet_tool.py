@@ -451,7 +451,8 @@ def test_formula_note_renders_every_state(monkeypatch):
         data=b"", source_revision=None, source_format="xlsx", formula_count=4,
         recalc=WorkbookRecalc(state="failed", engine="host", reason_code="refused_copy",
                               reason=REASONS["refused_copy"])))
-    assert "contains the letters cell or info anywhere, such as a sheet named Info" in windows
+    assert ("a workbook with a formula or defined name that contains the letters cell or "
+            "info (a reference to a sheet named Info counts)") in windows
     # The work bound may have no refused formula behind it: the answer says "may".
     bound = _formula_note(Path("x.xlsx"), _edit("failed", formula_count=4,
                                                 reason_code="too_complex"))

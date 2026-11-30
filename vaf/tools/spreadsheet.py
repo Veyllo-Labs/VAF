@@ -79,11 +79,11 @@ _FAILED_NEXT = {
     "refused_copy": ("The workbook itself is fine; there is nothing to repair, and its "
                      "formulas fill in when the file is opened in Excel or LibreOffice."),
 }
-# Where LibreOffice runs on this computer without a neutral folder (Windows without Docker):
-# the strict rule of vaf/core/workbook_recalc.py `prepare`.
-_STRICT_NEXT = (" On this computer VAF does not pass on a workbook that contains the letters "
-                "cell or info anywhere, such as a sheet named Info, unless LibreOffice runs "
-                "through Docker.")
+# Where LibreOffice runs on this computer without a neutral folder (Windows without Docker,
+# or no private temporary folder): the strict rule of vaf/core/workbook_recalc.py `prepare`.
+_STRICT_NEXT = (" On this computer VAF does not pass on a workbook with a formula or defined "
+                "name that contains the letters cell or info (a reference to a sheet named "
+                "Info counts), unless LibreOffice runs through Docker.")
 _FILE_NAMES = "(cells named by the file's own sheet names, which are data from the file)"
 _WHY_ONE = ("It refers to another workbook or a pivot table, reads the computer it runs on, "
             "would fetch or run something, reads a sheet's position while the workbook has "

@@ -2392,18 +2392,16 @@ def test_the_readers_answer_in_the_openers_words(tmp_path, monkeypatch, name, da
     assert LibrarianTool()._read_file(target, True) == f"[ERROR] Failed to read Excel file: {words}"
 
 
-def test_loss_report_over_cell_cap_is_too_large(tmp_path, monkeypatch):
-    """MUTATION: map "too large" to "unreadable" in _office_loss_report - red."""
+def test_the_loss_report_no_longer_judges_a_workbook(tmp_path):
+    """A workbook is saved by the grid editor through `edit_workbook`, which measures what
+    the save loses on the save itself (`WorkbookEdit.lost`): the HTML loss report has no
+    workbook branch, so it opens nothing for one. MUTATION: keep the xlsx branch - red."""
     from vaf.core.web_server import _office_loss_report
 
     target = _write(tmp_path, _small())
-    assert "too_large" not in _office_loss_report(target)
-    def refused(*_args):
-        raise office_package._Refused("too large to open here (over 1 cells)", "too_many_cells")
-    monkeypatch.setattr(office_package, "_inspect", refused)
-    assert _office_loss_report(target) == ["too_large"]
+    assert _office_loss_report(target) == []
     broken = _write(tmp_path, b"plain text", "broken.xlsx")
-    assert _office_loss_report(broken) == ["unreadable"]
+    assert _office_loss_report(broken) == []
 
 
 def test_a_formula_cache_survives_the_stream_mode(tmp_path):

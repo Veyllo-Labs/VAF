@@ -9,7 +9,8 @@ PowerPoint and Word saves wrote back only what the editor shows, so formulas, nu
 past 500, pictures and unsupported Word content were lost from the original; a Markdown file
 was sniffed for HTML tags and rewritten when it merely contained a table; the native Word
 editor took an EMPTY model when its load failed and kept Save enabled. Each test names the
-mutation it catches.
+mutation it catches. The workbook save no longer goes through HTML at all: the grid editor
+saves cell edits (tests/test_xlsx_grid_save_route.py).
 """
 import asyncio
 import hashlib
@@ -99,102 +100,6 @@ def test_markdown_is_written_verbatim_unless_the_editor_says_it_sends_html(tree)
     assert own.read_text(encoding="utf-8").startswith("# Title")
 
 
-def _workbook_with_formula(path: Path) -> None:
-    import openpyxl
-    wb = openpyxl.Workbook()
-    ws_ = wb.active
-    ws_.title = "Sheet1"
-    ws_["A1"], ws_["A2"], ws_["A3"] = "1", "2", "=A1+A2"
-    wb.save(path)
-
-
-def test_a_lossy_workbook_is_saved_to_one_copy_and_then_in_place(tree):
-    """MUTATION: write a lossy office file in place (drop the loss check)."""
-    pytest.importorskip("openpyxl")
-    from vaf.core import web_server as ws
-    original = tree["own"].with_name("budget.xlsx")
-    _workbook_with_formula(original)
-    before = original.read_bytes()
-
-    loaded = asyncio.run(ws.get_file_as_html(_request(TENANT), str(original)))
-    assert "formulas" in loaded.headers["X-VAF-Loss"]
-    html = "<table><tr><td>1</td></tr><tr><td>2</td></tr><tr><td>3</td></tr></table>"
-    first = _save(ws.save_file_as_xlsx, ws.FileSaveRequest, path=str(original), content=html,
-                  base_revision=loaded.headers["X-VAF-Revision"])
-    copy = original.with_name("budget (bearbeitet).xlsx")
-    assert first["redirected"] is True and Path(first["path"]) == copy
-    assert original.read_bytes() == before, "the original was overwritten"
-
-    # The copy is the editor's own: nothing to lose, saved in place, no second copy.
-    assert ws._office_loss_report(copy) == []
-    second = _save(ws.save_file_as_xlsx, ws.FileSaveRequest, path=str(copy), content=html,
-                   base_revision=first["revision"])
-    assert second["redirected"] is False and Path(second["path"]) == copy
-    assert sorted(p.name for p in original.parent.glob("budget*")) == [
-        "budget (bearbeitet).xlsx", "budget.xlsx"]
-
-
-def test_a_workbook_with_many_empty_sheets_is_judged_without_walking_them(tmp_path,
-                                                                          monkeypatch):
-    """The loss report runs on the event loop; it walked 500 x 30 cells of every sheet, empty
-    ones included, so 200 empty sheets held every request for seconds. MUTATION: drop the
-    early answer for too many sheets, or walk past the used range again. The walk itself is
-    held here, in this process, with the workbook worker off: the worker runs the same
-    function (tests/test_workbook_worker.py holds the two equal)."""
-    pytest.importorskip("openpyxl")
-    monkeypatch.setenv("VAF_WORKBOOK_WORKERS", "0")
-    import time
-
-    import openpyxl
-
-    from vaf.core import web_server as ws
-    wb = openpyxl.Workbook()
-    for i in range(1, 60):
-        wb.create_sheet(f"Sheet{i + 1}")
-    many = tmp_path / "many.xlsx"
-    wb.save(many)
-    started = time.monotonic()
-    assert ws._office_loss_report(many) == ["too_large"]
-    assert time.monotonic() - started < 1.0
-
-    one = openpyxl.Workbook()
-    one.active.title = "Sheet1"
-    one.active["A1"] = "text"
-    small = tmp_path / "small.xlsx"
-    one.save(small)
-    seen = []
-    real_iter = openpyxl.worksheet.worksheet.Worksheet.iter_rows
-
-    def counting(self, *a, **kw):
-        for row in real_iter(self, *a, **kw):
-            seen.extend(row)
-            yield row
-
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(openpyxl.worksheet.worksheet.Worksheet, "iter_rows", counting)
-        assert ws._office_loss_report(small) == []
-    assert len(seen) == 1, f"walked {len(seen)} cells of a sheet that uses one"
-
-
-def test_the_original_is_not_saved_over_an_existing_copy(tree):
-    """A second session on the original: the copy exists, and it is opened, not replaced.
-    MUTATION: write the copy whether or not it exists."""
-    pytest.importorskip("openpyxl")
-    from vaf.core import web_server as ws
-    original = tree["own"].with_name("budget.xlsx")
-    _workbook_with_formula(original)
-    copy = original.with_name("budget (bearbeitet).xlsx")
-    copy.write_bytes(b"earlier edits")
-    loaded = asyncio.run(ws.get_file_as_html(_request(TENANT), str(original)))
-    from urllib.parse import unquote
-    assert Path(unquote(loaded.headers["X-VAF-Edit-Copy"])) == copy
-    detail = _conflict(ws.save_file_as_xlsx, ws.FileSaveRequest, path=str(original),
-                       content="<table><tr><td>x</td></tr></table>",
-                       base_revision=loaded.headers["X-VAF-Revision"])
-    assert detail["code"] == "copy_exists" and Path(detail["path"]) == copy
-    assert copy.read_bytes() == b"earlier edits"
-
-
 def test_a_word_document_with_content_the_editor_cannot_hold_goes_to_a_copy(tree):
     pytest.importorskip("docx")
     from docx import Document
@@ -258,12 +163,20 @@ def test_the_code_viewer_forgets_the_previous_files_revision():
     assert "revisionRef.current = null;" in opened and "setConflict(null);" in opened
 
 
+def _open_in_editor(src: str) -> str:
+    """The one updater `document_ready` and the workbook's Edit button open a file through."""
+    body = src[src.index("function openInEditor("):]
+    return body[:body.index("\n}\n")]
+
+
 def test_an_agent_rewrite_keeps_a_dirty_draft():
     """MUTATION: reset the editor state on document_ready whatever it holds."""
     src = _src("web/app/page.tsx")
     ready = src[src.index("data.type === 'document_ready'"):src.index("data.type === 'editor_apply_edit'")]
-    assert "prev.isOpen && prev.filePath === fp && prev.dirty" in ready
-    assert "externalChange: true" in ready
+    assert "openInEditor(prev, fp, data.title || 'Document', 'agent')" in ready
+    opener = _open_in_editor(src)
+    assert "if (prev.filePath === fp && prev.dirty && (prev.isOpen || by === 'user')) {" in opener
+    assert "return by === 'agent' ? { ...prev, externalChange: true } : { ...prev, isOpen: true };" in opener
 
 
 def test_another_file_from_the_agent_waits_while_the_draft_is_unsaved():
@@ -271,9 +184,9 @@ def test_another_file_from_the_agent_waits_while_the_draft_is_unsaved():
     the editor's banner now, and the draft stays until the person says so.
     MUTATION: replace the state for another path whatever it holds."""
     src = _src("web/app/page.tsx")
-    ready = src[src.index("data.type === 'document_ready'"):src.index("data.type === 'editor_apply_edit'")]
-    assert "prev.isOpen && prev.dirty && prev.filePath && prev.filePath !== fp" in ready
-    assert "pendingFile: { path: fp" in ready
+    opener = _open_in_editor(src)
+    assert "prev.isOpen && prev.dirty && prev.filePath && prev.filePath !== fp" in opener
+    assert "pendingFile: { path: fp" in opener
     banner = _src("web/components/EditorFileBanner.tsx")
     assert "} else if (pendingFile) {" in banner and "t('openPending')" in banner
     for editor in ("web/components/DocumentEditor.tsx", "web/components/NativeDocxEditor.tsx"):
@@ -368,16 +281,17 @@ def test_opening_and_saving_an_office_file_leave_the_event_loop_free(tree, monke
     from vaf.core import web_server as ws
     monkeypatch.setattr(ws, "_office_loss_report",
                         lambda target, queue_key=None: time.sleep(0.5) or [])
-    monkeypatch.setattr(ws, "_xlsx_to_html", lambda target, queue_key=None: "<table></table>")
-    book = tree["own"].with_name("slow.xlsx")
-    book.write_bytes(b"not really a workbook")
-    assert _loop_stays_free(lambda: ws.get_file_as_html(_request(TENANT), str(book))) >= 4
+    monkeypatch.setattr(ws, "_pptx_to_html", lambda target: "<h2>Slide 1</h2>")
+    deck = tree["own"].with_name("slow.pptx")
+    deck.write_bytes(b"not really a deck")
+    assert _loop_stays_free(lambda: ws.get_file_as_html(_request(TENANT), str(deck))) >= 4
 
-    monkeypatch.setattr(ws, "_render_xlsx", lambda html: time.sleep(0.5) or b"x")
+    monkeypatch.setattr(ws, "_render_pptx", lambda html: time.sleep(0.5) or b"x")
     monkeypatch.setattr(ws, "_save_editor_file", lambda *a, **k: {"status": "ok"})
-    request = ws.FileSaveRequest(path=str(book), content="<table></table>", base_revision=None)
-    assert _loop_stays_free(lambda: ws.save_file_as_xlsx(
+    request = ws.FileSaveRequest(path=str(deck), content="<h2>x</h2>", base_revision=None)
+    assert _loop_stays_free(lambda: ws.save_file_as_pptx(
         request, _request(TENANT, path="/api/file/save"))) >= 4
+    # The grid editor's save of a workbook: tests/test_xlsx_grid_save_route.py.
 
 
 def test_the_grants_list_shows_only_the_accounts_it_came_from():

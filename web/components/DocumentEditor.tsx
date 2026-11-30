@@ -14,6 +14,9 @@ import { downloadText } from '@/lib/download';
 import { sanitizeDocumentCopy } from '@/lib/sanitize';
 import { CHIP_BG_CLASSES, INSERTION_COLOR_CLASSES } from '@/components/DocumentViewer';
 import NativeDocxEditor from '@/components/NativeDocxEditor';
+import SpreadsheetEditor from '@/components/SpreadsheetEditor';
+import { isSpreadsheetFile } from '@/lib/workbookGrid';
+import type { SheetDraft } from '@/lib/workbookEdit';
 import EditorFileBanner from '@/components/EditorFileBanner';
 import { fileInfoFromResponse, readerFailure, saveEditorFile, type EditorFileInfo, type SaveConflict } from '@/lib/editorFile';
 import type { NativeDocxDocument } from '@/lib/docxNative';
@@ -102,27 +105,31 @@ export type DocumentEditorProps = {
     pendingFile?: string | null;
     onOpenPending?: () => void;
     onKeepDraft?: () => void;
+    /** The grid editor's draft of cell edits, kept per chat like the other drafts. */
+    initialSheetDraft?: SheetDraft | null;
+    onSheetDraftChange?: (draft: SheetDraft) => void;
+    /** The page's one binary download lane (the grid editor's Download). */
+    onDownload?: (path: string, name: string) => void;
+    /** The chat this editor belongs to: a saved attachment's copy lands there. */
+    sessionId?: string;
 };
 
 const FILE_ACCEPT = '.pdf,.docx,.xlsx,.pptx,.txt,.md,.json,.csv';
 
-/** Only PDF cannot be edited in the editor. .docx, .xlsx, .pptx are loaded as HTML; .html/.htm are loaded and edited as HTML (rendered). */
+/** Only PDF cannot be edited in the editor. .pptx is loaded as HTML, .docx opens in the native editor, a workbook in the grid editor; .html/.htm are loaded and edited as HTML (rendered). */
 const BINARY_DOCUMENT_EXTENSIONS = /\.pdf$/i;
 function isBinaryDocumentPath(path: string): boolean {
     return Boolean(path && BINARY_DOCUMENT_EXTENSIONS.test(path));
 }
-/** Office formats: load via as-html, save via save-xlsx / save-pptx (.docx opens in the native editor). */
+/** Office formats: load via as-html, save via save-pptx (.docx opens in the native editor). */
 function isDocxPath(path: string): boolean {
     return Boolean(path && /\.docx?$/i.test(path));
-}
-function isXlsxPath(path: string): boolean {
-    return Boolean(path && /\.xlsx$/i.test(path));
 }
 function isPptxPath(path: string): boolean {
     return Boolean(path && /\.pptx$/i.test(path));
 }
 function isOfficePath(path: string): boolean {
-    return isDocxPath(path) || isXlsxPath(path) || isPptxPath(path);
+    return isDocxPath(path) || isPptxPath(path);
 }
 function isMarkdownPath(path: string): boolean {
     return Boolean(path && /\.(md|mdx|markdown)$/i.test(path));
@@ -347,6 +354,32 @@ function injectHighlightsInBody(body: HTMLElement, segments: { start: number; en
 }
 
 export default function DocumentEditor(props: DocumentEditorProps) {
+    if (isSpreadsheetFile(props.filePath || '')) {
+        // A workbook is edited cell by cell in the grid; its save keeps everything else.
+        return (
+            <SpreadsheetEditor
+                filePath={props.filePath || ''}
+                title={props.title || (props.filePath || '').split(/[\\/]/).pop() || ''}
+                onClose={props.onClose}
+                canClose={props.canClose}
+                initialFileInfo={props.initialFileInfo}
+                onFileInfo={props.onFileInfo}
+                onRetarget={props.onRetarget}
+                onOpenFile={props.onOpenFile}
+                onDirtyChange={props.onDirtyChange}
+                initialDirty={props.initialDirty}
+                externalChange={props.externalChange}
+                onExternalChangeHandled={props.onExternalChangeHandled}
+                pendingFile={props.pendingFile}
+                onOpenPending={props.onOpenPending}
+                onKeepDraft={props.onKeepDraft}
+                initialSheetDraft={props.initialSheetDraft}
+                onSheetDraftChange={props.onSheetDraftChange}
+                onDownload={props.onDownload ?? (() => {})}
+                sessionId={props.sessionId}
+            />
+        );
+    }
     if (isDocxPath(props.filePath || '')) {
         return (
             <NativeDocxEditor
@@ -851,11 +884,7 @@ function LegacyDocumentEditor({
         setSaveMessage(null);
         try {
             const base = getApiBase();
-            const endpoint = isXlsxPath(filePath)
-                ? '/api/file/save-xlsx'
-                : isPptxPath(filePath)
-                    ? '/api/file/save-pptx'
-                    : '/api/file/save';
+            const endpoint = isPptxPath(filePath) ? '/api/file/save-pptx' : '/api/file/save';
             const outcome = await saveEditorFile(`${base}${endpoint}`, {
                 path: filePath,
                 content,
@@ -1408,7 +1437,7 @@ function LegacyDocumentEditor({
                                         PDF files cannot be edited here.
                                     </p>
                                     <p className="text-xs text-gray-500">
-                                        Word (.docx), Excel (.xlsx), PowerPoint (.pptx), and HTML (.html, .htm) are loaded and edited as HTML in the editor.
+                                        Word (.docx), PowerPoint (.pptx), and HTML (.html, .htm) are loaded and edited as HTML in the editor.
                                     </p>
                                     <p className="font-mono text-[11px] text-gray-400 break-all px-2">{filePath}</p>
                                     <a
@@ -1566,7 +1595,7 @@ function LegacyDocumentEditor({
                                     PDF files cannot be edited here.
                                 </p>
                                 <p className="text-xs text-gray-500">
-                                    Word (.docx), Excel (.xlsx), PowerPoint (.pptx), and HTML (.html, .htm) are loaded and edited as HTML in the editor.
+                                    Word (.docx), PowerPoint (.pptx), and HTML (.html, .htm) are loaded and edited as HTML in the editor.
                                 </p>
                                 <p className="font-mono text-xs text-gray-400 break-all px-2">{filePath}</p>
                                 <a

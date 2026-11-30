@@ -11,6 +11,7 @@ measure, what they refuse, and what they deliberately leave out.
 | The editor: operations applied in the worker | `vaf/core/workbook_edit.py` | `vaf.edit_workbook`, `vaf.WorkbookEdit`, `vaf.WorkbookOperationError` |
 | The recalculation after a save | `vaf/core/workbook_recalc.py` | `vaf.recalculate_workbook`, `vaf.WorkbookRecalc` |
 | The agent's spreadsheet tool | `vaf/tools/spreadsheet.py` | `edit_spreadsheet` (a tool, not a facade name) |
+| The grid editor in the web UI | `web/components/SpreadsheetEditor.tsx`, `web/lib/workbookEdit.ts`, `POST /api/file/save-xlsx` | not a facade name (it calls `vaf.edit_workbook`) |
 | The display formatter and colours | `vaf/core/excel_numfmt.py` | internal (see below) |
 | The worker process every load runs in | `vaf/core/workbook_pool.py`, `vaf/core/workbook_worker.py` | `vaf.WorkbookStream` (what `stream` returns), the `workbook` queue |
 
@@ -57,7 +58,7 @@ namespace); only a process boundary bounds the classes nobody has found yet.
 **The file is opened before the wait and read inside the lease.** A request opens the file
 first, takes its admission, and reads the bytes from that handle only once it holds it
 (`office_package._PackageFile`, which the pool calls inside the lease), for every way in:
-`read_workbook`, `workbook_text`, `open_workbook` in every mode and the loss report. Read
+`read_workbook`, `workbook_text`, `open_workbook` in every mode and `edit_workbook`. Read
 first, a request kept its copy of up to 100 MB while it waited for up to 15 s, and one
 refused as busy had read the whole file for nothing: measured, of ten parallel pages from
 one account five were refused as busy in 0.1 s, each after reading the whole file, and
@@ -116,11 +117,11 @@ again inside it.
 - `recalculate_workbook` is one request of its own (operation `recalc`): its report comes
   back checked field by field, then the workbook with the values as one raw frame. Its
   LibreOffice is the worker's child. See "Recalculation: `recalculate_workbook`".
-- The editor's loss report (what saving a workbook from its HTML view would lose, in
-  `web_server.py`) runs in the worker as its own operation (`loss`): the `read` load and
-  the walk over its cells happen there, and only reason codes come back
-  (`vaf.core.workbook_model.loss_reasons`). It is a pure function of the loaded workbook,
-  measured equal to the in-process report on the test corpus.
+- The grid editor's save in the web UI (`POST /api/file/save-xlsx`) is one `edit` request
+  (`edit_workbook` with the person's cell edits as `set_values`): it measures what the save
+  loses (`lost`) on the save itself, so no separate report loads the workbook first. The
+  editor's HTML view of a workbook and its `loss` operation are gone; see "The grid editor
+  in the web UI".
 
 **The worker.** `sys.executable -I -c <boot>`: a fresh interpreter, not a fork (which would
 copy the server's thread locks) and not `multiprocessing` (whose spawn re-imports the
@@ -147,10 +148,11 @@ VAF it imports exactly `office_package`, `workbook_model`, `workbook_edit`, `wor
 one load and exits, so nothing of one person's workbook stays in a process that serves the
 next. Measured start: 0.23 to 0.26 s and 50 MB; a round trip for a small file 0.20 to
 0.23 s. A spare kept warm is not used: 0.25 s of start against loads of 3 to 7 s, and a
-spare would hold 50 MB while idle. Every load pays that start once, and the document view opens a
-workbook twice (its loss report and its HTML), so it pays it twice: 0.41 to 0.51 s for a
-tiny file against 0.02 s without the worker, 11.1 to 11.4 s against 7.6 s for a 1.4 MB
-sheet of 60,000 rows.
+spare would hold 50 MB while idle. Every load pays that start once; the viewer and the
+grid editor load a page with one request, and a grid save is one request too. Measured
+before, when the document view opened a workbook twice (its loss report and its HTML):
+0.41 to 0.51 s for a tiny file against 0.02 s without the worker, 11.1 to 11.4 s against
+7.6 s for a 1.4 MB sheet of 60,000 rows.
 
 **The limits.**
 
@@ -583,7 +585,7 @@ no permission) is the caller's to answer, with `vaf.describe_error`.
 | Mode | openpyxl load | Cell cap | For |
 |---|---|---|---|
 | `stream` | `read_only=True, data_only=True, keep_links=False` | `XLSX_MAX_STREAM_CELLS` | values only, paging large sheets |
-| `read` | full, `data_only=False, keep_links=False` | `XLSX_MAX_CELLS` | the styled model, the editor's loss report |
+| `read` | full, `data_only=False, keep_links=False` | `XLSX_MAX_CELLS` | the styled model |
 | `edit` | full, `keep_links=True`, `keep_vba=True` exactly when `xl/vbaProject.bin` exists, `rich_text=False` | `XLSX_MAX_CELLS` | saving an edit back |
 
 In `stream` mode a sheet is read a row at a time (200,000 cells: +2.5 MB); the shared
@@ -663,10 +665,11 @@ second registration with other numbers is a `ValueError`. The spreadsheet viewer
 ## The viewer in the web UI
 
 The spreadsheet viewer (`web/components/SpreadsheetViewer.tsx`, its pure half
-`web/lib/workbookGrid.ts`) shows a workbook the way Excel does, read-only: sheet tabs, a
+`web/lib/workbookGrid.ts`) shows a workbook the way Excel does: sheet tabs, a
 formula bar, fills, fonts, number formats, column widths, merged cells, frozen panes, row
 and column headers, a download button and full screen. Where it opens and how it looks is
-in [WEB_UI.md](../web-ui/WEB_UI.md), section 7b; this section is its contract with the model.
+in [WEB_UI.md](../web-ui/WEB_UI.md), section 7b; this section is its contract with the model. The
+grid editor (next section) is the same grid with cells to type into.
 
 **The route.** `GET /api/file/xlsx-model?path=...&sheet=...&first_row=...&locale=...`
 (`vaf/core/web_server.py`):
@@ -678,8 +681,9 @@ in [WEB_UI.md](../web-ui/WEB_UI.md), section 7b; this section is its contract wi
    max_cols=100, locale=..., queue_key=<the caller's scope>)`, so the load waits in the
    `workbook` queue as that person and runs in the workbook worker;
 4. the model's `to_dict()` with `Cache-Control: no-store` (the agent can rewrite the file
-   while it is on screen) and `X-VAF-Page-Rows: 250`, the page size, so the viewer keeps
-   no copy of it.
+   while it is on screen), `X-VAF-Page-Rows: 250`, the page size, so the viewer keeps
+   no copy of it, and `X-VAF-Revision`, the SHA-256 of the file read before the model (the
+   revision the grid editor's save names; none for a file over 20 MB).
 
 `sheet` is an index from 0 (none: the active sheet), `first_row` 1 to 1,048,576, and
 `locale` the interface language (`de`, `de-DE`); any other text is refused by the query's
@@ -798,6 +802,111 @@ only an earlier merge's top-left cell was accepted.
 - fonts other than Calibri fall back to Carlito and Arial when the machine lacks them, so
   text inside a cell can be a little wider or narrower than in Excel; the column widths
   are exact.
+
+## The grid editor in the web UI
+
+The grid editor (`web/components/SpreadsheetEditor.tsx`, its pure half
+`web/lib/workbookEdit.ts`) is the viewer's grid with cells to type into; where it opens and
+how it is used is in [WEB_UI.md](../web-ui/WEB_UI.md), section 7c. It edits the workbook
+through `edit_workbook`, so a save keeps every format, formula, merge and sheet name it does
+not touch, and calculates the formulas again. Before it, the document editor showed a
+workbook as HTML tables and saved by building a NEW workbook from them: every style, number
+format, formula, merge and sheet name was lost, so every styled workbook was saved to a copy.
+
+**The draft.** The editor keeps the person's changes as a list of cell edits, never a whole
+workbook: per cell its sheet, row, column and what was typed. A save turns it into
+`set_values` operations, one per edited row of a sheet, from the row's lowest to its highest
+edited column, `null` (leave the cell) in the columns between, ordered by sheet and row
+(`draftToOperations`). `edit_workbook` takes at most 200 operations, so at most 200 rows can
+change between two saves; a 201st row is refused in the editor, with a notice. An operation
+the save refuses names its range (`B4:D4`), and the editor selects its first cell.
+
+**What a typed text means** (`parseCellInput`), in the interface language: trimmed at its ends;
+empty is an empty cell (its value removed, its format kept); `=` and more is a formula, sent as
+typed (the file's own English form, commas between arguments); a leading `'` keeps the rest as
+text, as typed; `TRUE` and `FALSE` in any case; a number with the language's decimal and group
+separators (`1,798.25` in English, `1.798,25` in German and Turkish; `1,5` in English is text);
+a short date in the language's order and separator (`3/1/2026`, `1.3.2026`, `2026/3/1`) that
+names a real date from 1900 on, or the strict ISO forms (`2026-03-01`, `2026-03-01T14:30`);
+anything else is text. The JSON sent is what `set_values` types back into exactly that input
+(`toOperationValue`): a text that `set_values` would read as something else (a leading `=` or
+`'`, the ISO date shape, nothing at all) gets the `'` prefix. The other way, the text an edit
+starts with and the formula bar shows (`inputText`, `barText`), is the formula, the number at
+15 significant digits without grouping, `TRUE`/`FALSE`, the short date, or the text with `'`
+where it would read as something else, so typing it back gives the same value.
+
+The two facts per language (the separators and the short date's order, separator and padding)
+are mirrored from this module's `_LOCALES` (`decimal`, `group`, `builtins[14]`) in
+`LOCALE_INPUT`; `tests/test_spreadsheet_editor_web.py` fails when the two drift. An unknown
+language types as English, as `resolve_locale` renders it.
+
+**The save route** (`POST /api/file/save-xlsx`, `vaf/core/web_server.py`), in order:
+
+1. The raw body, at most 512 KB (`XLSX_SAVE_MAX_BODY`), counted as bytes before any JSON is
+   parsed, by its declared length and as it streams in (413 `too_large`). 200 rows of 100
+   cells of about 25 characters fit; counted after decoding, a body of escapes passed the cap
+   at six times its size.
+2. `_allowed_save_path` for `.xlsx` and `.xlsm` (400 for any other suffix, 403 outside the
+   account's write jail). A `session_id` must be the caller's own chat
+   (`session_access_allowed`, 403), because an attachment's copy is announced into it.
+3. One grid save per account at a time: a second one while one runs answers 429
+   `save_in_progress` at once, it does not queue. The worker pool and the calculator's own two
+   slots stay the bounds for everyone together.
+4. In a worker thread, never on the event loop: the file must exist (404). Unless `as_copy`,
+   it must still be at `base_revision`; a file changed since answers 409 `conflict` before any
+   worker runs.
+5. One `edit_workbook` request: the operation check, the edit load, the operations, the save
+   and the recalculation (`readback_chars=0`, the same recalculation the agent's tool gets).
+   The revision it read must still be `base_revision`, otherwise 409 (the revision-safe
+   write behind it would refuse the same race).
+6. A chat attachment (`is_chat_attachment`: a file in the `attachments` folder of a chat
+   folder of the caller's own root) is never written: the edit goes to the chat's copy,
+   `<stem> (bearbeitet)<ext>` in the chat's workspace (`chat_attachment_workspace`,
+   `workspace_copy_path`, the rule `edit_spreadsheet` follows too), announced with a chip; an
+   existing copy answers 409 `copy_exists`, and an attachment without its chat 400. Any other
+   file is written through the editors' one save (`_save_editor_file`, the revision-safe
+   write), to `edit_copy_path` beside it when the save loses something (`WorkbookEdit.lost`:
+   shapes, slicers, threaded comments), and with `as_copy` to that copy too.
+7. The answer: the path, the new revision, whether it went to a copy (`redirected`,
+   `attachment_copy`, `lost`) and `recalc`: the state, the reason code of
+   `vaf.RECALC_REASON_CODES`, the counts and at most 20 formulas that show an error with their
+   cells. The editor words every reason code in the reader's language; a guard test fails when
+   a code has no words. A calculation that failed or was refused is a notice after a save that
+   stands.
+
+Refusals by code, the words through `describe_error` (no folder): 422 `operation` with the
+operation's `index`, 422 with the opener's reason (`invalid`, `xls`, `encrypted`, `too_large`,
+`too_many_cells`), 503 `reader_busy`, `reader_unavailable`, `not_installed`, 500 `error`.
+
+**Overwrite and Keep mine as a copy** after a conflict apply the person's cell edits to the
+file as it is now: their cells win, every other change in the file stays. Neither can restore
+the version they saw, because the draft holds cell edits, not a file.
+
+**Measured** with openpyxl 3.1.5 on four cores at the lowest priority: an edit-mode load, two
+cell writes (`B4` 2000.5, `B5 =B4*2`) and a save keep three sheet names, `B4`'s number format
+`#,##0.00\ "€"`, italic, grey fill and right alignment, the merge `A1:C1` with its bold 16 pt
+title, the untouched `=SUM(B4:B5)`, the new formula as a formula, column A at width 38 and the
+freeze at `A4` (`tests/test_xlsx_grid_save_route.py` holds the same file through the route).
+
+**CLI boundary.** A terminal has no grid: a CLI user edits a workbook through the agent's
+`edit_spreadsheet`, and `vaf/cli` holds nothing for workbooks.
+
+**Named boundaries of the grid editor:**
+- the typing parser lives in `web/lib/workbookEdit.ts` (one consumer, the web grid; the agent
+  sends typed JSON); a second consumer, a TUI editor for example, moves it into `vaf/core`;
+- undo covers the changes since the last save: each save starts a new history;
+- one cell is selected at a time: no range selection, no paste of a block, no formatting from
+  the grid (the agent's `format` operation does that);
+- formulas are typed in the file's English form; a percent or currency sign typed into a cell
+  stays text; a time is typed as an ISO date-time;
+- an input method starts an edit with F2, a double click or the formula bar, never with its
+  first key;
+- columns past `CV` are not editable (the route's page), and the empty rows and columns to type
+  into are added only where nothing of the sheet can lie under them (rows on the sheet's last
+  page, columns when every used column is on the page);
+- a save loads the sheet's first page again, the page that brings the frozen rows;
+- unsaved cells are not shown to the agent, which reads the saved file;
+- a workbook over 20 MB has no revision, so its first save goes through the conflict banner.
 
 ## The display text: `vaf/core/excel_numfmt.py`
 

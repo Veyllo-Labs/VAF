@@ -384,11 +384,13 @@ def test_the_librarian_reads_an_xlsm_as_a_workbook(tmp_path):
 # ---- the document_editor tool -----------------------------------------------------------
 
 @pytest.mark.parametrize("name, words", [
-    ("book.xlsx", 'Asked the Web UI to open "book.xlsx" in the spreadsheet viewer (read-only).'),
-    ("macro.XLSM", 'Asked the Web UI to open "macro.XLSM" in the spreadsheet viewer (read-only).'),
+    ("book.xlsx", 'Asked the Web UI to open "book.xlsx" in the spreadsheet editor, where the '
+                  'user edits its cells.'),
+    ("macro.XLSM", 'Asked the Web UI to open "macro.XLSM" in the spreadsheet editor, where the '
+                   'user edits its cells.'),
     ("letter.docx", 'Asked the Web UI to open "letter.docx" in the Document Editor.'),
 ])
-def test_document_editor_names_the_viewer_for_a_workbook(tmp_path, monkeypatch, name, words):
+def test_document_editor_tool_names_the_spreadsheet_editor(tmp_path, monkeypatch, name, words):
     from vaf.core import subagent_ipc, web_interface
     from vaf.tools.document_viewer import DocumentEditorTool
     target = tmp_path / name
@@ -399,4 +401,6 @@ def test_document_editor_names_the_viewer_for_a_workbook(tmp_path, monkeypatch, 
                         lambda sid, path, title=None: opened.append((sid, path, title)))
     assert DocumentEditorTool().run(path=str(target)) == words
     assert opened == [("s1", str(target.resolve()), name)]
-    assert "An Excel workbook (.xlsx, .xlsm) opens read-only in the spreadsheet viewer." in DocumentEditorTool.description
+    assert ("An Excel workbook (.xlsx, .xlsm) opens in the spreadsheet editor; to change it "
+            "yourself use edit_spreadsheet." in DocumentEditorTool.description)
+    assert "read-only" not in DocumentEditorTool.description

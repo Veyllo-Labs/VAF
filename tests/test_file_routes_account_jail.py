@@ -152,7 +152,6 @@ def test_an_admin_still_saves_under_the_four_roots(tree):
 
 @pytest.mark.parametrize("route,body", [
     ("save_file_as_docx_native", lambda p: {"path": p + ".docx", "document": {}}),
-    ("save_file_as_xlsx", lambda p: {"path": p + ".xlsx", "content": "<table></table>"}),
     ("save_file_as_pptx", lambda p: {"path": p + ".pptx", "content": "<h2>x</h2>"}),
 ])
 def test_every_office_save_route_refuses_before_it_writes(tree, route, body):
@@ -164,6 +163,28 @@ def test_every_office_save_route_refuses_before_it_writes(tree, route, body):
     target = str(tree["owner_docs"].with_name("office"))
     with pytest.raises(HTTPException) as refused:
         asyncio.run(fn(model(**body(target)), _request(TENANT, path="/api/file/save")))
+    assert refused.value.status_code == 403
+
+
+def test_the_grid_save_refuses_before_it_writes(tree):
+    """The grid editor's save reads its own body (it caps the raw bytes before parsing), so
+    it is called with one: refused before the workbook library is even imported."""
+    import json
+
+    from vaf.core import web_server as ws
+    body = json.dumps({"path": str(tree["owner_docs"].with_name("office.xlsx")),
+                       "operations": [{"op": "set_values", "start": "A1",
+                                       "values": [["x"]]}]}).encode()
+
+    async def receive():
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    req = Request({"type": "http", "method": "POST", "path": "/api/file/save-xlsx",
+                   "headers": [(b"content-length", str(len(body)).encode())]}, receive)
+    req.state.user = {"user_id": "7", "username": "alice", "role": "user",
+                      "user_scope_id": TENANT}
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(ws.save_file_as_xlsx(req))
     assert refused.value.status_code == 403
 
 

@@ -130,6 +130,13 @@ toolbar line, which wraps nothing at 390 px. The chat's green workbook chip is t
 every width. Every mobile difference is `max-md:`, `max-lg:` or touch-only
 (`.touch-target` sits under `pointer: coarse`), so the desktop is unchanged.
 
+The Spreadsheet Editor (section 7c of [WEB_UI.md](WEB_UI.md)) is the same grid. A tap on the
+selected cell edits it, because a double tap is unreliable on a touch screen; the formula bar
+is an input and takes the on-screen keyboard as well. The **Edit** and **Save** labels and the
+**Unsaved changes** text are `max-md:hidden` (the icons, the dot and their `title`s stay; the
+unsaved state is still read to a screen reader), Undo and Redo are icons on every width, and
+every button carries `.touch-target`. The desktop is unchanged.
+
 ## Reusable patterns (copy the class strings)
 
 ### Full-screen sheet (modals / dialogs with real content)

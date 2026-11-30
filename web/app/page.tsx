@@ -24,7 +24,8 @@ import { useIsMobile } from '@/hooks/useIsMobile';
 import { copyText } from '@/lib/clipboard';
 import { downloadText } from '@/lib/download';
 import { type NativeDocxDocument, flattenNativeDocxText, replaceTextInNativeDocx } from '@/lib/docxNative';
-import type { EditorFileInfo } from '@/lib/editorFile';
+import { EMPTY_FILE_INFO, type EditorFileInfo } from '@/lib/editorFile';
+import type { SheetDraft } from '@/lib/workbookEdit';
 import { cacheChat, purgeLegacySessionCache } from '@/lib/sessionCache';
 import { connectAccount, markMissingBaselineReload, MISSING_BASELINE_RELOAD_KEY } from '@/lib/socketAccount';
 import { historyMessage, entryActivity, keepCachedOrphan, ComposerDrafts, LiveHistoryHold, planReplay, closesOwnWorkflow } from '@/components/chat/liveView';
@@ -364,7 +365,35 @@ type SessionEditorDocumentState = {
     loadNonce?: number;
     /** Another file the agent opened while the draft had unsaved changes: offered, not forced. */
     pendingFile?: { path: string; title: string } | null;
+    /** The grid editor's unsaved cell edits (a workbook): web/lib/workbookEdit.ts. */
+    sheetDraft?: SheetDraft | null;
 };
+
+/** The one way a file opens in the Document Editor of a chat, for the agent (`document_ready`)
+ *  and for the person (a workbook's Edit button). The same file with unsaved changes keeps
+ *  them: the agent's open says the file changed, the person's reopens the draft. Another
+ *  file while the draft has unsaved changes waits (`pendingFile`). Anything else opens
+ *  afresh; the same path again loads afresh (`loadNonce`). */
+function openInEditor(prev: SessionEditorDocumentState, fp: string, title: string, by: 'agent' | 'user'): SessionEditorDocumentState {
+    if (prev.filePath === fp && prev.dirty && (prev.isOpen || by === 'user')) {
+        return by === 'agent' ? { ...prev, externalChange: true } : { ...prev, isOpen: true };
+    }
+    if (prev.isOpen && prev.dirty && prev.filePath && prev.filePath !== fp) {
+        return { ...prev, pendingFile: { path: fp, title } };
+    }
+    return {
+        isOpen: true,
+        filePath: fp,
+        title,
+        content: undefined,
+        docxModel: null,
+        sheetDraft: null,
+        fileInfo: null,
+        dirty: false,
+        externalChange: false,
+        loadNonce: prev.filePath === fp ? (prev.loadNonce ?? 0) + 1 : 0,
+    };
+}
 
 /** Replace plain-text range [start, end] in HTML with newText; returns new HTML. */
 function replaceTextInHtml(html: string, start: number, end: number, newText: string): string {
@@ -4323,7 +4352,7 @@ function VAFDashboardContent() {
     // Document Editor: one state entry per session (like Viewer); includes content so unsaved edits survive chat switch.
     const [sessionEditorState, setSessionEditorState] = useState<Record<string, SessionEditorDocumentState>>({});
     const defaultEditorState = useMemo(
-        () => ({ isOpen: false as const, filePath: '', title: 'Document', docxModel: null as NativeDocxDocument | null }),
+        () => ({ isOpen: false as const, filePath: '', title: 'Document', docxModel: null as NativeDocxDocument | null, sheetDraft: null as SheetDraft | null }),
         []
     );
     const documentEditorState = currentSessionId
@@ -4434,6 +4463,14 @@ function VAFDashboardContent() {
         }));
         setShowSubAgentPanel(true);
     }, []);
+    // The viewer's Edit button (in the dock and on an attached workbook): the workbook opens
+    // in the grid editor of this chat, through the same updater the agent's open uses.
+    const openSpreadsheetEditor = useCallback((path: string, title?: string) => {
+        setDocumentEditorState(prev => openInEditor(prev, path, title || path.split(/[\\/]/).pop() || path, 'user'));
+        setSpreadsheetViewerState(prev => (prev.isOpen ? { ...prev, isOpen: false } : prev));
+        setDocumentViewerState(prev => (prev.isOpen ? { ...prev, isOpen: false } : prev));
+        setShowSubAgentPanel(true);
+    }, [setDocumentEditorState, setDocumentViewerState]);
     // A workbook belongs to the chat it was opened in: every session transition (a switch,
     // New Chat) closes it, or the next chat's attachments would wait behind it. The chat on
     // screen getting its first id (null to id, when its first reply arrives) is no switch.
@@ -6753,15 +6790,12 @@ function VAFDashboardContent() {
                     // Office/HTML documents open in the DocumentEditor; text formats
                     // (.md/.txt/...) open in the CodeViewer (with a Markdown preview
                     // toggle) so every path routes them the same way. A workbook opens in
-                    // the read-only spreadsheet viewer: the table editor would save back
-                    // only text cells and show a different picture of the file.
-                    const docExts = ['html', 'htm', 'docx', 'pptx', 'rtf'];
+                    // the DocumentEditor too, which edits it in the grid.
+                    const docExts = ['html', 'htm', 'docx', 'pptx', 'rtf', 'xlsx', 'xlsm'];
                     const ext = (fp.split('/').pop() || '').split('.').pop()?.toLowerCase() || '';
                     const isDocumentFile = docExts.includes(ext);
                     if (sid) {
-                        if (isSpreadsheetFile(fp)) {
-                            if (sid === activeSid) openSpreadsheetViewer(fp, data.title || undefined);
-                        } else if (!isDocumentFile && (isCodeFile(fp) || isTextFile(fp))) {
+                        if (!isDocumentFile && (isCodeFile(fp) || isTextFile(fp))) {
                             // Code files → CodeViewer (not DocumentEditor)
                             if (sid === activeSid) {
                                 setCodeViewerState({ isOpen: true, filePath: fp, title: data.title || fp.split('/').pop() || 'Code' });
@@ -6772,27 +6806,9 @@ function VAFDashboardContent() {
                         } else {
                             // Document files → DocumentEditor. The agent rewrote a file this chat
                             // has open with UNSAVED changes: the draft stays and the editor says
-                            // so, instead of being thrown away for the new file.
-                            setDocumentEditorStateForSession(sid, (prev) => (
-                                prev.isOpen && prev.filePath === fp && prev.dirty
-                                    ? { ...prev, externalChange: true }
-                                    // Another file while this draft has unsaved changes: the
-                                    // draft stays and the editor offers the new file instead of
-                                    // replacing it without a word.
-                                    : prev.isOpen && prev.dirty && prev.filePath && prev.filePath !== fp
-                                    ? { ...prev, pendingFile: { path: fp, title: data.title || 'Document' } }
-                                    : {
-                                        isOpen: true,
-                                        filePath: fp,
-                                        title: data.title || 'Document',
-                                        content: undefined,
-                                        docxModel: null,
-                                        fileInfo: null,
-                                        dirty: false,
-                                        externalChange: false,
-                                        loadNonce: prev.filePath === fp ? (prev.loadNonce ?? 0) + 1 : 0,
-                                    }
-                            ));
+                            // so, instead of being thrown away for the new file; another file
+                            // waits until the draft is saved or dropped (`openInEditor`).
+                            setDocumentEditorStateForSession(sid, (prev) => openInEditor(prev, fp, data.title || 'Document', 'agent'));
                             if (sid === activeSid) {
                                 setShowSubAgentPanel(true);
                                 setDocumentViewerStateForSession(sid, (prev) => ({ ...prev, isOpen: false }));
@@ -8094,6 +8110,20 @@ function VAFDashboardContent() {
                         // The workbook on screen was just written again (the agent edited it):
                         // the viewer loads it afresh.
                         setSpreadsheetViewerState(prev => (prev.isOpen && prev.filePath === data.filePath ? { ...prev, nonce: prev.nonce + 1 } : prev));
+                        // The grid editor on that workbook: edit_spreadsheet announces its save
+                        // only here, never with document_ready. With unsaved cells the editor
+                        // says the file changed; a clean one loads it again, keeping the note
+                        // of a save that went to a copy.
+                        if (isSpreadsheetFile(data.filePath)) {
+                            setDocumentEditorStateForSession(sid, prev => (!prev.isOpen || prev.filePath !== data.filePath ? prev
+                                : prev.dirty ? { ...prev, externalChange: true }
+                                : {
+                                    ...prev,
+                                    loadNonce: (prev.loadNonce ?? 0) + 1,
+                                    fileInfo: prev.fileInfo?.savedFrom ? { ...EMPTY_FILE_INFO, savedFrom: prev.fileInfo.savedFrom } : null,
+                                    sheetDraft: null,
+                                }));
+                        }
                         // Attach right away IF the answer this file belongs to already
                         // exists. It usually does not - files are announced from inside a
                         // tool call - and then the chip waits in createdFiles for its turn
@@ -12525,6 +12555,7 @@ function VAFDashboardContent() {
                                     reloadKey={spreadsheetViewerState.nonce}
                                     onDownload={safeDownloadFile}
                                     onClose={() => setSpreadsheetViewerState(prev => ({ ...prev, isOpen: false }))}
+                                    onEdit={() => openSpreadsheetEditor(spreadsheetViewerState.filePath, spreadsheetViewerState.title)}
                                 />
                             ) : documentViewerState.isOpen ? (
                                 <DocumentViewer
@@ -12541,6 +12572,7 @@ function VAFDashboardContent() {
                                     indexStatus={activeAttachmentIndexStatus}
                                     previewNotice={docPreviewNotice}
                                     onDownload={safeDownloadFile}
+                                    onEditSpreadsheet={openSpreadsheetEditor}
                                     canClose={!isIndexing}
                                     onLearnDocument={(name) => {
                                         if (ws && currentSessionId) {
@@ -12576,7 +12608,7 @@ function VAFDashboardContent() {
                                     }))}
                                     onOpenFile={(path) => setDocumentEditorState(prev => ({
                                         ...prev, filePath: path, title: path.split(/[\\/]/).pop() || prev.title,
-                                        content: undefined, docxModel: null, fileInfo: null, dirty: false, externalChange: false,
+                                        content: undefined, docxModel: null, sheetDraft: null, fileInfo: null, dirty: false, externalChange: false,
                                         pendingFile: null,
                                         // The same path again still loads afresh: the editor's key
                                         // only changes with the nonce then.
@@ -12585,7 +12617,7 @@ function VAFDashboardContent() {
                                     pendingFile={documentEditorState.pendingFile?.path ?? null}
                                     onOpenPending={() => setDocumentEditorState(prev => prev.pendingFile ? ({
                                         ...prev, filePath: prev.pendingFile.path, title: prev.pendingFile.title,
-                                        content: undefined, docxModel: null, fileInfo: null, dirty: false, externalChange: false,
+                                        content: undefined, docxModel: null, sheetDraft: null, fileInfo: null, dirty: false, externalChange: false,
                                         pendingFile: null, loadNonce: 0,
                                     }) : prev)}
                                     onKeepDraft={() => setDocumentEditorState(prev => ({ ...prev, pendingFile: null }))}
@@ -12597,6 +12629,10 @@ function VAFDashboardContent() {
                                     insertedSelectionsCount={insertedSelections.length}
                                     insertedSelections={insertedSelections}
                                     mode="dock"
+                                    initialSheetDraft={documentEditorState.sheetDraft ?? null}
+                                    onSheetDraftChange={(sheetDraft) => setDocumentEditorState(prev => ({ ...prev, sheetDraft }))}
+                                    onDownload={safeDownloadFile}
+                                    sessionId={currentSessionId ?? undefined}
                                 />
                             ) : (
                                 <SubAgentWindow

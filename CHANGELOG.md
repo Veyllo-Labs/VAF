@@ -65,6 +65,15 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `WorkbookEdit.recalc`, with the formulas that show an error and their cells, and a stable
   reason code when the pass could not run or finish; the report's counts and cells say which
   formulas a finished pass left empty.
+- **Edit Excel workbooks in the grid**: open a workbook from its chat chip and choose Edit, or
+  let the agent open it, then type into the cells as in Excel, with the formula bar, Enter,
+  Tab, the arrow keys, undo and redo. Saving keeps every format, formula, merged cell and
+  sheet name of the file and calculates the formulas again, and says which formulas show an
+  error or why they were not calculated. Numbers and dates are typed in your language
+  (`1.798,25` and `1.3.2026` in German). If the file changed in the meantime, your cell
+  changes are kept and you choose what happens. A save that would lose shapes or slicers goes
+  to a copy beside the file. An attached workbook can be edited the same way: its first save
+  creates a copy in the chat that you can download, and the attachment stays as it was.
 - **A Word preview without the document service is safer**: when the document service is
   down, a DOCX preview converts with a contained LibreOffice that never uses your own
   LibreOffice settings; a document too large or too slow for it shows in the simpler
@@ -84,6 +93,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- Saving a workbook from the document editor no longer rebuilds it from a plain table, which
+  dropped its formatting, formulas and sheet names.
 - Reading an Excel file in the file reader, the librarian and the document view now checks
   every part of the workbook before opening it. One that holds more than these readers can
   open with bounded memory (more than 128 MB unpacked, 2,000,000 cells, 1,000,000

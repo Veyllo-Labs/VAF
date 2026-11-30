@@ -1,0 +1,210 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""A chat attachment is never written: its edit goes to the chat's own copy.
+
+The agent's spreadsheet tool already put the edit of an attachment into
+``<workspace>/<stem> (bearbeitet)<ext>``, with the rule written inline in the tool. The grid
+editor's save is the second lane with the same need, so the rule lives once in vaf/core
+(`session.chat_attachment_workspace`, `file_revision.workspace_copy_path`) and both lanes
+call it. The route is called with a real body through the real workbook worker under a
+scratch home; each test names the mutation it catches.
+"""
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+from fastapi import HTTPException
+
+openpyxl = pytest.importorskip("openpyxl")
+
+from test_file_routes_account_jail import TENANT  # noqa: E402
+from test_xlsx_grid_save_route import _measured, _request, _rev  # noqa: E402
+
+SESSION = "green123456"
+OTHER = "ffff0000-0000-0000-0000-000000000000"
+ROOT = Path(__file__).resolve().parents[1]
+_EDITS = [{"op": "set_values", "sheet": "Overview 2026", "start": "B4", "values": [[2000.5]]}]
+
+
+@pytest.fixture
+def chat(tmp_path, monkeypatch):
+    """A scratch home with the tenant's chat, its attachment, and the chip and the session
+    owner check stubbed: the chat belongs to the tenant, and no other one."""
+    import vaf.tools.filesystem as fs
+    home = (tmp_path / "home").resolve()
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("VAF_WORKBOOK_WORKERS", "auto")
+    monkeypatch.setattr("vaf.core.memory_admission.host_mem_available_mb", lambda: 64_000)
+    fs._shared_room_roots_cache.clear()
+    workspace = home / "Documents" / "VAF_Projects" / "ab12cd34" / SESSION
+    attachment = _measured(workspace / "attachments" / "budget.xlsx")
+    chips = []
+    monkeypatch.setattr("vaf.core.web_interface.notify_file_created",
+                        lambda session_id, path, title=None, **k: chips.append(
+                            (session_id, str(path), title)))
+    owners = {SESSION: TENANT}
+
+    def access(manager, session_id, *, user_scope_id, is_admin, allow_missing=False):
+        return (owners.get(session_id) == user_scope_id or is_admin, None)
+
+    monkeypatch.setattr("vaf.core.session.session_access_allowed", access)
+    return {"home": home, "workspace": workspace, "attachment": attachment, "chips": chips,
+            "copy": workspace / "budget (bearbeitet).xlsx"}
+
+
+def _post(scope=TENANT, **body):
+    from vaf.core import web_server as ws
+    return asyncio.run(ws.save_file_as_xlsx(_request(scope, json.dumps(body).encode())))
+
+
+def _refused(scope=TENANT, **body) -> HTTPException:
+    with pytest.raises(HTTPException) as refused:
+        _post(scope, **body)
+    return refused.value
+
+
+@pytest.mark.parametrize("variant", ["plain", "as_copy", "lossy"])
+def test_attachment_edit_goes_to_chat_copy(chat, monkeypatch, variant):
+    """MUTATION: write the attachment when nothing is lost - red; name the copy beside the
+    attachment (`edit_copy_path(target)`) - red."""
+    if variant == "lossy":
+        from vaf.core import workbook_edit
+        real = workbook_edit.edit_workbook
+
+        def lossy(*a, **k):
+            edit = real(*a, **k)
+            edit.lost = ["shapes"]
+            return edit
+
+        monkeypatch.setattr(workbook_edit, "edit_workbook", lossy)
+    attachment = chat["attachment"]
+    before = attachment.read_bytes()
+    out = _post(path=str(attachment), operations=_EDITS, base_revision=_rev(attachment),
+                session_id=SESSION, as_copy=variant == "as_copy")
+    assert attachment.read_bytes() == before
+    assert out["redirected"] is True and out["attachment_copy"] is True
+    assert Path(out["path"]) == chat["copy"]
+    assert out["lost"] == (["shapes"] if variant == "lossy" else [])
+    assert openpyxl.load_workbook(chat["copy"])["Overview 2026"]["B4"].value == 2000.5
+    assert not (attachment.parent / "budget (bearbeitet).xlsx").exists()
+
+
+def test_copy_is_announced_once(chat):
+    """MUTATION: skip the chip - red."""
+    _post(path=str(chat["attachment"]), operations=_EDITS, session_id=SESSION,
+          base_revision=_rev(chat["attachment"]))
+    assert chat["chips"] == [(SESSION, str(chat["copy"]), "budget (bearbeitet).xlsx")]
+
+
+def test_second_save_edits_the_copy_in_place(chat):
+    first = _post(path=str(chat["attachment"]), operations=_EDITS, session_id=SESSION,
+                  base_revision=_rev(chat["attachment"]))
+    second = _post(path=first["path"], session_id=SESSION, base_revision=first["revision"],
+                   operations=[{"op": "set_values", "sheet": "Overview 2026", "start": "C4",
+                                "values": [["second"]]}])
+    assert second["redirected"] is False and "attachment_copy" not in second
+    assert Path(second["path"]) == chat["copy"]
+    names = sorted(p.name for p in chat["workspace"].rglob("budget*"))
+    assert names == ["budget (bearbeitet).xlsx", "budget.xlsx"]
+    assert len(chat["chips"]) == 1
+
+
+def test_existing_attachment_copy_refused(chat):
+    chat["copy"].write_bytes(b"earlier edits")
+    refusal = _refused(path=str(chat["attachment"]), operations=_EDITS, session_id=SESSION,
+                       base_revision=_rev(chat["attachment"]))
+    assert refusal.status_code == 409 and refusal.detail["code"] == "copy_exists"
+    assert Path(refusal.detail["path"]) == chat["copy"]
+    assert chat["copy"].read_bytes() == b"earlier edits" and chat["chips"] == []
+
+
+def test_an_attachment_without_its_chat_is_never_written(chat):
+    before = chat["attachment"].read_bytes()
+    refusal = _refused(path=str(chat["attachment"]), operations=_EDITS,
+                       base_revision=_rev(chat["attachment"]))
+    assert refusal.status_code == 400
+    assert refusal.detail["code"] == "attachment_without_chat"
+    assert chat["attachment"].read_bytes() == before
+
+
+def test_copy_name_equals_the_tools(chat):
+    """The grid's copy is the copy the agent's edit_spreadsheet makes of the same
+    attachment, so either lane finds the other's."""
+    from vaf.tools.spreadsheet import EditSpreadsheetTool
+    out = EditSpreadsheetTool().run(path=str(chat["attachment"]), operations=_EDITS,
+                                    session_id=SESSION, user_scope_id=TENANT, user_role="user")
+    assert out.startswith("Saved budget (bearbeitet).xlsx, a copy"), out[:200]
+    tool_copy = chat["copy"].read_bytes()
+    chat["copy"].unlink()
+    _post(path=str(chat["attachment"]), operations=_EDITS, session_id=SESSION,
+          base_revision=_rev(chat["attachment"]))
+    assert chat["copy"].is_file() and len(tool_copy) > 0
+
+
+def test_other_accounts_chat_id_is_not_an_attachment(chat):
+    """The other account's attachment, named with its own chat id: the folder is built from
+    the CALLER's scope, so the file is no attachment of the caller's, and the write jail
+    refuses the other account's file. A chat id that is not the caller's is refused before
+    anything. MUTATION: build the root from the session's owner instead of the caller - red."""
+    from vaf.core.session import chat_attachment_workspace, is_chat_attachment
+    theirs = _measured(chat["home"] / "Documents" / "VAF_Projects" / "ffff0000" / "red654321"
+                       / "attachments" / "budget.xlsx")
+    before = theirs.read_bytes()
+    assert not is_chat_attachment(theirs, user_scope_id=TENANT)
+    assert is_chat_attachment(theirs, user_scope_id=OTHER)
+    assert chat_attachment_workspace(theirs, SESSION, user_scope_id=TENANT) is None
+    assert _refused(path=str(theirs), operations=_EDITS, session_id=SESSION,
+                    base_revision=_rev(theirs)).status_code == 403
+    assert _refused(path=str(chat["attachment"]), operations=_EDITS, session_id="red654321",
+                    base_revision=_rev(chat["attachment"])).status_code == 403
+    assert theirs.read_bytes() == before and chat["chips"] == []
+
+
+def test_an_upload_spelled_in_another_case_is_still_an_attachment(chat, monkeypatch):
+    """On a case-insensitive volume ATTACHMENTS/x.xlsx is the upload; the folder name is
+    compared ignoring case, the safe direction (a copy instead of a write)."""
+    from vaf.core.session import is_chat_attachment
+    upper = chat["workspace"] / "ATTACHMENTS" / "budget.xlsx"
+    upper.parent.mkdir()
+    upper.write_bytes(b"x")
+    assert is_chat_attachment(upper, user_scope_id=TENANT)
+    assert not is_chat_attachment(chat["workspace"] / "budget.xlsx", user_scope_id=TENANT)
+    nested = chat["workspace"] / "project" / "attachments" / "x.xlsx"
+    assert not is_chat_attachment(nested, user_scope_id=TENANT)
+
+
+def test_one_copy_naming_expression():
+    """The copy's name is written once in vaf/: `workspace_copy_path`. MUTATION: keep the
+    tool's inline expression, or write a second `(bearbeitet)` literal - red."""
+    import ast
+    hits, literals = [], []
+    for path in (ROOT / "vaf").rglob("*.py"):
+        text = path.read_bytes().decode("utf-8")
+        hits += [path.name] * text.count("edit_copy_path(Path(")
+        tree = ast.parse(text)
+        docs = {id(node.body[0].value) for node in ast.walk(tree)
+                if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef,
+                                     ast.ClassDef))
+                and node.body and isinstance(node.body[0], ast.Expr)
+                and isinstance(node.body[0].value, ast.Constant)}
+        literals += [path.name for node in ast.walk(tree)
+                     if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                     and "(bearbeitet)" in node.value and id(node) not in docs]
+    assert hits == ["file_revision.py"]
+    assert literals == ["file_revision.py"], literals
+
+
+def test_tool_uses_the_shared_rule():
+    src = (ROOT / "vaf/tools/spreadsheet.py").read_text(encoding="utf-8")
+    assert "chat_attachment_workspace(real, session_id, user_scope_id=scope) is None" in src
+    assert "workspace_copy_path(real, real_workspace)" in src
+    assert '"attachments"' not in src
+    server = (ROOT / "vaf/core/web_server.py").read_text(encoding="utf-8")
+    route = server[server.index('@app.post("/api/file/save-xlsx")'):
+                   server.index('@app.post("/api/file/save-pptx")')]
+    assert "chat_attachment_workspace(target, session_id, user_scope_id=scope)" in route
+    assert "workspace_copy_path(target, workspace)" in route

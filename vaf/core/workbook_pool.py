@@ -107,7 +107,7 @@ from vaf.core.workbook_worker import (FRAME_MAX, IDLE_EXIT, MODEL_FRAME_MAX, ROW
 
 __all__ = ["DEFAULT_MIN_FREE_MB", "DEFAULT_WORKERS", "DEFAULT_WORKER_MEMORY_MB",
            "DEFAULT_WORKER_TIMEOUT_S", "ReaderUnavailable", "WORKBOOK_WAIT_S", "WorkbookStream",
-           "edit_package", "isolated", "loss_reasons", "open_stream", "probe_then",
+           "edit_package", "isolated", "open_stream", "probe_then",
            "read_model", "read_text", "recalc_package"]
 
 # The defaults live here as well as in Config.DEFAULTS, for an embedder without a config
@@ -162,7 +162,7 @@ _OUT_OF_PROTOCOL = "the workbook reader answered out of protocol"
 class ReaderUnavailable(RuntimeError):
     """No worker could read the file: none could start, or it answered out of protocol.
     Says nothing about the file; a caller that tells "the file" from "the reader" (the
-    editor's loss report) lets it through as a temporary failure."""
+    grid editor's save) lets it through as a temporary failure."""
 _CLOSED = "the streamed workbook was closed"
 
 
@@ -918,32 +918,6 @@ def _meta_ok(meta, count: int) -> bool:
             and all(type(k) is str and k in _SHEET_KINDS for k in kinds)
             and all(type(v) is str and v in _SHEET_STATES for v in states)
             and type(active) is int and (0 <= active < count or active == count == 0))
-
-
-def loss_reasons(source, limits: dict, *, max_unpacked_bytes: int, max_cells: int,
-                 queue_key=None) -> list:
-    """The editor's loss report in the worker: the ``read`` load and the walk over its
-    cells run there, and only reason codes come back (vaf/core/workbook_model.py,
-    `LOSS_REASONS`)."""
-    from vaf.core.workbook_model import LOSS_REASONS
-    lease = _queue().lease(queue_key, deadline_s=WORKBOOK_WAIT_S)
-    try:
-        settings = _admitted(lease)
-        data = _package(source)
-        worker = _start(settings, settings["timeout_s"])
-        try:
-            answer = worker.ask(_header("loss", settings, data, settings["timeout_s"],
-                                        limits=limits, max_unpacked_bytes=max_unpacked_bytes,
-                                        max_cells=max_cells), data)
-            reasons = answer.get("reasons")
-            if set(answer) != {"reasons"} or type(reasons) is not list \
-                    or not all(type(code) is str and code in LOSS_REASONS for code in reasons):
-                raise worker.out_of_protocol()
-            return sorted(set(reasons))
-        finally:
-            worker.end(grace_s=2.0)
-    finally:
-        lease.release()
 
 
 # ---- the streamed workbook -------------------------------------------------------------------

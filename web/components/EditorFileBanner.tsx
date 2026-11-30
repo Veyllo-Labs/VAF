@@ -12,8 +12,10 @@ import type { EditorFileInfo, SaveConflict } from '@/lib/editorFile';
  * that would lose content goes to a copy, the file changed on disk, the agent changed
  * it while the draft was open, the agent opened another file while this draft has unsaved
  * changes, it could not be loaded, or a save failed (the draft stays in the editor and the
- * notice offers to save again). Each states what happened and offers what the person can
- * do; the draft is never thrown away without a click.
+ * notice offers to save again). Last, the grid editor's note that a save went to a copy
+ * (`info.savedFrom`): the attached workbook stays as it was, or the in-place save would have
+ * lost what the reasons name. Each states what happened and offers what the person can do;
+ * the draft is never thrown away without a click.
  */
 export default function EditorFileBanner({
     info,
@@ -30,6 +32,8 @@ export default function EditorFileBanner({
     onOverwrite,
     onOpenCopy,
     onDismiss,
+    currentPath,
+    onDismissSavedFrom,
 }: {
     info: EditorFileInfo | null;
     conflict: SaveConflict | null;
@@ -47,6 +51,9 @@ export default function EditorFileBanner({
     onOverwrite?: () => void;
     onOpenCopy?: (path: string) => void;
     onDismiss?: () => void;
+    /** The file the editor shows now: the copy a save went to (`info.savedFrom`). */
+    currentPath?: string;
+    onDismissSavedFrom?: () => void;
 }) {
     const t = useTranslations('editorFile');
     const btn = 'px-2 py-0.5 rounded border text-[11px] font-medium transition-colors';
@@ -97,6 +104,18 @@ export default function EditorFileBanner({
             const copy = info.editCopy;
             actions.push({ label: t('openCopy'), onClick: () => onOpenCopy(copy), primary: true });
         }
+    } else if (info?.savedFrom) {
+        const file = fileName(info.savedFrom.path);
+        const copy = fileName(currentPath || '');
+        if (info.savedFrom.attachment) {
+            // One line: the attachment stays as the agent was given it.
+            title = t('copySavedAttachment', { file, copy });
+        } else {
+            const lost = (info.savedFrom.lost || []).map(code => t.has(`loss_${code}`) ? t(`loss_${code}`) : code).join(t('separator'));
+            title = t('copySavedTitle');
+            body = t('copySavedBody', { file, reasons: lost, copy });
+        }
+        if (onDismissSavedFrom) actions.push({ label: t('dismiss'), onClick: onDismissSavedFrom });
     } else {
         return null;
     }
@@ -105,7 +124,7 @@ export default function EditorFileBanner({
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
             <div className="min-w-0 flex-1">
                 <p className="text-xs font-semibold">{title}</p>
-                <p className="text-[11px] leading-snug">{body}</p>
+                {body && <p className="text-[11px] leading-snug whitespace-pre-line">{body}</p>}
                 {actions.length > 0 && (
                     <div className="mt-1.5 flex flex-wrap gap-1.5">
                         {actions.map(a => (

@@ -31,8 +31,7 @@ What runs here, in order, before the first byte of the file is read:
 4. The package bytes arrive, never a path.
 
 Then one operation: ``probe`` (the pre-filter and the load a ``read`` or ``edit`` caller is
-about to make, answered with whether the package holds a macro part), ``loss`` (what an
-editor's HTML view of the workbook would lose, as reason codes), ``model``
+about to make, answered with whether the package holds a macro part), ``model``
 (`read_workbook`, answered as its JSON), ``text`` (`workbook_text`, answered as its text),
 ``edit`` (`edit_workbook`: the ``edit`` load, the operations, the save, the recalculation
 and the readback, answered as its fields and then the saved workbook as one raw frame, or as
@@ -501,11 +500,6 @@ def _run(header: dict, data: bytes, out, inp, clock) -> dict:
         names = _checked_package(data, header["mode"], unpacked, cells)
         _load_workbook(_import_openpyxl(), data, header["mode"], names)
         return {"ok": True, "vba": "xl/vbaProject.bin" in names}
-    if op == "loss":
-        from vaf.core.workbook_model import _html_loss_reasons
-        names = _checked_package(data, "read", unpacked, cells)
-        workbook = _load_workbook(_import_openpyxl(), data, "read", names)
-        return {"reasons": _html_loss_reasons(workbook, **header["limits"])}
     if op == "model":
         from vaf.core.workbook_model import _read_workbook_local
         try:

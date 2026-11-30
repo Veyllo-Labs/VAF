@@ -444,13 +444,8 @@ def test_carried_rows_keep_their_own_styles():
 
 # ---- formula bar, links, tabs, paging ----------------------------------------------------
 
-def test_formula_bar_in_the_readers_language():
-    """Excel's formula bar shows the locale's decimal separator, without grouping."""
-    cells = [_cell(kind="number", value=1798.25, display="1.798,25 €"),
-             _cell(kind="number", value=1e21, display="1E+21")]
-    assert _js("[x.formulaBarText(d[0], 'de'), x.formulaBarText(d[0], 'tr'), x.formulaBarText(d[0], 'en'),"
-               " x.formulaBarText(d[0]), x.formulaBarText(d[1], 'de')]", cells) == [
-        "1798,25", "1798,25", "1798.25", "1798.25", "1E+21"]
+# The formula bar's text is web/lib/workbookEdit.ts `barText` now, one text for the viewer and
+# the grid editor: tests/test_spreadsheet_editor_web.py (test_cell_input_of_and_the_bar_text).
 
 
 def test_cell_reference_for_the_chat():
@@ -659,19 +654,6 @@ def test_the_first_drawn_cell_is_selected_first():
     assert _js("x.firstCell(x.layoutWindow(d))", _window()) == {"row": 1, "col": 1}
 
 
-def test_formula_bar_text():
-    got = _js("d.map(c => x.formulaBarText(c))", [
-        _cell(kind="number", value=1798.25, formula="=SUM(B4:B4)", display="1,798.25 €"),
-        _cell(kind="number", value=1798.25, display="1,798.25 €"),
-        _cell(kind="number", value=0.1 + 0.2, display="0.3"),
-        _cell(kind="bool", value=True, display="TRUE"),
-        _cell(kind="date", value="2026-03-01T00:00:00", display="3/1/2026"),
-        _cell(kind="text", value="paid in cash", display="paid in cash"),
-        None,
-    ])
-    assert got == ["=SUM(B4:B4)", "1798.25", "0.3", "TRUE", "3/1/2026", "paid in cash", ""]
-
-
 def test_safe_href():
     refused = ["javascript:alert(1)", "JAVASCRIPT:alert(1)", " javascript:alert(1)",
                "java\tscript:alert(1)", "\x01javascript:x", "data:text/html,x", "file:///etc/passwd",
@@ -819,7 +801,7 @@ def test_viewer_static_rules():
     # laid-out cells made a dense page lay itself out twice. The common cell style is one
     # rule in globals.css, not 50,000 inline copies.
     assert 'className="vaf-xl-grid relative isolate ' in src
-    assert "const fitted = number ? fitNumber(cell?.display ?? '', css, width) : { text: cell?.display ?? '' };" in src
+    assert "const fitted = draft ? { text: draft.text } : number ? fitNumber(cell?.display ?? '', css, width) : { text: cell?.display ?? '' };" in src
     # The fit is decided on the width drawn; Excel's widths only narrow what fits there.
     assert "if (measured === null || measured <= room) return { text };" in src
     assert "if (measured * metricScale() <= room) return { text, squeeze:" in src
@@ -853,7 +835,7 @@ def test_viewer_static_rules():
     # Every insertion restarts the 1.5 s: a count, not a flag.
     assert "setAddedCount(n => n + 1);" in src and "setTimeout(() => setAddedCount(0), 1500)" in src
     # The frozen band is bounded by the grid's measured size.
-    assert "layoutWindow(window_, carries.current.get(window_.index) ?? null, model?.styles ?? [], stickyBudget)" in src
+    assert "layoutWindow(window_, carries.current.get(window_.index) ?? null, model?.styles ?? [], stickyBudget, editable ? EDIT_PADDING : undefined)" in src
     assert "rowsPx: Math.max(COL_HEADER_PX, gridBox.h * STICKY_HEIGHT_SHARE)" in src
     assert "new ResizeObserver(" in src
     # Each piece of a merge split at the frozen columns shows its part of the one text.
@@ -882,7 +864,7 @@ def test_viewer_static_rules():
     # A reload starts on the first page, which is the one that brings the frozen rows.
     assert re.search(r"carries\.current = new Map\(\);\s+setFirstRow\(1\);", src)
     assert "const shownSheet = loading && sheet != null ? sheet : currentSheet;" in src
-    assert "const barText = formulaBarText(selectedCell, locale);" in src
+    assert "const shownBar = barText(selectedCell, selectedEntry, locale);" in src
     assert "measured * metricScale()" in src
     # Only a keyboard move scrolls to the selection; the preselected first cell does not.
     assert "if (!selected || !scrollToSelection.current) return;" in src
@@ -905,10 +887,10 @@ def test_page_wiring():
     assert chips.index("isSpreadsheetFile(f.path)") < chips.index("isCodeFile(f.path)")
     assert chips.index("isSpreadsheetFile(f.path)") < chips.index("onClick={() => safeDownloadFile(f.path, f.name)}\n                                                                                className=\"inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-blue-200")
     assert "onClick={() => openSpreadsheetViewer(f.path, f.name)}" in chips
+    # A workbook the agent opens goes to the grid editor (tests/test_spreadsheet_editor_web.py).
     ready = src[src.index("else if (data.type === 'document_ready')"):]
     ready = ready[:ready.index("else if (data.type === 'editor_apply_edit')")]
-    assert "if (isSpreadsheetFile(fp))" in ready and "openSpreadsheetViewer(fp" in ready
-    assert "'xlsx'" not in ready
+    assert "openSpreadsheetViewer(fp" not in ready and "'xlsx', 'xlsm'" in ready
     created = src[src.index("else if (data.type === 'file_created')"):]
     created = created[:created.index("else if (data.type ===", 10)]
     assert "prev.isOpen && prev.filePath === data.filePath ? { ...prev, nonce: prev.nonce + 1 }" in created
@@ -919,7 +901,7 @@ def test_page_wiring():
         body = src[src.index(f"else if (data.type === '{handler}')"):]
         body = body[:body.index("else if (data.type ===", 10)]
         assert "...(typeof c.path === 'string' && { path: c.path })" in body, handler
-    assert src.count("onDownload={safeDownloadFile}") == 2
+    assert src.count("onDownload={safeDownloadFile}") == 3
     # Every session transition closes the workbook of the chat before.
     assert re.search(r"spreadsheetSessionRef\.current = currentSessionId;\s+if \(previous === null\) return;\s+"
                      r"setSpreadsheetViewerState\(prev => \(prev\.isOpen \? \{ \.\.\.prev, isOpen: false \} : prev\)\);\s+"

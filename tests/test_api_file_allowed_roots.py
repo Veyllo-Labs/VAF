@@ -95,7 +95,7 @@ def test_every_save_route_asks_the_one_decision_in_write_mode():
     for route, needle in (
         ('@app.post("/api/file/save")', '_allowed_file_path(body.path, request, mode="write", must_exist=False)'),
         ('@app.post("/api/file/save-docx-native")', '_allowed_save_path(body.path, ".docx", request)'),
-        ('@app.post("/api/file/save-xlsx")', '_allowed_save_path(body.path, ".xlsx", request)'),
+        ('@app.post("/api/file/save-xlsx")', '_allowed_save_path(body.path, (".xlsx", ".xlsm"), request)'),
         ('@app.post("/api/file/save-pptx")', '_allowed_save_path(body.path, ".pptx", request)'),
     ):
         assert needle in _route_body(src, route), route

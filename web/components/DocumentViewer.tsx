@@ -113,6 +113,9 @@ export type DocumentViewerProps = {
     previewNotice?: string;
     /** The page's binary download lane, for an attached workbook's Download button. */
     onDownload?: (path: string, name: string) => void;
+    /** Opens an attached workbook in the grid editor (its Edit button). Its first save makes
+     *  the chat's copy; the attachment stays as it was. */
+    onEditSpreadsheet?: (path: string, name: string) => void;
 };
 
 const FILE_ACCEPT = '.pdf,.docx,.xlsx,.xlsm,.pptx,.txt,.md,.json,.csv,.html,.htm';
@@ -562,6 +565,7 @@ export default function DocumentViewer({
     indexStatus,
     previewNotice,
     onDownload,
+    onEditSpreadsheet,
 }: DocumentViewerProps) {
     const [selectedId, setSelectedId] = useState<string | null>(null);
     // Workbooks the spreadsheet viewer may not read (a file the document_viewer tool pushed
@@ -830,6 +834,7 @@ export default function DocumentViewer({
                                                                 onDownload={onDownload ?? (() => {})}
                                                                 onUnavailable={() => markUnreadable(doc.id, sheetPath)}
                                                                 onInsertCell={onInsertSelection ? (text) => onInsertSelection(text, { start: 0, end: text.length, documentId: doc.id }) : undefined}
+                                                                onEdit={onEditSpreadsheet ? () => onEditSpreadsheet(sheetPath, doc.name) : undefined}
                                                             />
                                                             </div>
                                                         ) : isWorkbookPending(doc) ? (
@@ -1098,6 +1103,7 @@ export default function DocumentViewer({
                                                                 onDownload={onDownload ?? (() => {})}
                                                                 onUnavailable={() => markUnreadable(doc.id, sheetPathOverlay)}
                                                                 onInsertCell={onInsertSelection ? (text) => onInsertSelection(text, { start: 0, end: text.length, documentId: doc.id }) : undefined}
+                                                                onEdit={onEditSpreadsheet ? () => onEditSpreadsheet(sheetPathOverlay, doc.name) : undefined}
                                                             />
                                                         </div>
                                                     ) : isWorkbookPending(doc) ? (

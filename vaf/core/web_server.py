@@ -4541,8 +4541,10 @@ def _docx_to_html(target) -> str:
     return "".join(parts) if parts else "<p></p>"
 
 
-# What the editor shows of an office file, and therefore all it can write back: the HTML
-# converters below stop here, and `_office_loss_report` counts anything beyond as lost.
+# What an attachment's text fallback shows of a workbook (`_xlsx_to_html`), and what the
+# editor shows of a deck, and therefore all it can write back: `_office_loss_report` counts a
+# deck beyond it as lost. A workbook is edited in the grid editor, cell by cell, and saved
+# through `edit_workbook` (`save_file_as_xlsx`), which keeps everything else of the file.
 XLSX_MAX_SHEETS, XLSX_MAX_ROWS, XLSX_MAX_COLS = 10, 500, 30
 PPTX_MAX_SLIDES = 50
 
@@ -4613,38 +4615,21 @@ def _reader_unavailable_detail(error) -> dict:
 
 def _office_loss_report(target, queue_key=None) -> list:
     """What saving this office file from the editor would LOSE, as reason codes; [] when
-    nothing. The editor shows an office file as HTML (or, for .docx, as its native model)
-    and writes back only what it shows, so a workbook with formulas, numbers, merged cells,
-    pictures or formatting, a deck with anything but plain text boxes, or a document with
-    content the model cannot hold would be overwritten with less than it had. Such a file is
-    never overwritten: the save goes to ONE copy (`file_revision.edit_copy_path`). A file
-    that cannot be read counts as lossy - the safe answer. What the editor wrote itself has
-    no reasons, so the copy is saved in place from then on. ``queue_key`` is the person a
-    workbook's load waits for; a workbook the worker refuses as too large is lossy
-    (``too_large``). A busy workbook queue (`vaf.QueueBusy`) or a worker that cannot start
-    (`ReaderUnavailable`) is raised, not counted: it says nothing about the file."""
+    nothing. The editor shows a deck as HTML and a document as its native model, and writes
+    back only what it shows, so a deck with anything but plain text boxes, or a document
+    with content the model cannot hold, would be overwritten with less than it had. Such a
+    file is never overwritten: the save goes to ONE copy (`file_revision.edit_copy_path`). A
+    file that cannot be read counts as lossy - the safe answer. What the editor wrote itself
+    has no reasons, so the copy is saved in place from then on. A workbook is not asked
+    here: its save measures what it loses on the save itself (`WorkbookEdit.lost`) and
+    passes it as ``lossy`` to `_save_editor_file`. A busy workbook queue (`vaf.QueueBusy`)
+    or a reader that cannot start (`ReaderUnavailable`) is raised, not counted: it says
+    nothing about the file. ``queue_key`` is kept for callers that pass it."""
     suf = target.suffix.lower()
     reasons: list = []
     unavailable = _reader_unavailable()
     try:
-        if suf == ".xlsx":
-            if target.stat().st_size > 5 * 1024 * 1024:
-                return ["too_large"]
-            from vaf.core.office_package import OfficeFileUnreadable
-            from vaf.core.workbook_model import loss_reasons
-            try:
-                # In the workbook worker: the load and the walk over its cells run there,
-                # and only the reason codes come back.
-                reasons.extend(loss_reasons(target, max_sheets=XLSX_MAX_SHEETS,
-                                            max_rows=XLSX_MAX_ROWS, max_cols=XLSX_MAX_COLS,
-                                            queue_key=queue_key))
-            except OfficeFileUnreadable as e:
-                # Over the package caps or the worker's limits: lossy whatever it holds.
-                # Any other refusal is "unreadable" below.
-                if e.reason in ("too_large", "too_many_cells"):
-                    return ["too_large"]
-                raise
-        elif suf == ".pptx":
+        if suf == ".pptx":
             from pptx.enum.shapes import MSO_SHAPE_TYPE
 
             from vaf.core.office_package import open_powerpoint
@@ -4712,12 +4697,14 @@ def _editor_headers(target, *, office: bool = False, queue_key=None) -> dict:
 
 
 @app.get("/api/file/as-html")
-async def get_file_as_html(request: Request, path: str = Query(..., description="Path to .docx, .xlsx or .pptx to convert to HTML for editing")):
-    """Convert Word (.docx), Excel (.xlsx) or PowerPoint (.pptx) to HTML so the Document Editor can display and edit it."""
+async def get_file_as_html(request: Request, path: str = Query(..., description="Path to .docx or .pptx to convert to HTML for editing")):
+    """Convert Word (.docx) or PowerPoint (.pptx) to HTML so the Document Editor can display
+    and edit it. A workbook opens in the grid editor (`/api/file/xlsx-model`), which saves
+    cell edits into the file instead of rebuilding it from a table."""
     target = _allowed_file_path(path, request)
     suf = target.suffix.lower()
-    if suf not in (".docx", ".xlsx", ".pptx"):
-        raise HTTPException(status_code=400, detail="Only .docx, .xlsx and .pptx can be converted to HTML here")
+    if suf not in (".docx", ".pptx"):
+        raise HTTPException(status_code=400, detail="Only .docx and .pptx can be converted to HTML here")
     key = _request_scope(request)
 
     def _convert():
@@ -4726,8 +4713,6 @@ async def get_file_as_html(request: Request, path: str = Query(..., description=
         headers = _editor_headers(target, office=True, queue_key=key)
         if suf == ".docx":
             body = _docx_to_html(target)
-        elif suf == ".xlsx":
-            body = _xlsx_to_html(target, queue_key=key)
         else:
             body = _pptx_to_html(target)
         return headers, body
@@ -4813,11 +4798,15 @@ async def get_file_xlsx_model(
     from vaf.core.workbook_model import read_workbook
 
     def _load():
-        return read_workbook(target, sheet=sheet, first_row=first_row, max_rows=XLSX_VIEW_ROWS,
-                             max_cols=XLSX_VIEW_COLS, locale=locale, queue_key=key).to_dict()
+        # Revision first, content after (`_editor_headers`): the grid editor's save names it,
+        # and a file changed in between is refused rather than overwritten.
+        headers = _editor_headers(target)
+        return headers, read_workbook(target, sheet=sheet, first_row=first_row,
+                                      max_rows=XLSX_VIEW_ROWS, max_cols=XLSX_VIEW_COLS,
+                                      locale=locale, queue_key=key).to_dict()
 
     try:
-        model = await asyncio.to_thread(_load)
+        revision, model = await asyncio.to_thread(_load)
     except _reader_unavailable() as e:
         # Nothing about the file: the workbook reader is busy or cannot start.
         raise HTTPException(status_code=503, detail=_reader_unavailable_detail(e))
@@ -4834,7 +4823,7 @@ async def get_file_xlsx_model(
         raise _xlsx_view_refusal(500, "error", f"Failed to read the workbook: {describe_error(e)}")
     # The agent can rewrite the file while it is on screen: never served from a cache. The
     # page size goes along, so the viewer's "previous page" keeps no copy of it.
-    return JSONResponse(model, headers={"Cache-Control": "no-store",
+    return JSONResponse(model, headers={**revision, "Cache-Control": "no-store",
                                         XLSX_PAGE_ROWS_HEADER: str(XLSX_VIEW_ROWS)})
 
 
@@ -4870,7 +4859,7 @@ def _strip_html_to_text(html_fragment: str) -> str:
 
 
 def _save_editor_file(target, data: bytes, base_revision: Optional[str], request: Request, *,
-                      office: bool, as_copy: bool = False) -> dict:
+                      office: bool, as_copy: bool = False, lossy: Optional[bool] = None) -> dict:
     """The one way an editor save reaches the disk.
 
     - Only while the file is at the revision the editor loaded (`file_revision`): a change
@@ -4881,13 +4870,16 @@ def _save_editor_file(target, data: bytes, base_revision: Optional[str], request
       names it (`redirected`), so the editor and the agent work on in the copy. A copy that
       already exists is never written over from the original either (409 `copy_exists`):
       the person opens it instead.
+    - ``lossy``, when given, is that decision as the caller measured it (the grid editor's
+      save: `WorkbookEdit.lost` of the save itself), and the loss report is not asked.
     """
     from vaf.core.file_revision import (RevisionConflict, edit_copy_path, revision_of,
                                         write_if_revision)
     dest, base, redirected = target, base_revision, False
     try:
-        lossy = office and target.exists() and bool(
-            _office_loss_report(target, queue_key=_request_scope(request)))
+        if lossy is None:
+            lossy = office and target.exists() and bool(
+                _office_loss_report(target, queue_key=_request_scope(request)))
     except _reader_unavailable() as e:
         # The reader is busy or cannot start: nothing is written, not even to a copy (a
         # busy queue says nothing about what the file holds); the draft stays.
@@ -4933,12 +4925,14 @@ async def save_file_as_docx_native(body: FileSaveDocxNativeRequest, request: Req
                                    office=True, as_copy=body.as_copy)
 
 
-def _allowed_save_path(path_str: str, required_suffix: str, request: Request):
+def _allowed_save_path(path_str: str, required_suffix, request: Request):
     """Where an office save route may write: the one file decision in write mode, then the
-    format the route produces."""
+    format the route produces (``required_suffix``: one suffix, or a tuple of them)."""
     target = _allowed_file_path(path_str, request, mode="write", must_exist=False)
-    if target.suffix.lower() != required_suffix:
-        raise HTTPException(status_code=400, detail=f"Path must be a {required_suffix} file")
+    suffixes = (required_suffix,) if isinstance(required_suffix, str) else tuple(required_suffix)
+    if target.suffix.lower() not in suffixes:
+        raise HTTPException(status_code=400,
+                            detail=f"Path must be a {' or '.join(suffixes)} file")
     return target
 
 
@@ -4947,36 +4941,6 @@ def _html_body(content: str) -> str:
     html = content or ""
     body_match = re.search(r"<body[^>]*>(.*?)</body>", html, re.DOTALL | re.IGNORECASE)
     return body_match.group(1) if body_match else html
-
-
-def _render_xlsx(html: str) -> bytes:
-    """The editor's HTML tables as workbook bytes: first table = first sheet."""
-    import io
-    import re
-
-    from openpyxl import Workbook
-    wb = Workbook()
-    wb.remove(wb.active)
-    tables = re.findall(r"<table[^>]*>(.*?)</table>", html, re.DOTALL | re.IGNORECASE)
-    for ti, table_html in enumerate(tables[:20]):
-        rows_html = re.findall(r"<tr[^>]*>(.*?)</tr>", table_html, re.DOTALL | re.IGNORECASE)
-        if not rows_html:
-            continue
-        all_cells = [re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", r, re.DOTALL | re.IGNORECASE) for r in rows_html]
-        ncols = max(len(c) for c in all_cells) if all_cells else 0
-        if ncols == 0:
-            continue
-        ws = wb.create_sheet(f"Sheet{ti + 1}", ti)
-        for ri, cells in enumerate(all_cells):
-            for ci, cell_html in enumerate(cells):
-                if ci < ncols:
-                    ws.cell(row=ri + 1, column=ci + 1, value=_strip_html_to_text(cell_html))
-    if not wb.sheetnames:
-        ws = wb.create_sheet("Sheet1")
-        ws.cell(row=1, column=1, value="")
-    buffer = io.BytesIO()
-    wb.save(buffer)
-    return buffer.getvalue()
 
 
 def _render_pptx(html: str) -> bytes:
@@ -5016,18 +4980,182 @@ def _render_pptx(html: str) -> bytes:
     return buffer.getvalue()
 
 
+# The grid editor's save. The body is a list of cell edits (one set_values per edited row, at
+# most 200), never a workbook: 512 KB holds 200 rows of 100 cells of about 25 characters,
+# far past what a person types between two saves, and it is read and counted as raw bytes
+# before any JSON is parsed (measured on the decoded body, a request of escapes would pass
+# the cap at six times its size).
+XLSX_SAVE_MAX_BODY = 512 * 1024
+# One grid save per account at a time. Each one is a worker request and a LibreOffice run;
+# the worker pool and the calculator's own slots bound them for everyone together, and this
+# keeps one account from filling them with saves of its own. A second save while one is
+# running is refused at once (429), not queued: the editor keeps its draft and offers to
+# save again.
+_grid_saves_lock = threading.Lock()
+_grid_saves: set = set()
+
+
+class FileSaveXlsxRequest(BaseModel):
+    """The grid editor's save: cell edits as `edit_workbook` operations, against the
+    revision they were made on. ``session_id`` is the chat the editor belongs to, where the
+    edit of a chat attachment goes (`chat_attachment_workspace`). ``as_copy`` writes the
+    edit copy beside the file instead (the conflict banner's "keep mine as a copy")."""
+    path: str
+    operations: list
+    base_revision: Optional[str] = None
+    as_copy: bool = False
+    session_id: Optional[str] = None
+
+
+def _xlsx_save_refusal(status: int, code: str, message: str, **extra) -> HTTPException:
+    return HTTPException(status_code=status, detail={"code": code, "message": message, **extra})
+
+
+async def _capped_body(request: Request, cap: int) -> bytes:
+    """The raw request body, refused (413 ``too_large``) once it passes ``cap`` bytes: by
+    its declared length first, then as it streams in, so nothing past the cap is held."""
+    refusal = _xlsx_save_refusal(413, "too_large", "The changes are too large to save at once.")
+    declared = request.headers.get("content-length") or ""
+    if declared.isdigit() and int(declared) > cap:
+        raise refusal
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw += chunk
+        if len(raw) > cap:
+            raise refusal
+    return bytes(raw)
+
+
+def _recalc_answer(edit) -> dict:
+    """What the grid shows after a save about its formulas: the state, the reason code
+    (`vaf.RECALC_REASON_CODES`, worded by the editor in the reader's language), the counts,
+    and the formulas that show an error (at most 20, with their cells; the sheet names are
+    the file's own data)."""
+    recalc = edit.recalc
+    errors = [{"sheet": e.sheet, "ref": e.ref, "code": e.code, "written": bool(e.written)}
+              for e in recalc.errors[:20]]
+    return {"state": recalc.state, "reason_code": recalc.reason_code,
+            "formulas": edit.formula_count, "calculated": recalc.calculated,
+            "not_calculated": recalc.not_calculated,
+            "pending": recalc.pending, "errors": errors,
+            "errors_more": recalc.errors_more + max(0, len(recalc.errors) - len(errors))}
+
+
 @app.post("/api/file/save-xlsx")
-async def save_file_as_xlsx(body: FileSaveRequest, request: Request):
-    """Save editor content (HTML tables) back to an Excel (.xlsx) file."""
-    target = _allowed_save_path(body.path, ".xlsx", request)
+async def save_file_as_xlsx(request: Request):
+    """Save the grid editor's cell edits into an Excel workbook (.xlsx, .xlsm) through
+    `edit_workbook`, so every format, formula, merge and sheet name the edits do not touch
+    stays, and the formulas are calculated again.
+
+    In order: the body (at most `XLSX_SAVE_MAX_BODY`), the write decision for the path, one
+    save per account at a time (429), then in a worker thread: the file must exist; unless
+    ``as_copy`` it must still be at ``base_revision`` (409 before any worker); one workbook
+    worker request applies the edits, saves and recalculates; the revision it read is
+    checked again; a chat attachment is never written, the edit goes to the chat's copy
+    (`chat_attachment_workspace`, the agent's tool follows the same rule) with a chip in
+    the chat; any other file is written through `_save_editor_file`, to the copy beside it
+    when the save would lose something (`WorkbookEdit.lost`). The answer carries the new
+    revision, where it was written, and the recalculation (`recalc`); a failed or refused
+    recalculation is part of that answer, never a failed save."""
+    from pydantic import ValidationError
+    raw = await _capped_body(request, XLSX_SAVE_MAX_BODY)
     try:
-        data = await asyncio.to_thread(lambda: _render_xlsx(_html_body(body.content)))
+        body = FileSaveXlsxRequest.model_validate_json(raw)
+    except ValidationError:
+        raise _xlsx_save_refusal(422, "invalid_request", "The request is not a grid save.")
+    target = _allowed_save_path(body.path, (".xlsx", ".xlsm"), request)
+    scope = _request_scope(request)
+    session_id = (body.session_id or "").strip() or None
+    if session_id is not None:
+        # The chip of an attachment's copy is written into this chat's record: only the
+        # caller's own chat (`session_access_allowed`, the rule every transport asks).
+        from vaf.api.user_routes import caller_is_admin
+        from vaf.core.session import session_access_allowed
+        allowed, _loaded = session_access_allowed(session_mgr, session_id, user_scope_id=scope,
+                                                  is_admin=caller_is_admin(request))
+        if not allowed:
+            raise HTTPException(status_code=403, detail="Session does not belong to this user")
+    slot = scope or ""
+    with _grid_saves_lock:
+        if slot in _grid_saves:
+            raise _xlsx_save_refusal(429, "save_in_progress",
+                                     "Another save of this account is still running.")
+        _grid_saves.add(slot)
+
+    def _save() -> dict:
+        from vaf.core.file_revision import revision_of, workspace_copy_path
+        from vaf.core.session import chat_attachment_workspace, is_chat_attachment
+        from vaf.core.workbook_edit import edit_workbook
+        try:
+            if not target.is_file():
+                raise HTTPException(status_code=404, detail="File not found")
+        except OSError:
+            raise HTTPException(status_code=404, detail="File not found")
+        base = body.base_revision or None
+        conflict = {"code": "conflict", "path": str(target),
+                    "message": "The file changed on disk since it was opened."}
+        dest = None
+        if is_chat_attachment(target, user_scope_id=scope):
+            workspace = chat_attachment_workspace(target, session_id, user_scope_id=scope)
+            if workspace is None:
+                raise _xlsx_save_refusal(400, "attachment_without_chat",
+                                         "An attached workbook is saved from its chat.")
+            dest = _allowed_file_path(str(workspace_copy_path(target, workspace)), request,
+                                      mode="write", must_exist=False)
+            if dest.exists():
+                raise HTTPException(status_code=409, detail={
+                    "code": "copy_exists", "path": str(dest),
+                    "current_revision": revision_of(dest),
+                    "message": "An edited copy of this file already exists; open it instead."})
+        elif not body.as_copy and base != revision_of(target):
+            # The edits were made against `base`: no worker runs for a file changed since.
+            raise HTTPException(status_code=409,
+                                detail={**conflict, "current_revision": revision_of(target)})
+        edit = edit_workbook(target, body.operations, readback_chars=0, queue_key=scope)
+        if dest is not None:
+            # The attachment itself is never written, whatever the save would lose.
+            result = _save_editor_file(dest, edit.data, None, request, office=False,
+                                       lossy=False)
+            result.update(redirected=True, attachment_copy=True, lost=list(edit.lost))
+            try:
+                from vaf.core.web_interface import notify_file_created
+                notify_file_created(session_id, str(dest), title=dest.name)
+            except Exception as e:
+                log("WebServer", f"the copy's file chip was not sent: {type(e).__name__}")
+        else:
+            if not body.as_copy and edit.source_revision != base:
+                # Changed between the check above and the worker's read.
+                raise HTTPException(status_code=409,
+                                    detail={**conflict, "current_revision": revision_of(target)})
+            result = _save_editor_file(target, edit.data, None if body.as_copy else base,
+                                       request, office=False, lossy=bool(edit.lost),
+                                       as_copy=body.as_copy)
+            if edit.lost and result.get("redirected"):
+                result["lost"] = list(edit.lost)
+        result["recalc"] = _recalc_answer(edit)
+        return result
+
+    from vaf.core.office_package import OfficeFileUnreadable
+    from vaf.core.workbook_edit import WorkbookOperationError
+    try:
+        return await asyncio.to_thread(_save)
+    except HTTPException:
+        raise
+    except WorkbookOperationError as e:
+        raise _xlsx_save_refusal(422, "operation", describe_error(e), index=e.index)
+    except OfficeFileUnreadable as e:
+        raise _xlsx_save_refusal(422, e.reason, describe_error(e))
+    except _reader_unavailable() as e:
+        # Nothing about the file: the workbook reader is busy or cannot start.
+        raise HTTPException(status_code=503, detail=_reader_unavailable_detail(e))
     except ImportError:
-        raise HTTPException(status_code=503, detail="Excel support not installed. Run: pip install \"vaf[docs]\"")
+        raise _xlsx_save_refusal(503, "not_installed",
+                                 "Excel support is not installed here (vaf[docs]).")
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to save xlsx: {describe_error(e)}")
-    return await asyncio.to_thread(_save_editor_file, target, data, body.base_revision, request,
-                                   office=True, as_copy=body.as_copy)
+        raise _xlsx_save_refusal(500, "error", f"Failed to save the workbook: {describe_error(e)}")
+    finally:
+        with _grid_saves_lock:
+            _grid_saves.discard(slot)
 
 
 @app.post("/api/file/save-pptx")

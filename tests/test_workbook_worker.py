@@ -578,12 +578,10 @@ def test_workers_off_runs_in_this_process(tmp_path, monkeypatch):
 
 
 def _busy_call(target, call):
-    if call == "loss":
-        return workbook_model.loss_reasons(target, max_sheets=5, max_rows=100, max_cols=10)
     return _open(target, call)
 
 
-@pytest.mark.parametrize("call", ["model", "text", "stream", "read", "edit", "loss", "edit_op"])
+@pytest.mark.parametrize("call", ["model", "text", "stream", "read", "edit", "edit_op"])
 def test_a_busy_request_has_read_nothing_of_the_file(tmp_path, monkeypatch, call):
     """The lease comes before the read: with the one slot taken by someone else, a request
     refused as busy has not read the file, so a queue of waiting requests holds no copies of
@@ -1241,24 +1239,6 @@ def test_the_html_view_passes_the_scope_and_closes_the_stream(tmp_path, monkeypa
     assert keys == ["scope-ab12cd34"] and len(closed) == 1
 
 
-def test_the_as_html_route_waits_for_its_person(tmp_path, monkeypatch):
-    """The editor's HTML route passes the authenticated person's scope to both workbook
-    loads, the loss report's and the conversion's."""
-    from types import SimpleNamespace
-
-    from vaf.core import web_server
-    seen = []
-    monkeypatch.setattr(web_server, "_allowed_file_path", lambda path, request: Path(path))
-    monkeypatch.setattr(web_server, "_office_loss_report",
-                        lambda target, queue_key=None: seen.append(("loss", queue_key)) or [])
-    monkeypatch.setattr(web_server, "_xlsx_to_html",
-                        lambda target, queue_key=None: seen.append(("html", queue_key)) or "")
-    request = SimpleNamespace(state=SimpleNamespace(user={"user_scope_id": "scope-ab12cd34"}))
-    import asyncio
-    asyncio.run(web_server.get_file_as_html(request, str(_ledger(tmp_path))))
-    assert seen == [("loss", "scope-ab12cd34"), ("html", "scope-ab12cd34")]
-
-
 def test_upload_preview_converts_off_the_loop(tmp_path, monkeypatch):
     """The upload preview's workbook conversion waits in the queue and reads through a
     worker, so it runs in a worker thread, never on the event loop, with the uploader's
@@ -1291,17 +1271,6 @@ def test_upload_preview_converts_off_the_loop(tmp_path, monkeypatch):
     assert "<table></table>" in entry["htmlContent"]
     ((thread, key),) = seen
     assert thread != loop_threads[0] and key == "scope-ab12cd34"
-
-
-def test_the_loss_report_maps_a_worker_refusal_to_too_large(monkeypatch, tmp_path):
-    """A workbook the worker refuses for memory is lossy as too large. MUTATION: map only the
-    pre-filter's reasons in _office_loss_report - red."""
-    from vaf.core.web_server import _office_loss_report
-    _cap(monkeypatch, 32)
-    target = _write(tmp_path, foreign_rows(openpyxl, rows=6))
-    assert target.stat().st_size < 5 * 1024 * 1024
-    assert _office_loss_report(target, queue_key="scope-ab12cd34") == ["too_large"]
-    assert "too_large" not in _office_loss_report(_write(tmp_path, _small(), "small.xlsx"))
 
 
 # ---- AC 9: the platform branches -------------------------------------------------------------
@@ -1821,77 +1790,7 @@ def test_the_admitted_settings_are_the_ones_the_load_runs_on(monkeypatch, fake_w
     assert started == [1024, 300], started
 
 
-# ---- round 12: the editor's loss report and the busy reader ------------------------------------
-
-@pytest.mark.parametrize("name", sorted(_CORPUS))
-def test_the_loss_report_is_the_same_in_the_worker(tmp_path, name):
-    """The editor's loss report is a pure function of the loaded workbook, so it runs in the
-    worker and only its codes come back: the same codes as in this process. MUTATION: answer
-    no codes from the worker - red."""
-    from vaf.core.workbook_model import loss_reasons
-    target = _write(tmp_path, _CORPUS[name](), f"{name}.xlsx")
-    limits = {"max_sheets": 10, "max_rows": 500, "max_cols": 30}
-    through = loss_reasons(target, **limits)
-    with pytest.MonkeyPatch.context() as off:
-        off.setenv("VAF_WORKBOOK_WORKERS", "0")
-        here = loss_reasons(target, **limits)
-    assert through == here
-    if name != "grid":
-        assert through, name
-
-
-def test_the_loss_report_runs_no_openpyxl_in_the_server(tmp_path, monkeypatch):
-    """MUTATION: load the workbook here for the report - red."""
-    from vaf.core.web_server import _office_loss_report
-    loads = []
-    real = openpyxl.load_workbook
-    monkeypatch.setattr(openpyxl, "load_workbook", lambda *a, **k: loads.append(1) or real(*a, **k))
-    assert _office_loss_report(_write(tmp_path, _cash_book())) == [
-        "formatting", "formulas", "merged_cells", "numbers", "sheet_names"]
-    assert loads == []
-
-
-@pytest.mark.parametrize("failure", ["busy", "unavailable"])
-def test_a_busy_reader_is_not_unreadable_content(tmp_path, monkeypatch, failure):
-    """A busy queue or a worker that cannot start says nothing about the file: the loss
-    report raises it instead of counting the file unreadable, the editor's HTML route answers
-    503 with a try-again sentence, and a save answers 503 and writes nothing, not even the
-    "(bearbeitet)" copy. MUTATION: count it as unreadable again - red."""
-    import asyncio
-    from types import SimpleNamespace
-
-    from fastapi import HTTPException
-
-    from vaf.core import web_server
-    error = (fair_queue.QueueBusy("workbook", "timeout", position=1, waited_s=15.0)
-             if failure == "busy" else
-             vaf.ReaderUnavailable("the workbook reader could not start here"))
-
-    def refuse(*args, **kwargs):
-        raise error
-
-    monkeypatch.setattr("vaf.core.workbook_model.loss_reasons", refuse)
-    target = _write(tmp_path, _small())
-    with pytest.raises(type(error)):
-        web_server._office_loss_report(target)
-    request = SimpleNamespace(state=SimpleNamespace(user={"user_scope_id": "scope-ab12cd34"}))
-    monkeypatch.setattr(web_server, "_allowed_file_path",
-                        lambda path, request, **kw: Path(path))
-    with pytest.raises(HTTPException) as html:
-        asyncio.run(web_server.get_file_as_html(request, str(target)))
-    assert html.value.status_code == 503
-    # Marked by its code, so the editor words it in the person's language and tells it from
-    # a 503 for a missing extra. MUTATION: send the busy code for a reader that cannot
-    # start - red.
-    assert html.value.detail == (
-        {"code": "reader_busy", "message": web_server.READER_BUSY_DETAIL} if failure == "busy"
-        else {"code": "reader_unavailable", "message": web_server.READER_UNAVAILABLE_DETAIL})
-    before = sorted(p.name for p in target.parent.iterdir())
-    with pytest.raises(HTTPException) as saved_:
-        web_server._save_editor_file(target, b"PK new", None, request, office=True)
-    assert saved_.value.status_code == 503 and saved_.value.detail == html.value.detail
-    assert sorted(p.name for p in target.parent.iterdir()) == before
-
+# ---- round 12: the busy reader ----------------------------------------------------------------
 
 def test_the_save_route_waits_for_its_person(tmp_path, monkeypatch):
     """The save's loss report waits under the authenticated person's scope. MUTATION: drop

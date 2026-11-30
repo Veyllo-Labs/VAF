@@ -208,7 +208,7 @@ class DocumentEditorTool(BaseTool):
     description = """Open a document in the Document Editor panel so the user can view and edit it.
 Use when the user asks to "open", "show in editor", or "edit" a document.
 Pass the full file path. The document opens in the right-hand Document Editor (single-file editor).
-An Excel workbook (.xlsx, .xlsm) opens read-only in the spreadsheet viewer."""
+An Excel workbook (.xlsx, .xlsm) opens in the spreadsheet editor; to change it yourself use edit_spreadsheet."""
 
     parameters = {
         "type": "object",
@@ -264,9 +264,10 @@ An Excel workbook (.xlsx, .xlsm) opens read-only in the spreadsheet viewer."""
         # is a false statement in the model's context - the same shape as a cosmetic
         # refusal, one level up, in the conversation instead of the filesystem.
         if path.suffix.lower() in (".xlsx", ".xlsm"):
-            # The web UI routes a workbook to its read-only spreadsheet viewer: the tool must
-            # not promise an edit the person cannot make there.
-            return f'Asked the Web UI to open "{path.name}" in the spreadsheet viewer (read-only).'
+            # The web UI routes a workbook to its grid editor, where the person edits cells;
+            # the unsaved edits there are not shown to the agent.
+            return (f'Asked the Web UI to open "{path.name}" in the spreadsheet editor, where '
+                    'the user edits its cells.')
         return f'Asked the Web UI to open "{path.name}" in the Document Editor.'
 
 

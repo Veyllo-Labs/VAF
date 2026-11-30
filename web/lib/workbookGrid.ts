@@ -297,14 +297,38 @@ function between(sorted: number[], lo: number, hi: number): number[] {
     return sorted.slice(a, end);
 }
 
+/** The last row of a sheet, and the columns one page of the route spans (A to CV). */
+export const SHEET_MAX_ROW = 1048576;
+export const PAGE_COLS = 100;
+
+/** Room to type into, below and to the right of the data, while the grid edits. */
+export interface EditPadding {
+    editRows?: number;
+    editCols?: number;
+}
+
 /** The rendered rows and columns of a page (hidden ones left out), the cells by coordinate,
  *  and the merges as anchors with their spans. With a carry, the frozen rows of the sheet's
- *  first page come first, so a frozen header stays on page 2 and later. */
+ *  first page come first, so a frozen header stays on page 2 and later.
+ *
+ *  `edit` adds empty rows and columns to type into, only where nothing of the sheet can lie
+ *  under them: rows on the sheet's last page, columns when every used column is on the
+ *  page, and never past row 1,048,576 or the page's hundredth column. A padded cell past
+ *  data the page does not show would look empty while it is not. Without `edit` the layout
+ *  is the viewer's. */
 export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, styles: CellStyle[] = [],
-                             sticky: { rowsPx?: number; colsPx?: number } = {}): GridLayout {
+                             sticky: { rowsPx?: number; colsPx?: number } = {}, edit: EditPadding = {}): GridLayout {
     const firstCol = window.first_col;
-    const lastCol = Math.max(window.last_col, firstCol + MIN_GRID_COLS - 1);
-    const lastRow = Math.max(window.last_row, window.first_row + MIN_GRID_ROWS - 1);
+    let lastCol = Math.max(window.last_col, firstCol + MIN_GRID_COLS - 1);
+    let lastRow = Math.max(window.last_row, window.first_row + MIN_GRID_ROWS - 1);
+    const editRows = Math.max(0, Math.floor(Number(edit.editRows) || 0));
+    const editCols = Math.max(0, Math.floor(Number(edit.editCols) || 0));
+    if (editRows > 0 && window.last_row >= window.max_row) {
+        lastRow = Math.min(SHEET_MAX_ROW, Math.max(lastRow, window.last_row + editRows));
+    }
+    if (editCols > 0 && window.max_col <= window.last_col) {
+        lastCol = Math.min(firstCol + PAGE_COLS - 1, Math.max(lastCol, window.last_col + editCols));
+    }
     const carryRows = carry ? frozenRowsOf(carry.frozen_rows) : 0;
     const useCarry = !!carry && carryRows > 0 && window.first_row > carryRows;
 
@@ -622,34 +646,7 @@ export function spillPx(cell: CellModel | undefined, style: CellStyle | undefine
     return px;
 }
 
-// ---- what the formula bar, the links and the paging show -----------------------------------
-
-/** The decimal separator of a locale ("," in de and tr), "." when it cannot be told. */
-export function decimalSeparator(locale: string | undefined): string {
-    try {
-        const part = new Intl.NumberFormat(locale || 'en').formatToParts(1.5).find(x => x.type === 'decimal');
-        return part?.value || '.';
-    } catch {
-        return '.';
-    }
-}
-
-/** The formula bar's text: the formula, or the value as Excel shows it there: a number at
- *  15 significant digits, without grouping, with the reader's decimal separator. */
-export function formulaBarText(cell: CellModel | null | undefined, locale?: string): string {
-    if (!cell) return '';
-    if (cell.formula) return cell.formula;
-    const v = cell.value;
-    if (cell.kind === 'number' && typeof v === 'number' && isFinite(v)) {
-        const plain = Number(v.toPrecision(15)).toString().replace('e', 'E');
-        const sep = decimalSeparator(locale);
-        return sep === '.' ? plain : plain.replace('.', sep);
-    }
-    if (cell.kind === 'bool' && typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
-    if (cell.kind === 'date' || cell.kind === 'error') return cell.display || (v == null ? '' : String(v));
-    if (typeof v === 'string') return v;
-    return cell.display || '';
-}
+// ---- the links and the paging (the formula bar's text: web/lib/workbookEdit.ts barText) -------
 
 const SAFE_SCHEMES = new Set(['http:', 'https:', 'mailto:']);
 
@@ -755,6 +752,33 @@ export function validSelection(layout: GridLayout, sel: { row: number; col: numb
         if (sel.row >= ar && sel.row <= a.lastRow && sel.col >= ac && sel.col <= a.lastCol) return { row: ar, col: ac };
     }
     return firstCell(layout);
+}
+
+/** The merge a covered coordinate belongs to, as its anchor; the coordinate itself otherwise. */
+export function anchorOf(layout: GridLayout, row: number, col: number): { row: number; col: number } {
+    if (!layout.covered.has(key(row, col))) return { row, col };
+    for (const [k, a] of layout.anchors) {
+        const [ar, ac] = k.split(',').map(Number);
+        if (row >= ar && row <= a.lastRow && col >= ac && col <= a.lastCol) return { row: ar, col: ac };
+    }
+    return { row, col };
+}
+
+/** One step of the selection: the arrows, and Enter and Tab, which move as Excel moves. A
+ *  step leaves a merge on the side it is taken to; it stays within the drawn rows and
+ *  columns; it lands on a merge's anchor. Without a selection it starts on the first cell. */
+export function stepSelection(layout: GridLayout, selected: { row: number; col: number } | null,
+                              dRow: number, dCol: number): { row: number; col: number } | null {
+    const rowIds = layout.rows.map(r => r.index);
+    const colIds = layout.cols.map(c => c.index);
+    if (!rowIds.length || !colIds.length) return null;
+    if (!selected) return { row: rowIds[0], col: colIds[0] };
+    const a = layout.anchors.get(key(selected.row, selected.col));
+    const fromRow = dRow > 0 && a ? a.lastRow : selected.row;
+    const fromCol = dCol > 0 && a ? a.lastCol : selected.col;
+    const ri = Math.max(0, Math.min(rowIds.length - 1, rowIds.indexOf(fromRow) + dRow));
+    const ci = Math.max(0, Math.min(colIds.length - 1, colIds.indexOf(fromCol) + dCol));
+    return anchorOf(layout, rowIds[ri], colIds[ci]);
 }
 
 /** The first cell of a page that is drawn: where the selection starts, as A1 in Excel. It is

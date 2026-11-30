@@ -59,6 +59,7 @@ import {
     cellCss,
     cellReferenceText,
     columnLetter,
+    editSurvives,
     editTarget,
     errorKey,
     formatBadge,
@@ -74,6 +75,7 @@ import {
     safeHref,
     spillPx,
     stepSelection,
+    textPieces,
     STICKY_HEIGHT_SHARE,
     STICKY_WIDTH_SHARE,
     validSelection,
@@ -218,12 +220,16 @@ type RowProps = {
     /** The id prefix of the grid's cells, for the selected cell's `aria-activedescendant`. */
     gridId: string;
     /** This row's cells with an unsaved edit: the text to show and where it sits. */
-    pending?: Map<number, { text: string; align: string }>;
+    pending?: Map<number, PendingText>;
     /** The column whose cell is being typed into, and the input over it. */
     editCol?: number;
     editor?: React.ReactNode;
     pendingLabel?: string;
 };
+
+/** An unsaved edit as a drawn cell shows it: the text, where it sits, and whether this cell
+ *  carries the pending mark (the first piece of a merge split at a freeze edge does). */
+type PendingText = { text: string; align: string; mark: boolean };
 
 function shadow(parts: Array<string | false>): string | undefined {
     const list = parts.filter(Boolean) as string[];
@@ -313,7 +319,7 @@ const GridRow = memo(function GridRow({
             css.outline = `2px solid ${SELECT}`;
             css.outlineOffset = '-2px';
         }
-        const described = draft && pendingLabel ? { 'aria-description': pendingLabel } : undefined;
+        const described = draft?.mark && pendingLabel ? { 'aria-description': pendingLabel } : undefined;
         tds.push(
             <td
                 key={c}
@@ -347,7 +353,7 @@ const GridRow = memo(function GridRow({
                         ) : text}
                     </div>
                 )}
-                {draft && (
+                {draft?.mark && (
                     <span aria-hidden style={{ position: 'absolute', top: 0, right: 0, width: 0, height: 0, borderTop: `6px solid ${SELECT}`, borderLeft: '6px solid transparent' }} />
                 )}
                 {typing && editor}
@@ -634,15 +640,13 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
         input.setSelectionRange(end, end);
     }, [edit]);
     // A new page, sheet or reload while a cell is typed into: the edit stays open when its
-    // cell is drawn on the new page; otherwise what was typed is committed to its own cell
-    // (its target travels with it), never dropped. A refused commit (the draft is full) keeps
-    // the text in the formula bar.
+    // cell is still drawn and still writes the same cell (`editSurvives`); otherwise what was
+    // typed is committed to its own cell (its target travels with it), never dropped. A
+    // refused commit (the draft is full) keeps the text in the formula bar.
     useEffect(() => {
         const ed = editRef.current;
         if (!ed || !layout || !window_) return;
-        const drawn = window_.index === ed.target.sheetIndex
-            && layout.rows.some(r => r.index === ed.row) && layout.cols.some(c => c.index === ed.col);
-        if (drawn) return;
+        if (editSurvives(layout, window_.index, ed)) return;
         if (!commitEdit()) setEdit({ ...ed, source: 'bar' });
     }, [window_, layout]); // eslint-disable-line react-hooks/exhaustive-deps
     /** The keys an edit shares, in the cell and in the formula bar (`editKeyCommand`): Enter
@@ -650,7 +654,7 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
      *  commits and saves. Everything else stays in the input. */
     const onEditKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
         e.stopPropagation();
-        const command = editKeyCommand({ key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing });
+        const command = editKeyCommand({ key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing, keyCode: e.nativeEvent.keyCode });
         if (command.kind === 'newline') {
             e.preventDefault();
             const el = e.currentTarget;
@@ -731,7 +735,7 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
 
     const onGridKeyDown = (e: React.KeyboardEvent) => {
         if (!layout) return;
-        const command = gridKeyCommand({ key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing }, !!editing, !!selected);
+        const command = gridKeyCommand({ key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing, keyCode: e.nativeEvent.keyCode }, !!editing, !!selected);
         if (command.kind === 'none') return;
         e.preventDefault();
         switch (command.kind) {
@@ -764,23 +768,29 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
         ? barText(layout?.cells.get(key(selectedTarget.row, selectedTarget.col)), entryAt(selectedTarget.row, selectedTarget.col), locale)
         : barText(selectedCell, selectedEntry, locale);
     // The rows with unsaved edits on the sheet on screen; every other row keeps its props, so
-    // a keystroke re-renders the row it lands in. A merge's edit shows in the piece that
-    // shows the merge's text.
+    // a keystroke re-renders the row it lands in. A merge's edit shows in every piece that
+    // shows the merge's text (`textPieces`: a merge split at the frozen columns shows it
+    // across the edge), with the pending mark on the first.
+    const piecesByCell = useMemo(() => (layout ? textPieces(layout) : new Map<string, string[]>()), [layout]);
     const pendingRows = useMemo(() => {
-        const rows = new Map<number, Map<number, { text: string; align: string }>>();
+        const rows = new Map<number, Map<number, PendingText>>();
         if (!editing || !window_ || !layout) return rows;
         for (const e of Object.values(editing.draft.entries)) {
             if (e.sheetIndex !== window_.index) continue;
-            const drawn = layout.leads.get(key(e.row, e.col)) ?? key(e.row, e.col);
-            const [row, col] = drawn.split(',').map(Number);
-            const cell = layout.cells.get(key(e.row, e.col));
+            const cellKey = key(e.row, e.col);
+            const cell = layout.cells.get(cellKey);
             const style = cell ? layout.styles[cell.style] : undefined;
-            const map = rows.get(row) ?? new Map<number, { text: string; align: string }>();
-            map.set(col, { text: inputText(e.input, locale), align: draftAlign(e.input, style) });
-            rows.set(row, map);
+            const text = inputText(e.input, locale);
+            const align = draftAlign(e.input, style);
+            (piecesByCell.get(cellKey) ?? [cellKey]).forEach((drawn, i) => {
+                const [row, col] = drawn.split(',').map(Number);
+                const map = rows.get(row) ?? new Map<number, PendingText>();
+                map.set(col, { text, align, mark: i === 0 });
+                rows.set(row, map);
+            });
         }
         return rows;
-    }, [editing?.draft, window_, layout, locale]); // eslint-disable-line react-hooks/exhaustive-deps
+    }, [editing?.draft, window_, layout, locale, piecesByCell]); // eslint-disable-line react-hooks/exhaustive-deps
     const editCell = edit && layout ? layout.cells.get(key(edit.target.row, edit.target.col)) : undefined;
     const editCss = edit ? cellCss(editCell, editCell ? layout?.styles[editCell.style] : undefined) : null;
     const editLines = edit ? edit.text.split('\n') : [];
@@ -1021,26 +1031,31 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                     <div className="w-20 shrink-0 px-2 flex items-center border-r border-[#d4d4d4] font-mono truncate" aria-label={t('nameBox')} title={t('nameBox')}>{selectedRef}</div>
                     <div className="px-2 flex items-center italic font-serif text-[#6b6b6b] border-r border-[#d4d4d4] shrink-0" aria-hidden>fx</div>
                     {editing ? (
-                        // The formula bar edits the selected cell, as in Excel.
-                        <textarea
-                            ref={barRef}
-                            rows={1}
-                            wrap="off"
-                            spellCheck={false}
-                            aria-label={t('formulaInput')}
-                            disabled={!selected}
-                            maxLength={CELL_TEXT_MAX}
-                            value={edit ? edit.text : shownBar}
-                            onFocus={() => {
-                                if (!selected) return;
-                                if (editRef.current) setEdit({ ...editRef.current, source: 'bar' });
-                                else startEdit(selected.row, selected.col, null, 'bar');
-                            }}
-                            onChange={(e) => { const ed = editRef.current; if (ed) setEdit({ ...ed, text: e.target.value }); }}
-                            onKeyDown={onEditKeyDown}
-                            onBlur={() => { if (editRef.current?.source === 'bar') commitEdit(); }}
-                            className="flex-1 min-w-0 px-2 py-1 bg-white text-[12px] leading-[18px] text-[#1f1f1f] outline-none resize-none overflow-hidden whitespace-pre focus:ring-1 focus:ring-inset focus:ring-[#217346] disabled:bg-white"
-                        />
+                        // The formula bar edits the selected cell, as in Excel. The text area is
+                        // exactly one line high inside a box that holds the padding and the focus
+                        // ring: a cell with line breaks shows its first line, and nothing of the
+                        // second peeks out of the padding (the cell's own input shows them all).
+                        <div className="flex-1 min-w-0 px-2 flex items-center bg-white focus-within:ring-1 focus-within:ring-inset focus-within:ring-[#217346]">
+                            <textarea
+                                ref={barRef}
+                                rows={1}
+                                wrap="off"
+                                spellCheck={false}
+                                aria-label={t('formulaInput')}
+                                disabled={!selected}
+                                maxLength={CELL_TEXT_MAX}
+                                value={edit ? edit.text : shownBar}
+                                onFocus={() => {
+                                    if (!selected) return;
+                                    if (editRef.current) setEdit({ ...editRef.current, source: 'bar' });
+                                    else startEdit(selected.row, selected.col, null, 'bar');
+                                }}
+                                onChange={(e) => { const ed = editRef.current; if (ed) setEdit({ ...ed, text: e.target.value }); }}
+                                onKeyDown={onEditKeyDown}
+                                onBlur={() => { if (editRef.current?.source === 'bar') commitEdit(); }}
+                                className="block w-full min-w-0 h-[18px] p-0 bg-white text-[12px] leading-[18px] text-[#1f1f1f] outline-none resize-none overflow-hidden whitespace-pre disabled:bg-white"
+                            />
+                        </div>
                     ) : (
                         <div className="flex-1 min-w-0 px-2 flex items-center select-text" title={shownBar}>
                             <span className="truncate">{shownBar}</span>

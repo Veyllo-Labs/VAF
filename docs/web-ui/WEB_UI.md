@@ -1056,7 +1056,10 @@ workbook in the Document Viewer, and the agent's `document_editor` tool (`docume
 is the Document Editor of the chat (`DocumentEditor` hands a workbook to it), so its unsaved
 cells survive a chat switch like any other draft, and the agent opening another file while
 cells are unsaved waits behind **Keep mine** / **Discard and open**. Opening it closes the
-viewer and the Document Viewer, which would draw above it in the dock.
+viewer and the Document Viewer, which would draw above it in the dock; the agent's open also
+closes the image, HTML and code views, except a code view with unsaved text, which stays in
+front until it is closed (closing it would drop the text: the Code Viewer holds it only while
+it is open, and says whether it has any through `onDirtyChange`).
 
 **Typing, as in Excel.**
 - A click selects a cell; a double click, **F2**, or a click or tap on the selected cell edits
@@ -1074,8 +1077,14 @@ viewer and the Document Viewer, which would draw above it in the dock.
   pieces, and a step with the keys leaves the whole merge. A piece of a merge that starts on
   an earlier page is not edited there.
 - What is typed is never dropped: when the page changes while a cell is typed into (another
-  page, the reload after a save), the text is committed to its own cell.
-- The formula bar is an input for the selected cell: typing there edits it.
+  page, the reload after a save, a resize that moves the freeze edge), the input stays open
+  while its cell is still drawn and still writes the same cell (`editSurvives` in
+  `workbookGrid.ts`); otherwise the text is committed to its own cell.
+- The formula bar is an input for the selected cell: typing there edits it. It is one line
+  high: a cell with line breaks shows its first line there, and all of them in the cell's own
+  input.
+- An input method's Enter (Chinese, Japanese, Korean) confirms its conversion and never
+  commits the cell, Safari's included, whose confirming keydown says so only by `keyCode` 229.
 - Numbers and short dates follow the interface language (`1.798,25` and `1.3.2026` in German,
   `1,798.25` and `3/1/2026` in English); `TRUE` and `FALSE`; a formula starts with `=` and is
   written as the file stores it (`=SUM(B2:B4)`); a leading `'` keeps the rest as text
@@ -1083,7 +1092,8 @@ viewer and the Document Viewer, which would draw above it in the dock.
   (`2026-03-01T14:30`).
 - A changed cell shows what was typed, placed as Excel places it, with a small green corner
   mark (read to a screen reader as "Changed, not saved yet"), until the save loads the file's
-  own display. The header shows **Unsaved changes**.
+  own display; a merge split at the frozen columns shows it across all its pieces, with the
+  mark on the first. The header shows **Unsaved changes**.
 - **Undo** and **Redo** (Ctrl/Cmd+Z, Ctrl+Y, Cmd+Shift+Z) step through the changes since the
   last save; each save starts a new history. Typing a cell's own value back takes it out of the
   changes.
@@ -1095,16 +1105,23 @@ workbook included) sends the changed cells with the revision they were made on. 
 the sheet loads again from the file, with the values calculated, and a line says "Saved." and
 what came of the formulas: how many were calculated, the formulas that show an error with
 their cells, or that they were not calculated here, why, and what to do next and who does it
-(save again; install LibreOffice or start VAF's Docker services, for whoever runs VAF; the
-`workbook_recalc` setting), each reason code of `vaf.RECALC_REASON_CODES` in the reader's
+(the next save calculates again, and Excel calculates when it opens the file; install
+LibreOffice or start VAF's Docker services, for whoever runs VAF; the `workbook_recalc`
+setting in VAF's configuration), each reason code of `vaf.RECALC_REASON_CODES` in the reader's
 language. The save stands in every case; a calculation that did not happen is a notice, not a
-failed save.
+failed save. There is no button that only calculates: a save with no changed cell has nothing
+to send (`edit_workbook` takes 1 to 200 operations), the saved file asks Excel and LibreOffice
+to calculate when they open it, and the next save with a change calculates again. A
+calculate-only save would be a write of a file nobody changed, through
+`vaf.recalculate_workbook`; nothing has asked for it yet.
 - **The file changed meanwhile** (the agent, another tab): the save is refused before anything
   runs, and the banner offers **Reload** (drop the changed cells), **Keep mine as a copy** and
   **Overwrite**. Both of the last two apply the changed cells to the file as it is now: the
   person's cells win, every other change in the file stays, because the draft is a list of cell
-  edits, not a whole file. The banner says so in a second line. **Keep mine as a copy** ends
-  with one line, "Saved as … ; … stays as it was."
+  edits, not a whole file. **Overwrite** writes the result into the file, **Keep mine as a
+  copy** into a copy beside it, and the file stays as it is. The banner says so in a second
+  line, which quotes the two buttons as they read in each language (a guard test compares
+  them). **Keep mine as a copy** ends with one line, "Saved as … ; … stays as it was."
 - **The agent changes the workbook** while cells are unsaved (`file_created` for that path): the
   banner says so (**Reload** / **Keep mine**); without unsaved cells the editor loads it again.
 - **A save that would lose something** the editor cannot write (shapes, slicers, threaded
@@ -1117,7 +1134,8 @@ failed save.
 - **Refusals** say what to do, in the reader's language: a value the editor does not write
   (`=WEBSERVICE(...)`, a formula with `;`, a text over 32,767 characters) names its cell, what
   was refused and what to change there, and selects that cell; no **Save again** is offered
-  for it, since the cell must change first. The reader is busy, another save of the same
+  for it, since the cell must change first. The refusal goes once its row changes (typing,
+  Undo, Redo), and a refusal of a row changed while the save was out is not shown at all. The reader is busy, another save of the same
   account is still running, the changes are too large to send at once: the changed cells stay
   with **Save again**.
 

@@ -352,6 +352,21 @@ export function settleDraft(current: SheetDraft, sent: SheetDraft): SheetDraft {
     return { entries };
 }
 
+/** Whether a refused row still holds what the refused save sent: the same cells of that
+ *  sheet and row with the same input. A refusal stands only while it does; once the person
+ *  changed the row (typing, Undo, Redo, also while the save was out), the refusal is about
+ *  text that is no longer there and is not shown. */
+export function refusedRowUnchanged(current: SheetDraft, sent: SheetDraft, sheetName: string, row: number): boolean {
+    const rowOf = (draft: SheetDraft) => Object.entries(draft.entries).filter(([, e]) => e.sheetName === sheetName && e.row === row);
+    const now = rowOf(current);
+    const then = rowOf(sent);
+    if (now.length !== then.length) return false;
+    return then.every(([k, e]) => {
+        const other = current.entries[k];
+        return !!other && other.sheetName === sheetName && other.row === row && sameInput(other.input, e.input);
+    });
+}
+
 /** The revision the editor keeps after a page loaded at `loaded`. A draft made against
  *  `known` keeps that revision while it is unsaved, and the file's change is reported, so
  *  the banner asks; a clean editor follows the file. A load that names no revision (a
@@ -519,6 +534,15 @@ export interface KeyInfo {
     altKey: boolean;
     shiftKey: boolean;
     isComposing?: boolean;
+    /** The event's legacy `keyCode`: 229 marks a key an input method is handling. */
+    keyCode?: number;
+}
+
+/** A key an input method (Chinese, Japanese, Korean) is handling: its own Enter confirms the
+ *  conversion, never a commit. Safari ends the composition BEFORE the confirming Enter's
+ *  keydown, which then has `isComposing` false and only `keyCode` 229 says what it is. */
+export function composing(e: KeyInfo): boolean {
+    return !!e.isComposing || e.keyCode === 229;
 }
 
 /** What a key does while a cell is typed into (in the cell or in the formula bar), as in
@@ -532,7 +556,7 @@ export type EditKeyCommand =
     | { kind: 'none' };
 
 export function editKeyCommand(e: KeyInfo): EditKeyCommand {
-    if (e.isComposing) return { kind: 'none' };
+    if (composing(e)) return { kind: 'none' };
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's') return { kind: 'commit', move: null, save: true };
     if (e.key === 'Enter' && e.altKey) return { kind: 'newline' };
     if (e.key === 'Enter') return { kind: 'commit', move: [e.shiftKey ? -1 : 1, 0], save: false };
@@ -550,6 +574,7 @@ export type GridKeyCommand =
 
 export function gridKeyCommand(e: KeyInfo, editing: boolean, selected: boolean): GridKeyCommand {
     const arrows: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
+    if (composing(e)) return { kind: 'none' };
     if (editing) {
         const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
         const k = e.key.toLowerCase();
@@ -562,7 +587,7 @@ export function gridKeyCommand(e: KeyInfo, editing: boolean, selected: boolean):
             if (e.key === 'Delete' || e.key === 'Backspace') return { kind: 'clear' };
             // A printable key starts an edit with just that character, as in Excel. An input
             // method starts one with F2, a double click or the formula bar.
-            if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing) return { kind: 'type', text: e.key };
+            if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) return { kind: 'type', text: e.key };
         }
     }
     const step = arrows[e.key];

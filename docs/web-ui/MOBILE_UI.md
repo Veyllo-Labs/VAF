@@ -137,8 +137,9 @@ is an input and takes the on-screen keyboard as well. The **Edit** and **Save** 
 unsaved state is still read to a screen reader), and so is the `XLSX` badge while editing, so
 the file name keeps a few characters beside eight touch targets at 390 px. Undo and Redo are
 icons on every width, and every button carries `.touch-target`. The dismiss button of the
-notice after a save sits on its first line, so its 44 px tap area does not make the one-line
-notice taller. The desktop is unchanged.
+notice after a save sits on its first line in a box of the line's height, and its 44 px tap
+area is laid over the row, centred on that box, so the one-line notice stays one line tall.
+The desktop is unchanged.
 
 ## Reusable patterns (copy the class strings)
 

@@ -51,7 +51,7 @@ export type SaveOutcome =
         recalc: RecalcAnswer | null;
     }
     | {
-        ok: false; conflict?: SaveConflict; error?: string; code?: ReaderFailure;
+        ok: false; conflict?: SaveConflict; error?: string;
         /** The HTTP status and the refusal's own code (`operation` with the index of the
          *  operation it refused and why: `refusal`, a code of the framework's
          *  `WorkbookOperationError.CODES`, with its `cell` and `function`; `too_large`,
@@ -59,17 +59,6 @@ export type SaveOutcome =
         status?: number;
         refusal?: { code?: string; index?: number; refusal?: string; cell?: string; function?: string };
     };
-
-/** A 503 the server marks as being about its document reader, not about the file:
- *  `reader_busy` (a passing state) or `reader_unavailable` (the reader cannot start here). */
-export type ReaderFailure = 'reader_busy' | 'reader_unavailable';
-
-/** The reader failure a route's error detail names, if any. Every other error (a 503 for a
- *  missing extra included) keeps the server's own sentence. */
-export function readerFailure(detail: unknown): ReaderFailure | undefined {
-    const code = detail && typeof detail === 'object' ? (detail as { code?: unknown }).code : undefined;
-    return code === 'reader_busy' || code === 'reader_unavailable' ? code : undefined;
-}
 
 export const EMPTY_FILE_INFO: EditorFileInfo = { revision: null, loss: [], editCopy: null };
 
@@ -113,9 +102,8 @@ export async function saveEditorFile(endpoint: string, body: Record<string, unkn
         };
     }
     if (!res.ok) {
-        // A reader failure (busy, cannot start) is marked by its code: nothing was written,
-        // not even to a copy, and the editor says so in the person's language.
-        const code = readerFailure(payload?.detail);
+        // A refusal the route marks with a code (`refusal.code`: the workbook reader busy or
+        // unable to start, a refused cell, ...) is worded by the editor that sent the save.
         const detail = typeof payload?.detail === 'string'
             ? payload.detail
             : typeof payload?.detail?.message === 'string' ? payload.detail.message : res.statusText;
@@ -128,7 +116,7 @@ export async function saveEditorFile(endpoint: string, body: Record<string, unkn
             cell: text(d.cell),
             function: text(d.function),
         } : undefined;
-        return { ok: false, error: detail || 'Save failed', code, status: res.status, refusal };
+        return { ok: false, error: detail || 'Save failed', status: res.status, refusal };
     }
     return {
         ok: true,

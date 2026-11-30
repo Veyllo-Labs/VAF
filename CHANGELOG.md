@@ -100,6 +100,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 - Saving a workbook from the document editor no longer rebuilds it from a plain table, which
   dropped its formatting, formulas and sheet names.
+- When the agent opens a document while the code viewer holds text you have not saved, the
+  code viewer stays open in front of it instead of closing and losing that text.
 - Reading an Excel file in the file reader, the librarian and the document view now checks
   every part of the workbook before opening it. One that holds more than these readers can
   open with bounded memory (more than 128 MB unpacked, 2,000,000 cells, 1,000,000

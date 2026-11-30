@@ -4435,8 +4435,10 @@ function VAFDashboardContent() {
         });
     }, [defaultViewerState]);
 
-    // Code Viewer state (VS Code-like editor panel for .py/.js/.ts etc.)
-    const [codeViewerState, setCodeViewerState] = useState<{ isOpen: boolean; filePath: string; title?: string; initialContent?: string; liveRefresh?: boolean; loadedContent?: string }>({
+    // Code Viewer state (VS Code-like editor panel for .py/.js/.ts etc.). `dirty`: its text
+    // holds unsaved changes (the viewer says so), which the agent opening a document never
+    // closes over: the CodeViewer keeps them only while it is mounted.
+    const [codeViewerState, setCodeViewerState] = useState<{ isOpen: boolean; filePath: string; title?: string; initialContent?: string; liveRefresh?: boolean; loadedContent?: string; dirty?: boolean }>({
         isOpen: false, filePath: '',
     });
 
@@ -6811,10 +6813,12 @@ function VAFDashboardContent() {
                             setDocumentEditorStateForSession(sid, (prev) => openInEditor(prev, fp, data.title || 'Document', 'agent'));
                             if (sid === activeSid) {
                                 // The dock draws the image, HTML and code views above the
-                                // editor: the file the agent opened shows in front of them.
+                                // editor: the file the agent opened shows in front of them. A
+                                // code view with unsaved text stays: closing it would drop the
+                                // text, and the editor shows once it is closed.
                                 setImageViewerState(prev => (prev.isOpen ? { ...prev, isOpen: false } : prev));
                                 setHtmlViewerState(prev => (prev.isOpen ? { ...prev, isOpen: false } : prev));
-                                setCodeViewerState(prev => (prev.isOpen ? { ...prev, isOpen: false } : prev));
+                                setCodeViewerState(prev => (prev.isOpen && !prev.dirty ? { ...prev, isOpen: false } : prev));
                                 setShowSubAgentPanel(true);
                                 setDocumentViewerStateForSession(sid, (prev) => ({ ...prev, isOpen: false }));
                                 setSpreadsheetViewerState(prev => (prev.isOpen ? { ...prev, isOpen: false } : prev));
@@ -12548,7 +12552,8 @@ function VAFDashboardContent() {
                                     title={codeViewerState.title}
                                     initialContent={codeViewerState.initialContent}
                                     liveRefresh={codeViewerState.liveRefresh ?? isGenerating}
-                                    onClose={() => setCodeViewerState(prev => ({ ...prev, isOpen: false }))}
+                                    onClose={() => setCodeViewerState(prev => ({ ...prev, isOpen: false, dirty: false }))}
+                                    onDirtyChange={(dirty) => setCodeViewerState(prev => (prev.dirty === dirty ? prev : { ...prev, dirty }))}
                                     onContentLoad={(content) => setCodeViewerState(prev => ({ ...prev, loadedContent: content }))}
                                     onRetarget={(path) => setCodeViewerState(prev => ({ ...prev, filePath: path, title: path.split(/[\\/]/).pop() || prev.title }))}
                                 />

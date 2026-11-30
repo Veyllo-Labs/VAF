@@ -43,6 +43,7 @@ import {
     parseCellInput,
     recalcNotice,
     refusalMessage,
+    refusedRowUnchanged,
     revisionAfterLoad,
     saveFailureKey,
     settleDraft,
@@ -121,6 +122,16 @@ export default function SpreadsheetEditor({
     // A save that went to a copy this host cannot follow (no `onRetarget`).
     const [savedElsewhere, setSavedElsewhere] = useState<string | null>(null);
     const [focus, setFocus] = useState<SheetEditing['focus']>(null);
+    // The row a refusal on screen is about, with the draft the refused save sent: once the
+    // person changes that row, the refusal is about text that is no longer there and goes.
+    const refusedRef = useRef<{ sent: SheetDraft; sheet: string; row: number } | null>(null);
+    const dropStaleRefusal = useCallback((draft: SheetDraft) => {
+        const refused = refusedRef.current;
+        if (!refused || refusedRowUnchanged(draft, refused.sent, refused.sheet, refused.row)) return;
+        refusedRef.current = null;
+        setSaveError(null);
+        setRetryable(true);
+    }, []);
 
     const dirty = draftSize(state.draft) > 0;
     const dirtyRef = useRef<boolean | null>(null);
@@ -141,14 +152,17 @@ export default function SpreadsheetEditor({
         }
         setDraftFull(false);
         apply({ draft: next.draft, history: recordStep(now.history, now.draft) });
+        dropStaleRefusal(next.draft);
         return true;
-    }, [apply, locale]);
+    }, [apply, dropStaleRefusal, locale]);
 
     const stepHistory = useCallback((direction: 'undo' | 'redo') => {
         const now = stateRef.current;
         const step = direction === 'undo' ? undoStep(now.history, now.draft) : redoStep(now.history, now.draft);
-        if (step) apply({ draft: step.value, history: step.history });
-    }, [apply]);
+        if (!step) return;
+        apply({ draft: step.value, history: step.history });
+        dropStaleRefusal(step.value);
+    }, [apply, dropStaleRefusal]);
 
     const onLoaded = useCallback((_model: WorkbookModel, revision: string | null) => {
         loadedOnce.current = true;
@@ -172,6 +186,7 @@ export default function SpreadsheetEditor({
         savingRef.current = true;
         setSaving(true);
         setSaveError(null);
+        refusedRef.current = null;
         setSavedElsewhere(null);
         const info = fileInfoRef.current;
         try {
@@ -192,18 +207,26 @@ export default function SpreadsheetEditor({
                     // again changes nothing until the cell does, so no Save again.
                     const range = cells[refusal.index];
                     const op = operations[refusal.index];
+                    const row = Number(/\d+$/.exec(op.start)?.[0]);
+                    // The row changed while the save was out: the refusal is about text that
+                    // is no longer there, and the next save sends the new one.
+                    if (!refusedRowUnchanged(stateRef.current.draft, sent, op.sheet, row)) {
+                        setRetryable(true);
+                        return;
+                    }
+                    refusedRef.current = { sent, sheet: op.sheet, row };
                     const message = refusalMessage({ code: refusal.refusal, cell: refusal.cell, function: refusal.function }, range);
                     setSaveError(t(message.key, message.values));
                     setRetryable(false);
                     const at = /^([A-Z]+)(\d+)/.exec(message.values.cell);
-                    const entry = at && Object.values(sent.entries).find(e => e.sheetName === op.sheet && e.row === Number(at[2]));
+                    const entry = at && Object.values(sent.entries).find(e => e.sheetName === op.sheet && e.row === row);
                     if (entry && at) {
                         const col = at[1].split('').reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
                         setFocus(prev => ({ sheetIndex: entry.sheetIndex, row: entry.row, col, nonce: (prev?.nonce ?? 0) + 1 }));
                     }
                     return;
                 }
-                const failure = saveFailureKey(outcome.refusal?.code ?? outcome.code, outcome.status);
+                const failure = saveFailureKey(outcome.refusal?.code, outcome.status);
                 const words = failure ? (failure.ns === 'editorFile' ? tf(failure.key) : t(failure.key)) : null;
                 setSaveError(words ?? (outcome.error || t('error')));
                 setRetryable(true);
@@ -246,6 +269,7 @@ export default function SpreadsheetEditor({
         apply({ draft: EMPTY_DRAFT, history: createEditHistory<SheetDraft>() });
         setConflict(null);
         setSaveError(null);
+        refusedRef.current = null;
         setExternalLocal(false);
         setDraftFull(false);
         // The file as it is now is what the next save names.
@@ -298,16 +322,20 @@ export default function SpreadsheetEditor({
                     <div className="min-w-0 flex-1 space-y-0.5">
                         {notice.lines.map(line => <p key={line.key} className="break-words">{noticeText(line)}</p>)}
                     </div>
-                    <button
-                        type="button"
-                        onClick={() => fileInfoRef.current && setFileInfo({ ...fileInfoRef.current, recalc: null })}
-                        title={tf('dismiss')}
-                        aria-label={tf('dismiss')}
-                        // On the first line, and its tap area does not stretch the row.
-                        className="touch-target -my-1 flex items-center justify-center self-start rounded p-0.5 hover:bg-black/5 shrink-0"
-                    >
-                        <X className="h-3 w-3" />
-                    </button>
+                    {/* The button sits on the first line in a box of the line's height; its tap
+                        area (44 px on a touch screen) is laid over the row, centred on that
+                        box, not into it, so the one-line notice keeps its height. */}
+                    <span className="relative block h-4 w-4 shrink-0 self-start">
+                        <button
+                            type="button"
+                            onClick={() => fileInfoRef.current && setFileInfo({ ...fileInfoRef.current, recalc: null })}
+                            title={tf('dismiss')}
+                            aria-label={tf('dismiss')}
+                            className="touch-target absolute left-1/2 top-1/2 z-10 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded p-0.5 hover:bg-black/5"
+                        >
+                            <X className="h-3 w-3" />
+                        </button>
+                    </span>
                 </div>
             )}
         </>

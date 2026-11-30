@@ -18,7 +18,7 @@ import SpreadsheetEditor from '@/components/SpreadsheetEditor';
 import { isSpreadsheetFile } from '@/lib/workbookGrid';
 import type { SheetDraft } from '@/lib/workbookEdit';
 import EditorFileBanner from '@/components/EditorFileBanner';
-import { fileInfoFromResponse, readerFailure, saveEditorFile, type EditorFileInfo, type SaveConflict } from '@/lib/editorFile';
+import { fileInfoFromResponse, saveEditorFile, type EditorFileInfo, type SaveConflict } from '@/lib/editorFile';
 import type { NativeDocxDocument } from '@/lib/docxNative';
 
 const PdfWithHighlights = dynamic(() => import('@/components/PdfWithHighlights'), { ssr: false });
@@ -836,20 +836,16 @@ function LegacyDocumentEditor({
             const response = await fetch(url);
             let text = await response.text();
             if (!response.ok) {
-                // A reader failure is told by the code the server marks it with (busy, or
-                // cannot start); anything else is the server's own sentence, never its raw
-                // JSON body.
+                // The server's own sentence, never its raw JSON body. No route this editor
+                // loads from runs the workbook reader (a workbook opens in the grid editor),
+                // so no reader failure is worded here.
                 let detail = '';
-                let failure: ReturnType<typeof readerFailure>;
                 try {
                     const parsed = JSON.parse(text);
-                    failure = readerFailure(parsed?.detail);
                     if (typeof parsed?.detail === 'string') detail = parsed.detail;
                 } catch {
                     detail = text;
                 }
-                if (failure === 'reader_busy') throw new Error(tf('readerBusyLoad'));
-                if (failure === 'reader_unavailable') throw new Error(tf('readerUnavailable'));
                 throw new Error(detail || response.statusText || 'Failed to load document');
             }
             const info = fileInfoFromResponse(response);
@@ -898,8 +894,6 @@ function LegacyDocumentEditor({
             });
             if (!outcome.ok) {
                 if (outcome.conflict) { setConflict(outcome.conflict); return; }
-                if (outcome.code === 'reader_busy') throw new Error(tf('readerBusySave'));
-                if (outcome.code === 'reader_unavailable') throw new Error(tf('readerUnavailableSave'));
                 throw new Error(outcome.error || 'Failed to save document');
             }
             setConflict(null);

@@ -112,12 +112,18 @@ export interface CodeViewerProps {
   onContentLoad?: (content: string) => void;
   /** "Keep mine as a copy" saved the edit copy: show and edit that file from now on. */
   onRetarget?: (path: string) => void;
+  /** Whether the text holds unsaved changes, so the page never closes it over them. */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 // ── Component ─────────────────────────────────────────────────────────────────
-export default function CodeViewer({ isOpen, filePath, title, initialContent, liveRefresh = false, onClose, onContentLoad, onRetarget }: CodeViewerProps) {
+export default function CodeViewer({ isOpen, filePath, title, initialContent, liveRefresh = false, onClose, onContentLoad, onRetarget, onDirtyChange }: CodeViewerProps) {
   const [content, setContent] = useState('');
   const [isDirty, setIsDirty] = useState(false);
+  // Told on mount too, so a state left over from an earlier viewer never counts.
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+  useEffect(() => { onDirtyChangeRef.current?.(isDirty); }, [isDirty]);
   // The text now, for a save that answers after the person typed on: its closure still holds
   // what it sent.
   const contentRef = useRef(content);

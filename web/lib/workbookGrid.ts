@@ -803,6 +803,35 @@ export function editTarget(layout: GridLayout, row: number, col: number): { row:
     return { row: piece.row, col: piece.col, own: true };
 }
 
+/** Whether an open edit stays open on a new layout (another page, a reload, a resize that
+ *  moves the freeze edge): the drawn cell its input lies over is still drawn on the edit's
+ *  sheet, not covered by a merge, and an edit there still writes the edit's own cell. When it
+ *  is not, the caller commits what was typed to that cell instead of dropping it. */
+export function editSurvives(layout: GridLayout, sheetIndex: number,
+                             edit: { row: number; col: number; target: { sheetIndex: number; row: number; col: number } }): boolean {
+    if (sheetIndex !== edit.target.sheetIndex) return false;
+    if (!layout.rows.some(r => r.index === edit.row) || !layout.cols.some(c => c.index === edit.col)) return false;
+    if (layout.covered.has(key(edit.row, edit.col))) return false;
+    const target = editTarget(layout, edit.row, edit.col);
+    return target.own && target.row === edit.target.row && target.col === edit.target.col;
+}
+
+/** The drawn pieces that show a cell's text, by the key of the cell: a merge split at the
+ *  frozen columns shows its text across the pieces of its first row (each its own part of
+ *  it), so an unsaved edit of the merge shows in all of them; any other merge in its lead
+ *  piece; a plain cell in itself (not listed). */
+export function textPieces(layout: GridLayout): Map<string, string[]> {
+    const pieces = new Map<string, string[]>();
+    for (const [cellKey, lead] of layout.leads) pieces.set(cellKey, [lead]);
+    for (const [pieceKey, merge] of layout.logical) {
+        const cellKey = key(merge.row, merge.col);
+        const list = pieces.get(cellKey);
+        if (!list || list.includes(pieceKey) || !layout.anchors.get(pieceKey)?.textWidthPx) continue;
+        list.push(pieceKey);
+    }
+    return pieces;
+}
+
 /** The drawn line next to `from` in the direction `d` (+1 or -1), or `from`'s own drawn
  *  neighbour at the edge: the lines are ascending, and `from` need not be drawn. */
 function nextLine(lines: number[], from: number, d: number, current: number): number {

@@ -369,19 +369,30 @@ def test_a_failed_save_keeps_the_draft_on_screen():
     assert "t('saveFailedTitle')" in branch and "onClick: onRetrySave" in branch
 
 
-def test_the_editor_tells_a_reader_failure_by_its_code():
-    """A missing extra is a 503 too, with its own sentence: the editor words the reader's
-    failures by the code the server marks them with, never by the status alone. MUTATION:
-    decide by response.status === 503 again - red."""
+def _route(src: str, decorator: str) -> str:
+    start = src.index(decorator)
+    end = src.find("\n@app.", start + len(decorator))
+    return src[start:end if end > 0 else len(src)]
+
+
+def test_the_document_editor_words_no_reader_failure_its_routes_cannot_send():
+    """The workbook reader's 503 (`reader_busy`, `reader_unavailable`) comes only from the
+    workbook routes, which the grid editor words itself (`saveFailureKey`); the routes the
+    Document Editor loads from and saves to never run that reader, so it keeps no wording for
+    it, and the save outcome carries the route's code in `refusal` only. A status alone never
+    decides the words: a missing extra is a 503 with its own sentence. MUTATION: put the
+    reader's 503 into /api/file/as-html - red; keep the dead load branch - red."""
+    server = _src("vaf/core/web_server.py")
+    for decorator in ('@app.get("/api/file")', '@app.get("/api/file/as-html")',
+                      '@app.post("/api/file/save")', '@app.post("/api/file/save-pptx")'):
+        assert "_reader_unavailable" not in _route(server, decorator), decorator
     editor = _src("web/components/DocumentEditor.tsx")
     lib = _src("web/lib/editorFile.ts")
     assert "status === 503" not in editor and "status === 503" not in lib
-    for code, key in (("reader_busy", "readerBusyLoad"), ("reader_busy", "readerBusySave"),
-                      ("reader_unavailable", "readerUnavailable")):
-        assert f"'{code}') throw new Error(tf('{key}'))" in editor, (code, key)
-    assert "code === 'reader_busy' || code === 'reader_unavailable'" in lib
-    # A save that cannot reach the reader says the changes are still here.
-    assert "outcome.code === 'reader_unavailable') throw new Error(tf('readerUnavailableSave'))" in editor
+    assert "reader_busy" not in editor and "reader_unavailable" not in editor
+    assert "readerFailure" not in lib and "readerFailure" not in editor
+    grid = _src("web/lib/workbookEdit.ts")
+    assert "case 'reader_busy': return { ns: 'editorFile', key: 'readerBusySave' };" in grid
 
 
 def test_the_save_notice_gives_way_to_the_file_state_notices():

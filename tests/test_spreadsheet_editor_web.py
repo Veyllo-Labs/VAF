@@ -595,7 +595,9 @@ _EDITOR_FILE_KEYS = ("copySavedTitle", "copySavedBody", "copySavedAttachment", "
                      "loss_form_controls", "loss_slicers", "loss_external_links",
                      "loss_threaded_comments")
 _DELETED = ("loss_formulas", "loss_numbers", "loss_merged_cells", "loss_images_or_charts",
-            "loss_formatting", "loss_sheet_names")
+            "loss_formatting", "loss_sheet_names",
+            # No route the Document Editor uses runs the workbook reader any more.
+            "readerBusyLoad", "readerUnavailable")
 
 
 def test_grid_editor_keys():
@@ -914,23 +916,219 @@ def test_copy_notices_say_only_what_happened():
 def test_round_one_ui_details():
     """The grid's own focus ring is off while editing (the cell outline shows the focus);
     the badge yields its room to the name on a phone while editing; the pending mark is 6 px;
-    the dismiss button sits on the notice's first line."""
+    the dismiss button sits on the notice's first line, its tap area laid over the row, not
+    into it (a 44 px target made the one-line notice 48 px tall on a phone); the formula bar
+    is one line high, so a second line never peeks out of its padding. MUTATION: put the tap
+    area back into the row - red; padding on the bar's text area again - red."""
     viewer, editor = _src(VIEWER), _src(EDITOR)
     assert "!editing && 'focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#217346]'" in viewer
     assert "editing && 'max-md:hidden')}>{badge}</span>" in viewer
     assert "borderTop: `6px solid ${SELECT}`" in viewer
-    assert "touch-target -my-1 flex items-center justify-center self-start" in editor
+    notice = editor[editor.index("{notice.lines.length > 0 && ("):editor.index("const editing: SheetEditing = {")]
+    box = '<span className="relative block h-4 w-4 shrink-0 self-start">'
+    assert box in notice
+    button = notice[notice.index(box):notice.index("</span>", notice.index(box))]
+    assert "touch-target absolute left-1/2 top-1/2 z-10 flex -translate-x-1/2 -translate-y-1/2" in button
+    assert "-my-" not in notice
+    bar = viewer[viewer.index("// The formula bar edits the selected cell"):viewer.index(") : (", viewer.index("// The formula bar edits the selected cell"))]
+    assert 'className="block w-full min-w-0 h-[18px] p-0 bg-white text-[12px] leading-[18px]' in bar
+    assert "py-1" not in bar and "focus-within:ring-1 focus-within:ring-inset" in bar
 
 
 def test_round_one_page_and_editor_wiring():
-    """The file the agent opens shows in front of the code, HTML and image views; the copy's
-    own chip keeps the save's notice; a closed workbook editor draws nothing."""
+    """The file the agent opens shows in front of the code, HTML and image views (a code view
+    with unsaved text stays: test_the_agent_never_closes_a_code_view_over_unsaved_text); the
+    copy's own chip keeps the save's notice; a closed workbook editor draws nothing."""
     src = _src(PAGE)
     ready = src[src.index("else if (data.type === 'document_ready')"):src.index("else if (data.type === 'editor_apply_edit')")]
-    for setter in ("setImageViewerState", "setHtmlViewerState", "setCodeViewerState"):
+    for setter in ("setImageViewerState", "setHtmlViewerState"):
         assert f"{setter}(prev => (prev.isOpen ? {{ ...prev, isOpen: false }} : prev));" in ready, setter
     assert "savedFrom: prev.fileInfo.savedFrom, recalc: prev.fileInfo.recalc ?? null" in src
     doc = _src(DOCEDIT)
     branch = doc[doc.index("if (isSpreadsheetFile(props.filePath || '')) {"):doc.index("<SpreadsheetEditor")]
     assert "if (!props.isOpen) return null;" in branch
     assert "PDF files cannot be edited here." not in doc and doc.count("{tf('pdfNotEditable')}") == 2
+
+
+# ---- round 2: advice a person can follow, no stale refusal, input methods, merges ----------
+
+# The words each language uses for "the next save" in the retry advice of a recalculation
+# that may work the next time.
+_NEXT_SAVE = {"en": "Your next save", "de": "Beim nächsten Speichern", "ja": "次に保存するとき",
+              "ko": "다음에 저장할 때", "th": "การบันทึกครั้งถัดไป", "tr": "Bir sonraki kaydetmede",
+              "zh": "下次保存时"}
+_RETRY_REASONS = ("recalc_unknown", "recalc_busy", "recalc_no_time", "recalc_not_started",
+                  "recalc_no_result", "recalc_unreadable_result")
+
+
+def test_the_recalc_advice_can_be_followed_by_a_clean_editor():
+    """After a save the draft is empty and Save is off (`canSave: dirty && ...`, `save()`
+    returns on an empty draft), so a reason that may pass says the NEXT save calculates
+    again, never "save again", which a clean editor cannot do. MUTATION: put "Save again"
+    back into one catalogue's reason - red."""
+    editor = _src(EDITOR)
+    assert "canSave: dirty && !saving && !loadFailed" in editor
+    assert "if (draftSize(sent) === 0) return;" in editor
+    for loc in LOCALES:
+        sheet = json.loads((MESSAGES / f"{loc}.json").read_bytes())["spreadsheet"]
+        for key in _RETRY_REASONS:
+            assert _NEXT_SAVE[loc] in sheet[key], (loc, key, sheet[key])
+    en = json.loads((MESSAGES / "en.json").read_bytes())["spreadsheet"]
+    de = json.loads((MESSAGES / "de.json").read_bytes())["spreadsheet"]
+    for key in [k for k in en if k.startswith("recalc_")]:
+        assert "save again" not in en[key].lower(), key
+        assert "Speichere" not in de[key], key
+
+
+def test_the_conflict_note_quotes_the_buttons_it_names():
+    """The second line of the conflict banner names the two buttons exactly as they read in
+    each language, and says that Keep mine as a copy leaves the file as it is. MUTATION: the
+    old German "Meine als Kopie behalten" - red."""
+    for loc in LOCALES:
+        cat = json.loads((MESSAGES / f"{loc}.json").read_bytes())
+        note = cat["spreadsheet"]["conflictCellsNote"]
+        for button in ("overwrite", "saveAsCopy"):
+            assert cat["editorFile"][button] in note, (loc, button, note)
+    en = json.loads((MESSAGES / "en.json").read_bytes())["spreadsheet"]["conflictCellsNote"]
+    assert "copy of it, and the file stays as it is" in en
+
+
+def test_round_two_wording():
+    """The refusal of a program link names the character instead of a bare "(|)"; a too
+    complex formula names table columns in brackets; the switched-off calculation leads with
+    where to switch it on; the PDF note says Word and Excel are edited in their own format,
+    not as HTML. MUTATION: the old "(|)" in any catalogue - red; the old PDF note - red."""
+    for loc in LOCALES:
+        cat = json.loads((MESSAGES / f"{loc}.json").read_bytes())
+        sheet, files = cat["spreadsheet"], cat["editorFile"]
+        assert "(|)" not in sheet["refused_dde_link"] and "（|）" not in sheet["refused_dde_link"], loc
+        assert "|" in sheet["refused_dde_link"], loc
+        assert "workbook_recalc" in sheet["recalc_off"], loc
+        assert ".xlsx" in files["pdfEditableFormats"], loc
+    en = json.loads((MESSAGES / "en.json").read_bytes())
+    assert "table columns in square brackets" in en["spreadsheet"]["refused_formula_too_complex"]
+    assert en["editorFile"]["pdfEditableFormats"].startswith("Word (.docx) is edited as a Word document")
+
+
+def test_an_input_method_enter_never_commits():
+    """Safari ends a composition before the confirming Enter's keydown, which then has
+    `isComposing` false and `keyCode` 229: it confirms the conversion and commits nothing,
+    in the cell and on the grid. MUTATION: decide by isComposing alone again - red."""
+    got = _js("""[
+      x.editKeyCommand({key: 'Enter', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false, keyCode: 229}),
+      x.editKeyCommand({key: 'Enter', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false, keyCode: 13}),
+      x.gridKeyCommand({key: 'Enter', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false, keyCode: 229}, true, true),
+      x.gridKeyCommand({key: 'a', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, keyCode: 229}, true, true),
+      x.gridKeyCommand({key: 'Enter', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, keyCode: 13}, true, true),
+    ]""")
+    assert got[0] == {"kind": "none"}
+    assert got[1] == {"kind": "commit", "move": [1, 0], "save": False}
+    assert got[2] == got[3] == {"kind": "none"}
+    assert got[4] == {"kind": "move", "move": [1, 0]}
+    viewer = _src(VIEWER)
+    assert viewer.count("isComposing: e.nativeEvent.isComposing, keyCode: e.nativeEvent.keyCode") == 2
+
+
+_SPLIT_TITLE = {"row": 1, "col": 1, "ref": "A1", "kind": "text", "value": "title", "formula": "",
+                "display": "title", "display_color": "", "align": "", "style": 0, "hyperlink": ""}
+
+
+def test_an_open_edit_survives_only_while_its_cell_is_drawn():
+    """The page-change check is the pure `editSurvives`: the input stays open while the cell
+    it lies over is still drawn on its sheet, not covered, and still writes the same cell.
+    A1:D1 split after frozen column B is drawn as A1 and C1; when the freeze edge moves to A
+    (a narrower dock), C1 is covered by the new B1 piece, so an edit over C1 commits instead
+    of losing its input. MUTATION: drop the covered check - red; keep the open edit without
+    asking editSurvives (the old `if (drawn) return;` removed) - red."""
+    w = _window(frozen_cols=2, merges=[{"min_row": 1, "min_col": 1, "max_row": 1, "max_col": 4}],
+                cells=[_SPLIT_TITLE])
+    got = _js("""(() => {
+      const wide = g.layoutWindow(d);
+      const narrow = g.layoutWindow(d, null, [], {colsPx: 100});
+      const at = (row, col, tr, tc, sheet) => ({row, col, target: {sheetIndex: sheet ?? 0, row: tr, col: tc}});
+      return [
+        [...wide.anchors.keys()].sort(), [...narrow.anchors.keys()].sort(),
+        g.editSurvives(wide, 0, at(1, 3, 1, 1)),
+        g.editSurvives(narrow, 0, at(1, 3, 1, 1)),
+        g.editSurvives(narrow, 0, at(1, 2, 1, 1)),
+        g.editSurvives(wide, 1, at(1, 3, 1, 1)),
+        g.editSurvives(wide, 0, at(3, 3, 3, 3)),
+        g.editSurvives(wide, 0, at(400, 3, 400, 3)),
+        g.editSurvives(wide, 0, at(1, 3, 1, 3)),
+      ];
+    })()""", w)
+    wide, narrow = got[0], got[1]
+    assert "1,3" in wide and "1,3" not in narrow and "1,2" in narrow
+    assert got[2:] == [True, False, True, False, True, False, False]
+    viewer = _src(VIEWER)
+    effect = viewer[viewer.index("// A new page, sheet or reload while a cell is typed into"):viewer.index("const onEditKeyDown = ")]
+    assert "if (editSurvives(layout, window_.index, ed)) return;" in effect
+    assert effect.index("if (editSurvives(") < effect.index("if (!commitEdit()) setEdit(")
+
+
+def test_a_merge_split_at_the_freeze_shows_its_draft_in_every_text_piece():
+    """A1:D1 split after frozen column B shows its text across both pieces, so an unsaved edit
+    of A1 shows in both (each its part of it), with the pending mark on the first; a merge
+    split only by the frozen rows keeps its text in its lead piece. MUTATION: map the draft to
+    the lead piece only - red."""
+    w = _window(frozen_cols=2, merges=[{"min_row": 1, "min_col": 1, "max_row": 1, "max_col": 4}],
+                cells=[_SPLIT_TITLE])
+    rows = _window(frozen_rows=2, merges=[{"min_row": 1, "min_col": 1, "max_row": 4, "max_col": 2}],
+                   cells=[_SPLIT_TITLE])
+    got = _js("""[
+      Object.fromEntries(g.textPieces(g.layoutWindow(d[0]))),
+      Object.fromEntries(g.textPieces(g.layoutWindow(d[1]))),
+    ]""", [w, rows])
+    assert got[0] == {"1,1": ["1,1", "1,3"]}
+    assert got[1] == {"1,1": ["1,1"]}
+    viewer = _src(VIEWER)
+    pending = viewer[viewer.index("const piecesByCell = useMemo("):viewer.index("const editCell = edit && layout")]
+    assert "(piecesByCell.get(cellKey) ?? [cellKey]).forEach((drawn, i) => {" in pending
+    assert "map.set(col, { text, align, mark: i === 0 });" in pending
+    assert "{draft?.mark && (" in viewer and "draft?.mark && pendingLabel" in viewer
+
+
+def test_a_refusal_goes_once_its_row_changes():
+    """A refusal is about the row the refused save sent: it stays while that row holds the
+    same cells, goes once the person changes it (typing, Undo, Redo), and a refusal of a row
+    changed while the save was out is not shown. MUTATION: refusedRowUnchanged always true -
+    red; forget the check after Undo/Redo - red."""
+    got = _js("""(() => {
+      const c = (row, col, text) => ({sheetIndex: 0, sheetName: 'S', row, col});
+      const put = (dr, row, col, text) => x.draftAfterCommit(dr, c(row, col), x.parseCellInput(text, 'en'), {kind: 'empty'}).draft;
+      const sent = put(put(x.EMPTY_DRAFT, 4, 3, '=WEBSERVICE("x")'), 7, 2, '5');
+      return [
+        x.refusedRowUnchanged(sent, sent, 'S', 4),
+        x.refusedRowUnchanged(put(sent, 4, 3, '=1+1'), sent, 'S', 4),
+        x.refusedRowUnchanged(put(sent, 4, 5, 'more'), sent, 'S', 4),
+        x.refusedRowUnchanged(put(sent, 7, 2, '6'), sent, 'S', 4),
+        x.refusedRowUnchanged(x.EMPTY_DRAFT, sent, 'S', 4),
+        x.refusedRowUnchanged(sent, sent, 'Other', 4),
+      ];
+    })()""")
+    assert got == [True, False, False, True, False, True]
+    editor = _src(EDITOR)
+    commit = editor[editor.index("const onCommit = useCallback("):editor.index("const stepHistory = useCallback(")]
+    step = editor[editor.index("const stepHistory = useCallback("):editor.index("const onLoaded = useCallback(")]
+    assert "dropStaleRefusal(next.draft);" in commit and "dropStaleRefusal(step.value);" in step
+    save = editor[editor.index("const save = useCallback("):editor.index("const reload = useCallback(")]
+    assert save.index("if (!refusedRowUnchanged(stateRef.current.draft, sent, op.sheet, row)) {") \
+        < save.index("refusedRef.current = { sent, sheet: op.sheet, row };") < save.index("setSaveError(t(message.key, message.values));")
+
+
+def test_the_agent_never_closes_a_code_view_over_unsaved_text():
+    """The Code Viewer holds its unsaved text only while it is mounted; it tells the page
+    whether it has any (`onDirtyChange`, on mount too), and the agent opening a document
+    leaves such a view open in front of the editor. MUTATION: close it whatever it holds -
+    red."""
+    viewer = _src(ROOT / "web" / "components" / "CodeViewer.tsx")
+    assert "onDirtyChange?: (dirty: boolean) => void;" in viewer
+    assert "useEffect(() => { onDirtyChangeRef.current?.(isDirty); }, [isDirty]);" in viewer
+    src = _src(PAGE)
+    ready = src[src.index("else if (data.type === 'document_ready')"):src.index("else if (data.type === 'editor_apply_edit')")]
+    assert "setCodeViewerState(prev => (prev.isOpen && !prev.dirty ? { ...prev, isOpen: false } : prev));" in ready
+    assert "setCodeViewerState(prev => (prev.isOpen ? { ...prev, isOpen: false } : prev));" not in ready
+    dock = src[src.index("<CodeViewer\n"):]
+    dock = dock[:dock.index("/>")]
+    assert "onDirtyChange={(dirty) => setCodeViewerState(prev => (prev.dirty === dirty ? prev : { ...prev, dirty }))}" in dock
+    assert "onClose={() => setCodeViewerState(prev => ({ ...prev, isOpen: false, dirty: false }))}" in dock

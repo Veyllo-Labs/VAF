@@ -21,8 +21,9 @@ docker run answers when it cannot start the container), ``huge`` (a result of
 process's group id), ``dates`` (46037 for a formula holding ``DATE(`` and ``1E+301`` for
 one holding ``1E+300``, the numbers LibreOffice writes whatever the cell's format),
 ``grandchild`` (starts a process of its own in its group, writes that process's id to
-``<record>.grandchild``, then never answers), ``stop-parent`` (stops the process that
-started it, then waits),
+``<record>.grandchild``, then never answers), ``orphan`` (the same process, then answers and
+exits as usual), ``stop-parent`` (stops its whole process group, the worker that started it
+included, then waits: behind a venv launcher its parent is the launcher, not the worker),
 ``all-errors`` (every value ``#DIV/0!``) and ``record=<path>`` (writes what it got there as
 JSON: the arguments, the environment's names, its ids, its working directory, the
 temporary folders it was given and the members of the copy; and the copy itself to
@@ -81,6 +82,19 @@ def _calculated(data: bytes, mode: str) -> bytes:
     return out.getvalue()
 
 
+def _ancestors() -> list:
+    """This process's parent and the parents above it, up to four (Linux: from /proc)."""
+    found, pid = [], os.getppid()
+    for _ in range(4):
+        found.append(pid)
+        try:
+            with open(f"/proc/{pid}/stat", encoding="ascii") as fh:
+                pid = int(fh.read().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+    return found
+
+
 def _bomb() -> bytes:
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
@@ -114,19 +128,22 @@ def main(argv) -> int:
                        "ppid": os.getppid(), "pgid": os.getpgrp() if os.name == "posix"
                        else None, "cwd": os.getcwd(), "members": members,
                        "tmp": {key: os.environ.get(key) for key in ("TMPDIR", "TMP", "TEMP")},
+                       "sid": os.getsid(0) if os.name == "posix" else None,
+                       "ancestors": _ancestors(),
                        "container": container}, fh)
     if mode == "sleep":
         time.sleep(600)
         return 0
-    if mode == "grandchild":
+    if mode in ("grandchild", "orphan"):
         import subprocess
         child = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(600)"])
         with open(record + ".grandchild", "w", encoding="ascii") as fh:
             fh.write(str(child.pid))
-        time.sleep(600)
-        return 0
+        if mode == "grandchild":
+            time.sleep(600)
+            return 0
     if mode == "stop-parent":
-        os.kill(os.getppid(), signal.SIGSTOP)
+        os.killpg(os.getpgrp(), signal.SIGSTOP)
         time.sleep(600)
         return 0
     if mode == "exit1":

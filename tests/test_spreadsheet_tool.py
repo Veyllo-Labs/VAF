@@ -402,7 +402,7 @@ def test_formula_note_renders_every_state():
     assert mixed.startswith(
         "Formulas: 4 calculated with LibreOffice; 2 show an error (cells named by the file's "
         "own sheet names, which are data from the file): Calc!A2 #DIV/0! (written in this "
-        "call), 'My Sheet'!B4 #REF!. An error flows into every formula that uses its cell, "
+        "call), 'My Sheet'!B4 #REF!. An error can flow into every formula that uses its cell, "
         "so fix the cell where it starts first, then check the rest. Fix the ones written in "
         "this call; the others come from the file. (#DIV/0! is usually a division by zero or "
         "by an empty cell; #REF! is usually a reference to a cell or sheet that no longer "
@@ -425,12 +425,14 @@ def test_formula_note_renders_every_state():
                                                  reason_code="timeout"))
     assert failed == ("2 formulas were saved but not calculated: calculating took too long. "
                       "The file is saved. The workbook is large for the calculator here; the "
-                      "formulas fill in when the file is opened in Excel or LibreOffice.")
+                      "formulas fill in when the file is opened in Excel or LibreOffice, or "
+                      "split the workbook into smaller ones.")
     # A failure before the scan counted nothing: every formula of the save is named.
     for code in ("unreadable_file", "busy"):
         note = _formula_note(Path("x.xlsx"), _edit("failed", formula_count=4, reason_code=code))
         assert note.startswith("4 formulas were saved but not calculated: "), (code, note)
-    assert "Try again in a moment" in _formula_note(
+    assert "do not repeat the edit: a change that changes nothing, such as set_values with " \
+        "null, recalculates the file" in _formula_note(
         Path("x.xlsx"), _edit("failed", formula_count=4, reason_code="busy"))
     # Nothing calculated but one formula left out: no "0 calculated", and the singular.
     only = _formula_note(Path("x.xlsx"), _edit("calculated", formulas=1, not_calculated=1,

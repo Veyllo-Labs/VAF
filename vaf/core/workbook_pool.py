@@ -28,9 +28,9 @@ What runs where:
   request of its own the same way. A recalculation's LibreOffice (or the docker client that
   runs it) is the worker's child: the worker's kill ends it, and a container run whose
   worker never answered is removed from here (``docker rm -f``; the time limit inside the
-  container is the bound). The admission counts the worker, not that child, whose peak
-  (457 MB measured on the host, the container under its own ``--memory``) stays below the
-  cap the admission reserves. ``stream`` is a `WorkbookStream` whose rows come from
+  container is the bound). The admission counts the worker, not that child (457 MB
+  measured on the host, the container under its own ``--memory``): at most two such
+  children run at once per process (`workbook_recalc.soffice_slot`). ``stream`` is a `WorkbookStream` whose rows come from
   the worker in batches. ``read`` and ``edit`` return a live openpyxl workbook, which cannot cross a
   process boundary: the worker makes the very load first under the limits (same code, same
   bytes, same arguments, measured the same to within 1 %), and only once it survived is
@@ -100,10 +100,9 @@ from typing import Callable, Optional
 
 from vaf.core import memory_admission
 from vaf.core.office_package import OfficeFileUnreadable
-from vaf.core.workbook_worker import (_ENV_KEYS, FRAME_MAX, IDLE_EXIT,  # noqa: F401
-                                      MODEL_FRAME_MAX, ROWS_PER_FRAME, ProtocolError,
-                                      ReaderGone, allowlist_env, decode_value, parse_message,
-                                      read_frame, write_frame)
+from vaf.core.workbook_worker import (FRAME_MAX, IDLE_EXIT, MODEL_FRAME_MAX, ROWS_PER_FRAME,
+                                      ProtocolError, ReaderGone, allowlist_env, decode_value,
+                                      parse_message, read_frame, write_frame)
 
 __all__ = ["DEFAULT_MIN_FREE_MB", "DEFAULT_WORKERS", "DEFAULT_WORKER_MEMORY_MB",
            "DEFAULT_WORKER_TIMEOUT_S", "ReaderUnavailable", "WORKBOOK_WAIT_S", "WorkbookStream",

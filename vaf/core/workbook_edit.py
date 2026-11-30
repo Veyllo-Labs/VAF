@@ -2110,8 +2110,8 @@ def edit_workbook(path, operations, *, readback_chars: int = READBACK_DEFAULT_CH
     operation touched rows. ``queue_key`` is the person the edit waits for in the
     ``workbook`` queue.
 
-    ``recalculate`` (default True) fills the value of every formula after the save, in the
-    same worker request (`vaf.recalculate_workbook`'s body, by the setting
+    ``recalculate`` (default True) fills the values LibreOffice can calculate here after the
+    save, in the same worker request (`vaf.recalculate_workbook`'s body, by the setting
     ``workbook_recalc``); ``recalc`` reports it, and a failed recalculation never fails the
     edit.
 

@@ -214,7 +214,7 @@ def test_the_worker_starts_isolated(tmp_path, monkeypatch):
     vaf.open_workbook(_write(tmp_path, _small()), mode="read")
     ((args, kwargs),) = seen
     assert args[:3] == [sys.executable, "-I", "-c"]
-    assert set(kwargs["env"]) <= set(workbook_pool._ENV_KEYS + (
+    assert set(kwargs["env"]) <= set(workbook_worker._ENV_KEYS + (
         "SYSTEMROOT", "SystemRoot", "SYSTEMDRIVE", "SystemDrive", "WINDIR", "PATHEXT",
         "OPENPYXL_LXML", "OPENPYXL_DEFUSEDXML"))
     assert kwargs["env"]["OPENPYXL_DEFUSEDXML"] == str(openpyxl.xml.DEFUSEDXML)

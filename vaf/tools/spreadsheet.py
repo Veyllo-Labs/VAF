@@ -57,22 +57,27 @@ _ERROR_HINTS = {
 }
 # The next step a failed calculation leaves, by its reason code.
 _FAILED_NEXT = {
-    "busy": "Try again in a moment for the values.",
+    "busy": ("For the values, do not repeat the edit: a change that changes nothing, such as "
+             "set_values with null, recalculates the file in a moment."),
     "timeout": ("The workbook is large for the calculator here; the formulas fill in when the "
-                "file is opened in Excel or LibreOffice."),
+                "file is opened in Excel or LibreOffice, or split the workbook into smaller "
+                "ones."),
     "no_time": ("The edit used the request's time; a smaller edit leaves time for the "
                 "calculation, and the formulas fill in when the file is opened in Excel or "
                 "LibreOffice."),
     "too_large": ("The values would pass the file's size limit; the formulas fill in when the "
-                  "file is opened in Excel or LibreOffice."),
+                  "file is opened in Excel or LibreOffice, or split the workbook into smaller "
+                  "ones."),
 }
 _FILE_NAMES = "(cells named by the file's own sheet names, which are data from the file)"
 _WHY_ONE = ("It refers to another workbook or a pivot table, reads the computer it runs on, "
-            "would fetch or run something, uses such a formula, or gave a value this file "
-            "cannot store; Excel calculates it on opening.")
+            "would fetch or run something, depends on a cell like that, or gave a value this "
+            "file cannot store. It shows empty until the file is opened in Excel, which "
+            "calculates it.")
 _WHY_MANY = ("They refer to another workbook or a pivot table, read the computer they run on, "
-             "would fetch or run something, use such a formula, or gave a value this file "
-             "cannot store; Excel calculates them on opening.")
+             "would fetch or run something, depend on a cell like that, or gave a value this "
+             "file cannot store. They show empty until the file is opened in Excel, which "
+             "calculates them.")
 
 
 def _named(refs: list, total: int) -> str:
@@ -124,9 +129,9 @@ def _formula_note(dest: Path, edit) -> str:
                 if e.code in _ERROR_HINTS and e.code not in codes:
                     codes.append(e.code)
             hints = "; ".join(f"{code} is usually {_ERROR_HINTS[code]}" for code in codes)
-            parts.append(f"{head}; {what} {_FILE_NAMES}: {listed}. An error flows into every "
-                         "formula that uses its cell, so fix the cell where it starts first, "
-                         f"then check the rest. {advice}"
+            parts.append(f"{head}; {what} {_FILE_NAMES}: {listed}. An error can flow into "
+                         "every formula that uses its cell, so fix the cell where it starts "
+                         f"first, then check the rest. {advice}"
                          + (f" ({hints}.)" if hints else ""))
         elif recalc.calculated:
             parts.append(head + ", no errors.")

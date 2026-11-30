@@ -17,17 +17,23 @@ its save fill those values:
 2. A formula that refers to another workbook, a pivot table (``GETPIVOTDATA``), reads the
    machine it runs on (``CELL``, ``INFO``), or would fetch or run something
    (`workbook_edit.REFUSED_FUNCTIONS`) is not calculated here: it is removed from the copy
-   LibreOffice gets (the person's file keeps it), and so is a defined name holding one.
+   LibreOffice gets (the person's file keeps it), and so is a defined name holding one and
+   a cell with a second ``f`` (this scan judges the first, LibreOffice computes the last).
    Every formula that may depend on one gets no value either: its references are read
    with the tokenizer, and one it cannot pin to cells (a name, ``INDIRECT``, ``OFFSET``, a
-   3D or structured reference) counts as dependent.
-3. LibreOffice gets a copy built from the relationships, never from member names: from the
-   package's root, only relationships of the types `_SENT_TYPES` names (the workbook,
-   worksheets, styles, shared strings, theme, tables, document properties) whose target is
-   inside the package are followed, every relationships part sent is rewritten to hold
-   only those, and only the parts reached go in. Macros, embeddings, controls, media,
-   drawings, charts, comments, external links, pivot parts and custom XML never reach it,
-   whatever their names. Measured: the dropped relationships change no value.
+   3D or structured reference, an unknown sheet, a call of a removed name) counts as
+   dependent; a removed array formula leaves its whole range empty.
+3. LibreOffice gets a copy built from the plan through a fixed graph of roles
+   (`calculator_copy`), never from member names or a relationship's claimed type alone:
+   the root reaches the workbook and its properties, the workbook exactly the worksheets
+   the scan judged (and styles, shared strings and theme under ids nothing else names), a
+   worksheet its tables, and nothing reaches further. Every relationships part sent is
+   rewritten to hold only that, a worksheet keeps only the elements its values need
+   (`_SHEET_CHILDREN`), a table loses its column formulas, and a relationships part with
+   one Id twice is refused. Macros, embeddings, controls, media, drawings, charts,
+   comments, external links, pivot parts and custom XML never reach it, whatever their
+   names, and the only formulas that do are the cells' and the defined names'. Measured:
+   every formula cell of a rich fixture computes as LibreOffice computes the whole file.
 4. ``soffice --headless --convert-to xlsx`` runs in a throwaway container of the document
    service's image (``RECALC_IMAGE``, no network, its own memory cap, read-only, every
    capability dropped) or, without Docker, as a LibreOffice installed on this computer
@@ -169,11 +175,6 @@ _XLSX_FILTER = "xlsx:Calc MS Excel 2007 XML"
 _DOCKER_ENV = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "DOCKER_HOST",
                "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY")
 
-# The relationship types the copy follows, by the last segment of the type's URI (the
-# transitional and the strict namespaces end alike).
-_SENT_TYPES = frozenset({"officeDocument", "worksheet", "styles", "sharedStrings", "theme",
-                         "table", "core-properties", "extended-properties",
-                         "custom-properties"})
 _RELS_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 _REF = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,6})")
 # A cell as the report names it: a sheet as `_quote_sheet` writes it, then an A1 ref.
@@ -384,20 +385,29 @@ def recalc_request(recalculate: bool = True) -> dict:
 
 
 @contextlib.contextmanager
-def recalc_slot(recalculator: dict):
-    """One of `RECALC_CHILDREN` turns for a request with a calculator, held while the request
-    runs. Without a turn within `RECALC_WAIT_S` the request still runs, saving without the
-    pass (``failed``, ``busy``)."""
-    if "lane" not in recalculator:
-        yield recalculator
-        return
-    got = _slots.acquire(timeout=RECALC_WAIT_S)
+def soffice_slot(wait_s: Optional[float] = None):
+    """One of `RECALC_CHILDREN` turns for a LibreOffice child of this process, the
+    recalculation's and the document preview's alike: True when one was got within
+    ``wait_s`` (`RECALC_WAIT_S` by default), False when not; held for the block."""
+    got = _slots.acquire(timeout=RECALC_WAIT_S if wait_s is None else wait_s)
     try:
-        yield recalculator if got else {"state": "failed", "reason": "busy",
-                                        "engine": recalculator["lane"]}
+        yield got
     finally:
         if got:
             _slots.release()
+
+
+@contextlib.contextmanager
+def recalc_slot(recalculator: dict):
+    """A `soffice_slot` turn for a request with a calculator, held while the request runs.
+    Without a turn the request still runs, saving without the pass (``failed``,
+    ``busy``)."""
+    if "lane" not in recalculator:
+        yield recalculator
+        return
+    with soffice_slot() as got:
+        yield recalculator if got else {"state": "failed", "reason": "busy",
+                                        "engine": recalculator["lane"]}
 
 
 def remove_container(recalculator) -> None:
@@ -415,18 +425,75 @@ def remove_container(recalculator) -> None:
 
 # ---- LibreOffice on this computer ------------------------------------------------------------
 
-def _kill(proc, in_worker: bool) -> None:
-    """End the child: in the worker the child itself (the worker ends its group after
-    answering), in this process its own session."""
-    if proc.poll() is not None:
+def _popen_kwargs(in_worker: bool) -> dict:
+    if os.name == "nt":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+    return {} if in_worker else {"start_new_session": True}
+
+
+def _use_job(in_worker: bool) -> bool:
+    """Windows outside a worker: the child and what it starts go into a job of their own
+    (inside a worker the worker's job holds them)."""
+    return os.name == "nt" and not in_worker
+
+
+def _job_for(proc, in_worker: bool):
+    """A kill-on-close job holding ``proc`` and everything it starts from now on, or None.
+    NAMED BOUNDARY: the child runs for the moment between its start and the assignment
+    outside the job; a process it started in that moment is not held."""
+    if not _use_job(in_worker):
+        return None
+    from vaf.core import win_job
+    try:
+        job = win_job.create_job(kill_on_close=True)
+        if job and win_job.assign(job, proc):
+            return job
+        if job:
+            win_job.close(job)
+    except Exception:
+        pass
+    return None
+
+
+def _wait_unreaped(proc, timeout_s: float) -> bool:
+    """Whether ``proc`` exited within ``timeout_s``. On POSIX it is left unreaped (a zombie)
+    while it is waited for, so its id still names its process group for the group kill
+    after it, never a process that got the id since."""
+    if os.name != "posix" or not hasattr(os, "waitid"):
+        try:
+            proc.wait(timeout=max(0.0, timeout_s))
+            return True
+        except subprocess.TimeoutExpired:
+            return False
+    end = time.monotonic() + max(0.0, timeout_s)
+    while True:
+        try:
+            if os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+                return True
+        except ChildProcessError:
+            return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.02)
+
+
+def _signal(proc, in_worker: bool, job=None) -> None:
+    """Kill the child and what it started, without reaping it: its job on Windows outside a
+    worker; its own process group on POSIX outside a worker (its id is reserved while it is
+    unreaped); in a worker the child itself, and the worker ends its group once it has
+    answered (`_LEFT_RUNNING`)."""
+    if job is not None:
+        from vaf.core import win_job
+        win_job.terminate(job, 1)
         return
     if os.name == "posix" and not in_worker:
-        import signal
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-            return
-        except (ProcessLookupError, PermissionError):
-            pass
+        if proc.returncode is None:
+            import signal
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        return
     try:
         proc.kill()
     except OSError:
@@ -435,14 +502,23 @@ def _kill(proc, in_worker: bool) -> None:
         _LEFT_RUNNING[0] = True
 
 
-def _popen_kwargs(in_worker: bool) -> dict:
-    if os.name == "nt":
-        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
-    return {} if in_worker else {"start_new_session": True}
+def _finish(proc, in_worker: bool, job=None, killed: bool = False) -> None:
+    """End the child for good and reap it. Killed, it goes with all it started; ended by
+    itself outside a worker on POSIX, what it left in its group goes too (the group kill
+    runs before the reap)."""
+    if killed or (os.name == "posix" and not in_worker):
+        _signal(proc, in_worker, job)
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+    if job is not None:
+        from vaf.core import win_job
+        win_job.close(job)
 
 
 def run_soffice(program: list, source: bytes, *, convert_to: str, suffix: str,
-                timeout_s: float, max_bytes: int, env: dict,
+                timeout_s: float, max_bytes: int, env: Optional[dict] = None,
                 in_worker: bool = False) -> tuple:
     """A LibreOffice installed on this computer (``program``: its argv up to the arguments
     given here) converting ``source``: (the result, "") or (b"", a reason code of
@@ -452,19 +528,24 @@ def run_soffice(program: list, source: bytes, *, convert_to: str, suffix: str,
     Everything lies in a private folder (owner-only, removed after): the input, the output,
     a fresh profile (``-env:UserInstallation``; never the person's own, whose link or macro
     settings would apply) and the child's temporary files (``TMPDIR``, ``TMP``, ``TEMP``:
-    a killed LibreOffice leaves its ``lu*.tmp`` folders there, measured). ``env`` is the
-    allowlist (`_child_env`). In the worker the child is in the worker's process group,
-    under its limits; elsewhere it leads a session of its own, and a timeout ends that
-    whole group. NAMED BOUNDARY: the process has this account's file and network access;
-    the container lane is the sandbox. Its output text is never read."""
+    a killed LibreOffice leaves its ``lu*.tmp`` folders there, measured). ``env`` adds to
+    the environment allowlist (`workbook_worker.allowlist_env`, the default alone). In the
+    worker the child is in the worker's process group, under its limits. Outside a worker
+    it leads a session of its own on POSIX, and its whole group is ended on a timeout and
+    after it ends (its id stays reserved until then); on Windows it runs in a kill-on-close
+    job, ended on a timeout. NAMED BOUNDARY: the process has this account's file and network
+    access; the container lane is the sandbox. Its output text is never read."""
     import shutil
     from pathlib import Path
+
+    from vaf.core.workbook_worker import allowlist_env
     try:
         folder = Path(tempfile.mkdtemp(prefix="vaf-soffice-",
                                        dir=os.getcwd() if in_worker else None))
     except OSError:
         return b"", "not_started"
-    proc = None
+    proc = job = None
+    done = False
     try:
         scratch, result, profile = folder / "tmp", folder / "out", folder / "profile"
         given = folder / ("in" + suffix)
@@ -473,10 +554,9 @@ def run_soffice(program: list, source: bytes, *, convert_to: str, suffix: str,
             given.write_bytes(source)
         except OSError:
             return b"", "not_started"
-        from vaf.core.workbook_worker import allowlist_env
         # The allowlist first (it holds the keys Windows needs to start a process), then
         # the caller's own.
-        child_env = {**allowlist_env(), **env}
+        child_env = {**allowlist_env(), **(env or {})}
         for key in ("TMPDIR", "TMP", "TEMP"):
             child_env[key] = str(scratch)
         argv = list(program) + ["-env:UserInstallation=" + profile.as_uri(), "--headless",
@@ -488,10 +568,11 @@ def run_soffice(program: list, source: bytes, *, convert_to: str, suffix: str,
                                     close_fds=True, **_popen_kwargs(in_worker))
         except OSError:
             return b"", "not_started"
-        try:
-            proc.wait(timeout=timeout_s)
-        except subprocess.TimeoutExpired:
-            _kill(proc, in_worker)
+        job = _job_for(proc, in_worker)
+        exited = _wait_unreaped(proc, timeout_s)
+        _finish(proc, in_worker, job, killed=not exited)
+        done = True
+        if not exited:
             return b"", "timeout"
         made = result / ("in." + convert_to.split(":", 1)[0])
         try:
@@ -507,12 +588,8 @@ def run_soffice(program: list, source: bytes, *, convert_to: str, suffix: str,
             return b"", "too_large"
         return out, ""
     finally:
-        if proc is not None:
-            _kill(proc, in_worker)
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                pass
+        if proc is not None and not done:
+            _finish(proc, in_worker, job, killed=True)
         shutil.rmtree(folder, ignore_errors=True)
 
 
@@ -580,7 +657,10 @@ def report_ok(report) -> bool:
         return engine != "" and reason == "" and report["pending"] == 0
     if state == "no_formulas":
         return engine != "" and reason == "" and report["formulas"] == 0
-    # failed: nothing was written, so nothing calculated and no error listed.
+    # failed: nothing was written, so nothing calculated and no error listed; a failure
+    # before the scan (busy, an unreadable part) counted nothing at all.
+    if reason in ("busy", "unreadable_file") and report["formulas"] != 0:
+        return False
     return (engine != "" and reason not in ("", "off", "skipped", *_UNAVAILABLE.values())
             and report["calculated"] == 0 and not errors and report["errors_more"] == 0)
 
@@ -607,11 +687,16 @@ def _empty_report(state: str, engine: str = "", reason: str = "") -> dict:
 
 # ---- the worker side: the scan ---------------------------------------------------------------
 
+# The relationships namespace, transitional and strict: an r:id is read in it only.
+_REL_NAMESPACES = ("http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+                   "http://purl.oclc.org/ooxml/officeDocument/relationships")
+
+
 class _Cell:
     """One formula cell of a worksheet part, as byte positions in the part."""
 
     __slots__ = ("start", "tag_end", "end", "prefix", "ref", "depth", "f_start",
-                 "f_tag_end", "f_end", "f_text", "f_attrs", "f_seen", "v_start",
+                 "f_tag_end", "f_end", "f_text", "f_attrs", "f_seen", "f_twice", "v_start",
                  "v_tag_end", "v_end", "v_text")
 
     def __init__(self, start: int, name: str, attrs: dict, depth: int):
@@ -624,6 +709,7 @@ class _Cell:
         self.f_text: list = []
         self.f_attrs: dict = {}
         self.f_seen = False
+        self.f_twice = False
         self.v_start = self.v_tag_end = self.v_end = None
         self.v_text: Optional[list] = None
 
@@ -633,7 +719,8 @@ class _Scan:
     positions of its start tag, its ``f``, its ``v`` and its end. Every event reports where
     it starts (`CurrentByteIndex`); a start tag ends where the next event starts, an
     element's end tag where the event after it starts, and an empty element's end is
-    reported after its tag."""
+    reported after its tag. A cell with a second ``f`` is marked (``f_twice``): this scan
+    judges the first, LibreOffice computes the last."""
 
     def __init__(self, xml: bytes, on_cell):
         self.xml = xml
@@ -697,7 +784,10 @@ class _Scan:
         self.inside = None
         if depth != cell.depth + 1:
             return
-        if local == "f" and not cell.f_seen:
+        if local == "f":
+            if cell.f_seen:
+                cell.f_twice = True
+                return
             cell.f_seen, cell.f_start, cell.f_attrs, self.inside = True, index, attrs, "f"
             self.pending.append((cell, "f_tag_end"))
         elif local == "v" and cell.v_start is None:
@@ -738,9 +828,74 @@ class _Scan:
                 self.on_cell(cell)
 
 
+class _Spans:
+    """The byte spans of the elements ``want(depth, local)`` selects (the outermost ones),
+    each with its local name and whether it or anything inside it carries an attribute in
+    the relationships namespace. Read with namespace processing, so a prefix cannot hide
+    that namespace."""
+
+    def __init__(self, xml: bytes, want):
+        self.xml = xml
+        self.want = want
+        self.depth = 0
+        self.open = None
+        self.found: list = []
+        self.pending: list = []
+        parser = expat.ParserCreate(namespace_separator=" ")
+        parser.StartElementHandler = self.start
+        parser.EndElementHandler = self.end
+        parser.DefaultHandlerExpand = self.other
+        parser.CharacterDataHandler = self.other
+        parser.StartDoctypeDeclHandler = _Scan.refuse
+        parser.EntityDeclHandler = _Scan.refuse
+        self.parser = parser
+
+    def run(self) -> list:
+        try:
+            self.parser.Parse(self.xml, True)
+        except expat.ExpatError as e:
+            raise OfficeFileUnreadable("not a valid Excel file") from e
+        self.at(len(self.xml))
+        return [tuple(span[:5]) for span in self.found]
+
+    def at(self, index: int) -> None:
+        for span, slot in self.pending:
+            span[slot] = index
+        self.pending.clear()
+
+    def other(self, _data) -> None:
+        self.at(self.parser.CurrentByteIndex)
+
+    def start(self, name, attrs) -> None:
+        index = self.parser.CurrentByteIndex
+        self.at(index)
+        self.depth += 1
+        local = name.rpartition(" ")[2]
+        if self.open is None and self.want(self.depth, local):
+            # [local, start, end, carries a relationship id, depth, start tag's end]
+            self.open = [local, index, None, False, self.depth, None]
+            self.pending.append((self.open, 5))
+        if self.open is not None and any(key.startswith(_REL_NAMESPACES) for key in attrs):
+            self.open[3] = True
+
+    def end(self, _name) -> None:
+        index = self.parser.CurrentByteIndex
+        self.at(index)
+        span = self.open
+        if span is not None and span[4] == self.depth:
+            # Empty when its own start tag is: an element's last child can end in "/>" too.
+            if span[5] is not None and self.xml[span[1]:span[5]].endswith(b"/>"):
+                span[2] = index
+            else:
+                self.pending.append((span, 2))
+            self.found.append(span)
+            self.open = None
+        self.depth -= 1
+
+
 class _Names:
-    """The ``definedName`` elements of a workbook part, with their byte spans and text, read
-    as `_Scan` reads a sheet."""
+    """The ``definedName`` elements of a workbook part: byte span, text, name and the
+    ``localSheetId`` that scopes it, read as `_Scan` reads a sheet."""
 
     def __init__(self, xml: bytes):
         self.xml = xml
@@ -762,7 +917,8 @@ class _Names:
         except expat.ExpatError as e:
             raise OfficeFileUnreadable("not a valid Excel file") from e
         self.at(len(self.xml))
-        return [(span[0], span[1], "".join(text)) for span, text in self.found]
+        return [(span[0], span[1], "".join(text), attrs.get("name") or "",
+                 attrs.get("localSheetId")) for span, text, attrs in self.found]
 
     def at(self, index: int) -> None:
         for span in self.pending:
@@ -777,17 +933,17 @@ class _Names:
         if self.current is not None:
             self.current[1].append(data)
 
-    def start(self, name, _attrs) -> None:
+    def start(self, name, attrs) -> None:
         index = self.parser.CurrentByteIndex
         self.at(index)
         if name.rpartition(":")[2] == "definedName" and self.current is None:
-            self.current = ([index, None], [])
+            self.current = ([index, None], [], attrs)
 
     def end(self, name) -> None:
         index = self.parser.CurrentByteIndex
         self.at(index)
         if name.rpartition(":")[2] == "definedName" and self.current is not None:
-            span, text = self.current
+            span, text, _attrs = self.current
             if self.xml[span[0]:index].rstrip().endswith(b"/>") and not text:
                 span[1] = index
             else:
@@ -797,8 +953,10 @@ class _Names:
 
 
 def _rels_of(zf: zipfile.ZipFile, names, part: str) -> list:
-    """The relationships of ``part`` as dicts: ``type``, ``id``, ``target`` (as written),
-    ``external`` and ``path`` (the target part, resolved against the part's folder)."""
+    """The relationships of ``part`` as dicts: ``type``, ``role`` (the last segment of the
+    type), ``id``, ``target`` (as written), ``external`` and ``path`` (the target part,
+    resolved against the part's folder). A relationships part that holds one Id twice is
+    refused: readers disagree on which one wins."""
     folder, base = posixpath.split(part)
     rels = posixpath.join(folder, "_rels", base + ".rels")
     if rels not in names:
@@ -813,11 +971,15 @@ def _rels_of(zf: zipfile.ZipFile, names, part: str) -> list:
             path = target.lstrip("/")
         else:
             path = posixpath.normpath(posixpath.join(folder, target))
-        found.append({"type": attrs.get("Type") or "", "id": attrs.get("Id") or "",
-                      "target": target, "path": path,
-                      "external": attrs.get("TargetMode") == "External"})
+        kind = attrs.get("Type") or ""
+        found.append({"type": kind, "role": kind.rsplit("/", 1)[-1],
+                      "id": attrs.get("Id") or "", "target": target, "path": path,
+                      "external": (attrs.get("TargetMode") or "").lower() == "external"})
 
     _parse_small(zf.read(rels), start)
+    ids = [rel["id"] for rel in found]
+    if len(set(ids)) != len(ids):
+        raise OfficeFileUnreadable("not a valid Excel file")
     return found
 
 
@@ -826,8 +988,9 @@ def _rels_path(part: str) -> str:
     return posixpath.join(folder, "_rels", base + ".rels")
 
 
-def _parse_small(xml: bytes, start) -> None:
-    parser = expat.ParserCreate()
+def _parse_small(xml: bytes, start, namespaces: bool = False) -> None:
+    parser = expat.ParserCreate(namespace_separator=" ") if namespaces \
+        else expat.ParserCreate()
     parser.StartElementHandler = start
     parser.StartDoctypeDeclHandler = _Scan.refuse
     parser.EntityDeclHandler = _Scan.refuse
@@ -839,34 +1002,41 @@ def _parse_small(xml: bytes, start) -> None:
 
 def _workbook_part(zf: zipfile.ZipFile, names) -> Optional[str]:
     for rel in _rels_of(zf, names, ""):
-        if rel["type"].endswith(_OFFICE_DOCUMENT_REL) and not rel["external"] \
-                and rel["path"] in names:
+        if rel["role"] == "officeDocument" and not rel["external"] and rel["path"] in names:
             return rel["path"]
-    return "xl/workbook.xml" if "xl/workbook.xml" in names else None
+    return None
 
 
 def _sheets(zf: zipfile.ZipFile, names, workbook: Optional[str]) -> tuple:
-    """([(sheet name, worksheet part)] in workbook order, whether the workbook counts dates
-    from 1904)."""
+    """([(sheet name, worksheet part, relationship id, position among the workbook's
+    sheets)] for the sheets a worksheet relationship resolves, in workbook order; every id
+    the workbook part names in the relationships namespace; whether it counts dates from
+    1904). The id is read in the relationships namespace only, whatever its prefix."""
     if workbook is None:
-        return [], False
+        return [], set(), False
     targets = {rel["id"]: rel["path"] for rel in _rels_of(zf, names, workbook)
-               if rel["type"].endswith(_WORKSHEET_REL) and not rel["external"]}
-    sheets, flags = [], {"1904": False}
+               if rel["role"] == "worksheet" and not rel["external"]}
+    sheets, used, flags = [], set(), {"1904": False, "position": 0}
 
     def start(name, attrs):
-        local = name.rpartition(":")[2]
+        local = name.rpartition(" ")[2]
+        for key, value in attrs.items():
+            if key.startswith(_REL_NAMESPACES):
+                used.add(value)
         if local == "workbookPr":
             flags["1904"] = str(attrs.get("date1904", "")).strip().lower() in ("1", "true")
         elif local == "sheet":
+            position = flags["position"]
+            flags["position"] += 1
             rid = next((value for key, value in attrs.items()
-                        if ":" in key and key.rpartition(":")[2] == "id"), None)
+                        if key.startswith(_REL_NAMESPACES)
+                        and key.rpartition(" ")[2] == "id"), None)
             part = targets.get(rid)
             if part in names and "name" in attrs:
-                sheets.append((attrs["name"], part))
+                sheets.append((attrs["name"], part, rid, position))
 
-    _parse_small(zf.read(workbook), start)
-    return sheets, flags["1904"]
+    _parse_small(zf.read(workbook), start, namespaces=True)
+    return sheets, used, flags["1904"]
 
 
 # ---- the worker side: what is not calculated here --------------------------------------------
@@ -934,11 +1104,15 @@ def holds_ref_error(text: str) -> bool:
     return False
 
 
-def references(text: str, home: int, sheet_index: dict) -> Optional[list]:
+def references(text: str, home: int, sheet_index: dict,
+               removed_names: Optional[dict] = None) -> Optional[list]:
     """The cells a formula reads, as (sheet index, min col, min row, max col, max row)
     areas, or None when it cannot be pinned to cells: a reference computed at run time
-    (``INDIRECT``, ``OFFSET``), a name, a structured or a 3D reference, or a text the
-    tokenizer cannot read. A sheet the workbook does not have is read by no one."""
+    (``INDIRECT``, ``OFFSET``), a name, a structured or a 3D reference, a sheet this scan
+    does not know (LibreOffice matches sheet names more widely than `_sheet_key`), a call
+    of a removed defined name (``removed_names``: upper-cased name -> the scopes it was
+    removed in, None for the workbook, a sheet index for a sheet's own), or a text the
+    tokenizer cannot read."""
     from vaf.core import workbook_edit as we
     try:
         tokens = we._tokens("=" + text)
@@ -948,7 +1122,11 @@ def references(text: str, home: int, sheet_index: dict) -> Optional[list]:
     for token in tokens:
         if token.type == "FUNC" and token.subtype == "OPEN" and token.value.endswith("("):
             lead, name = we._function_name(token.value)
-            if we._base_name(name) in _DYNAMIC_FUNCTIONS or lead:
+            base = we._base_name(name)
+            if base in _DYNAMIC_FUNCTIONS or lead:
+                return None
+            scopes = (removed_names or {}).get(base)
+            if scopes and (None in scopes or home in scopes):
                 return None
         elif token.type == "OPERAND" and token.subtype == "RANGE":
             match = we._OPERAND.fullmatch(token.value)
@@ -961,7 +1139,7 @@ def references(text: str, home: int, sheet_index: dict) -> Optional[list]:
                     return None
                 sheet = sheet_index.get(we._sheet_key(name))
                 if sheet is None:
-                    continue
+                    return None
             try:
                 area = we.parse_range(match.group("body"))
             except ValueError:
@@ -970,53 +1148,84 @@ def references(text: str, home: int, sheet_index: dict) -> Optional[list]:
     return areas
 
 
-def _tainted(nodes: list, roots: dict, everything: bool) -> Optional[set]:
-    """The formula cells that may depend on a removed one: ``nodes`` are (sheet, row, col,
-    text) of the formulas left in, ``roots`` the removed cells by sheet ({sheet: set of
-    (row, col)}), ``everything`` whether a removed defined name makes every formula with a
-    name dependent (a name is never pinned to cells). Dependence passes on through any
-    number of formulas. None when that takes more than `DEPENDENCY_WORK` range checks; the
-    caller then writes no value at all."""
-    sheet_index, homes = nodes[0], nodes[1]
+def _meets(area: tuple, rect: tuple) -> bool:
+    """Whether a reference area (sheet, min col, min row, max col, max row) meets a removed
+    rectangle (min row, min col, max row, max col) on the same sheet."""
+    _sheet, min_col, min_row, max_col, max_row = area
+    top, left, bottom, right = rect
+    return min_row <= bottom and top <= max_row and min_col <= right and left <= max_col
+
+
+def _tainted(sheet_index: dict, homes: list, roots: dict,
+             removed_names: Optional[dict] = None) -> Optional[set]:
+    """The formula cells that may depend on a removed one: ``homes`` are (sheet, row, col,
+    text) of the formulas left in (text None for one never pinned to cells), ``roots`` the
+    removed rectangles by sheet ({sheet: [(min row, min col, max row, max col)]}, a removed
+    array formula's whole range included). Dependence passes on through any number of
+    formulas. The formulas waiting are indexed by the sheets their references name, so a
+    round visits only those on a sheet that changed, and every formula read, every formula
+    visited and every rectangle compared counts against `DEPENDENCY_WORK`; None when that is
+    passed, and the caller then writes no value at all."""
     tainted: set = set()
-    frontier = {sheet: set(cells) for sheet, cells in roots.items() if cells}
-    if not frontier and not everything:
-        return tainted
-    waiting = []
+    frontier: dict = {sheet: list(rects) for sheet, rects in roots.items() if rects}
+    waiting: dict = {}
+    work = 0
     for sheet, row, col, text in homes:
-        areas = references(text, sheet, sheet_index) if text is not None else None
+        work += 1
+        if work > DEPENDENCY_WORK:
+            return None
+        areas = references(text, sheet, sheet_index, removed_names) \
+            if text is not None else None
         if areas is None:
             tainted.add((sheet, row, col))
-            frontier.setdefault(sheet, set()).add((row, col))
-        else:
-            waiting.append(((sheet, row, col), areas))
-    work = 0
-    while frontier and waiting:
+            frontier.setdefault(sheet, []).append((row, col, row, col))
+            continue
+        item = [(sheet, row, col), areas, False]
+        for area_sheet in {area[0] for area in areas}:
+            waiting.setdefault(area_sheet, []).append(item)
+    while frontier:
         found: dict = {}
-        still = []
-        for position, areas in waiting:
-            hit = False
-            for sheet, min_col, min_row, max_col, max_row in areas:
-                cells = frontier.get(sheet)
-                if not cells:
+        for sheet, rects in frontier.items():
+            for item in waiting.get(sheet, ()):
+                if item[2]:
                     continue
-                work += len(cells)
-                if work > DEPENDENCY_WORK:
-                    return None
-                if any(min_row <= row <= max_row and min_col <= col <= max_col
-                       for row, col in cells):
-                    hit = True
-                    break
-            if hit:
-                tainted.add(position)
-                found.setdefault(position[0], set()).add(position[1:])
-            else:
-                still.append((position, areas))
-        frontier, waiting = found, still
+                work += 1
+                for area in item[1]:
+                    if area[0] != sheet:
+                        continue
+                    work += len(rects)
+                    if work > DEPENDENCY_WORK:
+                        return None
+                    if any(_meets(area, rect) for rect in rects):
+                        item[2] = True
+                        position = item[0]
+                        tainted.add(position)
+                        found.setdefault(position[0], []).append(
+                            (position[1], position[2], position[1], position[2]))
+                        break
+        frontier = found
     return tainted
 
 
 # ---- the worker side: the copy LibreOffice gets ----------------------------------------------
+
+# The fixed graph the copy follows, by the role of the part a relationship starts from: the
+# package root reaches the workbook and its document properties; the workbook its planned
+# worksheets, styles, shared strings and theme; a worksheet its tables; nothing else reaches
+# anything. A relationship whose Type claims a role is still only followed from its parent.
+_ROOT_ROLES = frozenset({"officeDocument", "core-properties", "extended-properties",
+                         "custom-properties"})
+_WORKBOOK_ROLES = frozenset({"styles", "sharedStrings", "theme"})
+# What a worksheet keeps in the copy: what its values depend on. Everything else at its top
+# level goes (drawings, pictures, comments' shapes, objects, controls, hyperlinks,
+# conditional formats, validations, extensions, alternate content), and so does a kept
+# element that carries a relationship id, except the table list.
+_SHEET_CHILDREN = frozenset({"sheetPr", "dimension", "sheetViews", "sheetFormatPr", "cols",
+                             "sheetData", "sheetCalcPr", "mergeCells", "autoFilter",
+                             "tableParts"})
+# What a table keeps: its column formulas are metadata the cells repeat, never a value.
+_TABLE_FORMULAS = frozenset({"calculatedColumnFormula", "totalsRowFormula"})
+
 
 def _attr(value: str) -> str:
     return (value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -1030,70 +1239,101 @@ def _rels_xml(kept: list) -> bytes:
             f'<Relationships xmlns="{_RELS_NS}">{rows}</Relationships>').encode("utf-8")
 
 
-def calculator_copy(zf: zipfile.ZipFile, names, replaced: dict) -> bytes:
-    """The copy LibreOffice gets, built from the relationships: from the package's root,
-    only relationships of `_SENT_TYPES` to a part inside the package are followed, each
-    relationships part on the way is rewritten to hold only those, and only the parts
-    reached (as ``replaced`` gives them, or as stored) and the content types go in."""
-    sent: list = []
-    seen: set = set()
-    rels_out: dict = {}
-    todo = [""]
-    while todo:
-        part = todo.pop()
-        kept = []
-        for rel in _rels_of(zf, names, part):
-            path = rel["path"]
-            if rel["external"] or rel["type"].rsplit("/", 1)[-1] not in _SENT_TYPES \
-                    or path not in names or path.endswith(".rels") \
-                    or path == "[Content_Types].xml":
-                continue
-            kept.append((rel["id"], rel["type"], rel["target"]))
-            if path not in seen:
-                seen.add(path)
-                sent.append(path)
-                todo.append(path)
-        if kept or part == "":
-            rels_out[_rels_path(part)] = _rels_xml(kept)
-    out = io.BytesIO()
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
-        if "[Content_Types].xml" in names:
-            dst.writestr("[Content_Types].xml", zf.read("[Content_Types].xml"))
-        for name, xml in rels_out.items():
-            dst.writestr(name, xml)
-        for path in sent:
-            dst.writestr(path, replaced[path] if path in replaced else zf.read(path))
-    return out.getvalue()
-
-
-def _stripped(xml: bytes, cells: list) -> bytes:
-    """A worksheet part with each of ``cells`` (in document order) left as an empty cell: its
-    start tag without ``t``, no formula, no value."""
+def _edited(xml: bytes, edits: list) -> bytes:
+    """``xml`` with each (start, end, replacement) applied; edits inside a dropped span go
+    with it."""
     pieces, pos = [], 0
-    for cell in cells:
-        prefix = (cell.prefix.encode("utf-8") + b":") if cell.prefix else b""
-        pieces.append(xml[pos:cell.start])
-        pieces.append(_retyped(xml[cell.start:cell.tag_end], "n"))
-        pieces.append(b"</" + prefix + b"c>")
-        pos = cell.end
-    pieces.append(xml[pos:])
-    return b"".join(pieces)
-
-
-def _without_names(xml: bytes, spans: list) -> bytes:
-    pieces, pos = [], 0
-    for start, end in spans:
+    for start, end, replacement in sorted(edits, key=lambda e: (e[0], -e[1])):
+        if start < pos:
+            continue
         pieces.append(xml[pos:start])
+        pieces.append(replacement)
         pos = end
     pieces.append(xml[pos:])
     return b"".join(pieces)
 
 
+def _sheet_copy(xml: bytes, removed: list) -> bytes:
+    """A worksheet as LibreOffice gets it: the top-level elements of `_SHEET_CHILDREN` only,
+    none carrying a relationship id but the table list, and each removed cell left empty."""
+    edits = [(start, end, b"") for local, start, end, rel, _depth in
+             _Spans(xml, lambda depth, _local: depth == 2).run()
+             if local not in _SHEET_CHILDREN or (rel and local != "tableParts")]
+    for cell in removed:
+        prefix = (cell.prefix.encode("utf-8") + b":") if cell.prefix else b""
+        edits.append((cell.start, cell.end,
+                      _retyped(xml[cell.start:cell.tag_end], "n") + b"</" + prefix + b"c>"))
+    return _edited(xml, edits)
+
+
+def _table_copy(xml: bytes) -> bytes:
+    return _edited(xml, [(start, end, b"") for _l, start, end, _r, _d in
+                         _Spans(xml, lambda _depth, local: local in _TABLE_FORMULAS).run()])
+
+
+def calculator_copy(zf: zipfile.ZipFile, names, plan: "_Plan") -> bytes:
+    """The copy LibreOffice gets, built from the plan through the fixed graph of roles
+    (`_ROOT_ROLES`, `_WORKBOOK_ROLES`, a worksheet's tables): only the worksheets the scan
+    resolved and judged, under their own ids; a styles, shared strings or theme part only
+    under an id no element of the workbook part names; external targets never. Every
+    relationships part sent is written anew with only what it keeps, a worksheet keeps
+    only `_SHEET_CHILDREN`, a table loses its column formulas, the refused cells and names
+    are gone, and the content types go in as they are."""
+    sent: dict = {}
+    rels_out: dict = {}
+
+    def follow(part: str, roles, also=None) -> list:
+        kept = []
+        for rel in _rels_of(zf, names, part):
+            path = rel["path"]
+            if rel["external"] or path not in names or path.endswith(".rels") \
+                    or path == "[Content_Types].xml":
+                continue
+            if (also is not None and also(rel)) or rel["role"] in roles:
+                kept.append(rel)
+        rels_out[part] = _rels_xml([(rel["id"], rel["type"], rel["target"]) for rel in kept])
+        return kept
+
+    for rel in follow("", _ROOT_ROLES):
+        if rel["role"] == "officeDocument" and rel["path"] != plan.workbook:
+            continue
+        sent.setdefault(rel["path"], "plain")
+    planned = {rid: part for _name, part, rid, _pos in plan.sheets}
+    workbook_rels = follow(
+        plan.workbook, (),
+        also=lambda rel: (rel["role"] == "worksheet" and planned.get(rel["id"]) == rel["path"])
+        or (rel["role"] in _WORKBOOK_ROLES and rel["id"] not in plan.used_ids))
+    for rel in workbook_rels:
+        sent.setdefault(rel["path"], "sheet" if rel["role"] == "worksheet" else "plain")
+    for part in [path for path, kind in sent.items() if kind == "sheet"]:
+        for rel in follow(part, ("table",)):
+            sent.setdefault(rel["path"], "table")
+    removed = {part: cells for _i, (part, _x, _w, cells) in plan.parts.items()}
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
+        if "[Content_Types].xml" in names:
+            dst.writestr("[Content_Types].xml", zf.read("[Content_Types].xml"))
+        for part, xml in rels_out.items():
+            if part == "" or part in sent:
+                dst.writestr(_rels_path(part), xml)
+        for path, kind in sent.items():
+            xml = zf.read(path)
+            if kind == "sheet":
+                xml = _sheet_copy(xml, removed.get(path, []))
+            elif kind == "table":
+                xml = _table_copy(xml)
+            elif path == plan.workbook and plan.names_removed:
+                xml = _edited(xml, [(start, end, b"") for start, end in plan.names_removed])
+            dst.writestr(path, xml)
+    return out.getvalue()
+
+
 # ---- the worker side: the child ---------------------------------------------------------------
 
-def _exchange(proc, data: bytes, budget_s: float, max_bytes: int, in_worker: bool):
+def _exchange(proc, data: bytes, budget_s: float, max_bytes: int, in_worker: bool,
+              job=None):
     """The copy to the child's stdin and at most ``max_bytes`` of its stdout, in
-    ``budget_s``: (bytes, reason code)."""
+    ``budget_s``: (bytes, reason code). The child is ended and reaped before this returns."""
     chunks: list = []
     over = threading.Event()
 
@@ -1118,7 +1358,7 @@ def _exchange(proc, data: bytes, budget_s: float, max_bytes: int, in_worker: boo
                 total += len(chunk)
                 if total > max_bytes:
                     over.set()
-                    _kill(proc, in_worker)
+                    _signal(proc, in_worker, job)
                     return
                 chunks.append(chunk)
         except (OSError, ValueError):
@@ -1128,14 +1368,12 @@ def _exchange(proc, data: bytes, budget_s: float, max_bytes: int, in_worker: boo
     reader = threading.Thread(target=drain, daemon=True)
     writer.start()
     reader.start()
-    try:
-        proc.wait(timeout=budget_s + 2)
-    except subprocess.TimeoutExpired:
-        _kill(proc, in_worker)
-        reader.join(5)
-        return b"", "timeout"
+    exited = _wait_unreaped(proc, budget_s + 2)
+    _finish(proc, in_worker, job, killed=not exited or over.is_set())
     reader.join(5)
     writer.join(1)
+    if not exited:
+        return b"", "timeout"
     if over.is_set():
         return b"", "too_large"
     if proc.returncode in (124, 137):
@@ -1164,14 +1402,8 @@ def _run_child(recalculator: dict, copy: bytes, budget_s: float, max_bytes: int,
                                 **_popen_kwargs(in_worker))
     except OSError:
         return b"", "not_started"
-    try:
-        out, why = _exchange(proc, copy, budget_s, max_bytes, in_worker)
-    finally:
-        _kill(proc, in_worker)
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
+    out, why = _exchange(proc, copy, budget_s, max_bytes, in_worker,
+                         _job_for(proc, in_worker))
     # A client ended here leaves its container running until the limit inside it.
     if why in ("timeout", "too_large"):
         _remove_quietly(recalculator, env)
@@ -1470,13 +1702,22 @@ class _Plan:
     def __init__(self, engine: str):
         self.report = _empty_report("calculated", engine)
         self.refs: list = []
+        # (sheet name, worksheet part, relationship id, position among the sheets)
         self.sheets: list = []
+        # Every id the workbook part names in the relationships namespace.
+        self.used_ids: set = set()
         self.date1904 = False
         self.workbook: Optional[str] = None
         # sheet index -> (part, xml, [(cell, holds #REF!)] wanted, [cells removed])
         self.parts: dict = {}
+        # The removed defined names: their spans in the workbook part, and by upper-cased
+        # name the scopes they were removed in (None: the workbook; else a sheet index).
         self.names_removed: list = []
-        self.nodes: list = []
+        self.removed_names: dict = {}
+        # The removed cells as rectangles by sheet index (an array formula's whole range).
+        self.roots: dict = {}
+        self.sheet_index: dict = {}
+        self.homes: list = []
 
     def skip(self, sheet: str, cell: _Cell) -> None:
         self.report["not_calculated"] += 1
@@ -1485,15 +1726,35 @@ class _Plan:
             self.refs.append(_cell_name(sheet, cell.ref))
 
 
+def _root(cell: _Cell) -> Optional[tuple]:
+    """The rectangle a removed cell leaves empty: an array formula's whole ``ref``, else the
+    cell; None for a cell without a usable ref."""
+    from vaf.core.workbook_edit import parse_range
+    if not (cell.ref and _REF.fullmatch(cell.ref)):
+        return None
+    if cell.f_attrs.get("t") == "array" and cell.f_attrs.get("ref"):
+        try:
+            area = parse_range(cell.f_attrs["ref"])
+            return (area.min_row, area.min_col, area.max_row, area.max_col)
+        except ValueError:
+            pass
+    row, col = _position(cell.ref)
+    return (row, col, row, col)
+
+
 def _plan(data: bytes, engine: str, max_unpacked_bytes: int) -> _Plan:
     """Scan the package: every formula cell is counted, a refused one removed from the copy
     (and, unless it holds a value, counted as not calculated), and the rest want a value."""
     plan = _Plan(engine)
+    from vaf.core.workbook_edit import _base_name, _sheet_key
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         _check_unpacked(zf, max_unpacked_bytes)
         names = frozenset(zf.namelist())
         plan.workbook = _workbook_part(zf, names)
-        plan.sheets, plan.date1904 = _sheets(zf, names, plan.workbook)
+        plan.sheets, plan.used_ids, plan.date1904 = _sheets(zf, names, plan.workbook)
+        for index, (sheet, _part, _rid, _pos) in enumerate(plan.sheets):
+            plan.sheet_index.setdefault(_sheet_key(sheet), index)
+        by_position = {pos: index for index, (_s, _p, _r, pos) in enumerate(plan.sheets)}
         if plan.workbook is not None:
             book = zf.read(plan.workbook)
             # Unreachable: the package checks refuse XML in any encoding but UTF-8 before
@@ -1501,14 +1762,16 @@ def _plan(data: bytes, engine: str, max_unpacked_bytes: int) -> _Plan:
             # so a part in another encoding is never touched.
             if _not_utf8(book[:4]):
                 raise OfficeFileUnreadable("not a valid Excel file")
-            plan.names_removed = [(start, end) for start, end, text in _Names(book).run()
-                                  if text.strip() and not_calculated_here(text)]
-        sheet_index = {}
-        from vaf.core.workbook_edit import _sheet_key
-        for index, (sheet, _part) in enumerate(plan.sheets):
-            sheet_index.setdefault(_sheet_key(sheet), index)
-        homes = []
-        for index, (sheet, part) in enumerate(plan.sheets):
+            for start, end, text, name, local in _Names(book).run():
+                if not (text.strip() and not_calculated_here(text)):
+                    continue
+                plan.names_removed.append((start, end))
+                try:
+                    scope = by_position.get(int(local)) if local is not None else None
+                except ValueError:
+                    scope = None
+                plan.removed_names.setdefault(_base_name(name), set()).add(scope)
+        for index, (sheet, part, _rid, _pos) in enumerate(plan.sheets):
             xml = zf.read(part)
             if _not_utf8(xml[:4]):
                 raise OfficeFileUnreadable("not a valid Excel file")
@@ -1530,14 +1793,19 @@ def _plan(data: bytes, engine: str, max_unpacked_bytes: int) -> _Plan:
                 # for it. Its own references are shifted, so it is never pinned to cells.
                 policy = masters.get(attrs.get("si")) if follower else text
                 plan.report["formulas"] += 1
-                refused = bool(policy and policy.strip()) and not_calculated_here(policy)
+                # A second f: this scan judged the first, LibreOffice computes the last.
+                refused = cell.f_twice or (
+                    bool(policy and policy.strip()) and not_calculated_here(policy))
                 if refused:
                     removed.append(cell)
+                    root = _root(cell)
+                    if root is not None:
+                        plan.roots.setdefault(index, []).append(root)
                 cached = bool(cell.v_text and "".join(cell.v_text))
                 match = _REF.fullmatch(cell.ref or "")
                 if match is not None and not refused:
                     row, col = _position(cell.ref)
-                    homes.append((index, row, col, None if follower else policy))
+                    plan.homes.append((index, row, col, None if follower else policy))
                 if cached:
                     plan.report["cached"] += 1
                     continue
@@ -1548,7 +1816,6 @@ def _plan(data: bytes, engine: str, max_unpacked_bytes: int) -> _Plan:
                 wanted.append((cell, holds_ref_error(policy)))
             if wanted or removed:
                 plan.parts[index] = (part, xml, wanted, removed)
-        plan.nodes = [sheet_index, homes]
     return plan
 
 
@@ -1577,12 +1844,8 @@ def _recalc_local(data: bytes, recalculator: dict, *, max_bytes: int,
     report["not_calculated_refs"] = refs
     if report["formulas"] == 0:
         return data, _empty_report("no_formulas", engine)
-    removed_any = any(removed for _p, _x, _w, removed in plan.parts.values())
-    if removed_any or plan.names_removed:
-        roots = {index: {_position(cell.ref) for cell in removed
-                         if cell.ref and _REF.fullmatch(cell.ref)}
-                 for index, (_p, _x, _w, removed) in plan.parts.items()}
-        tainted = _tainted(plan.nodes, roots, bool(plan.names_removed))
+    if plan.roots or plan.removed_names:
+        tainted = _tainted(plan.sheet_index, plan.homes, plan.roots, plan.removed_names)
         for index, (part, xml, wanted, removed) in list(plan.parts.items()):
             sheet = plan.sheets[index][0]
             kept = []
@@ -1592,7 +1855,7 @@ def _recalc_local(data: bytes, recalculator: dict, *, max_bytes: int,
                 else:
                     kept.append((cell, has_ref))
             plan.parts[index] = (part, xml, kept, removed)
-    plan.nodes = None
+    plan.homes = []
     count = sum(len(wanted) for _p, _x, wanted, _r in plan.parts.values())
     if not count:
         return data, report
@@ -1608,18 +1871,11 @@ def _recalc_local(data: bytes, recalculator: dict, *, max_bytes: int,
 
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as source:
-            names = frozenset(source.namelist())
-            replaced = {part: _stripped(xml, removed)
-                        for _i, (part, xml, _w, removed) in plan.parts.items() if removed}
-            if plan.names_removed and plan.workbook is not None:
-                replaced[plan.workbook] = _without_names(source.read(plan.workbook),
-                                                         plan.names_removed)
-            copy = calculator_copy(source, names, replaced)
+            copy = calculator_copy(source, frozenset(source.namelist()), plan)
     except MemoryError:
         raise
     except Exception:
         return failed("not_started")
-    del replaced
     # The time is taken here, after the scan and the copy, right before the child starts.
     seconds = budget(recalculator, deadline, count)
     if seconds < RECALC_MIN_S:

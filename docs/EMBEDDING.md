@@ -1203,16 +1203,21 @@ own memory cap, read-only, every capability dropped), or, without Docker, as a L
 installed on the computer: a local process under the worker's limits, with a fresh profile
 and its temporary files in a private folder, but with this account's file and network
 access, so it is no sandbox. The admin setting `workbook_recalc` picks `auto` (that order),
-`container` (the sandbox only), `host` or `off`. It gets a copy built from the workbook's
-relationships, never from member names: no macros, embeddings, drawings, charts, comments,
-external links or pivot parts, whatever they are called. A formula that refers to another
+`container` (the sandbox only), `host` or `off`. It gets a copy built from what the scan
+judged, through a fixed graph of roles (the workbook, its scanned worksheets, styles,
+shared strings, theme, tables, document properties), never from member names or a
+relationship's claimed type: no macros, embeddings, drawings, charts, comments, external
+links or pivot parts, whatever they are called, and no formula but the cells' and the
+defined names'. A formula that refers to another
 workbook or a pivot table, reads the machine (`CELL`, `INFO`) or would fetch or run
 something is removed from that copy and gets no value, and so does every formula that may
 depend on one. At most two recalculations run at once per process; a request that waits
 longer than 10 s saves without the pass (`failed`, `busy`). The values are LibreOffice's:
 Excel still recalculates on opening, since the file keeps `fullCalcOnLoad`. To run a local
 LibreOffice on bytes of your own the same contained way, call
-`vaf.core.workbook_recalc.run_soffice`.
+`vaf.core.workbook_recalc.run_soffice(program, source, convert_to=, suffix=, timeout_s=,
+max_bytes=)`; its environment defaults to the allowlist, and `soffice_slot()` gives it one
+of the same two turns.
 
 The result, a `vaf.WorkbookRecalc` (also `WorkbookEdit.recalc`): `state` (`calculated`,
 `no_formulas`, `unavailable` when no calculator is present, `off`, `skipped`, `failed` with

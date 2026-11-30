@@ -1499,28 +1499,50 @@ away, and the person's file keeps every byte VAF's save wrote:
    (`not_calculated_refs`). A structured reference (`Table1[Col]`) is calculated. Such a
    formula is also **removed from the copy** LibreOffice gets (the cell stays as an empty
    cell with its style; the person's file keeps the formula), cached or not, and so is a
-   defined name holding one. Every formula that may depend on a removed one gets no value
-   either, so no value computed without it is written: its references are read with the
-   tokenizer, and a reference that cannot be pinned to cells (a name, `INDIRECT`,
-   `OFFSET`, a 3D or structured reference, a shared formula's follower) counts as
-   dependent; dependence passes on through any number of formulas. Past 2,000,000 range
-   checks (`DEPENDENCY_WORK`) no value is written at all. Measured on both lanes: the
-   stripped `WEBSERVICE` cell and its dependent get none, an independent formula on the
-   same sheet is calculated.
-3. **A copy built from the relationships**, never from member names (`calculator_copy`):
-   from the package's root, only relationships of the types `_SENT_TYPES` names
-   (`officeDocument`, `worksheet`, `styles`, `sharedStrings`, `theme`, `table`,
-   `core-properties`, `extended-properties`, `custom-properties`) whose target is a part
-   inside the package are followed; every relationships part sent is rewritten to hold only
-   those (an external one, `TargetMode="External"`, never); only the parts reached and
-   `[Content_Types].xml` go in. Macros, embeddings, ActiveX, form controls, media,
-   drawings, charts, comments, external links, pivot parts and custom XML never reach
-   LibreOffice, whatever their names: a drawing renamed into `xl/worksheets/` and a picture
-   renamed into `xl/theme/` (a test) are not sent, while a worksheet under another name
-   than `xl/worksheets/` is. Measured on both lanes: a sheet whose `drawing`,
-   `legacyDrawing` and hyperlink ids point at relationships that are gone computes the same
-   values, a structured reference over a table included; a copy whose content type says
-   macro-enabled computes too, and so does a workbook with a chartsheet.
+   defined name holding one. A cell with a second `f` is removed the same way: this scan
+   judges the first, LibreOffice computes the last. Every formula that may depend on a
+   removed one gets no value either, so no value computed without it is written: its
+   references are read with the tokenizer, and one that cannot be pinned to cells (a name,
+   `INDIRECT`, `OFFSET`, a 3D or structured reference, a sheet this scan does not know,
+   since LibreOffice matches sheet names more widely, a shared formula's follower) counts
+   as dependent; so does a call of a removed defined name (a named `LAMBDA`), on the sheet
+   it is scoped to or anywhere for a workbook name. A removed array formula leaves its
+   whole `ref` range empty, so a reference into any of it depends. Dependence passes on
+   through any number of formulas; the formulas waiting are indexed by the sheets they
+   read, so each round visits only those on a sheet that changed, and every formula read,
+   every formula visited and every rectangle compared counts against 2,000,000
+   (`DEPENDENCY_WORK`), past which no value is written at all (measured: a chain of 1,990
+   formulas beside 20,000 formulas of 20 references on another sheet reaches the bound in
+   3.4 s, most of it reading the formulas once; before the index it took 52.9 s). Measured on both lanes: the stripped `WEBSERVICE` cell and
+   its dependent get none, an independent formula on the same sheet is calculated.
+3. **A copy built from the plan** (`calculator_copy`), through a fixed graph of roles, never
+   from member names or from what a relationship's Type claims alone (LibreOffice resolves
+   an `r:id` without checking the type): the package's root reaches the workbook and its
+   document properties (`_ROOT_ROLES`); the workbook reaches exactly the worksheets the scan
+   resolved and judged, under their own ids, and a styles, shared strings or theme part only
+   under an id no element of the workbook part names (`_WORKBOOK_ROLES`); a worksheet
+   reaches its tables; nothing below a styles, shared strings, theme or table part is
+   followed, and no external target ever. Every relationships part sent is written anew
+   with only what it keeps. A worksheet keeps only the top-level elements its values depend
+   on (`_SHEET_CHILDREN`: `sheetPr`, `dimension`, `sheetViews`, `sheetFormatPr`, `cols`,
+   `sheetData`, `sheetCalcPr`, `mergeCells`, `autoFilter`, `tableParts`), and none of them
+   that carries an id in the relationships namespace except `tableParts`: drawings,
+   pictures, `legacyDrawing`, `legacyDrawingHF`, objects, controls, hyperlinks, conditional
+   formats, validations, extensions and alternate content go. A table loses its
+   `calculatedColumnFormula` and `totalsRowFormula` (the cells hold the formulas). The
+   package is refused (`unreadable_file`) when a relationships part holds one Id twice, and
+   a sheet's id is read only in the relationships namespace, whatever its prefix. So the
+   only formulas that reach LibreOffice are the cells' and the defined names', both
+   judged by the scan, and macros, embeddings, ActiveX, form controls, media, drawings,
+   charts, comments, external links, pivot parts and custom XML never do, whatever their
+   names and whatever their relationships claim (tests: a drawing and its picture renamed
+   into `xl/worksheets/` and `xl/theme/`, or typed `worksheet` or `theme`; a theme-typed
+   relationship a sheet names; a duplicate Id; a foreign `x:id` before `r:id`; a cell with
+   two `f`). Measured on the host lane: the rich fixture plus a table with a calculated
+   column, `SUBTOTAL` over a hidden row, an auto filter, a validation, a conditional format
+   and hyperlinks gives the same value in every one of 17 formula cells as LibreOffice
+   converting the whole file, but for the `#REF!` correction below; a copy whose content type
+   says macro-enabled computes too, and so does a workbook with a chartsheet.
 4. **The child.** `soffice --headless --norestore --convert-to xlsx:"Calc MS Excel 2007 XML"`
    on the copy, with a fresh profile (below). Its output text is never read.
 5. **The values.** LibreOffice's file is read as untrusted: the package checks
@@ -1594,10 +1616,15 @@ both (`off`).
   too): a private owner-only folder, removed after, holds the input, the output, a fresh
   profile (`-env:UserInstallation`) and the child's temporary files (`TMPDIR`, `TMP` and
   `TEMP` point there: a killed LibreOffice left its `lu*.tmp` folders in the system's
-  temporary folder, measured); the environment is the worker's allowlist; outside a worker
-  the child leads a session of its own and a timeout ends that whole group. Never the
-  person's own profile, whose link or macro settings would apply, and never one profile
-  for two people's files; a prepared profile would save 1 to 3 s per run.
+  temporary folder, measured); the environment is the worker's allowlist. Outside a
+  worker the child leads a session of its own on POSIX: it is waited for without being
+  reaped, so its id keeps naming its group, and that whole group is ended on a timeout and
+  after a normal end (never a process that got the id since); on Windows it runs in a
+  kill-on-close job (`vaf/core/win_job.py`) that a timeout ends. NAMED BOUNDARY on
+  Windows: the child runs for the moment between its start and its assignment to the job
+  outside it, and a process it starts in that moment is not held. Never the person's own
+  profile, whose link or macro settings would apply, and never one profile for two
+  people's files; a prepared profile would save 1 to 3 s per run.
 
 **Contained by the worker.** The body runs in the workbook worker, inside the request
 (`edit`, or `recalc` for `recalculate_workbook`); with `workbook_workers` 0 it runs in the
@@ -1614,10 +1641,13 @@ answered.
 
 **At most two at once.** The workbook admission reserves the worker, not its child, and
 each child is a container of up to `workbook_worker_memory_mb` and one CPU or a local
-LibreOffice of up to 457 MB (measured). So at most `RECALC_CHILDREN` (2) requests with a
-calculator run at once per process (`recalc_slot`); a request that gets no turn within
-`RECALC_WAIT_S` (10 s) is saved without the pass (`failed`, `busy`) and the agent is told to
-try again.
+LibreOffice of up to 457 MB (measured). So at most `RECALC_CHILDREN` (2) LibreOffice
+children run at once per process (`soffice_slot`): requests with a calculator
+(`recalc_slot`) and the document preview's DOCX fallback share those turns, since with a
+fresh profile each conversion is a whole LibreOffice. A recalculation that gets no turn
+within `RECALC_WAIT_S` (10 s) is saved without the pass (`failed`, `busy`), and the agent is
+told not to repeat the edit but to recalculate with a change that changes nothing; a
+preview without a turn falls back as without LibreOffice.
 
 **Time.** The child gets at most `RECALC_MAX_S` (30 s) and only what the request has left,
 taken right before it starts (after the scan and the copy), less a reserve for reading the

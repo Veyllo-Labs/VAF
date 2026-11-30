@@ -4486,8 +4486,13 @@ def _docx_to_pdf_via_libreoffice(docx_path: str) -> bytes | None:
     installed on this computer converts the DOCX to PDF. PDF bytes, or None when there is
     none or it fails. It runs through the framework's one contained runner
     (`workbook_recalc.run_soffice`): a fresh profile and the temporary files in a private
-    folder, the environment allowlist, a session of its own ended whole on the timeout."""
-    from vaf.core.workbook_recalc import _child_env, find_soffice, run_soffice
+    folder, the environment allowlist, a session of its own ended whole on the timeout
+    (a kill-on-close job on Windows). It shares the recalculation's turns (`soffice_slot`,
+    two LibreOffice children per process): with a fresh profile each conversion is a whole
+    LibreOffice (385 to 457 MB measured), so with the document service down parallel
+    uploads would otherwise start one each; without a turn within 10 s the preview falls
+    back as without LibreOffice."""
+    from vaf.core.workbook_recalc import find_soffice, run_soffice, soffice_slot
     soffice = find_soffice()
     if not soffice:
         return None
@@ -4498,8 +4503,11 @@ def _docx_to_pdf_via_libreoffice(docx_path: str) -> bytes | None:
         return None
     if len(data) > _PREVIEW_DOCX_MAX_BYTES:
         return None
-    pdf, _why = run_soffice([soffice], data, convert_to="pdf", suffix=".docx", timeout_s=60,
-                            max_bytes=_PREVIEW_PDF_MAX_BYTES, env=_child_env("host"))
+    with soffice_slot() as turn:
+        if not turn:
+            return None
+        pdf, _why = run_soffice([soffice], data, convert_to="pdf", suffix=".docx",
+                                timeout_s=60, max_bytes=_PREVIEW_PDF_MAX_BYTES)
     return pdf or None
 
 

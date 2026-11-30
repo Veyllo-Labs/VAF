@@ -1436,7 +1436,11 @@ def test_a_span_matches_ascii_letters_in_any_case():
     ("x" * 32768, "text_too_long", ""),
     ("a\x01b", "control_character", ""),
     (10 ** 309, "number_too_large", ""),
-])
+# Short ids: pytest puts the id into PYTEST_CURRENT_TEST, and Windows' putenv refuses a
+# variable over 32767 characters, which the 32768-character text alone would pass.
+], ids=["webservice", "prefixed-webservice", "let", "unbalanced", "empty", "semicolon",
+        "decimal-comma", "another-workbook", "file-path", "dde-link", "hyperlink", "at-operator",
+        "hidden-character", "text-too-long", "control-character", "number-too-large"])
 def test_a_refused_value_names_its_code_cell_and_function(value, code, name):
     """`WorkbookOperationError.code` says why a value was refused, `.cell` where and `.name`
     which function, so a caller words it in its own language; the English text stays the

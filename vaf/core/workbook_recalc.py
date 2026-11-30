@@ -19,8 +19,12 @@ its save fill those values:
    images, comments, validations, conditional formats, hyperlinks, scenarios, protection,
    print settings, pivot tables, external links, macros, chartsheets, custom properties,
    the file's theme, the tables' column formulas). Then the saved copy is checked against
-   a fixed allowlist (`_check_copy`) and not sent when it holds anything else: the clean-up
-   is a list of what is known, the allowlist the boundary for what is not.
+   a fixed allowlist (`_check_copy`) and not sent when it holds anything else
+   (``refused_copy``): the clean-up is a list of what is known, the allowlist the boundary
+   for what is not. LibreOffice's folder lies where its path names no account
+   (`workbook_worker.neutral_temp`), so a ``CELL("filename")`` the judge missed would show
+   no personal path; where there is no such folder (Windows) the host lane takes no
+   workbook that mentions CELL or INFO at all.
 2. **Judged on that model.** A formula that refers to another workbook, a pivot table
    (``GETPIVOTDATA``), reads the machine it runs on (``CELL``, ``INFO``), or would fetch or
    run something (`workbook_edit.REFUSED_FUNCTIONS`) is not calculated here: it is cleared
@@ -28,8 +32,10 @@ its save fill those values:
    one; the person's file keeps them. Every formula that may depend on one gets no value
    either: its references are read with the tokenizer, and one it cannot pin to cells (a
    name, ``INDIRECT``, ``OFFSET``, a 3D or structured reference, an unknown sheet, a
-   qualified call, a call of a removed name) counts as dependent. With a chart sheet in the
-   workbook, ``SHEET`` and ``SHEETS`` are cleared too (the copy numbers worksheets only).
+   qualified call, a call of a removed name) counts as dependent. A call is read as
+   LibreOffice reads it (`_calls`: a name, spaces and a bracket is a call), with one judge
+   for cells and defined names. With a chart sheet in the workbook, a call of ``SHEET`` or
+   ``SHEETS``, in a cell or a name, is cleared too (the copy numbers worksheets only).
    This work is bounded (`DEPENDENCY_WORK`, charged by formula length before the tokenizer
    runs) and looks at the request's clock; past either the pass stops (``too_complex``,
    ``no_time``), no value is written, and an edit stands.
@@ -168,8 +174,10 @@ REASONS = {
     "too_large": "the calculator's result, or the file with the values, was too large",
     "unreadable_result": "the calculator's result could not be read",
     "unreadable_file": "the saved workbook could not be read for its formulas",
-    "too_complex": ("the formulas are too many or too long to check which ones depend on "
-                    "one that is not calculated here"),
+    "too_complex": ("the formulas were too many or too long for VAF to check within its "
+                    "limit which of them it may calculate"),
+    "refused_copy": ("the calculator was not given this workbook, because it holds something "
+                     "VAF does not hand to the calculator; the workbook itself is fine"),
 }
 RECALC_REASON_CODES = tuple(REASONS)
 _UNAVAILABLE = {"auto": "unavailable", "container": "no_container", "host": "no_soffice"}
@@ -575,10 +583,10 @@ def run_soffice(program: list, source: bytes, *, convert_to: str, suffix: str,
     import shutil
     from pathlib import Path
 
-    from vaf.core.workbook_worker import allowlist_env
+    from vaf.core.workbook_worker import allowlist_env, neutral_temp
     try:
         folder = Path(tempfile.mkdtemp(prefix="vaf-soffice-",
-                                       dir=os.getcwd() if in_worker else None))
+                                       dir=os.getcwd() if in_worker else neutral_temp()))
     except OSError:
         return b"", "not_started"
     proc = job = None
@@ -906,7 +914,9 @@ def _rels_of(zf: zipfile.ZipFile, names, part: str) -> list:
         kind = attrs.get("Type") or ""
         found.append({"type": kind, "role": kind.rsplit("/", 1)[-1],
                       "id": attrs.get("Id") or "", "target": target, "path": path,
-                      "external": (attrs.get("TargetMode") or "").lower() == "external"})
+                      # openpyxl leaves exactly "External" unresolved, any other
+                      # spelling it resolves as a part of the package.
+                      "external": attrs.get("TargetMode") == "External"})
 
     _parse_small(zf.read(rels), start)
     ids = [rel["id"] for rel in found]
@@ -936,70 +946,149 @@ def _workbook_part(zf: zipfile.ZipFile, names) -> Optional[str]:
 
 def _sheets(zf: zipfile.ZipFile, names, workbook: Optional[str]) -> list:
     """[(sheet name, worksheet part)] for the sheets of the person's file whose worksheet
-    relationship resolves, in workbook order. The id is read as openpyxl reads it: the
-    transitional relationships namespace's ``id`` (matched whole, whatever its prefix),
-    else an ``id`` without a namespace; an id in any other namespace is not one. So a sheet
+    relationship resolves, in workbook order. Read as openpyxl reads them: only a ``sheet``
+    child of the workbook's ``sheets`` child (one ``sheets``; a ``sheet`` anywhere else, in
+    an extension say, is none), its id the transitional relationships namespace's ``id``
+    (matched whole, whatever its prefix), else an ``id`` without a namespace. So a sheet
     name maps to the part the model loaded for it."""
     if workbook is None:
         return []
     targets = {rel["id"]: rel["path"] for rel in _rels_of(zf, names, workbook)
                if rel["role"] == "worksheet" and not rel["external"]}
     sheets = []
+    path: list = []
+    lists = [0]
 
     def start(name, attrs):
-        if name.rpartition(" ")[2] != "sheet":
+        local = name.rpartition(" ")[2]
+        path.append(local)
+        if len(path) == 2 and local == "sheets":
+            lists[0] += 1
+        if len(path) != 3 or path[1] != "sheets" or local != "sheet":
             return
         rid = attrs.get(_REL_NS + " id", attrs.get("id"))
         part = targets.get(rid)
         if part in names and "name" in attrs:
             sheets.append((attrs["name"], part))
 
-    _parse_small(zf.read(workbook), start, namespaces=True)
+    parser = expat.ParserCreate(namespace_separator=" ")
+    parser.StartElementHandler = start
+    parser.EndElementHandler = lambda _name: path.pop()
+    parser.StartDoctypeDeclHandler = _Scan.refuse
+    parser.EntityDeclHandler = _Scan.refuse
+    try:
+        parser.Parse(zf.read(workbook), True)
+    except expat.ExpatError as e:
+        raise OfficeFileUnreadable("not a valid Excel file") from e
+    if lists[0] > 1:
+        # Two sheet lists: which one a reader takes is in doubt.
+        raise OfficeFileUnreadable("not a valid Excel file")
     return sheets
 
 
 # ---- the worker side: what is not calculated here --------------------------------------------
 
-def _prechecked(low: str) -> bool:
+def _prechecked(text: str) -> bool:
+    """Whether a formula may hold what `not_calculated_here` refuses, by its text alone:
+    a bracket, a pipe, or the name of a host or refused function in any case, also as the
+    upper case of a lookalike letter (``ı`` upper-cases to ``I``, so ``ıNFO(`` reads as
+    ``INFO(`` to a reader that upper-cases names)."""
     from vaf.core.workbook_edit import REFUSED_FUNCTIONS
-    return ("[" in low or "|" in low
-            or any(name.lower() in low for name in _HOST_FUNCTIONS)
-            or any(name.lower() in low for name in REFUSED_FUNCTIONS))
+    for low in {text.casefold(), text.upper().casefold()}:
+        if ("[" in low or "|" in low
+                or any(name.lower() in low for name in _HOST_FUNCTIONS)
+                or any(name.lower() in low for name in REFUSED_FUNCTIONS)):
+            return True
+    return False
+
+
+def _calls(tokens: list) -> list:
+    """(token index, qualifier, name) of every function call in openpyxl's ``tokens`` as
+    LibreOffice reads a call: a function token, and also a name followed by white space and
+    a bracket. The tokenizer reads ``CELL ("filename")`` as an operand, white space and a
+    bracket; LibreOffice computes it as a call of ``CELL`` (measured: with no separator or
+    with ASCII spaces, one or several, it gave its own folder; tab, line breaks, NBSP,
+    U+3000, U+2028 and a zero-width space gave no call)."""
+    from vaf.core import workbook_edit as we
+    found = []
+    for index, token in enumerate(tokens):
+        if token.type == "FUNC" and token.subtype == "OPEN" and token.value.endswith("("):
+            found.append((index, *we._function_name(token.value)))
+        elif token.type == "OPERAND" and token.subtype == "RANGE":
+            after = index + 1
+            while after < len(tokens) and tokens[after].type == "WHITE-SPACE":
+                after += 1
+            if after > index + 1 and after < len(tokens) \
+                    and tokens[after].type == "PAREN" and tokens[after].subtype == "OPEN":
+                found.append((index, *we._function_name(token.value + "(")))
+    return found
+
+
+def _read_cost(text: str) -> int:
+    """What reading ``text`` with openpyxl's tokenizer costs in `_Work` units (about 2
+    microseconds): 10, one a character, and one for every 8 brackets its bracket groups scan
+    (`workbook_edit._bracket_work`: a group read scans the brackets in the rest of the
+    formula, about 0.19 microseconds each, measured), so many structured references cannot
+    outrun the bound."""
+    from vaf.core.workbook_edit import _bracket_work
+    _groups, scanned = _bracket_work("=" + text) if "[" in text else (0, 0)
+    return 10 + len(text) + scanned // 8
 
 
 def not_calculated_here(text: str) -> bool:
-    """Whether a formula refers to another workbook or a pivot table, reads the machine it
-    runs on (``CELL``, ``INFO``), or would fetch or run something: a substring check first,
-    then one pass of openpyxl's tokenizer over the formulas it lets through, with the
-    formula policy's own readings (vaf/core/workbook_edit.py). A formula the tokenizer
-    cannot read counts as such."""
+    """Whether a formula (a cell's or a defined name's text) refers to another workbook or a
+    pivot table, reads the machine it runs on (``CELL``, ``INFO``), or would fetch or run
+    something: a text check first (`_prechecked`), then one pass of openpyxl's tokenizer
+    over the formulas it lets through, with the formula policy's own readings
+    (vaf/core/workbook_edit.py) and LibreOffice's reading of a call (`_calls`: a name, white
+    space and a bracket is a call). A formula the tokenizer cannot read counts as such."""
     from vaf.core import workbook_edit as we
-    if not _prechecked(text.casefold()):
+    if not _prechecked(text):
         return False
     try:
         tokens = we._tokens("=" + text)
     except Exception:
         return True
+    for _index, lead, name in _calls(tokens):
+        base = we._base_name(name)
+        if "!" in name or base in we.REFUSED_FUNCTIONS or base in _HOST_FUNCTIONS:
+            return True
+        try:
+            we._check_qualifiers(lead)
+        except ValueError:
+            return True
     for token in tokens:
-        if token.type == "FUNC" and token.subtype == "OPEN" and token.value.endswith("("):
-            lead, name = we._function_name(token.value)
-            base = we._base_name(name)
-            if "!" in name or base in we.REFUSED_FUNCTIONS or base in _HOST_FUNCTIONS:
-                return True
-            try:
-                we._check_qualifiers(lead)
-            except ValueError:
-                return True
-        elif token.type == "OPERAND" and token.subtype == "RANGE":
+        if token.type == "OPERAND" and token.subtype == "RANGE":
             value = token.value
             try:
                 we._check_qualifiers(value)
             except ValueError:
                 return True
             match = we._OPERAND.fullmatch(value)
-            if we._base_name(match.group("body") if match else value) in we.REFUSED_FUNCTIONS:
+            base = we._base_name(match.group("body") if match else value)
+            if base in we.REFUSED_FUNCTIONS or base in _HOST_FUNCTIONS:
                 return True
     return False
+
+
+# A function whose result is a sheet's position or the number of sheets: the copy holds
+# the worksheets only, so with a chart sheet dropped it would compute another number. The
+# pattern is only the text check; `reads_position` confirms a call.
+_POSITION_CALL = re.compile(r"(?<![a-z0-9_.])(?:_xlfn\.)?sheets?\s*\(")
+
+
+def reads_position(text: str) -> bool:
+    """Whether a formula calls ``SHEET`` or ``SHEETS`` (with or without ``_xlfn.``, with or
+    without spaces before the bracket); the same text inside a string is no call. A formula
+    the tokenizer cannot read counts as one."""
+    from vaf.core import workbook_edit as we
+    if not _POSITION_CALL.search(text.casefold()):
+        return False
+    try:
+        tokens = we._tokens("=" + text)
+    except Exception:
+        return True
+    return any(we._base_name(name) in ("SHEET", "SHEETS") for _i, _lead, name in _calls(tokens))
 
 
 def holds_ref_error(text: str) -> bool:
@@ -1038,16 +1127,19 @@ def references(text: str, home: int, sheet_index: dict,
     except Exception:
         return None
     areas = []
-    for token in tokens:
-        if token.type == "FUNC" and token.subtype == "OPEN" and token.value.endswith("("):
-            lead, name = we._function_name(token.value)
-            base = we._base_name(name)
-            if base in _DYNAMIC_FUNCTIONS or lead or "!" in name:
-                return None
-            scopes = (removed_names or {}).get(base)
-            if scopes and (None in scopes or home in scopes):
-                return None
-        elif token.type == "OPERAND" and token.subtype == "RANGE":
+    called = set()
+    for index, lead, name in _calls(tokens):
+        called.add(index)
+        base = we._base_name(name)
+        if base in _DYNAMIC_FUNCTIONS or lead or "!" in name:
+            return None
+        scopes = (removed_names or {}).get(base)
+        if scopes and (None in scopes or home in scopes):
+            return None
+    for index, token in enumerate(tokens):
+        if index in called:
+            continue
+        if token.type == "OPERAND" and token.subtype == "RANGE":
             match = we._OPERAND.fullmatch(token.value)
             if match is None:
                 return None
@@ -1133,7 +1225,7 @@ def _tainted(sheet_index: dict, homes: list, roots: dict,
     waiting: dict = {}
     for sheet, row, col, text, rect in homes:
         # Charged before the tokenizer runs, so one long formula cannot outrun the bound.
-        work.charge(10 + len(text or ""))
+        work.charge(_read_cost(text) if text else 10)
         areas = references(text, sheet, sheet_index, removed_names) \
             if text is not None else None
         if areas is None:
@@ -1280,20 +1372,39 @@ _COPY_RELS = {"_rels/.rels": frozenset({"officeDocument", "core-properties",
                                         "extended-properties"}),
               "xl/_rels/workbook.xml.rels": frozenset({"worksheet", "styles", "theme"})}
 _MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+_OOXML = "application/vnd.openxmlformats-"
+# The content type of each member the copy may hold (openpyxl's own manifest), and of the
+# two default extensions.
+_COPY_TYPES = {
+    "rels": _OOXML + "package.relationships+xml", "xml": "application/xml",
+    "xl/workbook.xml": _OOXML + "officedocument.spreadsheetml.sheet.main+xml",
+    "xl/styles.xml": _OOXML + "officedocument.spreadsheetml.styles+xml",
+    "xl/theme/theme1.xml": _OOXML + "officedocument.theme+xml",
+    "docProps/core.xml": _OOXML + "package.core-properties+xml",
+    "docProps/app.xml": _OOXML + "officedocument.extended-properties+xml",
+    "xl/worksheets/": _OOXML + "officedocument.spreadsheetml.worksheet+xml",
+    "xl/tables/": _OOXML + "officedocument.spreadsheetml.table+xml",
+}
+
+
+def _copy_type(name: str) -> Optional[str]:
+    """The content type a member of the copy must have."""
+    return _COPY_TYPES.get(name) or _COPY_TYPES.get(name.rpartition("/")[0] + "/")
 
 
 def _check_copy(copy: bytes) -> None:
     """The copy against a fixed allowlist, fail closed: its members, the children of the
     workbook, of every worksheet and of every table (a table column holds no child, so no
     column formula), every relationship's type (a worksheet relates to tables only) and
-    target mode, the content types, and the theme (openpyxl's own). Whatever openpyxl may
-    write that is not on the list (a model feature the clean-up does not know, or the
-    writer of another openpyxl release) stops the pass with ``unreadable_file``: nothing
-    unknown reaches LibreOffice and no value is written."""
+    target mode, the content types and their values, and the theme (openpyxl's own).
+    Whatever openpyxl may write that is not on the list (a model feature the clean-up does
+    not know, or the writer of another openpyxl release) stops the pass with
+    ``refused_copy``: nothing unknown reaches LibreOffice and no value is written. The
+    person's workbook is fine; it is VAF's own copy that is not sent."""
     from openpyxl.writer.theme import theme_xml
 
     def refuse():
-        raise _NoPass("unreadable_file")
+        raise _NoPass("refused_copy")
 
     with zipfile.ZipFile(io.BytesIO(copy)) as zf:
         names = zf.namelist()
@@ -1320,33 +1431,38 @@ def _check_copy(copy: bytes) -> None:
             elif name == "[Content_Types].xml":
                 def kind(tag, attrs):
                     local = tag.rpartition(" ")[2]
-                    if local == "Default" and attrs.get("Extension") not in ("rels", "xml"):
-                        refuse()
-                    if local == "Override" and attrs.get("PartName", "").lstrip("/") \
-                            not in names:
-                        refuse()
+                    if local == "Default":
+                        extension = attrs.get("Extension")
+                        if extension not in ("rels", "xml") \
+                                or attrs.get("ContentType") != _COPY_TYPES[extension]:
+                            refuse()
+                    if local == "Override":
+                        part = attrs.get("PartName", "").lstrip("/")
+                        if part not in names or attrs.get("ContentType") != _copy_type(part):
+                            refuse()
 
                 _parse_small(zf.read(name), kind, namespaces=True)
             elif name == "xl/workbook.xml" or name.startswith(("xl/worksheets/sheet",
                                                                "xl/tables/table")):
-                depth = [0]
-                root = [None]
+                path: list = []
 
                 def child(tag, _attrs):
                     namespace, _sep, local = tag.rpartition(" ")
-                    depth[0] += 1
-                    if depth[0] == 1:
+                    path.append(local)
+                    if len(path) == 1:
                         if namespace != _MAIN_NS or local not in _COPY_CHILDREN:
                             refuse()
-                        root[0] = local
-                    elif depth[0] == 2 and local not in _COPY_CHILDREN[root[0]]:
+                    elif len(path) == 2 and local not in _COPY_CHILDREN[path[0]]:
                         refuse()
-                    elif depth[0] == 4 and root[0] == "table":
-                        # tableColumns / tableColumn / anything: a column formula.
+                    elif path[:3] == ["table", "tableColumns", "tableColumn"] \
+                            and len(path) == 4:
+                        # A column's child: a column formula, or what holds one. A
+                        # value filter (table / autoFilter / filterColumn / filters)
+                        # is no such child.
                         refuse()
 
                 def end(_tag):
-                    depth[0] -= 1
+                    path.pop()
 
                 parser = expat.ParserCreate(namespace_separator=" ")
                 parser.StartElementHandler = child
@@ -1359,12 +1475,7 @@ def _check_copy(copy: bytes) -> None:
                     refuse()
 
 
-# A function whose result is a sheet's position or the number of sheets: the copy holds
-# the worksheets only, so with a chart sheet dropped it would compute another number.
-_POSITION_CALL = re.compile(r"(?<![a-z0-9_.])(?:_xlfn\.)?sheets?\s*\(")
-
-
-def prepare(wb, end: Optional[float] = None) -> _Prepared:
+def prepare(wb, end: Optional[float] = None, strict: bool = False) -> _Prepared:
     """The copy LibreOffice gets, made from an openpyxl workbook (the edit's own, after its
     save; or the person's file loaded in the worker) and saved by openpyxl, so LibreOffice
     reads only parts and formulas openpyxl modelled and wrote: content disarm and
@@ -1383,8 +1494,11 @@ def prepare(wb, end: Optional[float] = None) -> _Prepared:
     a fixed allowlist (`_check_copy`), so a part the clean-up did not know is never sent.
 
     ``end`` is when the work must stop (a monotonic time, None: no limit); the work is
-    counted (`_Work`). Raises `_NoPass` (``too_complex``, ``no_time``,
-    ``unreadable_file``). Without a formula in the model nothing is saved (an empty copy).
+    counted (`_Work`). ``strict``: LibreOffice's scratch folder names this account
+    (`workbook_worker.neutral_temp` found no neutral folder, on Windows), so a workbook in
+    which any formula or name mentions ``CELL`` or ``INFO`` at all is not sent. Raises
+    `_NoPass` (``too_complex``, ``no_time``, ``refused_copy``). Without a formula in the
+    model nothing is saved (an empty copy).
     The workbook is changed in place and is not saved anywhere else."""
     from openpyxl.formatting.formatting import ConditionalFormattingList
     from openpyxl.worksheet.datavalidation import DataValidationList
@@ -1404,7 +1518,7 @@ def prepare(wb, end: Optional[float] = None) -> _Prepared:
     if len({_sheet_key(title) for title in prepared.titles}) != len(prepared.titles):
         # Two sheets one reader may take for each other: which values belong where is in
         # doubt.
-        raise _NoPass("unreadable_file")
+        raise _NoPass("refused_copy")
     sheet_index = {_sheet_key(ws.title): index for index, ws in enumerate(worksheets)}
     from openpyxl.utils.datetime import CALENDAR_MAC_1904
     prepared.date1904 = wb.epoch == CALENDAR_MAC_1904
@@ -1426,13 +1540,15 @@ def prepare(wb, end: Optional[float] = None) -> _Prepared:
                 prepared.rects[key] = rect
             refused = False
             if text is not None and text.strip():
-                low = text.casefold()
-                if _prechecked(low):
+                if strict and _mentions_host(text):
+                    raise _NoPass("refused_copy")
+                if _prechecked(text):
                     # The tokenizer runs on it: charged before, as in `_tainted`.
-                    work.charge(10 + len(text))
+                    work.charge(_read_cost(text))
                     refused = not_calculated_here(text)
-                if not refused and moved and _POSITION_CALL.search(low):
-                    refused = True
+                if not refused and moved and _POSITION_CALL.search(text.casefold()):
+                    work.charge(_read_cost(text))
+                    refused = reads_position(text)
             if refused:
                 prepared.refused.add(key)
                 roots.setdefault(index, []).append(rect)
@@ -1447,8 +1563,12 @@ def prepare(wb, end: Optional[float] = None) -> _Prepared:
     for names, scope in scopes:
         for name in list(names):
             text = names[name].attr_text or ""
-            work.charge(10 + len(text))
-            if text.strip() and not_calculated_here(text):
+            work.charge(_read_cost(text))
+            if strict and _mentions_host(text):
+                raise _NoPass("refused_copy")
+            # A name is judged as a cell's formula is, the chart sheet rule included.
+            if text.strip() and (not_calculated_here(text)
+                                 or (moved and reads_position(text))):
                 del names[name]
                 removed_names.setdefault(_base_name(name), set()).add(scope)
     if roots or removed_names:
@@ -1478,8 +1598,12 @@ def prepare(wb, end: Optional[float] = None) -> _Prepared:
             if hasattr(cell, "_hyperlink"):
                 cell._hyperlink = None
                 cell._comment = None
+        if ws.auto_filter is not None:
+            ws.auto_filter.sortState = None
         for table in ws.tables.values():
             table.sortState = None
+            if table.autoFilter is not None:
+                table.autoFilter.sortState = None
             for column in table.tableColumns or ():
                 column.calculatedColumnFormula = None
                 column.totalsRowFormula = None
@@ -1487,7 +1611,10 @@ def prepare(wb, end: Optional[float] = None) -> _Prepared:
     if wb._active_sheet_index >= len(worksheets):
         wb._active_sheet_index = 0
     wb._external_links = []
+    # The edit's own save listed its pivot tables here; the copy holds none.
+    wb._pivots = []
     wb.vba_archive = None
+    wb.template = False
     wb.loaded_theme = None
     wb.security = None
     try:
@@ -1503,6 +1630,13 @@ def prepare(wb, end: Optional[float] = None) -> _Prepared:
     return prepared
 
 
+def _mentions_host(text: str) -> bool:
+    """Whether a formula's text holds ``cell`` or ``info`` anywhere, in any case, also as the
+    upper case of a lookalike letter: the strict rule (`prepare`) needs no reading of it."""
+    return any(name in low for low in (text.casefold(), text.upper().casefold())
+               for name in ("cell", "info"))
+
+
 def prepared_for(recalculator: dict, workbook, deadline: Optional[float] = None) -> tuple:
     """(the preparation, the recalculator) for a request: the copy made from ``workbook``
     (an openpyxl workbook, changed in place) when the request has a calculator, else None.
@@ -1510,14 +1644,17 @@ def prepared_for(recalculator: dict, workbook, deadline: Optional[float] = None)
     with its reason, so the pass writes no value and an edit stands."""
     if "lane" not in recalculator:
         return None, recalculator
+    from vaf.core.workbook_worker import neutral_temp
+    strict = recalculator["lane"] == "host" and neutral_temp() is None
     try:
-        return prepare(workbook, _work_end(recalculator, deadline)), recalculator
+        return prepare(workbook, _work_end(recalculator, deadline), strict), recalculator
     except MemoryError:
         raise
     except _NoPass as stop:
         reason = stop.reason
     except Exception:
-        reason = "unreadable_file"
+        # VAF's own step failed on a workbook openpyxl read: not the file's fault.
+        reason = "refused_copy"
     return None, {"state": "failed", "reason": reason, "engine": recalculator["lane"]}
 
 
@@ -1996,7 +2133,12 @@ def _write_plan(data: bytes, prepared: _Prepared, engine: str,
                 attrs, text = cell.f_attrs, cell.f_text
                 if attrs.get("t") == "shared" and not text.strip():
                     master = masters.get(attrs.get("si"))
-                    text = _followed(master, cell.ref) if master and cell.ref else None
+                    if master and cell.ref:
+                        # openpyxl's Translator reads the group's formula: charged first.
+                        work.charge(_read_cost(master[0]))
+                        text = _followed(master, cell.ref)
+                    else:
+                        text = None
                 key = (sheet, *_position(cell.ref)) \
                     if sheet in titles and _REF.fullmatch(cell.ref or "") else None
                 if key is not None and not cell.odd and key not in agreed \
@@ -2022,7 +2164,9 @@ def _write_plan(data: bytes, prepared: _Prepared, engine: str,
             tainted = prepared.tainted
         for index, sheet, part, xml, rows in scanned:
             wanted = []
-            for cell, text, key, agrees in rows:
+            for number, (cell, text, key, agrees) in enumerate(rows):
+                if not number % 4096:
+                    work.check()
                 plan.report["formulas"] += 1
                 if cell.v_text and "".join(cell.v_text):
                     plan.report["cached"] += 1
@@ -2032,6 +2176,9 @@ def _write_plan(data: bytes, prepared: _Prepared, engine: str,
                         or tainted is None or key in tainted:
                     plan.skip(sheet, cell)
                     continue
+                if "#ref!" in text.casefold():
+                    # `holds_ref_error` tokenizes it: charged first.
+                    work.charge(_read_cost(text))
                 wanted.append((cell, holds_ref_error(text)))
             if wanted:
                 plan.parts[index] = (part, xml, wanted)

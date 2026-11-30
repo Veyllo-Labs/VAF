@@ -436,6 +436,16 @@ def test_formula_note_renders_every_state():
         "the saved file, such as set_values with sheet set to one of its worksheets, start " \
         "A1 and values [[null]]" in _formula_note(
             Path("x.xlsx"), _edit("failed", formula_count=4, reason_code="busy"))
+    # A copy VAF did not hand over says the workbook is fine, never that it is unreadable.
+    refused = _formula_note(Path("x.xlsx"), _edit("failed", formula_count=4,
+                                                  reason_code="refused_copy"))
+    assert "the workbook itself is fine" in refused and "nothing to repair" in refused
+    assert "could not be read" not in refused and "opened in Excel" in refused
+    # The work bound may have no refused formula behind it: the answer says "may".
+    bound = _formula_note(Path("x.xlsx"), _edit("failed", formula_count=4,
+                                                reason_code="too_complex"))
+    assert "It may hold a formula VAF does not calculate" in bound
+    assert "nothing in the workbook needs repair" in bound.casefold()
     # Nothing calculated but one formula left out: no "0 calculated", and the singular.
     only = _formula_note(Path("x.xlsx"), _edit("calculated", formulas=1, not_calculated=1,
                                                not_calculated_refs=["S!A1"]))

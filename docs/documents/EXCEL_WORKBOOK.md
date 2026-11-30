@@ -1493,10 +1493,11 @@ works in these steps:
    validations, conditional formats, hyperlinks, scenarios (LibreOffice builds a sheet
    from a scenario and computes its input values as formulas), sheet and workbook
    protection, print options, page setup, header and footer, page breaks, print areas and
-   titles, pivot tables, external links, macros, chartsheets, custom properties and the
-   file's own theme (openpyxl writes its default); a table keeps no
-   `calculatedColumnFormula`, `totalsRowFormula` or sort state (the cells hold the
-   formulas). Kept: what the values need, the cells, styles, merges, tables, filters, row
+   titles, pivot tables (the edit's own save lists them on the workbook as well; both lists
+   are emptied), external links, macros, chartsheets, custom properties and the file's own
+   theme (openpyxl writes its default); a table keeps no `calculatedColumnFormula`,
+   `totalsRowFormula` or sort state, and a filter, a table's or a sheet's, keeps its
+   criteria but no sort state (the cells hold the formulas). Kept: what the values need, the cells, styles, merges, tables, filters, row
    and column sizes, the defined names and the calculation settings. A model without a
    formula is not saved again at all.
 
@@ -1509,16 +1510,22 @@ works in these steps:
    `bookViews`, `sheets`, `definedNames` and `calcPr`; in a worksheet only `sheetPr`,
    `dimension`, `sheetViews`, `sheetFormatPr`, `cols`, `sheetData`, `autoFilter`,
    `mergeCells`, `pageMargins` and `tableParts`; in a table only `autoFilter`,
-   `tableColumns` and `tableStyleInfo`, its columns without a child; relationships of the
+   `tableColumns` and `tableStyleInfo`, no child under a table column (a value filter,
+   `table / autoFilter / filterColumn / filters`, is no such child); relationships of the
    types those parts need (a worksheet relates to tables only), none to an external target;
-   content types for `rels` and `xml` and for members that exist. Anything else, and the
-   copy is not sent: the pass ends with `unreadable_file` and writes no value, an edit
-   stands. Failing closed was chosen over stripping the unknown part and saving again:
+   content types for `rels` and `xml` and for members that exist, each with the exact
+   type openpyxl's manifest gives it. Anything else, and the copy is not sent: the pass
+   ends with `refused_copy` and writes no value, an edit stands. `refused_copy` says the
+   workbook is fine and that VAF did not hand its own copy over, never that the person's
+   file is unreadable. Failing closed was chosen over stripping the unknown part and saving again:
    what is not on the list is by definition something nobody judged, and cutting it out of
    openpyxl's bytes would bring back the byte surgery this design removed. Measured on a
    workbook with a table, an auto filter, print area and titles, merges, protection, page
    setup, header and footer, breaks, sheet and workbook names, a chart sheet, a comment
-   and a validation: after the clean-up its copy holds exactly the list.
+   and a validation: after the clean-up its copy holds exactly the list. Measured on real
+   LibreOffice, both paths: a workbook with a table and a value filter, a pivot table, print
+   settings, sheet and workbook protection, a chart, a comment and an image is
+   `calculated`, and the person's download keeps every one of them.
 
    Whatever a package hides from one reader and shows another (alternate
    content in a cell or a row, an element inside an `f`, a second `f`, a defined name with
@@ -1526,19 +1533,33 @@ works in these steps:
    that lies about its type, one part under two roles, a part renamed into another folder,
    a cell extension with an `r:id`) never reaches LibreOffice as written: it gets
    openpyxl's reading of it, judged below (tests for each shape). Two sheets one reader may
-   take for each other (`_sheet_key`) make the file `unreadable_file`. The person's file
-   is never replaced by the copy.
-2. **Not calculated here, judged on that model.** A formula whose case-folded text holds
+   take for each other (`_sheet_key`) are not handed over (`refused_copy`). The person's
+   file is never replaced by the copy.
+2. **Not calculated here, judged on that model.** A formula, a cell's or a defined name's
+   (one judge for both), whose case-folded text, or the case-folded upper case of it, holds
    `[`, `|`, `getpivotdata`, `cell`, `info` or a name of `REFUSED_FUNCTIONS` goes through one
    pass of openpyxl's tokenizer with the formula policy's own readings
-   (`_check_qualifiers`, `_base_name`): a reference into another workbook or a path,
+   (`_check_qualifiers`, `_base_name`). **A call is read as LibreOffice reads it**
+   (`_calls`): a function token, and also a name followed by white space and a bracket,
+   which the tokenizer reads as an operand, white space and a bracket while LibreOffice
+   computes it as a call. Measured with LibreOffice as the oracle over 440 shapes (10
+   prefixes such as `@`, `_xlfn.`, `+`, `(`, `IF(1,`; 12 separators; four calls; defined
+   names): it computes a call with no separator or with ASCII spaces, one or several, and
+   none with a tab, a line break, NBSP, U+3000, U+2028 or a zero-width space; the judge
+   refuses every one of the 60 shapes that gave host data (a seeded test pins the shapes,
+   and a real-LibreOffice test `CELL (`, `INFO  (` and the defined-name form on both
+   paths). The upper case catches a lookalike letter (`ıNFO(` upper-cases to `INFO(`;
+   LibreOffice answers `#NAME?` for it, measured). Refused: a reference into another
+   workbook or a path,
    `GETPIVOTDATA`, `CELL` and `INFO` under any prefix (they read the machine LibreOffice runs
    on: `CELL("filename")` gave its private folder, `INFO("osversion")` the system,
    measured), a function that fetches or runs something under any prefix, a function called
    through another file, or a formula the tokenizer cannot read gets no value and is listed
-   (`not_calculated_refs`). With a chart sheet in the workbook a formula reading a sheet's
-   position (`SHEET`, `SHEETS`) is treated the same way, since the copy numbers the
-   worksheets only and its value would differ from Excel's. A structured reference
+   (`not_calculated_refs`). With a chart sheet in the workbook a formula or a defined name
+   calling `SHEET` or `SHEETS` is treated the same way, since the copy numbers the
+   worksheets only and its value would differ from Excel's; the text pattern only lets a
+   formula through to the tokenizer, and a call must be there (`="SHEET()"` is a text and
+   is calculated). A structured reference
    (`Table1[Col]`) is calculated. Such a
    formula is **cleared in the copy** (with an array formula's whole range, and only cells
    that exist: no cell is made for an empty position), cached or not, and so is a defined
@@ -1553,23 +1574,38 @@ works in these steps:
    read, so each round visits only those on a sheet that changed (before the index a
    chain of 1,990 formulas beside 20,000 formulas of 20 references took 52.9 s). **The work
    before the child is bounded**: 4,000,000 units of about 2 microseconds
-   (`DEPENDENCY_WORK`; the tokenizer was measured at about 18 microseconds a formula plus 2
-   a character). A formula read for its references costs 10 plus its length, charged
-   before the tokenizer runs, so a few long formulas cannot outrun the bound; every visit
-   (a formula already dependent included) and every rectangle compared, as the comparison
-   runs, costs 1, and so does every position or stored cell a clear looks at (one cell is
-   one lookup). Past the bound the pass stops with `too_complex`: no value is written and
-   an edit stands. The same work looks at the request's clock (below). Measured on 4 cores
-   at nice 19: 120,000 short formulas with one removed use 2.4 million units in 2.6 s; 30,000
+   (`DEPENDENCY_WORK`). Every reading of a formula by openpyxl's tokenizer or Translator
+   (the judge, the dependency pass, the write-in's `#REF!` check and its translation of a
+   shared formula's follower) is charged before it runs, with `_read_cost`: 10, one a
+   character, and one for every 8 brackets its bracket groups scan
+   (`workbook_edit._bracket_work`, the formula policy's own count; a group read scans the
+   brackets in the rest of the formula, about 0.19 microseconds each). Measured: without
+   brackets about
+   18 microseconds a formula plus 1.4 to 2 a character; with structured references up to
+   64 a character, which the bracket share covers. Every visit (a formula already
+   dependent included) and every rectangle compared, as the comparison runs, costs 1, and
+   so does every position or stored cell a clear looks at (one cell is one lookup). Past
+   the bound the pass stops with `too_complex`: no value is written and an edit stands.
+   The same work looks at the request's clock (below). Measured on 4 cores at nice 19:
+   120,000 short formulas with one removed use 2.4 million units in 2.6 s; 30,000
    formulas of 1,000 characters with one `CELL` reach the bound in 9.1 s, and the edit of
-   that 359 KB file takes 12.8 s and is saved (it used to fail at 60 s). Measured on both
+   that file is saved in 12.8 s (it used to fail at 60 s); 60,000 formulas of 1,000
+   characters holding `#REF!` stop at the bound in the write-in, the edit saved in 15.9 s
+   (it used to fail at 60.6 s). NAMED BOUNDARY, the structured-reference ceiling: a
+   structured reference sends its formula through the tokenizer (`[` is in the text
+   check), so a workbook of formulas like `T[[#This Row],[Price]]*T[[#This Row],[Qty]]`
+   (55 units each) reaches the bound at about 72,700 of them with no refused formula at
+   all (measured: 70,000 pass in 5.6 s, 75,000 stop with `too_complex`); its formulas fill
+   in when the file is opened in Excel. Measured on both
    lanes: the cleared `WEBSERVICE` cell and its dependent get none, an independent formula
    on the same sheet is calculated.
 3. **The write-in reads the person's own file** (`_write_plan`). Its worksheet parts, found
    through the workbook's relationships (a relationships part with one Id twice is refused,
-   `unreadable_file`; a sheet's id is read as openpyxl reads it, the transitional
-   relationships namespace's `id` and else an `id` without a namespace, so a sheet name
-   maps to the part the model loaded for it; a seeded fuzz pins that), are read with expat,
+   `unreadable_file`; a sheet is read as openpyxl reads it, only a `sheet` child of the
+   workbook's one `sheets` list, its id the transitional relationships namespace's `id` and
+   else an `id` without a namespace, and a relationship is external only when its
+   `TargetMode` is exactly `External`, so a sheet name maps to the part the model loaded
+   for it; a seeded fuzz pins that), are read with expat,
    never a regular expression: a formula cell is a `c`
    element (any namespace prefix, any attribute order) under a `row` with an `f`. Byte
    positions come from expat's own event positions. A cell whose `v` holds text keeps it
@@ -1668,7 +1704,26 @@ both (`off`).
   too): a private owner-only folder, removed after, holds the input, the output, a fresh
   profile (`-env:UserInstallation`) and the child's temporary files (`TMPDIR`, `TMP` and
   `TEMP` point there: a killed LibreOffice left its `lu*.tmp` folders in the system's
-  temporary folder, measured); the environment is the worker's allowlist. Outside a
+  temporary folder, measured); the environment is the worker's allowlist. **The folder's
+  path names no account** (`workbook_worker.neutral_temp`): LibreOffice opens the copy
+  there, and `CELL("filename")` would show that path, so the worker's own folder (which
+  holds the runner's) and the runner's folder outside a worker are made in `/tmp`, else
+  `/var/tmp` (owner-only, in a directory others cannot clear), never under the
+  account's temporary folder or home: `/tmp/vaf-workbook-<random>/vaf-soffice-<random>`
+  in the worker, `/tmp/vaf-soffice-<random>` outside it (measured). What else `CELL` and
+  `INFO` would show, measured on Linux with the judge bypassed: `INFO("system")` `LINUX`,
+  `osversion` the kernel version, `release` LibreOffice's build, `numfile` 1, `recalc`
+  `Automatic`; `directory`, `memavail`, `memused`, `origin` and `totmem` `#N/A`. The judge
+  is what keeps those out. NAMED BOUNDARY on Windows: there is no folder without the
+  account's name that only this account can write and read (the private temporary
+  folder lies under `C:\Users\<name>`; by their default access lists `C:\Windows\Temp`
+  lets every user create files in a folder made there and `C:\ProgramData` lets every
+  user read them; reasoned from those lists, not measured on Windows), so the path keeps
+  the account name, and the host lane there refuses any workbook in which a formula or a
+  defined name mentions `CELL` or `INFO` at all (`refused_copy`), whatever the judge says.
+  The document preview's DOCX fallback on Windows has no such rule: a Word field that
+  shows the file name would show that path in the preview, to the person who uploaded the
+  document. Outside a
   worker the child leads a session of its own on POSIX: it is waited for without being
   reaped, so its id keeps naming its group, and that whole group is ended on a timeout and
   after a normal end (never a process that got the id since); on Windows it runs in a
@@ -1711,11 +1766,12 @@ values, writing them in and the readback: `RECALC_RESERVE_S` (10 s) plus 60 micr
 for every formula that wants a value (`RESERVE_PER_FORMULA_S`; reading and writing in
 120,000 values measured 5.7 s, about 48 microseconds each). With less than 3 s no child
 starts (`no_time`). The work before the child (the judging, the dependency pass, the
-clean-up, the plan of the write-in) looks at the clock as it goes: once the request's end
+clean-up, both loops of the plan of the write-in) looks at the clock as it goes, at least
+every 4,096 cells and every 16,384 units of counted work: once the request's end
 less that reserve and those 3 s has passed, it stops with `no_time`, and together with the
 work bound (`too_complex`) that keeps a recalculation from taking an edit's time, so a
 large or slow workbook fails the pass, never the edit. An edit with the pass at 120,000
-formulas measured 29.4 s of the 60 s `workbook_worker_timeout_s` (below).
+formulas measured 30.9 s of the 60 s `workbook_worker_timeout_s` (below).
 
 **No fetch, no foreign file.** Measured with a fresh profile and with LibreOffice's link
 update forced to "always": `WEBSERVICE`, `_xlfn.WEBSERVICE`, `FILTERXML(WEBSERVICE())`,
@@ -1730,8 +1786,8 @@ container has no network, and the copy holds no external link part in either lan
 |---|---|
 | `state` | `calculated` (the pass ran), `no_formulas`, `unavailable` (no calculator here), `off` (the setting), `skipped` (`recalculate=False`), `failed` (the file is unchanged) |
 | `engine` | `container`, `host`, or "" when no pass ran |
-| `reason_code`, `reason` | why: "" for `calculated` and `no_formulas`; `off` and `skipped` for those states; `unavailable`, `no_container` or `no_soffice` for `unavailable` (by the setting); for `failed`: `busy` (no turn, see above), `no_time`, `timeout`, `not_started` (the child or its scratch folder could not start), `no_result`, `too_large` (the result, or the file with the values, over `max_bytes`), `unreadable_result`, `unreadable_file` (also: the copy did not pass the allowlist), `too_complex` (the work bound before the child). Every code is in `vaf.RECALC_REASON_CODES` (stable); `reason` is one fixed English sentence per code (its wording is not), never a path or LibreOffice's output |
-| `formulas`, `calculated`, `cached`, `not_calculated`, `pending` | the counts, `calculated + cached + not_calculated + pending == formulas`; all 0 when no pass ran (also for `failed` with `busy`, `unreadable_file`, `too_complex`, or `no_time` before the plan); `pending` only for `failed` |
+| `reason_code`, `reason` | why: "" for `calculated` and `no_formulas`; `off` and `skipped` for those states; `unavailable`, `no_container` or `no_soffice` for `unavailable` (by the setting); for `failed`: `busy` (no turn, see above), `no_time`, `timeout`, `not_started` (the child or its scratch folder could not start), `no_result`, `too_large` (the result, or the file with the values, over `max_bytes`), `unreadable_result`, `unreadable_file` (the person's saved file could not be read for the write-in), `too_complex` (the work bound before the child), `refused_copy` (VAF did not hand its own copy over: off the allowlist, a failure of its preparation, or the Windows host rule; the workbook is fine). Every code is in `vaf.RECALC_REASON_CODES` (stable); `reason` is one fixed English sentence per code (its wording is not), never a path or LibreOffice's output |
+| `formulas`, `calculated`, `cached`, `not_calculated`, `pending` | the counts, `calculated + cached + not_calculated + pending == formulas`; all 0 when no pass ran or it stopped before its plan (`busy`, `refused_copy`, `unreadable_file`, `too_complex`, `no_time` in the preparation or the plan); `pending` only for `failed` |
 | `not_calculated_refs` | at most 50 `Sheet!A1` of the formulas left empty, each checked to be a quoted sheet name and an A1 cell; one reason for all of them (the reasons are not split per cell, a named boundary) |
 | `errors`, `errors_more` | at most 200 calculated cells whose value is an error (`FormulaError`: `sheet`, `ref`, `code`, `written`), those written in the edit first, then in sheet order; the rest counted |
 | `data`, `source_revision` | the workbook with the values and the SHA-256 of the bytes read (`recalculate_workbook`; in a `WorkbookEdit` the bytes are its own `data`) |
@@ -1740,8 +1796,10 @@ The worker's report is checked field by field (the states, engines, reasons and 
 against their vocabularies, the counts adding up, `ref` in A1 form, `sheet` printable and at
 most 31 characters, at most 200 errors); anything else ends the worker and raises
 `ReaderUnavailable`. A failed recalculation never fails an edit: the save stands and the state
-says why, also when the pass stopped before its child (`no_time`, `too_complex`,
-`unreadable_file`: all counts 0). `data` holds a value for each formula the pass wrote
+says why. A pass that stopped before its plan was made (`no_time` or `too_complex` in the
+preparation or the plan, `refused_copy`, `unreadable_file`) has all counts 0; one that
+stopped after the plan but before LibreOffice (`no_time` from the budget, `busy` is
+earlier) keeps its counts with the wanted formulas as `pending`. `data` holds a value for each formula the pass wrote
 (`calculated`), not for every
 formula: `not_calculated` and `pending` ones stay empty, and with `off`, `unavailable` or
 `skipped` none is written.
@@ -1754,9 +1812,9 @@ formula: `not_calculated` and `pending` ones stay empty, and with `off`, `unavai
 | host `soffice`, prepared profile (not used) | 1.25 s | 0.95 s | 1.83 s | 358 / 457 MB |
 | container, hardened as above | 0.99 s | 2.26 s | 2.74 s | under `--memory` |
 | reading the values and writing them in | 0.01 s | | 3.7 s + 0.4 s | 229 MB |
-| preparing the copy: judging, clean-up, openpyxl's save, the allowlist (4 cores, nice 19) | | | 3.2 s, the allowlist 0.65 s of it; from a raw file the package checks and openpyxl's load add 4.7 s | |
-| `recalculate_workbook`, host, end to end (4 cores, nice 19) | | | 22.9 s | |
-| an edit with the pass, host, end to end through the worker (4 cores, nice 19) | | | 29.4 s, the edit's own model saved once more instead of loaded again | |
+| preparing the copy: judging, clean-up, openpyxl's save, the allowlist (4 cores, nice 19) | | | 3.5 s, the allowlist 0.65 s of it; from a raw file the package checks and openpyxl's load add 5.0 s | |
+| `recalculate_workbook`, host, end to end (4 cores, nice 19) | | | 23.5 s | |
+| an edit with the pass, host, end to end through the worker (4 cores, nice 19) | | | 30.9 s, the edit's own model saved once more instead of loaded again | |
 
 The lane rows were measured on LibreOffice alone; the last three on the current pass, with
 the copy rebuilt by openpyxl and checked against the allowlist. Every figure is inside the
@@ -1780,7 +1838,7 @@ LibreOffice's. A file given to `recalculate_workbook` keeps its own calculation 
   that relies on one (a pivot table's data, a scenario's sheet, a chart) is calculated
   without it. Formulas reading the machine or another file are cleared before that.
 - A workbook whose copy holds something off the allowlist is not calculated at all
-  (`unreadable_file`), even when that something was harmless; the list is narrow on
+  (`refused_copy`), even when that something was harmless; the list is narrow on
   purpose and grows only with a measurement.
 - A pass stopped by the work bound or the clock writes no value at all, not a partial set:
   the dependency pass decides for all formulas or for none.

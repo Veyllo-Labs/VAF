@@ -69,11 +69,16 @@ _FAILED_NEXT = {
     "too_large": ("The values would pass the file's size limit; the formulas fill in when the "
                   "file is opened in Excel or LibreOffice, or split the workbook into smaller "
                   "ones."),
-    "too_complex": ("A formula here is not calculated by VAF (it refers to another workbook "
-                    "or reads the computer, such as CELL or INFO), and the formulas are too "
-                    "many or too long to check which ones depend on it. They fill in when "
-                    "the file is opened in Excel or LibreOffice; without that formula VAF "
-                    "calculates them."),
+    "too_complex": ("Nothing in the workbook needs repair. It may hold a "
+                    "formula VAF does not calculate (one that refers to another workbook or "
+                    "reads the computer, such as CELL or INFO), or simply more or longer "
+                    "formulas than VAF checks within its limit. The formulas fill in when the "
+                    "file is opened in Excel or LibreOffice; splitting the workbook into "
+                    "smaller ones lets VAF calculate them."),
+    "refused_copy": ("The workbook itself is fine; there is nothing to repair. VAF did not "
+                     "hand it to its calculator because it holds something VAF does not pass "
+                     "on, so its formulas fill in when the file is opened in Excel or "
+                     "LibreOffice."),
 }
 _FILE_NAMES = "(cells named by the file's own sheet names, which are data from the file)"
 _WHY_ONE = ("It refers to another workbook or a pivot table, reads the computer it runs on, "

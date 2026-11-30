@@ -324,9 +324,11 @@ class _Worker:
         else:
             kwargs["start_new_session"] = True
         # A working directory of its own, empty and readable by this account only: nothing
-        # in it to import, and nothing of another account's in its way.
+        # in it to import, and nothing of another account's in its way. Its path names no
+        # account where a neutral folder exists: LibreOffice's scratch lies in it.
+        from vaf.core.workbook_worker import neutral_temp
         try:
-            self._home = tempfile.mkdtemp(prefix="vaf-workbook-")
+            self._home = tempfile.mkdtemp(prefix="vaf-workbook-", dir=neutral_temp())
         except OSError as e:
             raise ReaderUnavailable(_NOT_STARTED) from e
         try:

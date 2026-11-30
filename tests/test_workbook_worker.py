@@ -1637,7 +1637,8 @@ def test_an_empty_path_entry_never_imports_from_the_workers_directory(tmp_path, 
     monkeypatch.chdir(here)
     monkeypatch.setattr(sys, "path", [""] + [p for p in sys.path if p])
     # The worker's working directory as it once was: a folder anyone could plant into.
-    monkeypatch.setattr(workbook_pool.tempfile, "mkdtemp", lambda prefix="": str(planted))
+    monkeypatch.setattr(workbook_pool.tempfile, "mkdtemp",
+                        lambda prefix="", dir=None: str(planted))
     vaf.open_workbook(_write(tmp_path, _small()), mode="read")
     assert not marker.exists()
     assert workbook_pool._worker_path()[0] == str(here)

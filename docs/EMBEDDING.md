@@ -1211,11 +1211,17 @@ validations, conditional formats, hyperlinks, scenarios, protection, print setti
 tables, external links, macros, the file's theme) and with every formula judged on that
 model first. Then the saved copy is checked against a fixed allowlist of members, workbook,
 worksheet and table children, relationship types and content types; anything off the list
-and the copy is not sent (`unreadable_file`, no value written), so a part the clean-up does
-not know never reaches LibreOffice. A formula that refers to another workbook or a pivot
-table, reads the machine (`CELL`, `INFO`), would fetch or run something, or reads a sheet's
-position while the workbook has a chart sheet is cleared in the copy and gets no value, and
-so does every formula that may depend on one. The values come back into the person's own
+and the copy is not sent (`refused_copy`, no value written; the workbook itself is fine), so
+a part the clean-up does not know never reaches LibreOffice. A formula, a cell's or a
+defined name's, that refers to another workbook or a pivot table, reads the machine
+(`CELL`, `INFO`), would fetch or run something, or reads a sheet's position while the
+workbook has a chart sheet is cleared in the copy and gets no value, and so does every
+formula that may depend on one. A call is read as LibreOffice reads it: a name followed by
+spaces and a bracket is a call too (`CELL ("filename")`), measured against LibreOffice over
+440 shapes. Behind that judge a second layer: LibreOffice's folder, which `CELL("filename")`
+would show, has a path that names no account (`/tmp/vaf-workbook-<random>/...` on Linux and
+macOS). On Windows no such private folder exists, so there the host lane refuses any
+workbook that mentions `CELL` or `INFO` at all (`refused_copy`). The values come back into the person's own
 bytes, matched by sheet and cell: a cell gets one only when the formula LibreOffice
 calculated there is the formula the file holds, and a cell the file and the copy read
 differently, with every formula that may depend on it, gets none. The work before
@@ -1259,12 +1265,15 @@ English sentence, never a path or LibreOffice's output). The codes, all in
 `vaf.RECALC_REASON_CODES`: "" for `calculated` and `no_formulas`; `off` and `skipped` for
 those states; `unavailable` (setting `auto`), `no_container` (`container`) and `no_soffice`
 (`host`) for `unavailable`; `busy`, `no_time`, `timeout`, `not_started`, `no_result`,
-`too_large`, `unreadable_result`, `unreadable_file` and `too_complex` for `failed`. A
+`too_large`, `unreadable_result`, `unreadable_file` (the saved file could not be read for
+the write-in), `too_complex` (the work before LibreOffice passed its bound) and
+`refused_copy` (VAF did not hand its copy over; the workbook is fine) for `failed`. A
 `calculated` pass can still leave formulas empty: the counts and `not_calculated_refs` say
 which. Word your own message
 from the code: the English sentence is for logs and English models. Then the counts `formulas`,
 `calculated`, `cached`, `not_calculated` and `pending` (they add up; all 0 when no pass
-ran or it stopped before LibreOffice), `not_calculated_refs` (at most 50 `Sheet!A1`), `errors` (at most 200 cells whose value
+ran or it stopped before its plan was made; a stop after the plan and before LibreOffice,
+`no_time` from the budget, keeps them with the wanted formulas `pending`), `not_calculated_refs` (at most 50 `Sheet!A1`), `errors` (at most 200 cells whose value
 is an error, each with `sheet`, `ref`, `code` and `written`, the cells your edit wrote
 first) and `errors_more`, `data` (the workbook with the values; empty in a `WorkbookEdit`,
 whose own `data` has them) and `source_revision`. It raises what `read_workbook` raises for

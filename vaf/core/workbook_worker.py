@@ -107,6 +107,32 @@ class ReaderGone(ProtocolError):
 _ENV_KEYS = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TEMP", "TMP")
 
 
+def neutral_temp() -> Optional[str]:
+    """A folder whose path names no account, for the worker's own folder and LibreOffice's
+    scratch in it: LibreOffice opens the workbook copy there, its profile and its temporary
+    files are there, and ``CELL("filename")`` would show that path. On POSIX ``/tmp``, else
+    ``/var/tmp``: a real directory this account can write, in which others cannot remove
+    what is not theirs (sticky) or cannot write at all; the folder made in it is owner-only
+    (``mkdtemp``). None when there is none, and on Windows: the private temporary folder
+    lies under the account's profile (``C:\\Users\\<name>\\AppData\\Local\\Temp``), and
+    the folders without a name in their path either let every user create files in a
+    folder made there (``C:\\Windows\\Temp``) or read them (``C:\\ProgramData``) by their
+    default access lists. NAMED BOUNDARY: there the path keeps the account name, and the
+    host lane refuses a workbook that mentions ``CELL`` or ``INFO`` at all (`prepare`)."""
+    if os.name != "posix":
+        return None
+    import stat
+    for base in ("/tmp", "/var/tmp"):
+        try:
+            mode = os.stat(base).st_mode
+        except OSError:
+            continue
+        if stat.S_ISDIR(mode) and (mode & stat.S_ISVTX or not mode & stat.S_IWOTH) \
+                and os.access(base, os.W_OK | os.X_OK):
+            return base
+    return None
+
+
 def allowlist_env() -> dict:
     """This environment's allowlist, no secret: what a process that parses hostile bytes
     inherits (the worker, and the LibreOffice a recalculation or the document preview

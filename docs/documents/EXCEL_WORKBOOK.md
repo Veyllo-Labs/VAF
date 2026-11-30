@@ -1244,9 +1244,11 @@ of storage prefixes, `_xlfn._xlfn.WEBSERVICE` and `_xlpm.RTD` included, in any c
 reference to another workbook (`[1]S!A1`, `'C:\x\[b.xlsx]S'!A1`) or to a path (a qualifier
 holding `\` or `/`, or a quoted one with a drive before a slash or a file name,
 `'C:book.xlsx'!Total`; `'A:B'!C1` is a 3D reference between two sheets and passes, and so
-does `'A:Budget.2026'!A1` when the workbook has both sheets (its ends compared as Excel
-and LibreOffice compare sheet names: ASCII letters ignoring case, every other character
-exactly), which only the worker knows, so
+does `'A:Budget.2026'!A1` when the workbook has both sheets (its ends compared with the
+sheet names by this writer's own rule, deliberately narrower than LibreOffice's, which
+also folds letters outside ASCII: ASCII letters ignoring case, every other character
+exactly, so an end that matches only by a wider fold is refused as a path), which only the
+worker knows, so
 the check in the calling process leaves that spelling to it), a DDE link (`cmd|'/c
 calc'!A1`), the `@` operator (Excel stores implicit intersection in another form), and `LET`
 and `LAMBDA`, whose parameter names need an `_xlpm.` encoding this writer does not produce.

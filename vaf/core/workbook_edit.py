@@ -546,8 +546,10 @@ _ANOTHER_WORKBOOK = ("refers to another workbook, which Excel would open or upda
                      "refused here. Copy the values you need into this workbook instead")
 
 
-# Sheet names compare as Excel and LibreOffice compare them: ASCII letters ignoring case,
-# every other character exactly (str.casefold would make "SS" the sheet "ß" and the Kelvin
+# Sheet names compare by this writer's own rule, deliberately narrower than LibreOffice's
+# (which also folds letters outside ASCII): ASCII letters ignoring case, every other
+# character exactly. A span end that matches a sheet only by a wider fold is then refused as
+# a path, never taken for a sheet (str.casefold would make "SS" the sheet "ß" and the Kelvin
 # sign the letter k).
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 

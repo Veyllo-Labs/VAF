@@ -1115,7 +1115,7 @@ def test_the_formula_check_costs_linear_time():
     step (simulated by patching the step). The bracket shapes stay under the bracket bound, which keeps the
     tokenizer's bracket reading, quadratic in the bracket groups, out of reach.
     MUTATION: search for qualifiers with an unanchored finditer again - red; drop the bracket
-    bound - red (the bracket shapes)."""
+    bound - red (the bracket shapes); read on past an unmatched [ - red (unmatched brackets)."""
     import time
 
     from command_cost import cpu_clock_step
@@ -1135,6 +1135,9 @@ def test_the_formula_check_costs_linear_time():
         # A string of brackets: no group, a count over every character.
         "string of brackets": lambda n: '="' + "[" * (n - 3) + '"',
         "groups then a string": lambda n: "=" + "T[a]+" * 64 + '"' + "]" * (n - 323) + '"',
+        # An unmatched [: the count stops there, as the tokenizer raises there; read on, every
+        # [ would start a group scanning to the end.
+        "unmatched brackets": lambda n: "=" + "[" * (n - 1),
     }
     for label, make in shapes.items():
         def took(length: int, repeats: int, bound=None) -> float:
@@ -1338,7 +1341,7 @@ def test_stored_only_functions_are_known(formula):
     assert prepare_formula(formula) == (formula, [])
 
 
-# ---- the bracket bound, both ends of a span, sheet names as the apps compare them -----------
+# ---- the bracket bound, both ends of a span, sheet names by the writer's ASCII rule ----------
 
 @pytest.mark.parametrize("formula, why", [
     ("=Table1" + "[]" * 4_092, "holds 4,092 bracket groups"),
@@ -1364,6 +1367,15 @@ def test_bracket_work_is_bounded_before_the_tokenizer(formula, why):
         check_operations([{"op": "set_values", "start": "A1", "values": [[formula]]}])
 
 
+def test_an_unknown_error_code_stops_the_bracket_count():
+    """The tokenizer raises at an unknown # code and reads no group after it, so the count
+    stops there too and the tokenizer's own refusal is what the model reads.
+    MUTATION: step over an unknown code and read on - red (the bracket bound answers)."""
+    with pytest.raises(ValueError, match="Invalid error code") as refused:
+        prepare_formula("=#X+" + "T[a]+" * 80 + "1")
+    assert "bracket groups" not in str(refused.value)
+
+
 def test_honest_bracket_formulas_pass():
     """Structured references, nested ones over twenty columns, 64 of the nested form, a
     string of 200 brackets after a few references, and a string full of [ after a quoted
@@ -1382,7 +1394,7 @@ def test_honest_bracket_formulas_pass():
     (["C"], "='C:x.xlsx'!A1"),            # the first end is a sheet, the last is not
     (["A"], "='A:Nope.2026'!A1"),
     (["Budget.2026"], "='A:Budget.2026'!A1"),   # the last end is a sheet, the first is not
-    # Names compare as the apps compare them: ASCII letters ignoring case, nothing else.
+    # Names compare by the writer's own rule: ASCII letters ignoring case, nothing else.
     (["C", "\u00df.xlsx"], "='C:SS.XLSX'!A1"),
     (["C", "k.xlsx"], "='C:\u212a.xlsx'!A1"),
 ])

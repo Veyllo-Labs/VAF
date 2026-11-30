@@ -1146,11 +1146,12 @@ outside a string literal. A `;` between arguments and a comma outside any functi
 decimal comma) are refused with the advice to write commas and points, the form the file
 stores; a function Excel added after 2007 (`XLOOKUP`, `FILTER`) is written with the prefix
 Excel stores it under. The checks run in your process before the worker and are linear in
-the text; a formula with more than 64 `[` outside text is refused first, because openpyxl's
-tokenizer reads bracket groups in quadratic time (at the 4 MB cap, 11.8 s of CPU for the
-costliest shape measured, short references). The policy
-guards what `edit_workbook` writes; workbook bytes you write another way are not read for
-formulas.
+the text. openpyxl's tokenizer reads bracket groups in quadratic time, so the formula is
+first read as the tokenizer reads it and refused when that would take more than 64 bracket
+groups or scan more than 16,384 brackets (a structured reference is one group). At the 4 MB
+cap the costliest shape measured, one-letter names joined by `+` (`a+a+...`), takes 16.0 s
+of CPU, 16.7 s with 64 references in front. The policy guards what `edit_workbook` writes;
+workbook bytes you write another way are not read for formulas.
 
 The result, a `vaf.WorkbookEdit`: `data` (the saved workbook), `source_revision` (the
 SHA-256 of the bytes read, the value `vaf.core.file_revision.revision_of` gives, so you can

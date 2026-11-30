@@ -109,10 +109,14 @@ MAX_ROW = 1_048_576
 MAX_COL = 16_384
 MAX_INSERT = 10_000
 MAX_NUMBER_FORMAT = 255
-# "[" in one formula: a structured reference needs one to four (T[Col], T[[#Headers],[A]]),
-# so 64 leaves room for sixteen and more; at 64 the tokenizer's quadratic bracket reading
-# costs about 15 ms for a formula of the longest length.
-MAX_BRACKETS = 64
+# What openpyxl's tokenizer may do with brackets in one formula (`_bracket_work`): at most
+# this many bracket groups it reads (a structured reference is one, T[[#This Row],[Col]]
+# included), and at most this many brackets those reads scan in all (each read scans every
+# [ and ] in the rest of the formula). 64 references of the nested form scan about 12,500
+# and cost 3.7 ms in one formula; 64 groups scanning 11,840 brackets before 8,000 more
+# characters cost about 1.4 ms more than the same formula without them (measured).
+MAX_BRACKET_GROUPS = 64
+MAX_BRACKET_SCAN = 16_384
 # Excel's largest number is 9.99999999999999E+307.
 _EXCEL_NUMBER_MAX = 1e308
 # The formulas `formula_cells` lists by name; the rest are counted.
@@ -354,17 +358,60 @@ def _strip_quoted(text: str) -> str:
     return "".join(out)
 
 
-def _bracket_count(text: str) -> int:
-    """The ``[`` outside string literals, in one pass: openpyxl's tokenizer reads brackets in
-    time that grows with the square of their number (measured: 3.0 s for one formula of 8,000
-    characters of ``[]``, 67 times the time of 1,000), so they are counted first."""
-    count, in_text = 0, False
-    for char in text:
-        if char == '"':
-            in_text = not in_text
-        elif char == "[" and not in_text:
-            count += 1
-    return count
+def _bracket_work(text: str) -> tuple:
+    """(the bracket groups openpyxl's tokenizer will read in ``text``, the brackets those
+    reads scan in all), in one pass that reads the formula as the tokenizer does.
+
+    The tokenizer (openpyxl/formula/tokenizer.py, `_parse`) hands a ``"`` or ``'`` to
+    `_parse_string`, whose pattern (a doubled quote inside) consumes the literal or the
+    quoted name whole, brackets and the other quote kind included; a ``[`` to
+    `_parse_brackets`, which ignores quotes, collects every ``[`` and ``]`` in the rest of
+    the formula, sorts them and ends the group where they balance; a ``#`` to `_parse_error`,
+    which consumes an error code or raises. Each group read costs the brackets in the rest
+    of the formula, so the work is quadratic in the groups (8,000 characters of ``[]``:
+    3.0 s for one formula) and a string literal full of brackets after a few groups costs
+    each of them its length (64 groups and 8,000 ``]`` in a string: about 100 ms). The
+    count stops where the tokenizer would raise, so it never counts less than the tokenizer
+    reads. The patterns and the error codes are the tokenizer's own."""
+    from openpyxl.formula.tokenizer import Tokenizer
+    strings, errors = Tokenizer.STRING_REGEXES, Tokenizer.ERROR_CODES
+    length = len(text)
+    # The brackets from each position to the end: what a group read there scans.
+    after = [0] * (length + 1)
+    for index in range(length - 1, -1, -1):
+        after[index] = after[index + 1] + (text[index] in "[]")
+    groups = scanned = 0
+    index = 1 if text.startswith("=") else length
+    while index < length:
+        char = text[index]
+        if char in strings:
+            match = strings[char].match(text, index)
+            if match is None:
+                break                        # an unterminated literal: the tokenizer raises
+            index = match.end()
+        elif char == "[":
+            groups += 1
+            scanned += after[index]
+            depth, end = 0, None
+            for position in range(index, length):
+                if text[position] == "[":
+                    depth += 1
+                elif text[position] == "]":
+                    depth -= 1
+                    if depth == 0:
+                        end = position
+                        break
+            if end is None:
+                break                        # an unmatched [: the tokenizer raises
+            index = end + 1
+        elif char == "#":
+            code = next((code for code in errors if text.startswith(code, index)), None)
+            if code is None:
+                break                        # no error code: the tokenizer raises
+            index += len(code)
+        else:
+            index += 1
+    return groups, scanned
 
 
 def _hidden_character(text: str) -> Optional[str]:
@@ -669,11 +716,12 @@ def prepare_formula(text: str, sheets=None) -> tuple:
         raise ValueError(f"is longer than Excel's {MAX_FORMULA:,} characters")
     if not text[1:].strip():
         raise ValueError("is empty")
-    brackets = _bracket_count(text)
-    if brackets > MAX_BRACKETS:
-        raise ValueError(f"holds {brackets:,} [ outside a text, more than {MAX_BRACKETS}: a "
-                         "structured reference needs one to four; write the references with "
-                         "cell ranges or in fewer formulas")
+    groups, scanned = _bracket_work(text)
+    if groups > MAX_BRACKET_GROUPS or scanned > MAX_BRACKET_SCAN:
+        raise ValueError(f"holds {groups:,} bracket groups whose reading would scan "
+                         f"{scanned:,} brackets, more than {MAX_BRACKET_GROUPS} groups or "
+                         f"{MAX_BRACKET_SCAN:,} brackets: a structured reference is one "
+                         "group; write the references with cell ranges or in fewer formulas")
     hidden = _hidden_character(text)
     if hidden is not None:
         raise ValueError(f"holds the character U+{ord(hidden):04X} outside a text; retype "

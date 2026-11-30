@@ -1244,7 +1244,9 @@ of storage prefixes, `_xlfn._xlfn.WEBSERVICE` and `_xlpm.RTD` included, in any c
 reference to another workbook (`[1]S!A1`, `'C:\x\[b.xlsx]S'!A1`) or to a path (a qualifier
 holding `\` or `/`, or a quoted one with a drive before a slash or a file name,
 `'C:book.xlsx'!Total`; `'A:B'!C1` is a 3D reference between two sheets and passes, and so
-does `'A:Budget.2026'!A1` when the workbook has both sheets, which only the worker knows, so
+does `'A:Budget.2026'!A1` when the workbook has both sheets (its ends compared as Excel
+and LibreOffice compare sheet names: ASCII letters ignoring case, every other character
+exactly), which only the worker knows, so
 the check in the calling process leaves that spelling to it), a DDE link (`cmd|'/c
 calc'!A1`), the `@` operator (Excel stores implicit intersection in another form), and `LET`
 and `LAMBDA`, whose parameter names need an `_xlpm.` encoding this writer does not produce.
@@ -1286,21 +1288,30 @@ function (a LAMBDA name, an add-in's) whose name holds a letter outside ASCII is
 with the rest.
 
 The checks run in the calling process before any worker, and once more in the worker as each
-formula is written. They are linear in the text but for one part of openpyxl's tokenizer,
-which reads each bracket group by scanning the rest of the formula again, in time that grows
-with the number of groups times the length (8,000 characters of `[]`: 3.0 s for one formula,
-67 times the time of 1,000). So the `[` outside string literals are counted first, in one
-pass, and a formula with more than 64 of them is refused (`MAX_BRACKETS`; a structured
-reference needs one to four): at 64 groups and the longest length a formula costs about 3
-ms. A growth run over every other shape of the tokenizer (operators, parentheses, functions,
+formula is written. They are linear in the text but for one part of openpyxl's tokenizer:
+`_parse_brackets` reads a bracket group by collecting and sorting every `[` and `]` in the
+rest of the formula, string literals included, so its time grows with the groups times the
+brackets after them (8,000 characters of `[]`: 3.0 s for one formula, 67 times the time of
+1,000; 64 groups before a string of 8,000 `]`: about 100 ms). So the formula is first read
+the way the tokenizer reads it, in one pass with the tokenizer's own string patterns and
+error codes (`_bracket_work`): a `"` or `'` literal is skipped whole, doubled quotes and the
+other quote kind inside it included, a bracket group ignores quotes, as the tokenizer's
+does, and every group adds the brackets in the rest of the formula. A formula whose reading
+would take more than 64 groups (`MAX_BRACKET_GROUPS`; a structured reference is one,
+`T[[#This Row],[Col]]` included) or scan more than 16,384 brackets (`MAX_BRACKET_SCAN`; 64
+references of the nested form scan about 12,500) is refused; a string of brackets after a
+few references passes. A seeded differential holds this reading against the tokenizer
+itself, instrumented: where the tokenizer reads a formula to its end, the groups and the
+brackets scanned are exactly its own, and where it raises, the reading never counts less. A
+growth run over every other shape of the tokenizer (operators, parentheses, functions,
 arrays, numbers, strings, quoted sheets, errors, whitespace) measured 8 times the time or
 less for 8 times the length. Measured at the 4 MB cap, 511 formulas each: the costliest
-shape found is short references (`A1+A1+...`, about 2,700 of them a formula), 11.5 s of CPU,
-and 11.8 s with 32 bracket groups in front; 64 structured references then `1+...` take 8.1
-s, `1+1+...` 7.2 s, one long name 2.7 s. A thread ticking every 10 ms in the same process
-waited at most 20 ms during such a run (the tokenizer and the checks are Python code, which
-hands the interpreter on between threads). A cost test pins the growth, the bracket shapes
-included.
+shape found is one-letter names joined by `+` (`a+a+...`, about 4,000 of them a formula),
+16.0 s of CPU, and 16.7 s with 64 references scanning 11,840 brackets in front; `A1+A1+...`
+takes 12.4 s, `1+1+...` 8.0 s, one string of 8,000 brackets after one reference 1.3 s. A
+thread ticking every 10 ms in the same process waited at most 20 ms during such a run (the
+tokenizer and the checks are Python code, which hands the interpreter on between threads). A
+cost test pins the growth, the bracket shapes included.
 
 **Named boundary, what the policy guards.** The policy guards what `edit_workbook` writes,
 and so `edit_spreadsheet`. A whole workbook's bytes written another way, through
@@ -1510,4 +1521,5 @@ extra the calls raise an `ImportError` naming `vaf[docs]` before touching the fi
   cannot read it; write `_xlfn.ANCHORARRAY(A2)`, the form Excel stores. A range from a
   structured reference to a qualified cell (`=Table1[Col]:Sheet1!A1`) is refused as another
   workbook, because its bracket stands before the last `!`; write the range with cells. A
-  formula with more than 64 `[` outside text is refused for the tokenizer's cost.
+  formula whose bracket groups the tokenizer would read in more than 64 groups, or by
+  scanning more than 16,384 brackets, is refused for the tokenizer's cost.

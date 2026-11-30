@@ -1132,6 +1132,9 @@ def test_the_formula_check_costs_linear_time():
         # only, which the bound refuses after one linear count.
         "brackets": lambda n: "=" + "T[]" * 64 + "A" * (n - 193),
         "only brackets": lambda n: ("=Table1" + "[]" * n)[:n],
+        # A string of brackets: no group, a count over every character.
+        "string of brackets": lambda n: '="' + "[" * (n - 3) + '"',
+        "groups then a string": lambda n: "=" + "T[a]+" * 64 + '"' + "]" * (n - 323) + '"',
     }
     for label, make in shapes.items():
         def took(length: int, repeats: int, bound=None) -> float:
@@ -1338,22 +1341,41 @@ def test_stored_only_functions_are_known(formula):
 # ---- the bracket bound, both ends of a span, sheet names as the apps compare them -----------
 
 @pytest.mark.parametrize("formula, why", [
-    ("=Table1" + "[]" * 4_092, "holds 4,092 \\[ outside a text, more than 64"),
-    ("=" + "T[a]+" * 65 + "1", "more than 64"),
-], ids=["4092-empty-brackets", "65-structured-references"])
-def test_brackets_are_bounded_before_the_tokenizer(formula, why):
-    """openpyxl's tokenizer reads brackets in time that grows with the square of their
-    number (3.0 s for one formula of 8,000 characters of []), so they are counted first.
-    MUTATION: drop the bound - red."""
+    ("=Table1" + "[]" * 4_092, "holds 4,092 bracket groups"),
+    ("=" + "T[a]+" * 65 + "1", "holds 65 bracket groups"),
+    # A " inside a bracket group or a quoted sheet name opens no string for the tokenizer,
+    # so the groups after it are read: each of these took about 3.3 s before.
+    ('=T[a"]' + "[]" * 4_090, "holds 4,091 bracket groups"),
+    ("='a\"b'!A1+T" + "[]" * 4_085, "holds 4,085 bracket groups"),
+    ('=T[a"]' + "[a]" * 2_725, "holds 2,726 bracket groups"),
+    # Few groups, but each read scans the brackets of a string after them (about 100 ms).
+    ("=" + "T[a]+" * 64 + '"' + "]" * 7_800 + '"', "would scan 503,360 brackets"),
+    ("=" + "T[a]+" * 64 + '"' + "[" * 7_800 + '"', "would scan 503,360 brackets"),
+], ids=["4092-empty-groups", "65-structured-references", "quote-in-a-group",
+        "quote-in-a-sheet-name", "quote-in-a-group-then-references", "string-of-]-after-64",
+        "string-of-[-after-64"])
+def test_bracket_work_is_bounded_before_the_tokenizer(formula, why):
+    """openpyxl's tokenizer reads each bracket group by scanning every [ and ] in the rest
+    of the formula, so the groups, and the brackets they scan, are counted first, reading the
+    formula as the tokenizer reads it (`_bracket_work`). MUTATION: drop the bound - red;
+    flip on every " as a plain count did - red (the quote rows); count only the groups - red
+    (the string rows)."""
     with pytest.raises(WorkbookOperationError, match=why):
         check_operations([{"op": "set_values", "start": "A1", "values": [[formula]]}])
 
 
-def test_brackets_within_the_bound_and_inside_text_pass():
+def test_honest_bracket_formulas_pass():
+    """Structured references, nested ones over twenty columns, 64 of the nested form, a
+    string of 200 brackets after a few references, and a string full of [ after a quoted
+    sheet name holding " (a plain count flipped there and refused it)."""
+    nested = ",".join(f"T[[#This Row],[C{i}]]" for i in range(64))
     check_operations([{"op": "set_values", "start": "A1",
                        "values": [["=" + "+".join(["T[a]"] * 64)],
                                   ['="' + "[" * 200 + '"'],
-                                  ["=SUM(T1[[#Headers],[A]])"]]}])
+                                  ["=SUM(T1[[#Headers],[A]])"],
+                                  ["=SUM(" + nested + ")"],
+                                  ['=T[a]&T[b]&T[c]&"' + "[" * 200 + '"'],
+                                  ["='a\"b'!A1&\"" + "[" * 8_000 + '"']]}])
 
 
 @pytest.mark.parametrize("sheets, formula", [

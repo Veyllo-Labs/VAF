@@ -525,3 +525,92 @@ def test_fuzz_the_qualifier_scan_refuses_what_the_search_refused():
             continue
         missed.append(text)
     assert missed == [], missed[:10]
+
+
+# ---- the bracket work against openpyxl's own tokenizer -----------------------------------
+
+def _tokenizer_bracket_work(text: str) -> tuple:
+    """(the bracket groups openpyxl's tokenizer read, the brackets those reads scanned),
+    counted inside the tokenizer itself: `_parse_brackets` is wrapped for one run and each
+    call adds the [ and ] of the rest of the formula, what that call collects and sorts.
+    The second value: whether the tokenizer read the formula to its end."""
+    from openpyxl.formula import tokenizer as module
+    real = module.Tokenizer._parse_brackets
+    seen = [0, 0]
+
+    def counted(self):
+        rest = self.formula[self.offset:]
+        seen[0] += 1
+        seen[1] += rest.count("[") + rest.count("]")
+        return real(self)
+
+    module.Tokenizer._parse_brackets = counted
+    try:
+        module.Tokenizer(text)
+        finished = True
+    except module.TokenizerError:
+        finished = False
+    except Exception:
+        finished = False
+    finally:
+        module.Tokenizer._parse_brackets = real
+    return (seen[0], seen[1]), finished
+
+
+_BRACKET_ATOMS = ["[", "]", "[a]", "T[a]", "T[[#This Row],[C]]", "[[", "]]", '"', '""',
+                  '"[["', '"]"', "'", "''", "'a\"b'!", "'x[y'!", "a", "1", "+", "&", ",",
+                  "(", ")", " ", "!", "#REF!", "#N/A", "#", "1E+", "{", "}", ":", ";"]
+
+
+def test_fuzz_bracket_work_matches_the_tokenizer():
+    """The pre-scan reads a formula as openpyxl's tokenizer reads it: where the tokenizer
+    reads the formula to its end, the groups and the brackets scanned are exactly the
+    tokenizer's own; where it raises, the scan never counts less than it read. Formulas
+    drawn from brackets, both quote kinds (doubled too), quoted names holding ", strings of
+    brackets, error codes and the characters around them."""
+    rng = random.Random(516_007)
+    mismatches = []
+    finished_with_groups = 0
+    for draw in range(_draws(3_000)):
+        if draw % 2:
+            text = "=" + _bracket_term(rng, 0)
+        else:
+            atoms = [rng.choice(_BRACKET_ATOMS) for _ in range(rng.randint(1, 40))]
+            if rng.random() < 0.2:
+                atoms.append('"' + rng.choice("[]") * rng.randint(1, 60) + '"')
+            text = "=" + "".join(atoms)
+        actual, finished = _tokenizer_bracket_work(text)
+        finished_with_groups += finished and actual[0] > 0
+        estimate = workbook_edit._bracket_work(text)
+        if finished and estimate != actual:
+            mismatches.append(("exact", text, estimate, actual))
+        if not finished and (estimate[0] < actual[0] or estimate[1] < actual[1]):
+            mismatches.append(("below", text, estimate, actual))
+    assert mismatches == [], mismatches[:5]
+    # The exact half is what proves the reading: most draws must reach it.
+    assert finished_with_groups >= _draws(3_000) // 4, finished_with_groups
+
+
+def _bracket_text(rng) -> str:
+    """A string literal holding brackets, the other quote kind and doubled quotes."""
+    inner = "".join(rng.choice(["[", "]", "'", '""', "a", "[[", "]]"])
+                    for _ in range(rng.randint(0, 30)))
+    return '"' + inner + '"'
+
+
+def _bracket_term(rng, depth: int) -> str:
+    """A formula the tokenizer reads to its end: structured references (nested too), quoted
+    sheet names holding a ", strings of brackets, error codes, functions and operators."""
+    pick = rng.random()
+    if depth > 3 or pick < 0.5:
+        return rng.choice([
+            "T[a]", "T[[#This Row],[C]]", "Tab[[#Headers],[A]:[B]]", "[@Col]",
+            "'a\"b'!A1", "'x[y'!B2", "Sheet1!T[a]", "A1", "1", "#REF!", "#N/A",
+            _bracket_text(rng), _bracket_text(rng)])
+    if pick < 0.8:
+        op = rng.choice(["+", "&", "*", "-", " "]) if pick < 0.75 else ","
+        if op == ",":
+            return "(" + _bracket_term(rng, depth + 1) + "," + _bracket_term(rng, depth + 1) + ")"
+        return _bracket_term(rng, depth + 1) + op + _bracket_term(rng, depth + 1)
+    args = ",".join(_bracket_term(rng, depth + 1) for _ in range(rng.randint(1, 4)))
+    return rng.choice(["SUM", "IF", "CONCAT"]) + "(" + args + ")"

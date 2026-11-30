@@ -480,11 +480,11 @@ def test_a_missing_file_is_not_made_blank(home, chips):
     a mistyped name with a change of an existing sheet is refused, and no folder is made.
     MUTATION: create the new workbook whatever the operations - red."""
     out = _run(path="Budgt.xlsx", operations=[{"op": "insert_rows", "row": 2}])
-    assert out.startswith("Error: Budgt.xlsx does not exist. To create a new workbook, "
+    assert out.startswith("Error: 'Budgt.xlsx' does not exist. To create a new workbook, "
                           "start with set_values")
     out = _run(path="nothere/Budget.xlsx", operations=[
         {"op": "set_values", "start": "A1", "values": [[1]]}])
-    assert out.startswith("Error: the folder for Budget.xlsx does not exist")
+    assert out.startswith("Error: the folder for 'nothere/Budget.xlsx' does not exist")
     assert not (_workspace(home) / "nothere").exists()
     assert not (_workspace(home) / "Budgt.xlsx").exists()
 
@@ -523,3 +523,54 @@ def test_document_writer_points_a_workbook_at_edit_spreadsheet(home, monkeypatch
 
 def test_the_description_leads_with_tables():
     assert EditSpreadsheetTool.description.startswith("Spreadsheets and tables in Excel")
+
+
+# ---- review round 2 -------------------------------------------------------------------------
+
+def test_a_linked_documents_folder_still_gives_the_name(tmp_path, monkeypatch, chips):
+    """A Documents folder that is a link to another disk: the new file's path is the link's
+    spelling, the resolved workspace the other; the answer still names the file, never the
+    server's folders. MUTATION: compare with the resolved workspace only - red."""
+    h = (tmp_path / "home").resolve()
+    (h / "elsewhere").mkdir(parents=True)
+    try:
+        (h / "Documents").symlink_to(h / "elsewhere", target_is_directory=True)
+    except OSError:
+        pytest.skip("no symlink here")
+    monkeypatch.setenv("HOME", str(h))
+    monkeypatch.setenv("USERPROFILE", str(h))
+    monkeypatch.setenv("VAF_WORKBOOK_WORKERS", "auto")
+    monkeypatch.setattr("vaf.core.memory_admission.host_mem_available_mb", lambda: 64_000)
+    out = _run(path="Budget.xlsx", operations=[{"op": "set_values", "start": "A1",
+                                                "values": [[1]]}])
+    assert out.startswith("Saved Budget.xlsx (a new workbook)."), out
+    assert str(h) not in out
+
+
+def test_without_a_chip_the_answer_names_the_folder_the_file_is_in(home, chips):
+    """A new file outside the workspace, no chat: the sentence names its own folder, not the
+    workspace. MUTATION: name the workspace - red."""
+    folder = home / "Desktop"
+    folder.mkdir()
+    out = _run(path=str(folder / "Out.xlsx"), session_id=None, user_scope_id=None,
+               user_role=None,
+               operations=[{"op": "set_values", "start": "A1", "values": [[1]]}])
+    assert out.startswith(f"Saved {folder / 'Out.xlsx'}")
+    assert f"It is in {folder} on the machine VAF runs on." in out
+
+
+def test_an_old_xls_is_advised_once(home, chips):
+    """The .xls refusal already says "save it as .xlsx"; the answer does not repeat it.
+    MUTATION: add the advice for xls too - red."""
+    target = _workspace(home) / "Old.xlsx"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 512)
+    out = _run(path="Old.xlsx", operations=[{"op": "set_values", "start": "A1",
+                                             "values": [[1]]}])
+    assert out.startswith("Error: Old.xlsx: an Excel 97-2003 file (.xls)")
+    assert out.count("save it as .xlsx") == 1, out
+
+
+def test_a_missing_file_is_named_as_given(home, chips):
+    out = _run(path="nothere/Budget.xlsx", operations=[{"op": "freeze", "cell": "A2"}])
+    assert out.startswith("Error: 'nothere/Budget.xlsx' does not exist.")

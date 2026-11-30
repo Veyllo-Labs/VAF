@@ -37,6 +37,13 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   the spreadsheet viewer and download from any device. A workbook from elsewhere is never
   changed; the agent edits a copy in the chat, named `<name> (bearbeitet).xlsx`. Formulas
   that would fetch from the internet or run a program when the file is opened are refused.
+- **Excel workbook editing as a framework primitive**: `vaf.edit_workbook(path, operations)`
+  applies a list of operations (values and formulas, formats, new and renamed sheets,
+  inserted rows with every reference moved) to one load of a workbook and saves it once,
+  all or nothing, in the capped workbook worker, and returns the saved bytes with a
+  `vaf.WorkbookEdit` report (changes, what the save could not keep, a readback of the
+  changed rows). A failed operation raises `vaf.WorkbookOperationError` and nothing is
+  saved.
 
 ### Changed
 

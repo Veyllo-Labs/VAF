@@ -181,12 +181,12 @@ class EditSpreadsheetTool(BaseTool):
             # A mistyped name would otherwise become a blank workbook beside the real one.
             if isinstance(operations, list) and not any(
                     isinstance(op, dict) and op.get("op") == "set_values" for op in operations):
-                return (f"Error: {source.name} does not exist. To create a new workbook, start "
-                        "with set_values; to change an existing one, check its name with "
+                return (f"Error: {_quoted(path)} does not exist. To create a new workbook, "
+                        "start with set_values; to change an existing one, check its name with "
                         "list_files.")
             if not source.parent.is_dir():
-                return (f"Error: the folder for {source.name} does not exist; pass a bare file "
-                        "name for this chat's workspace or an existing folder.")
+                return (f"Error: the folder for {_quoted(path)} does not exist; pass a bare "
+                        "file name for this chat's workspace or an existing folder.")
         own = exists and _under(real, real_workspace) \
             and not _under(real, real_workspace / "attachments")
         if not exists:
@@ -217,7 +217,8 @@ class EditSpreadsheetTool(BaseTool):
             return screened
         if base is None and mode != "new" and dest.exists():
             return (f"Error: {dest.name} already exists in this chat's workspace; edit that "
-                    f"file (path={_quoted(_shown(dest, real_workspace))}) or pass another "
+                    f"file (path={_quoted(_shown(dest, real_workspace, workspace))}) or pass "
+                    "another "
                     "save_as.")
 
         from vaf.core.fair_queue import QueueBusy
@@ -230,8 +231,9 @@ class EditSpreadsheetTool(BaseTool):
             return f"Error: {e}. Nothing was saved."
         except OfficeFileUnreadable as e:
             name = source.name if exists else dest.name
+            # The .xls refusal carries its own advice already ("save it as .xlsx").
             advice = (" If it came from the user, ask them to send it again or to save it as "
-                      ".xlsx." if e.reason in ("invalid", "xls") else "")
+                      ".xlsx." if e.reason == "invalid" else "")
             return f"Error: {name}: {e}. Nothing was saved.{advice}"
         except (QueueBusy, ReaderUnavailable):
             return ("Error: the workbook reader is busy or unavailable; nothing was saved; try "
@@ -252,7 +254,8 @@ class EditSpreadsheetTool(BaseTool):
             if dest.exists():
                 return (f"Error: saving {real.name} would lose its {', '.join(redirected)}, "
                         f"so the edit goes to a copy, and {dest.name} already exists; edit "
-                        f"that file (path={_quoted(_shown(dest, real_workspace))}). Nothing "
+                        f"that file (path={_quoted(_shown(dest, real_workspace, workspace))})"
+                        ". Nothing "
                         "was saved.")
 
         from vaf.core.file_revision import RevisionConflict, write_if_revision
@@ -267,7 +270,8 @@ class EditSpreadsheetTool(BaseTool):
                 return ("Error: the file changed while it was being edited; nothing was "
                         "saved; call again.")
             return (f"Error: {dest.name} already exists in this chat's workspace; edit that "
-                    f"file (path={_quoted(_shown(dest, real_workspace))}) or pass another "
+                    f"file (path={_quoted(_shown(dest, real_workspace, workspace))}) or pass "
+                    "another "
                     "save_as.")
         except OSError as e:
             return f"Error: {describe_error(e)}. Nothing was saved."
@@ -280,7 +284,8 @@ class EditSpreadsheetTool(BaseTool):
                 chip = True
             except Exception as e:
                 self.log(f"[CHIP] the file chip was not sent: {type(e).__name__}")
-        return self._answer(dest, real, mode, edit, redirected, real_workspace, chip)
+        return self._answer(dest, real, mode, edit, redirected, (real_workspace, workspace),
+                            chip)
 
     @staticmethod
     def _workspace(session_id, scope) -> Path:
@@ -290,10 +295,10 @@ class EditSpreadsheetTool(BaseTool):
                                              session_id, user_scope_id=scope))
 
     def _answer(self, dest: Path, source: Path, mode: str, edit, redirected,
-                workspace: Path, chip: bool) -> str:
+                workspaces: tuple, chip: bool) -> str:
         # The answer names files, not the server's folders: the person often reads it on
         # another device, and path= takes a name relative to the workspace.
-        head = f"Saved {_shown(dest, workspace)}"
+        head = f"Saved {_shown(dest, *workspaces)}"
         if mode == "copy":
             head += (f", a copy in this chat's workspace; the original {source.name} is "
                      "unchanged.")
@@ -316,7 +321,8 @@ class EditSpreadsheetTool(BaseTool):
             tail.append("The file appears as a chip in this chat, where the user can open and "
                         "download it.")
         else:
-            tail.append(f"It is in {workspace} on the machine VAF runs on.")
+            # The folder it is really in: a new file may lie outside the workspace.
+            tail.append(f"It is in {dest.parent} on the machine VAF runs on.")
         readback = edit.readback
         room = self._ANSWER_MAX - len(head) - sum(len(t) + 1 for t in tail) - len(readback) - 8
         middle = []
@@ -360,12 +366,17 @@ def _under(path: Path, folder: Path) -> bool:
         return False
 
 
-def _shown(path: Path, workspace: Path) -> str:
-    """A file as an answer names it: relative to the chat's workspace when it lies there."""
-    try:
-        return path.relative_to(workspace).as_posix()
-    except ValueError:
-        return str(path)
+def _shown(path: Path, *workspaces: Path) -> str:
+    """A file as an answer names it: relative to the chat's workspace when it lies there,
+    in whichever spelling of the workspace the path carries. A linked ancestor (a Documents
+    folder on another disk) makes the resolved spelling, which an own file or a copy has,
+    differ from the one asked for, which a new file has."""
+    for workspace in workspaces:
+        try:
+            return path.relative_to(workspace).as_posix()
+        except ValueError:
+            continue
+    return str(path)
 
 
 def _quoted(value) -> str:

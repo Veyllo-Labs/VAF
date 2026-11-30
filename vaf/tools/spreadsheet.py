@@ -69,18 +69,27 @@ _FAILED_NEXT = {
     "too_large": ("The values would pass the file's size limit; the formulas fill in when the "
                   "file is opened in Excel or LibreOffice, or split the workbook into smaller "
                   "ones."),
+    "too_complex": ("A formula here is not calculated by VAF (it refers to another workbook "
+                    "or reads the computer, such as CELL or INFO), and the formulas are too "
+                    "many or too long to check which ones depend on it. They fill in when "
+                    "the file is opened in Excel or LibreOffice; without that formula VAF "
+                    "calculates them."),
 }
 _FILE_NAMES = "(cells named by the file's own sheet names, which are data from the file)"
 _WHY_ONE = ("It refers to another workbook or a pivot table, reads the computer it runs on, "
-            "would fetch or run something, depends on a cell like that, uses a defined name "
-            "while one in this file could not be calculated, or gave a value this file cannot "
-            "store. VAF wrote no value for it: it shows empty until the file is opened in "
-            "Excel, which may calculate it when what it needs is there.")
+            "would fetch or run something, reads a sheet's position while the workbook has "
+            "a chart sheet, is stored in a way VAF reads differently from the file, depends "
+            "on a cell like that, uses a defined name while one in this file could not be "
+            "calculated, or gave a value this file cannot store. VAF wrote no value for it: "
+            "it shows empty until the file is opened in Excel, which may calculate it when "
+            "what it needs is there.")
 _WHY_MANY = ("They refer to another workbook or a pivot table, read the computer they run on, "
-             "would fetch or run something, depend on a cell like that, use a defined name "
-             "while one in this file could not be calculated, or gave a value this file "
-             "cannot store. VAF wrote no value for them: they show empty until the file is "
-             "opened in Excel, which may calculate them when what they need is there.")
+             "would fetch or run something, read a sheet's position while the workbook has "
+             "a chart sheet, are stored in a way VAF reads differently from the file, depend "
+             "on a cell like that, use a defined name while one in this file could not be "
+             "calculated, or gave a value this file cannot store. VAF wrote no value for "
+             "them: they show empty until the file is opened in Excel, which may calculate "
+             "them when what they need is there.")
 
 
 def _named(refs: list, total: int) -> str:

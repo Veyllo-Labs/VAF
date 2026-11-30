@@ -32,9 +32,10 @@ What runs where:
   measured on the host, the container under its own ``--memory``): at most two such
   children run at once per process (`workbook_recalc.soffice_slot`). ``stream`` is a
   `WorkbookStream` whose rows come from the worker in batches. ``read`` and ``edit``
-  return a live openpyxl workbook, which cannot cross a process boundary: the worker makes the very load first under the limits (same code, same
-  bytes, same arguments, measured the same to within 1 %), and only once it survived is
-  that load made here, the inspection skipped. That costs about 60 % more time (the
+  return a live openpyxl workbook, which cannot cross a process boundary: the worker
+  makes the very load first under the limits (same code, same bytes, same arguments,
+  measured the same to within 1 %), and only once it survived is that load made here,
+  the inspection skipped. That costs about 60 % more time (the
   120,000-row LibreOffice sheet: 9.7 s against 6.0 s), the same memory.
 
 The worker starts as ``sys.executable -I -c <boot>``, a fresh interpreter: not a fork,

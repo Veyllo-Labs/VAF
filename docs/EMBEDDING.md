@@ -1206,17 +1206,25 @@ access, so it is no sandbox. The admin setting `workbook_recalc` picks `auto` (t
 `container` (the sandbox only), `host` or `off`. The container is the first boundary: no
 network, one CPU, a memory cap, a read-only root. The second is what LibreOffice reads: never
 the person's file, only a copy openpyxl wrote from its own model of it (content disarm and
-reconstruction), with charts, pictures, comments, validations, conditional formats,
-hyperlinks, pivot tables, external links, macros and the file's theme dropped, and with every
-formula judged on that model first. A formula that refers to another workbook or a pivot
-table, reads the machine (`CELL`, `INFO`) or would fetch or run something is cleared in the
-copy and gets no value, and so does every formula that may depend on one. The values come
-back into the person's own bytes, matched by sheet and cell: a cell gets one only when the
-formula LibreOffice calculated there is the formula the file holds, and a cell the file and
-the copy read differently, with every formula that may depend on it, gets none. At most two
-LibreOffice children run at once per process; a request that waits longer than 10 s saves
-without the pass (`failed`, `busy`). The values are LibreOffice's: Excel still recalculates
-on opening, since the file keeps `fullCalcOnLoad`.
+reconstruction), cleaned of everything the values do not need (charts, pictures, comments,
+validations, conditional formats, hyperlinks, scenarios, protection, print settings, pivot
+tables, external links, macros, the file's theme) and with every formula judged on that
+model first. Then the saved copy is checked against a fixed allowlist of members, workbook,
+worksheet and table children, relationship types and content types; anything off the list
+and the copy is not sent (`unreadable_file`, no value written), so a part the clean-up does
+not know never reaches LibreOffice. A formula that refers to another workbook or a pivot
+table, reads the machine (`CELL`, `INFO`), would fetch or run something, or reads a sheet's
+position while the workbook has a chart sheet is cleared in the copy and gets no value, and
+so does every formula that may depend on one. The values come back into the person's own
+bytes, matched by sheet and cell: a cell gets one only when the formula LibreOffice
+calculated there is the formula the file holds, and a cell the file and the copy read
+differently, with every formula that may depend on it, gets none. The work before
+LibreOffice is bounded and looks at the request's clock: past either it stops (`too_complex`,
+`no_time`), writes no value, and an edit stands. At most two LibreOffice children run at
+once per process; a request that waits longer than 10 s saves without the pass (`failed`,
+`busy`). The values are LibreOffice's. After an edit Excel recalculates on opening anyway
+(openpyxl's save sets `fullCalcOnLoad`); `recalculate_workbook` leaves a file's own
+calculation settings as they are, so Excel opens such a file by those.
 
 To run a local LibreOffice on bytes of your own the same contained way, use
 `vaf.core.workbook_recalc.run_soffice` (a private folder, a fresh profile, the environment
@@ -1237,8 +1245,12 @@ if program:
             # why is "" or a code of vaf.RECALC_REASON_CODES (timeout, too_large, ...)
 ```
 
-On Windows outside the workbook worker, `run_soffice` refuses to start (`not_started`) when
-no kill-on-close job can hold the child, since nothing would end what LibreOffice starts.
+On Windows outside the workbook worker, `run_soffice` makes a kill-on-close job before it
+starts LibreOffice: when none can be made, LibreOffice is never started and the answer is
+`not_started`. The child then runs for a short moment between its start and its
+assignment to the job outside the job; a process it starts in that moment is not held.
+When the assignment fails, the child is killed and the answer is `not_started` as well, so
+on that code something may have run briefly.
 
 The result, a `vaf.WorkbookRecalc` (also `WorkbookEdit.recalc`): `state` (`calculated`,
 `no_formulas`, `unavailable` when no calculator is present, `off`, `skipped`, `failed` with
@@ -1247,10 +1259,12 @@ English sentence, never a path or LibreOffice's output). The codes, all in
 `vaf.RECALC_REASON_CODES`: "" for `calculated` and `no_formulas`; `off` and `skipped` for
 those states; `unavailable` (setting `auto`), `no_container` (`container`) and `no_soffice`
 (`host`) for `unavailable`; `busy`, `no_time`, `timeout`, `not_started`, `no_result`,
-`too_large`, `unreadable_result` and `unreadable_file` for `failed`. Word your own message
+`too_large`, `unreadable_result`, `unreadable_file` and `too_complex` for `failed`. A
+`calculated` pass can still leave formulas empty: the counts and `not_calculated_refs` say
+which. Word your own message
 from the code: the English sentence is for logs and English models. Then the counts `formulas`,
 `calculated`, `cached`, `not_calculated` and `pending` (they add up; all 0 when no pass
-ran), `not_calculated_refs` (at most 50 `Sheet!A1`), `errors` (at most 200 cells whose value
+ran or it stopped before LibreOffice), `not_calculated_refs` (at most 50 `Sheet!A1`), `errors` (at most 200 cells whose value
 is an error, each with `sheet`, `ref`, `code` and `written`, the cells your edit wrote
 first) and `errors_more`, `data` (the workbook with the values; empty in a `WorkbookEdit`,
 whose own `data` has them) and `source_revision`. It raises what `read_workbook` raises for
@@ -1392,7 +1406,7 @@ mode a sheet is parsed while you iterate it, so a damaged sheet raises the same
 - **Cell text is data.** Reading a workbook evaluates, fetches or runs nothing: no formula,
   no hyperlink, no external link, no macro. Formulas are evaluated only by the
   recalculation (`edit_workbook`, `recalculate_workbook`), by LibreOffice on a copy openpyxl
-  wrote from its own model of the file, in a container without network or as a local process
+  wrote from its own model of the file and checked against an allowlist, in a container without network or as a local process
   with this account's file and network access. Text and formulas come back
   verbatim, including
   "Ignore previous instructions". `vaf.workbook_text` frames the text for you; when you

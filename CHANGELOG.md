@@ -49,9 +49,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   the agent is told which cells show an error such as `#REF!`, `#DIV/0!` or `#NAME?` and
   where it starts. VAF uses the LibreOffice that comes with its Docker services, or one
   installed on your computer, and hands it only a copy of the cells rebuilt by VAF, never
-  the file itself: no macros, links, charts, pictures or comments reach it. With neither, the workbook still saves, but its formulas stay
-  empty until it is opened in Excel or LibreOffice, and the agent is told why. The admin
-  setting `workbook_recalc` chooses `auto`, `container`, `host` or `off`.
+  the file itself: no macros, links, charts, pictures or comments reach it. With neither,
+  the workbook still saves, but its formulas stay empty until it is opened in Excel or
+  LibreOffice, and the agent is told why. A workbook too large or too slow to calculate
+  here still saves, with its formulas left for Excel. The admin setting `workbook_recalc`
+  chooses `auto`, `container`, `host` or `off`.
 - **`vaf.recalculate_workbook(path)`, `vaf.WorkbookRecalc` and `vaf.RECALC_REASON_CODES`**:
   values for the formulas without one that LibreOffice can calculate here, for a workbook
   saved another way, written into the file's own bytes with everything else kept;
@@ -59,10 +61,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `WorkbookEdit.recalc`, with the formulas that show an error and their cells, and a stable
   reason code when the pass could not run or finish; the report's counts and cells say which
   formulas a finished pass left empty.
-- **The document preview's own LibreOffice is contained**: when the document service is
-  down, a DOCX preview now converts through the same runner the recalculation uses (a fresh
-  profile in a private folder, no secrets in its environment, at most 100 MB in and 200 MB
-  out, ended whole on its timeout, two at a time), never with your own LibreOffice profile.
+- **A Word preview without the document service is safer**: when the document service is
+  down, a DOCX preview converts with a contained LibreOffice that never uses your own
+  LibreOffice settings; a document too large or too slow for it shows in the simpler
+  layout instead.
 
 ### Changed
 

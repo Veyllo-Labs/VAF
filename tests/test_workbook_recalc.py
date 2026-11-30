@@ -29,6 +29,29 @@ import vaf  # noqa: E402
 from vaf.core import workbook_pool, workbook_recalc, workbook_worker  # noqa: E402
 from vaf.core.workbook_recalc import ERROR_CODES, RECALC_IMAGE, holds_ref_error  # noqa: E402
 
+
+def _prepare_from(data: bytes, max_unpacked_bytes: int = 128 << 20, max_cells: int = 500_000,
+                  end=None):
+    """The person's file loaded once, as `recalculate_workbook` loads it, and prepared."""
+    from vaf.core.office_package import _checked_package, _load_workbook
+    names = _checked_package(data, "read", max_unpacked_bytes, max_cells)
+    return workbook_recalc.prepare(_load_workbook(openpyxl, data, "read", names), end)
+
+
+def _local(data: bytes, recalculator: dict, prepared=None, **kw):
+    """`_recalc_local` as `recalculate_workbook` runs it: with a calculator the file is
+    loaded once and prepared (`prepared_for`) first, unless ``prepared`` is given."""
+    if prepared is None:
+        from vaf.core.office_package import _checked_package, _load_workbook
+        _checked_package(data, "read", kw.get("max_unpacked_bytes", 128 << 20),
+                         kw.get("max_cells", 500_000))
+        if "lane" in recalculator:
+            names = _checked_package(data, "read", 128 << 20, 500_000)
+            prepared, recalculator = workbook_recalc.prepared_for(
+                recalculator, _load_workbook(openpyxl, data, "read", names),
+                kw.get("deadline"))
+    return workbook_recalc._recalc_local(data, recalculator, prepared, **kw)
+
 REPO = Path(__file__).resolve().parent.parent
 _POSIX = os.name == "posix"
 
@@ -207,7 +230,7 @@ def test_only_values_change(monkeypatch):
     red."""
     fake_recalculator(monkeypatch)
     data = _repacked(_rich())
-    out, report = workbook_recalc._recalc_local(
+    out, report = _local(
         data, workbook_recalc.find_recalculator(), max_bytes=10 << 20,
         max_unpacked_bytes=128 << 20, max_cells=500_000)
     assert report["state"] == "calculated" and report["calculated"] == 6
@@ -357,7 +380,7 @@ def test_child_gets_only_allowlisted_members(tmp_path, monkeypatch, lane):
                                  "customXml/item1.xml": b"<x/>",
                                  "xl/pivotCache/pivotCacheDefinition1.xml": b"<x/>"})
     fake_recalculator(monkeypatch, f"record={record}", lane=lane)
-    out, report = workbook_recalc._recalc_local(
+    out, report = _local(
         data, workbook_recalc.find_recalculator(), max_bytes=10 << 20,
         max_unpacked_bytes=128 << 20, max_cells=500_000)
     got = json.loads(record.read_text(encoding="utf-8"))["members"]
@@ -886,7 +909,7 @@ def test_every_error_code_is_written_as_an_error():
     assert workbook_recalc.accepted_value("#DIV/0!", "s", None) == ("str", b"#DIV/0!")
 
 
-# ---- the copy LibreOffice gets: by relationships, refused formulas removed ---------------------
+# ---- the copy LibreOffice gets: openpyxl's, refused formulas removed --------------------------
 
 _DRAWING_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing"
 
@@ -946,7 +969,7 @@ def _renamed(data: bytes) -> bytes:
 
 def _copy_of(data: bytes) -> dict:
     """The members of the copy LibreOffice gets for ``data``: what openpyxl wrote."""
-    copy = workbook_recalc._prepare_from(data, 128 << 20, 500_000).copy
+    copy = _prepare_from(data, 128 << 20, 500_000).copy
     with zipfile.ZipFile(io.BytesIO(copy)) as zf:
         return {name: zf.read(name) for name in zf.namelist()}
 
@@ -990,7 +1013,7 @@ def test_a_worksheet_under_another_name_is_sent_and_calculated(monkeypatch):
         for name, part in parts.items():
             zf.writestr(name, part)
     fake_recalculator(monkeypatch)
-    result, report = workbook_recalc._recalc_local(
+    result, report = _local(
         out.getvalue(), workbook_recalc.find_recalculator(), max_bytes=10 << 20,
         max_unpacked_bytes=128 << 20, max_cells=500_000)
     assert (report["state"], report["calculated"]) == ("calculated", 1)
@@ -1018,7 +1041,7 @@ def test_refused_formulas_never_reach_libreoffice(tmp_path, monkeypatch):
     data = cache_value(saved(wb), "C1", "7")
     record = tmp_path / "record.json"
     fake_recalculator(monkeypatch, f"record={record}")
-    out, report = workbook_recalc._recalc_local(
+    out, report = _local(
         data, workbook_recalc.find_recalculator(), max_bytes=10 << 20,
         max_unpacked_bytes=128 << 20, max_cells=500_000)
     with zipfile.ZipFile(io.BytesIO((tmp_path / "record.json.copy").read_bytes())) as zf:
@@ -1056,7 +1079,8 @@ def test_dependence_passes_on_and_is_bounded(monkeypatch):
     tainted = workbook_recalc._tainted({"s": 0}, homes, {0: [(1, 1, 1, 1)]})
     assert len(tainted) == 48
     monkeypatch.setattr(workbook_recalc, "DEPENDENCY_WORK", 10)
-    assert workbook_recalc._tainted({"s": 0}, homes, {0: [(1, 1, 1, 1)]}) is None
+    with pytest.raises(workbook_recalc._NoPass):
+        workbook_recalc._tainted({"s": 0}, homes, {0: [(1, 1, 1, 1)]})
 
 
 # ---- the shared host runner ----------------------------------------------------------------------
@@ -1145,7 +1169,7 @@ def _gone_pid(pid: int) -> None:
     raise AssertionError(f"process {pid} is still running")
 
 
-# ---- guards the first round left unpinned --------------------------------------------------------
+# ---- the host runner's guards, time and size ----------------------------------------------------
 
 def test_dates_and_large_numbers_are_written_as_libreoffice_wrote_them(tmp_path, monkeypatch):
     """A serial in a date-formatted cell, and a number past openpyxl's date range, are
@@ -1202,7 +1226,7 @@ def test_the_time_is_taken_right_before_the_child(monkeypatch):
         return real(*args)
 
     monkeypatch.setattr(workbook_recalc, "_write_plan", slow)
-    _out, report = workbook_recalc._recalc_local(
+    _out, report = _local(
         _single_formula(), workbook_recalc.find_recalculator(), max_bytes=10 << 20,
         max_unpacked_bytes=128 << 20, max_cells=500_000, deadline=time.monotonic() + 5)
     assert (report["state"], report["reason"]) == ("failed", "no_time")
@@ -1236,7 +1260,7 @@ def test_values_are_read_without_row_padding(monkeypatch):
     wb = openpyxl.Workbook()
     wb.active["XFD3000"] = "=1+1"
     fake_recalculator(monkeypatch)
-    out, report = workbook_recalc._recalc_local(
+    out, report = _local(
         saved(wb), workbook_recalc.find_recalculator(), max_bytes=10 << 20,
         max_unpacked_bytes=128 << 20, max_cells=500_000)
     # One cell read, not the sheet: iterating A1:XFD3000 here would build 49 million cells.
@@ -1263,7 +1287,7 @@ def test_shared_formula_followers_get_values(monkeypatch):
 
     data = rewrite(data, {"xl/worksheets/sheet1.xml": shared})
     fake_recalculator(monkeypatch)
-    out, report = workbook_recalc._recalc_local(
+    out, report = _local(
         data, workbook_recalc.find_recalculator(), max_bytes=10 << 20,
         max_unpacked_bytes=128 << 20, max_cells=500_000)
     assert report["calculated"] == 3, report
@@ -1278,11 +1302,12 @@ def test_a_part_in_another_encoding_is_never_spliced(monkeypatch):
     red."""
     wb = openpyxl.Workbook()
     wb.active["A1"] = "=1+1"
-    data = rewrite(saved(wb), {"xl/worksheets/sheet1.xml": lambda xml: xml.decode(
+    good = saved(wb)
+    data = rewrite(good, {"xl/worksheets/sheet1.xml": lambda xml: xml.decode(
         "utf-8").replace('encoding="UTF-8"', 'encoding="UTF-16"').encode("utf-16")})
     fake_recalculator(monkeypatch)
-    out, report = workbook_recalc._recalc_local(
-        data, workbook_recalc.find_recalculator(), max_bytes=10 << 20,
+    out, report = _local(
+        data, workbook_recalc.find_recalculator(), _prepare_from(good), max_bytes=10 << 20,
         max_unpacked_bytes=128 << 20, max_cells=500_000)
     assert out == data and (report["state"], report["reason"]) == ("failed", "unreadable_file")
 
@@ -1380,7 +1405,7 @@ def test_the_reason_codes_are_on_the_facade():
             "no_time", "timeout"} <= set(vaf.RECALC_REASON_CODES)
 
 
-# ---- round 2: the copy from the plan, the scan as LibreOffice reads, cleanup -------------------
+# ---- what reaches LibreOffice, the scan, the dependency pass, cleanup ---------------------------
 
 _WS_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
 _THEME_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme"
@@ -1450,7 +1475,7 @@ def test_a_duplicate_relationship_id_is_refused(tmp_path, monkeypatch):
     record = tmp_path / "record.json"
     fake_recalculator(monkeypatch, f"record={record}")
     data = rewrite(_single_formula(), {"xl/_rels/workbook.xml.rels": rels})
-    out, report = workbook_recalc._recalc_local(
+    out, report = _local(
         data, workbook_recalc.find_recalculator(), max_bytes=10 << 20,
         max_unpacked_bytes=128 << 20, max_cells=500_000)
     assert (report["state"], report["reason"], out) == ("failed", "unreadable_file", data)
@@ -1488,7 +1513,7 @@ def test_a_cell_with_two_formulas_is_refused(tmp_path, monkeypatch):
     wb.active["A1"] = "=1+1"
     wb.active["B1"] = "=2+2"
     data = rewrite(saved(wb), {"xl/worksheets/sheet1.xml": sheet})
-    out, report = workbook_recalc._recalc_local(
+    out, report = _local(
         data, workbook_recalc.find_recalculator(), max_bytes=10 << 20,
         max_unpacked_bytes=128 << 20, max_cells=500_000)
     with zipfile.ZipFile(io.BytesIO((tmp_path / "record.json.copy").read_bytes())) as zf:
@@ -1501,10 +1526,11 @@ def test_the_dependency_pass_visits_only_the_sheets_that_changed(monkeypatch):
     """The costly shape: a removed cell, a chain of 400 formulas on its sheet and 2,000
     formulas of 20 references each reading another sheet. A round visits only the formulas
     reading a sheet that changed, so the work is about the chain's (400 x 400 / 2 visits and
-    comparisons), not the chain times the rest (400 rounds x 2,000 more): it stays under a
-    bound of 300,000, and it takes well under a second. MUTATION: visit every waiting
-    formula in every round - red (800,000 more visits, past the bound)."""
-    monkeypatch.setattr(workbook_recalc, "DEPENDENCY_WORK", 300_000)
+    comparisons), not the chain times the rest (400 rounds x 2,000 more): with reading the
+    formulas (10 plus their length each, about 185,000) it comes to 406,892, under a bound of
+    500,000, and it takes well under a second. MUTATION: visit every waiting formula in every
+    round - red (800,000 more visits, past the bound)."""
+    monkeypatch.setattr(workbook_recalc, "DEPENDENCY_WORK", 500_000)
     homes = [(0, row, 1, f"A{row - 1}+1", (row, 1, row, 1)) for row in range(2, 402)]
     homes += [(1, row, 1, "+".join(f"B{k}" for k in range(1, 21)), (row, 1, row, 1))
               for row in range(1, 2001)]
@@ -1521,7 +1547,8 @@ def test_every_comparison_counts(monkeypatch):
     monkeypatch.setattr(workbook_recalc, "DEPENDENCY_WORK", 10_000)
     roots = {0: [(row, 1, row, 1) for row in range(1, 501)]}
     homes = [(0, 1, 9, "+".join(f"Z{k}" for k in range(1, 501)), (1, 9, 1, 9))]
-    assert workbook_recalc._tainted({"s": 0}, homes, roots) is None
+    with pytest.raises(workbook_recalc._NoPass):
+        workbook_recalc._tainted({"s": 0}, homes, roots)
 
 
 def test_a_call_of_a_removed_name_depends(tmp_path, monkeypatch):
@@ -1541,7 +1568,7 @@ def test_a_call_of_a_removed_name_depends(tmp_path, monkeypatch):
     wb.active["B1"] = "=1+1"
     wb.defined_names["RowValue"] = DefinedName("RowValue", attr_text='CELL("row")')
     fake_recalculator(monkeypatch)
-    out, report = workbook_recalc._recalc_local(
+    out, report = _local(
         saved(wb), workbook_recalc.find_recalculator(), max_bytes=10 << 20,
         max_unpacked_bytes=128 << 20, max_cells=500_000)
     assert report["not_calculated_refs"] == ["Sheet!A1"] and _values(out)["B1"] == 42
@@ -1559,7 +1586,7 @@ def test_a_removed_array_formula_leaves_its_whole_range_empty(monkeypatch):
     wb.active["D1"] = "=A3+1"
     data = rewrite(saved(wb), {"xl/worksheets/sheet1.xml": sheet})
     fake_recalculator(monkeypatch)
-    out, report = workbook_recalc._recalc_local(
+    out, report = _local(
         data, workbook_recalc.find_recalculator(), max_bytes=10 << 20,
         max_unpacked_bytes=128 << 20, max_cells=500_000)
     values = _values(out)
@@ -1699,7 +1726,7 @@ def test_a_failure_before_the_scan_counts_nothing(reason):
                                              calculated=0, pending=1, errors=[]))
 
 
-# ---- round 3: LibreOffice reads only what openpyxl wrote --------------------------------------
+# ---- LibreOffice reads only what openpyxl wrote, and the write-in matches it -------------------
 
 _MC = b'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
 
@@ -1749,10 +1776,10 @@ def test_the_attack_shapes_never_reach_libreoffice(tmp_path, monkeypatch, shape)
     record = tmp_path / "record.json"
     fake_recalculator(monkeypatch, f"record={record}")
     data = rewrite(_two_cells(), edits)
-    out, report = workbook_recalc._recalc_local(
+    out, report = _local(
         data, workbook_recalc.find_recalculator(), max_bytes=10 << 20,
         max_unpacked_bytes=128 << 20, max_cells=500_000)
-    copies = [workbook_recalc._prepare_from(data, 128 << 20, 500_000).copy]
+    copies = [_prepare_from(data, 128 << 20, 500_000).copy]
     if record.exists():
         copies.append((tmp_path / "record.json.copy").read_bytes())
     for copy in copies:
@@ -1772,7 +1799,7 @@ def test_a_defined_name_with_children_reaches_nothing(tmp_path, monkeypatch):
     data = rewrite(_two_cells(), {"xl/workbook.xml": lambda x: x.replace(
         b"<definedNames/>", b'<definedNames><definedName name="zz"><x>Q</x>CELL("filename")'
         b"</definedName></definedNames>")})
-    workbook_recalc._recalc_local(data, workbook_recalc.find_recalculator(),
+    _local(data, workbook_recalc.find_recalculator(),
                                   max_bytes=10 << 20, max_unpacked_bytes=128 << 20,
                                   max_cells=500_000)
     with zipfile.ZipFile(io.BytesIO((tmp_path / "record.json.copy").read_bytes())) as zf:
@@ -1791,13 +1818,14 @@ def test_one_part_under_two_roles_is_sent_once_as_openpyxl_wrote_it(tmp_path, mo
         b"</Relationships>", b'<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/'
         b'officeDocument/2006/relationships/extended-properties" '
         b'Target="xl/worksheets/sheet1.xml"/></Relationships>')})
-    out, report = workbook_recalc._recalc_local(
+    out, report = _local(
         data, workbook_recalc.find_recalculator(), max_bytes=10 << 20,
         max_unpacked_bytes=128 << 20, max_cells=500_000)
-    if record.exists():
-        with zipfile.ZipFile(io.BytesIO((tmp_path / "record.json.copy").read_bytes())) as zf:
-            assert b"CELL" not in b"".join(zf.read(name) for name in zf.namelist())
-    assert _values(out)["A1"] is None
+    # The child ran on the copy: the test is about what it got, not about a refusal.
+    with zipfile.ZipFile(io.BytesIO((tmp_path / "record.json.copy").read_bytes())) as zf:
+        assert b"CELL" not in b"".join(zf.read(name) for name in zf.namelist())
+    values = _values(out)
+    assert values["A1"] is None and values["B1"] == 42, report
 
 
 def test_a_value_lands_only_where_the_formula_calculated_is_the_cells(monkeypatch):
@@ -1812,9 +1840,9 @@ def test_a_value_lands_only_where_the_formula_calculated_is_the_cells(monkeypatc
     wb.active["B1"] = "=A1"
     wb.active["C1"] = "=5"
     data = saved(wb)
-    prepared = workbook_recalc._prepare_from(data, 128 << 20, 500_000)
+    prepared = _prepare_from(data, 128 << 20, 500_000)
     prepared.formulas[("Sheet", 1, 1)] = "2+2"
-    out, report = workbook_recalc._recalc_local(
+    out, report = _local(
         data, workbook_recalc.find_recalculator(), max_bytes=10 << 20,
         max_unpacked_bytes=128 << 20, max_cells=500_000, prepared=prepared)
     values = _values(out)
@@ -1831,10 +1859,10 @@ def test_a_formula_only_the_model_holds_roots_its_readers(monkeypatch):
     wb.active["B1"] = "=A1+1"
     wb.active["C1"] = "=5"
     data = saved(wb)
-    prepared = workbook_recalc._prepare_from(data, 128 << 20, 500_000)
+    prepared = _prepare_from(data, 128 << 20, 500_000)
     prepared.formulas[("Sheet", 1, 1)] = "1+1"
     prepared._homes.append((0, 1, 1, "1+1", (1, 1, 1, 1)))
-    out, _report = workbook_recalc._recalc_local(
+    out, _report = _local(
         data, workbook_recalc.find_recalculator(), max_bytes=10 << 20,
         max_unpacked_bytes=128 << 20, max_cells=500_000, prepared=prepared)
     values = _values(out)
@@ -1846,9 +1874,9 @@ def test_sheets_read_otherwise_get_no_value(monkeypatch):
     regardless - red."""
     fake_recalculator(monkeypatch)
     data = _two_cells()
-    prepared = workbook_recalc._prepare_from(data, 128 << 20, 500_000)
+    prepared = _prepare_from(data, 128 << 20, 500_000)
     prepared.titles = prepared.titles + ["Ghost"]
-    out, report = workbook_recalc._recalc_local(
+    out, report = _local(
         data, workbook_recalc.find_recalculator(), max_bytes=10 << 20,
         max_unpacked_bytes=128 << 20, max_cells=500_000, prepared=prepared)
     values = _values(out)
@@ -1869,7 +1897,7 @@ def test_a_refused_array_range_is_cleared_in_the_copy(tmp_path, monkeypatch):
     data = rewrite(saved(wb), {"xl/worksheets/sheet1.xml": sheet})
     record = tmp_path / "record.json"
     fake_recalculator(monkeypatch, f"record={record}")
-    out, _report = workbook_recalc._recalc_local(
+    out, _report = _local(
         data, workbook_recalc.find_recalculator(), max_bytes=10 << 20,
         max_unpacked_bytes=128 << 20, max_cells=500_000)
     with zipfile.ZipFile(io.BytesIO((tmp_path / "record.json.copy").read_bytes())) as zf:
@@ -2024,7 +2052,7 @@ def test_a_sheet_scoped_name_holding_a_refused_formula_is_removed(monkeypatch):
     ws.defined_names["Here"] = DefinedName("Here", attr_text='CELL("filename")')
     ws["A1"] = "=Here"
     ws["B1"] = "=1+1"
-    prepared = workbook_recalc._prepare_from(saved(wb), 128 << 20, 500_000)
+    prepared = _prepare_from(saved(wb), 128 << 20, 500_000)
     with zipfile.ZipFile(io.BytesIO(prepared.copy)) as zf:
         assert b"CELL" not in b"".join(zf.read(name) for name in zf.namelist())
     assert prepared.tainted == {("Sheet", 1, 1)}
@@ -2045,8 +2073,8 @@ def test_the_preparation_is_let_go_before_the_child(monkeypatch):
     fake_recalculator(monkeypatch)
     monkeypatch.setattr(workbook_recalc, "_run_child", child)
     data = _two_cells()
-    prepared = workbook_recalc._prepare_from(data, 128 << 20, 500_000)
-    out, report = workbook_recalc._recalc_local(
+    prepared = _prepare_from(data, 128 << 20, 500_000)
+    out, report = _local(
         data, workbook_recalc.find_recalculator(), max_bytes=10 << 20,
         max_unpacked_bytes=128 << 20, max_cells=500_000, prepared=prepared)
     assert report["calculated"] == 2 and seen == [(0, 0, b"")]
@@ -2061,6 +2089,523 @@ def test_a_visit_of_a_dependent_formula_counts(monkeypatch):
     chain = [(0, row, 1, f"A{row - 1}+1", (row, 1, row, 1)) for row in range(2, 102)]
     readers = [(1, row, 1, "s!A1+1", (row, 1, row, 1)) for row in range(1, 1001)]
     roots = {0: [(1, 1, 1, 1)]}
-    assert workbook_recalc._tainted({"s": 0, "t": 1}, readers + chain, roots) is None
+    with pytest.raises(workbook_recalc._NoPass):
+        workbook_recalc._tainted({"s": 0, "t": 1}, readers + chain, roots)
     monkeypatch.setattr(workbook_recalc, "DEPENDENCY_WORK", 2_000_000)
     assert len(workbook_recalc._tainted({"s": 0, "t": 1}, readers + chain, roots)) == 1100
+
+
+# ---- the allowlist on the copy, the bounded work before the child, positions ------------------
+
+def _scenario_book() -> bytes:
+    """A scenario whose input value is ``=CELL("filename")``, read into B5 by INDIRECT:
+    LibreOffice computes a scenario's input as a formula on a sheet named after it."""
+    from openpyxl.worksheet.scenario import InputCells, Scenario, ScenarioList
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws["A5"] = 1
+    ws["B5"] = '=INDIRECT("x!A5")'
+    ws["C5"] = "=1+1"
+    ws.scenarios = ScenarioList(scenario=[Scenario(
+        name="x", inputCells=[InputCells(r="A5", val='=CELL("filename")')])])
+    data = saved(wb)
+    assert b"<scenario" in zipfile.ZipFile(io.BytesIO(data)).read("xl/worksheets/sheet1.xml")
+    return data
+
+
+@pytest.mark.parametrize("path", ["edit", "raw"])
+def test_scenarios_never_reach_libreoffice(tmp_path, monkeypatch, path):
+    """The copy holds no scenario, so LibreOffice builds no sheet from one and computes no
+    formula nobody judged: B5 reads a sheet that does not exist, and no host data lands in
+    the file, on both paths. MUTATION: keep the scenarios in the model - red (the allowlist
+    then refuses the copy, nothing is calculated)."""
+    if not _real_lane("host"):
+        pytest.skip("no host lane here")
+    monkeypatch.setenv("VAF_WORKBOOK_RECALC", "host")
+    target = _write(tmp_path, _scenario_book())
+    if path == "edit":
+        result = vaf.edit_workbook(target, [{"op": "set_values", "start": "D1",
+                                             "values": [[1]]}])
+        report, data = result.recalc, result.data
+    else:
+        report = vaf.recalculate_workbook(target)
+        data = report.data
+    assert report.state == "calculated", (report.state, report.reason_code)
+    values = _values(data)
+    assert values["C5"] == 2
+    assert "file" not in str(values["B5"]).casefold() and "/" not in str(values["B5"])
+
+
+def test_an_unknown_worksheet_child_stops_the_send(tmp_path, monkeypatch):
+    """When openpyxl writes a worksheet child that is not on the allowlist (here an
+    ``ignoredErrors`` its writer is made to add), the copy is not sent: no child starts, no
+    value is written, and the edit is saved. MUTATION: skip the allowlist check - red."""
+    from openpyxl.worksheet import _writer
+    from openpyxl.xml.functions import Element
+    monkeypatch.setenv("VAF_WORKBOOK_WORKERS", "0")
+    real = _writer.WorksheetWriter.write_tables
+
+    def extra(self):
+        self.xf.send(Element("ignoredErrors"))
+        return real(self)
+
+    monkeypatch.setattr(_writer.WorksheetWriter, "write_tables", extra)
+    record = tmp_path / "record.json"
+    fake_recalculator(monkeypatch, f"record={record}")
+    edit = vaf.edit_workbook(None, _budget_ops())
+    assert (edit.recalc.state, edit.recalc.reason_code) == ("failed", "unreadable_file")
+    assert not record.exists()
+    assert _values(edit.data)["B5"] is None and _values(edit.data)["B2"] == 900
+
+
+def _good_copy() -> bytes:
+    return _prepare_from(_two_cells()).copy
+
+
+@pytest.mark.parametrize("edit", [
+    "member", "workbook child", "relationship type", "external target", "content type",
+    "theme"])
+def test_the_copy_allowlist_refuses(edit):
+    """Each kind of thing the allowlist does not hold stops the send. MUTATION: drop that
+    branch of `_check_copy` - red."""
+    workbook_recalc._check_copy(_good_copy())
+    edits, add = {}, None
+    if edit == "member":
+        add = {"xl/vbaProject.bin": b"\xd0\xcf\x11\xe0" + b"\0" * 60}
+    elif edit == "workbook child":
+        edits["xl/workbook.xml"] = lambda x: x.replace(b"<calcPr", b"<fileSharing/><calcPr")
+    elif edit == "relationship type":
+        edits["xl/_rels/workbook.xml.rels"] = lambda x: x.replace(
+            b"</Relationships>", b'<Relationship Id="rId99" Type="http://schemas.openxmlformats'
+            b'.org/officeDocument/2006/relationships/externalLink" Target="x.xml"/>'
+            b"</Relationships>")
+    elif edit == "external target":
+        edits["xl/_rels/workbook.xml.rels"] = lambda x: x.replace(
+            b'Target="styles.xml"', b'Target="file:///x" TargetMode="External"')
+    elif edit == "content type":
+        edits["[Content_Types].xml"] = lambda x: x.replace(
+            b"<Default", b'<Default Extension="png" ContentType="image/png"/><Default', 1)
+    else:
+        edits["xl/theme/theme1.xml"] = lambda x: x.replace(b"Office", b"Other", 1)
+    with pytest.raises(workbook_recalc._NoPass):
+        workbook_recalc._check_copy(rewrite(_good_copy(), edits, add=add))
+
+
+def test_a_table_column_formula_in_the_copy_is_refused():
+    """A table column that still holds a child (a column formula) stops the send.
+    MUTATION: allow the table's grandchildren - red."""
+    from openpyxl.worksheet.table import Table
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["A", "B"])
+    ws.append([1, "=A2*2"])
+    ws.add_table(Table(displayName="T", ref="A1:B2"))
+    copy = _prepare_from(saved(wb)).copy
+    workbook_recalc._check_copy(copy)
+    refused = rewrite(copy, {"xl/tables/table1.xml": lambda x: x.replace(
+        b'name="B"/>', b'name="B"><calculatedColumnFormula>CELL("x")</calculatedColumnFormula>'
+        b"</tableColumn>")})
+    assert b"calculatedColumnFormula" in zipfile.ZipFile(io.BytesIO(refused)).read(
+        "xl/tables/table1.xml")
+    with pytest.raises(workbook_recalc._NoPass):
+        workbook_recalc._check_copy(refused)
+
+
+def test_the_edit_model_sends_no_macro_or_link(tmp_path, monkeypatch):
+    """An xlsm with a macro part and an external link, edited: the edit's own model keeps
+    both (edit mode keeps links and macros), the copy holds neither, and the pass runs.
+    MUTATION: keep the external links in the copy - red; keep the macros - red."""
+    from openpyxl.packaging.relationship import Relationship
+    from openpyxl.workbook.external_link.external import (ExternalBook, ExternalLink,
+                                                          ExternalSheetNames)
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = "=1+1"
+    link = ExternalLink(externalBook=ExternalBook(
+        sheetNames=ExternalSheetNames(sheetName=["S"]), id="rId1"))
+    link.file_link = Relationship(type="externalLinkPath", Target="file:///other.xlsx",
+                                  TargetMode="External", Id="rId1")
+    wb._external_links.append(link)
+    data = rewrite(saved(wb), add={"xl/vbaProject.bin": b"\xd0\xcf\x11\xe0" + b"\0" * 60})
+    target = _write(tmp_path, data, "book.xlsm")
+    record = tmp_path / "record.json"
+    fake_recalculator(monkeypatch, f"record={record}")
+    edit = vaf.edit_workbook(target, [{"op": "set_values", "start": "H1",
+                                       "values": [["=1+1"]]}])
+    assert edit.recalc.state == "calculated", edit.recalc.reason_code
+    members = json.loads(record.read_text(encoding="utf-8"))["members"]
+    assert not [name for name in members if "vba" in name or "externalLink" in name], members
+
+
+def test_the_theme_and_custom_properties_stay_out(tmp_path, monkeypatch):
+    """A file with its own theme and custom document properties, edited: the copy holds
+    openpyxl's default theme and no custom properties, and it is calculated. MUTATION: keep
+    the file's theme - red; keep the custom properties - red (the allowlist refuses either,
+    nothing is calculated)."""
+    from openpyxl.packaging.custom import StringProperty
+    from openpyxl.writer.theme import theme_xml
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = "=1+1"
+    wb.custom_doc_props.append(StringProperty(name="Owner", value="Alice"))
+    data = rewrite(saved(wb), {"xl/theme/theme1.xml": lambda x: x.replace(
+        b'name="Office Theme"', b'name="Corporate"', 1)})
+    record = tmp_path / "record.json"
+    fake_recalculator(monkeypatch, f"record={record}")
+    edit = vaf.edit_workbook(_write(tmp_path, data), [{"op": "set_values", "start": "H1",
+                                                       "values": [[1]]}])
+    assert edit.recalc.state == "calculated", edit.recalc.reason_code
+    with zipfile.ZipFile(io.BytesIO((tmp_path / "record.json.copy").read_bytes())) as zf:
+        assert "docProps/custom.xml" not in zf.namelist()
+        assert zf.read("xl/theme/theme1.xml") == theme_xml.encode("utf-8")
+
+
+def test_a_legacy_drawing_stays_out():
+    """A sheet whose model names a VML drawing (comments, form controls): the copy names
+    none. MUTATION: keep the legacy drawing - red (the allowlist refuses the copy)."""
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = "=1+1"
+    wb.active.legacy_drawing = "xl/drawings/vmlDrawing1.vml"
+    copy = workbook_recalc.prepare(wb).copy
+    with zipfile.ZipFile(io.BytesIO(copy)) as zf:
+        assert b"legacyDrawing" not in zf.read("xl/worksheets/sheet1.xml")
+
+
+def test_the_edit_is_prepared_from_its_own_model(tmp_path, monkeypatch):
+    """The edit prepares the copy from the workbook it just saved: no second load of the
+    saved bytes. MUTATION: load the saved file again for the copy - red."""
+    from vaf.core import workbook_edit
+    monkeypatch.setenv("VAF_WORKBOOK_WORKERS", "0")
+    fake_recalculator(monkeypatch)
+    loads = []
+    real = workbook_edit._load_workbook
+
+    def counted(*args, **kwargs):
+        loads.append(args[2])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(workbook_edit, "_load_workbook", counted)
+    monkeypatch.setattr(workbook_recalc, "_load_workbook", counted)
+    edit = vaf.edit_workbook(_write(tmp_path, _two_cells()),
+                             [{"op": "set_values", "start": "H1", "values": [[1]]}])
+    # The readback streams the saved bytes; the copy needs no load of its own.
+    assert edit.recalc.state == "calculated" and loads.count("edit") == 1
+    assert "read" not in loads, loads
+
+
+def _long_formulas(count: int, length: int = 1_000) -> bytes:
+    """``count`` formulas of about ``length`` characters on Data, reading Data!A1, and one
+    ``CELL`` on Other: the removed cell is on a sheet none of them reads, so the dependency
+    pass only reads them, it never compares."""
+    wb = openpyxl.Workbook(write_only=True)
+    ws = wb.create_sheet("Data")
+    wb.create_sheet("Other").append(['=CELL("filename")'])
+    body = "+".join(["A1"] * (length // 3))
+    for _row in range(count):
+        ws.append([1, "=" + body])
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    return buffer.getvalue()
+
+
+def test_long_formulas_stop_the_pass_not_the_edit(tmp_path, monkeypatch):
+    """3,000 formulas of 1,000 characters and one CELL: reading them for their references
+    is charged by their length before the tokenizer runs, so the bound stops the pass
+    (``too_complex``) before it takes the request's time; the edit is saved, no child starts
+    and no value is written. MUTATION: charge a formula 1 whatever its length - red."""
+    monkeypatch.setenv("VAF_WORKBOOK_WORKERS", "0")
+    monkeypatch.setattr(workbook_recalc, "DEPENDENCY_WORK", 400_000)
+    record = tmp_path / "record.json"
+    fake_recalculator(monkeypatch, f"record={record}")
+    edit = vaf.edit_workbook(_write(tmp_path, _long_formulas(3_000)),
+                             [{"op": "set_values", "sheet": "Data", "start": "D1",
+                               "values": [[7]]}])
+    assert (edit.recalc.state, edit.recalc.reason_code) == ("failed", "too_complex")
+    assert not record.exists()
+    values = _values(edit.data, "Data")
+    assert values["D1"] == 7 and values["B1"] is None
+
+
+def test_the_deadline_stops_the_preparation(monkeypatch):
+    """A request with no time left for the work before the child: the preparation stops
+    (``no_time``), the recalculator turns failed, an edit stands. MUTATION: never look at
+    the clock - red."""
+    calc = fake_recalculator(monkeypatch)
+    wb = openpyxl.load_workbook(io.BytesIO(_two_cells()))
+    prepared, failed = workbook_recalc.prepared_for(dict(calc), wb, time.monotonic())
+    assert prepared is None and failed == {"state": "failed", "reason": "no_time",
+                                           "engine": "host"}
+
+
+def test_the_deadline_stops_the_write_plan(tmp_path, monkeypatch):
+    """Time that runs out between the preparation and the plan: the plan stops, no child
+    starts, no value is written. MUTATION: no clock in the plan - red."""
+    record = tmp_path / "record.json"
+    calc = fake_recalculator(monkeypatch, f"record={record}")
+    data = _two_cells()
+    prepared = _prepare_from(data)
+    prepared._work.end = time.monotonic() - 1
+    out, report = _local(data, dict(calc), prepared, max_bytes=10 << 20,
+                         max_unpacked_bytes=128 << 20, max_cells=500_000)
+    assert (report["state"], report["reason"], out) == ("failed", "no_time", data)
+    assert not record.exists()
+
+
+def test_the_deadline_stops_the_dependency_pass():
+    """The dependency pass looks at the clock as it works. MUTATION: count without the
+    clock - red."""
+    homes = [(0, row, 1, "A1+1", (row, 1, row, 1)) for row in range(2, 2_000)]
+    with pytest.raises(workbook_recalc._NoPass, match="no_time"):
+        workbook_recalc._tainted({"s": 0}, homes, {0: [(1, 1, 1, 1)]},
+                                 work=workbook_recalc._Work(time.monotonic() - 1))
+
+
+def test_a_single_cell_clear_looks_up_one_cell():
+    """Clearing one cell never walks the sheet's stored cells. MUTATION: always walk them -
+    red."""
+    class NoWalk(dict):
+        def __iter__(self):
+            raise AssertionError("walked the sheet")
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    for row in range(1, 50):
+        ws.cell(row, 1, row)
+    ws._cells = NoWalk(ws._cells)
+    workbook_recalc._clear(ws, (3, 1, 3, 1), workbook_recalc._Work())
+    assert ws._cells[(3, 1)].value is None and ws._cells[(4, 1)].value == 4
+
+
+def test_a_comparison_is_charged_as_it_runs(monkeypatch):
+    """300 formulas reading the first of 2,000 removed cells: each finds it at the first
+    comparison and is charged for that one, so the pass stays under a bound of 100,000
+    (charging every rectangle up front would be 600,000). MUTATION: charge all rectangles
+    before the search - red."""
+    monkeypatch.setattr(workbook_recalc, "DEPENDENCY_WORK", 100_000)
+    roots = {0: [(row, 1, row, 1) for row in range(1, 2_001)]}
+    homes = [(0, row, 3, "A1+1", (row, 3, row, 3)) for row in range(1, 301)]
+    assert len(workbook_recalc._tainted({"s": 0}, homes, roots)) == 300
+
+
+def test_a_sheet_position_with_a_chart_sheet_gets_no_value(monkeypatch):
+    """With a chart sheet before ``Calc``, ``SHEET()`` and ``SHEETS()`` count it in Excel but
+    the copy holds worksheets only: they and their dependent get no value, an independent
+    formula does; without a chart sheet they are calculated. MUTATION: ignore the chart
+    sheet - red."""
+    from openpyxl.chart import BarChart, Reference
+    fake_recalculator(monkeypatch)
+
+    def book(chart: bool) -> bytes:
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Calc"
+        ws["A1"] = "=SHEET()"
+        ws["A2"] = "=_xlfn.SHEETS()"
+        ws["A3"] = "=A1+1"
+        ws["A4"] = "=1+1"
+        ws["B1"] = 3
+        if chart:
+            sheet = wb.create_chartsheet("Chart", 0)
+            bars = BarChart()
+            bars.add_data(Reference(ws, min_col=2, min_row=1, max_row=1))
+            sheet.add_chart(bars)
+        return saved(wb)
+
+    out, _report = _local(book(True), workbook_recalc.find_recalculator(),
+                          max_bytes=10 << 20, max_unpacked_bytes=128 << 20,
+                          max_cells=500_000)
+    values = _values(out, "Calc")
+    assert (values["A1"], values["A2"], values["A3"], values["A4"]) == (None, None, None, 42)
+    out, _report = _local(book(False), workbook_recalc.find_recalculator(),
+                          max_bytes=10 << 20, max_unpacked_bytes=128 << 20,
+                          max_cells=500_000)
+    assert _values(out, "Calc")["A1"] == 42
+
+
+@pytest.mark.parametrize("side", ["file", "model"])
+def test_a_disagreeing_array_formula_roots_its_whole_range(monkeypatch, side):
+    """An array formula over B1:B2 read differently by the file and the model: C1 reads
+    B2, past the anchor, and gets no value; D1 does. ``file``: the file's cell is odd (an
+    element beside its ``f``) and only the file's reading has the range; ``model``: only
+    the model's reading has it (its text differs). MUTATION: root the file's anchor only -
+    red (file); root the model's anchor only - red (model)."""
+    fake_recalculator(monkeypatch)
+    wb = openpyxl.Workbook()
+    wb.active["B1"] = "=1+1"
+    wb.active["C1"] = "=B2+1"
+    wb.active["D1"] = "=5"
+    data = saved(wb)
+    key = ("Sheet", 1, 2)
+    if side == "file":
+        data = rewrite(data, {"xl/worksheets/sheet1.xml": lambda x: x.replace(
+            b'<c r="B1"><f>1+1</f><v></v></c>',
+            b'<c r="B1"><f t="array" ref="B1:B2">1+1</f><v></v><x/></c>')})
+        prepared = _prepare_from(data)
+        prepared.rects.pop(key)
+    else:
+        prepared = _prepare_from(data)
+        prepared.formulas[key] = "2+2"
+        prepared.rects[key] = (1, 2, 2, 2)
+    out, _report = _local(data, workbook_recalc.find_recalculator(), prepared,
+                          max_bytes=10 << 20, max_unpacked_bytes=128 << 20,
+                          max_cells=500_000)
+    values = _values(out)
+    assert (values["B1"], values["C1"], values["D1"]) == (None, None, 42)
+
+
+def test_one_part_named_by_two_sheets_gets_no_value(monkeypatch):
+    """Two sheets whose relationships name one worksheet part: which sheet's value would
+    land there is in doubt, so none is written. MUTATION: plan each sheet anyway - red."""
+    fake_recalculator(monkeypatch)
+    wb = openpyxl.Workbook()
+    wb.active.title = "A"
+    wb.active["A1"] = "=1+1"
+    wb.create_sheet("B")["A1"] = "=2+2"
+    data = rewrite(saved(wb), {"xl/_rels/workbook.xml.rels": lambda x: x.replace(
+        b"/xl/worksheets/sheet2.xml", b"/xl/worksheets/sheet1.xml")})
+    out, report = _local(data, workbook_recalc.find_recalculator(), max_bytes=10 << 20,
+                         max_unpacked_bytes=128 << 20, max_cells=500_000)
+    assert _values(out, "A")["A1"] is None and report["calculated"] == 0
+
+
+# A sheet's id attributes in a seeded draw, read by the scan and by openpyxl.
+_ID_ATTRS = ('r:id="{}"', 's:id="{}"', 'x:id="{}"', 'id="{}"')
+_ID_REGRESSIONS = [('s:id="rId2"', 'r:id="rId1"'), ('id="rId2"', 's:id="rId1"', 'x:id="rId1"')]
+
+
+def _id_book(attrs: tuple) -> bytes:
+    wb = openpyxl.Workbook()
+    wb.active.title = "S"
+    wb.active["A1"] = 5
+    wb.create_sheet("T")["A1"] = 100
+    spelled = " ".join(attrs)
+
+    def book(xml: bytes) -> bytes:
+        xml = xml.replace(b'<sheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/'
+                          b'2006/relationships" name="S" sheetId="1" state="visible" '
+                          b'r:id="rId1"/>',
+                          b'<sheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/'
+                          b'2006/relationships" xmlns:s="http://purl.oclc.org/ooxml/'
+                          b'officeDocument/relationships" xmlns:x="urn:other" name="S" '
+                          b'sheetId="1" ' + spelled.encode() + b"/>")
+        return xml
+    return rewrite(saved(wb), {"xl/workbook.xml": book})
+
+
+def _id_mismatch(attrs: tuple) -> bool:
+    """Whether the scan maps sheet S to another part than the one openpyxl loaded for it
+    (known by its A1: 5 in sheet1.xml, 100 in sheet2.xml; openpyxl reads any part an id
+    names as a worksheet, the styles part included, which gives an empty sheet). A sheet the
+    scan does not map is no mismatch: the sheets then differ and no value is written."""
+    from vaf.core.office_package import _checked_package, _load_workbook
+    data = _id_book(attrs)
+    try:
+        model = _load_workbook(openpyxl, data, "read",
+                               _checked_package(data, "read", 128 << 20, 500_000))
+        loaded = model["S"]["A1"].value
+    except Exception:
+        return False
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        names = frozenset(zf.namelist())
+        mapped = dict(workbook_recalc._sheets(zf, names, "xl/workbook.xml"))
+    if "S" not in mapped:
+        return False
+    return mapped["S"] != {5: "xl/worksheets/sheet1.xml",
+                           100: "xl/worksheets/sheet2.xml"}.get(loaded)
+
+
+@pytest.mark.parametrize("attrs", _ID_REGRESSIONS)
+def test_the_sheet_id_is_read_as_openpyxl_reads_it(attrs):
+    """Regression rows the fuzz found: the scan maps a sheet to the part openpyxl loaded for
+    it. MUTATION: take the first id in either relationships namespace - red."""
+    assert not _id_mismatch(attrs)
+
+
+def test_fuzz_sheet_ids():
+    """Seeded fuzz (seed 517404, 150 draws): one to four id attributes of the four kinds in
+    any order, each naming one of the two worksheets or the styles part; oracle: the part
+    the scan maps sheet S to is the one openpyxl loaded for S."""
+    import random
+    draw = random.Random(517404)
+    bad = []
+    for _ in range(150):
+        kinds = draw.sample(_ID_ATTRS, draw.randint(1, 4))
+        attrs = tuple(kind.format(draw.choice(("rId1", "rId2", "rId3"))) for kind in kinds)
+        if _id_mismatch(attrs):
+            bad.append(attrs)
+    assert not bad, bad[:3]
+
+
+def test_windows_without_a_job_never_starts_the_child(monkeypatch):
+    """The job is made before LibreOffice starts: without one, nothing is started at all.
+    MUTATION: start the child first - red."""
+    from vaf.core import win_job
+    started = []
+    monkeypatch.setattr(workbook_recalc, "_use_job", lambda in_worker: not in_worker)
+    monkeypatch.setattr(win_job, "create_job", lambda **kw: None)
+    monkeypatch.setattr(workbook_recalc.subprocess, "Popen",
+                        lambda *a, **k: started.append(a) or (_ for _ in ()).throw(OSError()))
+    assert workbook_recalc.run_soffice(_fake_program(), _single_formula(), convert_to="pdf",
+                                       suffix=".docx", timeout_s=5, max_bytes=1 << 20) \
+        == (b"", "not_started")
+    calc = fake_recalculator(monkeypatch, lane="container")
+    assert workbook_recalc._run_child(calc, b"x", 5, 1 << 20, False) == (b"", "not_started")
+    assert started == []
+
+
+def test_a_workbook_without_formulas_is_not_saved_again(monkeypatch):
+    """No formula in the model: nothing to calculate, so the copy is not written (an edit
+    of a large sheet of values pays no second save). MUTATION: save it anyway - red."""
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = 5
+    monkeypatch.setattr(type(wb), "save", lambda *a, **k: pytest.fail("saved"))
+    prepared = workbook_recalc.prepare(wb)
+    assert prepared.copy == b"" and prepared.formulas == {}
+
+
+def test_a_save_over_the_limit_is_not_prepared(tmp_path, monkeypatch):
+    """An edit whose save is already over the size limit is refused without preparing the
+    copy first. MUTATION: prepare before the size check - red."""
+    from vaf.core import workbook_edit
+    monkeypatch.setenv("VAF_WORKBOOK_WORKERS", "0")
+    fake_recalculator(monkeypatch)
+    calls = []
+    monkeypatch.setattr(workbook_recalc, "prepared_for",
+                        lambda *a, **k: calls.append(a) or (None, a[0]))
+    with pytest.raises(vaf.OfficeFileUnreadable, match="too large to save"):
+        workbook_edit.edit_workbook(None, [{"op": "set_values", "start": "A1",
+                                            "values": [["=1+1"]]}], max_bytes=1_000)
+    assert calls == []
+
+
+def test_a_printed_protected_sheet_is_still_calculated():
+    """Protection, print area and titles, page setup, header and footer, print options,
+    page breaks, a sorted table and workbook protection are not what values need: the
+    clean-up drops them, so the copy passes the allowlist and holds none of them.
+    MUTATION: keep any one of them - red (the allowlist refuses the copy)."""
+    from openpyxl.worksheet.filters import SortState
+    from openpyxl.worksheet.pagebreak import Break
+    from openpyxl.worksheet.table import Table
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Name", "Amount"])
+    for row in range(2, 6):
+        ws.append([f"n{row}", row])
+    ws["D1"] = "=SUM(B2:B5)"
+    table = Table(displayName="T", ref="A1:B5")
+    table.sortState = SortState(ref="A2:B5")
+    ws.add_table(table)
+    ws.protection.sheet = True
+    ws.print_area = "A1:B5"
+    ws.print_title_rows = "1:1"
+    ws.page_setup.orientation = "landscape"
+    ws.oddHeader.center.text = "Head"
+    ws.print_options.gridLines = True
+    ws.row_breaks.append(Break(id=3))
+    ws.col_breaks.append(Break(id=1))
+    wb.security.lockStructure = True
+    prepared = _prepare_from(saved(wb))
+    with zipfile.ZipFile(io.BytesIO(prepared.copy)) as zf:
+        everything = b"".join(zf.read(name) for name in zf.namelist())
+    for gone in (b"sheetProtection", b"Print_Area", b"Print_Titles", b"pageSetup",
+                 b"headerFooter", b"printOptions", b"rowBreaks", b"colBreaks", b"sortState",
+                 b"workbookProtection"):
+        assert gone not in everything, gone

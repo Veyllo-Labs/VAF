@@ -128,6 +128,9 @@ REFUSED_FUNCTIONS = frozenset({
     # LibreOffice's own DDE(): it saves it as a DDE link and opens one when the file opens.
     "DDE",
 })
+# Of those, the ones that fetch from a network service: the data can be fetched another way.
+_NETWORK_FUNCTIONS = frozenset({"WEBSERVICE", "IMAGE", "STOCKHISTORY", "TRANSLATE",
+                                "DETECTLANGUAGE"})
 # Parameter names of these need an _xlpm. encoding this writer does not produce.
 _UNENCODED = frozenset({"LET", "LAMBDA"})
 # Written as _xlfn._xlws.NAME.
@@ -153,6 +156,7 @@ _FUTURE_NOT_IN_LIBREOFFICE = frozenset("""
 ARRAYTOTEXT BINOM.DIST.RANGE BYCOL BYROW FIELDVALUE FORECAST.ETS FORECAST.ETS.CONFINT
 FORECAST.ETS.STAT FORMULATEXT GROUPBY ISOMITTED MAKEARRAY MAP PERCENTOF PIVOTBY REDUCE
 REGEXEXTRACT REGEXREPLACE REGEXTEST SCAN SKEW.P TRIMRANGE VALUETOTEXT
+ANCHORARRAY SINGLE
 """.split())
 FUTURE_FUNCTIONS = _FUTURE_IN_LIBREOFFICE | _FUTURE_NOT_IN_LIBREOFFICE
 # Known to LibreOffice and written by it without a prefix, though not in openpyxl's list.
@@ -385,7 +389,8 @@ _PLAIN_SHEET = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*")
 _CELL_LIKE = re.compile(r"[A-Za-z]{1,3}[0-9]+|[Rr][0-9]*[Cc]?[0-9]*|[Cc][0-9]*")
 # A drive in a quoted qualifier: a letter and a colon before a slash, or before a file name
 # with an extension ('C:book.xlsx'). 'A:B' is a 3D reference between two sheets.
-_DRIVE = re.compile(r"'[A-Za-z]:(?:[\\/]|[^']*\.)")
+_DRIVE_SLASH = re.compile(r"'[A-Za-z]:[\\/]")
+_DRIVE_FILE = re.compile(r"'[A-Za-z]:[^']*\.")
 # HYPERLINK's target: written as text, to the web, a mail address or a place in the file.
 _LINK_TARGETS = ("https://", "http://", "mailto:", "#")
 _SEMICOLON = ("uses ; between arguments: write formulas as the file stores them, with commas "
@@ -456,33 +461,58 @@ def _pieces(text: str) -> list:
 
 
 def _qualifiers(text: str):
-    """Every ``x!`` qualifier of a reference, in linear time: each piece between top-level
-    colons is read from its start, a qualifier at a time, each match anchored where the last
-    one ended."""
+    """Every qualifier of a reference, in one pass, for the drive rule: each piece between
+    top-level colons is split at every ``!`` outside a quoted name, and every segment before
+    the last is a qualifier, an empty one (``=!A1``, ``!!``) and ``''`` included; the last is
+    one too when it is quoted whole. Brackets and slashes are judged over the whole text
+    before the last ``!`` instead (`_check_qualifiers`), which no quote can split."""
     for piece in _pieces(text):
-        position = 0
-        while True:
-            match = _QUALIFIER.match(piece, position)
-            if match is None:
-                break
-            yield match.group(1)
-            position = match.end()
+        start, quoted = 0, False
+        for index, char in enumerate(piece):
+            if char == "'":
+                quoted = not quoted
+            elif char == "!" and not quoted:
+                yield piece[start:index]
+                start = index + 1
+        if piece[start:].startswith("'"):
+            yield piece[start:]
 
 
 _ANOTHER_WORKBOOK = ("refers to another workbook, which Excel would open or update; that is "
                      "refused here. Copy the values you need into this workbook instead")
 
 
-def _check_qualifiers(text: str) -> None:
-    """Every ``x!`` qualifier in a piece of a formula: none may name another workbook, a
-    path or a DDE server."""
+def _sheet_span(qualifier: str, sheets) -> bool:
+    """Whether a quoted ``'A:B.2026'`` is a 3D span between two sheets of the workbook rather
+    than a drive and a file name; only the workbook knows (``sheets``, case-folded)."""
+    if sheets is None:
+        return False
+    first, _, last = _unquoted(qualifier).partition(":")
+    return first.casefold() in sheets and last.casefold() in sheets
+
+
+def _check_qualifiers(text: str, sheets=None) -> None:
+    """Every qualifier in a piece of a formula: none may name another workbook, a path or a
+    DDE server. ``sheets`` (the workbook's sheet names, case-folded) tells a 3D span whose
+    end has a dot in its name from a drive and a file name; without it such a qualifier is
+    left for the worker, which knows the sheets, to decide."""
+    # Everything before the last "!" is qualifier text, whatever its quotes say (an odd
+    # quote must not hide a qualifier), and so is an operand quoted whole. No sheet name
+    # holds [ ] \ or /, and a structured reference's bracket comes after the last "!".
+    last = text.rfind("!")
+    head = text[:last] if last >= 0 else (text if text.startswith("'") else "")
+    if "[" in head or "]" in head:
+        raise ValueError(_ANOTHER_WORKBOOK)
+    path = "\\" in head or "/" in head
     for qualifier in _qualifiers(text):
-        if "[" in qualifier or "]" in qualifier:
-            raise ValueError(_ANOTHER_WORKBOOK)
-        if "\\" in qualifier or "/" in qualifier or _DRIVE.match(qualifier):
-            raise ValueError("refers to a file path, which Excel would open; that is "
-                             "refused here. Copy the values you need into this workbook "
-                             "instead")
+        if path:
+            break
+        drive = _DRIVE_FILE.match(qualifier) and (sheets is not None
+                                                  and not _sheet_span(qualifier, sheets))
+        path = bool(_DRIVE_SLASH.match(qualifier) or drive)
+    if path:
+        raise ValueError("refers to a file path, which Excel would open; that is refused "
+                         "here. Copy the values you need into this workbook instead")
     if "|" in _strip_quoted(text):
         raise ValueError("holds a DDE link (|), which runs a program when the file is "
                          "opened; that is refused here. Write the values instead")
@@ -513,7 +543,7 @@ def _check_hyperlink(tokens, index: int) -> None:
                          '"label")); a computed or file target is refused here')
 
 
-def _policy(tokens) -> None:
+def _policy(tokens, sheets=None) -> None:
     """Refuse a formula that reaches outside the file (see the module docstring); ValueError
     with the reason."""
     arrays = 0
@@ -539,17 +569,18 @@ def _policy(tokens) -> None:
             if "!" in name:
                 raise ValueError("calls a function of another sheet or workbook, which this "
                                  "writer does not allow")
-            _check_qualifiers(lead)
+            _check_qualifiers(lead, sheets)
             if not _FUNCTION_NAME.fullmatch(name.lstrip("@")):
                 raise ValueError(f"calls a function named {_shown(name, 40)}, which holds a "
                                  "character no Excel function name has; retype the name (an "
                                  "invisible character was probably pasted with it)")
             base = _base_name(name)
             if base in REFUSED_FUNCTIONS:
+                advice = ("Fetch the data with webfetch and write the values instead"
+                          if base in _NETWORK_FUNCTIONS else "Write the values instead")
                 raise ValueError(f"uses {base}, which reaches a network service or runs a "
                                  "program when the file is opened in Excel; that is refused "
-                                 "here. Fetch the data with webfetch and write the values "
-                                 "instead")
+                                 f"here. {advice}")
             if base in _UNENCODED:
                 raise ValueError(f"uses {base}, whose parameter names this writer cannot "
                                  "store; write the formula without it")
@@ -564,7 +595,7 @@ def _policy(tokens) -> None:
             body = _base_name(match.group("body") if match else value)
             if body in REFUSED_FUNCTIONS | _UNENCODED:
                 raise ValueError(f"names {body}, a function refused here")
-            _check_qualifiers(value)
+            _check_qualifiers(value, sheets)
             if value.startswith("[") and "!" in value:
                 raise ValueError(_ANOTHER_WORKBOOK)
 
@@ -597,10 +628,13 @@ def _balanced(tokens) -> bool:
     return depth == 0
 
 
-def prepare_formula(text: str) -> tuple:
+def prepare_formula(text: str, sheets=None) -> tuple:
     """A formula the model wrote, as it is stored: (text, warnings). The syntax and the
     policy checks, then the prefixes of functions Excel added after 2007. ValueError with
-    the reason for a refused one."""
+    the reason for a refused one. ``sheets``, the workbook's sheet names case-folded, decides
+    the one qualifier only the workbook can (a quoted 3D span whose end has a dot in its
+    name, or a drive and a file name); without it that qualifier passes here and the worker
+    decides."""
     from openpyxl.formula.tokenizer import TokenizerError
     from openpyxl.utils import FORMULAE
     if len(text) > MAX_FORMULA:
@@ -634,7 +668,7 @@ def prepare_formula(text: str) -> tuple:
     stray = _stray_operator(tokens)
     if stray is not None:
         raise ValueError(f"is not valid: the operator {stray} stands where a value belongs")
-    _policy(tokens)
+    _policy(tokens, sheets)
     warnings = []
     changed: dict = {}
     for index, token in enumerate(tokens):
@@ -1208,7 +1242,7 @@ def _check_unique(wb, name: str, keep=None) -> None:
             raise ValueError(f"the workbook already has a sheet named {_name(ws.title)}")
 
 
-def _store(cell, value, applied: _Applied, ws) -> None:
+def _store(cell, value, applied: _Applied, ws, sheets=None) -> None:
     """One set_values entry into ``cell`` (see the module docstring for the typing)."""
     if type(value) is bool or type(value) in (int, float):
         cell.value = value
@@ -1217,7 +1251,7 @@ def _store(cell, value, applied: _Applied, ws) -> None:
         cell.value = None
         return
     if value.startswith("="):
-        text, warnings = prepare_formula(value)
+        text, warnings = prepare_formula(value, sheets)
         for warning in warnings:
             applied.warn(f"{ws.title}!{cell.coordinate}: {warning}")
         cell.value = text
@@ -1270,6 +1304,7 @@ def _set_values(wb, op: dict, applied: _Applied) -> str:
     ws = _sheet(wb, op)
     start = parse_range(op["start"])
     rows = _rows_of(op["values"])
+    sheets = frozenset(title.casefold() for title in wb.sheetnames)
     written = formulas = 0
     width = 0
     for r, row in enumerate(rows):
@@ -1287,7 +1322,7 @@ def _set_values(wb, op: dict, applied: _Applied) -> str:
                 raise ValueError(f"{where} is inside the merged cells {inside}; write its "
                                  "top-left cell")
             cell = ws.cell(target_row, target_col)
-            _store(cell, value, applied, ws)
+            _store(cell, value, applied, ws, sheets)
             written += 1
             formulas += isinstance(value, str) and value.startswith("=")
             width = max(width, c + 1)

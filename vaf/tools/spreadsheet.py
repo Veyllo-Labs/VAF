@@ -218,8 +218,7 @@ class EditSpreadsheetTool(BaseTool):
         if base is None and mode != "new" and dest.exists():
             return (f"Error: {dest.name} already exists in this chat's workspace; edit that "
                     f"file (path={_quoted(_shown(dest, real_workspace, workspace))}) or pass "
-                    "another "
-                    "save_as.")
+                    "another save_as.")
 
         from vaf.core.fair_queue import QueueBusy
         from vaf.core.office_package import OfficeFileUnreadable
@@ -255,8 +254,7 @@ class EditSpreadsheetTool(BaseTool):
                 return (f"Error: saving {real.name} would lose its {', '.join(redirected)}, "
                         f"so the edit goes to a copy, and {dest.name} already exists; edit "
                         f"that file (path={_quoted(_shown(dest, real_workspace, workspace))})"
-                        ". Nothing "
-                        "was saved.")
+                        ". Nothing was saved.")
 
         from vaf.core.file_revision import RevisionConflict, write_if_revision
         safe, screened = is_safe_path(str(dest))
@@ -271,8 +269,7 @@ class EditSpreadsheetTool(BaseTool):
                         "saved; call again.")
             return (f"Error: {dest.name} already exists in this chat's workspace; edit that "
                     f"file (path={_quoted(_shown(dest, real_workspace, workspace))}) or pass "
-                    "another "
-                    "save_as.")
+                    "another save_as.")
         except OSError as e:
             return f"Error: {describe_error(e)}. Nothing was saved."
 

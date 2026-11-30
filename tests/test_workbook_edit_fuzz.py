@@ -304,6 +304,8 @@ _REFUSED = ['WEBSERVICE("https://x")', "IMAGE(1)", "RTD(1,2)", "CALL(1)", "REGIS
 # Hangul fillers, the blank Braille pattern): placed inside a function's name.
 _IN_NAME = ["\u034f", "\u0300", "\u20dd", "\ufe0f", "\u180b", "\u17b4", "\u115f",
             "\u1160", "\u3164", "\uffa0", "\u2800"]
+# Empty qualifiers and an empty quoted name, placed before a workbook or path qualifier.
+_EMPTY = ["!", "!!", "''", "''!", "!''"]
 # Whitespace other than a space or a line break, and invisible format characters: inside a
 # function's token they hid the function from the name check.
 _HIDDEN = ["\t", "\r", "\u00a0", "\u3000", "\u200b", "\ufeff", "\u2060", "\u2009"]
@@ -330,7 +332,11 @@ def test_fuzz_formula_policy():
         if not construct.startswith(("'", "[")):
             construct = _case(rng, construct)
         name = re.match(r"[A-Za-z_.]+(?=\()", construct)
-        if name and rng.random() < 0.3:
+        if "!" in construct and construct.startswith(("[", "'")) and rng.random() < 0.3:
+            # An empty qualifier or an empty quoted name before a workbook qualifier: the
+            # scan must judge what follows them as well.
+            construct = rng.choice(_EMPTY) + construct
+        elif name and rng.random() < 0.3:
             at = rng.randint(0, name.end())
             construct = construct[:at] + rng.choice(_IN_NAME) + construct[at:]
         elif rng.random() < 0.3:
@@ -487,3 +493,35 @@ def test_the_caps_on_both_sides(operations, accepted):
     else:
         with pytest.raises(WorkbookOperationError):
             check_operations(operations)
+
+
+# ---- the qualifier scan against round 1's search -------------------------------------------
+
+_SEARCH = re.compile(r"('(?:[^']|'')+'|[^'!:]+)!")
+
+
+def _searched_refusal(text: str) -> bool:
+    """Round 1's reading, an unanchored search for every x! qualifier: quadratic, so used
+    here at short lengths only, as the oracle a linear scan must not fall behind."""
+    return any("[" in q or "]" in q or "\\" in q or "/" in q
+               for q in (m.group(1) for m in _SEARCH.finditer(text)))
+
+
+def test_fuzz_the_qualifier_scan_refuses_what_the_search_refused():
+    """Every operand round 1's search refused for another workbook or a path, the linear
+    scan refuses too, at up to 24 characters drawn from the characters that matter ("!",
+    quotes, brackets, slashes, colons)."""
+    rng = random.Random(516_006)
+    alphabet = ["!", "!", "'", "''", "[", "]", "[1]", "\\", "/", ":", "A", "S", "1", "x",
+                "c.xlsx"]
+    missed = []
+    for _ in range(_draws(5_000)):
+        text = "".join(rng.choice(alphabet) for _ in range(rng.randint(1, 8)))[:24]
+        if not _searched_refusal(text):
+            continue
+        try:
+            workbook_edit._check_qualifiers(text, frozenset())
+        except ValueError:
+            continue
+        missed.append(text)
+    assert missed == [], missed[:10]

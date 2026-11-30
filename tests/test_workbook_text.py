@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from command_cost import cpu_clock_step as _cpu_clock_step
 from workbook_packages import MAIN_NS, SHEET1, rewrite, saved, with_shared_strings
 
 openpyxl = pytest.importorskip("openpyxl")
@@ -659,21 +660,6 @@ def test_the_librarian_task_arguments(tmp_path):
         assert asked == [(str(Path(path)), {"first_page": None, "last_page": None,
                                             "enable_chunking": True,
                                             "queue_key": None})], (task, asked)
-
-
-def _cpu_clock_step() -> float:
-    """The largest of five consecutive steps `time.process_time()` takes on this host: about
-    a microsecond on Linux, one scheduler tick (about 15.6 ms) where process time is counted
-    per tick, as on Windows."""
-    import time
-    steps, last = [], time.process_time()
-    deadline = time.perf_counter() + 1.0
-    while len(steps) < 5 and time.perf_counter() < deadline:
-        now = time.process_time()
-        if now != last:
-            steps.append(now - last)
-            last = now
-    return max(steps, default=0.0)
 
 
 def test_the_librarian_task_arguments_cost_is_linear():

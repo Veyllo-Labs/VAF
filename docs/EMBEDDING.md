@@ -1135,15 +1135,20 @@ hyperlinks and chart series move as Excel moves them) and `freeze` (`cell`). Eve
 checked before a worker starts (at most 200 operations, 4 MB of JSON and 100,000 written
 and formatted cells; Excel's 32,767 characters of text and 8,192 of a formula). A formula
 that fetches from the network or runs a program when the file is opened (`WEBSERVICE`,
-`IMAGE`, `RTD`, `CALL`, `REGISTER`, `EXEC` and the others in
-`vaf.core.workbook_edit.REFUSED_FUNCTIONS`), one that refers to another workbook or a path
-in any of its qualifiers or calls a function through one, a DDE link, a `HYPERLINK` whose
-target is not one plain web, mail or in-workbook address written as text, `LET` and
-`LAMBDA` are refused, and so are whitespace other than spaces and line breaks and invisible
-characters outside a string literal (they can hide a function from the check). A `;`
-between arguments is refused with the advice to write commas and English function names,
-the form the file stores; a function Excel added after 2007 (`XLOOKUP`, `FILTER`) is written
-with the prefix Excel stores it under.
+`IMAGE`, `RTD`, `CALL`, `REGISTER`, `EXEC`, LibreOffice's `DDE` and the others in
+`vaf.core.workbook_edit.REFUSED_FUNCTIONS`, under any number of storage prefixes), one that
+refers to another workbook or a path in any of its qualifiers or calls a function through
+one, a DDE link, a `HYPERLINK` whose target is not one plain web, mail or in-workbook
+address written as text, `LET` and `LAMBDA` are refused. So is a function name that is not
+letters, digits, `_` and `.` (a combining mark or a Hangul filler could hide a refused
+name), and whitespace other than spaces and line breaks, or a Unicode format character,
+outside a string literal. A `;` between arguments and a comma outside any function (a German
+decimal comma) are refused with the advice to write commas and points, the form the file
+stores; a function Excel added after 2007 (`XLOOKUP`, `FILTER`) is written with the prefix
+Excel stores it under. The checks are linear in the text and run in your process before
+the worker (at the 4 MB cap, 7.1 s of CPU for the costliest shape measured). The policy
+guards what `edit_workbook` writes; workbook bytes you write another way are not read for
+formulas.
 
 The result, a `vaf.WorkbookEdit`: `data` (the saved workbook), `source_revision` (the
 SHA-256 of the bytes read, the value `vaf.core.file_revision.revision_of` gives, so you can
@@ -3906,8 +3911,8 @@ Stable public surface (safe to build on):
   `readback_chars` clamped to 2,000..200,000 (0: none) and opening with the framing
   sentence, `WorkbookOperationError` a
   `ValueError` with `index` and `op` raised before any worker starts for a malformed list,
-  and the formula policy (no network function, no reference to another workbook or a path,
-  no DDE). The wording of `changes` and `warnings`, the readback's layout beyond
+  and the formula policy (no network function under any prefix, no reference to another
+  workbook or a path, no DDE, no function name outside letters, digits, `_` and `.`). The wording of `changes` and `warnings`, the readback's layout beyond
   `workbook_text`'s own promise, and which functions are prefixed are not.
 - `vaf.install_thread_excepthook()` - route uncaught background-thread
   exceptions into `crash_<date>.log` (see "Background-thread crashes" above).

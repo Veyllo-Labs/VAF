@@ -833,7 +833,7 @@ def test_check_operations_bounds():
     ("=Sheet1!A1:'C:\\x\\[b.xlsx]S'!A2", "another workbook"),
     ("=SUM(A1:'\\\\h\\s\\[a.xlsx]S'!B2)", "another workbook"),
     ("=A!A1:'/x'!A1", "file path"),
-    ("='C:name'!A1", "file path"),
+    ("='C:x.xlsx'!A1", "file path"),
     # HYPERLINK: one plain target written as text.
     ('=HYPERLINK("https://e/?d="&A1,"Open")', "HYPERLINK"),
     ('=HYPERLINK("\\\\host\\share\\x","click")', "HYPERLINK"),
@@ -1098,3 +1098,144 @@ def test_base_name_ignores_hidden_characters():
     compared without whitespace and invisible characters."""
     assert workbook_edit._base_name("\tWEBSERVICE") == "WEBSERVICE"
     assert workbook_edit._base_name("\u200b_xlfn.\u00a0IMAGE") == "IMAGE"
+
+
+# ---- review round 2 -------------------------------------------------------------------------
+
+def test_the_formula_check_costs_linear_time():
+    """8 times the formula takes at most 24 times the CPU time (linear is about 8, quadratic
+    about 64), measured in the same run, best of three. The qualifier scan searched every
+    start position of an operand: one 8,191-character name took 372 ms and a list at the
+    4 MB cap 191.8 s in the calling process. The shapes: a long name, a long lead before a
+    function (A...A:SUM(), and many qualifiers in one operand.
+    MUTATION: search for qualifiers with an unanchored finditer again - red."""
+    import time
+
+    from command_cost import cpu_clock_step
+    # Each text exactly n characters, under Excel's 8,192: a longer one is refused before
+    # any check runs and would time nothing.
+    shapes = {
+        "name": lambda n: "=" + "A" * (n - 1),
+        "lead": lambda n: "=" + "A" * (n - 8) + ":SUM(1)",
+        "qualifiers": lambda n: ("=" + "Data!A1:" * n)[:n - 2] + "A1",
+    }
+    for label, make in shapes.items():
+        def took(length: int, bound=None) -> float:
+            text = make(length)
+            best = None
+            for _ in range(3):
+                started = time.process_time()
+                try:
+                    prepare_formula(text)
+                except ValueError:
+                    pass
+                spent = time.process_time() - started
+                best = spent if best is None else min(best, spent)
+                if bound is not None and best <= bound:
+                    break
+            return best
+
+        assert len(make(8_000)) == 8_000
+        short = max(took(1_000), 4 * cpu_clock_step())
+        long = took(8_000, bound=24 * short)
+        assert long <= 24 * short, (label, short, long)
+
+
+@pytest.mark.parametrize("formula, why", [
+    # Stacked and unknown storage prefixes: the name check strips every one of them.
+    ('=_xlfn._xlfn.WEBSERVICE("u")', "WEBSERVICE"),
+    ('=_xlws._xlfn.WEBSERVICE("u")', "WEBSERVICE"),
+    ('=_xlfn._xludf.WEBSERVICE("u")', "WEBSERVICE"),
+    ('=_xlpm.RTD("u")', "RTD"),
+    # Invisible characters that are neither whitespace nor format characters: no Excel
+    # function name holds them.
+    ('=\u3164WEBSERVICE("u")', "no Excel function name has"),
+    ('=\u3164HYPERLINK("\\\\host\\s")', "no Excel function name has"),
+    ('=WEB\u034fSERVICE("u")', "no Excel function name has"),
+    ("=\u2800IMAGE(1)", "no Excel function name has"),
+    ("=\u115fRTD(1)", "no Excel function name has"),
+    ('=WEBSERVICE\ufe0f("u")', "no Excel function name has"),
+    ("=\u0300IMAGE(1)", "no Excel function name has"),
+    # LibreOffice saves DDE() as a DDE link and opens it with the file.
+    ('=DDE("soffice","x","y")', "DDE"),
+    # A German decimal comma at the top level is a union operator in the file.
+    ("=SUM(A1:A3)*1,19", "decimal mark"),
+    ("=A1*1,5", "decimal mark"),
+    # A drive before a file name in a quoted qualifier.
+    ("='C:book.xlsx'!Total", "file path"),
+])
+def test_review_round_two_refusals(formula, why):
+    """MUTATION: strip one prefix only - red (stacked rows); drop the name-character check -
+    red (invisible rows); take DDE out of REFUSED_FUNCTIONS - red; drop the top-level comma
+    check - red; drop the file-name half of the drive rule - red."""
+    with pytest.raises(WorkbookOperationError, match=why):
+        check_operations([{"op": "set_values", "start": "A1", "values": [[formula]]}])
+
+
+@pytest.mark.parametrize("formula", [
+    "='A:B'!C1", "=SUM(Sheet1:Sheet3!A1)", "=SUM((A1,B1))", "={1,2;3,4}", "=IF(1,2,3)",
+    "=ROUND(1.19,2)", "=_xlfn.STDEV.S(A1:A3)", "=LOG10(100)", "=ATAN2(1,1)"])
+def test_review_round_two_formulas_that_pass(formula):
+    """A 3D reference between one-letter sheets is no drive; a comma inside a function, a
+    parenthesis (a union) or an array is no decimal mark."""
+    check_operations([{"op": "set_values", "start": "A1", "values": [[formula]]}])
+
+
+def test_a_quote_in_a_sheet_name_opens_no_string():
+    """'a"b' is a sheet name: its " opens no string, so a tab after it is still seen.
+    MUTATION: follow only the double quote - red."""
+    assert workbook_edit._hidden_character("='a\"b'!A1+\t1") == "\t"
+    assert workbook_edit._hidden_character('="it\'s"&\t1') == "\t"
+    assert workbook_edit._hidden_character('="a\tb"&\'c\'!A1') is None
+
+
+def test_the_stray_operator_is_named():
+    with pytest.raises(WorkbookOperationError, match="the operator & stands where a value"):
+        check_operations([{"op": "set_values", "start": "A1", "values": [["=A1&&B1"]]}])
+
+
+def test_a_prefixed_name_nobody_knows_is_warned():
+    assert prepare_formula("=_xlfn.NOSUCH(1)")[1] == [
+        "unknown function '_XLFN.NOSUCH': Excel may show #NAME?"]
+    assert prepare_formula("=_xlfn._xlfn.SUM(1)")[1] == []
+
+
+def test_a_rewrite_with_nothing_to_do_returns_the_text():
+    """No rename and no insert: the text itself, a 3D reference included (it raised
+    TypeError). MUTATION: drop the guard - red."""
+    text = "=SUM(Sheet1:Sheet3!A1)+Data!B2"
+    assert rewrite_references(text, "X") is text
+
+
+def test_a_3d_reference_spanning_the_insert_sheet_is_named(tmp_path):
+    """Sheets Sheet1, Data, Sheet3, Other: =SUM(Sheet1:Sheet3!B9) on Other names no Data, yet
+    spans it, so an insert into Data names it; one that does not span Data is not named.
+    MUTATION: filter by the sheet's name only - red; ignore the sheet order - red."""
+    wb = openpyxl.Workbook()
+    wb.active.title = "Sheet1"
+    for name in ("Data", "Sheet3", "Other"):
+        wb.create_sheet(name)
+    wb["Other"]["A1"] = "=SUM(Sheet1:Sheet3!B9)"
+    wb["Other"]["A2"] = "=SUM(Sheet3:Other!B9)"
+    target = _write(tmp_path, saved(wb))
+    edit = vaf.edit_workbook(target, [{"op": "insert_rows", "sheet": "Data", "row": 2}])
+    named = [w for w in edit.warnings if "3D reference" in w]
+    assert len(named) == 1 and "Sheet1:Sheet3!B9" in named[0], edit.warnings
+
+
+def test_insert_moves_an_internal_link_stored_as_a_target(tmp_path):
+    """A link whose target is "#Data!B7" (the form a relationship stores) goes to #Data!B9.
+    MUTATION: rewrite targets only on a rename - red."""
+    wb = openpyxl.Workbook()
+    wb.active.title = "Data"
+    other = wb.create_sheet("Other")
+    other["A1"].hyperlink = "#Data!B7"
+    target = _write(tmp_path, saved(wb))
+    edit = vaf.edit_workbook(target, [{"op": "insert_rows", "sheet": "Data", "row": 6,
+                                       "count": 2}])
+    assert _book(edit.data)["Other"]["A1"].hyperlink.target == "#Data!B9"
+
+
+def test_an_unknown_sheet_of_a_one_sheet_workbook_reads_in_the_singular():
+    with pytest.raises(WorkbookOperationError, match=r'\(its 1 sheet: "Sheet1"\)'):
+        _new({"op": "set_values", "sheet": "Nope", "start": "A1", "values": [[1]]})

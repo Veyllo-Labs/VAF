@@ -413,7 +413,7 @@ def _sheets_named(sheetnames, room: int) -> str:
     characters, the rest counted."""
     import json
     names = [json.dumps(name[:40]) for name in sheetnames]
-    head = f" (its {len(names)} sheets: "
+    head = f" (its {len(names)} sheet{'' if len(names) == 1 else 's'}: "
     shown: list = []
     for name in names:
         more = len(names) - len(shown) - 1

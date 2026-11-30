@@ -43,6 +43,21 @@ class CheckCost(NamedTuple):
     chars: int
 
 
+def cpu_clock_step() -> float:
+    """The largest of five consecutive steps `time.process_time()` takes on this host: about
+    a microsecond on Linux, one scheduler tick on a host that counts process time per tick
+    (Windows' GetProcessTimes, about 15.6 ms). A growth-pinned cost test sets its shorter
+    run to at least a few of these, so a tick-counted clock cannot read it as zero."""
+    steps, last = [], time.process_time()
+    deadline = time.perf_counter() + 1.0
+    while len(steps) < 5 and time.perf_counter() < deadline:
+        now = time.process_time()
+        if now != last:
+            steps.append(now - last)
+            last = now
+    return max(steps, default=0.0)
+
+
 def measure_check(text, classify, profile="host_unattended"):
     """One run of `classify(text, profile=profile)` as a CheckCost. For the length of the run
     `shlex.split` on the shlex module is a wrapper that adds up its CPU time, its calls and the

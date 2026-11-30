@@ -1215,50 +1215,76 @@ conditional format formulas, chart series references and internal hyperlink loca
 A rename that changes only the case (`Data` to `DATA`) goes through a spare name first:
 openpyxl's title setter counts the sheet's own name as taken and would answer `DATA1`.
 
-**What the rewrite leaves, as Excel leaves it:** names, structured references
-(`T1[Col]`), external references, and text, the text of `INDIRECT` too. A range qualified at
-both ends (`Data!A1:Data!B5`) moves as one range. A 3D reference (`Sheet1:Sheet3!A1`) has a
-renamed end sheet renamed, as Excel does; on an insert it is left and named in the warnings,
-because which sheets lie between its ends is the workbook's order, which the text does not
-carry (Excel moves it when the inserting sheet is one of them). A formula the tokenizer
-cannot read (openpyxl's tokenizer does not read `@` before a quoted sheet name) is left as
-it is and named in the warnings. Only references change: the rewrite replaces each changed
-token in the formula's own text, so every other byte stays, runs of spaces and line breaks
-included (the tokenizer keeps one character of such a run, and a rebuild from its tokens
-skipped `=Data!B7  +1` as unreadable before); nothing changes when nothing applies. An array formula's text and range are rewritten; a data
-table formula is left and warned. Formulas on other sheets that do not name the sheet
-(compared ignoring case, in its quoted spelling too) are skipped without tokenizing; the
-rest cost about 35 microseconds each, so at most about 17 s at the 500,000-cell cap, inside
-the timeout.
+**What the rewrite leaves, as Excel leaves it:** names, structured references (`T1[Col]`),
+external references, and text, the text of `INDIRECT` too. A range qualified at both ends
+(`Data!A1:Data!B5`) moves as one range. A 3D reference (`Sheet1:Sheet3!A1`) has a renamed
+end sheet renamed, as Excel does; on an insert it is left, and named in the warnings when
+the inserting sheet lies between its ends in the workbook's order (a 3D reference spans
+sheets it does not name, so formulas holding one are read even when they do not name the
+inserting sheet). A formula the tokenizer cannot read (openpyxl's tokenizer does not read
+`@` before a quoted sheet name) is left as it is and named in the warnings. Only references
+change: the rewrite replaces each changed token in the formula's own text, so every other
+byte stays, runs of spaces and line breaks included (the tokenizer keeps one character of
+such a run, and a rebuild from its tokens skipped `=Data!B7  +1` as unreadable before);
+nothing changes when nothing applies, and a call asking for no rename and no insert returns
+the text itself. An array formula's text and range are rewritten; a data table formula is
+left and warned. Formulas on other sheets that do not name the sheet (compared ignoring
+case, in its quoted spelling too) are skipped without tokenizing; the rest cost about 35
+microseconds each, so at most about 17 s at the 500,000-cell cap, inside the timeout.
 
 **The formula policy.** Formulas come from model text, which a mail or a page can steer,
 into a file the person opens in Excel. So a formula written by `set_values` is refused when
 it uses, outside a string literal, a function that reaches a network service or runs a
 program when the file is opened or recalculated (`WEBSERVICE`, `IMAGE`, `RTD`, `CALL`,
-`REGISTER`, `REGISTER.ID`, `EXEC`, `STOCKHISTORY`, `TRANSLATE`, `DETECTLANGUAGE`; with a
-prefix or not, in any case), a reference to another workbook (`[1]S!A1`,
-`'C:\x\[b.xlsx]S'!A1`) or to a path (a quoted sheet holding `\`, `/` or a drive), a DDE
+`REGISTER`, `REGISTER.ID`, `EXEC`, `STOCKHISTORY`, `TRANSLATE`, `DETECTLANGUAGE`, and
+LibreOffice's `DDE`, which it saves as a DDE link and opens with the file; under any number
+of storage prefixes, `_xlfn._xlfn.WEBSERVICE` and `_xlpm.RTD` included, in any case), a
+reference to another workbook (`[1]S!A1`, `'C:\x\[b.xlsx]S'!A1`) or to a path (a qualifier
+holding `\` or `/`, or a quoted one with a drive before a slash or a file name,
+`'C:book.xlsx'!Total`; `'A:B'!C1` is a 3D reference between two sheets and passes), a DDE
 link (`cmd|'/c calc'!A1`), the `@` operator (Excel stores implicit intersection in another
 form), and `LET` and `LAMBDA`, whose parameter names need an `_xlpm.` encoding this writer
 does not produce. Every qualifier of a reference is judged, not only its first
-(`=Sheet1!A1:'C:\x\[b.xlsx]S'!A2`), and a function called through a sheet or a workbook
-(`=[1]!f(1)`, `=Sheet1!WEBSERVICE("u")`) is refused. Whitespace other than a space or a
-line break, and invisible format characters (Unicode Cf), are refused outside a string
-literal: openpyxl's tokenizer keeps a tab, a carriage return, a no-break space or a
-zero-width space inside a function's token, where the name check would not see the
-function, and LibreOffice reads `=<TAB>_xlfn.WEBSERVICE(...)` as the network function.
-`HYPERLINK` is allowed with one target written as text to the web (`https://`, `http://`),
-a mail address (`mailto:`) or a place in the workbook (`#`): a computed target can carry the
-sheet's data to a host, and a file or share target makes Windows send the account's login,
-each on the person's click. A `;` between arguments is refused with the advice to write
-formulas as the file stores them, with commas and English function names
-(`=SUM(A1,A2)`, not `=SUMME(A1;A2)`): saved as typed, LibreOffice shows `Err:508` for it
-and Excel repairs the file; a `;` inside an array constant (`={1;2}`) is a row separator
-and passes. Its syntax goes through openpyxl's tokenizer, which does not balance
-parentheses on its own, so the balance of parentheses and braces is checked here, a
-formula ending in an operator is refused, and so is an operator where a value belongs
-(`==1`, which the tokenizer reads without complaint). `="WEBSERVICE"` is text and passes.
-Formulas already in the file are not judged: the edit does not write them.
+(`=Sheet1!A1:'C:\x\[b.xlsx]S'!A2`), each read from where the last one ended, in one pass (an
+unanchored search for them cost 372 ms for one 8,191-character name and 191.8 s for a list
+at the 4 MB cap); a function called through a sheet or a workbook (`=[1]!f(1)`,
+`=Sheet1!WEBSERVICE("u")`) is refused. A function's name must be letters, digits, `_` and
+`.`, as every Excel function name is: a combining mark, a Hangul filler or a blank Braille
+pattern in it could hide a refused name, which LibreOffice then shows as `#NAME?`.
+Whitespace other than a space or a line break, and invisible format characters (Unicode Cf),
+are refused outside a string literal, both kinds of quote followed (a `"` inside a quoted
+sheet name opens no string): openpyxl's tokenizer keeps a tab, a carriage return, a no-break
+space or a zero-width space inside a function's token, and LibreOffice reads
+`=<TAB>_xlfn.WEBSERVICE(...)` as the network function. `HYPERLINK` is allowed with one
+target written as text to the web (`https://`, `http://`), a mail address (`mailto:`) or a
+place in the workbook (`#`): a computed target can carry the sheet's data to a host, and a
+file or share target makes Windows send the account's login, each on the person's click. A
+`;` between arguments is refused with the advice to write formulas as the file stores them,
+with commas and English function names (`=SUM(A1,A2)`, not `=SUMME(A1;A2)`): saved as typed,
+LibreOffice shows `Err:508` for it and Excel repairs the file; a `;` inside an array
+constant (`={1;2}`) is a row separator and passes. A comma outside any function, parenthesis
+or array (`=SUM(A1:A3)*1,19`) is refused as a decimal comma, which the file would hold as
+the union operator; inside a function it separates arguments, inside a parenthesis it is a
+union and passes. Its syntax goes through openpyxl's tokenizer, which does not balance
+parentheses on its own, so the balance of parentheses and braces is checked here, a formula
+ending in an operator is refused, and so is an operator where a value belongs (`=A1&&B1`,
+which the tokenizer reads without complaint). `="WEBSERVICE"` is text and passes. Formulas
+already in the file are not judged: the edit does not write them. Each refusal says what to
+do instead (copy the values in, fetch the data with webfetch, retype a name that holds an
+invisible character).
+
+The checks run in the calling process before any worker, and once more in the worker as each
+formula is written; they are linear in the text. Measured at the 4 MB cap with the costliest
+shape found, 511 formulas of 4,096 `1+` each (about 4 million tokens): 7.1 s of CPU, while a
+thread ticking every 10 ms in the same process waited at most 20 ms (the tokenizer and the
+checks are Python code, which hands the interpreter on between threads). One long name in
+each of 511 formulas (8,191 letters) costs 2.7 s; a cost test pins the growth.
+
+**Named boundary, what the policy guards.** The policy guards what `edit_workbook` writes,
+and so `edit_spreadsheet`. A whole workbook's bytes written another way, through
+`write_file`'s `content_base64` or produced in a sandbox, are not read for formulas: those
+lanes write files the caller made, and judging them would need a load of the package outside
+the worker's purpose here.
 
 **Functions Excel added after 2007** are stored under a prefix: written bare, Excel shows
 `#NAME?`. `FILTER` and `SORT` become `_xlfn._xlws.NAME`, every name in `FUTURE_FUNCTIONS`

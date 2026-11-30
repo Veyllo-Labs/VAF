@@ -29,6 +29,7 @@ from unittest import mock
 
 import pytest
 
+from command_cost import cpu_clock_step as _cpu_clock_step
 from command_cost import measure_check
 from vaf.core import command_policy as cp
 from vaf.core.command_policy import classify_command
@@ -2351,20 +2352,6 @@ _ONE_WORD_CEILING = 3.0
 # pinned; printf's option slot left unbounded reaches 4.13 without it and 4.21 to 7.0 with
 # it.
 _ONE_WORD_SPAN = 1.4
-
-
-def _cpu_clock_step():
-    """The largest of five consecutive steps `time.process_time()` takes on this host: about
-    a microsecond on Linux, one scheduler tick on a host that counts process time per tick
-    (Windows' GetProcessTimes, about 15.6 ms)."""
-    steps, last = [], time.process_time()
-    deadline = time.perf_counter() + 1.0
-    while len(steps) < 5 and time.perf_counter() < deadline:
-        now = time.process_time()
-        if now != last:
-            steps.append(now - last)
-            last = now
-    return max(steps, default=0.0)
 
 
 def _paired_cpu_times(text, reference, runs=3):

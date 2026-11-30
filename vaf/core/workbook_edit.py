@@ -125,6 +125,8 @@ _A1_MAX = 64
 REFUSED_FUNCTIONS = frozenset({
     "WEBSERVICE", "IMAGE", "RTD", "CALL", "REGISTER", "REGISTER.ID", "EXEC",
     "STOCKHISTORY", "TRANSLATE", "DETECTLANGUAGE",
+    # LibreOffice's own DDE(): it saves it as a DDE link and opens one when the file opens.
+    "DDE",
 })
 # Parameter names of these need an _xlpm. encoding this writer does not produce.
 _UNENCODED = frozenset({"LET", "LAMBDA"})
@@ -156,7 +158,7 @@ FUTURE_FUNCTIONS = _FUTURE_IN_LIBREOFFICE | _FUTURE_NOT_IN_LIBREOFFICE
 # Known to LibreOffice and written by it without a prefix, though not in openpyxl's list.
 _PLAIN_NOT_IN_OPENPYXL = frozenset(("IMCOSH", "IMCOT", "IMCSC", "IMCSCH", "IMSEC", "IMSECH",
                                     "IMSINH", "IMTAN"))
-_PREFIXES = ("_XLFN._XLWS.", "_XLFN.", "_XLWS.", "_XLL.", "_XLUDF.")
+_PREFIXES = ("_XLFN._XLWS.", "_XLFN.", "_XLWS.", "_XLL.", "_XLUDF.", "_XLPM.")
 
 _OPS = {
     "set_values": ({"start", "values"}, {"sheet"}),
@@ -347,14 +349,21 @@ def _strip_quoted(text: str) -> str:
 def _hidden_character(text: str) -> Optional[str]:
     """The first character outside a string literal that is whitespace other than a space
     or a line break, or an invisible format character (Unicode Cf): such a character can sit
-    inside a function's token, where a name check would not see the function."""
+    inside a function's token, where a name check would not see the function. Both kinds of
+    quote are followed: a ``"`` inside a quoted sheet name (``'a"b'!A1``) is part of the name
+    and opens no string."""
     import unicodedata
-    in_text = False
+    quote = None
     for char in text:
-        if char == '"':
-            in_text = not in_text
+        if quote == '"':
+            if char == '"':
+                quote = None
             continue
-        if in_text:
+        if quote == "'":
+            if char == "'":
+                quote = None
+        elif char in "\"'":
+            quote = char
             continue
         if (char.isspace() and char not in _SPACES) or unicodedata.category(char) == "Cf":
             return char
@@ -363,14 +372,20 @@ def _hidden_character(text: str) -> Optional[str]:
 
 _OPERAND = re.compile(r"(?P<at>@?)(?:(?P<prefix>'(?:[^']|'')+'|[^'!]+)!)?(?P<body>.+)",
                       re.S)
-# Every sheet or workbook qualifier inside one operand, not only its first.
+# One sheet or workbook qualifier, matched at a position (never searched for: an unanchored
+# search over [^'!:]+ was quadratic, 372 ms for one 8,191-character name).
 _QUALIFIER = re.compile(r"('(?:[^']|'')+'|[^'!:]+)!")
+# A function's name as Excel stores it: letters, digits, "_" and ".". A name of any other
+# character (a Hangul filler, a combining mark) could hide a refused function.
+_FUNCTION_NAME = re.compile(r"[A-Za-z0-9_.]+")
 _CELL = re.compile(r"(\$?)([A-Za-z]{1,3})(\$?)([0-9]+)")
 _ROWREF = re.compile(r"(\$?)([0-9]+)")
 _COLREF = re.compile(r"(\$?)([A-Za-z]{1,3})")
 _PLAIN_SHEET = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*")
 _CELL_LIKE = re.compile(r"[A-Za-z]{1,3}[0-9]+|[Rr][0-9]*[Cc]?[0-9]*|[Cc][0-9]*")
-_DRIVE = re.compile(r"'?[A-Za-z]:")
+# A drive in a quoted qualifier: a letter and a colon before a slash, or before a file name
+# with an extension ('C:book.xlsx'). 'A:B' is a 3D reference between two sheets.
+_DRIVE = re.compile(r"'[A-Za-z]:(?:[\\/]|[^']*\.)")
 # HYPERLINK's target: written as text, to the web, a mail address or a place in the file.
 _LINK_TARGETS = ("https://", "http://", "mailto:", "#")
 _SEMICOLON = ("uses ; between arguments: write formulas as the file stores them, with commas "
@@ -390,13 +405,18 @@ def _function_name(value: str) -> tuple:
 
 def _base_name(name: str) -> str:
     """A function's name as the policy compares it: upper case, without ``@``, whitespace,
-    invisible characters and the storage prefixes."""
+    invisible characters and every storage prefix, stacked ones included
+    (``_xlfn._xlfn.WEBSERVICE``)."""
     import unicodedata
     upper = "".join(char for char in name.upper().lstrip("@")
                     if not char.isspace() and unicodedata.category(char) != "Cf")
-    for prefix in _PREFIXES:
-        if upper.startswith(prefix):
-            return upper[len(prefix):]
+    stripped = True
+    while stripped:
+        stripped = False
+        for prefix in _PREFIXES:
+            if upper.startswith(prefix):
+                upper = upper[len(prefix):]
+                stripped = True
     return upper
 
 
@@ -421,21 +441,51 @@ def _prefix_name(prefix: str) -> Optional[str]:
     return name
 
 
+def _pieces(text: str) -> list:
+    """``text`` split at every ``:`` outside a quoted sheet name: each end of a range, each
+    sheet of a 3D prefix. One pass."""
+    out, start, quoted = [], 0, False
+    for index, char in enumerate(text):
+        if char == "'":
+            quoted = not quoted
+        elif char == ":" and not quoted:
+            out.append(text[start:index])
+            start = index + 1
+    out.append(text[start:])
+    return out
+
+
+def _qualifiers(text: str):
+    """Every ``x!`` qualifier of a reference, in linear time: each piece between top-level
+    colons is read from its start, a qualifier at a time, each match anchored where the last
+    one ended."""
+    for piece in _pieces(text):
+        position = 0
+        while True:
+            match = _QUALIFIER.match(piece, position)
+            if match is None:
+                break
+            yield match.group(1)
+            position = match.end()
+
+
+_ANOTHER_WORKBOOK = ("refers to another workbook, which Excel would open or update; that is "
+                     "refused here. Copy the values you need into this workbook instead")
+
+
 def _check_qualifiers(text: str) -> None:
     """Every ``x!`` qualifier in a piece of a formula: none may name another workbook, a
     path or a DDE server."""
-    for match in _QUALIFIER.finditer(text):
-        qualifier = match.group(1)
+    for qualifier in _qualifiers(text):
         if "[" in qualifier or "]" in qualifier:
-            raise ValueError("refers to another workbook, which Excel would open or update; "
-                             "that is refused here")
-        if "\\" in qualifier or "/" in qualifier \
-                or (qualifier.startswith("'") and _DRIVE.match(qualifier)):
+            raise ValueError(_ANOTHER_WORKBOOK)
+        if "\\" in qualifier or "/" in qualifier or _DRIVE.match(qualifier):
             raise ValueError("refers to a file path, which Excel would open; that is "
-                             "refused here")
+                             "refused here. Copy the values you need into this workbook "
+                             "instead")
     if "|" in _strip_quoted(text):
         raise ValueError("holds a DDE link (|), which runs a program when the file is "
-                         "opened; that is refused here")
+                         "opened; that is refused here. Write the values instead")
 
 
 def _next_solid(tokens, index: int) -> int:
@@ -467,22 +517,39 @@ def _policy(tokens) -> None:
     """Refuse a formula that reaches outside the file (see the module docstring); ValueError
     with the reason."""
     arrays = 0
+    # What each open parenthesis, function or array is: a "," directly inside a function is
+    # an argument separator, inside an array a column, inside a parenthesis a union, and at
+    # the top level a German decimal comma written into the file (=SUM(A1:A3)*1,19).
+    opened: list = []
     for index, token in enumerate(tokens):
         if token.type == "ARRAY":
             arrays += 1 if token.subtype == "OPEN" else -1
+        if token.subtype == "OPEN":
+            opened.append(token.type)
+        elif token.subtype == "CLOSE" and opened:
+            opened.pop()
         if token.type == "SEP" and token.value == ";" and arrays <= 0:
             raise ValueError(_SEMICOLON)
+        # The tokenizer reads that top-level comma as the union operator.
+        if token.value == "," and token.type in ("SEP", "OPERATOR-INFIX") and not opened:
+            raise ValueError("has a comma outside a function's arguments, which is not a "
+                             "decimal mark: write decimals with a point (1.19, not 1,19)")
         if token.type == "FUNC" and token.subtype == "OPEN" and token.value.endswith("("):
             lead, name = _function_name(token.value)
             if "!" in name:
                 raise ValueError("calls a function of another sheet or workbook, which this "
                                  "writer does not allow")
             _check_qualifiers(lead)
+            if not _FUNCTION_NAME.fullmatch(name.lstrip("@")):
+                raise ValueError(f"calls a function named {_shown(name, 40)}, which holds a "
+                                 "character no Excel function name has; retype the name (an "
+                                 "invisible character was probably pasted with it)")
             base = _base_name(name)
             if base in REFUSED_FUNCTIONS:
                 raise ValueError(f"uses {base}, which reaches a network service or runs a "
                                  "program when the file is opened in Excel; that is refused "
-                                 "here")
+                                 "here. Fetch the data with webfetch and write the values "
+                                 "instead")
             if base in _UNENCODED:
                 raise ValueError(f"uses {base}, whose parameter names this writer cannot "
                                  "store; write the formula without it")
@@ -499,13 +566,13 @@ def _policy(tokens) -> None:
                 raise ValueError(f"names {body}, a function refused here")
             _check_qualifiers(value)
             if value.startswith("[") and "!" in value:
-                raise ValueError("refers to another workbook, which Excel would open or "
-                                 "update; that is refused here")
+                raise ValueError(_ANOTHER_WORKBOOK)
 
 
-def _operators_follow_values(tokens) -> bool:
-    """Every infix operator follows a value: an operand, a closing parenthesis or a postfix
-    ``%``. The tokenizer reads ``==1`` and ``=1==2`` without complaint; Excel repairs them."""
+def _stray_operator(tokens) -> Optional[str]:
+    """The first infix operator that does not follow a value (an operand, a closing
+    parenthesis or a postfix ``%``), or None. The tokenizer reads ``==1``, ``=1==2`` and
+    ``=A1&&B1`` without complaint; Excel repairs them."""
     previous = None
     for token in tokens:
         if token.type == "WHITE-SPACE":
@@ -513,9 +580,9 @@ def _operators_follow_values(tokens) -> bool:
         if token.type == "OPERATOR-INFIX" and not (
                 previous is not None and (previous.type in ("OPERAND", "OPERATOR-POSTFIX")
                                           or previous.subtype == "CLOSE")):
-            return False
+            return token.value
         previous = token
-    return True
+    return None
 
 
 def _balanced(tokens) -> bool:
@@ -542,14 +609,15 @@ def prepare_formula(text: str) -> tuple:
         raise ValueError("is empty")
     hidden = _hidden_character(text)
     if hidden is not None:
-        raise ValueError(f"holds the character U+{ord(hidden):04X} outside a text; write "
-                         "formulas with plain spaces and line breaks")
+        raise ValueError(f"holds the character U+{ord(hidden):04X} outside a text; retype "
+                         "the formula with plain spaces and line breaks (an invisible "
+                         "character was probably pasted with it)")
     try:
         tokens = _tokens(text)
     except TokenizerError as e:
         if "|" in _strip_quoted(text):
             raise ValueError("holds a DDE link (|), which runs a program when the file is "
-                             "opened; that is refused here") from None
+                             "opened; that is refused here. Write the values instead") from None
         raise ValueError(f"is not valid: {_reason_text(e)}") from None
     except Exception:
         raise ValueError("is not valid") from None
@@ -563,8 +631,9 @@ def prepare_formula(text: str) -> tuple:
         raise ValueError("is empty")
     if last.type in ("OPERATOR-INFIX", "OPERATOR-PREFIX") or last.type == "SEP":
         raise ValueError("is not valid: it ends with an operator")
-    if not _operators_follow_values(tokens):
-        raise ValueError("is not valid: an operator stands where a value belongs (==1)")
+    stray = _stray_operator(tokens)
+    if stray is not None:
+        raise ValueError(f"is not valid: the operator {stray} stands where a value belongs")
     _policy(tokens)
     warnings = []
     changed: dict = {}
@@ -573,7 +642,16 @@ def prepare_formula(text: str) -> tuple:
                 and token.value.endswith("(")):
             continue
         lead, name = _function_name(token.value)
-        if name.upper().startswith(_PREFIXES) or name.startswith("@"):
+        if name.startswith("@"):
+            continue
+        if name.upper().startswith(_PREFIXES):
+            # Already stored with a prefix: kept as written, warned when what is under the
+            # prefixes (stacked ones too) is no function Excel or LibreOffice knows.
+            under = _base_name(name)
+            if under not in FORMULAE and under not in FUTURE_FUNCTIONS and under not in _XLWS \
+                    and under not in _PLAIN_NOT_IN_OPENPYXL:
+                warnings.append(f"unknown function {_shown(name.upper(), 40)}: Excel may show "
+                                "#NAME?")
             continue
         base = name.upper()
         if base in _XLWS:
@@ -598,6 +676,9 @@ class _Insert(NamedTuple):
     sheet: str
     row: int
     count: int
+    # The workbook's sheets in order, case-folded, when known: whether a 3D reference spans
+    # the inserting sheet.
+    order: tuple = ()
 
 
 def _shift_rows(first: int, last: int, insert: _Insert):
@@ -677,8 +758,16 @@ def _rewrite_3d(at, prefix, body, rename, insert, notes) -> Optional[str]:
     order, which a text alone does not carry."""
     first, _, last = _unquoted(prefix).partition(":")
     if insert is not None:
+        order = insert.order
+        ends = (first.casefold(), last.casefold())
+        if order and all(end in order for end in ends) and insert.sheet.casefold() in order:
+            low, high = sorted(order.index(end) for end in ends)
+            if not low <= order.index(insert.sheet.casefold()) <= high:
+                return None
         notes.append(f"the 3D reference {_shown(at + prefix + '!' + body, 60)} was left as "
                      "it is")
+        return None
+    if rename is None:
         return None
     old, new = rename
     ends = [new if end.casefold() == old.casefold() else end for end in (first, last)]
@@ -748,6 +837,8 @@ def _rewrite(text: str, home: Optional[str], rename=None, insert=None,
     runs included, stays as written."""
     from openpyxl.formula.tokenizer import TokenizerError
     notes = [] if notes is None else notes
+    if rename is None and insert is None:
+        return None, True
     source = text if is_formula else "=" + text
     if not source.startswith("="):
         return None, True
@@ -1442,7 +1533,9 @@ def _rewrite_text(text, home, applied, where, *, rename=None, insert=None, is_fo
     the warnings. Skipped untokenized when it cannot name the sheet."""
     if not isinstance(text, str) or not text:
         return None
-    if target_name is not None and not _mentions(text, target_name):
+    # A 3D reference (Sheet1:Sheet3!B9) can span the inserting sheet without naming it.
+    if target_name is not None and not _mentions(text, target_name) \
+            and not (insert is not None and "!" in text and ":" in text):
         return None
     notes: list = []
     new, ok = _rewrite(text, home, rename, insert, is_formula, notes)
@@ -1589,7 +1682,7 @@ def _insert_rows(wb, op: dict, applied: _Applied) -> str:
     last = ws.max_row if ws._cells else 0
     if last >= row and last + count > MAX_ROW:
         raise ValueError(f"the sheet's last row ({last:,}) would pass row {MAX_ROW:,}")
-    insert = _Insert(ws.title, row, count)
+    insert = _Insert(ws.title, row, count, tuple(t.casefold() for t in wb.sheetnames))
     # A merge spanning the inserted rows grows by a placeholder for every new position.
     applied.cells += sum(count * (m.max_col - m.min_col + 1) for m in ws.merged_cells.ranges
                          if m.min_row < row <= m.max_row)

@@ -1173,8 +1173,13 @@ empty, and with `off` or no calculator none is written). `recalculate=False` ski
 (`recalc.state` `skipped`), and a failed recalculation never fails the edit (its state says
 why). A failed operation raises `vaf.WorkbookOperationError` (a
 `ValueError`, "operation 3 (format): ...", with `.index` and `.op`, naming no path) and
-nothing is saved; a save over `max_bytes` is `OfficeFileUnreadable` with reason
-`too_large`; the rest is what `read_workbook` raises. With `workbook_workers` 0 the same
+nothing is saved. For a caller that words the refusal itself, in its own language, it also
+carries `.code` (one of `vaf.WorkbookOperationError.CODES`: `refused_function`,
+`formula_invalid`, `text_too_long`, `merged_cell`, ... or `other` for anything not about one
+written value), `.cell` (the A1 cell, or "") and `.name` (the function a `refused_function`
+names, or ""); the English text is written for a model, with its advice. The grid editor in
+the web UI words every code that way. A save over `max_bytes` is `OfficeFileUnreadable`
+with reason `too_large`; the rest is what `read_workbook` raises. With `workbook_workers` 0 the same
 body runs in your process.
 
 **Recalculating a workbook: `vaf.recalculate_workbook`.** The values a save dropped, for a
@@ -4028,7 +4033,8 @@ Stable public surface (safe to build on):
   of the bytes read, `lost` in the package warning codes, `readback` within
   `readback_chars` clamped to 2,000..200,000 (0: none) and opening with the framing
   sentence, `WorkbookOperationError` a
-  `ValueError` with `index` and `op` raised before any worker starts for a malformed list,
+  `ValueError` with `index` and `op`, and `code` (one of its `CODES`), `cell` and `name`,
+  raised before any worker starts for a malformed list,
   and the formula policy (no network function under any prefix, no reference to another
   workbook or a path in any qualifier, no DDE, no function name outside letters, digits,
   `_` and `.`), and `recalc` a `WorkbookRecalc` as `recalculate_workbook` promises it, with

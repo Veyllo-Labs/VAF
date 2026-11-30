@@ -522,7 +522,7 @@ def _run(header: dict, data: bytes, out, inp, clock) -> dict:
                                         deadline=deadline, in_worker=True)
         except WorkbookOperationError as e:
             return {"error": "operation", "index": e.index, "op": e.op,
-                    "message": str(e)[:300]}
+                    "message": str(e)[:300], "code": e.code, "cell": e.cell, "name": e.name}
         del data
         # The fields first, then the workbook itself as one raw frame (written by main).
         write_frame(out, {"edited": answer})

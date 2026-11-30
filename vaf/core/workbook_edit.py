@@ -205,17 +205,66 @@ LOSS_CODES = ("charts", "images", "shapes", "macros", "form_controls", "slicers"
 class WorkbookOperationError(ValueError):
     """An operation that cannot be applied: its text is "operation 3 (format): <reason>"
     (``index`` 0-based, the text counts from 1) and names no path. ``index`` and ``op`` are
-    None for a problem of the list as a whole."""
+    None for a problem of the list as a whole.
 
-    def __init__(self, index: Optional[int], op: Optional[str], reason: str):
+    For a caller that words the refusal itself (the grid editor, in the reader's language)
+    the error also carries ``code``, one of `CODES`: why a cell's value was refused
+    (``refused_function``, ``formula_invalid``, ``text_too_long``, ...), or ``other`` for
+    anything that is not about one written value. ``cell`` is that cell (``"B7"``) and
+    ``name`` the function a ``refused_function`` or ``unencoded_function`` names; both are
+    "" when there is none. The English text stays the model's, with its advice."""
+
+    CODES = ("refused_function", "unencoded_function", "another_workbook", "file_path",
+             "dde_link", "hyperlink_target", "semicolon", "decimal_comma",
+             "foreign_function", "hidden_character", "at_operator", "formula_too_long",
+             "formula_empty", "formula_too_complex", "formula_invalid", "text_too_long",
+             "control_character", "number_too_large", "value_type", "merged_cell", "other")
+
+    def __init__(self, index: Optional[int], op: Optional[str], reason: str, *,
+                 refusal: Optional[BaseException] = None):
         self.index = index
         self.op = op
         self.reason = reason
+        code = getattr(refusal, "code", "other")
+        self.code = code if code in self.CODES else "other"
+        self.cell = _refused_cell(getattr(refusal, "cell", ""))
+        self.name = _refused_name(getattr(refusal, "name", ""))
         if index is None:
             text = f"operations: {reason}"
         else:
             text = f"operation {index + 1} ({op or '?'}): {reason}"
         super().__init__(text)
+
+
+class _Refusal(ValueError):
+    """A value or formula refused for a reason a caller can word itself: ``code`` (one of
+    `WorkbookOperationError.CODES`), the ``cell`` it was written to and the function
+    ``name`` it names, when known. A ValueError, so every caller that catches one still
+    does."""
+
+    def __init__(self, code: str, message: str, *, cell: str = "", name: str = ""):
+        super().__init__(message)
+        self.code = code
+        self.cell = cell
+        self.name = name
+
+
+def _refusal(error: BaseException, message: str, cell: str) -> _Refusal:
+    """``error`` again with ``message`` and the cell it was written to, its code kept."""
+    return _Refusal(getattr(error, "code", "formula_invalid"), message, cell=cell,
+                    name=getattr(error, "name", ""))
+
+
+_REFUSED_CELL = re.compile(r"[A-Z]{1,3}[1-9][0-9]{0,6}")
+_REFUSED_NAME = re.compile(r"[A-Z0-9_.]{1,40}")
+
+
+def _refused_cell(cell) -> str:
+    return cell if isinstance(cell, str) and _REFUSED_CELL.fullmatch(cell) else ""
+
+
+def _refused_name(name) -> str:
+    return name if isinstance(name, str) and _REFUSED_NAME.fullmatch(name) else ""
 
 
 def _not_recalculated() -> WorkbookRecalc:
@@ -591,7 +640,7 @@ def _check_qualifiers(text: str, sheets=None) -> None:
     last = text.rfind("!")
     head = text[:last] if last >= 0 else (text if text.startswith("'") else "")
     if "[" in head or "]" in head:
-        raise ValueError(_ANOTHER_WORKBOOK)
+        raise _Refusal("another_workbook", _ANOTHER_WORKBOOK)
     path = "\\" in head or "/" in head
     for qualifier in _qualifiers(text):
         if path:
@@ -600,11 +649,11 @@ def _check_qualifiers(text: str, sheets=None) -> None:
                                                   and not _sheet_span(qualifier, sheets))
         path = bool(_DRIVE_SLASH.match(qualifier) or drive)
     if path:
-        raise ValueError("refers to a file path, which Excel would open; that is refused "
-                         "here. Copy the values you need into this workbook instead")
+        raise _Refusal("file_path", "refers to a file path, which Excel would open; that is "
+                       "refused here. Copy the values you need into this workbook instead")
     if "|" in _strip_quoted(text):
-        raise ValueError("holds a DDE link (|), which runs a program when the file is "
-                         "opened; that is refused here. Write the values instead")
+        raise _Refusal("dde_link", "holds a DDE link (|), which runs a program when the file "
+                       "is opened; that is refused here. Write the values instead")
 
 
 def _next_solid(tokens, index: int) -> int:
@@ -627,7 +676,8 @@ def _check_hyperlink(tokens, index: int) -> None:
         target = tokens[first].value[1:-1].replace('""', '"').strip().lower()
         ok = target.startswith(_LINK_TARGETS)
     if not ok:
-        raise ValueError("uses HYPERLINK with a target that is not one plain web, mail or "
+        raise _Refusal("hyperlink_target",
+                       "uses HYPERLINK with a target that is not one plain web, mail or "
                          'in-workbook address written as text (=HYPERLINK("https://...", '
                          '"label")); a computed or file target is refused here')
 
@@ -648,45 +698,50 @@ def _policy(tokens, sheets=None) -> None:
         elif token.subtype == "CLOSE" and opened:
             opened.pop()
         if token.type == "SEP" and token.value == ";" and arrays <= 0:
-            raise ValueError(_SEMICOLON)
+            raise _Refusal("semicolon", _SEMICOLON)
         # The tokenizer reads that top-level comma as the union operator.
         if token.value == "," and token.type in ("SEP", "OPERATOR-INFIX") and not opened:
-            raise ValueError("has a comma outside a function's arguments, which is not a "
-                             "decimal mark: write decimals with a point (1.19, not 1,19)")
+            raise _Refusal("decimal_comma", "has a comma outside a function's arguments, "
+                           "which is not a decimal mark: write decimals with a point (1.19, "
+                           "not 1,19)")
         if token.type == "FUNC" and token.subtype == "OPEN" and token.value.endswith("("):
             lead, name = _function_name(token.value)
             if "!" in name:
-                raise ValueError("calls a function of another sheet or workbook, which this "
-                                 "writer does not allow")
+                raise _Refusal("foreign_function", "calls a function of another sheet or "
+                               "workbook, which this writer does not allow")
             _check_qualifiers(lead, sheets)
             if not _FUNCTION_NAME.fullmatch(name.lstrip("@")):
-                raise ValueError(f"calls a function named {_shown(name, 40)}, which holds a "
+                raise _Refusal("hidden_character",
+                               f"calls a function named {_shown(name, 40)}, which holds a "
                                  "character no Excel function name has; retype the name (an "
                                  "invisible character was probably pasted with it)")
             base = _base_name(name)
             if base in REFUSED_FUNCTIONS:
                 advice = ("Fetch the data with webfetch and write the values instead"
                           if base in _NETWORK_FUNCTIONS else "Write the values instead")
-                raise ValueError(f"uses {base}, which reaches a network service or runs a "
-                                 "program when the file is opened in Excel; that is refused "
-                                 f"here. {advice}")
+                raise _Refusal("refused_function",
+                               f"uses {base}, which reaches a network service or runs a "
+                               "program when the file is opened in Excel; that is refused "
+                               f"here. {advice}", name=base)
             if base in _UNENCODED:
-                raise ValueError(f"uses {base}, whose parameter names this writer cannot "
-                                 "store; write the formula without it")
+                raise _Refusal("unencoded_function", f"uses {base}, whose parameter names this "
+                               "writer cannot store; write the formula without it", name=base)
             if base == "HYPERLINK":
                 _check_hyperlink(tokens, index)
         if token.type == "OPERAND" and token.subtype == "RANGE":
             value = token.value
             if value.startswith("@"):
-                raise ValueError("uses the @ operator, which Excel stores in another form; "
-                                 "write the formula without it")
+                raise _Refusal("at_operator", "uses the @ operator, which Excel stores in "
+                               "another form; write the formula without it")
             match = _OPERAND.fullmatch(value)
             body = _base_name(match.group("body") if match else value)
             if body in REFUSED_FUNCTIONS | _UNENCODED:
-                raise ValueError(f"names {body}, a function refused here")
+                raise _Refusal("refused_function" if body in REFUSED_FUNCTIONS
+                               else "unencoded_function", f"names {body}, a function refused "
+                               "here", name=body)
             _check_qualifiers(value, sheets)
             if value.startswith("[") and "!" in value:
-                raise ValueError(_ANOTHER_WORKBOOK)
+                raise _Refusal("another_workbook", _ANOTHER_WORKBOOK)
 
 
 def _stray_operator(tokens) -> Optional[str]:
@@ -727,42 +782,45 @@ def prepare_formula(text: str, sheets=None) -> tuple:
     from openpyxl.formula.tokenizer import TokenizerError
     from openpyxl.utils import FORMULAE
     if len(text) > MAX_FORMULA:
-        raise ValueError(f"is longer than Excel's {MAX_FORMULA:,} characters")
+        raise _Refusal("formula_too_long", f"is longer than Excel's {MAX_FORMULA:,} characters")
     if not text[1:].strip():
-        raise ValueError("is empty")
+        raise _Refusal("formula_empty", "is empty")
     groups, scanned = _bracket_work(text)
     if groups > MAX_BRACKET_GROUPS or scanned > MAX_BRACKET_SCAN:
-        raise ValueError(f"holds {groups:,} bracket groups whose reading would scan "
+        raise _Refusal("formula_too_complex", f"holds {groups:,} bracket groups whose reading would scan "
                          f"{scanned:,} brackets, more than {MAX_BRACKET_GROUPS} groups or "
                          f"{MAX_BRACKET_SCAN:,} brackets: a structured reference is one "
                          "group; write the references with cell ranges or in fewer formulas")
     hidden = _hidden_character(text)
     if hidden is not None:
-        raise ValueError(f"holds the character U+{ord(hidden):04X} outside a text; retype "
+        raise _Refusal("hidden_character",
+                       f"holds the character U+{ord(hidden):04X} outside a text; retype "
                          "the formula with plain spaces and line breaks (an invisible "
                          "character was probably pasted with it)")
     try:
         tokens = _tokens(text)
     except TokenizerError as e:
         if "|" in _strip_quoted(text):
-            raise ValueError("holds a DDE link (|), which runs a program when the file is "
-                             "opened; that is refused here. Write the values instead") from None
-        raise ValueError(f"is not valid: {_reason_text(e)}") from None
+            raise _Refusal("dde_link", "holds a DDE link (|), which runs a program when the "
+                           "file is opened; that is refused here. Write the values "
+                           "instead") from None
+        raise _Refusal("formula_invalid", f"is not valid: {_reason_text(e)}") from None
     except Exception:
-        raise ValueError("is not valid") from None
+        raise _Refusal("formula_invalid", "is not valid") from None
     spans = _spans(text, tokens)
     if spans is None:
-        raise ValueError("is not valid")
+        raise _Refusal("formula_invalid", "is not valid")
     if not _balanced(tokens):
-        raise ValueError("is not valid: its parentheses or braces do not match")
+        raise _Refusal("formula_invalid", "is not valid: its parentheses or braces do not match")
     last = next((t for t in reversed(tokens) if t.type != "WHITE-SPACE"), None)
     if last is None:
-        raise ValueError("is empty")
+        raise _Refusal("formula_empty", "is empty")
     if last.type in ("OPERATOR-INFIX", "OPERATOR-PREFIX") or last.type == "SEP":
-        raise ValueError("is not valid: it ends with an operator")
+        raise _Refusal("formula_invalid", "is not valid: it ends with an operator")
     stray = _stray_operator(tokens)
     if stray is not None:
-        raise ValueError(f"is not valid: the operator {stray} stands where a value belongs")
+        raise _Refusal("formula_invalid",
+                       f"is not valid: the operator {stray} stands where a value belongs")
     _policy(tokens, sheets)
     warnings = []
     changed: dict = {}
@@ -1106,24 +1164,26 @@ def _cell_value(value, where: str):
         return
     if type(value) in (int, float):
         if not _finite(value):
-            raise ValueError(f"{where}: a number must be finite and below 1E+308, Excel's "
-                             "largest")
+            raise _Refusal("number_too_large", f"{where}: a number must be finite and below "
+                           "1E+308, Excel's largest", cell=where)
         return
     if not isinstance(value, str):
-        raise ValueError(f"{where}: a value is a number, true or false, text, \"\" or null")
+        raise _Refusal("value_type", f"{where}: a value is a number, true or false, text, "
+                       "\"\" or null", cell=where)
     if value.startswith("="):
         try:
             prepare_formula(value)
         except ValueError as e:
-            raise ValueError(f"{where}: the formula {e}") from None
+            raise _refusal(e, f"{where}: the formula {e}", where) from None
         return
     text = value[1:] if value.startswith("'") else value
     if len(text) > MAX_TEXT:
-        raise ValueError(f"{where}: a text is at most Excel's {MAX_TEXT:,} characters")
+        raise _Refusal("text_too_long", f"{where}: a text is at most Excel's {MAX_TEXT:,} "
+                       "characters", cell=where)
     bad = _ILLEGAL.search(text)
     if bad:
-        raise ValueError(f"{where}: the text holds the control character "
-                         f"U+{ord(bad.group(0)):04X}, which Excel cannot store")
+        raise _Refusal("control_character", f"{where}: the text holds the control character "
+                       f"U+{ord(bad.group(0)):04X}, which Excel cannot store", cell=where)
 
 
 def _rows_of(values) -> list:
@@ -1253,7 +1313,7 @@ def check_operations(operations) -> None:
         try:
             cells += _check_one(op)
         except ValueError as e:
-            raise WorkbookOperationError(index, label, str(e)) from None
+            raise WorkbookOperationError(index, label, str(e), refusal=e) from None
         if cells > MAX_CELLS_PER_EDIT:
             raise WorkbookOperationError(index, label,
                                          f"one call writes and formats at most "
@@ -1414,8 +1474,8 @@ def _set_values(wb, op: dict, applied: _Applied) -> str:
                               and m.min_col <= target_col <= m.max_col), None)
                 where = _a1(target_col, target_row, target_col, target_row)
                 inside = owner.coord if owner is not None else "a merge"
-                raise ValueError(f"{where} is inside the merged cells {inside}; write its "
-                                 "top-left cell")
+                raise _Refusal("merged_cell", f"{where} is inside the merged cells {inside}; "
+                               "write its top-left cell", cell=where)
             cell = ws.cell(target_row, target_col)
             try:
                 _store(cell, value, applied, ws, sheets)
@@ -1423,8 +1483,8 @@ def _set_values(wb, op: dict, applied: _Applied) -> str:
                 if not (isinstance(value, str) and value.startswith("=")):
                     raise
                 # Named by its cell, as the check before the worker names it.
-                raise ValueError(f"{_a1(target_col, target_row, target_col, target_row)}: "
-                                 f"the formula {e}") from None
+                where = _a1(target_col, target_row, target_col, target_row)
+                raise _refusal(e, f"{where}: the formula {e}", where) from None
             written += 1
             formulas += isinstance(value, str) and value.startswith("=")
             width = max(width, c + 1)
@@ -1952,7 +2012,7 @@ def apply_operations(wb, operations) -> _Applied:
         except MemoryError:
             raise
         except ValueError as e:
-            raise WorkbookOperationError(index, kind, _line(str(e))) from None
+            raise WorkbookOperationError(index, kind, _line(str(e)), refusal=e) from None
         except Exception as e:
             raise WorkbookOperationError(index, kind, "could not be applied to this "
                                          "workbook") from e

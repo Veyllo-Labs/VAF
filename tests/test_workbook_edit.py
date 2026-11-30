@@ -1415,3 +1415,76 @@ def test_a_span_matches_ascii_letters_in_any_case():
                 {"op": "set_values", "start": "A1",
                  "values": [["=SUM('A:BUDGET.2026'!A1)"]]})
     assert _book(edit.data).active["A1"].value == "=SUM('A:BUDGET.2026'!A1)"
+
+
+# ---- refusal codes for a caller that words them itself ---------------------------------------
+
+@pytest.mark.parametrize("value, code, name", [
+    ('=WEBSERVICE("x")', "refused_function", "WEBSERVICE"),
+    ("=_xlfn._xlfn.WEBSERVICE(A1)", "refused_function", "WEBSERVICE"),
+    ("=LET(x,1,x)", "unencoded_function", "LET"),
+    ("=SUM(", "formula_invalid", ""),
+    ("=", "formula_empty", ""),
+    ("=SUMME(A1;A2)", "semicolon", ""),
+    ("=A1*1,19", "decimal_comma", ""),
+    ("=[1]S!A1", "another_workbook", ""),
+    ("='C:\\x\\b.xlsx'!A1", "file_path", ""),
+    ("=cmd|'/c calc'!A1", "dde_link", ""),
+    ("=HYPERLINK(A1)", "hyperlink_target", ""),
+    ("=@A1", "at_operator", ""),
+    ("=SUM\u200b(A1)", "hidden_character", ""),
+    ("x" * 32768, "text_too_long", ""),
+    ("a\x01b", "control_character", ""),
+    (10 ** 309, "number_too_large", ""),
+])
+def test_a_refused_value_names_its_code_cell_and_function(value, code, name):
+    """`WorkbookOperationError.code` says why a value was refused, `.cell` where and `.name`
+    which function, so a caller words it in its own language; the English text stays the
+    model's. MUTATION: raise a plain ValueError at the formula policy again - red (code
+    "other")."""
+    with pytest.raises(WorkbookOperationError) as refused:
+        check_operations([{"op": "set_values", "start": "C4", "values": [[value]]}])
+    error = refused.value
+    assert (error.code, error.cell, error.name) == (code, "C4", name), str(error)
+    assert error.code in WorkbookOperationError.CODES
+
+
+def test_every_refusal_code_in_the_source_is_in_the_vocabulary():
+    """A code raised anywhere in the editor is one of `CODES`; anything that is not about one
+    written value is "other" with no cell."""
+    import re
+    src = (REPO / "vaf/core/workbook_edit.py").read_text(encoding="utf-8")
+    raised = set(re.findall(r'_Refusal\(\s*"([a-z_]+)"', src))
+    assert raised and raised <= set(WorkbookOperationError.CODES), raised - set(WorkbookOperationError.CODES)
+    with pytest.raises(WorkbookOperationError) as refused:
+        check_operations([{"op": "nope"}])
+    assert (refused.value.code, refused.value.cell, refused.value.name) == ("other", "", "")
+
+
+def test_a_refusal_found_in_the_worker_keeps_its_code_and_cell():
+    """The worker answers a refusal it found (a value written into a merge) with its code and
+    cell, checked like every field of an answer. MUTATION: drop the code from the worker's
+    answer - red (out of protocol)."""
+    with pytest.raises(WorkbookOperationError, match="inside the merged cells A1:B1") as refused:
+        _new({"op": "format", "range": "A1:B1", "merge": True},
+             {"op": "set_values", "start": "B1", "values": [["x"]]})
+    assert (refused.value.code, refused.value.cell, refused.value.index) == ("merged_cell", "B1", 1)
+
+
+@pytest.mark.parametrize("field, value", [("code", "invented"), ("cell", "../x"), ("name", "<b>"),
+                                          ("code", 3)])
+def test_a_refusal_answer_out_of_vocabulary_ends_the_worker(monkeypatch, field, value):
+    """A worker that parsed a hostile file cannot hand on a code, a cell or a name of another
+    shape: the answer is out of protocol. MUTATION: accept any code in the pool - red."""
+    real = workbook_pool._Worker.ask
+
+    def ask(worker, request, package=None, limit=workbook_worker.FRAME_MAX):
+        answer = real(worker, request, package, limit)
+        if isinstance(answer, dict) and answer.get("error") == "operation":
+            answer = {**answer, field: value}
+        return answer
+
+    monkeypatch.setattr(workbook_pool._Worker, "ask", ask)
+    with pytest.raises(RuntimeError, match="the workbook reader answered out of protocol"):
+        _new({"op": "format", "range": "A1:B1", "merge": True},
+             {"op": "set_values", "start": "B1", "values": [["x"]]})

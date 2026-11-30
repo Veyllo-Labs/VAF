@@ -814,20 +814,28 @@ def edit_package(source, request: dict, *, max_unpacked_bytes: int, max_cells: i
     as one frame and the workbook as one raw frame of at most ``request["max_out"]`` bytes,
     whose length must be the ``size`` the fields named; anything else ends the worker and
     raises `ReaderUnavailable`. A failed operation raises `WorkbookOperationError`."""
-    from vaf.core.workbook_edit import WorkbookOperationError
+    from vaf.core.workbook_edit import WorkbookOperationError, _refused_cell, _refused_name
     max_out = int(request["max_out"])
     readback_chars = int(request["readback_chars"] or 0)
     count = len(request["operations"])
 
     def accept(answer: dict, worker: _Worker):
-        if set(answer) == {"error", "index", "op", "message"} and answer["error"] == "operation":
+        if set(answer) == {"error", "index", "op", "message", "code", "cell", "name"} \
+                and answer["error"] == "operation":
             index, op, text = answer["index"], answer["op"], answer["message"]
+            code, cell, name = answer["code"], answer["cell"], answer["name"]
+            # The refusal's code, cell and function name are checked as every field of an
+            # answer is: one of the codes, an A1 cell, a function name, or out of protocol.
             if not ((index is None or (type(index) is int and 0 <= index < count))
-                    and (op is None or type(op) is str) and _printable(text)):
+                    and (op is None or type(op) is str) and _printable(text)
+                    and type(code) is str and code in WorkbookOperationError.CODES
+                    and type(cell) is str and (cell == "" or _refused_cell(cell) == cell)
+                    and type(name) is str and (name == "" or _refused_name(name) == name)):
                 raise worker.out_of_protocol()
             error = WorkbookOperationError(index, op, "")
             error.args = (text,)
             error.reason = text
+            error.code, error.cell, error.name = code, cell, name
             raise error
         if set(answer) != {"edited"} or not _edit_answer_ok(answer["edited"], readback_chars,
                                                             max_out):

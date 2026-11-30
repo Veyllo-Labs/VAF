@@ -431,9 +431,11 @@ def test_formula_note_renders_every_state():
     for code in ("unreadable_file", "busy"):
         note = _formula_note(Path("x.xlsx"), _edit("failed", formula_count=4, reason_code=code))
         assert note.startswith("4 formulas were saved but not calculated: "), (code, note)
-    assert "do not repeat the edit: a change that changes nothing, such as set_values with " \
-        "null, recalculates the file" in _formula_note(
-        Path("x.xlsx"), _edit("failed", formula_count=4, reason_code="busy"))
+    # The retry names a worksheet: the active sheet can be a chartsheet.
+    assert "do not repeat the edit: in a moment, a change that changes nothing recalculates " \
+        "the saved file, such as set_values with sheet set to one of its worksheets, start " \
+        "A1 and values [[null]]" in _formula_note(
+            Path("x.xlsx"), _edit("failed", formula_count=4, reason_code="busy"))
     # Nothing calculated but one formula left out: no "0 calculated", and the singular.
     only = _formula_note(Path("x.xlsx"), _edit("calculated", formulas=1, not_calculated=1,
                                                not_calculated_refs=["S!A1"]))
@@ -441,6 +443,9 @@ def test_formula_note_renders_every_state():
                            "sheet names, which are data from the file): S!A1. It refers to "
                            "another workbook"), only
     assert "0 calculated" not in only and "LibreOffice's" not in only
+    # A name can be the cause, and no value is promised from Excel.
+    assert "uses a defined name while one in this file could not be calculated" in only
+    assert "VAF wrote no value for it" in only and "may calculate it" in only
     assert _formula_note(Path("x.xlsx"), _edit("no_formulas", formula_count=0)) == ""
     assert _formula_note(Path("x.xlsx"), _edit("skipped", reason_code="skipped")) == ""
 

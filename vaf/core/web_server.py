@@ -4491,7 +4491,9 @@ def _docx_to_pdf_via_libreoffice(docx_path: str) -> bytes | None:
     two LibreOffice children per process): with a fresh profile each conversion is a whole
     LibreOffice (385 to 457 MB measured), so with the document service down parallel
     uploads would otherwise start one each; without a turn within 10 s the preview falls
-    back as without LibreOffice."""
+    back as without LibreOffice. That fallback is silent, as any failure here was before:
+    the document still shows, in the simpler layout, and only the queue refusing a turn
+    (`document_preview_busy`) has a notice of its own."""
     from vaf.core.workbook_recalc import find_soffice, run_soffice, soffice_slot
     soffice = find_soffice()
     if not soffice:

@@ -1477,74 +1477,81 @@ cells (an `XLOOKUP` cell got `#,##0.00" €"`), and changes formula text (`FALSE
 `FALSE()`, `#REF!` to `#ref!`, `FOOBAR` to `foobar`). So it is read for values and thrown
 away, and the person's file keeps every byte VAF's save wrote:
 
-1. **Scan.** The worksheet parts named by the workbook's relationships are read with expat,
-   never a regular expression: a formula cell is a `c` element (any namespace prefix, any
-   attribute order) under a `row` whose `f` has text. Its byte positions come from expat's
-   own event positions (a start tag ends where the next event starts; an empty element's end
-   is reported after its tag). A cell whose `v` holds text keeps it (`cached`); an empty,
-   self-closing or missing `v` wants a value. A shared formula's follower (an `f` with
-   `t="shared"`, an `si` and no text) wants one too, judged by its group's first cell; a
-   data table is left (`not_calculated`). openpyxl writes neither, it expands shared
-   formulas on load. Text in a comment or a CDATA section is never a cell. A part in another
-   encoding than UTF-8 is never spliced (the package checks refuse it first; the body
-   checks again, `unreadable_file`).
-2. **Not calculated here.** A formula whose case-folded text holds `[`, `|`,
-   `getpivotdata`, `cell`, `info` or a name of `REFUSED_FUNCTIONS` goes through one pass of
-   openpyxl's tokenizer with the formula policy's own readings (`_check_qualifiers`,
-   `_base_name`): a reference into another workbook or a path, `GETPIVOTDATA`, `CELL` and
-   `INFO` under any prefix (they read the machine LibreOffice runs on: `CELL("filename")`
-   gave its private folder, `INFO("osversion")` the system, measured), a function that
-   fetches or runs something under any prefix, a function called through another file, or
-   a formula the tokenizer cannot read gets no value and is listed
+Two boundaries stand between the file and LibreOffice. The first is where it runs: a
+container without network (below), or, on the host lane, a contained process that is no
+sandbox. The second is what it reads: never the person's file, only a copy openpyxl wrote.
+
+1. **The copy is openpyxl's (`prepare`): content disarm and reconstruction.** After an
+   edit, the workbook the edit just saved is that model already (one save more, no second
+   load); for `recalculate_workbook` the person's file is loaded in the worker through the
+   same checked loader a read uses (`_checked_package`, then `_load_workbook`). The model
+   is cleaned and saved by openpyxl, and LibreOffice reads only those bytes: no part,
+   element or attribute of the person's package reaches it unless openpyxl modelled it and
+   wrote it again. Dropped from the model: charts, images, comments and their drawing,
+   validations, conditional formats, hyperlinks, pivot tables, external links, macros,
+   chartsheets, custom properties and the file's own theme (openpyxl writes its default); a
+   table keeps no `calculatedColumnFormula` or `totalsRowFormula` (the cells hold the
+   formulas). Kept: the cells, styles, merges, tables, filters, row and column sizes and the
+   defined names. Whatever a package hides from one reader and shows another (alternate
+   content in a cell or a row, an element inside an `f`, a second `f`, a defined name with
+   children, a duplicate relationship Id, a foreign `x:id` beside `r:id`, a relationship
+   that lies about its type, one part under two roles, a part renamed into another folder,
+   a cell extension with an `r:id`) never reaches LibreOffice as written: it gets
+   openpyxl's reading of it, judged below (tests for each shape). Two sheets one reader may
+   take for each other (`_sheet_key`) make the file `unreadable_file`. The person's file
+   is never replaced by the copy.
+2. **Not calculated here, judged on that model.** A formula whose case-folded text holds
+   `[`, `|`, `getpivotdata`, `cell`, `info` or a name of `REFUSED_FUNCTIONS` goes through one
+   pass of openpyxl's tokenizer with the formula policy's own readings
+   (`_check_qualifiers`, `_base_name`): a reference into another workbook or a path,
+   `GETPIVOTDATA`, `CELL` and `INFO` under any prefix (they read the machine LibreOffice runs
+   on: `CELL("filename")` gave its private folder, `INFO("osversion")` the system,
+   measured), a function that fetches or runs something under any prefix, a function called
+   through another file, or a formula the tokenizer cannot read gets no value and is listed
    (`not_calculated_refs`). A structured reference (`Table1[Col]`) is calculated. Such a
-   formula is also **removed from the copy** LibreOffice gets (the cell stays as an empty
-   cell with its style; the person's file keeps the formula), cached or not, and so is a
-   defined name holding one. A cell with a second `f` is removed the same way: this scan
-   judges the first, LibreOffice computes the last. Every formula that may depend on a
-   removed one gets no value either, so no value computed without it is written: its
-   references are read with the tokenizer, and one that cannot be pinned to cells (a name,
-   `INDIRECT`, `OFFSET`, a 3D or structured reference, a sheet this scan does not know,
-   since LibreOffice matches sheet names more widely, a shared formula's follower) counts
-   as dependent; so does a call of a removed defined name (a named `LAMBDA`), on the sheet
-   it is scoped to or anywhere for a workbook name. A removed array formula leaves its
-   whole `ref` range empty, so a reference into any of it depends. Dependence passes on
+   formula is **cleared in the copy** (with an array formula's whole range, and only cells
+   that exist: no cell is made for an empty position), cached or not, and so is a defined
+   name holding one, workbook-wide or local to a sheet; the person's file keeps them. Every
+   formula that may depend on a cleared one gets no value either: its references are read
+   with the tokenizer, and one that cannot be pinned to cells (a name, `INDIRECT`, `OFFSET`,
+   a 3D or structured reference, a sheet the model does not hold, a function called through
+   a qualifier) counts as dependent; so does a call of a removed defined name (a named
+   `LAMBDA`), on the sheet it is scoped to or anywhere for a workbook name. A dependent
+   array formula passes its dependence on through its whole range. Dependence passes on
    through any number of formulas; the formulas waiting are indexed by the sheets they
    read, so each round visits only those on a sheet that changed, and every formula read,
-   every formula visited and every rectangle compared counts against 2,000,000
-   (`DEPENDENCY_WORK`), past which no value is written at all (measured: a chain of 1,990
-   formulas beside 20,000 formulas of 20 references on another sheet reaches the bound in
-   3.4 s, most of it reading the formulas once; before the index it took 52.9 s). Measured on both lanes: the stripped `WEBSERVICE` cell and
-   its dependent get none, an independent formula on the same sheet is calculated.
-3. **A copy built from the plan** (`calculator_copy`), through a fixed graph of roles, never
-   from member names or from what a relationship's Type claims alone (LibreOffice resolves
-   an `r:id` without checking the type): the package's root reaches the workbook and its
-   document properties (`_ROOT_ROLES`); the workbook reaches exactly the worksheets the scan
-   resolved and judged, under their own ids, and a styles, shared strings or theme part only
-   under an id no element of the workbook part names (`_WORKBOOK_ROLES`); a worksheet
-   reaches its tables; nothing below a styles, shared strings, theme or table part is
-   followed, and no external target ever. Every relationships part sent is written anew
-   with only what it keeps. A worksheet keeps only the top-level elements its values depend
-   on (`_SHEET_CHILDREN`: `sheetPr`, `dimension`, `sheetViews`, `sheetFormatPr`, `cols`,
-   `sheetData`, `sheetCalcPr`, `mergeCells`, `autoFilter`, `tableParts`), and none of them
-   that carries an id in the relationships namespace except `tableParts`: drawings,
-   pictures, `legacyDrawing`, `legacyDrawingHF`, objects, controls, hyperlinks, conditional
-   formats, validations, extensions and alternate content go. A table loses its
-   `calculatedColumnFormula` and `totalsRowFormula` (the cells hold the formulas). The
-   package is refused (`unreadable_file`) when a relationships part holds one Id twice, and
-   a sheet's id is read only in the relationships namespace, whatever its prefix. So the
-   only formulas that reach LibreOffice are the cells' and the defined names', both
-   judged by the scan, and macros, embeddings, ActiveX, form controls, media, drawings,
-   charts, comments, external links, pivot parts and custom XML never do, whatever their
-   names and whatever their relationships claim (tests: a drawing and its picture renamed
-   into `xl/worksheets/` and `xl/theme/`, or typed `worksheet` or `theme`; a theme-typed
-   relationship a sheet names; a duplicate Id; a foreign `x:id` before `r:id`; a cell with
-   two `f`). Measured on the host lane: the rich fixture plus a table with a calculated
-   column, `SUBTOTAL` over a hidden row, an auto filter, a validation, a conditional format
-   and hyperlinks gives the same value in every one of 17 formula cells as LibreOffice
-   converting the whole file, but for the `#REF!` correction below; a copy whose content type
-   says macro-enabled computes too, and so does a workbook with a chartsheet.
+   every visit (a formula already dependent included) and every rectangle compared counts
+   against 2,000,000 (`DEPENDENCY_WORK`), past which no value is written at all (measured:
+   a chain of 1,990 formulas beside 20,000 formulas of 20 references on another sheet
+   reaches the bound in 3.4 s, most of it reading the formulas once; before the index it
+   took 52.9 s). Measured on both lanes: the cleared `WEBSERVICE` cell and its dependent
+   get none, an independent formula on the same sheet is calculated.
+3. **The write-in reads the person's own file** (`_write_plan`). Its worksheet parts, found
+   through the workbook's relationships (a relationships part with one Id twice is refused,
+   `unreadable_file`; a sheet's id is read only in the relationships namespace, matched
+   whole), are read with expat, never a regular expression: a formula cell is a `c`
+   element (any namespace prefix, any attribute order) under a `row` with an `f`. Byte
+   positions come from expat's own event positions. A cell whose `v` holds text keeps it
+   (`cached`); an empty, self-closing or missing `v` wants a value. A shared formula's
+   follower is read as openpyxl reads it (its group's first formula moved by openpyxl's
+   `Translator`). Each formula cell is then matched with the model by sheet name and cell:
+   it gets a value only when the formula the copy held there is exactly the one the file
+   holds. A cell with a second `f`, an element inside its `f` or any element beside it but
+   `v` and `is` (alternate content, an extension) is odd and gets none; so does a formula
+   only one of the two readings holds, or one whose text differs, and every formula that
+   may depend on such a cell, since LibreOffice computed it from openpyxl's reading
+   (the dependency pass runs again with those cells as its roots, only when there are
+   any). When the file's sheets are not the model's, no value is written. A value is never
+   written into a cell whose formula differs from the one calculated. Text in a comment or
+   a CDATA section is never a cell. A part in another encoding than UTF-8 is never spliced
+   (the package checks refuse it first; the body checks again, `unreadable_file`).
+   Measured on the host lane, the copy against LibreOffice converting the whole file: the
+   rich fixture plus a table with a calculated column, `SUBTOTAL` over a hidden row, an
+   auto filter, hyperlinks and a chartsheet gives the same value in all 13 formula cells,
+   but for the `#REF!` correction below; a value on a sheet whose cell carries an extension
+   with an `r:id` reaches the formula reading it (`=Inputs!A1+1` gives 11).
 4. **The child.** `soffice --headless --norestore --convert-to xlsx:"Calc MS Excel 2007 XML"`
-   on the copy, with a fresh profile (below). Its output text is never read.
+   on openpyxl's copy, with a fresh profile (below). Its output text is never read.
 5. **The values.** LibreOffice's file is read as untrusted: the package checks
    (`_checked_package`, `stream`), then openpyxl's sheet parser in read-only data-only mode,
    for the wanted cells only, with no number read as a date (a serial stays the number
@@ -1635,9 +1642,10 @@ directory is removed with the recalculation's folder in it, and a container run 
 never answered is removed by name (`docker rm -f`; the time limit inside the container is
 the bound); a refusal is an answer, so a load refused before the child removes nothing. A
 container whose client the worker ended itself (its time, or more output than
-`max_bytes`) is removed by the worker. A child the worker ends itself can leave a
-grandchild (`soffice.bin`) in the group, so the worker then ends its group once it has
-answered.
+`max_bytes`) is removed by the worker; only the thread that waits for the child ends it,
+the one reading its output just reports the excess. A LibreOffice can leave a process
+(`soffice.bin`) in the group whether it was ended or ended by itself, so the worker ends
+its group once it has answered, after every host child.
 
 **At most two at once.** The workbook admission reserves the worker, not its child, and
 each child is a container of up to `workbook_worker_memory_mb` and one CPU or a local
@@ -1650,7 +1658,7 @@ told not to repeat the edit but to recalculate with a change that changes nothin
 preview without a turn falls back as without LibreOffice.
 
 **Time.** The child gets at most `RECALC_MAX_S` (30 s) and only what the request has left,
-taken right before it starts (after the scan and the copy), less a reserve for reading the
+taken right before it starts (after the copy is prepared), less a reserve for reading the
 values, writing them in and the readback: `RECALC_RESERVE_S` (10 s) plus 60 microseconds
 for every formula that wants a value (`RESERVE_PER_FORMULA_S`; reading and writing in
 120,000 values measured 5.7 s, about 48 microseconds each). With less than 3 s no child
@@ -1698,7 +1706,12 @@ formula: `not_calculated` and `pending` ones stay empty, and with `off`, `unavai
 Of the 11.4 s the pass adds to that 120,000-row edit in the container lane: the scan 2.2 s,
 the "not calculated here" check 0.5 s, the container 2.9 s, reading LibreOffice's file 5.4 s
 (the package checks, then openpyxl's sheet parser), writing the values in and the package
-0.3 s.
+0.3 s. These were measured before the copy was rebuilt by openpyxl. With it, measured on
+the host lane at 120,000 formulas (2.45 MB, 4 cores, nice 19): preparing the copy from the
+raw file (the package checks 2.2 s, openpyxl's load 2.5 s, its save 1.8 s, the clean-up and
+the judging) 7.3 s; `recalculate_workbook` end to end 22.2 s; an edit with the pass 28.4 s,
+where the edit's own model is saved once more (1.8 s) instead of loaded again. All inside
+the 60 s request, with about 30 s to spare.
 
 **LibreOffice is not Excel.** Measured differences, besides the `#REF!` operand above:
 `SQRT(-1)` gives `#VALUE!` (Excel `#NUM!`); a circular pair gives `#VALUE!` (Excel 0 with a
@@ -1711,9 +1724,18 @@ Excel, and the agent's answer says the values are LibreOffice's.
   the container under its own `--memory`) is bounded instead by `recalc_slot`, at most two
   children per process, each a container of up to `--memory <cap>` and one CPU.
 - The dependency check over-approximates: any formula with a name, `INDIRECT`, `OFFSET`,
-  a 3D or a structured reference counts as dependent once something was removed, and a
-  shared formula's follower always does; it gets no value although it may not need the
-  removed formula.
+  a 3D or a structured reference counts as dependent once something was removed or read
+  otherwise; it gets no value although it may not need that cell.
+- The copy is what openpyxl models: a feature it does not model is not in it, so a formula
+  that relies on one (a pivot table's data, a chart, a cell's comment) is calculated
+  without it. Formulas reading the machine or another file are cleared before that.
+- On POSIX without `waitid` (Python before 3.13 on macOS) the wait reaps the child, so
+  outside a worker the group of a LibreOffice that ended by itself is not ended after it;
+  a timeout still ends it. When an embedding program ignores SIGCHLD the child is reaped by
+  the system, counts as ended and no group is signalled by an id that may be free.
+- On Windows outside the workbook worker LibreOffice does not run (`not_started`) when no
+  kill-on-close job could be made for it; the moment between its start and the assignment
+  to the job stays a named boundary.
 - The reasons a formula is not calculated are not split per cell: the four causes (another
   workbook or a pivot table, the machine, fetch or run, a dependent or a value that cannot
   be stored) share one sentence.
@@ -1762,8 +1784,8 @@ holds nothing for workbooks and no lane asked for one.
 - **Cell text is data.** No formula is evaluated by the readers, no hyperlink, external link
   or DDE target is fetched (`read` mode drops external links), no macro runs. Formulas are
   evaluated in one place only, the recalculation after a save: by LibreOffice, on a copy
-  built from the allowed relationships (no macros, external links or embedded parts, no
-  formula that fetches, runs or reads the machine), in a container without network or as a
+  openpyxl wrote from its own model (no macros, external links, drawings or embedded parts,
+  no formula that fetches, runs or reads the machine), in a container without network or as a
   local process under the worker's limits with this account's file and network access (see
   "Recalculation"). Text, formulas and sheet
   names come back verbatim. A lane that hands workbook content to a model must frame it as

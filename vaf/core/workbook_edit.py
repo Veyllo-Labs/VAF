@@ -2028,6 +2028,19 @@ def _edit_local(data: bytes, request: dict, max_unpacked_bytes: int,
     except Exception as e:
         raise OfficeFileUnreadable("not a valid Excel file: the edited workbook could not be "
                                    "saved", "invalid") from e
+    # The calculator's copy comes from this same workbook, saved once more by openpyxl after
+    # the person's save (no second load): LibreOffice reads only what openpyxl wrote.
+    recalculator = request.get("recalc") or {"state": "skipped", "reason": "skipped"}
+    prepared = None
+    if "lane" in recalculator:
+        from vaf.core.workbook_recalc import prepare
+        try:
+            prepared = prepare(wb)
+        except MemoryError:
+            raise
+        except Exception:
+            recalculator = {"state": "failed", "reason": "unreadable_file",
+                            "engine": recalculator["lane"]}
     del wb, ws
     gc.collect()
     out = buffer.getvalue()
@@ -2041,11 +2054,12 @@ def _edit_local(data: bytes, request: dict, max_unpacked_bytes: int,
     # The values, before the readback renders the saved bytes: the save left every formula
     # empty. A failed recalculation keeps the save and says why.
     from vaf.core.workbook_recalc import _recalc_local
-    recalculator = request.get("recalc") or {"state": "skipped", "reason": "skipped"}
     out, recalc = _recalc_local(
         out, recalculator, max_bytes=max_out, max_unpacked_bytes=max_unpacked_bytes,
         max_cells=max_cells, deadline=deadline,
-        written=[name for name in listed if not name.startswith("+")], in_worker=in_worker)
+        written=[name for name in listed if not name.startswith("+")], in_worker=in_worker,
+        prepared=prepared)
+    prepared = None
     if wide:
         warnings.append("columns past GR (the 200th) are not shown in the readback or by "
                         "read_file; what was written there is saved")

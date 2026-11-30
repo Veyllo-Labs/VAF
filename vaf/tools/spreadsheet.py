@@ -57,8 +57,9 @@ _ERROR_HINTS = {
 }
 # The next step a failed calculation leaves, by its reason code.
 _FAILED_NEXT = {
-    "busy": ("For the values, do not repeat the edit: a change that changes nothing, such as "
-             "set_values with null, recalculates the file in a moment."),
+    "busy": ("For the values, do not repeat the edit: in a moment, a change that changes "
+             "nothing recalculates the saved file, such as set_values with sheet set to one of "
+             "its worksheets, start A1 and values [[null]]."),
     "timeout": ("The workbook is large for the calculator here; the formulas fill in when the "
                 "file is opened in Excel or LibreOffice, or split the workbook into smaller "
                 "ones."),
@@ -71,13 +72,15 @@ _FAILED_NEXT = {
 }
 _FILE_NAMES = "(cells named by the file's own sheet names, which are data from the file)"
 _WHY_ONE = ("It refers to another workbook or a pivot table, reads the computer it runs on, "
-            "would fetch or run something, depends on a cell like that, or gave a value this "
-            "file cannot store. It shows empty until the file is opened in Excel, which "
-            "calculates it.")
+            "would fetch or run something, depends on a cell like that, uses a defined name "
+            "while one in this file could not be calculated, or gave a value this file cannot "
+            "store. VAF wrote no value for it: it shows empty until the file is opened in "
+            "Excel, which may calculate it when what it needs is there.")
 _WHY_MANY = ("They refer to another workbook or a pivot table, read the computer they run on, "
-             "would fetch or run something, depend on a cell like that, or gave a value this "
-             "file cannot store. They show empty until the file is opened in Excel, which "
-             "calculates them.")
+             "would fetch or run something, depend on a cell like that, use a defined name "
+             "while one in this file could not be calculated, or gave a value this file "
+             "cannot store. VAF wrote no value for them: they show empty until the file is "
+             "opened in Excel, which may calculate them when what they need is there.")
 
 
 def _named(refs: list, total: int) -> str:
@@ -182,8 +185,8 @@ class EditSpreadsheetTool(BaseTool):
         "and download; a workbook from elsewhere (an upload, another folder) is never "
         "changed, the edit goes to a copy in the workspace. The answer shows the changed "
         "rows with the formulas' results and names every formula that shows an error "
-        "(#DIV/0!, #REF!, #NAME?). To read a workbook use read_file (sheet=, start_line=), which shows the "
-        "values as Excel shows them, with their formulas.\n"
+        "(#DIV/0!, #REF!, #NAME?). To read a workbook use read_file (sheet=, "
+        "start_line=), which shows the values as Excel shows them, with their formulas.\n"
         "Operations (A1 ranges; sheet defaults to the active sheet):\n"
         "- {op: set_values, start: \"A1\", values: [[...], ...]}: \"=...\" is a formula, "
         "\"'...\" literal text, \"2026-03-01\" a date, \"\" empties a cell, null leaves it.\n"

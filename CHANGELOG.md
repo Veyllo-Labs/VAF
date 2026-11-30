@@ -48,7 +48,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   formulas, so totals appear in the viewer and in the downloaded file on any device, and
   the agent is told which cells show an error such as `#REF!`, `#DIV/0!` or `#NAME?` and
   where it starts. VAF uses the LibreOffice that comes with its Docker services, or one
-  installed on your computer. With neither, the workbook still saves, but its formulas stay
+  installed on your computer, and hands it only a copy of the cells rebuilt by VAF, never
+  the file itself: no macros, links, charts, pictures or comments reach it. With neither, the workbook still saves, but its formulas stay
   empty until it is opened in Excel or LibreOffice, and the agent is told why. The admin
   setting `workbook_recalc` chooses `auto`, `container`, `host` or `off`.
 - **`vaf.recalculate_workbook(path)`, `vaf.WorkbookRecalc` and `vaf.RECALC_REASON_CODES`**:
@@ -56,7 +57,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   saved another way, written into the file's own bytes with everything else kept;
   `vaf.edit_workbook` does the same after its save (`recalculate=True`) and reports it in
   `WorkbookEdit.recalc`, with the formulas that show an error and their cells, and a stable
-  reason code when no value was written.
+  reason code when the pass could not run or finish; the report's counts and cells say which
+  formulas a finished pass left empty.
 - **The document preview's own LibreOffice is contained**: when the document service is
   down, a DOCX preview now converts through the same runner the recalculation uses (a fresh
   profile in a private folder, no secrets in its environment, at most 100 MB in and 200 MB

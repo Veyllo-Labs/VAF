@@ -1145,8 +1145,10 @@ name), and whitespace other than spaces and line breaks, or a Unicode format cha
 outside a string literal. A `;` between arguments and a comma outside any function (a German
 decimal comma) are refused with the advice to write commas and points, the form the file
 stores; a function Excel added after 2007 (`XLOOKUP`, `FILTER`) is written with the prefix
-Excel stores it under. The checks are linear in the text and run in your process before
-the worker (at the 4 MB cap, 7.6 s of CPU for the costliest shape measured). The policy
+Excel stores it under. The checks run in your process before the worker and are linear in
+the text; a formula with more than 64 `[` outside text is refused first, because openpyxl's
+tokenizer reads bracket groups in quadratic time (at the 4 MB cap, 11.8 s of CPU for the
+costliest shape measured, short references). The policy
 guards what `edit_workbook` writes; workbook bytes you write another way are not read for
 formulas.
 

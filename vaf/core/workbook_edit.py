@@ -109,6 +109,10 @@ MAX_ROW = 1_048_576
 MAX_COL = 16_384
 MAX_INSERT = 10_000
 MAX_NUMBER_FORMAT = 255
+# "[" in one formula: a structured reference needs one to four (T[Col], T[[#Headers],[A]]),
+# so 64 leaves room for sixteen and more; at 64 the tokenizer's quadratic bracket reading
+# costs about 15 ms for a formula of the longest length.
+MAX_BRACKETS = 64
 # Excel's largest number is 9.99999999999999E+307.
 _EXCEL_NUMBER_MAX = 1e308
 # The formulas `formula_cells` lists by name; the rest are counted.
@@ -350,6 +354,19 @@ def _strip_quoted(text: str) -> str:
     return "".join(out)
 
 
+def _bracket_count(text: str) -> int:
+    """The ``[`` outside string literals, in one pass: openpyxl's tokenizer reads brackets in
+    time that grows with the square of their number (measured: 3.0 s for one formula of 8,000
+    characters of ``[]``, 67 times the time of 1,000), so they are counted first."""
+    count, in_text = 0, False
+    for char in text:
+        if char == '"':
+            in_text = not in_text
+        elif char == "[" and not in_text:
+            count += 1
+    return count
+
+
 def _hidden_character(text: str) -> Optional[str]:
     """The first character outside a string literal that is whitespace other than a space
     or a line break, or an invisible format character (Unicode Cf): such a character can sit
@@ -482,13 +499,24 @@ _ANOTHER_WORKBOOK = ("refers to another workbook, which Excel would open or upda
                      "refused here. Copy the values you need into this workbook instead")
 
 
+# Sheet names compare as Excel and LibreOffice compare them: ASCII letters ignoring case,
+# every other character exactly (str.casefold would make "SS" the sheet "ß" and the Kelvin
+# sign the letter k).
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _sheet_key(name: str) -> str:
+    return name.translate(_ASCII_LOWER)
+
+
 def _sheet_span(qualifier: str, sheets) -> bool:
     """Whether a quoted ``'A:B.2026'`` is a 3D span between two sheets of the workbook rather
-    than a drive and a file name; only the workbook knows (``sheets``, case-folded)."""
+    than a drive and a file name: both ends must be sheets. Only the workbook knows
+    (``sheets``, keyed by `_sheet_key`)."""
     if sheets is None:
         return False
     first, _, last = _unquoted(qualifier).partition(":")
-    return first.casefold() in sheets and last.casefold() in sheets
+    return _sheet_key(first) in sheets and _sheet_key(last) in sheets
 
 
 def _check_qualifiers(text: str, sheets=None) -> None:
@@ -641,6 +669,11 @@ def prepare_formula(text: str, sheets=None) -> tuple:
         raise ValueError(f"is longer than Excel's {MAX_FORMULA:,} characters")
     if not text[1:].strip():
         raise ValueError("is empty")
+    brackets = _bracket_count(text)
+    if brackets > MAX_BRACKETS:
+        raise ValueError(f"holds {brackets:,} [ outside a text, more than {MAX_BRACKETS}: a "
+                         "structured reference needs one to four; write the references with "
+                         "cell ranges or in fewer formulas")
     hidden = _hidden_character(text)
     if hidden is not None:
         raise ValueError(f"holds the character U+{ord(hidden):04X} outside a text; retype "
@@ -1304,7 +1337,7 @@ def _set_values(wb, op: dict, applied: _Applied) -> str:
     ws = _sheet(wb, op)
     start = parse_range(op["start"])
     rows = _rows_of(op["values"])
-    sheets = frozenset(title.casefold() for title in wb.sheetnames)
+    sheets = frozenset(_sheet_key(title) for title in wb.sheetnames)
     written = formulas = 0
     width = 0
     for r, row in enumerate(rows):
@@ -1322,7 +1355,14 @@ def _set_values(wb, op: dict, applied: _Applied) -> str:
                 raise ValueError(f"{where} is inside the merged cells {inside}; write its "
                                  "top-left cell")
             cell = ws.cell(target_row, target_col)
-            _store(cell, value, applied, ws, sheets)
+            try:
+                _store(cell, value, applied, ws, sheets)
+            except ValueError as e:
+                if not (isinstance(value, str) and value.startswith("=")):
+                    raise
+                # Named by its cell, as the check before the worker names it.
+                raise ValueError(f"{_a1(target_col, target_row, target_col, target_row)}: "
+                                 f"the formula {e}") from None
             written += 1
             formulas += isinstance(value, str) and value.startswith("=")
             width = max(width, c + 1)

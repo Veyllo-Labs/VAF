@@ -398,7 +398,7 @@ def test_a_schema_the_providers_take():
     assert io is not None
 
 
-# ---- review round 1 -------------------------------------------------------------------------
+# ---- formula spellings, groups, budgets, links, readback ---------------------------------
 
 def test_an_upload_spelled_in_another_case_is_still_an_upload(tmp_path, monkeypatch):
     """On a case-insensitive volume (macOS) ATTACHMENTS/x.xlsx opens the upload under
@@ -525,7 +525,7 @@ def test_the_description_leads_with_tables():
     assert EditSpreadsheetTool.description.startswith("Spreadsheets and tables in Excel")
 
 
-# ---- review round 2 -------------------------------------------------------------------------
+# ---- linear checks, name characters, prefixes, commas, 3D spans --------------------------
 
 def test_a_linked_documents_folder_still_gives_the_name(tmp_path, monkeypatch, chips):
     """A Documents folder that is a link to another disk: the new file's path is the link's

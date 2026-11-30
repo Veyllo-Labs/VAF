@@ -495,20 +495,20 @@ def test_the_caps_on_both_sides(operations, accepted):
             check_operations(operations)
 
 
-# ---- the qualifier scan against round 1's search -------------------------------------------
+# ---- the qualifier scan against the unanchored search ------------------------------------
 
 _SEARCH = re.compile(r"('(?:[^']|'')+'|[^'!:]+)!")
 
 
 def _searched_refusal(text: str) -> bool:
-    """Round 1's reading, an unanchored search for every x! qualifier: quadratic, so used
+    """The unanchored search for every x! qualifier: quadratic, so used
     here at short lengths only, as the oracle a linear scan must not fall behind."""
     return any("[" in q or "]" in q or "\\" in q or "/" in q
                for q in (m.group(1) for m in _SEARCH.finditer(text)))
 
 
 def test_fuzz_the_qualifier_scan_refuses_what_the_search_refused():
-    """Every operand round 1's search refused for another workbook or a path, the linear
+    """Every operand the unanchored search refuses for another workbook or a path, the linear
     scan refuses too, at up to 24 characters drawn from the characters that matter ("!",
     quotes, brackets, slashes, colons)."""
     rng = random.Random(516_006)

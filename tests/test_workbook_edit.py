@@ -814,7 +814,7 @@ def test_check_operations_bounds():
     json.dumps([1])
 
 
-# ---- review round 1 -------------------------------------------------------------------------
+# ---- formula spellings, groups, budgets, links, readback ---------------------------------
 
 @pytest.mark.parametrize("formula, why", [
     # A hidden character inside a function's token hid the function from the name check;
@@ -847,7 +847,7 @@ def test_check_operations_bounds():
     ("=(=1)", "where a value belongs"),
     ("=A2#", "not valid"),
 ])
-def test_review_formula_policy(formula, why):
+def test_formula_policy_spellings(formula, why):
     """MUTATION: drop the hidden-character check - red (the whitespace rows); check only the
     first qualifier - red (the second-qualifier rows); drop the function-qualifier check -
     red; drop the HYPERLINK check - red; drop the ";" check - red."""
@@ -859,7 +859,7 @@ def test_review_formula_policy(formula, why):
     '=HYPERLINK("https://example.org/report","Report")', '=HYPERLINK("mailto:a@b.c")',
     '=HYPERLINK("#Data!A1","Go")', "={1;2;3}", '="a\tb"&"\u00a0"', "=SUM(A1,\n  A2)",
     "=1+-2", "=1*(+2)", "=5%*2", "=1<=2", "=A1:A2 B1:B2"])
-def test_review_formulas_that_pass(formula):
+def test_formula_policy_spellings_that_pass(formula):
     check_operations([{"op": "set_values", "start": "A1", "values": [[formula]]}])
 
 
@@ -1099,7 +1099,7 @@ def test_base_name_ignores_hidden_characters():
     assert workbook_edit._base_name("\u200b_xlfn.\u00a0IMAGE") == "IMAGE"
 
 
-# ---- review round 2 -------------------------------------------------------------------------
+# ---- linear checks, name characters, prefixes, commas, 3D spans --------------------------
 
 def test_the_formula_check_costs_linear_time():
     """8 times the formula takes at most 24 times the CPU time (linear is about 8, quadratic
@@ -1109,9 +1109,13 @@ def test_the_formula_check_costs_linear_time():
     function (A...A:SUM(), many qualifiers in one operand, and the empty qualifiers ("!")
     and names ("''") the scan reads as well.
     Each run repeats the check until the shorter text takes at least 20 steps of the process
-    clock, so a host that counts process time per tick (Windows, about 15.6 ms) times the
-    growth and not the tick: a single check of 1,000 characters is well under one tick there.
-    MUTATION: search for qualifiers with an unanchored finditer again - red."""
+    clock, or 0.1 s where 20 steps would be longer, so a host that counts process time per
+    tick (Windows, about 15.6 ms) times the growth and not the tick: a single check of 1,000
+    characters is well under one tick there. About 1 s on Linux; about 17 s with a 15.6 ms
+    step (simulated by patching the step). The bracket shapes stay under the bracket bound, which keeps the
+    tokenizer's bracket reading, quadratic in the bracket groups, out of reach.
+    MUTATION: search for qualifiers with an unanchored finditer again - red; drop the bracket
+    bound - red (the bracket shapes)."""
     import time
 
     from command_cost import cpu_clock_step
@@ -1124,6 +1128,10 @@ def test_the_formula_check_costs_linear_time():
         "qualifiers": lambda n: ("=" + "Data!A1:" * n)[:n - 2] + "A1",
         "empty qualifiers": lambda n: "=" + "!" * (n - 3) + "A1",
         "empty names": lambda n: ("=" + "''!" * n)[:n - 2] + "A1",
+        # 64 bracket groups at the front, then a name to the length; and a text of brackets
+        # only, which the bound refuses after one linear count.
+        "brackets": lambda n: "=" + "T[]" * 64 + "A" * (n - 193),
+        "only brackets": lambda n: ("=Table1" + "[]" * n)[:n],
     }
     for label, make in shapes.items():
         def took(length: int, repeats: int, bound=None) -> float:
@@ -1146,7 +1154,7 @@ def test_the_formula_check_costs_linear_time():
             return best
 
         repeats = 1
-        while took(1_000, repeats) < 20 * step and repeats < 4_096:
+        while took(1_000, repeats) < min(20 * step, 0.1) and repeats < 4_096:
             repeats *= 2
         short = max(took(1_000, repeats), 4 * step)
         long = took(8_000, repeats, bound=24 * short)
@@ -1174,7 +1182,7 @@ def test_the_formula_check_costs_linear_time():
     ("=SUM(A1:A3)*1,19", "decimal mark"),
     ("=A1*1,5", "decimal mark"),
 ])
-def test_review_round_two_refusals(formula, why):
+def test_prefixes_names_dde_commas_and_drives_refused(formula, why):
     """MUTATION: strip one prefix only - red (stacked rows); drop the name-character check -
     red (invisible rows); take DDE out of REFUSED_FUNCTIONS - red; drop the top-level comma
     check - red; drop the file-name half of the drive rule - red."""
@@ -1185,7 +1193,7 @@ def test_review_round_two_refusals(formula, why):
 @pytest.mark.parametrize("formula", [
     "='A:B'!C1", "=SUM(Sheet1:Sheet3!A1)", "=SUM((A1,B1))", "={1,2;3,4}", "=IF(1,2,3)",
     "=ROUND(1.19,2)", "=_xlfn.STDEV.S(A1:A3)", "=LOG10(100)", "=ATAN2(1,1)"])
-def test_review_round_two_formulas_that_pass(formula):
+def test_spans_unions_and_known_names_pass(formula):
     """A 3D reference between one-letter sheets is no drive; a comma inside a function, a
     parenthesis (a union) or an array is no decimal mark."""
     check_operations([{"op": "set_values", "start": "A1", "values": [[formula]]}])
@@ -1251,7 +1259,7 @@ def test_an_unknown_sheet_of_a_one_sheet_workbook_reads_in_the_singular():
         _new({"op": "set_values", "sheet": "Nope", "start": "A1", "values": [[1]]})
 
 
-# ---- review round 3 -------------------------------------------------------------------------
+# ---- every qualifier text, dotted spans, advice, stored-only names -----------------------
 
 @pytest.mark.parametrize("formula, why", [
     # An empty qualifier (a leading "!", or "!!") and an empty quoted name '' before the rest:
@@ -1273,8 +1281,8 @@ def test_an_unknown_sheet_of_a_one_sheet_workbook_reads_in_the_singular():
     ("='[c.xlsx]S'", "another workbook"),
     ("='\\\\h\\s\\x'+1", "file path"),
 ])
-def test_review_round_three_qualifiers(formula, why):
-    """MUTATION: stop at the first segment the anchored match cannot read (round 2) - red;
+def test_every_qualifier_text_is_judged(formula, why):
+    """MUTATION: stop at the first segment the anchored match cannot read - red;
     skip the whole-quoted last segment - red (the quoted rows)."""
     with pytest.raises(WorkbookOperationError, match=why):
         check_operations([{"op": "set_values", "start": "A1", "values": [[formula]]}])
@@ -1283,7 +1291,7 @@ def test_review_round_three_qualifiers(formula, why):
 @pytest.mark.parametrize("formula", [
     "=!A1", "=Sheet1!A1:B2", "='a b'!A1", "=Sheet1:Sheet3!A1", "='A:B'!C1", "='it''s'!A1",
     "=Data!A1:Data!B5", "=SUM(Sheet1!A1,'x y'!B2)"])
-def test_review_round_three_references_that_pass(formula):
+def test_ordinary_references_pass(formula):
     check_operations([{"op": "set_values", "start": "A1", "values": [[formula]]}])
 
 
@@ -1325,3 +1333,47 @@ def test_stored_only_functions_are_known(formula):
     """The forms Excel stores for A2# and @A1, which the docs recommend, are no unknown
     function. MUTATION: drop them from the known names - red."""
     assert prepare_formula(formula) == (formula, [])
+
+
+# ---- the bracket bound, both ends of a span, sheet names as the apps compare them -----------
+
+@pytest.mark.parametrize("formula, why", [
+    ("=Table1" + "[]" * 4_092, "holds 4,092 \\[ outside a text, more than 64"),
+    ("=" + "T[a]+" * 65 + "1", "more than 64"),
+], ids=["4092-empty-brackets", "65-structured-references"])
+def test_brackets_are_bounded_before_the_tokenizer(formula, why):
+    """openpyxl's tokenizer reads brackets in time that grows with the square of their
+    number (3.0 s for one formula of 8,000 characters of []), so they are counted first.
+    MUTATION: drop the bound - red."""
+    with pytest.raises(WorkbookOperationError, match=why):
+        check_operations([{"op": "set_values", "start": "A1", "values": [[formula]]}])
+
+
+def test_brackets_within_the_bound_and_inside_text_pass():
+    check_operations([{"op": "set_values", "start": "A1",
+                       "values": [["=" + "+".join(["T[a]"] * 64)],
+                                  ['="' + "[" * 200 + '"'],
+                                  ["=SUM(T1[[#Headers],[A]])"]]}])
+
+
+@pytest.mark.parametrize("sheets, formula", [
+    (["C"], "='C:x.xlsx'!A1"),            # the first end is a sheet, the last is not
+    (["A"], "='A:Nope.2026'!A1"),
+    (["Budget.2026"], "='A:Budget.2026'!A1"),   # the last end is a sheet, the first is not
+    # Names compare as the apps compare them: ASCII letters ignoring case, nothing else.
+    (["C", "\u00df.xlsx"], "='C:SS.XLSX'!A1"),
+    (["C", "k.xlsx"], "='C:\u212a.xlsx'!A1"),
+])
+def test_a_span_needs_both_ends_as_sheets(sheets, formula):
+    """MUTATION: accept a span when either end is a sheet - red; compare the names with
+    str.casefold - red (the last two rows)."""
+    ops = [{"op": "add_sheet", "name": name} for name in sheets]
+    with pytest.raises(WorkbookOperationError, match=r"A1: the formula refers to a file path"):
+        _new(*ops, {"op": "set_values", "start": "A1", "values": [[formula]]})
+
+
+def test_a_span_matches_ascii_letters_in_any_case():
+    edit = _new({"op": "add_sheet", "name": "a"}, {"op": "add_sheet", "name": "Budget.2026"},
+                {"op": "set_values", "start": "A1",
+                 "values": [["=SUM('A:BUDGET.2026'!A1)"]]})
+    assert _book(edit.data).active["A1"].value == "=SUM('A:BUDGET.2026'!A1)"

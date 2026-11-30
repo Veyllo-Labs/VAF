@@ -1253,7 +1253,8 @@ Every qualifier of a reference is judged, not only its first
 quoted whole, `='[c.xlsx]S!A1'`) is qualifier text, whatever its quotes and however empty
 its qualifiers (`=![1]S!A1`, `=''[c.xlsx]S!A1`, `=(1)![c.xlsx]S!A1`, from which LibreOffice
 builds the external link), and no sheet name holds `[`, `]`, `\` or `/`, while a structured
-reference's bracket comes after the last `!`. One pass (an unanchored search for qualifiers
+reference's bracket comes after the last `!` in the usual forms (`T1[Col]`,
+`Sheet1!T1[Col]`). One pass (an unanchored search for qualifiers
 cost 372 ms for one 8,191-character name and 191.8 s for a list at the 4 MB cap), checked
 against that search by a seeded differential; a function called through a sheet or a
 workbook (`=[1]!f(1)`, `=Sheet1!WEBSERVICE("u")`) is refused. A function's name must be
@@ -1285,11 +1286,21 @@ function (a LAMBDA name, an add-in's) whose name holds a letter outside ASCII is
 with the rest.
 
 The checks run in the calling process before any worker, and once more in the worker as each
-formula is written; they are linear in the text. Measured at the 4 MB cap with the costliest
-shape found, 511 formulas of 4,096 `1+` each (about 4 million tokens): 7.6 s of CPU, while a
-thread ticking every 10 ms in the same process waited at most 20 ms (the tokenizer and the
-checks are Python code, which hands the interpreter on between threads). One long name in
-each of 511 formulas (8,191 letters) costs 2.7 s; a cost test pins the growth.
+formula is written. They are linear in the text but for one part of openpyxl's tokenizer,
+which reads each bracket group by scanning the rest of the formula again, in time that grows
+with the number of groups times the length (8,000 characters of `[]`: 3.0 s for one formula,
+67 times the time of 1,000). So the `[` outside string literals are counted first, in one
+pass, and a formula with more than 64 of them is refused (`MAX_BRACKETS`; a structured
+reference needs one to four): at 64 groups and the longest length a formula costs about 3
+ms. A growth run over every other shape of the tokenizer (operators, parentheses, functions,
+arrays, numbers, strings, quoted sheets, errors, whitespace) measured 8 times the time or
+less for 8 times the length. Measured at the 4 MB cap, 511 formulas each: the costliest
+shape found is short references (`A1+A1+...`, about 2,700 of them a formula), 11.5 s of CPU,
+and 11.8 s with 32 bracket groups in front; 64 structured references then `1+...` take 8.1
+s, `1+1+...` 7.2 s, one long name 2.7 s. A thread ticking every 10 ms in the same process
+waited at most 20 ms during such a run (the tokenizer and the checks are Python code, which
+hands the interpreter on between threads). A cost test pins the growth, the bracket shapes
+included.
 
 **Named boundary, what the policy guards.** The policy guards what `edit_workbook` writes,
 and so `edit_spreadsheet`. A whole workbook's bytes written another way, through
@@ -1496,4 +1507,7 @@ extra the calls raise an `ImportError` naming `vaf[docs]` before touching the fi
   tokenizer with a balance, an operator check (`==1` is refused) and the end check, not
   Excel's parser: a formula Excel's own parser refuses can still pass, and Excel then
   repairs the file on opening. A spill reference (`=A2#`) is refused, because the tokenizer
-  cannot read it; write `_xlfn.ANCHORARRAY(A2)`, the form Excel stores.
+  cannot read it; write `_xlfn.ANCHORARRAY(A2)`, the form Excel stores. A range from a
+  structured reference to a qualified cell (`=Table1[Col]:Sheet1!A1`) is refused as another
+  workbook, because its bracket stands before the last `!`; write the range with cells. A
+  formula with more than 64 `[` outside text is refused for the tokenizer's cost.

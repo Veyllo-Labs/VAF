@@ -10,12 +10,13 @@ where the result goes, the revision-safe write and the chat's file chip.
 
 - A relative ``path`` means the chat's workspace (the output folder of a lane without a
   chat). A path that does not exist is a new ``.xlsx``.
-- A file inside the workspace (not under its ``attachments/``) is the agent's own and is
-  replaced in place, atomically, and only while it is still at the revision that was read.
-- Any other file (another folder of the person's, an upload under ``attachments/``, a
-  room's shared folder) is never written: the result goes to ``<stem> (bearbeitet)<ext>`` in
-  the workspace, the same copy name the document editor's lossy save uses
-  (`vaf.core.file_revision.edit_copy_path`), so the two converge on one copy.
+- A file inside the workspace (not a chat attachment) is the agent's own and is replaced in
+  place, atomically, and only while it is still at the revision that was read.
+- Any other file (another folder of the person's, an upload under a chat's
+  ``attachments/``, a room's shared folder) is never written: the result goes to
+  ``<stem> (bearbeitet)<ext>`` in the workspace (`vaf.core.file_revision.workspace_copy_path`),
+  the copy the grid editor's save of an attachment also writes
+  (`vaf.core.session.chat_attachment_workspace`), so the lanes converge on one copy.
 - An own file whose save would lose content openpyxl cannot write (shapes, slicers,
   threaded comments, measured) goes to that copy beside it instead, as the editor's lossy
   save does.
@@ -322,16 +323,18 @@ class EditSpreadsheetTool(BaseTool):
             if not source.parent.is_dir():
                 return (f"Error: the folder for {_quoted(path)} does not exist; pass a bare "
                         "file name for this chat's workspace or an existing folder.")
+        # An attachment is never the agent's own, wherever it lies: the copy rule is the one
+        # the grid editor's save follows (vaf/core/session.py `chat_attachment_workspace`).
+        from vaf.core.session import chat_attachment_workspace
         own = exists and _under(real, real_workspace) \
-            and not _under(real, real_workspace / "attachments")
+            and chat_attachment_workspace(real, session_id, user_scope_id=scope) is None
         if not exists:
             dest, base, mode = source, None, "new"
         elif own:
             dest, base, mode = real, "source", "own"
         else:
-            from vaf.core.file_revision import edit_copy_path
-            dest, base, mode = real_workspace / edit_copy_path(Path(real.name)).name, None, \
-                "copy"
+            from vaf.core.file_revision import workspace_copy_path
+            dest, base, mode = workspace_copy_path(real, real_workspace), None, "copy"
         if save_as not in (None, ""):
             try:
                 name = portable_entry_name(str(save_as))
@@ -474,28 +477,11 @@ class EditSpreadsheetTool(BaseTool):
         return "\n".join(parts)
 
 
-def _inside(path: Path, folder: Path) -> bool:
-    try:
-        path.relative_to(folder)
-        return True
-    except ValueError:
-        return False
-
-
 def _under(path: Path, folder: Path) -> bool:
-    """Whether ``path`` lies in ``folder``, decided by the folders themselves: on a
-    case-insensitive volume (macOS's default) ``ATTACHMENTS/x.xlsx`` opens the upload under
-    ``attachments/`` while the two spellings compare as different paths, and
-    ``os.path.realpath`` does not correct the case there."""
-    if _inside(path, folder):
-        return True
-    try:
-        if not folder.is_dir():
-            return False
-        return any(os.path.samefile(parent, folder) for parent in path.parents
-                   if parent.is_dir())
-    except OSError:
-        return False
+    """Whether ``path`` lies in ``folder``, decided by the folders themselves
+    (`vaf.core.session.path_in_folder`, the rule the chat attachment check uses too)."""
+    from vaf.core.session import path_in_folder
+    return path_in_folder(path, folder)
 
 
 def _shown(path: Path, *workspaces: Path) -> str:

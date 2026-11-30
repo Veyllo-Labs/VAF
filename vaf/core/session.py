@@ -2534,6 +2534,82 @@ def get_session_attachments_dir(
     return target
 
 
+
+def path_in_folder(path, folder) -> bool:
+    """Whether ``path`` lies in ``folder``, decided by the folders themselves: on a
+    case-insensitive volume (macOS's default) ``ATTACHMENTS/x.xlsx`` opens the upload under
+    ``attachments/`` while the two spellings compare as different paths, and
+    ``os.path.realpath`` does not correct the case there."""
+    return _relative_in(Path(path), Path(folder)) is not None
+
+
+def _relative_in(path: Path, folder: Path) -> Optional[Tuple[str, ...]]:
+    """The parts of ``path`` below ``folder`` (``()`` for the folder itself), None when it
+    does not lie there; compared as paths first, then by the folders themselves."""
+    import os
+    try:
+        return path.relative_to(folder).parts
+    except ValueError:
+        pass
+    try:
+        if not folder.is_dir():
+            return None
+        for parent in path.parents:
+            if parent.is_dir() and os.path.samefile(parent, folder):
+                return path.parts[len(parent.parts):]
+    except OSError:
+        return None
+    return None
+
+
+def is_chat_attachment(path, *, user_scope_id: Optional[str]) -> bool:
+    """Whether ``path`` is a file the person attached to one of their chats: it lies in the
+    ``attachments`` folder of a chat folder (`get_session_attachments_dir`) under the
+    caller's own root, the one ``user_scope_id`` names (``VAF_Projects/<uid8>/<chat>/
+    attachments/``; without a scope, the local admin's ``VAF_Projects``, whose chats sit
+    there directly or under an account's folder). The root is built from the CALLER's
+    scope, so a path of another account is never an attachment here; that account's files
+    are the write jail's to refuse. Decided on the real path, by the folders themselves
+    (`path_in_folder`), and the folder's name ignoring case, which only ever answers
+    "attachment" more often: the safe direction, a copy instead of a write. Never raises."""
+    import os
+    try:
+        root = get_user_projects_root(user_scope_id)
+        if root is None:
+            from vaf.core.platform import Platform
+            root = Platform.documents_dir() / "VAF_Projects"
+        parts = _relative_in(Path(os.path.realpath(path)), Path(os.path.realpath(root)))
+    except (OSError, ValueError, RuntimeError):
+        return False
+    if parts is None:
+        return False
+    # <chat>/attachments/...; without a scope also <uid8>/<chat>/attachments/...
+    depths = (1,) if user_scope_id else (1, 2)
+    return any(len(parts) > d + 1 and parts[d].casefold() == "attachments" for d in depths)
+
+
+def chat_attachment_workspace(path, session_id: Optional[str], *,
+                              user_scope_id: Optional[str]) -> Optional[Path]:
+    """Where the edit of a chat attachment lands: the workspace of the chat ``session_id``
+    when ``path`` is an attachment (`is_chat_attachment`), None for any other file and
+    without a chat. The caller checks first that ``session_id`` is the caller's chat.
+
+    An attachment is the file the agent was given as text when it arrived, so it is never
+    written: the agent's spreadsheet tool and the grid editor both put the edit into the
+    chat's own copy (`file_revision.workspace_copy_path`), and the text the agent holds
+    stays true.
+
+    NAMED BOUNDARY: not on the facade. An embedder decides its own output folders, and
+    `docs/EMBEDDING.md` tells it to write `WorkbookEdit.data` itself after containing the
+    path; this is VAF's own rule for its chats."""
+    if not str(session_id or "").strip() or not is_chat_attachment(
+            path, user_scope_id=user_scope_id):
+        return None
+    try:
+        return get_session_workspace_dir(session_id, create=True, user_scope_id=user_scope_id)
+    except (OSError, ValueError, RuntimeError):
+        return None
+
 def read_workspace_label(folder: Path) -> Optional[str]:
     """User-set display label from <folder>/.vaf_workspace.json, or None. Fully exception-guarded."""
     try:

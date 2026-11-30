@@ -19,6 +19,8 @@ revision it was edited from, and a file that is no longer at that revision is no
 - `edit_copy_path(path)`: `<name> (bearbeitet)<ext>`, the ONE copy a lossy editor save goes
   to instead of the original (the web server's office routes decide when; see
   `office_loss_report` there).
+- `workspace_copy_path(src, workspace)`: the same name in a chat's workspace, where the edit
+  of a file that is not the chat's own goes (a chat attachment, another folder's file).
 
 NAMED BOUNDARY: the lock is per process. Another process writing the same file (the agent's
 own `write_file` in a sub-agent, a program of the person's) is caught by the comparison, not
@@ -87,3 +89,11 @@ def edit_copy_path(path) -> Path:
     saved in place from then on and no second copy appears."""
     target = Path(path)
     return target.with_name(f"{target.stem}{EDIT_COPY_SUFFIX}{target.suffix}")
+
+
+def workspace_copy_path(src, workspace) -> Path:
+    """Where the edit of ``src`` goes when ``src`` is not the chat's own file (an
+    attachment, a file of another folder): `edit_copy_path`'s name, in ``workspace``. The
+    agent's spreadsheet tool and the grid editor both name it here, so either lane finds
+    the copy the other made instead of making a second one."""
+    return Path(workspace) / edit_copy_path(Path(src).name).name

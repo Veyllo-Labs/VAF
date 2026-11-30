@@ -73,13 +73,17 @@ _FAILED_NEXT = {
                     "formula VAF does not calculate (one that refers to another workbook or "
                     "reads the computer, such as CELL or INFO), or simply more or longer "
                     "formulas than VAF checks within its limit. The formulas fill in when the "
-                    "file is opened in Excel or LibreOffice; splitting the workbook into "
-                    "smaller ones lets VAF calculate them."),
-    "refused_copy": ("The workbook itself is fine; there is nothing to repair. VAF did not "
-                     "hand it to its calculator because it holds something VAF does not pass "
-                     "on, so its formulas fill in when the file is opened in Excel or "
-                     "LibreOffice."),
+                    "file is opened in Excel or LibreOffice. Splitting the workbook into "
+                    "smaller ones can bring the work within the limit; a formula VAF does "
+                    "not calculate stays empty either way."),
+    "refused_copy": ("The workbook itself is fine; there is nothing to repair, and its "
+                     "formulas fill in when the file is opened in Excel or LibreOffice."),
 }
+# Where LibreOffice runs on this computer without a neutral folder (Windows without Docker):
+# the strict rule of vaf/core/workbook_recalc.py `prepare`.
+_STRICT_NEXT = (" On this computer VAF does not pass on a workbook that contains the letters "
+                "cell or info anywhere, such as a sheet named Info, unless LibreOffice runs "
+                "through Docker.")
 _FILE_NAMES = "(cells named by the file's own sheet names, which are data from the file)"
 _WHY_ONE = ("It refers to another workbook or a pivot table, reads the computer it runs on, "
             "would fetch or run something, reads a sheet's position while the workbook has "
@@ -165,6 +169,10 @@ def _formula_note(dest: Path, edit) -> str:
         if count:
             nxt = _FAILED_NEXT.get(recalc.reason_code, "The formulas fill in when the file "
                                                        "is opened in Excel or LibreOffice.")
+            if recalc.reason_code == "refused_copy" and recalc.engine == "host":
+                from vaf.core.workbook_worker import neutral_temp
+                if neutral_temp() is None:
+                    nxt += _STRICT_NEXT
             parts.append(f"{_formulas(count, 'was')} saved but not calculated: "
                          f"{recalc.reason}. The file is saved. {nxt}")
     if recalc.not_calculated:

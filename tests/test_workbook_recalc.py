@@ -1714,10 +1714,11 @@ def test_run_soffice_without_env_gets_the_allowlist(tmp_path, monkeypatch):
     assert "OPENAI_API_KEY" not in got["env"] and "PATH" in got["env"]
 
 
-@pytest.mark.parametrize("reason", ["busy", "unreadable_file"])
+@pytest.mark.parametrize("reason", ["busy", "unreadable_file", "refused_copy"])
 def test_a_failure_before_the_scan_counts_nothing(reason):
-    """``busy`` and ``unreadable_file`` come before any formula is counted: a report with
-    counts for them is out of protocol. MUTATION: accept counts - red."""
+    """``busy``, ``unreadable_file`` and ``refused_copy`` come before any formula is
+    counted: a report with counts for them is out of protocol. MUTATION: accept counts -
+    red."""
     good = _report(state="failed", reason=reason, formulas=0, calculated=0, errors=[])
     assert workbook_recalc.report_ok(good)
     assert not workbook_recalc.report_ok(_report(state="failed", reason=reason, formulas=1,
@@ -2667,8 +2668,11 @@ def test_a_call_with_spaces_never_reads_the_machine(tmp_path, monkeypatch, path)
     value in the file shows the host; an independent formula is calculated. MUTATION: read
     only openpyxl's function tokens - red."""
     from openpyxl.workbook.defined_name import DefinedName
+    from vaf.core import workbook_worker
     if not _real_lane("host"):
         pytest.skip("no host lane here")
+    if workbook_worker.neutral_temp() is None:
+        pytest.skip("the strict host rule takes this workbook (Windows): tested on its own")
     monkeypatch.setenv("VAF_WORKBOOK_RECALC", "host")
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -2737,6 +2741,9 @@ def test_the_scratch_paths_name_no_account(tmp_path, monkeypatch):
     MUTATION: make the worker's folder in the default temporary folder - red; make the
     runner's folder there - red."""
     import tempfile
+    from vaf.core import workbook_worker
+    if workbook_worker.neutral_temp() is None:
+        pytest.skip("no neutral folder here (Windows): a named boundary, see neutral_temp")
     personal = tmp_path / "alice-account"
     (personal / "tmp").mkdir(parents=True)
     monkeypatch.setattr(tempfile, "tempdir", str(personal / "tmp"))
@@ -2754,22 +2761,85 @@ def test_the_scratch_paths_name_no_account(tmp_path, monkeypatch):
         assert "-env:UserInstallation=file://" in seen
 
 
-def test_the_neutral_folder():
-    """On POSIX the neutral folder is /tmp or /var/tmp, a directory others cannot clear; on
-    Windows there is none. MUTATION: give Windows the profile's temporary folder - red."""
-    from vaf.core import workbook_worker
-    import unittest.mock as mock
-    if os.name == "posix":
-        assert workbook_worker.neutral_temp() in ("/tmp", "/var/tmp")
-    with mock.patch.object(workbook_worker.os, "name", "nt"):
-        assert workbook_worker.neutral_temp() is None
+# The selector itself, as imported: a test elsewhere may replace it to stand in for a host
+# without a neutral folder.
+_NEUTRAL_TEMP = workbook_worker.neutral_temp
 
 
-def test_without_a_neutral_folder_the_host_lane_takes_no_cell_or_info(monkeypatch):
-    """Where LibreOffice's folder names the account (Windows), a workbook that mentions CELL
-    or INFO anywhere is not handed to the host lane (``refused_copy``); without such a
-    mention, or with a neutral folder, it is. MUTATION: drop that rule - red."""
+class _Stat:
+    def __init__(self, mode: int, uid: int = 0):
+        self.st_mode, self.st_uid = mode, uid
+
+
+@pytest.mark.parametrize("tmp,var,writable,expected", [
+    ((0o41777, 0), (0o41777, 0), True, "/tmp"),          # sticky, root's: the usual /tmp
+    ((0o40700, 1000), (0o41777, 0), True, "/tmp"),       # this account's own, no one else
+    ((0o40775, 0), (0o41777, 0), True, "/var/tmp"),      # group-writable, not sticky
+    ((0o40777, 0), (0o41777, 0), True, "/var/tmp"),      # world-writable, not sticky
+    ((0o40707, 0), (0o41777, 0), True, "/var/tmp"),      # others may write, its group not
+    ((0o41777, 4242), (0o41777, 0), True, "/var/tmp"),   # owned by another account
+    ((0o101777, 0), (0o41777, 0), True, "/var/tmp"),     # not a directory
+    ((0o41777, 0), (0o41777, 0), False, None),           # not writable here
+    (None, (0o41777, 0), True, "/var/tmp"),              # no /tmp
+    ((0o40777, 0), (0o40775, 0), True, None),            # neither qualifies
+])
+def test_the_neutral_folder_selector(monkeypatch, tmp, var, writable, expected):
+    """The neutral folder is /tmp, else /var/tmp: a directory, owned by root or this
+    account, sticky or written by no one but its owner, and writable here; None otherwise
+    (simulated file system, so the result is the same on every machine). MUTATION: drop any
+    one of those checks - red; drop the /var/tmp fallback - red."""
     from vaf.core import workbook_worker
+    stats = {"/tmp": tmp, "/var/tmp": var}
+    real_stat, real_access = os.stat, os.access
+
+    # os is one module for the whole process: only the two candidates are simulated.
+    def stat(path, *args, **kwargs):
+        if path not in stats:
+            return real_stat(path, *args, **kwargs)
+        if stats[path] is None:
+            raise FileNotFoundError(path)
+        return _Stat(*stats[path])
+
+    def access(path, mode, *args, **kwargs):
+        return writable if path in stats else real_access(path, mode, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(workbook_worker.os, "name", "posix")
+        patched.setattr(workbook_worker.os, "stat", stat)
+        patched.setattr(workbook_worker.os, "access", access)
+        patched.setattr(workbook_worker.os, "getuid", lambda: 1000, raising=False)
+        found = _NEUTRAL_TEMP()
+    assert found == expected
+
+
+def test_windows_has_no_neutral_folder(monkeypatch):
+    """On Windows there is none. MUTATION: give Windows a folder - red."""
+    from vaf.core import workbook_worker
+    monkeypatch.setattr(workbook_worker.os, "name", "nt")
+    assert _NEUTRAL_TEMP() is None
+
+
+@pytest.mark.parametrize("lane,neutral,strict", [("host", None, True), ("host", "/tmp", False),
+                                                 ("container", None, False)])
+def test_the_request_says_when_the_host_lane_is_strict(monkeypatch, lane, neutral, strict):
+    """The request decides the strict rule where the worker's folder is chosen: the host
+    lane without a neutral folder. MUTATION: decide it without the lane - red; without the
+    folder - red."""
+    from vaf.core import workbook_worker
+    monkeypatch.setattr(workbook_worker, "neutral_temp", lambda: neutral)
+    monkeypatch.setattr(workbook_recalc, "_discover", lambda mode: (lane, "/usr/bin/x"))
+    monkeypatch.setattr(workbook_recalc, "container_argv", lambda *a: ["docker"])
+    import vaf.core.workbook_pool as pool
+    monkeypatch.setattr(pool, "_settings", lambda: {"memory_mb": 512})
+    assert workbook_recalc.find_recalculator("auto")["strict"] is strict
+
+
+def test_a_strict_host_lane_takes_no_cell_or_info(monkeypatch):
+    """With the strict rule (Windows without Docker), a workbook that holds the letters cell
+    or info anywhere, in a cell or a defined name, is not handed over (``refused_copy``);
+    one that does not is, and without the rule both are. MUTATION: drop that rule - red;
+    drop it for names - red."""
+    from openpyxl.workbook.defined_name import DefinedName
     calc = fake_recalculator(monkeypatch)
 
     def book(text: str):
@@ -2778,17 +2848,15 @@ def test_without_a_neutral_folder_the_host_lane_takes_no_cell_or_info(monkeypatc
         wb.active["A2"] = "=1+1"
         return wb
 
-    monkeypatch.setattr(workbook_worker, "neutral_temp", lambda: None)
-    prepared, failed = workbook_recalc.prepared_for(dict(calc), book('="cells"&1'))
+    strict = {**calc, "strict": True}
+    prepared, failed = workbook_recalc.prepared_for(dict(strict), book('="cells"&1'))
     assert prepared is None and failed["reason"] == "refused_copy"
-    from openpyxl.workbook.defined_name import DefinedName
     named = book("=2+2")
     named.defined_names["n"] = DefinedName("n", attr_text='"info"')
-    prepared, failed = workbook_recalc.prepared_for(dict(calc), named)
+    prepared, failed = workbook_recalc.prepared_for(dict(strict), named)
     assert prepared is None and failed["reason"] == "refused_copy"
-    prepared, same = workbook_recalc.prepared_for(dict(calc), book("=2+2"))
-    assert prepared is not None and same == calc
-    monkeypatch.setattr(workbook_worker, "neutral_temp", lambda: "/tmp")
+    prepared, same = workbook_recalc.prepared_for(dict(strict), book("=2+2"))
+    assert prepared is not None and same == strict
     prepared, same = workbook_recalc.prepared_for(dict(calc), book('="cells"&1'))
     assert prepared is not None
 
@@ -3129,3 +3197,54 @@ def test_a_table_with_a_value_filter_is_calculated(monkeypatch):
     out, report = _local(data, workbook_recalc.find_recalculator(), max_bytes=10 << 20,
                          max_unpacked_bytes=128 << 20, max_cells=500_000)
     assert report["state"] == "calculated" and _values(out)["D1"] == 42
+
+
+# ---- pins for the clear, the clock's minimum and a few readers ---------------------------------
+
+def test_a_large_clear_is_charged(monkeypatch):
+    """A refused array formula whose range is larger than the sheet's stored cells is
+    cleared by walking those cells, and the walk is charged: 300 of them over a sheet of
+    2,000 cells pass a bound of 400,000 (charging nothing for them would leave the walk
+    unbounded and unclocked). MUTATION: walk uncharged - red."""
+    from openpyxl.worksheet.formula import ArrayFormula
+    monkeypatch.setattr(workbook_recalc, "DEPENDENCY_WORK", 400_000)
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    for row in range(1, 2_001):
+        ws.cell(row, 1, row)
+    for row in range(1, 301):
+        ws.cell(row, 2).value = ArrayFormula(f"B{row}:Z{row + 5_000}", '=CELL("row")')
+    with pytest.raises(workbook_recalc._NoPass, match="too_complex"):
+        workbook_recalc.prepare(wb)
+
+
+def test_the_clock_keeps_the_child_minimum(monkeypatch):
+    """12 s left with a 10 s reserve: the preparation still stops, since the child would get
+    less than its 3 s minimum. MUTATION: leave the minimum out - red."""
+    calc = fake_recalculator(monkeypatch, reserve_s=10)
+    wb = openpyxl.load_workbook(io.BytesIO(_two_cells()))
+    prepared, failed = workbook_recalc.prepared_for(dict(calc), wb, time.monotonic() + 12)
+    assert prepared is None and failed["reason"] == "no_time"
+
+
+def test_a_closing_bracket_after_spaces_is_no_call():
+    """``(B1 )+0``: white space before a closing bracket is no call, so B1 is read.
+    MUTATION: take any bracket after white space as a call - red."""
+    assert workbook_recalc.references("(B1 )+0", 0, {"s": 0}) == [(0, 2, 1, 2, 1)]
+
+
+def test_the_strict_rule_reads_the_upper_case_too():
+    """``ıNFO`` holds no ``info`` until upper-cased. MUTATION: check the case-folded text
+    only - red."""
+    assert workbook_recalc._mentions_host('="ıNFO"')
+    assert not workbook_recalc._mentions_host("=A1+1")
+
+
+def test_a_template_is_sent_as_a_workbook():
+    """A model read from a template (``.xltx``) is saved as an ordinary workbook, whose main
+    part type the allowlist knows. MUTATION: keep the template type - red."""
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = "=1+1"
+    wb.template = True
+    with zipfile.ZipFile(io.BytesIO(workbook_recalc.prepare(wb).copy)) as zf:
+        assert b"sheet.main+xml" in zf.read("[Content_Types].xml")

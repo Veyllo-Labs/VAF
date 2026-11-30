@@ -24,7 +24,7 @@ its save fill those values:
    for what is not. LibreOffice's folder lies where its path names no account
    (`workbook_worker.neutral_temp`), so a ``CELL("filename")`` the judge missed would show
    no personal path; where there is no such folder (Windows) the host lane takes no
-   workbook that mentions CELL or INFO at all.
+   workbook that contains the letters cell or info anywhere.
 2. **Judged on that model.** A formula that refers to another workbook, a pivot table
    (``GETPIVOTDATA``), reads the machine it runs on (``CELL``, ``INFO``), or would fetch or
    run something (`workbook_edit.REFUSED_FUNCTIONS`) is not calculated here: it is cleared
@@ -177,7 +177,7 @@ REASONS = {
     "too_complex": ("the formulas were too many or too long for VAF to check within its "
                     "limit which of them it may calculate"),
     "refused_copy": ("the calculator was not given this workbook, because it holds something "
-                     "VAF does not hand to the calculator; the workbook itself is fine"),
+                     "VAF does not hand to the calculator"),
 }
 RECALC_REASON_CODES = tuple(REASONS)
 _UNAVAILABLE = {"auto": "unavailable", "container": "no_container", "host": "no_soffice"}
@@ -371,8 +371,10 @@ def find_recalculator(mode: Optional[str] = None) -> Optional[dict]:
     """The calculator a recalculation runs with, as the worker takes it: ``lane``
     (``container`` or ``host``), ``argv`` (the program and its fixed arguments), ``env``,
     ``name`` (the container's, "" on the host), ``max_s`` and ``reserve_s`` (the child's
-    longest time, and what the request keeps after it); None when ``mode`` (the
-    setting by default) is ``off`` or no calculator is present."""
+    longest time, and what the request keeps after it), ``strict`` (the host lane where
+    `workbook_worker.neutral_temp` finds no neutral folder, which is where this process
+    makes the worker's: `prepare` then takes no workbook holding the letters cell or info);
+    None when ``mode`` (the setting by default) is ``off`` or no calculator is present."""
     import secrets
     mode = recalc_setting() if mode is None else mode
     if mode == "off":
@@ -387,8 +389,10 @@ def find_recalculator(mode: Optional[str] = None) -> Optional[dict]:
         argv = container_argv(program, name, _settings()["memory_mb"])
     else:
         name, argv = "", [program]
+    from vaf.core.workbook_worker import neutral_temp
     return {"lane": lane, "argv": argv, "env": _child_env(lane), "name": name,
-            "max_s": RECALC_MAX_S, "reserve_s": RECALC_RESERVE_S}
+            "max_s": RECALC_MAX_S, "reserve_s": RECALC_RESERVE_S,
+            "strict": lane == "host" and neutral_temp() is None}
 
 
 def recalc_request(recalculate: bool = True) -> dict:
@@ -714,7 +718,7 @@ def report_ok(report) -> bool:
         return engine != "" and reason == "" and report["formulas"] == 0
     # failed: nothing was written, so nothing calculated and no error listed; a failure
     # before the scan (busy, an unreadable part) counted nothing at all.
-    if reason in ("busy", "unreadable_file") and report["formulas"] != 0:
+    if reason in ("busy", "unreadable_file", "refused_copy") and report["formulas"] != 0:
         return False
     return (engine != "" and reason not in ("", "off", "skipped", *_UNAVAILABLE.values())
             and report["calculated"] == 0 and not errors and report["errors_more"] == 0)
@@ -1496,7 +1500,8 @@ def prepare(wb, end: Optional[float] = None, strict: bool = False) -> _Prepared:
     ``end`` is when the work must stop (a monotonic time, None: no limit); the work is
     counted (`_Work`). ``strict``: LibreOffice's scratch folder names this account
     (`workbook_worker.neutral_temp` found no neutral folder, on Windows), so a workbook in
-    which any formula or name mentions ``CELL`` or ``INFO`` at all is not sent. Raises
+    which any formula or name contains the letters ``cell`` or ``info`` anywhere is not
+    sent. Raises
     `_NoPass` (``too_complex``, ``no_time``, ``refused_copy``). Without a formula in the
     model nothing is saved (an empty copy).
     The workbook is changed in place and is not saved anywhere else."""
@@ -1644,8 +1649,8 @@ def prepared_for(recalculator: dict, workbook, deadline: Optional[float] = None)
     with its reason, so the pass writes no value and an edit stands."""
     if "lane" not in recalculator:
         return None, recalculator
-    from vaf.core.workbook_worker import neutral_temp
-    strict = recalculator["lane"] == "host" and neutral_temp() is None
+    # Decided where the request was made (`find_recalculator`), with the worker's folder.
+    strict = bool(recalculator.get("strict"))
     try:
         return prepare(workbook, _work_end(recalculator, deadline), strict), recalculator
     except MemoryError:

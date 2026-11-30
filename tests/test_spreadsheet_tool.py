@@ -385,7 +385,7 @@ def _edit(state, formula_count=3, **fields):
                                       formula_count=formula_count, recalc=recalc)
 
 
-def test_formula_note_renders_every_state():
+def test_formula_note_renders_every_state(monkeypatch):
     """One sentence per state, in the model's terms: the values and the errors with their
     cells (this call's first, sheet names quoted as Excel quotes them), why formulas stay
     empty, nothing for a workbook without formulas. MUTATION: say "calculated" for an
@@ -439,8 +439,19 @@ def test_formula_note_renders_every_state():
     # A copy VAF did not hand over says the workbook is fine, never that it is unreadable.
     refused = _formula_note(Path("x.xlsx"), _edit("failed", formula_count=4,
                                                   reason_code="refused_copy"))
-    assert "the workbook itself is fine" in refused and "nothing to repair" in refused
+    assert "The workbook itself is fine" in refused and "nothing to repair" in refused
     assert "could not be read" not in refused and "opened in Excel" in refused
+    assert refused.count("fine") == 1 and "letters cell or info" not in refused
+    # Where the host lane has no neutral folder (Windows without Docker), the answer says
+    # which workbooks VAF does not pass on.
+    from vaf.core import workbook_worker
+    from vaf.core.workbook_recalc import REASONS, WorkbookRecalc
+    monkeypatch.setattr(workbook_worker, "neutral_temp", lambda: None)
+    windows = _formula_note(Path("x.xlsx"), workbook_edit.WorkbookEdit(
+        data=b"", source_revision=None, source_format="xlsx", formula_count=4,
+        recalc=WorkbookRecalc(state="failed", engine="host", reason_code="refused_copy",
+                              reason=REASONS["refused_copy"])))
+    assert "contains the letters cell or info anywhere, such as a sheet named Info" in windows
     # The work bound may have no refused formula behind it: the answer says "may".
     bound = _formula_note(Path("x.xlsx"), _edit("failed", formula_count=4,
                                                 reason_code="too_complex"))

@@ -1708,7 +1708,8 @@ both (`off`).
   path names no account** (`workbook_worker.neutral_temp`): LibreOffice opens the copy
   there, and `CELL("filename")` would show that path, so the worker's own folder (which
   holds the runner's) and the runner's folder outside a worker are made in `/tmp`, else
-  `/var/tmp` (owner-only, in a directory others cannot clear), never under the
+  `/var/tmp` (owner-only, in a directory owned by root or this account that no one else
+  can write, or that is sticky so no one else can rename what is not theirs), never under the
   account's temporary folder or home: `/tmp/vaf-workbook-<random>/vaf-soffice-<random>`
   in the worker, `/tmp/vaf-soffice-<random>` outside it (measured). What else `CELL` and
   `INFO` would show, measured on Linux with the judge bypassed: `INFO("system")` `LINUX`,
@@ -1720,7 +1721,9 @@ both (`off`).
   lets every user create files in a folder made there and `C:\ProgramData` lets every
   user read them; reasoned from those lists, not measured on Windows), so the path keeps
   the account name, and the host lane there refuses any workbook in which a formula or a
-  defined name mentions `CELL` or `INFO` at all (`refused_copy`), whatever the judge says.
+  defined name contains the letters `cell` or `info` anywhere, in any case (`refused_copy`),
+  whatever the judge says. The Windows host lane decides this where the request is made
+  (`find_recalculator`, its `strict` field), where the worker's folder is chosen too.
   The document preview's DOCX fallback on Windows has no such rule: a Word field that
   shows the file name would show that path in the preview, to the person who uploaded the
   document. Outside a
@@ -1849,6 +1852,23 @@ LibreOffice's. A file given to `recalculate_workbook` keeps its own calculation 
 - On Windows outside the workbook worker LibreOffice is never started (`not_started`) when
   no kill-on-close job could be made for it; the moment between its start and the
   assignment to the job stays a named boundary.
+- The Windows host rule is a test for letters, not for functions: a workbook with a sheet
+  named Info, a text such as "cancelled", or a header "Cells" holds them and is not
+  calculated there (`refused_copy`, the file saved, no wrong value); with Docker, or on
+  Linux and macOS, it is.
+- A defined name called `Info` or `Cell` is read as the function of that name on every
+  platform and refused, since the judge does not know the workbook's own names: its
+  readers get no value, never a wrong one.
+- LibreOffice reads a name, spaces and a bracket as a call where Excel reads an
+  intersection: `=A1 (A1)` gives `#VALUE!` there, where Excel gives A1's value (measured on
+  19 such forms, none ever gave the operand's value). The judge takes such a form as a call
+  as LibreOffice does; the error value is written and listed with the errors. No ordinary
+  workbook is shaped like this.
+- The neutral folder for LibreOffice is `/tmp` or `/var/tmp` only when it is a directory
+  owned by root or this account, sticky or written by no one but its owner, and writable
+  here; a `/tmp` set up otherwise (group-writable without the sticky bit, owned by another
+  account) is passed over, and with neither the folder lies in this account's temporary
+  folder, whose path may name the account (the strict rule then holds on the host lane).
 - The reasons a formula is not calculated are not split per cell: the causes (another
   workbook or a pivot table, the machine, fetch or run, a sheet's position beside a chart
   sheet, a cell stored in a way VAF reads differently, a dependent, a defined name or a

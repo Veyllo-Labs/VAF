@@ -111,24 +111,31 @@ def neutral_temp() -> Optional[str]:
     """A folder whose path names no account, for the worker's own folder and LibreOffice's
     scratch in it: LibreOffice opens the workbook copy there, its profile and its temporary
     files are there, and ``CELL("filename")`` would show that path. On POSIX ``/tmp``, else
-    ``/var/tmp``: a real directory this account can write, in which others cannot remove
-    what is not theirs (sticky) or cannot write at all; the folder made in it is owner-only
-    (``mkdtemp``). None when there is none, and on Windows: the private temporary folder
+    ``/var/tmp``: a real directory owned by root or this account that this account can
+    write, in which others cannot remove what is not theirs (sticky) or cannot write at all
+    (neither its group nor anyone else); the folder made in it is owner-only (``mkdtemp``).
+    None when there is none, and on Windows: the private temporary folder
     lies under the account's profile (``C:\\Users\\<name>\\AppData\\Local\\Temp``), and
     the folders without a name in their path either let every user create files in a
     folder made there (``C:\\Windows\\Temp``) or read them (``C:\\ProgramData``) by their
     default access lists. NAMED BOUNDARY: there the path keeps the account name, and the
-    host lane refuses a workbook that mentions ``CELL`` or ``INFO`` at all (`prepare`)."""
+    host lane refuses a workbook that contains the letters ``cell`` or ``info`` anywhere
+    (`prepare`)."""
     if os.name != "posix":
         return None
     import stat
     for base in ("/tmp", "/var/tmp"):
         try:
-            mode = os.stat(base).st_mode
+            found = os.stat(base)
         except OSError:
             continue
-        if stat.S_ISDIR(mode) and (mode & stat.S_ISVTX or not mode & stat.S_IWOTH) \
-                and os.access(base, os.W_OK | os.X_OK):
+        mode = found.st_mode
+        if not stat.S_ISDIR(mode) or found.st_uid not in (0, os.getuid()):
+            continue
+        # Without the sticky bit, whoever may write the folder may rename what we make in it.
+        if not mode & stat.S_ISVTX and mode & (stat.S_IWGRP | stat.S_IWOTH):
+            continue
+        if os.access(base, os.W_OK | os.X_OK):
             return base
     return None
 

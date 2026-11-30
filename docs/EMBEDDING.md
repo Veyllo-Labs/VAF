@@ -1221,7 +1221,8 @@ spaces and a bracket is a call too (`CELL ("filename")`), measured against Libre
 440 shapes. Behind that judge a second layer: LibreOffice's folder, which `CELL("filename")`
 would show, has a path that names no account (`/tmp/vaf-workbook-<random>/...` on Linux and
 macOS). On Windows no such private folder exists, so there the host lane refuses any
-workbook that mentions `CELL` or `INFO` at all (`refused_copy`). The values come back into the person's own
+workbook that contains the letters `cell` or `info` anywhere, a sheet named Info included
+(`refused_copy`). The values come back into the person's own
 bytes, matched by sheet and cell: a cell gets one only when the formula LibreOffice
 calculated there is the formula the file holds, and a cell the file and the copy read
 differently, with every formula that may depend on it, gets none. The work before

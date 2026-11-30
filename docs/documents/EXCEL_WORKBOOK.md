@@ -1854,11 +1854,13 @@ LibreOffice's. A file given to `recalculate_workbook` keeps its own calculation 
   no kill-on-close job could be made for it; the moment between its start and the
   assignment to the job stays a named boundary.
 - The strict host rule (Windows, or wherever no private temporary folder is available) is
-  a test for letters in formulas and defined names, not for functions: `=Info!A1` (a
-  reference to a sheet named Info), `=LEN("cancelled")` or a name holding "Cells" holds
-  them, and the workbook is not calculated there (`refused_copy`, the file saved, no wrong
-  value). A sheet's name, a text cell or a header alone does not count; with Docker, or
-  with a neutral folder, the workbook is calculated.
+  a test for letters in formulas and in the definitions of defined names (the text a name
+  stands for, not the name itself), not for functions: `=Info!A1` (a reference to a sheet
+  named Info), `=LEN("cancelled")` or a name defined as `="Cells"` holds them, and the
+  workbook is not calculated there (`refused_copy`, the file saved, no wrong value). A
+  sheet's name, a text cell or a header alone does not count. With Docker, or with a
+  neutral folder, the letter test does not apply; the rules for every lane still do, so a
+  formula that calls `CELL` or `INFO` is left for Excel there as well.
 - A defined name called `Info` or `Cell` is read as the function of that name on every
   platform and refused, since the judge does not know the workbook's own names: its
   readers get no value, never a wrong one.

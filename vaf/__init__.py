@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from .core.workbook_edit import WorkbookEdit, WorkbookOperationError, edit_workbook
     from .core.workbook_model import WorkbookModel, read_workbook, workbook_text
     from .core.workbook_pool import ReaderUnavailable, WorkbookStream
-    from .core.workbook_recalc import WorkbookRecalc, recalculate_workbook
+    from .core.workbook_recalc import RECALC_REASON_CODES, WorkbookRecalc, recalculate_workbook
     from .core.tool_dispatch import (ToolCallHooks, ToolCallOutcome, ToolCaller, ToolRequest,
                                      advise_tools,
                                      set_account_allowlist_resolver,
@@ -46,7 +46,7 @@ if TYPE_CHECKING:
     from .tools.filesystem import jail_allows, user_jail
 
 __all__ = ["__version__", "Agent", "AuditFinding", "AuditReport", "BOOKKEEPING_KINDS", "BaseTool",
-           "CoreAgent",
+           "CoreAgent", "RECALC_REASON_CODES",
            "EgressPolicy", "EgressRefused", "EnvironmentManager",
            "NON_CONVERSATION_KINDS", "OfficeFileUnreadable",
            "PathEscape", "QueueBusy", "RateWindow", "ReaderUnavailable", "RemoteRefused",
@@ -404,7 +404,8 @@ def __getattr__(name):
                 "record_threat": record_threat}[name]
     if name in ("OfficeFileUnreadable", "ReaderUnavailable", "WorkbookEdit", "WorkbookModel",
                 "WorkbookOperationError", "WorkbookRecalc", "WorkbookStream", "edit_workbook",
-                "open_workbook", "read_workbook", "recalculate_workbook", "workbook_text"):
+                "open_workbook", "read_workbook", "recalculate_workbook", "workbook_text",
+                "RECALC_REASON_CODES"):
         # Excel workbooks: one capped opener and the model of what a sheet shows. Exported
         # because FOUR in-tree readers (the file reader, the librarian, the editor's HTML
         # view and its loss report) each hand-rolled an openpyxl load with no cap, and a
@@ -435,15 +436,18 @@ def __getattr__(name):
             return {"WorkbookEdit": WorkbookEdit,
                     "WorkbookOperationError": WorkbookOperationError,
                     "edit_workbook": edit_workbook}[name]
-        if name in ("WorkbookRecalc", "recalculate_workbook"):
+        if name in ("RECALC_REASON_CODES", "WorkbookRecalc", "recalculate_workbook"):
             # The values of a workbook's formulas after a save: every openpyxl save empties
             # every formula, so every lane that saves one (the agent's tool and the grid
             # editor through edit_workbook, which runs the same body; an embedder's own
             # save of open_workbook(mode="edit")) shows empty cells to any reader that does
             # not calculate. LibreOffice computes in a throwaway container or a local
             # install, and only the values are written into the file's own bytes.
-            from .core.workbook_recalc import WorkbookRecalc, recalculate_workbook
-            return {"WorkbookRecalc": WorkbookRecalc,
+            # RECALC_REASON_CODES: every reason code a WorkbookRecalc can carry, for a caller
+            # that words the reason in its own language.
+            from .core.workbook_recalc import (RECALC_REASON_CODES, WorkbookRecalc,
+                                               recalculate_workbook)
+            return {"RECALC_REASON_CODES": RECALC_REASON_CODES, "WorkbookRecalc": WorkbookRecalc,
                     "recalculate_workbook": recalculate_workbook}[name]
         if name == "workbook_text":
             # A workbook as framed, budgeted text for a model: both in-tree readers (the file

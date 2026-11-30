@@ -51,7 +51,7 @@ def test_facade_exports_exactly_the_documented_surface():
         "Agent", "AuditFinding", "AuditReport", "BOOKKEEPING_KINDS", "BaseTool", "CoreAgent",
         "EgressPolicy",
         "EgressRefused", "EnvironmentManager", "NON_CONVERSATION_KINDS",
-        "OfficeFileUnreadable", "PathEscape", "QueueBusy", "RateWindow", "ReaderUnavailable", "RemoteRefused", "RemoteRoom",
+        "OfficeFileUnreadable", "PathEscape", "QueueBusy", "RECALC_REASON_CODES", "RateWindow", "ReaderUnavailable", "RemoteRefused", "RemoteRoom",
         "ResourceQueue",
         "Room", "RoomError", "RoomTriggerWatch", "SOUL_CONTINUITY_ADDENDUM", "StoreError",
         "ToolCallHooks", "ToolCallOutcome", "ToolCaller", "ToolRequest", "TurnOutcome",

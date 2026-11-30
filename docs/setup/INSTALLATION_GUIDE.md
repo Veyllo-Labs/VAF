@@ -246,6 +246,26 @@ After 2FA you land in the web UI, logged in, with your agent live. For a screen-
 
 > In **Server** mode (Linux) there is no window opened for you: open the LAN HTTPS URL shown by the installer or by `vaf status`. The certificate comes from VAF's own authority: install it on the device once (`vaf server ca` prints its fingerprint to compare) instead of accepting the warning ([NETWORK_FEATURES.md](NETWORK_FEATURES.md#eliminating-browser-warnings)).
 
+### Optional: numbers in edited spreadsheets (LibreOffice)
+
+When the agent edits an Excel workbook, VAF recalculates its formulas so totals show in the
+viewer and in the downloaded file. It uses LibreOffice for that, found in one of two places:
+
+- **The Docker services** (the Full profile and any install with Docker): the document
+  service's image already carries LibreOffice, and VAF runs it in a throwaway container
+  with no network. Nothing to install.
+- **LibreOffice installed on the computer**, when Docker is not there: a default install is
+  found on Linux (`soffice` on PATH, from your package manager), on macOS
+  (`/Applications/LibreOffice.app`) and on Windows (`C:\Program Files\LibreOffice`).
+  There is no setting for another folder; put its `soffice` on PATH instead. This lane runs
+  LibreOffice as a local process with the account VAF runs as, not in a sandbox.
+
+With neither, edited workbooks still save; their formulas stay empty until the file is
+opened in Excel or LibreOffice, and the agent tells you why. The admin setting
+`workbook_recalc` chooses the lane or switches it off
+([CONFIG_SCHEMA.md](CONFIG_SCHEMA.md)). The Windows and macOS lanes are not yet measured on
+those systems.
+
 ---
 
 ## Everyday commands

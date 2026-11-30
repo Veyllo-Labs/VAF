@@ -28,6 +28,7 @@ EXPORTED = [
     "OfficeFileUnreadable",
     "PathEscape",
     "QueueBusy",
+    "RECALC_REASON_CODES",
     "RateWindow",
     "ReaderUnavailable",
     "RemoteRefused",

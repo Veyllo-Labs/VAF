@@ -264,15 +264,14 @@ def test_fuzz_the_write_in():
 
 
 def test_fuzz_a_broken_part_is_only_unreadable():
-    """A part cut anywhere is refused as unreadable, never with another error."""
+    """A part cut anywhere (its root then never closes) is refused as unreadable, never
+    accepted and never with another error. MUTATION: swallow the parse error - red."""
     rng = random.Random(517_002)
     for _ in range(_draws(300)):
         xml, _record = _sheet(rng, rng.choice(["", "x"]), False)
         cut = xml[:rng.randint(0, len(xml) - 1)]
-        try:
+        with pytest.raises(OfficeFileUnreadable):
             _Scan(cut, lambda cell: None).run()
-        except OfficeFileUnreadable:
-            continue
 
 
 # ---- the classifiers ----------------------------------------------------------------------------
@@ -282,12 +281,13 @@ _OUTSIDE = [  # (text, not calculated here, holds #REF!)
     ('GETPIVOTDATA("Sales",$A$4)', True, False), ('getpivotdata("x",A1)', True, False),
     ('WEBSERVICE("http://x")', True, False), ('_xlfn.WEBSERVICE("http://x")', True, False),
     ('_xlfn._xlfn.webservice("u")', True, False), ("RTD(\"a\",,\"b\")", True, False),
+    ('CELL("filename")', True, False), ('_xlfn.INFO("osversion")', True, False),
     ("#REF!", False, True), ("S!#REF!", False, True), ("'My S'!#REF!", False, True),
     ("Table1[Col]", False, False), ("T[[#This Row],[A]]", False, False),
 ]
 _BENIGN = ["A1", "1", "SUM(A1:A3)", "B$2", "'Sheet 2'!C3", "TRUE", "IMCOS(1)", "CALLOUT"]
 _LITERAL = ["[1]Sheet1!A1", "GETPIVOTDATA(", "WEBSERVICE(", "#REF!", "S!#REF!", "|", "x",
-            "a[b]c", "RTD(", ""]
+            "a[b]c", "RTD(", "CELL(", "INFO(", ""]
 
 
 def _formula(rng):

@@ -399,24 +399,46 @@ def test_formula_note_renders_every_state():
         "calculated", formulas=4, calculated=4,
         errors=[FormulaError("Calc", "A2", "#DIV/0!", True),
                 FormulaError("My Sheet", "B4", "#REF!", False)]))
-    assert mixed.startswith("Formulas: 4 calculated with LibreOffice; 2 show an error: "
-                            "Calc!A2 #DIV/0! (written in this call), 'My Sheet'!B4 #REF!. "
-                            "Fix the ones written in this call; the others come from the "
-                            "file. The values are LibreOffice's;")
+    assert mixed.startswith(
+        "Formulas: 4 calculated with LibreOffice; 2 show an error (cells named by the file's "
+        "own sheet names, which are data from the file): Calc!A2 #DIV/0! (written in this "
+        "call), 'My Sheet'!B4 #REF!. An error flows into every formula that uses its cell, "
+        "so fix the cell where it starts first, then check the rest. Fix the ones written in "
+        "this call; the others come from the file. (#DIV/0! is usually a division by zero or "
+        "by an empty cell; #REF! is usually a reference to a cell or sheet that no longer "
+        "exists.) The values are LibreOffice's;")
     theirs = _formula_note(Path("x.xlsx"), _edit(
         "calculated", formulas=1, calculated=1,
         errors=[FormulaError("S", "A1", "#NAME?", False)]))
-    assert "1 shows an error: S!A1 #NAME?. They come from the file, not from this call." \
-        in theirs
+    assert ("1 shows an error (cells named by the file's own sheet names, which are data "
+            "from the file): S!A1 #NAME?.") in theirs
+    assert "They come from the file, not from this call." in theirs
     assert _formula_note(Path("x.xlsx"), _edit("unavailable")).startswith(
         "3 formulas were saved but not calculated: no calculator is available here")
     assert _formula_note(Path("x.xlsx"), _edit("off", formula_count=1)).startswith(
         "1 formula was saved but not calculated: calculation is switched off")
     assert _formula_note(Path("x.xlsx"), _edit("unavailable", formula_count=0)) == ""
+    # The reason names the setting's own lane.
+    assert "no LibreOffice is installed on this computer (setting workbook_recalc is host)" \
+        in _formula_note(Path("x.xlsx"), _edit("unavailable", reason_code="no_soffice"))
     failed = _formula_note(Path("x.xlsx"), _edit("failed", formulas=2, pending=2,
                                                  reason_code="timeout"))
     assert failed == ("2 formulas were saved but not calculated: calculating took too long. "
-                      "The file is saved.")
+                      "The file is saved. The workbook is large for the calculator here; the "
+                      "formulas fill in when the file is opened in Excel or LibreOffice.")
+    # A failure before the scan counted nothing: every formula of the save is named.
+    for code in ("unreadable_file", "busy"):
+        note = _formula_note(Path("x.xlsx"), _edit("failed", formula_count=4, reason_code=code))
+        assert note.startswith("4 formulas were saved but not calculated: "), (code, note)
+    assert "Try again in a moment" in _formula_note(
+        Path("x.xlsx"), _edit("failed", formula_count=4, reason_code="busy"))
+    # Nothing calculated but one formula left out: no "0 calculated", and the singular.
+    only = _formula_note(Path("x.xlsx"), _edit("calculated", formulas=1, not_calculated=1,
+                                               not_calculated_refs=["S!A1"]))
+    assert only.startswith("1 formula is not calculated here (cells named by the file's own "
+                           "sheet names, which are data from the file): S!A1. It refers to "
+                           "another workbook"), only
+    assert "0 calculated" not in only and "LibreOffice's" not in only
     assert _formula_note(Path("x.xlsx"), _edit("no_formulas", formula_count=0)) == ""
     assert _formula_note(Path("x.xlsx"), _edit("skipped", reason_code="skipped")) == ""
 

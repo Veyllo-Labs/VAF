@@ -100,8 +100,9 @@ from typing import Callable, Optional
 
 from vaf.core import memory_admission
 from vaf.core.office_package import OfficeFileUnreadable
-from vaf.core.workbook_worker import (FRAME_MAX, IDLE_EXIT, MODEL_FRAME_MAX, ROWS_PER_FRAME,
-                                      ProtocolError, ReaderGone, decode_value, parse_message,
+from vaf.core.workbook_worker import (_ENV_KEYS, FRAME_MAX, IDLE_EXIT,  # noqa: F401
+                                      MODEL_FRAME_MAX, ROWS_PER_FRAME, ProtocolError,
+                                      ReaderGone, allowlist_env, decode_value, parse_message,
                                       read_frame, write_frame)
 
 __all__ = ["DEFAULT_MIN_FREE_MB", "DEFAULT_WORKERS", "DEFAULT_WORKER_MEMORY_MB",
@@ -138,7 +139,6 @@ STREAM_CPU_FACTOR = 4
 # How the memory limit is held; None chooses by platform. The tests force a branch.
 _GUARD: Optional[str] = None
 
-_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TEMP", "TMP")
 _BOOT = ("import sys, json\n"
          "stream = sys.stdin.buffer\n"
          "size = int.from_bytes(stream.read(4), 'big')\n"
@@ -255,18 +255,12 @@ def _guard() -> str:
 
 
 def _worker_env() -> dict:
-    """What the worker inherits of this environment: the allowlist, no secret. Windows
-    needs SystemRoot (the CryptoAPI and Winsock), SystemDrive, WINDIR and PATHEXT to start
-    an interpreter at all. openpyxl's two parser switches are set to the state this
-    process's openpyxl runs in, which it read from the environment when it was imported:
-    the variables may have changed since, and the handshake refuses a worker on another
-    parser."""
+    """What the worker inherits of this environment: the allowlist. openpyxl's two parser
+    switches are set to the state this process's openpyxl runs in, which it read from the
+    environment when it was imported: the variables may have changed since, and the
+    handshake refuses a worker on another parser."""
     import openpyxl.xml
-    env = {key: os.environ[key] for key in _ENV_KEYS if key in os.environ}
-    for keep in ("SYSTEMROOT", "SystemRoot", "SYSTEMDRIVE", "SystemDrive", "WINDIR",
-                 "PATHEXT"):
-        if keep in os.environ:
-            env[keep] = os.environ[keep]
+    env = allowlist_env()
     env["OPENPYXL_LXML"] = "True" if openpyxl.xml.LXML else "False"
     env["OPENPYXL_DEFUSEDXML"] = "True" if openpyxl.xml.DEFUSEDXML else "False"
     return env
@@ -705,18 +699,17 @@ def _one_request(op: str, source, request: dict, frame_limit: int,
     else). The worker's ``no_sheet`` answer raises KeyError. ``after(worker, accepted)``, when
     given, runs before the worker ends and reads what follows the answer (`raw_frame`); its
     result is returned instead. ``unanswered()``, when given, runs once the worker has ended
-    without answering (killed for its time or memory, stopped, out of protocol)."""
+    without answering this request (killed for its time or memory, stopped, out of
+    protocol); a refusal is an answer."""
     lease = _queue().lease(queue_key, deadline_s=WORKBOOK_WAIT_S)
     try:
         settings = _admitted(lease)
         data = _package(source)
         worker = _start(settings, settings["timeout_s"])
-        answered = False
         try:
             answer = worker.ask(_header(op, settings, data, settings["timeout_s"],
                                         request=request, max_unpacked_bytes=max_unpacked_bytes,
                                         max_cells=max_cells), data, frame_limit)
-            answered = True
             if set(answer) == {"error", "message"} and answer["error"] == "no_sheet":
                 text = answer["message"]
                 raise KeyError(text if _printable(text) else "no such sheet in this workbook")
@@ -724,7 +717,9 @@ def _one_request(op: str, source, request: dict, frame_limit: int,
             return accepted if after is None else after(worker, accepted)
         finally:
             worker.end(grace_s=2.0)
-            if not answered and unanswered is not None:
+            # Any answer, a refusal included, came after the worker's own work ended (a
+            # recalculation's child is waited for or ended before the worker answers).
+            if worker._answered_at is None and unanswered is not None:
                 unanswered()
     finally:
         lease.release()

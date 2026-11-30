@@ -516,6 +516,10 @@ def _mentions_environ(node) -> bool:
 # test_named_environment_helpers_carry_the_environment holds each one to it.
 _CARRIES_ENVIRON = {"child_env",       # vaf/core/node_runtime.py
                     "gpu_child_env"}   # vaf/core/gpu_detection.py
+# Helpers that return an allowlist, not the whole environment, but one that always keeps the
+# keys Windows needs to start a process; test_named_allowlist_helpers_keep_windows_keys holds
+# each one to it.
+_KEEPS_WINDOWS_KEYS = {"allowlist_env"}   # vaf/core/workbook_worker.py
 
 
 def _inherits_environ(region) -> bool:
@@ -637,6 +641,10 @@ def _posix_only_envs(source: str):
             continue
         names = {n.value.upper() for n in ast.walk(region)
                  if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+        if any(isinstance(n, ast.Call) and (n.func.attr if isinstance(n.func, ast.Attribute)
+                                            else getattr(n.func, "id", ""))
+               in _KEEPS_WINDOWS_KEYS for n in ast.walk(region)):
+            names.add(_WINDOWS_CRITICAL)
         if _WINDOWS_CRITICAL not in names:
             yield node.lineno, "no SystemRoot: Windows cannot start the interpreter"
         elif "HOME" in names and "USERPROFILE" not in names:
@@ -681,6 +689,20 @@ def test_no_posix_only_subprocess_env():
         "            env[keep] = os.environ[keep]\n"
         + "\n".join(hits)
     )
+
+
+def test_named_allowlist_helpers_keep_windows_keys(monkeypatch):
+    """What lets _KEEPS_WINDOWS_KEYS vouch for a helper: whatever else it leaves out, the
+    keys Windows needs to start a process come back. MUTATION: drop SystemRoot from
+    allowlist_env - red."""
+    from vaf.core import workbook_worker
+    assert _KEEPS_WINDOWS_KEYS == {"allowlist_env"}, "a new name here needs its own check"
+    for key in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "PATHEXT"):
+        monkeypatch.setenv(key, f"C:\\{key}")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    env = workbook_worker.allowlist_env()
+    assert {"SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "PATHEXT"} <= {k.upper() for k in env}
+    assert "OPENAI_API_KEY" not in env
 
 
 def test_named_environment_helpers_carry_the_environment():

@@ -18,10 +18,15 @@ Modes: ``values`` (the default), ``sleep`` (never answers), ``exit1``, ``exit125
 docker run answers when it cannot start the container), ``huge`` (a result of
 ``--size`` bytes), ``bomb`` (a result whose one member unpacks 2,000 times its size),
 ``noise`` (writes text on stdout and stderr, then answers), ``ids`` (each value is this
-process's group id), ``stop-parent`` (stops the process that started it, then waits),
+process's group id), ``dates`` (46037 for a formula holding ``DATE(`` and ``1E+301`` for
+one holding ``1E+300``, the numbers LibreOffice writes whatever the cell's format),
+``grandchild`` (starts a process of its own in its group, writes that process's id to
+``<record>.grandchild``, then never answers), ``stop-parent`` (stops the process that
+started it, then waits),
 ``all-errors`` (every value ``#DIV/0!``) and ``record=<path>`` (writes what it got there as
-JSON: the arguments, the environment's names, its ids, its working directory and the
-members of the copy).
+JSON: the arguments, the environment's names, its ids, its working directory, the
+temporary folders it was given and the members of the copy; and the copy itself to
+``<path>.copy``).
 """
 import io
 import json
@@ -32,13 +37,19 @@ import sys
 import time
 import zipfile
 
-_CELL = re.compile(rb'(<c\b[^>]*>)<f>([^<]*)</f>(?:<v>\s*</v>|<v\s*/>)?(</c>)')
+# A formula cell without a value: its f with text, or a shared formula's follower (no text).
+_CELL = re.compile(rb'(<c\b[^>]*>)(<f\b[^>]*?/>|<f\b[^>]*>([^<]*)</f>)'
+                   rb'(?:<v>\s*</v>|<v\s*/>)?(</c>)')
 
 
 def _value(formula: bytes, mode: str) -> tuple:
     text = formula.decode("utf-8")
     if mode == "ids":
         return "n", str(os.getpgrp()).encode()
+    if mode == "dates" and "DATE(" in text:
+        return "n", b"46037"
+    if mode == "dates" and "1E+300" in text:
+        return "n", b"1E+301"
     if mode == "all-errors" or "/0" in text:
         return "e", b"#DIV/0!"
     if "IFERROR(" in text:
@@ -58,14 +69,13 @@ def _calculated(data: bytes, mode: str) -> bytes:
             zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
         for info in src.infolist():
             part = src.read(info.filename)
-            if info.filename.startswith("xl/worksheets/") and info.filename.endswith(".xml"):
+            if info.filename.endswith(".xml") and b"<sheetData" in part:
                 def fill(match):
-                    kind, value = _value(match.group(2), mode)
+                    kind, value = _value(match.group(3) or b"", mode)
                     tag = re.sub(rb'\s+t="[^"]*"', b"", match.group(1))
                     if kind != "n":
                         tag = tag[:-1] + b' t="' + kind.encode() + b'">'
-                    return (tag + b"<f>" + match.group(2) + b"</f><v>" + value + b"</v>"
-                            + match.group(3))
+                    return tag + match.group(2) + b"<v>" + value + b"</v>" + match.group(4)
                 part = _CELL.sub(fill, part)
             dst.writestr(info.filename, part)
     return out.getvalue()
@@ -95,14 +105,24 @@ def main(argv) -> int:
         with open(source, "rb") as fh:
             data = fh.read()
     if record:
+        with open(record + ".copy", "wb") as fh:
+            fh.write(data)
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
             members = sorted(zf.namelist())
         with open(record, "w", encoding="utf-8") as fh:
             json.dump({"argv": argv, "env": sorted(os.environ), "pid": os.getpid(),
                        "ppid": os.getppid(), "pgid": os.getpgrp() if os.name == "posix"
                        else None, "cwd": os.getcwd(), "members": members,
+                       "tmp": {key: os.environ.get(key) for key in ("TMPDIR", "TMP", "TEMP")},
                        "container": container}, fh)
     if mode == "sleep":
+        time.sleep(600)
+        return 0
+    if mode == "grandchild":
+        import subprocess
+        child = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(600)"])
+        with open(record + ".grandchild", "w", encoding="ascii") as fh:
+            fh.write(str(child.pid))
         time.sleep(600)
         return 0
     if mode == "stop-parent":
@@ -116,8 +136,11 @@ def main(argv) -> int:
     if mode == "noise":
         sys.stderr.write("LIBREOFFICE-SAYS /secret/path/in.xlsx\n")
         sys.stderr.flush()
+    convert = argv[argv.index("--convert-to") + 1] if "--convert-to" in argv else "xlsx"
     if mode == "huge":
         result = b"PK" + b"\0" * size
+    elif convert.startswith("pdf"):
+        result = b"%PDF-1.4 fake\n"
     elif mode == "bomb":
         result = _bomb()
     else:
@@ -127,7 +150,8 @@ def main(argv) -> int:
         sys.stdout.buffer.flush()
     else:
         os.makedirs(out_dir, exist_ok=True)
-        with open(os.path.join(out_dir, os.path.basename(source)), "wb") as fh:
+        made = os.path.splitext(os.path.basename(source))[0] + "." + convert.split(":")[0]
+        with open(os.path.join(out_dir, made), "wb") as fh:
             fh.write(result)
         if mode == "noise":
             sys.stdout.write("convert in.xlsx -> LIBREOFFICE-SAYS\n")

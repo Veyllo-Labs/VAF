@@ -76,8 +76,8 @@ from xml.etree.ElementTree import ParseError
 from xml.parsers.expat import ExpatError
 
 __all__ = ["FRAME_MAX", "IDLE_EXIT", "MODEL_FRAME_MAX", "ProtocolError", "ReaderGone",
-           "decode_value", "encode_value", "out_of_memory", "parse_message", "read_frame",
-           "write_frame"]
+           "allowlist_env", "decode_value", "encode_value", "out_of_memory", "parse_message",
+           "read_frame", "write_frame"]
 
 # What one frame may hold: rows, a handshake, a refusal; a model gets more (the window cap,
 # 50,000 cells, measured 8.4 MB of JSON).
@@ -101,6 +101,24 @@ class ProtocolError(RuntimeError):
 
 class ReaderGone(ProtocolError):
     """The stream ended: the reader process exited or was ended."""
+
+
+# What a process that parses hostile bytes inherits of its parent's environment.
+_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TEMP", "TMP")
+
+
+def allowlist_env() -> dict:
+    """This environment's allowlist, no secret: what a process that parses hostile bytes
+    inherits (the worker, and the LibreOffice a recalculation or the document preview
+    starts). Windows needs SystemRoot (the CryptoAPI and Winsock), SystemDrive, WINDIR and
+    PATHEXT to start an interpreter at all. Here, in a standard-library module, because the
+    worker itself starts LibreOffice with it."""
+    env = {key: os.environ[key] for key in _ENV_KEYS if key in os.environ}
+    for keep in ("SYSTEMROOT", "SystemRoot", "SYSTEMDRIVE", "SystemDrive", "WINDIR",
+                 "PATHEXT"):
+        if keep in os.environ:
+            env[keep] = os.environ[keep]
+    return env
 
 
 # ---- the codec -----------------------------------------------------------------------------

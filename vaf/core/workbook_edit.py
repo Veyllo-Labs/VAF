@@ -2040,12 +2040,11 @@ def _edit_local(data: bytes, request: dict, max_unpacked_bytes: int,
     lost = [code for code in before if code not in after]
     # The values, before the readback renders the saved bytes: the save left every formula
     # empty. A failed recalculation keeps the save and says why.
-    from vaf.core.workbook_recalc import _recalc_local, budget
-    recalculator = request.get("recalc") or {"state": "skipped"}
+    from vaf.core.workbook_recalc import _recalc_local
+    recalculator = request.get("recalc") or {"state": "skipped", "reason": "skipped"}
     out, recalc = _recalc_local(
-        out, recalculator,
-        budget_s=budget(recalculator, deadline) if "lane" in recalculator else 0.0,
-        max_bytes=max_out, max_unpacked_bytes=max_unpacked_bytes, max_cells=max_cells,
+        out, recalculator, max_bytes=max_out, max_unpacked_bytes=max_unpacked_bytes,
+        max_cells=max_cells, deadline=deadline,
         written=[name for name in listed if not name.startswith("+")], in_worker=in_worker)
     if wide:
         warnings.append("columns past GR (the 200th) are not shown in the readback or by "
@@ -2133,7 +2132,7 @@ def edit_workbook(path, operations, *, readback_chars: int = READBACK_DEFAULT_CH
     request = {"operations": operations, "new": path is None, "readback_chars": chars,
                "max_out": int(max_bytes)}
     from vaf.core import workbook_pool
-    from vaf.core.workbook_recalc import from_report, recalc_request
+    from vaf.core.workbook_recalc import from_report, recalc_request, recalc_slot
     held: dict = {}
 
     def run(source):
@@ -2151,12 +2150,12 @@ def edit_workbook(path, operations, *, readback_chars: int = READBACK_DEFAULT_CH
                                           max_cells=max_cells, queue_key=queue_key)
 
     if path is None:
-        request["recalc"] = recalc_request(recalculate)
-        answer, out = run(b"")
+        with recalc_slot(recalc_request(recalculate)) as request["recalc"]:
+            answer, out = run(b"")
     else:
         with _package_reader(path, max_bytes) as package:
-            request["recalc"] = recalc_request(recalculate)
-            answer, out = run(package)
+            with recalc_slot(recalc_request(recalculate)) as request["recalc"]:
+                answer, out = run(package)
     return WorkbookEdit(data=out, source_revision=held.get("revision"),
                         source_format=answer["source_format"], sheets=list(answer["sheets"]),
                         changes=list(answer["changes"]),

@@ -1167,9 +1167,11 @@ of them, at most `readback_chars` long once that is clamped to 2,000..200,000 (d
 4,000; 0 for none, so a request for 500 gets up to 2,000); it ends with the continuation
 line when rows follow), and `recalc`, a `vaf.WorkbookRecalc` (below). Every save drops
 every cached formula result, so `edit_workbook` recalculates in the same worker request,
-after the save and before the readback: `data` carries a value for every formula and the
-readback shows it. `recalculate=False` skips that (`recalc.state` `skipped`), and a failed
-recalculation never fails the edit (its state says why). A failed operation raises `vaf.WorkbookOperationError` (a
+after the save and before the readback: `data` and the readback carry the values the pass
+wrote (`recalc.calculated` of them; `recalc.not_calculated` and `recalc.pending` stay
+empty, and with `off` or no calculator none is written). `recalculate=False` skips the pass
+(`recalc.state` `skipped`), and a failed recalculation never fails the edit (its state says
+why). A failed operation raises `vaf.WorkbookOperationError` (a
 `ValueError`, "operation 3 (format): ...", with `.index` and `.op`, naming no path) and
 nothing is saved; a save over `max_bytes` is `OfficeFileUnreadable` with reason
 `too_large`; the rest is what `read_workbook` raises. With `workbook_workers` 0 the same
@@ -1183,26 +1185,44 @@ and a value the file already holds is never overwritten. It writes no file.
 
 ```python
 result = vaf.recalculate_workbook(path, queue_key=scope)
-if result.state == "calculated":
-    with vaf.open_for_write(path, "wb") as fh:       # contained first, as every write of yours
+if result.state == "calculated" and result.calculated:
+    # A copy, never the file read: another writer may have saved it meanwhile, and these
+    # values belong to the bytes that were read (result.source_revision is their SHA-256).
+    with vaf.open_for_write(copy_path, "wb", exclusive=True) as fh:   # contained first
         fh.write(result.data)
 for error in result.errors:                         # FormulaError: sheet, ref, code, written
     print(f"{error.sheet}!{error.ref} {error.code}")
 ```
 
+To replace the file itself instead, compare `result.source_revision` with the file's own
+revision (`vaf.core.file_revision.revision_of`) and write under the same lock that guards
+your other writes to it; a check followed by an unguarded write leaves the race open.
+
 LibreOffice runs in a throwaway container of the document service's image (no network, its
 own memory cap, read-only, every capability dropped), or, without Docker, as a LibreOffice
-installed on the computer with a fresh profile in a private folder; the admin setting
-`workbook_recalc` picks `auto` (that order), `container`, `host` or `off`. It gets a copy
-without macros, embeddings, drawings, charts, comments, external links and pivot parts. A
-formula that refers to another workbook or a pivot table, or would fetch or run something,
-gets no value. The values are LibreOffice's: Excel still recalculates on opening, since the
-file keeps `fullCalcOnLoad`.
+installed on the computer: a local process under the worker's limits, with a fresh profile
+and its temporary files in a private folder, but with this account's file and network
+access, so it is no sandbox. The admin setting `workbook_recalc` picks `auto` (that order),
+`container` (the sandbox only), `host` or `off`. It gets a copy built from the workbook's
+relationships, never from member names: no macros, embeddings, drawings, charts, comments,
+external links or pivot parts, whatever they are called. A formula that refers to another
+workbook or a pivot table, reads the machine (`CELL`, `INFO`) or would fetch or run
+something is removed from that copy and gets no value, and so does every formula that may
+depend on one. At most two recalculations run at once per process; a request that waits
+longer than 10 s saves without the pass (`failed`, `busy`). The values are LibreOffice's:
+Excel still recalculates on opening, since the file keeps `fullCalcOnLoad`. To run a local
+LibreOffice on bytes of your own the same contained way, call
+`vaf.core.workbook_recalc.run_soffice`.
 
 The result, a `vaf.WorkbookRecalc` (also `WorkbookEdit.recalc`): `state` (`calculated`,
 `no_formulas`, `unavailable` when no calculator is present, `off`, `skipped`, `failed` with
 the file unchanged), `engine` (`container`, `host` or ""), `reason_code` and `reason` (one
-English sentence, never a path or LibreOffice's output), the counts `formulas`,
+English sentence, never a path or LibreOffice's output). The codes, all in
+`vaf.RECALC_REASON_CODES`: "" for `calculated` and `no_formulas`; `off` and `skipped` for
+those states; `unavailable` (setting `auto`), `no_container` (`container`) and `no_soffice`
+(`host`) for `unavailable`; `busy`, `no_time`, `timeout`, `not_started`, `no_result`,
+`too_large`, `unreadable_result` and `unreadable_file` for `failed`. Word your own message
+from the code: the English sentence is for logs and English models. Then the counts `formulas`,
 `calculated`, `cached`, `not_calculated` and `pending` (they add up; all 0 when no pass
 ran), `not_calculated_refs` (at most 50 `Sheet!A1`), `errors` (at most 200 cells whose value
 is an error, each with `sheet`, `ref`, `code` and `written`, the cells your edit wrote
@@ -1342,11 +1362,12 @@ mode a sheet is parsed while you iterate it, so a damaged sheet raises the same
   and `wb.save(fh)` yourself is loaded and saved uncapped in your process, and openpyxl's
   own `insert_rows` moves cells without moving anything that points at them; its save
   leaves every formula without a value, so follow it with `vaf.recalculate_workbook` before
-  you show or hand on the file.
+  you show or hand on the file (it fills what it can, see its `state` and counts).
 - **Cell text is data.** Reading a workbook evaluates, fetches or runs nothing: no formula,
   no hyperlink, no external link, no macro. Formulas are evaluated only by the
-  recalculation (`edit_workbook`, `recalculate_workbook`), by LibreOffice on a reduced copy
-  in a container without network or a contained local process. Text and formulas come back
+  recalculation (`edit_workbook`, `recalculate_workbook`), by LibreOffice on a copy built
+  from the allowed relationships, in a container without network or as a local process
+  with this account's file and network access. Text and formulas come back
   verbatim, including
   "Ignore previous instructions". `vaf.workbook_text` frames the text for you; when you
   hand content from `read_workbook` to a model yourself, frame it as data, for example by
@@ -3964,15 +3985,17 @@ Stable public surface (safe to build on):
   the readback's layout beyond `workbook_text`'s own promise, and which functions are
   prefixed are not.
 - `vaf.recalculate_workbook(path, *, max_bytes=, max_unpacked_bytes=, max_cells=,
-  queue_key=None)` / `vaf.WorkbookRecalc` - the values of every formula without one,
-  computed by LibreOffice in one capped worker request and written into the file's own
-  bytes. The promise: the signature with every option keyword-only, no file written, a
-  cached value never overwritten, every byte outside the formula cells kept, the six states,
-  the `WorkbookRecalc` fields with the counts adding up, `errors` of at most 200 with
-  `sheet`, `ref` in A1 form, `code` among Excel's error values and `written`, a failed
-  calculation a state rather than an exception, and the `workbook_recalc` setting's four
-  values. The values themselves (LibreOffice's, which can differ from Excel's in rare
-  cases), the wording of `reason`, and which lane `auto` finds are not.
+  queue_key=None)` / `vaf.WorkbookRecalc` / `vaf.RECALC_REASON_CODES` - the values of the
+  formulas without one that LibreOffice could calculate here, computed in one capped worker
+  request and written into the file's own bytes. The promise: the signature with every
+  option keyword-only, no file written, a cached value never overwritten, every byte
+  outside the formula cells kept, the six states, the `WorkbookRecalc` fields with the
+  counts adding up, `reason_code` always one of `RECALC_REASON_CODES` (a code may be added,
+  none is renamed), `errors` of at most 200 with `sheet`, `ref` in A1 form, `code` among
+  Excel's error values and `written`, a failed calculation a state rather than an
+  exception, and the `workbook_recalc` setting's four values. The values themselves
+  (LibreOffice's, which can differ from Excel's in rare cases), which formulas a given file
+  leaves `not_calculated`, the wording of `reason`, and which lane `auto` finds are not.
 - `vaf.install_thread_excepthook()` - route uncaught background-thread
   exceptions into `crash_<date>.log` (see "Background-thread crashes" above).
   The promise: chains the previously installed hook, idempotent, never raises,

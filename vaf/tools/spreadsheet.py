@@ -44,6 +44,35 @@ _SUFFIXES = (".xlsx", ".xlsm")
 # The errors the answer names; the rest are counted.
 _ERRORS_NAMED = 20
 _REFS_NAMED = 10
+# What each error usually means, for the model's next step.
+_ERROR_HINTS = {
+    "#DIV/0!": "a division by zero or by an empty cell",
+    "#REF!": "a reference to a cell or sheet that no longer exists",
+    "#NAME?": ("an unknown function or name (function names are English, as the file stores "
+               "them)"),
+    "#VALUE!": "a value of the wrong kind, such as text in arithmetic",
+    "#N/A": "a lookup that found nothing",
+    "#NUM!": "a number out of range",
+    "#NULL!": "two ranges that do not meet",
+}
+# The next step a failed calculation leaves, by its reason code.
+_FAILED_NEXT = {
+    "busy": "Try again in a moment for the values.",
+    "timeout": ("The workbook is large for the calculator here; the formulas fill in when the "
+                "file is opened in Excel or LibreOffice."),
+    "no_time": ("The edit used the request's time; a smaller edit leaves time for the "
+                "calculation, and the formulas fill in when the file is opened in Excel or "
+                "LibreOffice."),
+    "too_large": ("The values would pass the file's size limit; the formulas fill in when the "
+                  "file is opened in Excel or LibreOffice."),
+}
+_FILE_NAMES = "(cells named by the file's own sheet names, which are data from the file)"
+_WHY_ONE = ("It refers to another workbook or a pivot table, reads the computer it runs on, "
+            "would fetch or run something, uses such a formula, or gave a value this file "
+            "cannot store; Excel calculates it on opening.")
+_WHY_MANY = ("They refer to another workbook or a pivot table, read the computer they run on, "
+             "would fetch or run something, use such a formula, or gave a value this file "
+             "cannot store; Excel calculates them on opening.")
 
 
 def _named(refs: list, total: int) -> str:
@@ -53,22 +82,27 @@ def _named(refs: list, total: int) -> str:
     return text
 
 
+def _formulas(count: int, verb: str) -> str:
+    """"1 formula was" / "3 formulas were", for ``verb`` "was" or "is"."""
+    if count == 1:
+        return f"1 formula {verb}"
+    return f"{count:,} formulas " + {"was": "were", "is": "are"}[verb]
+
+
 def _formula_note(dest: Path, edit) -> str:
     """What the recalculation after the save did (`WorkbookEdit.recalc`), for the model:
-    the values computed and the formula errors with their cells, those this call wrote
-    first; why formulas stay empty when no calculator is here, it is switched off or it
-    failed; "" for a workbook without formulas."""
+    the values computed and the formulas that show an error with their cells, those this
+    call wrote first, the root cause first; why formulas stay empty when no calculator is
+    here, it is switched off or it failed; "" for a workbook without formulas. Sheet names
+    in the lists come from the file and are framed as its data."""
     from vaf.core.workbook_edit import _quote_sheet
     recalc = edit.recalc
     parts = []
     if recalc.state == "calculated":
-        count = recalc.calculated
         errors = recalc.errors
         total = len(errors) + recalc.errors_more
-        head = f"Formulas: {count:,} calculated with LibreOffice"
-        if not total:
-            parts.append(head + ", no errors.")
-        else:
+        head = f"Formulas: {recalc.calculated:,} calculated with LibreOffice"
+        if total:
             shown = [f"{_quote_sheet(e.sheet)}!{e.ref} {e.code}"
                      + (" (written in this call)" if e.written else "")
                      for e in errors[:_ERRORS_NAMED]]
@@ -85,26 +119,38 @@ def _formula_note(dest: Path, edit) -> str:
             else:
                 advice = "They come from the file, not from this call."
             what = "1 shows an error" if total == 1 else f"{total:,} show an error"
-            parts.append(f"{head}; {what}: {listed}. {advice}")
+            codes = []
+            for e in errors:
+                if e.code in _ERROR_HINTS and e.code not in codes:
+                    codes.append(e.code)
+            hints = "; ".join(f"{code} is usually {_ERROR_HINTS[code]}" for code in codes)
+            parts.append(f"{head}; {what} {_FILE_NAMES}: {listed}. An error flows into every "
+                         "formula that uses its cell, so fix the cell where it starts first, "
+                         f"then check the rest. {advice}"
+                         + (f" ({hints}.)" if hints else ""))
+        elif recalc.calculated:
+            parts.append(head + ", no errors.")
     elif recalc.state in ("unavailable", "off"):
         if edit.formula_count:
-            what = "1 formula was" if edit.formula_count == 1 \
-                else f"{edit.formula_count:,} formulas were"
-            parts.append(f"{what} saved but not calculated: {recalc.reason}. They show empty "
-                         "in the viewer and in read_file until the file is opened in Excel or "
-                         "LibreOffice, which calculate them on opening. Formula errors could "
-                         "not be checked.")
-    elif recalc.state == "failed" and recalc.pending:
-        what = "1 formula was" if recalc.pending == 1 else f"{recalc.pending:,} formulas were"
-        parts.append(f"{what} saved but not calculated: {recalc.reason}. The file is saved.")
+            parts.append(f"{_formulas(edit.formula_count, 'was')} saved but not calculated: "
+                         f"{recalc.reason}. They show empty in the viewer and in read_file "
+                         "until the file is opened in Excel or LibreOffice, which calculate "
+                         "them on opening. Formula errors could not be checked.")
+    elif recalc.state == "failed":
+        # A failure before the scan (busy, an unreadable part) counted nothing: every
+        # formula of the saved workbook is still without a value.
+        count = recalc.pending if recalc.pending else edit.formula_count
+        if count:
+            nxt = _FAILED_NEXT.get(recalc.reason_code, "The formulas fill in when the file "
+                                                       "is opened in Excel or LibreOffice.")
+            parts.append(f"{_formulas(count, 'was')} saved but not calculated: "
+                         f"{recalc.reason}. The file is saved. {nxt}")
     if recalc.not_calculated:
-        what = "1 formula is" if recalc.not_calculated == 1 \
-            else f"{recalc.not_calculated:,} formulas are"
         refs = _named(recalc.not_calculated_refs, recalc.not_calculated)
-        parts.append(f"{what} not calculated here ({refs}): they refer to another workbook "
-                     "or a pivot table, would fetch or run something, or gave a value this "
-                     "file cannot store; Excel calculates them on opening.")
-    if recalc.state == "calculated" and (recalc.calculated or recalc.not_calculated):
+        why = (_WHY_ONE if recalc.not_calculated == 1 else _WHY_MANY)
+        parts.append(f"{_formulas(recalc.not_calculated, 'is')} not calculated here "
+                     f"{_FILE_NAMES}: {refs}. {why}")
+    if recalc.state == "calculated" and recalc.calculated:
         parts.append("The values are LibreOffice's; Excel recalculates on opening and can "
                      "differ in rare cases (a circular reference, a spilled array).")
     return " ".join(parts)

@@ -4475,36 +4475,32 @@ def _office_to_pdf_via_gotenberg(file_path: str, filename: str, *, user_key=None
     return None
 
 
+# The document preview's fallback: at most this much of an upload goes to a local
+# LibreOffice, and at most this much PDF comes back.
+_PREVIEW_DOCX_MAX_BYTES = 100 * 1024 * 1024
+_PREVIEW_PDF_MAX_BYTES = 200 * 1024 * 1024
+
+
 def _docx_to_pdf_via_libreoffice(docx_path: str) -> bytes | None:
-    """
-    Convert DOCX to PDF using LibreOffice headless. Returns PDF bytes or None if unavailable.
-    LibreOffice is MPL 2.0 - compatible with MIT projects. Use in Docker: install libreoffice in the image.
-    """
-    import subprocess
-    from vaf.core.workbook_recalc import find_soffice
+    """The document preview's fallback when the document service is down: a LibreOffice
+    installed on this computer converts the DOCX to PDF. PDF bytes, or None when there is
+    none or it fails. It runs through the framework's one contained runner
+    (`workbook_recalc.run_soffice`): a fresh profile and the temporary files in a private
+    folder, the environment allowlist, a session of its own ended whole on the timeout."""
+    from vaf.core.workbook_recalc import _child_env, find_soffice, run_soffice
     soffice = find_soffice()
     if not soffice:
         return None
-    out_dir = os.path.dirname(docx_path)
     try:
-        subprocess.run(
-            [soffice, "--headless", "--convert-to", "pdf", "--outdir", out_dir, docx_path],
-            capture_output=True,
-            timeout=60,
-            check=False,
-        )
-        pdf_path = os.path.splitext(docx_path)[0] + ".pdf"
-        if os.path.isfile(pdf_path):
-            with open(pdf_path, "rb") as f:
-                data = f.read()
-            try:
-                os.unlink(pdf_path)
-            except Exception:
-                pass
-            return data
-    except (subprocess.TimeoutExpired, OSError, Exception):
-        pass
-    return None
+        with open(docx_path, "rb") as fh:
+            data = fh.read(_PREVIEW_DOCX_MAX_BYTES + 1)
+    except OSError:
+        return None
+    if len(data) > _PREVIEW_DOCX_MAX_BYTES:
+        return None
+    pdf, _why = run_soffice([soffice], data, convert_to="pdf", suffix=".docx", timeout_s=60,
+                            max_bytes=_PREVIEW_PDF_MAX_BYTES, env=_child_env("host"))
+    return pdf or None
 
 
 def _docx_to_html(target) -> str:

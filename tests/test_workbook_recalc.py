@@ -1976,40 +1976,42 @@ def test_a_child_reaped_elsewhere_signals_no_group(monkeypatch):
 @pytest.mark.skipif(not _POSIX, reason="process groups")
 def test_without_waitid_a_child_reaped_elsewhere_signals_no_group(monkeypatch):
     """Without ``os.waitid`` a child the system reaped (SIGCHLD ignored by an embedding
-    program) is gone before the wait: it counts as reaped and no group is signalled.
-    MUTATION: leave its return code unset there - red (the group is signalled)."""
+    program) before its snapshot has none: it counts as reaped and no group is signalled.
+    MUTATION: drop the early answer for a child without a snapshot - red."""
     monkeypatch.delattr(workbook_recalc.os, "waitid", raising=False)
     proc = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
     proc.wait()
     proc.returncode = None
+    held = workbook_recalc._snapshot(proc)
+    assert held is None
     killed = []
     monkeypatch.setattr(workbook_recalc.os, "killpg", lambda *a: killed.append(a),
                         raising=False)
-    assert workbook_recalc._wait_unreaped(proc, 1) is True
+    assert workbook_recalc._wait_unreaped(proc, 1, held=held) is True
     assert proc.returncode == 0
-    workbook_recalc._finish(proc, False)
+    workbook_recalc._finish(proc, False, held=held)
     assert killed == []
 
 
 @pytest.mark.skipif(not _POSIX, reason="process groups")
-def test_without_waitid_a_child_reaped_during_the_wait_signals_no_group(monkeypatch):
-    """Without ``os.waitid`` a child reaped elsewhere while it is waited for, or whose id
-    names another process by then (psutil compares the start time), counts as reaped: no
-    group is signalled by that id. Simulated by psutil reading it as no longer running.
-    MUTATION: drop the ``is_running`` check - red (the wait runs to its timeout and the
-    group is signalled)."""
+def test_without_waitid_a_child_reaped_during_the_wait_counts_as_reaped(monkeypatch):
+    """Without ``os.waitid`` a snapshot that no longer names a running process (reaped
+    elsewhere, or its id given to another process: psutil compares the start time) ends
+    the wait as reaped. Simulated by psutil reading it as no longer running.
+    MUTATION: drop the ``is_running`` check in the wait - red (it runs to its timeout)."""
     import psutil
     monkeypatch.delattr(workbook_recalc.os, "waitid", raising=False)
     proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
                             start_new_session=True)
+    held = workbook_recalc._snapshot(proc)
     killed = []
     try:
         monkeypatch.setattr(psutil.Process, "is_running", lambda self: False)
         monkeypatch.setattr(workbook_recalc.os, "killpg", lambda *a: killed.append(a),
                             raising=False)
-        assert workbook_recalc._wait_unreaped(proc, 0.5) is True
+        assert workbook_recalc._wait_unreaped(proc, 0.5, held=held) is True
         assert proc.returncode == 0
-        workbook_recalc._signal(proc, False)
+        workbook_recalc._signal(proc, False, held=held)
         assert killed == []
     finally:
         monkeypatch.undo()
@@ -2021,11 +2023,11 @@ def test_without_waitid_a_child_reaped_during_the_wait_signals_no_group(monkeypa
 
 
 @pytest.mark.skipif(not _POSIX, reason="process groups")
-def test_without_waitid_an_id_that_is_not_our_child_is_not_held(monkeypatch):
-    """Without ``os.waitid`` the id is held only while it names this process's own child: an
-    id the system reaped and gave to another process before the first read is not ours, so
-    it counts as reaped and its group is never signalled. Simulated by psutil reading
-    another parent. MUTATION: drop the parent check - red."""
+def test_an_id_that_is_not_our_child_has_no_snapshot(monkeypatch):
+    """The snapshot is taken only while the id names this process's own child: read with
+    another parent, there is none, the wait counts the child as reaped and no group is
+    signalled. Simulated by psutil reading another parent. MUTATION: drop the parent check
+    - red."""
     import psutil
     monkeypatch.delattr(workbook_recalc.os, "waitid", raising=False)
     proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
@@ -2035,45 +2037,87 @@ def test_without_waitid_an_id_that_is_not_our_child_is_not_held(monkeypatch):
         monkeypatch.setattr(psutil.Process, "ppid", lambda self: 1)
         monkeypatch.setattr(workbook_recalc.os, "killpg", lambda *a: killed.append(a),
                             raising=False)
-        assert workbook_recalc._wait_unreaped(proc, 0.5) is True
-        assert proc.returncode == 0
-        workbook_recalc._signal(proc, False)
+        held = workbook_recalc._snapshot(proc)
+        assert held is None
+        assert workbook_recalc._wait_unreaped(proc, 0.5, held=held) is True
+        workbook_recalc._signal(proc, False, held=held)
         assert killed == []
     finally:
         monkeypatch.undo()
-        # The wait marked it reaped (returncode 0); the real child still runs, so it is
-        # signalled and reaped here.
         proc.returncode = None
         proc.kill()
         proc.wait()
 
 
-@pytest.mark.skipif(not _POSIX, reason="process groups")
-def test_without_waitid_an_id_given_to_a_later_child_is_not_held(monkeypatch):
-    """Without ``os.waitid`` and with SIGCHLD ignored, the child's id can go to another
-    child of the same program that started after this wait began: the parent matches, the
-    start time does not, so it counts as reaped and its group is never signalled. Simulated
-    by psutil reading a start time after the wait's start plus its slack. MUTATION: drop
-    the start-time check - red."""
-    import psutil
-    monkeypatch.delattr(workbook_recalc.os, "waitid", raising=False)
-    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
-                            start_new_session=True)
-    later = time.time() + workbook_recalc._START_SLACK_S + 5
-    killed = []
+# Run in a pid namespace of its own as its pid 1 (``unshare -Urpf --mount-proc``): the
+# embedding program ignores SIGCHLD, so the system reaps its LibreOffice stand-in; the id
+# is then given to the program's own next child, a session leader, through ns_last_pid;
+# the wait and the group kill follow. Prints what became of that other process.
+_REUSE_SCRIPT = r"""
+import os, signal, subprocess, sys, time
+from vaf.core import workbook_recalc as wr
+if sys.argv[1] == "psutil" and hasattr(os, "waitid"):
+    del os.waitid
+signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+proc = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+held = wr._snapshot(proc)
+end = time.monotonic() + 10
+while os.path.exists(f"/proc/{proc.pid}") and time.monotonic() < end:
+    time.sleep(0.005)
+with open("/proc/sys/kernel/ns_last_pid", "w") as f:
+    f.write(str(proc.pid - 1))
+other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                         start_new_session=True)
+if other.pid != proc.pid:
+    print("NOT REUSED")
+    sys.exit(0)
+exited = wr._wait_unreaped(proc, 0.5, held=held)
+wr._signal(proc, False, held=held)
+time.sleep(0.2)
+try:
+    os.kill(other.pid, 0)
+    print("OTHER ALIVE")
+except ProcessLookupError:
+    print("OTHER KILLED")
+other.kill()
+"""
+
+
+def _pid_namespace() -> list:
+    """The argv prefix of a user and pid namespace with its own /proc, or [] where this
+    host cannot make one (not Linux, no unshare, unprivileged namespaces off)."""
+    import shutil
+    if not sys.platform.startswith("linux") or not shutil.which("unshare"):
+        return []
+    prefix = ["unshare", "-Urpf", "--mount-proc"]
     try:
-        monkeypatch.setattr(psutil.Process, "create_time", lambda self: later)
-        monkeypatch.setattr(workbook_recalc.os, "killpg", lambda *a: killed.append(a),
-                            raising=False)
-        assert workbook_recalc._wait_unreaped(proc, 0.5) is True
-        assert proc.returncode == 0
-        workbook_recalc._signal(proc, False)
-        assert killed == []
-    finally:
-        monkeypatch.undo()
-        proc.returncode = None
-        proc.kill()
-        proc.wait()
+        ok = subprocess.run(prefix + ["true"], capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        ok = False
+    return prefix if ok else []
+
+
+@pytest.mark.parametrize("wait", ["waitid", "psutil"])
+def test_an_id_given_to_another_child_of_the_program_is_never_signalled(wait):
+    """Real pid reuse: an embedding program that ignores SIGCHLD has LibreOffice reaped by
+    the system, and its own next child, a session leader, gets the freed id before the
+    wait. The group kill asks the snapshot taken right after ``Popen`` (id and start time)
+    and leaves that group alone, with ``os.waitid`` (which reports any child of this
+    process by that id) and without it. MUTATION: signal without asking the snapshot
+    (`_same` always True) - red with waitid; that and a wait that reads the id afresh
+    instead of the snapshot - red without it (the round's earlier code killed both)."""
+    prefix = _pid_namespace()
+    if not prefix:
+        pytest.skip("no user and pid namespace here")
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(Path(__file__).resolve().parents[1]),
+                                                       env.get("PYTHONPATH")]))
+    out = subprocess.run(prefix + [sys.executable, "-c", _REUSE_SCRIPT, wait],
+                         capture_output=True, text=True, timeout=60, env=env)
+    assert out.returncode == 0, out.stderr[-2000:]
+    if "NOT REUSED" in out.stdout:
+        pytest.skip("the namespace did not hand the id on")
+    assert out.stdout.strip().splitlines()[-1] == "OTHER ALIVE", out.stdout + out.stderr[-2000:]
 
 
 @pytest.mark.skipif(not _POSIX, reason="process groups")

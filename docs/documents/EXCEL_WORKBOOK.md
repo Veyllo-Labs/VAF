@@ -298,8 +298,8 @@ with words of their own; it is not the guarantee, the worker's limits are:
    plus one byte: `read(limit + 1)` makes CPython allocate the whole limit before it reads
    (measured here: a 100 MB heap peak for every file). Linux never touches those pages;
    on the Windows CI runner the server's working set grew 60 to 99 MB per open of files
-   of 1 to 10 MB, which this allocation explains, inferred and not yet confirmed by a
-   Windows run. The recalculation's result and the document preview read the same way;
+   of 1 to 10 MB, which this allocation most likely explains (inferred; not yet confirmed
+   by a Windows run). The recalculation's result and the document preview read the same way;
    tests/test_read_at_most.py refuses such a read in `vaf/`, with one counted exception,
    the 5 MB read of an HTTP response in `vaf/api/mail_routes.py`.
 2. An OLE2 container (`D0 CF 11 E0 A1 B1 1A E1`) is named: a password-protected workbook
@@ -2066,14 +2066,15 @@ its group once it has answered, after every host child. Outside a worker the chi
 session of its own and is waited for unreaped, so its id still names its group when the
 group is ended after a clean exit: with `os.waitid` where Python has it, otherwise (Python
 before 3.13 on macOS, the installer's default there) by reading the child's state through
-psutil, which tells a zombie from a running process without reaping it. The id is held
-only while it names a child of this process that started before the wait began (its parent
-and its start time are compared; psutil's start time is up to 1 s early on Linux, so the
-comparison allows 1 s), and while it stays that process (`Process.is_running` compares the
-start time again). NAMED BOUNDARY: an embedding program that ignores SIGCHLD, whose child
-gets the freed id within that second and leads a session of its own, would have its group
-signalled; that takes LibreOffice's exit, the system's reaping and the id's reuse inside
-one second.
+psutil, which tells a zombie from a running process without reaping it. The child's
+identity (its id and its start time, through psutil) is taken right after it starts, while
+the id surely names it, and the group is signalled only while the id still names that same
+process (`Process.is_running`; a zombie of it still counts), on both waits. That matters
+for an embedding program that ignores SIGCHLD: the system reaps LibreOffice there and can
+give its id to the program's own next child, which `os.waitid` then reports as if it were
+LibreOffice (measured in a pid namespace: without the identity that child's group was
+killed on both waits; with it, on neither). NAMED BOUNDARY: the id can still change hands
+in the moment between the start and that snapshot, and between the check and the kill.
 
 **At most two at once.** The workbook admission reserves the worker, not its child, and
 each child is a container of up to `workbook_worker_memory_mb` and one CPU or a local
@@ -2167,8 +2168,10 @@ LibreOffice's. A file given to `recalculate_workbook` keeps its own calculation 
   purpose and grows only with a measurement.
 - A pass stopped by the work bound or the clock writes no value at all, not a partial set:
   the dependency pass decides for all formulas or for none.
-- When an embedding program ignores SIGCHLD the child is reaped by the system, counts as
-  ended and no group is signalled by an id that may be free.
+- When an embedding program ignores SIGCHLD the child is reaped by the system and counts as
+  ended, and a group is signalled only while the id still names the child's snapshot; the
+  id can still change hands in the moment between the child's start and the snapshot, and
+  between that check and the kill.
 - On Windows outside the workbook worker LibreOffice is never started (`not_started`) when
   no kill-on-close job could be made for it; the moment between its start and the
   assignment to the job stays a named boundary.

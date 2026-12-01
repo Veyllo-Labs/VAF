@@ -510,43 +510,52 @@ def _exited_unreaped(held) -> Optional[bool]:
         return None
 
 
-# How far psutil's start time of a process may lie after the real one: on Linux it is derived
-# from a boot time in whole seconds (measured up to 0.99 s off, always early).
-_START_SLACK_S = 1.0
+def _snapshot(proc):
+    """The child's identity through psutil (its id and its start time), taken right after
+    ``Popen`` returned, while the id surely names this process's own child; None on Windows
+    (the job holds what it started) and when it is already gone or not ours. The group kill
+    asks it again before signalling (`_same`), so an id the system reaped and gave to
+    another process is never signalled by group: an embedding program that ignores SIGCHLD
+    has its children reaped by the system, and its own next child can get the id, on either
+    wait (``os.waitid`` reports any child of this process by that id)."""
+    if os.name != "posix":
+        return None
+    try:
+        import psutil
+        held = psutil.Process(proc.pid)
+        return held if held.ppid() == os.getpid() else None
+    except Exception:
+        return None
 
 
-def _wait_unreaped(proc, timeout_s: float, stop: Optional[threading.Event] = None) -> bool:
+def _same(held) -> bool:
+    """Whether the id in ``held`` still names that process (`Process.is_running` compares
+    the id and the start time; a zombie of it still counts)."""
+    if held is None:
+        return False
+    try:
+        return held.is_running()
+    except Exception:
+        return False
+
+
+def _wait_unreaped(proc, timeout_s: float, stop: Optional[threading.Event] = None,
+                   held=None) -> bool:
     """Whether ``proc`` exited within ``timeout_s`` (or ``stop`` was set first: False). On
     POSIX it is left unreaped (a zombie) while it is waited for, so its id still names its
-    process group for the group kill after it, never a process that got the id since:
-    with ``os.waitid`` (``WNOWAIT``) where Python has it, otherwise (Python before 3.13 on
-    macOS) by reading its state through psutil. When the process was reaped elsewhere
-    (SIGCHLD ignored by the embedding program: ``waitid`` raises ChildProcessError, psutil
-    finds it gone or its id reused) it is marked as reaped, so no group is signalled by an
-    id that may be free. Through psutil the id is held only when it names a child of this
-    process that started before this wait began (called once ``Popen`` returned), so an id
-    the system reaped and gave to another child of the embedding program, one that leads a
-    session of its own, is not held. NAMED BOUNDARY: a process that got the id within
-    `_START_SLACK_S` of the wait's start, which needs the child's exit, its reaping and the
-    id's reuse inside that second. On Windows the wait reaps it; the job holds what it
-    started."""
-    not_after = time.time() + _START_SLACK_S
+    process group for the group kill after it: with ``os.waitid`` (``WNOWAIT``) where Python
+    has it, otherwise (Python before 3.13 on macOS) by reading the state of ``held``, the
+    child's `_snapshot`, through psutil. When the process was reaped elsewhere (SIGCHLD
+    ignored by the embedding program: ``waitid`` raises ChildProcessError; through psutil
+    the snapshot no longer names a running process, or there is none) it is marked as
+    reaped. Whether a group may be signalled is decided at the kill (`_signal`), by the
+    same snapshot. On Windows the wait reaps it; the job holds what it started."""
     end = time.monotonic() + max(0.0, timeout_s)
     posix = os.name == "posix"
     nonreaping = posix and hasattr(os, "waitid")
-    held = None
-    if posix and not nonreaping:
-        import psutil
-        try:
-            held = psutil.Process(proc.pid)
-            # Only this process's own child, started before this wait, is held: an id the
-            # system reaped and gave to another process belongs to a stranger's group.
-            ours = held.ppid() == os.getpid() and held.create_time() <= not_after
-        except psutil.NoSuchProcess:
-            ours = False
-        if not ours:
-            proc.returncode = 0
-            return True
+    if posix and not nonreaping and held is None:
+        proc.returncode = 0
+        return True
     while True:
         if nonreaping:
             try:
@@ -556,7 +565,7 @@ def _wait_unreaped(proc, timeout_s: float, stop: Optional[threading.Event] = Non
                 # Popen.wait's own rule for a child reaped elsewhere.
                 proc.returncode = 0
                 return True
-        elif held is not None:
+        elif posix:
             state = _exited_unreaped(held)
             if state is None:
                 proc.returncode = 0
@@ -577,17 +586,21 @@ def _wait_unreaped(proc, timeout_s: float, stop: Optional[threading.Event] = Non
             time.sleep(0.02)
 
 
-def _signal(proc, in_worker: bool, job=None) -> None:
+def _signal(proc, in_worker: bool, job=None, held=None) -> None:
     """Kill the child and what it started, without reaping it: its job on Windows outside a
-    worker; its own process group on POSIX outside a worker (its id is reserved while it is
-    unreaped); in a worker the child itself, and the worker ends its group once it has
-    answered (`_LEFT_RUNNING`)."""
+    worker; its own process group on POSIX outside a worker, only while its id still names
+    the child of the snapshot ``held`` (`_same`: its id is reserved while it is unreaped,
+    but an embedding program that ignores SIGCHLD lets the system reap it and give the id
+    away); in a worker the child itself, and the worker ends its group once it has answered
+    (`_LEFT_RUNNING`). NAMED BOUNDARY: the id can still change hands between ``Popen``
+    returning and the snapshot, and between `_same` and the kill (microseconds, and only
+    when SIGCHLD is ignored)."""
     if job is not None:
         from vaf.core import win_job
         win_job.terminate(job, 1)
         return
     if os.name == "posix" and not in_worker:
-        if proc.returncode is None:
+        if proc.returncode is None and _same(held):
             import signal
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -600,7 +613,7 @@ def _signal(proc, in_worker: bool, job=None) -> None:
         pass
 
 
-def _finish(proc, in_worker: bool, job=None, killed: bool = False) -> None:
+def _finish(proc, in_worker: bool, job=None, killed: bool = False, held=None) -> None:
     """End the child for good and reap it. Killed, it goes with all it started; ended by
     itself outside a worker on POSIX, what it left in its group goes too (the group kill
     runs before the reap). In a worker on POSIX the worker ends its whole group once it has
@@ -609,7 +622,7 @@ def _finish(proc, in_worker: bool, job=None, killed: bool = False) -> None:
     if in_worker and os.name == "posix":
         _LEFT_RUNNING[0] = True
     if killed or (os.name == "posix" and not in_worker):
-        _signal(proc, in_worker, job)
+        _signal(proc, in_worker, job, held)
     try:
         proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
@@ -647,7 +660,7 @@ def run_soffice(program: list, source: bytes, *, convert_to: str, suffix: str,
                                        dir=os.getcwd() if in_worker else neutral_temp()))
     except OSError:
         return b"", "not_started"
-    proc = job = None
+    proc = job = held = None
     done = False
     try:
         scratch, result, profile = folder / "tmp", folder / "out", folder / "profile"
@@ -679,11 +692,12 @@ def run_soffice(program: list, source: bytes, *, convert_to: str, suffix: str,
                 from vaf.core import win_job
                 win_job.close(job)
             return b"", "not_started"
+        held = _snapshot(proc)
         if job is not None and not _held(proc, job):
             done = True
             return b"", "not_started"
-        exited = _wait_unreaped(proc, timeout_s)
-        _finish(proc, in_worker, job, killed=not exited)
+        exited = _wait_unreaped(proc, timeout_s, held=held)
+        _finish(proc, in_worker, job, killed=not exited, held=held)
         done = True
         if not exited:
             return b"", "timeout"
@@ -702,7 +716,7 @@ def run_soffice(program: list, source: bytes, *, convert_to: str, suffix: str,
         return out, ""
     finally:
         if proc is not None and not done:
-            _finish(proc, in_worker, job, killed=True)
+            _finish(proc, in_worker, job, killed=True, held=held)
         shutil.rmtree(folder, ignore_errors=True)
 
 
@@ -1720,9 +1734,10 @@ def prepared_for(recalculator: dict, workbook, deadline: Optional[float] = None)
 # ---- the worker side: the child ---------------------------------------------------------------
 
 def _exchange(proc, data: bytes, budget_s: float, max_bytes: int, in_worker: bool,
-              job=None):
+              job=None, held=None):
     """The copy to the child's stdin and at most ``max_bytes`` of its stdout, in
-    ``budget_s``: (bytes, reason code). The child is ended and reaped before this returns."""
+    ``budget_s``: (bytes, reason code). The child is ended and reaped before this returns;
+    ``held`` is its `_snapshot`."""
     chunks: list = []
     over = threading.Event()
 
@@ -1758,8 +1773,8 @@ def _exchange(proc, data: bytes, budget_s: float, max_bytes: int, in_worker: boo
     reader = threading.Thread(target=drain, daemon=True)
     writer.start()
     reader.start()
-    exited = _wait_unreaped(proc, budget_s + 2, stop=over)
-    _finish(proc, in_worker, job, killed=not exited or over.is_set())
+    exited = _wait_unreaped(proc, budget_s + 2, stop=over, held=held)
+    _finish(proc, in_worker, job, killed=not exited or over.is_set(), held=held)
     reader.join(5)
     writer.join(1)
     if over.is_set():
@@ -1798,9 +1813,10 @@ def _run_child(recalculator: dict, copy: bytes, budget_s: float, max_bytes: int,
             from vaf.core import win_job
             win_job.close(job)
         return b"", "not_started"
+    held = _snapshot(proc)
     if job is not None and not _held(proc, job):
         return b"", "not_started"
-    out, why = _exchange(proc, copy, budget_s, max_bytes, in_worker, job)
+    out, why = _exchange(proc, copy, budget_s, max_bytes, in_worker, job, held)
     # A client ended here leaves its container running until the limit inside it.
     if why in ("timeout", "too_large"):
         _remove_quietly(recalculator, env)

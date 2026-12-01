@@ -12,6 +12,7 @@ so TTS responses can be sent back in the same language.
 """
 import asyncio
 import base64
+import functools
 import html
 import logging
 import os
@@ -609,10 +610,11 @@ async def _download_telegram_file(bot_token: str, file_id: str, suffix: str = ""
         return None
 
 
-def _extract_document_text(temp_path: str, user_scope_id=None) -> str:
+def _extract_document_text(temp_path: str, *, user_scope_id) -> str:
     """Extract text from document (PDF, DOCX, etc.) using Librarian. Returns extracted content or error message.
-    ``user_scope_id`` is the VAF account the chat belongs to: a workbook's read waits, and is
-    calculated and cached, as that account, never in the local admin's bucket."""
+    ``user_scope_id`` is the VAF account the chat belongs to, required and keyword-only: a
+    workbook's read waits, and is calculated and cached, as that account, never in the local
+    admin's bucket by a forgotten argument."""
     try:
         from pathlib import Path
         from vaf.tools.librarian import LibrarianTool
@@ -1306,8 +1308,9 @@ def _run_bot():
         try:
             # Extract text (sync, run in thread)
             loop = asyncio.get_event_loop()
-            extracted = await loop.run_in_executor(None, _extract_document_text, temp_path,
-                                                   user_scope_id)
+            extracted = await loop.run_in_executor(
+                None, functools.partial(_extract_document_text, temp_path,
+                                        user_scope_id=user_scope_id))
         finally:
             try:
                 os.unlink(temp_path)

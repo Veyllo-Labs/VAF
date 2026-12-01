@@ -59,9 +59,7 @@ import {
     type FrozenCarry,
     type GridLayout,
     type WorkbookModel,
-    FILL_ROWS_MAX,
     FONT_FALLBACK,
-    SHEET_MAX_ROW,
     anchorOf,
     calcNotes,
     cellCss,
@@ -69,13 +67,15 @@ import {
     columnLetter,
     editSurvives,
     editTarget,
-    errorKey,
     formatBadge,
     frozenCarry,
     frozenOffsets,
     key,
+    failureKey,
+    fillBox,
     layoutWindow,
     loadPage,
+    measuredStep,
     modelUrl,
     pageLinks,
     rowClip,
@@ -408,6 +408,9 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
     const [selected, setSelected] = useState<Selected>(null);
     const [expanded, setExpanded] = useState(false);
     const gateRef = useRef(latestGate());
+    // Whether a page is on screen, for the words of a failed calculating request.
+    const shownRef = useRef(false);
+    shownRef.current = !!model;
     // Try again after a busy calculation asks `on` at once, not `cached` first.
     const calcFirst = useRef<CalcMode>('cached');
     const onUnavailableRef = useRef(onUnavailable);
@@ -442,16 +445,22 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
         const first = calcFirst.current;
         calcFirst.current = 'cached';
         const fetchPage = async (calculate: CalcMode) => {
-            const res = await fetch(modelUrl(getApiBase(), filePath, sheet, firstRow, locale, calculate), { credentials: 'include', cache: 'no-store' });
-            const body = await res.json().catch(() => null);
-            return { ok: res.ok, status: res.status, body, headers: res.headers };
+            // A request that never got an answer is a failed answer of its step, so the
+            // calculating step words its failure as its own.
+            try {
+                const res = await fetch(modelUrl(getApiBase(), filePath, sheet, firstRow, locale, calculate), { credentials: 'include', cache: 'no-store' });
+                const body = await res.json().catch(() => null);
+                return { ok: res.ok, status: res.status, body, headers: res.headers };
+            } catch {
+                return { ok: false, status: 0, body: null, headers: { get: () => null } };
+            }
         };
-        loadPage(fetchPage, () => gate.isLatest(token), (res) => {
+        loadPage(fetchPage, () => gate.isLatest(token), (res, calculate) => {
                 const body = res.body;
                 if (!res.ok || !body || typeof body !== 'object') {
                     const detail = body && typeof body === 'object' ? (body as { detail?: unknown }).detail : undefined;
                     const code = detail && typeof detail === 'object' ? (detail as { code?: unknown }).code : undefined;
-                    const failed = errorKey(code, res.status);
+                    const failed = failureKey(code, res.status, calculate, shownRef.current);
                     setFailure({ key: failed });
                     // The switch failed and its page stays: a later reload keeps the selection,
                     // and Try again asks for the switch again (`retry`).
@@ -532,10 +541,10 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
         const el = gridRef.current;
         if (!el || typeof ResizeObserver === 'undefined') return;
         const observer = new ResizeObserver(() => {
-            // In steps of 20 px: every new size lays the page out again. Rounded down, so the
-            // empty grid drawn to this box never runs past the real one.
-            const h = Math.floor(el.clientHeight / 20) * 20;
-            const w = Math.floor(el.clientWidth / 20) * 20;
+            // In steps of 20 px, rounded down (`measuredStep`): every new size lays the page
+            // out again, and the empty grid drawn to this box never runs past the real one.
+            const h = measuredStep(el.clientHeight);
+            const w = measuredStep(el.clientWidth);
             setGridBox(prev => (prev.h === h && prev.w === w ? prev : { h, w }));
         });
         observer.observe(el);
@@ -546,12 +555,10 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
         colsPx: Math.max(64, gridBox.w * STICKY_WIDTH_SHARE),
     }), [gridBox]);
     const editable = !!editing;
-    // The grid fills its box with empty rows and columns (gridBox steps by 20 px, so a resize
-    // lays the page out again only when it is a row or a few pixels of a column larger). The
-    // header row and the row numbers take their part of the box: the numbers' column at its
-    // widest for the rows a fill can add, so the cells never run past the edge.
-    const fillRowHeader = rowHeaderWidthPx(Math.min(SHEET_MAX_ROW, (window_?.last_row ?? 1) + FILL_ROWS_MAX));
-    const fill = useMemo(() => ({ heightPx: gridBox.h - COL_HEADER_PX, widthPx: gridBox.w - fillRowHeader }), [gridBox, fillRowHeader]);
+    // The grid fills its box with empty rows and columns, less the column letters and the
+    // row numbers (`fillBox`).
+    const fillLastRow = window_?.last_row ?? 1;
+    const fill = useMemo(() => fillBox(gridBox, fillLastRow, COL_HEADER_PX), [gridBox, fillLastRow]);
     const layout = useMemo(() => (window_ ? layoutWindow(window_, carries.current.get(window_.index) ?? null, model?.styles ?? [], stickyBudget, editable ? EDIT_PADDING : undefined, fill) : null), [window_, model, stickyBudget, editable, fill]);
     const lastRowIndex = layout && layout.rows.length ? layout.rows[layout.rows.length - 1].index : 1;
     const rowHeaderPx = rowHeaderWidthPx(lastRowIndex);

@@ -628,5 +628,20 @@ def test_every_upload_lane_reads_as_its_person(upload, monkeypatch, tmp_path):
     asyncio.run(ws.process_uploaded_files(files, user_scope_id=OTHER))
     doc = tmp_path / "doc.txt"
     doc.write_text("plain text", encoding="utf-8")
-    telegram_bridge._extract_document_text(str(doc), SCOPE)
+    telegram_bridge._extract_document_text(str(doc), user_scope_id=SCOPE)
     assert keys == [SCOPE, OTHER, SCOPE], keys
+
+
+def test_the_upload_helpers_take_the_scope_as_a_required_keyword():
+    """The helpers every upload lane goes through cannot be called without the person: the
+    scope is keyword-only with no default, so a forgotten one is a TypeError, not the
+    local admin's bucket. MUTATION: give user_scope_id a default again - red."""
+    import inspect
+
+    from vaf.api import telegram_bridge
+    from vaf.core import web_server as ws
+    for helper in (ws.process_uploaded_files, ws.process_files_to_sidebar_list,
+                   telegram_bridge._extract_document_text):
+        param = inspect.signature(helper).parameters["user_scope_id"]
+        assert param.kind is inspect.Parameter.KEYWORD_ONLY, helper.__name__
+        assert param.default is inspect.Parameter.empty, helper.__name__

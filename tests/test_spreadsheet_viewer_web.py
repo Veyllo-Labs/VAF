@@ -1087,7 +1087,7 @@ def test_a_pending_page_asks_on_exactly_once():
     src = _src(VIEWER)
     # The viewer loads through it, the latest-only gate deciding, and keeps the selection
     # for the second answer (the reset is spent on the first).
-    assert "loadPage(fetchPage, () => gate.isLatest(token), (res) => {" in src
+    assert "loadPage(fetchPage, () => gate.isLatest(token), (res, calculate) => {" in src
     assert "const fetchPage = async (calculate: CalcMode) => {" in src
     assert re.search(r"calcFirst\.current = 'on';\s+resetSelection\.current = false;", src)
     assert "{note.retry && !loading && (" in src and "onClick={retryCalculation}" in src
@@ -1165,3 +1165,47 @@ def test_the_document_viewer_gives_a_workbook_the_whole_panel():
     assert "}, [mode, isOpen, hasDocuments]);" in src
     assert _js("[x.sheetCardHeightPx(900, 64), x.sheetCardHeightPx(0, 64), x.sheetCardHeightPx(300, 64)]") == [
         836, 320, 320]
+
+
+def test_the_measured_box_becomes_the_fill():
+    """The grid's measured size is taken in 20 px steps rounded down, and the fill's room
+    is that box less the column letters' row and the row numbers' column at its widest for
+    the rows a fill can add; the viewer lays out with exactly that. MUTATION: round the
+    step - red; leave out either subtraction - red."""
+    assert _js("[39.9, 40, 59, 0, -5, NaN].map(x.measuredStep)") == [20, 40, 40, 0, 0, 0]
+    box = _js("x.fillBox({h: 700, w: 1000}, 3, 20)")
+    header = _js("x.rowHeaderWidthPx(203)")
+    assert box == {"heightPx": 680, "widthPx": 1000 - header}
+    # Near the last row of a sheet the numbers' column stays within the sheet's last row.
+    assert _js("x.fillBox({h: 100, w: 100}, 1048570, 20)")["widthPx"] == 100 - _js("x.rowHeaderWidthPx(1048576)")
+    src = _src(VIEWER)
+    assert "const h = measuredStep(el.clientHeight);" in src and "const w = measuredStep(el.clientWidth);" in src
+    assert "fillBox(gridBox, fillLastRow, COL_HEADER_PX)" in src
+    assert "Math.round(el.client" not in src
+
+
+def test_a_short_frozen_sheet_keeps_its_band_within_the_budget():
+    """A first page with fewer rows than it freezes: the fill rows lie inside the frozen
+    band, so the band is cut again over the rows drawn and stays within its height budget.
+    MUTATION: cut the band before the fill only - red."""
+    w = _window(last_row=3, last_col=3, max_row=3, max_col=3, frozen_rows=100)
+    got = _js("(l => [l.frozenRows, l.rows.length])"
+              "(x.layoutWindow(d, null, [], {rowsPx: 200}, {}, {heightPx: 1000, widthPx: 300}))", w)
+    frozen, rows = got
+    assert rows > 3 and frozen == 10, got
+    # Without a budget all frozen rows that exist stay, as before.
+    assert _js("x.layoutWindow(d, null, [], {}, {}, {heightPx: 1000, widthPx: 300}).frozenRows", w) == 100
+
+
+def test_a_failed_calculating_request_says_so():
+    """When the calculating request of a page already on screen fails, the line says the
+    calculation failed, not that the workbook could not be read; no access and not found
+    keep their words (they hand the document back), and a first request keeps the route's
+    words. MUTATION: word every failure by its code - red."""
+    got = _js("[x.failureKey('reader_busy', 503, 'on', true), x.failureKey(undefined, 0, 'on', true),"
+              " x.failureKey(undefined, 403, 'on', true), x.failureKey(undefined, 404, 'on', true),"
+              " x.failureKey('reader_busy', 503, 'cached', true), x.failureKey(undefined, 0, 'on', false)]")
+    assert got == ["calcRequestFailed", "calcRequestFailed", "forbidden", "notFound", "readerBusy", "error"]
+    src = _src(VIEWER)
+    assert "const failed = failureKey(code, res.status, calculate, shownRef.current);" in src
+    assert "return { ok: false, status: 0, body: null, headers: { get: () => null } };" in src

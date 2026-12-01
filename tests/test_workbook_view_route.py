@@ -353,7 +353,8 @@ def test_a_workbook_attached_with_a_session_is_not_converted(converters, name):
 
 def test_a_workbook_without_a_session_keeps_the_preview(converters):
     from vaf.core.web_server import process_files_to_sidebar_list
-    (entry,) = asyncio.run(process_files_to_sidebar_list(_upload("book.xlsx", _cash_book())))
+    (entry,) = asyncio.run(process_files_to_sidebar_list(_upload("book.xlsx", _cash_book()),
+                                                     user_scope_id=None))
     assert converters == ["gotenberg", "xlsx_html"]
     assert entry["path"] == "Hochgeladen über Web-UI (kein lokaler Pfad)"
     assert "htmlContent" in entry

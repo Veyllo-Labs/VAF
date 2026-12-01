@@ -3694,6 +3694,7 @@
     "calc_done": "保存された結果がない数式を、VAFがLibreOfficeで計算しました。まれにExcelとは異なる値になることがあります。",
     "calc_partial": "保存された結果がない数式を、VAFがLibreOfficeで計算しました。まれにExcelとは異なる値になることがあります。一部の数式は空のままです。別のブックやピボットテーブルを参照しているか、VAFが計算しない読み取り・取得・実行を行う数式です。",
     "calc_failed": "保存された結果がない数式は空欄で表示されます。{reason}",
+    "calcRequestFailed": "計算を完了できませんでした。ファイルに保存されている値を表示しています。",
     "calcView_unavailable": "ここには計算プログラムが用意されていません。VAFを運用している人がLibreOfficeをインストールするか、VAFのDockerサービスを起動できます。ファイルを開くと、ExcelまたはLibreOfficeで値が表示されます。",
     "calcView_no_container": "VAFはDocker上のLibreOfficeで計算しますが、そのイメージがまだありません。VAFを運用している人がVAFのDockerサービスを起動できます。ファイルを開くと、ExcelまたはLibreOfficeで値が表示されます。",
     "calcView_no_soffice": "VAFはこのコンピューターのLibreOfficeで計算しますが、LibreOfficeがインストールされていません。VAFを運用している人がインストールできます。ファイルを開くと、ExcelまたはLibreOfficeで値が表示されます。",

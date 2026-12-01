@@ -11232,13 +11232,16 @@ async def a2a_room_endpoint(websocket: WebSocket, room_id: str,
             pass
 
 
-async def process_uploaded_files(files: list, user_scope_id: str = None) -> str:
+async def process_uploaded_files(files: list, *, user_scope_id) -> str:
     """
     Process uploaded files and return their text content.
     Mimics CLI @filename behavior by reading file contents and formatting them.
     
     Args:
         files: List of file objects with {name, data, mimeType}
+        user_scope_id: the uploader's account, required and keyword-only: a workbook is
+            read, calculated and cached as that person; None is the local admin's account,
+            never a default a caller falls into by leaving the scope out.
         
     Returns:
         Formatted string with file contents
@@ -11443,13 +11446,15 @@ _MAX_ATTACH_BYTES = 100 * 1024 * 1024
 
 
 async def process_files_to_sidebar_list(files: list, session_id: str = None,
-                                        user_scope_id: str = None, *, notify=None) -> list:
+                                        *, user_scope_id, notify=None) -> list:
     """
     Process uploaded files and return a list of {name, content, data?, mimeType?, path?} for sidebar_documents.
     Uses same Librarian extraction as process_uploaded_files.
     Passes through data (base64) and mimeType for PDF display.
 
-    An Office document's preview waits in the `gotenberg` queue under `user_scope_id`.
+    An Office document's preview waits in the `gotenberg` queue under `user_scope_id`, and
+    every document is read under it too. It is required and keyword-only: None is the local
+    admin's account, never a default a caller falls into by leaving the scope out.
     `notify(payload)` returns an awaitable that delivers one event to whoever watches this
     upload: `document_preview_wait` (the place, after PREVIEW_WAIT_GRACE_S) and
     `document_preview_busy` (the queue refused, the document shows in the simpler layout).

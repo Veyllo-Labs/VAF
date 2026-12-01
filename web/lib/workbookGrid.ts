@@ -385,6 +385,24 @@ export interface GridFill {
     widthPx?: number;
 }
 
+/** A measured size of the grid in steps of 20 px, rounded down: every new step lays the
+ *  page out again, and the empty grid drawn to it never runs past the real box. */
+export function measuredStep(px: number): number {
+    const value = Number(px);
+    return value > 0 && isFinite(value) ? Math.floor(value / 20) * 20 : 0;
+}
+
+/** The room the fill may use in the grid's measured box: its height less the column
+ *  letters' row, its width less the row numbers' column at its widest for the rows a fill
+ *  can add after `lastRow`, so the cells never run past the edge. */
+export function fillBox(box: { h: number; w: number }, lastRow: number, colHeaderPx: number): GridFill {
+    const last = Math.min(SHEET_MAX_ROW, Math.max(1, Math.floor(Number(lastRow) || 1)) + FILL_ROWS_MAX);
+    return {
+        heightPx: Math.max(0, box.h - colHeaderPx),
+        widthPx: Math.max(0, box.w - rowHeaderWidthPx(last)),
+    };
+}
+
 /** The rendered rows and columns of a page (hidden ones left out), the cells by coordinate,
  *  and the merges as anchors with their spans. With a carry, the frozen rows of the sheet's
  *  first page come first, so a frozen header stays on page 2 and later.
@@ -480,7 +498,7 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
 
     // The frozen band, bounded by height: rows past the cut scroll as ordinary rows. On a
     // later page the carried rows past it are left out (the first page has them).
-    const rowCut = stickyCut(rows, useCarry ? carryRows : frozenRowsOf(window.frozen_rows), sticky.rowsPx ?? Infinity);
+    let rowCut = stickyCut(rows, useCarry ? carryRows : frozenRowsOf(window.frozen_rows), sticky.rowsPx ?? Infinity);
     if (useCarry) {
         for (let i = rows.length - 1; i >= 0; i--) if (rows[i].index <= carryRows && rows[i].index > rowCut) rows.splice(i, 1);
         bands[0][1] = rowCut;
@@ -497,6 +515,11 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
             lastRow = r;
         }
         bands[bands.length - 1][1] = lastRow;
+        // On a page without carried rows the fill rows can lie inside the frozen band (a
+        // short sheet that freezes more rows than it has): the band is cut again over the
+        // rows now drawn, so it never passes its budget. Carried rows were cut above, and
+        // the fill lies past them.
+        if (!useCarry) rowCut = stickyCut(rows, frozenRowsOf(window.frozen_rows), sticky.rowsPx ?? Infinity);
     }
     const colCut = stickyCut(cols, Math.max(0, window.frozen_cols), sticky.colsPx ?? Infinity);
 
@@ -1042,6 +1065,16 @@ export function calcNotes(model: WorkbookModel | null | undefined, failed = fals
         reason: Object.prototype.hasOwnProperty.call(CALC_VIEW_REASON_KEYS, code) ? CALC_VIEW_REASON_KEYS[code] : 'calcView_no_result',
         retry: !failed && (code === 'busy' || code === 'no_time'),
     }];
+}
+
+/** The key of a failed page request. The second, calculating request of a page that is
+ *  already on screen failed: the values shown are the file's own, and the line says the
+ *  calculation failed rather than that the workbook could not be read. No access and not
+ *  found stay as they are (they hand the document back to its caller). */
+export function failureKey(code: unknown, status: number, calculate: CalcMode, shown: boolean): string {
+    const key = errorKey(code, status);
+    if (calculate === 'on' && shown && key !== 'forbidden' && key !== 'notFound') return 'calcRequestFailed';
+    return key;
 }
 
 /** The refusal codes the route answers with, mapped to the viewer's message keys. Anything

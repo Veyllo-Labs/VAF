@@ -818,10 +818,10 @@ def test_an_uploaded_office_file_of_the_wrong_type_names_no_temporary_path(tmp_p
     data = base64.b64encode(_office_package(tmp_path, kind)).decode("ascii")
     upload = [{"name": name, "data": data, "mimeType": "application/octet-stream"}]
     temporary = tempfile.gettempdir()
-    (entry,) = asyncio.run(process_files_to_sidebar_list(upload))
+    (entry,) = asyncio.run(process_files_to_sidebar_list(upload, user_scope_id=None))
     assert f"not a valid {label} file" in entry["content"], entry["content"][:300]
     assert temporary not in entry["content"]
-    chat_text = asyncio.run(process_uploaded_files(upload))
+    chat_text = asyncio.run(process_uploaded_files(upload, user_scope_id=None))
     assert f"not a valid {label} file" in chat_text and temporary not in chat_text, chat_text[:300]
 
 
@@ -879,10 +879,10 @@ def test_an_office_file_that_cannot_be_read_is_named_without_its_path(tmp_path, 
     upload = [{"name": name, "data": base64.b64encode(target.read_bytes()).decode("ascii"),
                "mimeType": "application/octet-stream"}]
     temporary = tempfile.gettempdir()
-    (entry,) = asyncio.run(web_server.process_files_to_sidebar_list(upload))
+    (entry,) = asyncio.run(web_server.process_files_to_sidebar_list(upload, user_scope_id=None))
     assert f"Failed to read {reader}: {os.strerror(errno.EACCES)}" in entry["content"]
     assert temporary not in entry["content"]
-    chat_text = asyncio.run(web_server.process_uploaded_files(upload))
+    chat_text = asyncio.run(web_server.process_uploaded_files(upload, user_scope_id=None))
     assert f"Failed to read {reader}" in chat_text and temporary not in chat_text, chat_text[:300]
 
 

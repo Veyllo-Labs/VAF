@@ -3694,6 +3694,7 @@
     "calc_done": "VAF calculated the formulas without a saved result, with LibreOffice; Excel can show different values in rare cases.",
     "calc_partial": "VAF calculated the formulas without a saved result, with LibreOffice; Excel can show different values in rare cases. Some stay empty: they refer to another workbook or a pivot table, or read, fetch or run something VAF does not calculate.",
     "calc_failed": "Formulas without a saved result show empty. {reason}",
+    "calcRequestFailed": "The calculation did not finish. The grid shows the values the file holds.",
     "calcView_unavailable": "No calculation program is set up here. Whoever runs VAF can install LibreOffice or start VAF's Docker services. Excel or LibreOffice shows the values when the file is opened.",
     "calcView_no_container": "VAF calculates with LibreOffice in Docker, and its image is not there yet. Whoever runs VAF can start VAF's Docker services. Excel or LibreOffice shows the values when the file is opened.",
     "calcView_no_soffice": "VAF calculates with LibreOffice on this computer, and LibreOffice is not installed. Whoever runs VAF can install it. Excel or LibreOffice shows the values when the file is opened.",

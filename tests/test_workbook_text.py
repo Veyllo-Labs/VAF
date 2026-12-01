@@ -477,7 +477,7 @@ def test_librarian_and_upload_use_the_primitive(tmp_path, monkeypatch):
     monkeypatch.setattr(web_server, "_docx_to_pdf_via_libreoffice", lambda *a, **k: None)
     upload = [{"name": "five.xlsx", "data": base64.b64encode(small.read_bytes()).decode("ascii"),
                "mimeType": "application/octet-stream"}]
-    (entry,) = asyncio.run(web_server.process_files_to_sidebar_list(upload))
+    (entry,) = asyncio.run(web_server.process_files_to_sidebar_list(upload, user_scope_id=None))
     assert TEXT_FRAMING in entry["content"] and "2 | sheet 5 row 2 | 5" in entry["content"]
 
 
@@ -500,7 +500,7 @@ def test_the_chat_upload_reads_off_the_event_loop(tmp_path, monkeypatch):
                "mimeType": "application/octet-stream"}]
 
     async def upload_once():
-        return threading.current_thread(), await web_server.process_uploaded_files(upload)
+        return threading.current_thread(), await web_server.process_uploaded_files(upload, user_scope_id=None)
 
     loop_thread, text = asyncio.run(upload_once())
     assert "the text" in text
@@ -588,19 +588,51 @@ def _unkeyed_reads(tree) -> list:
     return sorted(found)
 
 
+def _none_keyed_reads(tree) -> list:
+    """Line numbers of workbook reads (`_read_file`, `workbook_text`, `read_workbook`) that
+    name ``queue_key=None`` literally: the local admin's bucket, written out."""
+    import ast
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+        if name in ("_read_file", "workbook_text", "read_workbook") and any(
+                k.arg == "queue_key" and isinstance(k.value, ast.Constant) and k.value.value is None
+                for k in node.keywords):
+            found.append(node.lineno)
+    return found
+
+
+# The one lane that reads as the local admin on purpose: Discord turns carry user_scope_id
+# None (the bridge runs as that admin).
+_NONE_KEY_ALLOWED = {"vaf/api/discord_bridge.py": 1}
+
+
 def test_every_workbook_read_in_vaf_names_its_person():
     """A calculated read is cached, single-flighted and rated per ``queue_key``: a lane that
     reads without one calculates in the local admin's bucket, shared with every other lane
     that forgot it. Every `_read_file` and every calculating `workbook_text` /
-    `read_workbook` call in vaf/ names ``queue_key=``, and the bound method is never handed
-    on bare (to a thread or an executor). MUTATION: drop queue_key from the chat upload,
-    the sidebar upload, the Telegram or the Discord lane - red."""
+    `read_workbook` call in vaf/ names ``queue_key=``, the bound method is never handed on
+    bare (to a thread or an executor), and a literal ``queue_key=None`` stands only where
+    the lane is the local admin's by name. MUTATION: drop queue_key from the chat upload,
+    the sidebar upload, the Telegram or the Discord lane - red; write queue_key=None in the
+    Telegram lane - red."""
     import ast
     missing = []
+    none_keyed: dict = {}
     for path in sorted((REPO / "vaf").rglob("*.py")):
         tree = ast.parse(path.read_bytes().decode("utf-8"))
-        missing += [f"{path.relative_to(REPO).as_posix()}:{line}" for line in _unkeyed_reads(tree)]
+        rel = path.relative_to(REPO).as_posix()
+        missing += [f"{rel}:{line}" for line in _unkeyed_reads(tree)]
+        lines = _none_keyed_reads(tree)
+        if lines:
+            none_keyed[rel] = len(lines)
     assert missing == []
+    # A literal None is the local admin's bucket: allowed only where that is the lane's own
+    # account, by name. A forgotten scope written as None would pass the first check.
+    assert none_keyed == _NONE_KEY_ALLOWED
     # The guard sees what it is for: a bare call, a bound method handed on, a calculating
     # read without a key; and lets the keyed forms and an uncalculated read pass.
     bad = ast.parse("a._read_file(p, True)\nto_thread(a._read_file, p, True)\n"
@@ -610,6 +642,8 @@ def test_every_workbook_read_in_vaf_names_its_person():
                      "workbook_text(p)\nread_workbook(p, calculate='off')\n"
                      "workbook_text(p, calculate='on', queue_key=k)\n")
     assert _unkeyed_reads(good) == []
+    assert _none_keyed_reads(ast.parse("a._read_file(p, queue_key=None)\n"
+                                       "a._read_file(p, queue_key=k)\n")) == [1]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="makes a symlink")

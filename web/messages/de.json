@@ -3694,6 +3694,7 @@
     "calc_done": "VAF hat die Formeln ohne gespeichertes Ergebnis mit LibreOffice berechnet; Excel kann in seltenen Fällen andere Werte zeigen.",
     "calc_partial": "VAF hat die Formeln ohne gespeichertes Ergebnis mit LibreOffice berechnet; Excel kann in seltenen Fällen andere Werte zeigen. Einige bleiben leer: Sie verweisen auf eine andere Arbeitsmappe oder eine Pivot-Tabelle oder lesen, laden oder starten etwas, das VAF nicht berechnet.",
     "calc_failed": "Formeln ohne gespeichertes Ergebnis bleiben leer. {reason}",
+    "calcRequestFailed": "Die Berechnung ist fehlgeschlagen. Das Raster zeigt die Werte, die in der Datei stehen.",
     "calcView_unavailable": "Hier ist kein Berechnungsprogramm eingerichtet. Wer VAF betreibt, kann LibreOffice installieren oder die Docker-Dienste von VAF starten. Excel oder LibreOffice zeigt die Werte beim Öffnen der Datei.",
     "calcView_no_container": "VAF berechnet mit LibreOffice in Docker, und dessen Image ist noch nicht da. Wer VAF betreibt, kann die Docker-Dienste von VAF starten. Excel oder LibreOffice zeigt die Werte beim Öffnen der Datei.",
     "calcView_no_soffice": "VAF berechnet mit LibreOffice auf diesem Computer, und LibreOffice ist nicht installiert. Wer VAF betreibt, kann es installieren. Excel oder LibreOffice zeigt die Werte beim Öffnen der Datei.",

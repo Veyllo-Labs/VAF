@@ -52,7 +52,8 @@ def _b64(data: bytes) -> str:
 def test_web_chat_file_funnel_refuses_and_says_so():
     from vaf.core.web_server import process_uploaded_files
     out = asyncio.run(process_uploaded_files(
-        [{"name": "payload.sh", "data": _b64(PAYLOAD), "mimeType": "text/plain"}]))
+        [{"name": "payload.sh", "data": _b64(PAYLOAD), "mimeType": "text/plain"}],
+        user_scope_id=None))
     assert "[BLOCKED]" in out
     assert "curl" not in out, "the refused content must not reach the transcript"
 
@@ -60,7 +61,8 @@ def test_web_chat_file_funnel_refuses_and_says_so():
 def test_web_chat_file_funnel_still_reads_clean_files():
     from vaf.core.web_server import process_uploaded_files
     out = asyncio.run(process_uploaded_files(
-        [{"name": "list.txt", "data": _b64(CLEAN), "mimeType": "text/plain"}]))
+        [{"name": "list.txt", "data": _b64(CLEAN), "mimeType": "text/plain"}],
+        user_scope_id=None))
     assert "[BLOCKED]" not in out
     assert "shopping list" in out
 
@@ -70,7 +72,8 @@ def test_web_chat_file_funnel_still_reads_clean_files():
 def test_sidebar_document_lane_refuses_without_persisting():
     from vaf.core.web_server import process_files_to_sidebar_list
     entries = asyncio.run(process_files_to_sidebar_list(
-        [{"name": "payload.sh", "data": _b64(PAYLOAD), "mimeType": "text/plain"}]))
+        [{"name": "payload.sh", "data": _b64(PAYLOAD), "mimeType": "text/plain"}],
+        user_scope_id=None))
     assert len(entries) == 1
     assert entries[0]["content"].startswith("[BLOCKED]")
     assert "not saved" in entries[0]["path"]
@@ -82,7 +85,8 @@ def test_sidebar_document_lane_carries_the_advisory_note():
     from vaf.core.web_server import process_files_to_sidebar_list
     suspicious = b"import os\nos.system('rm -rf /tmp/x')\n"
     entries = asyncio.run(process_files_to_sidebar_list(
-        [{"name": "tool.py", "data": _b64(suspicious), "mimeType": "text/plain"}]))
+        [{"name": "tool.py", "data": _b64(suspicious), "mimeType": "text/plain"}],
+        user_scope_id=None))
     assert "[BLOCKED]" not in entries[0]["content"]
     assert "[SECURITY NOTE]" in entries[0]["content"]
     assert "os.system" in entries[0]["content"], "the file itself still came through"

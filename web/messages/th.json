@@ -3694,6 +3694,7 @@
     "calc_done": "VAF คำนวณสูตรที่ไม่มีผลลัพธ์ที่บันทึกไว้ด้วย LibreOffice แล้ว ในบางกรณี Excel อาจแสดงค่าที่ต่างออกไป",
     "calc_partial": "VAF คำนวณสูตรที่ไม่มีผลลัพธ์ที่บันทึกไว้ด้วย LibreOffice แล้ว ในบางกรณี Excel อาจแสดงค่าที่ต่างออกไป บางสูตรยังว่างอยู่ เพราะอ้างถึงเวิร์กบุ๊กอื่นหรือ PivotTable หรืออ่าน ดึง หรือเรียกใช้สิ่งที่ VAF ไม่คำนวณ",
     "calc_failed": "สูตรที่ไม่มีผลลัพธ์ที่บันทึกไว้จะแสดงเป็นค่าว่าง {reason}",
+    "calcRequestFailed": "การคำนวณไม่สำเร็จ ตารางแสดงค่าที่บันทึกไว้ในไฟล์",
     "calcView_unavailable": "ที่นี่ไม่ได้ตั้งค่าโปรแกรมคำนวณไว้ ผู้ดูแล VAF ติดตั้ง LibreOffice หรือเริ่มบริการ Docker ของ VAF ได้ Excel หรือ LibreOffice จะแสดงค่าเมื่อเปิดไฟล์",
     "calcView_no_container": "VAF คำนวณด้วย LibreOffice ใน Docker แต่ยังไม่มีอิมเมจ ผู้ดูแล VAF เริ่มบริการ Docker ของ VAF ได้ Excel หรือ LibreOffice จะแสดงค่าเมื่อเปิดไฟล์",
     "calcView_no_soffice": "VAF คำนวณด้วย LibreOffice บนคอมพิวเตอร์เครื่องนี้ แต่ยังไม่ได้ติดตั้ง LibreOffice ผู้ดูแล VAF ติดตั้งได้ Excel หรือ LibreOffice จะแสดงค่าเมื่อเปิดไฟล์",

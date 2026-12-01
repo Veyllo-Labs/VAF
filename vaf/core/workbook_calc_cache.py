@@ -70,6 +70,10 @@ the budget, which holds it for about the queue's wait (`workbook_pool.WORKBOOK_W
 request (its start, the question, the result's raw frame, `workbook_pool._Worker._arm`),
 and a killed run adds the worker's end and, in the container lane, a ``docker rm -f``.
 With Inbound on, a stranger's workbook read for an account spends that account's budget.
+A request's seconds come from ``time.monotonic``, which counts whole 15.6 ms ticks on Windows
+before Python 3.13: a request shorter than a tick may be charged nothing there, at most one
+tick short per request, so at most `CALC_PER_KEY` ticks (0.19 s, under 0.2 % of
+`CALC_SECONDS_PER_KEY`) per window; the count of starts still holds.
 ``queue_key`` None is one account like any other (the local admin's, and every embedder
 caller that passes none): VAF's own lanes name their person (tests/test_workbook_text.py
 guards it).

@@ -780,7 +780,9 @@ accounts keep about 65 % of it (not a hard limit: the worker arms its timeout af
 each step of a request, its start, the question and the result, and a killed run adds the
 worker's end and, in the container lane, a `docker rm -f`); with Inbound on (contacts reach the agent through a
 channel), a workbook a stranger sends is read under the account it reached and spends that
-account's rate and time; a first
+account's rate and time; the seconds come from `time.monotonic`, which counts whole
+15.6 ms ticks on Windows before Python 3.13, so a request shorter than a tick may be charged
+nothing there (at most 12 ticks, 0.19 s, per window, under 0.2 % of the budget); a first
 calculated read costs one extra read (the file's own, then the calculated one: 0.34 s for
 the small book, 0.88 s for 18 sheets); LibreOffice is not Excel, and its measured
 differences (see "Recalculation") now reach what the person sees, which is why every

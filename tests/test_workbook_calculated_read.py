@@ -600,8 +600,13 @@ def test_real_libreoffice_values(tmp_path, monkeypatch, lane):
     """Where a lane exists: the SUMIFS cells across sheets read with ``calculate="on"`` show
     LibreOffice's values (Rent 900 + 22.50, Food 22.50 + 25, the total with the literal
     312.40), the INFO cell stays empty, and the file is unchanged."""
+    from vaf.core import workbook_worker
     if not _real_lane(lane):
         pytest.skip(f"no {lane} lane here")
+    if lane == "host" and workbook_worker.neutral_temp() is None:
+        # The INFO cell holds letters the strict host rule refuses (refused_copy).
+        pytest.skip("the strict host rule takes this workbook (no neutral folder): tested "
+                    "on its own")
     monkeypatch.setenv("VAF_WORKBOOK_RECALC", lane)
     target = _write(tmp_path, _book())
     before = _state(target)
@@ -750,10 +755,30 @@ def test_the_agent_note_reads_as_one_sentence():
     assert _calc_note({"state": "failed", "reason_code": "busy"}, False) == ""
 
 
-def test_a_request_that_waited_for_the_turn_checks_the_time_again(gates):
+def _coarse(real, tick: float = 1 / 64):
+    """``real`` read in whole ticks, as Python before 3.13 reads ``time.monotonic`` on
+    Windows (GetTickCount64, 15.6 ms)."""
+    return lambda: int(real() / tick) * tick
+
+
+@pytest.mark.parametrize("clock", ["host", "coarse"])
+def test_a_request_that_waited_for_the_turn_checks_the_time_again(gates, clock):
     """A request that queued while its account was under the time budget, behind the
     account's own pass that used it up, is ``busy`` once it gets the turn, before any pass,
-    and its start is given back. MUTATION: drop the check once the turn is held - red."""
+    and its start is given back.
+
+    The pass is charged by the module's monotonic clock, so the first pass holds the turn
+    until that clock has moved past its start: on a clock that counts whole ticks (Windows
+    before Python 3.13) a pass shorter than a tick is charged nothing, and the Windows
+    runner's second request calculated (``b'xxxxxxxxxx'``). The ``coarse`` case reads the
+    module's clock in 15.6 ms ticks through its own ``time`` name, never the shared module.
+    MUTATION: drop the check once the turn is held - red; release the pass without waiting
+    for the clock to move - red (the ``coarse`` case)."""
+    import types
+    if clock == "coarse":
+        gates.setattr(workbook_calc_cache, "time",
+                      types.SimpleNamespace(monotonic=_coarse(time.monotonic)))
+    read_clock = workbook_calc_cache.time.monotonic
     # Any time the first pass holds the turn uses up a budget this small; on arrival the
     # second request's account has spent nothing yet (the first pass is still running).
     gates.setattr(workbook_calc_cache, "CALC_SECONDS_PER_KEY", 1e-6)
@@ -761,8 +786,12 @@ def test_a_request_that_waited_for_the_turn_checks_the_time_again(gates):
     fake = _Pass(gates)
     results, threads = _threads([("first", lambda: _read("r1"))])
     _until(fake.entered.is_set)
+    entered_at = read_clock()
     queued, queued_threads = _threads([("second", lambda: _read("r2"))])
     _until(lambda: _store_sizes()["waiting"] == 1)
+    # The pass started before entered_at; once the clock reads past it by more than the
+    # budget, whatever the clock's tick, the pass is charged more than the budget.
+    _until(lambda: read_clock() - entered_at > 1e-5)
     fake.go.set()
     for thread in threads + queued_threads:
         thread.join(20)

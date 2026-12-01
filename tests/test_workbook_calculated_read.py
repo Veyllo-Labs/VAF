@@ -404,12 +404,14 @@ class _Package:
 
 
 class _Pass:
-    """A stand-in for the recalculation pass: blocks until ``go`` is set, counts how many run
-    at once, answers ``state`` with ``size`` bytes."""
+    """A stand-in for the recalculation pass: sets ``entered`` when a pass starts, blocks
+    until ``go`` is set, counts how many run at once, answers ``state`` with ``size``
+    bytes."""
 
     def __init__(self, monkeypatch, state: str = "calculated", size: int = 10,
                  reason: str = ""):
         self.go = threading.Event()
+        self.entered = threading.Event()
         self.lock = threading.Lock()
         self.running = self.most = self.calls = 0
         self.state, self.size, self.reason = state, size, reason
@@ -420,6 +422,7 @@ class _Pass:
             self.calls += 1
             self.running += 1
             self.most = max(self.most, self.running)
+        self.entered.set()
         try:
             assert self.go.wait(20)
             data = b"x" * self.size if self.state == "calculated" else b""
@@ -445,8 +448,17 @@ def _threads(calls) -> tuple:
     return results, threads
 
 
-def _settle(seconds: float = 0.3):
-    time.sleep(seconds)
+def _until(condition, timeout: float = 10.0) -> None:
+    """Wait until ``condition()`` holds, at most ``timeout`` seconds: the threads' order is
+    taken from the store's own state (who runs, who waits), never from a fixed sleep."""
+    end = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < end, "the threads never reached the expected state"
+        time.sleep(0.005)
+
+
+def _store_sizes() -> dict:
+    return workbook_calc_cache._STORE.sizes()
 
 
 @pytest.fixture
@@ -462,7 +474,7 @@ def test_one_read_calculation_at_a_time(gates):
     at once, and each gets its own values. MUTATION: take only the LibreOffice turn - red."""
     fake = _Pass(gates)
     results, threads = _threads([(r, lambda r=r: _read(r)) for r in ("r1", "r2", "r3")])
-    _settle()
+    _until(lambda: fake.entered.is_set() and _store_sizes()["waiting"] == 2)
     assert fake.running == 1
     fake.go.set()
     for thread in threads:
@@ -480,9 +492,9 @@ def test_past_the_waiters_the_answer_is_busy_at_once(gates):
     gates.setattr(workbook_calc_cache, "CALC_WAITERS", 1)
     fake = _Pass(gates)
     results, threads = _threads([("r1", lambda: _read("r1"))])
-    _settle()
+    _until(fake.entered.is_set)
     more, more_threads = _threads([("r2", lambda: _read("r2"))])
-    _settle()
+    _until(lambda: _store_sizes()["waiting"] == 1)
     started = time.monotonic()
     data, busy = _read("r3")
     assert time.monotonic() - started < 1
@@ -519,7 +531,7 @@ def test_concurrent_reads_of_one_key_start_one_calculation(gates):
     MUTATION: remove the single flight - red."""
     fake = _Pass(gates)
     results, threads = _threads([(k, lambda: _read("same")) for k in range(4)])
-    _settle()
+    _until(lambda: fake.entered.is_set() and _store_sizes()["waiting"] == 3)
     fake.go.set()
     for thread in threads:
         thread.join(20)
@@ -626,9 +638,9 @@ def test_a_file_changed_in_place_is_kept_under_its_own_revision(gates):
     the leader's bytes - red."""
     fake = _Moved(gates)
     results, threads = _threads([("leader", lambda: _read("old"))])
-    _settle()
+    _until(fake.entered.is_set)
     joined, joined_threads = _threads([("joiner", lambda: _read("old"))])
-    _settle()
+    _until(lambda: _store_sizes()["waiting"] == 1)
     fake.go.set()
     for thread in threads + joined_threads:
         thread.join(20)
@@ -742,14 +754,15 @@ def test_a_request_that_waited_for_the_turn_checks_the_time_again(gates):
     """A request that queued while its account was under the time budget, behind the
     account's own pass that used it up, is ``busy`` once it gets the turn, before any pass,
     and its start is given back. MUTATION: drop the check once the turn is held - red."""
-    gates.setattr(workbook_calc_cache, "CALC_SECONDS_PER_KEY", 0.05)
+    # Any time the first pass holds the turn uses up a budget this small; on arrival the
+    # second request's account has spent nothing yet (the first pass is still running).
+    gates.setattr(workbook_calc_cache, "CALC_SECONDS_PER_KEY", 1e-6)
     workbook_calc_cache.reset()
     fake = _Pass(gates)
     results, threads = _threads([("first", lambda: _read("r1"))])
-    _settle(0.2)
+    _until(fake.entered.is_set)
     queued, queued_threads = _threads([("second", lambda: _read("r2"))])
-    _settle(0.2)
-    assert workbook_calc_cache._STORE.sizes()["waiting"] == 1
+    _until(lambda: _store_sizes()["waiting"] == 1)
     fake.go.set()
     for thread in threads + queued_threads:
         thread.join(20)
@@ -782,3 +795,26 @@ def test_a_failed_pass_spends_the_time_it_held_the_turn(gates):
     assert data is None and busy.reason_code == "busy" and calls == ["acct-a"]
     assert _read("r3", account="acct-b")[1].reason_code == "unreadable_file"
     assert calls == ["acct-a", "acct-b"]
+
+
+def test_a_busy_answer_spends_the_time_it_held_the_turn(gates):
+    """A request that held the read turn and then answered ``busy`` (it waited for
+    LibreOffice's turn in vain) is charged the seconds it held the turn, so the account's
+    next start is ``busy`` before any pass; its start unit is given back. MUTATION: charge no
+    seconds for a busy answer - red."""
+    gates.setattr(workbook_calc_cache, "CALC_SECONDS_PER_KEY", 0.05)
+    workbook_calc_cache.reset()
+    calls = []
+
+    def busy_after_a_wait(package, **kwargs):
+        calls.append(kwargs.get("queue_key"))
+        time.sleep(0.1)
+        return WorkbookRecalc(state="failed", engine="host", reason_code="busy")
+
+    gates.setattr(workbook_recalc, "_recalculate_package", busy_after_a_wait)
+    first = _read("r1")[1]
+    assert (first.state, first.reason_code) == ("failed", "busy")
+    assert workbook_calc_cache._STORE.charged("acct-a") == 0
+    data, busy = _read("r2")
+    assert data is None and busy.reason_code == "busy" and calls == ["acct-a"]
+    assert workbook_calc_cache._STORE.charged("acct-a") == 0

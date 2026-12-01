@@ -756,9 +756,11 @@ or are evicted (31 min at most); with one read turn per process, a second person
 calculation waits for the first person's (1.6 to 3.6 s measured in the container for 6 to
 942 formulas, up to the child's 30 s for very large books) or answers `busy`; adversarially,
 one account holds that turn for at most 120 s per 10 minutes plus the one request that
-crosses the budget, which holds it for at most the queue's wait (15 s), LibreOffice's turn
-(10 s) and the worker's timeout (60 s by default), 205 s of every 600 s, so the other
-accounts keep at least 65 % of it; with Inbound on (contacts reach the agent through a
+crosses the budget, which holds it for about the queue's wait (15 s), LibreOffice's turn
+(10 s) and the worker's timeout (60 s by default), about 205 s of every 600 s, so the other
+accounts keep about 65 % of it (not a hard limit: the worker arms its timeout afresh for
+each step of a request, its start, the question and the result, and a killed run adds the
+worker's end and, in the container lane, a `docker rm -f`); with Inbound on (contacts reach the agent through a
 channel), a workbook a stranger sends is read under the account it reached and spends that
 account's rate and time; a first
 calculated read costs one extra read (the file's own, then the calculated one: 0.34 s for

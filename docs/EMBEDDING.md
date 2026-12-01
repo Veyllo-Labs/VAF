@@ -1359,7 +1359,9 @@ of your own: the file's bytes (never its path) go to a fresh interpreter (`sys.e
 -I`, an environment allowlist that carries none of your secrets, its own session), which
 runs the checks and openpyxl under a memory limit and a time limit (on Linux and Windows
 enforced by the operating system; on macOS a watchdog that samples the worker's resident
-size every 20 ms, not a hard limit). A file that explodes kills only that worker and is
+size every 20 ms, not a hard limit: a worker can pass its cap by what it grows between two
+samples, measured on the macOS CI runner at 39 and 133 MB over a 64 MB cap, both bombs
+still ended and refused). A file that explodes kills only that worker and is
 refused; your process keeps running and its memory stays flat. Every load pays the
 worker's start, about 0.2 s, on top of the load itself. Your `sys.path` is sent to the
 worker with every entry made absolute against your working directory, so a `python -c`

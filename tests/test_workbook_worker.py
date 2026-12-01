@@ -1316,10 +1316,34 @@ def test_upload_preview_converts_off_the_loop(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("bomb", ["content_types", "foreign_rows"])
 def test_watchdog_branch_kills_over_threshold(monkeypatch, bombs, bomb):
-    """macOS's guard, forced on Linux: no data limit in the worker, only this process's
-    watch, which polls the resident size every 20 ms and ends the worker past its size at
-    ready plus the cap (measured overshoot 0 to 13 MB here, 51 to 61 MB or a missed bomb at
-    a 1 s poll). MUTATION: poll at 1 s - red."""
+    """The watchdog, forced on Linux and real on macOS: no data limit in the worker, only
+    this process's watch, which samples the resident size every 20 ms and ends the worker
+    at the first sample past its size at ready plus the cap. Every sample is recorded (a
+    wrapper of psutil's reading), so on every platform the test asserts what the watch
+    itself decides: ended for memory, at the first sample over the threshold, with a median
+    gap between samples of at most five polls.
+
+    The overshoot is what the worker grows between two samples, so its number belongs to
+    the host. Measured on Linux: 20.1 to 20.2 ms between samples (also on one core shared
+    with a busy process), up to 24 MB growth per sample, overshoot 0 to 13 MB; the bound
+    32 MB is asserted there only. The macOS runner overshot by 39 MB (``foreign_rows``) and
+    133 MB (``content_types``) over a 64 MB cap, both bombs ended and refused; whether its
+    gaps or its growth are longer is not measured yet, so the failure message carries the
+    overshoot, the gaps and the largest step for the next run to answer.
+    MUTATION: poll at 1 s (``WATCH_INTERVAL_S``) - red; end the worker only at the second
+    sample over the threshold - red."""
+    import statistics
+
+    import psutil
+    samples = []
+    real = psutil.Process.memory_info
+
+    def recorded(self):
+        info = real(self)
+        samples.append((time.monotonic(), self.pid, info.rss))
+        return info
+
+    monkeypatch.setattr(psutil.Process, "memory_info", recorded)
     _cap(monkeypatch, 64)
     monkeypatch.setattr(workbook_pool, "_GUARD", "watchdog")
     workers = _Workers(monkeypatch)
@@ -1327,9 +1351,21 @@ def test_watchdog_branch_kills_over_threshold(monkeypatch, bombs, bomb):
         vaf.open_workbook(bombs[bomb], mode="read")
     assert _MEMORY_TEXT.fullmatch(str(refused.value)), str(refused.value)
     worker = workers.started[0]
-    assert worker.killed == "memory"
-    assert worker.kill_rss - worker.threshold < (32 << 20), (
-        (worker.kill_rss - worker.threshold) >> 20)
+    pid = worker._watched.pid
+    mine = [(at, rss) for at, who, rss in samples if who == pid]
+    gaps = [b[0] - a[0] for a, b in zip(mine, mine[1:])]
+    steps = [b[1] - a[1] for a, b in zip(mine, mine[1:])]
+    seen = {"overshoot_mb": (worker.kill_rss - worker.threshold) >> 20,
+            "samples": len(mine),
+            "median_gap_ms": round(statistics.median(gaps) * 1000, 1) if gaps else None,
+            "largest_gap_ms": round(max(gaps) * 1000, 1) if gaps else None,
+            "largest_step_mb": max(steps) >> 20 if steps else None}
+    assert worker.killed == "memory", seen
+    assert len(mine) >= 2 and mine[-1][1] == worker.kill_rss, seen
+    assert all(rss <= worker.threshold for _at, rss in mine[:-1]), seen
+    assert statistics.median(gaps) <= 5 * workbook_pool.WATCH_INTERVAL_S, seen
+    if sys.platform.startswith("linux"):
+        assert worker.kill_rss - worker.threshold < (32 << 20), seen
     _gone(worker)
 
 

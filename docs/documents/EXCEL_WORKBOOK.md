@@ -164,9 +164,15 @@ before, when the document view opened a workbook twice (its loss report and its 
 
 The watchdog runs on every platform: it reads the worker's resident size every 20 ms and
 ends it past its size at ready plus the cap. On Linux and Windows it is the backstop, on
-macOS the guard, so one code path is tested everywhere. Measured: a child allocating at
-3 GB/s overshot by 9 to 61 MB at a 20 ms poll and by 51 to 155 MB at 50 ms; the bombs of
-the test suite, with the data limit off, overshot by 0 to 13 MB. `RLIMIT_AS` is not used:
+macOS the guard, so one code path is tested everywhere. The overshoot past the threshold
+is what the worker grows between two samples, so its size belongs to the host. Measured on
+Linux: a child allocating at 3 GB/s overshot by 9 to 61 MB at a 20 ms poll and by 51 to
+155 MB at 50 ms; the bombs of the test suite, with the data limit off, overshot by 0 to
+13 MB, with 20.1 to 20.2 ms between samples (also on one core shared with a busy process)
+and up to 24 MB of growth per sample. Measured on the macOS CI runner, where the watchdog
+is the guard: two of those bombs at a 64 MB cap overshot by 39 and 133 MB, both ended and
+refused; whether the gaps between samples or the growth are longer there is not measured
+yet (the test's failure message logs both). `RLIMIT_AS` is not used:
 virtual size grows 1.3 times as fast as the resident size and starts 200 MB above it, and
 glibc reserves 64 MB of address space per malloc arena. Data grows with the resident size,
 1.04 to 1.1 times, and a load over `RLIMIT_DATA` ends in a clean `MemoryError`. lxml
@@ -251,6 +257,13 @@ drawing relationships by 100,000 members took 88.6 s in a 9.2 MB file at a flat 
 **Named boundaries.**
 - One pool per process: the server, a `vaf run` session and every sub-agent each admit up
   to their own count; the floor is the margin, as for the browser pool.
+- On macOS the sampled watchdog is the only memory bound: `setrlimit` on data is not
+  enforced there, `RLIMIT_AS` is ruled out for the growth shape above, and the kernel's own
+  memory limit is not settable by an unprivileged process. A worker can therefore pass its
+  cap by what it grows between two samples (measured on the CI runner: 39 and 133 MB over
+  a 64 MB cap, which is 4 to 13 % of the default 1,024 MB cap, since the overshoot
+  follows the growth rate and not the cap),
+  and concurrent workers each overshoot on their own, since the admission counts the cap.
 - macOS's resident size leaves out compressed pages, so under memory pressure the watchdog
   reads low (not measured; no Mac here).
 - A host whose meminfo is not limit-aware (an LXC container without lxcfs) over-admits

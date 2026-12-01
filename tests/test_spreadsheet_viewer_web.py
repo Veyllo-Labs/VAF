@@ -30,7 +30,12 @@ MUTATIONS, each turns the named test red:
 - embed only in the dock chain -> test_document_viewer_embeds_in_both_chains;
 - accept the server's no-path sentence -> test_spreadsheet_path_requires_an_absolute_path;
 - add a field to a dataclass in Python only -> test_the_ts_mirror_matches_the_dataclasses;
-- drop one key from th.json -> test_every_spreadsheet_key_in_every_catalogue.
+- drop one key from th.json -> test_every_spreadsheet_key_in_every_catalogue;
+- show Try again for timeout -> test_calc_notes;
+- drop a reason key from CALC_VIEW_REASON_KEYS or a catalogue -> test_every_recalc_reason_code_has_view_words;
+- ask `on` twice or never -> test_a_pending_page_asks_on_exactly_once;
+- fill on a page that is not the last -> test_the_grid_fills_its_box and the layout fuzz;
+- keep max-w-4xl for a workbook card -> test_the_document_viewer_gives_a_workbook_the_whole_panel.
 """
 import dataclasses
 import json
@@ -224,10 +229,18 @@ _FUZZ_LAYOUT = r"""((draws, seed) => {
     for (let k = 0; k < int(0, 40); k++) { const r = int(first_row, w.last_row), c = int(1, nc);
       w.cells.push({row: r, col: c, ref: 'A1', kind: 'text', value: 'v', formula: '', display: 'v', display_color: '', align: 'left', style: 0, hyperlink: ''}); }
     const carry = first_row > 1 && rnd() < 0.5 ? {frozen_rows: int(1, 3), rows: [], cells: [], merges: [{min_row: 1, min_col: 1, max_row: int(1, 9), max_col: int(1, 4)}]} : null;
+    const fill = rnd() < 0.5 ? {heightPx: int(0, 6000), widthPx: int(0, 9000)} : {};
     let l; const t0 = Date.now();
-    try { l = x.layoutWindow(w, carry); } catch (err) { bad.push(['threw', i, String(err)]); continue; }
+    try { l = x.layoutWindow(w, carry, [], {}, {}, fill); } catch (err) { bad.push(['threw', i, String(err)]); continue; }
     if (Date.now() - t0 > 200) bad.push(['slow', i, Date.now() - t0]);
     const rowIdx = l.rows.map(r => r.index), colIdx = l.cols.map(c => c.index);
+    // The fill adds rows only on the sheet's last page and columns only when every used
+    // column is on it, within the caps.
+    const baseRow = Math.max(w.last_row, first_row + 39), baseCol = Math.max(nc, 12);
+    const extraRows = rowIdx.filter(r => r > baseRow).length, extraCols = colIdx.filter(c => c > baseCol).length;
+    if (extraRows > 0 && (!fill.heightPx || w.last_row < w.max_row)) bad.push(['fill rows off the rule', i]);
+    if (extraCols > 0 && (!fill.widthPx || w.max_col > w.last_col)) bad.push(['fill cols off the rule', i]);
+    if (extraRows > 200 || rowIdx.some(r => r > 1048576) || colIdx.some(c => c > 100)) bad.push(['fill past a cap', i]);
     const count = new Map();
     for (const r of rowIdx) for (const c of colIdx) {
       const k = r + ',' + c;
@@ -719,10 +732,12 @@ def test_the_ui_language_is_sent():
     url = _js("x.modelUrl('/b', 'C:\\\\Users\\\\a b\\\\x.xlsx', 2, 501, 'de')")
     assert url.startswith("/b/api/file/xlsx-model?")
     q = dict(p.split("=", 1) for p in url.split("?", 1)[1].split("&"))
-    assert q == {"path": "C%3A%5CUsers%5Ca+b%5Cx.xlsx", "first_row": "501", "sheet": "2", "locale": "de"}
+    assert q == {"path": "C%3A%5CUsers%5Ca+b%5Cx.xlsx", "first_row": "501", "sheet": "2", "locale": "de",
+                 "calculate": "cached"}
+    assert _js("x.modelUrl('/b', '/a.xlsx', null, 1, 'de', 'on')").endswith("&calculate=on")
     src = _src(VIEWER)
     assert re.search(r"const locale = useLocale\(\);", src)
-    assert "modelUrl(getApiBase(), filePath, sheet, firstRow, locale)" in src
+    assert "modelUrl(getApiBase(), filePath, sheet, firstRow, locale, calculate)" in src
     assert re.search(r"\[filePath, sheet, firstRow, locale, reloadKey, attempt\]", src)
 
 
@@ -779,7 +794,8 @@ def test_the_ts_mirror_matches_the_dataclasses():
     from vaf.core import workbook_model as wm
     ts = _ts_interfaces(_src(MODULE))
     for cls in (wm.WorkbookWarning, wm.SheetInfo, wm.ColumnInfo, wm.RowInfo, wm.MergedRange,
-                wm.CellModel, wm.CellStyle, wm.SheetWindow, wm.WorkbookModel):
+                wm.CellModel, wm.CellStyle, wm.SheetWindow, wm.WorkbookModel,
+                wm.WorkbookCalculation):
         assert ts.get(cls.__name__) == [f.name for f in dataclasses.fields(cls)], cls.__name__
 
 
@@ -835,7 +851,7 @@ def test_viewer_static_rules():
     # Every insertion restarts the 1.5 s: a count, not a flag.
     assert "setAddedCount(n => n + 1);" in src and "setTimeout(() => setAddedCount(0), 1500)" in src
     # The frozen band is bounded by the grid's measured size.
-    assert "layoutWindow(window_, carries.current.get(window_.index) ?? null, model?.styles ?? [], stickyBudget, editable ? EDIT_PADDING : undefined)" in src
+    assert "layoutWindow(window_, carries.current.get(window_.index) ?? null, model?.styles ?? [], stickyBudget, editable ? EDIT_PADDING : undefined, fill)" in src
     assert "rowsPx: Math.max(COL_HEADER_PX, gridBox.h * STICKY_HEIGHT_SHARE)" in src
     assert "new ResizeObserver(" in src
     # Each piece of a merge split at the frozen columns shows its part of the one text.
@@ -854,7 +870,7 @@ def test_viewer_static_rules():
     assert "else if (wasExpanded.current) toggleRef.current?.focus();" in src
     # A failed switch or page keeps the page and offers Retry.
     assert "{failure && !loading && (" in src and "setAttempt(n => n + 1)" in src
-    assert "{(window_?.truncated || notes.length > 0 || failure || loading) && (" in src
+    assert "{(window_?.truncated || notes.length > 0 || calc.length > 0 || failure || loading) && (" in src
     assert "if (index === sheet) setAttempt(n => n + 1);" in src
     # The active cell for assistive technology, and indices as the sheet counts them.
     assert "aria-activedescendant={selected ? `${gridId}-cell` : undefined}" in src
@@ -945,3 +961,159 @@ def test_every_spreadsheet_key_in_every_catalogue():
         got = json.loads((MESSAGES / f"{loc}.json").read_bytes()).get("spreadsheet", {})
         assert set(got) == set(en), (loc, set(en) ^ set(got))
         assert all(isinstance(v, str) and v.strip() for v in got.values()), loc
+
+
+# ---- calculated values and the fill ----------------------------------------------------------
+
+def _js_async(expr: str, data=None):
+    """`_js` for an expression that gives a promise: its settled value."""
+    if shutil.which("node") is None or not _TS.is_dir():
+        pytest.skip("node or web/node_modules/typescript is not installed")
+    script = (
+        "const ts = require(process.argv[1]);"
+        "const fs = require('fs');"
+        "const src = fs.readFileSync(process.argv[2], 'utf8');"
+        "const js = ts.transpileModule(src, {compilerOptions: {module: ts.ModuleKind.CommonJS,"
+        " target: ts.ScriptTarget.ES2019}}).outputText;"
+        "const m = {exports: {}}; new Function('module', 'exports', js)(m, m.exports);"
+        "const d = JSON.parse(fs.readFileSync(0, 'utf8'));"
+        "Promise.resolve(new Function('x', 'd', 'return (' + process.argv[3] + ');')(m.exports, d))"
+        ".then(r => process.stdout.write(JSON.stringify(r === undefined ? null : r)));"
+    )
+    out = subprocess.run(["node", "-e", script, str(_TS), str(MODULE), expr],
+                         input=json.dumps(data), capture_output=True, text=True, check=True,
+                         timeout=120).stdout
+    return json.loads(out)
+
+
+def _calc(state, reason="", **kw):
+    return {"state": state, "engine": "host", "reason_code": reason, "formulas": 3,
+            "calculated": 2, "not_calculated": 1, **kw}
+
+
+def test_calc_notes():
+    """The footer's line about calculated values: pending with a spinner, done, partly done
+    (a formula stayed empty), failed with the code's view words and Try again only where a
+    moment later can help; nothing when the page asked for nothing or nothing was missing.
+    MUTATION: show Try again for timeout - red; drop a reason key - red (the next test)."""
+    uncached = [{"id": "w1", "code": "no_cached_values", "message": "m", "severity": "warning",
+                 "sheet": "S"}]
+    models = [{"calculation": None, "warnings": uncached}, {"warnings": []},
+              {"calculation": _calc("pending"), "warnings": uncached},
+              {"calculation": _calc("calculated"), "warnings": []},
+              {"calculation": _calc("calculated"), "warnings": uncached},
+              {"calculation": _calc("failed", "busy"), "warnings": uncached},
+              {"calculation": _calc("failed", "no_time"), "warnings": uncached},
+              {"calculation": _calc("failed", "timeout"), "warnings": uncached},
+              {"calculation": _calc("unavailable", "no_container"), "warnings": uncached},
+              {"calculation": _calc("off", "off"), "warnings": uncached},
+              {"calculation": _calc("failed", "something new"), "warnings": uncached}]
+    got = _js("d.map(m => x.calcNotes(m))", models)
+    assert got[0] == [] and got[1] == []
+    assert got[2] == [{"key": "calc_pending", "busy": True}]
+    assert got[3] == [{"key": "calc_done"}] and got[4] == [{"key": "calc_partial"}]
+    assert got[5] == [{"key": "calc_failed", "reason": "calcView_busy", "retry": True}]
+    assert got[6] == [{"key": "calc_failed", "reason": "calcView_no_time", "retry": True}]
+    assert got[7] == [{"key": "calc_failed", "reason": "calcView_timeout", "retry": False}]
+    assert got[8] == [{"key": "calc_failed", "reason": "calcView_no_container", "retry": False}]
+    assert got[9] == [{"key": "calc_failed", "reason": "calcView_off", "retry": False}]
+    assert got[10] == [{"key": "calc_failed", "reason": "calcView_no_result", "retry": False}]
+
+
+def test_every_recalc_reason_code_has_view_words():
+    """Every code of `vaf.RECALC_REASON_CODES` has a view key, worded in every catalogue, and
+    no catalogue still says that nothing is calculated here. MUTATION: drop a reason key from
+    the table or a catalogue - red."""
+    import vaf
+    keys = _js("x.CALC_VIEW_REASON_KEYS")
+    codes = [c for c in vaf.RECALC_REASON_CODES if c]
+    assert sorted(keys) == sorted(codes)
+    claims = {"de": "nichts berechnet", "en": "Nothing is calculated", "ja": "計算しません",
+              "ko": "계산하지 않아요", "th": "ไม่มีการคำนวณ", "tr": "hesaplama yapılmıyor",
+              "zh": "不进行计算"}
+    for loc in LOCALES:
+        sheet = json.loads((MESSAGES / f"{loc}.json").read_bytes())["spreadsheet"]
+        missing = [keys[c] for c in codes if not str(sheet.get(keys[c], "")).strip()]
+        assert not missing, (loc, missing)
+        for key in ("calc_pending", "calc_done", "calc_partial", "calc_failed"):
+            assert str(sheet.get(key, "")).strip(), (loc, key)
+        assert "{reason}" in sheet["calc_failed"], loc
+        assert claims[loc] not in sheet["warn_no_cached_values"], loc
+    # The view's words advise no save: that is the editor's table (RECALC_REASON_KEYS).
+    en = json.loads((MESSAGES / "en.json").read_bytes())["spreadsheet"]
+    assert not any("save" in en[keys[c]].lower() for c in codes)
+
+
+_LOAD = r"""(async (bodies, latest) => {
+  const asked = [], seen = [];
+  let n = 0;
+  const fetchPage = async (calculate) => { asked.push(calculate); const body = bodies[n++];
+    return {ok: true, status: 200, body, headers: {get: () => 'rev-1'}}; };
+  await x.loadPage(fetchPage, () => latest.shift() !== false, (a, c) => seen.push([c, a.body.tag]));
+  return {asked, seen};
+})"""
+
+
+def test_a_pending_page_asks_on_exactly_once():
+    """A ``pending`` answer is shown and followed by one ``on`` request for the same page,
+    whose answer replaces it; a clean answer asks nothing more; a newer switch drops the
+    second answer. MUTATION: ask ``on`` twice or never - red."""
+    pending = {"tag": "first", "calculation": {"state": "pending"}}
+    done = {"tag": "second", "calculation": {"state": "calculated"}}
+    got = _js_async(f"{_LOAD}(d.slice(0, 2), [true, true])", [pending, done])
+    assert got == {"asked": ["cached", "on"], "seen": [["cached", "first"], ["on", "second"]]}
+    clean = {"tag": "clean", "calculation": None}
+    assert _js_async(f"{_LOAD}(d, [true, true])", [clean]) == {"asked": ["cached"],
+                                                               "seen": [["cached", "clean"]]}
+    dropped = _js_async(f"{_LOAD}(d, [true, false])", [pending, done])
+    assert dropped == {"asked": ["cached", "on"], "seen": [["cached", "first"]]}
+    stale = _js_async(f"{_LOAD}(d, [false])", [pending, done])
+    assert stale == {"asked": ["cached"], "seen": []}
+    src = _src(VIEWER)
+    # The viewer loads through it, the latest-only gate deciding, and keeps the selection
+    # for the second answer (the reset is spent on the first).
+    assert "loadPage(fetchPage, () => gate.isLatest(token), (res) => {" in src
+    assert "const fetchPage = async (calculate: CalcMode) => {" in src
+    assert "calcFirst.current = 'on';\n        resetSelection.current = false;" in src
+    assert "{note.retry && !loading && (" in src and "onClick={retryCalculation}" in src
+    assert "!(code === 'no_cached_values' && calc.length > 0)" in src
+
+
+def test_the_grid_fills_its_box():
+    """With the grid's box, a last page gets empty rows and columns until it is full, in the
+    sheet's default sizes; without it nothing changes; a page that is not the last gets no
+    rows, a sheet with columns past the page no columns; 200 rows at most."""
+    small = _window(last_row=3, last_col=3, max_row=3, max_col=3)
+    plain = _js(f"{_LAYOUT}(x.layoutWindow(d))", small)
+    assert len(plain["rows"]) == 40 and len(plain["cols"]) == 12
+    filled = _js("x.layoutWindow(d, null, [], {}, {}, {heightPx: 1200, widthPx: 1600})", small)
+    assert len(filled["rows"]) == 60 and len(filled["cols"]) == 25
+    assert all(r["size"] == 20 for r in filled["rows"]) and all(c["size"] == 64 for c in filled["cols"])
+    not_last = _window(last_row=3, last_col=3, max_row=900, max_col=40)
+    kept = _js("x.layoutWindow(d, null, [], {}, {}, {heightPx: 1200, widthPx: 1600})", not_last)
+    assert len(kept["rows"]) == 40 and len(kept["cols"]) == 12
+    tall = _js("x.layoutWindow(d, null, [], {}, {}, {heightPx: 100000, widthPx: 100000})", small)
+    assert len(tall["rows"]) == 40 + 200 and tall["cols"][-1]["index"] == 100
+    # The edit padding and the fill share the rule; the editor's 20 rows are not lost.
+    both = _js("x.layoutWindow(d, null, [], {}, {editRows: 20, editCols: 5}, {heightPx: 400, widthPx: 300})", small)
+    assert len(both["rows"]) == 40 and len(both["cols"]) == 12
+
+
+def test_the_document_viewer_gives_a_workbook_the_whole_panel():
+    """A workbook card in the Document Viewer (dock and overlay) has no paper width cap and
+    is as tall as the content area measures, not the window's 100vh; PDF, DOCX, HTML and
+    paper cards keep their classes. MUTATION: keep max-w-4xl for sheets - red."""
+    src = _src(DOCVIEW)
+    for name, chrome in (("sheetPath", "SHEET_CARD_CHROME_DOCK_PX"),
+                         ("sheetPathOverlay", "SHEET_CARD_CHROME_OVERLAY_PX")):
+        document = "showAsDocument" if name == "sheetPath" else "showAsDocumentOverlay"
+        assert f"{name} ? 'w-full' : {document} ? 'w-full max-w-4xl' : 'w-[210mm] max-w-full'" in src
+        assert f"{name} ? 'w-full p-2 pt-0 bg-transparent' : {document} ? 'w-full min-h-[calc(100vh-" in src
+        box = src[src.index(f"{{{name} ? (\n"):]
+        box = box[:box.index("<SpreadsheetViewer")]
+        assert f"style={{{{ height: sheetCardHeightPx(contentHeight, {chrome}) }}}}" in box
+        assert "100vh" not in box and "min-h-[320px]" in box
+    assert "const observer = new ResizeObserver(measure);" in src
+    assert "}, [mode, isOpen, hasDocuments]);" in src
+    assert _js("[x.sheetCardHeightPx(900, 64), x.sheetCardHeightPx(0, 64), x.sheetCardHeightPx(300, 64)]") == [
+        836, 320, 320]

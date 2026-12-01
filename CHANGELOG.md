@@ -13,6 +13,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Added
 
+- `vaf.read_workbook` and `vaf.workbook_text` take `calculate="on"` (or `"cached"`):
+  formulas without a saved value are calculated for the read, cached per file revision
+  and account, and `WorkbookModel.calculation` says what happened.
 - **Excel workbooks as a framework primitive**: `vaf.read_workbook(path, locale=...)`
   returns a workbook's sheets with values, formulas, the text Excel shows (number formats
   such as `1,798.25 €`, dates, percentages), fonts, fills, borders, column widths, merged
@@ -86,6 +89,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Changed
 
+- **Workbooks use the whole Document Viewer**: an attached workbook fills the panel's width
+  and height and follows a resize, like a spreadsheet program, instead of a page-wide box,
+  and the grid draws empty rows and columns up to the panel's edges.
 - **The agent reads Excel workbooks as Excel shows them**: `read_file`, the librarian and
   every chat upload now show every visible sheet (up to 20 at once, not the first three;
   hidden and further sheets are listed and read by name with `sheet`), show numbers, dates
@@ -98,6 +104,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- **Excel amounts calculated by a formula show in the viewer and to the agent**: a
+  workbook saved by a program that does not calculate (a script, another tool) showed its
+  formula cells empty. VAF now calculates them with LibreOffice when the workbook is opened
+  or read, without changing the file, and says that the values are calculated by VAF; when
+  it cannot calculate here, it says why.
 - Saving a workbook from the document editor no longer rebuilds it from a plain table, which
   dropped its formatting, formulas and sheet names.
 - When the agent opens a document while the code viewer holds text you have not saved, the

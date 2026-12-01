@@ -10,7 +10,11 @@
  *
  * The model comes from GET /api/file/xlsx-model, one page of one sheet at a time, with the
  * display text already rendered in the reader's language (`useLocale()`); a locale tag in
- * a number format wins there. Everything that turns the model into a grid is pure and
+ * a number format wins there. Each page is asked with `calculate=cached` first, so the grid
+ * shows at once; when the server answers that the formulas without a saved value are still
+ * to be calculated (`pending`), the same page is asked once more with `on` and replaces the
+ * first answer (`loadPage`). The grid fills its box with empty rows and columns, as a
+ * spreadsheet program fills its window. Everything that turns the model into a grid is pure and
  * tested on its own in web/lib/workbookGrid.ts; this file only draws it.
  *
  * - `variant="dock"`: the viewer is the whole right-hand panel, with the dark header.
@@ -50,12 +54,14 @@ import {
 } from '@/lib/workbookEdit';
 import {
     type CellModel,
+    type CalcMode,
     type CellStyle,
     type FrozenCarry,
     type GridLayout,
     type WorkbookModel,
     FONT_FALLBACK,
     anchorOf,
+    calcNotes,
     cellCss,
     cellReferenceText,
     columnLetter,
@@ -67,6 +73,7 @@ import {
     frozenOffsets,
     key,
     layoutWindow,
+    loadPage,
     modelUrl,
     pageLinks,
     rowClip,
@@ -399,6 +406,8 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
     const [selected, setSelected] = useState<Selected>(null);
     const [expanded, setExpanded] = useState(false);
     const gateRef = useRef(latestGate());
+    // Try again after a busy calculation asks `on` at once, not `cached` first.
+    const calcFirst = useRef<CalcMode>('cached');
     const onUnavailableRef = useRef(onUnavailable);
     onUnavailableRef.current = onUnavailable;
     // Through a ref: the editor hands new callbacks on every render, and a load must not
@@ -428,10 +437,15 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
         const gate = gateRef.current;
         const token = gate.begin();
         setLoading(true);
-        fetch(modelUrl(getApiBase(), filePath, sheet, firstRow, locale), { credentials: 'include', cache: 'no-store' })
-            .then(async (res) => {
-                const body = await res.json().catch(() => null);
-                if (!gate.isLatest(token)) return;
+        const first = calcFirst.current;
+        calcFirst.current = 'cached';
+        const fetchPage = async (calculate: CalcMode) => {
+            const res = await fetch(modelUrl(getApiBase(), filePath, sheet, firstRow, locale, calculate), { credentials: 'include', cache: 'no-store' });
+            const body = await res.json().catch(() => null);
+            return { ok: res.ok, status: res.status, body, headers: res.headers };
+        };
+        loadPage(fetchPage, () => gate.isLatest(token), (res) => {
+                const body = res.body;
                 if (!res.ok || !body || typeof body !== 'object') {
                     const detail = body && typeof body === 'object' ? (body as { detail?: unknown }).detail : undefined;
                     const code = detail && typeof detail === 'object' ? (detail as { code?: unknown }).code : undefined;
@@ -446,6 +460,9 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                     editingRef.current?.onLoadFailed?.();
                     return;
                 }
+                // The calculated answer replaces the first like a reload: the selection stays
+                // (the reset was spent on the first answer) and the editor gets the same
+                // revision, the file's own.
                 const next = body as WorkbookModel;
                 editingRef.current?.onLoaded(next, res.headers.get('X-VAF-Revision'));
                 if (next.sheet && next.sheet.first_row === 1) carries.current.set(next.sheet.index, frozenCarry(next.sheet, next.styles || []));
@@ -458,7 +475,7 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                 failedSwitch.current = false;
                 setFailure(null);
                 setLoading(false);
-            })
+            }, first)
             .catch(() => {
                 if (!gate.isLatest(token)) return;
                 setFailure({ key: 'error' });
@@ -470,6 +487,13 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                 editingRef.current?.onLoadFailed?.();
             });
     }, [filePath, sheet, firstRow, locale, reloadKey, attempt]);
+
+    // Try again after a busy calculation: the page on screen, asked `on`, its selection kept.
+    const retryCalculation = () => {
+        calcFirst.current = 'on';
+        resetSelection.current = false;
+        setAttempt(n => n + 1);
+    };
 
     const exitFullscreen = useCallback(() => setExpanded(false), []);
     useEscapeLayer({ active: expanded, level: 60, onEscape: exitFullscreen });
@@ -519,7 +543,10 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
         colsPx: Math.max(64, gridBox.w * STICKY_WIDTH_SHARE),
     }), [gridBox]);
     const editable = !!editing;
-    const layout = useMemo(() => (window_ ? layoutWindow(window_, carries.current.get(window_.index) ?? null, model?.styles ?? [], stickyBudget, editable ? EDIT_PADDING : undefined) : null), [window_, model, stickyBudget, editable]);
+    // The grid fills its box with empty rows and columns (gridBox steps by 20 px, so a resize
+    // lays the page out again only when it is a row or a few pixels of a column larger).
+    const fill = useMemo(() => ({ heightPx: gridBox.h - COL_HEADER_PX, widthPx: gridBox.w }), [gridBox]);
+    const layout = useMemo(() => (window_ ? layoutWindow(window_, carries.current.get(window_.index) ?? null, model?.styles ?? [], stickyBudget, editable ? EDIT_PADDING : undefined, fill) : null), [window_, model, stickyBudget, editable, fill]);
     const lastRowIndex = layout && layout.rows.length ? layout.rows[layout.rows.length - 1].index : 1;
     const rowHeaderPx = rowHeaderWidthPx(lastRowIndex);
     const offsets = useMemo(() => (layout ? frozenOffsets(layout, COL_HEADER_PX, rowHeaderPx) : null), [layout, rowHeaderPx]);
@@ -826,7 +853,9 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
     ) : null;
 
     const links = window_ ? pageLinks(window_, pageRows) : { prev: null, next: null };
-    const notes = warningCodes(model?.warnings).filter(code => !(code === 'chartsheet' && !window_));
+    // A calculation note says more than "no saved result": the warning then stays out.
+    const calc = calcNotes(model);
+    const notes = warningCodes(model?.warnings).filter(code => !(code === 'chartsheet' && !window_) && !(code === 'no_cached_values' && calc.length > 0));
     const nf = useMemo(() => new Intl.NumberFormat(locale), [locale]);
     const lastFrozenRowIndex = useMemo(() => {
         if (!layout || !offsets) return -1;
@@ -1146,7 +1175,7 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                     <div className="flex flex-1 items-center justify-center p-6 text-sm text-gray-600 bg-white">{t('warn_chartsheet')}</div>
                 )}
                 {/* Paging and notes */}
-                {(window_?.truncated || notes.length > 0 || failure || loading) && (
+                {(window_?.truncated || notes.length > 0 || calc.length > 0 || failure || loading) && (
                     <div className="shrink-0 border-t border-[#d4d4d4] bg-[#fafafa] px-2 py-1 text-[11px] text-[#444] space-y-0.5">
                         {window_ && window_.truncated && window_.last_row >= window_.first_row && (
                             <div className="flex items-center gap-2 flex-wrap">
@@ -1176,6 +1205,15 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                                 <button type="button" onClick={retry} className="px-1.5 py-0.5 rounded border border-[#d4d4d4] bg-white text-[#444]">{t('retry')}</button>
                             </div>
                         )}
+                        {calc.map(note => (
+                            <div key={note.key} className="flex items-center gap-1.5 flex-wrap" aria-live="polite">
+                                {note.busy && <Loader2 className="w-3 h-3 animate-spin text-[#217346]" />}
+                                <span>{note.reason ? t(note.key, { reason: t(note.reason) }) : t(note.key)}</span>
+                                {note.retry && !loading && (
+                                    <button type="button" onClick={retryCalculation} className="px-1.5 py-0.5 rounded border border-[#d4d4d4] bg-white text-[#444]">{t('retry')}</button>
+                                )}
+                            </div>
+                        ))}
                         {notes.map(code => <div key={code}>{t(`warn_${code}`)}</div>)}
                     </div>
                 )}

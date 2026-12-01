@@ -133,7 +133,8 @@ def test_grid_save_keeps_styles_formulas_names(tree):
     assert out["recalc"]["formulas"] == 2
 
     loaded = asyncio.run(ws.get_file_xlsx_model(
-        _request(TENANT, b""), str(book), sheet=None, first_row=1, locale="de"))
+        _request(TENANT, b""), str(book), sheet=None, first_row=1, locale="de",
+        calculate="on"))
     assert loaded.headers["X-VAF-Revision"] == out["revision"]
     assert loaded.headers["Cache-Control"] == "no-store"
 

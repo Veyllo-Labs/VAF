@@ -1121,3 +1121,63 @@ def test_the_renderer_holds_its_invariants_under_fuzz():
                 assert not _row_numbers(text)
                 continue
             _page_through(book, index, first, last, rng.randint(2_000, 20_000), hint)
+
+
+# ---- calculated reads: the text says the values are VAF's ---------------------------------
+
+def _calculated_book(rows: int = 0) -> bytes:
+    from test_workbook_calculated_read import _book
+    return _book(extra_rows=rows)
+
+
+def test_the_text_shows_calculated_amounts_with_its_note(tmp_path, monkeypatch):
+    """``calculate="on"``: the amounts a script left without values show LibreOffice's, a
+    line after the sheet list says VAF calculated them, the framing line stays first and the
+    text stays within ``max_chars``, also when the budget is tight. MUTATION: omit the note
+    - red."""
+    from workbook_packages import fake_recalculator
+    fake_recalculator(monkeypatch)
+    target = _write(tmp_path, _calculated_book(rows=400))
+    for max_chars in (12_000, 2_000):
+        text = workbook_text(target, calculate="on", max_chars=max_chars)
+        lines = text.splitlines()
+        assert len(text) <= max_chars and lines[0] == TEXT_FRAMING
+        assert lines[2].startswith("Sheets (2): ")
+        assert lines[3] == ("Formulas without a saved value were calculated by VAF with "
+                            "LibreOffice when this file was read; Excel can show different "
+                            "values.")
+        assert "3 | Rent | 42.00 € [=SUMIFS(" in text
+        assert "VAF did not calculate them" in text and "not calculated here" not in text
+
+
+def test_a_failed_calculation_says_why_in_the_text(tmp_path, monkeypatch):
+    """A failed calculation keeps the amounts empty and says why, in VAF's fixed words, with
+    what calculates them; a sheet without such a formula gets no note."""
+    from vaf.core.workbook_recalc import REASONS
+    from workbook_packages import fake_recalculator
+    fake_recalculator(monkeypatch, "exit1")
+    target = _write(tmp_path, _calculated_book())
+    text = workbook_text(target, calculate="on")
+    note = text.splitlines()[3]
+    assert note == ("Formulas without a saved value show empty: VAF could not calculate them "
+                    f"here ({REASONS['no_result']}). Excel or LibreOffice calculates them when "
+                    "the file is opened.")
+    assert "3 | Rent | [=SUMIFS(" in text
+    clean = workbook_text(target, calculate="on", sheet=0, last_row=2)
+    assert "VAF could not calculate" not in clean and "calculated by VAF" not in clean
+
+
+def test_read_file_and_the_librarian_read_calculated_values(tmp_path, monkeypatch):
+    """Both agent lanes read with ``calculate="on"``: their answers carry the calculated
+    amount and the note. MUTATION: pass "off" in read_file - red; in the librarian - red."""
+    from workbook_packages import fake_recalculator
+    fake_recalculator(monkeypatch)
+    target = _write(tmp_path, _calculated_book())
+    for answer in (_read_file(target), _librarian(target)):
+        assert "3 | Rent | 42.00 € [=SUMIFS(" in answer, answer[:600]
+        assert "calculated by VAF with LibreOffice" in answer
+    for name in ("filesystem.py", "librarian.py"):
+        source = (REPO / "vaf" / "tools" / name).read_text(encoding="utf-8")
+        call = source[source.index("text = workbook_text("):]
+        call = call[:call.index(")\n")]
+        assert 'calculate="on"' in call, name

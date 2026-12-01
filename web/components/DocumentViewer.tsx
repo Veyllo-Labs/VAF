@@ -10,7 +10,7 @@ import mammoth from 'mammoth';
 import { X, FileText, Plus, Trash2, ChevronRight, ChevronLeft, List, Loader2, GraduationCap, Check } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { markdownFramePolicy, renderMarkdownDocument } from '@/lib/markdownImages';
-import { isSpreadsheetFile, spreadsheetPath } from '@/lib/workbookGrid';
+import { isSpreadsheetFile, sheetCardHeightPx, spreadsheetPath } from '@/lib/workbookGrid';
 import SpreadsheetViewer from '@/components/SpreadsheetViewer';
 
 const PdfWithHighlights = dynamic(() => import('@/components/PdfWithHighlights'), { ssr: false });
@@ -23,6 +23,11 @@ function isDocxWithData(doc: DocumentViewerDocument): boolean {
 }
 
 const AUTO_COLLAPSE_MS = 3000;
+// What surrounds a workbook card inside the measured content area, so the card is exactly one
+// panel high: the area's vertical padding (dock py-4, overlay py-6), the name line with its
+// margin (24 px) and the card's bottom padding (p-2, 8 px).
+const SHEET_CARD_CHROME_DOCK_PX = 32 + 24 + 8;
+const SHEET_CARD_CHROME_OVERLAY_PX = 48 + 24 + 8;
 
 /** How long an attached workbook waits for the server's answer that carries its path
  *  before the card shows what it has (the socket can be down, or the chat refused). */
@@ -583,6 +588,9 @@ export default function DocumentViewer({
     const fileInputRef = useRef<HTMLInputElement>(null);
     const contentAreaRef = useRef<HTMLDivElement>(null);
     const autoCollapseRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    // The content area's height as measured: a workbook card is one panel high (its tabs at
+    // the bottom, no outer scroll) and follows a resize, instead of the window's 100vh.
+    const [contentHeight, setContentHeight] = useState(0);
 
     const handleContentMouseUp = () => {
         if (!onInsertSelection) return;
@@ -632,6 +640,15 @@ export default function DocumentViewer({
     }, [selectedId]);
 
     const hasDocuments = documents.length > 0;
+    useEffect(() => {
+        const el = contentAreaRef.current;
+        if (!el || typeof ResizeObserver === 'undefined') return;
+        const measure = () => setContentHeight(prev => (prev === el.clientHeight ? prev : el.clientHeight));
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(el);
+        return () => observer.disconnect();
+    }, [mode, isOpen, hasDocuments]);
     const selectedDoc = documents.find((d) => d.id === selectedId) ?? documents[0];
 
     const getContentWithHighlightsForDoc = React.useCallback(
@@ -806,14 +823,16 @@ export default function DocumentViewer({
                                                     key={`${doc.id}-${index}`}
                                                     className={cn(
                                                         'flex justify-center',
-                                                        showAsDocument ? 'w-full max-w-4xl' : 'w-[210mm] max-w-full'
+                                                        // A workbook uses the panel's whole width, as a spreadsheet program does;
+                                                        // a page-like document keeps its reading width.
+                                                        sheetPath ? 'w-full' : showAsDocument ? 'w-full max-w-4xl' : 'w-[210mm] max-w-full'
                                                     )}
                                                     data-document-id={doc.id}
                                                 >
                                                     <div
                                                         className={cn(
                                                             'box-border rounded-sm flex flex-col',
-                                                            showAsDocument ? 'w-full min-h-[calc(100vh-6rem)] p-2 pt-0 bg-transparent' : 'w-[210mm] max-w-full min-h-[297mm] py-[25mm] px-[25mm] bg-white shadow-sm',
+                                                            sheetPath ? 'w-full p-2 pt-0 bg-transparent' : showAsDocument ? 'w-full min-h-[calc(100vh-6rem)] p-2 pt-0 bg-transparent' : 'w-[210mm] max-w-full min-h-[297mm] py-[25mm] px-[25mm] bg-white shadow-sm',
                                                         )}
                                                         style={showAsDocument ? undefined : {
                                                             backgroundImage: 'repeating-linear-gradient(to bottom, transparent 0, transparent 297mm, rgba(0,0,0,0.06) 297mm, rgba(0,0,0,0.06) 298mm)',
@@ -826,7 +845,7 @@ export default function DocumentViewer({
                                                             )}
                                                         </div>
                                                         {sheetPath ? (
-                                                            <div className="h-[calc(100vh-8rem)] min-h-[320px] flex flex-col">
+                                                            <div className="min-h-[320px] flex flex-col" style={{ height: sheetCardHeightPx(contentHeight, SHEET_CARD_CHROME_DOCK_PX) }}>
                                                                 <SpreadsheetViewer
                                                                 variant="embedded"
                                                                 filePath={sheetPath}
@@ -1078,14 +1097,14 @@ export default function DocumentViewer({
                                                 key={`${doc.id}-${index}`}
                                                 className={cn(
                                                     'flex justify-center',
-                                                    showAsDocumentOverlay ? 'w-full max-w-4xl' : 'w-[210mm] max-w-full'
+                                                    sheetPathOverlay ? 'w-full' : showAsDocumentOverlay ? 'w-full max-w-4xl' : 'w-[210mm] max-w-full'
                                                 )}
                                                 data-document-id={doc.id}
                                             >
                                                 <div
                                                     className={cn(
                                                         'box-border rounded-sm flex flex-col',
-                                                        showAsDocumentOverlay ? 'w-full min-h-[calc(100vh-8rem)] p-2 pt-0 bg-transparent' : 'w-[210mm] max-w-full min-h-[297mm] py-[25mm] px-[25mm] bg-white shadow-sm'
+                                                        sheetPathOverlay ? 'w-full p-2 pt-0 bg-transparent' : showAsDocumentOverlay ? 'w-full min-h-[calc(100vh-8rem)] p-2 pt-0 bg-transparent' : 'w-[210mm] max-w-full min-h-[297mm] py-[25mm] px-[25mm] bg-white shadow-sm'
                                                     )}
                                                     style={showAsDocumentOverlay ? undefined : {
                                                         backgroundImage: 'repeating-linear-gradient(to bottom, transparent 0, transparent 297mm, rgba(0,0,0,0.06) 297mm, rgba(0,0,0,0.06) 298mm)',
@@ -1095,7 +1114,7 @@ export default function DocumentViewer({
                                                         {doc.name}
                                                     </div>
                                                     {sheetPathOverlay ? (
-                                                        <div className="h-[calc(100vh-8rem)] min-h-[320px] flex flex-col">
+                                                        <div className="min-h-[320px] flex flex-col" style={{ height: sheetCardHeightPx(contentHeight, SHEET_CARD_CHROME_OVERLAY_PX) }}>
                                                             <SpreadsheetViewer
                                                                 variant="embedded"
                                                                 filePath={sheetPathOverlay}

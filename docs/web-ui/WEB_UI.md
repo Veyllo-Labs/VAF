@@ -977,7 +977,7 @@ CSS mapping are in [EXCEL_WORKBOOK.md](../documents/EXCEL_WORKBOOK.md#the-viewer
   user edits its cells").
 - A workbook attached with the paperclip (`.xlsx` and `.xlsm`), opened from the workspace
   window or pushed by the `document_viewer` tool shows the same grid inside the Document
-  Viewer (see Attached workbooks under section 8). A file the viewer may not read (the tool
+  Viewer (see Attached workbooks under section 8), using the panel's whole width and height. A file the viewer may not read (the tool
   can push one from outside the served folders, see Security) or one that is gone shows its
   text there, as before.
 - The workbook belongs to the chat it was opened in: switching chats or starting a new one
@@ -1001,7 +1001,11 @@ CSS mapping are in [EXCEL_WORKBOOK.md](../documents/EXCEL_WORKBOOK.md#the-viewer
   fills, fonts, borders, alignment, merged cells, frozen rows and columns that stay put while
   the grid scrolls (as many as fit in a third of the grid's height and half of its width;
   the rest of a larger freeze scrolls, so no cell is out of reach), gridlines (or none when
-  the sheet hides them), numbers too wide for their column as `####`. A click selects a cell, the arrow keys move the selection (the grid names
+  the sheet hides them), numbers too wide for their column as `####`. The grid fills its box
+  as a spreadsheet program fills its window: below the last row of a sheet's last page and
+  right of its last column (when every used column is shown) empty rows and columns are drawn
+  until the panel is full, in the sheet's default sizes (at most 200 rows more), and it lays
+  itself out again when the panel is resized. A click selects a cell, the arrow keys move the selection (the grid names
   the active cell to a screen reader, `aria-activedescendant`), and a web or mail link in a
   cell opens in a new tab. Inside the Document Viewer (and its full screen), **Add to chat**
   puts the selected cell into the chat as a chip, named as Excel names a cell of another
@@ -1017,6 +1021,19 @@ CSS mapping are in [EXCEL_WORKBOOK.md](../documents/EXCEL_WORKBOOK.md#the-viewer
 - Below the grid, when it applies: the paging line ("Rows 251 to 500 of 20,000", Previous,
   Next) and one note per thing the viewer does not draw (charts, pictures, shapes, macros,
   conditional formatting and the rest).
+- **Calculated values.** A workbook a script or another program wrote often holds its
+  formulas without a saved result, so its sums and totals would show empty. The grid shows at
+  once with what the file holds; when such formulas are on the page, the line "Calculating the
+  formulas..." with a spinner appears, and a moment later the amounts fill in (VAF calculates
+  them with LibreOffice once per file, in memory, and never writes them into the file). Then
+  the line says "VAF calculated the formulas without a saved result, with LibreOffice; Excel
+  can show different values in rare cases", with a sentence more when some stay empty (a
+  formula that refers to another workbook, a pivot table, or reads, fetches or runs
+  something). Other pages and sheets of the same file show the values at once. When VAF cannot
+  calculate here (calculation switched off, no LibreOffice, the server busy, the workbook too
+  large or too complex), the line says why and that Excel or LibreOffice shows the values when
+  the file is opened; busy and too little time offer **Try again**. A download is always the
+  file as it is.
 - The sheet tabs at the bottom: the visible sheets, the active one white with green text, a
   sheet's own tab colour as a strip. A hidden sheet gets no tab. A click lights its tab at
   once and opens the sheet at its top left; a sheet or page that fails to load leaves the last
@@ -1169,7 +1186,7 @@ If you want durable long-term memory from current attachments, use `learn_attach
 
 **Indexing-status indicator:** while an attachment is being indexed into the retrieval lane, the Document Viewer header status reflects it - an amber pulsing dot with "Indexing…" during indexing, green "Ready" when ready, red "Error" on error (driven by `attachment_indexing` / `attachment_indexed` / `attachment_index_error` WebSocket events). These three labels are English in every language: the viewer has no translations of its own yet. When `learn_attached_knowledge` learns a document, the viewer slowly walks through all pages (~2s per page) until learning finishes, so the long-running operation is visibly in progress.
 
-**Attached workbooks:** a workbook (`.xlsx`, `.xlsm`) attached with the paperclip, opened from the workspace window or pushed by the `document_viewer` tool is not converted to a preview any more when the server has its file: the upload is saved in the chat's attachments folder, `sidebar_documents_set` carries that `path`, and the Document Viewer draws the workbook from it with the spreadsheet grid of section 7b (a toolbar with the badge, Download and Full screen in place of the dark header; the card shows the name). A chat reload keeps it (`sidebar_documents_restored` carries the `path` too). Until that answer arrives the card says "Opening the workbook…"; an answer that does not come within 15 s (the socket is down, or the chat was refused) ends the wait and shows the text. Without a saved file (no chat yet, or saving failed) the old preview below stays its only view. The agent keeps seeing the workbook's text, as before. **Edit** on the card opens it in the Spreadsheet Editor (section 7c); its first save makes `<name> (bearbeitet).xlsx` in the chat, with a chip, while the attachment stays as it was. An attachment is a copy: a later change of the original by the agent shows when the file is opened again, while the chip of a workbook the agent wrote shows the file itself and reloads.
+**Attached workbooks:** a workbook (`.xlsx`, `.xlsm`) attached with the paperclip, opened from the workspace window or pushed by the `document_viewer` tool is not converted to a preview any more when the server has its file: the upload is saved in the chat's attachments folder, `sidebar_documents_set` carries that `path`, and the Document Viewer draws the workbook from it with the spreadsheet grid of section 7b (a toolbar with the badge, Download and Full screen in place of the dark header; the card shows the name). A chat reload keeps it (`sidebar_documents_restored` carries the `path` too). Until that answer arrives the card says "Opening the workbook…"; an answer that does not come within 15 s (the socket is down, or the chat was refused) ends the wait and shows the text. Without a saved file (no chat yet, or saving failed) the old preview below stays its only view. The workbook card uses the panel's whole width (no page-wide box as for a PDF or a Word document) and is exactly as tall as the panel, measured, so a single workbook fills it with its sheet tabs at the bottom and no outer scroll, and follows a resize; with several documents each workbook card is one panel high and the list scrolls. The agent keeps seeing the workbook's text, with the formulas a script left without a value calculated for the read (and a line saying so), as in the grid. **Edit** on the card opens it in the Spreadsheet Editor (section 7c); its first save makes `<name> (bearbeitet).xlsx` in the chat, with a chip, while the attachment stays as it was. An attachment is a copy: a later change of the original by the agent shows when the file is opened again, while the chip of a workbook the agent wrote shows the file itself and reloads.
 
 **Preview place:** an Office document's preview waits its turn for the converter (the `gotenberg` queue, [DOCKER_SERVICES.md](../setup/DOCKER_SERVICES.md)). When it waits longer than half a second, the same header slot shows its place instead of the index label, with an amber dot and no animation: "Waiting for the preview: place 2, about 1 s" (`docPreviewWaiting`), or "Waiting for the preview: place 2" (`docPreviewWaitingNoEta`) until the queue can estimate (driven by `document_preview_wait`). The place is kept per chat and shown for the chat on screen: the server sends it only when it changes, so a chat switched away from and back to still shows it, and it goes on the grant, on busy and when that chat's documents arrive. When the queue turns the preview away, a neutral toast (the `notice` variant of the page's toast, not the red error style: the document opens fine) says "The preview is busy right now, so report.docx is shown in a simpler layout." (`docPreviewBusy`, from `document_preview_busy`, only in the chat on screen) and the document opens in the simpler layout: DOCX through mammoth, XLSX and PPTX as HTML, ODT, ODS and ODP as their extracted text.
 

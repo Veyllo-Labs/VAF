@@ -1811,7 +1811,9 @@ Remove duplicates and ensure smooth flow.
                     # header states the separators and every date carries its ISO value).
                     # The checked target (is_safe_path resolved it): opened without
                     # following a link, a workbook reached through one in the jail reads as
-                    # a text file does.
+                    # a text file does. calculate="on", for the reason at read_file's
+                    # Excel branch: formulas a script left without values are calculated
+                    # for the read, never written into the file.
                     text = workbook_text(
                         os.path.realpath(file_path), sheet=sheet or None,
                         first_row=int(start_line or 1),
@@ -1819,7 +1821,7 @@ Remove duplicates and ensure smooth flow.
                         max_chars=12_000, locale="en",
                         more_hint="Continue with read_file on this file: sheet={sheet}, "
                                   "start_line={row}.",
-                        queue_key=queue_key)
+                        queue_key=queue_key, calculate="on")
                     return f"### Excel File: {file_path.name}\n{text}"
                 except ImportError:
                     return "[ERROR] Excel support not installed. Run: pip install \"vaf[docs]\""

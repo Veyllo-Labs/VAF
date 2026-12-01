@@ -168,7 +168,7 @@ def test_route_reads_one_page_of_250_by_100(tmp_path, monkeypatch):
     answer = client.get(ROUTE, params={"path": str(target), "sheet": 1, "first_row": 7, "locale": "de"})
     assert answer.status_code == 200, answer.text[:300]
     assert seen == {"sheet": 1, "first_row": 7, "max_rows": 250, "max_cols": 100, "locale": "de",
-                    "queue_key": None}
+                    "queue_key": None, "calculate": "on"}
 
 
 def _request(scope_id, role="user"):
@@ -179,7 +179,7 @@ def _request(scope_id, role="user"):
 
 def _call(request, path, **kw):
     from vaf.core.web_server import get_file_xlsx_model
-    params = {"sheet": None, "first_row": 1, "locale": None}
+    params = {"sheet": None, "first_row": 1, "locale": None, "calculate": "on"}
     params.update(kw)
     return asyncio.run(get_file_xlsx_model(request, path=path, **params))
 
@@ -404,3 +404,31 @@ def test_document_editor_tool_names_the_spreadsheet_editor(tmp_path, monkeypatch
     assert ("An Excel workbook (.xlsx, .xlsm) opens in the spreadsheet editor; to change it "
             "yourself use edit_spreadsheet." in DocumentEditorTool.description)
     assert "read-only" not in DocumentEditorTool.description
+
+
+def test_the_route_serves_calculated_values_with_the_files_revision(tmp_path, monkeypatch):
+    """``calculate`` is ``on`` by default and ``cached`` on request; any other value is refused
+    by the query's validation. The model's ``calculation`` goes out in the JSON, and
+    ``X-VAF-Revision`` stays the SHA-256 of the file itself, the base the grid editor's save
+    names, while the cells show calculated values. MUTATION: send the calculated bytes'
+    SHA-256 as the revision - red; drop calculate from the call - red."""
+    from test_workbook_calculated_read import _book
+    from workbook_packages import fake_recalculator
+
+    from vaf.core.file_revision import revision_of
+    fake_recalculator(monkeypatch)
+    client, target, _ = _client(tmp_path, monkeypatch, data=_book())
+    before = target.read_bytes()
+    pending = client.get(ROUTE, params={"path": str(target), "calculate": "cached"})
+    assert pending.status_code == 200, pending.text[:300]
+    assert pending.json()["calculation"]["state"] == "pending"
+    assert _cells(pending.json())["B3"]["display"] == ""
+    answer = client.get(ROUTE, params={"path": str(target), "locale": "de"})
+    assert answer.status_code == 200, answer.text[:300]
+    model = answer.json()
+    assert model["calculation"]["state"] == "calculated"
+    assert _cells(model)["B3"]["display"] == "42,00 €"
+    assert answer.headers["x-vaf-revision"] == revision_of(target)
+    assert target.read_bytes() == before
+    for bad in ("x", "off", "ON", ""):
+        assert client.get(ROUTE, params={"path": str(target), "calculate": bad}).status_code == 422

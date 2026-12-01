@@ -4772,11 +4772,19 @@ async def get_file_xlsx_model(
         sheet: Optional[int] = Query(None, ge=0, description="Sheet index from 0; none for the active sheet"),
         first_row: int = Query(1, ge=1, le=1_048_576, description="First row of the page"),
         locale: Optional[str] = Query(None, max_length=16, pattern=_XLSX_VIEW_LOCALE,
-                                      description="The reader's language for numbers and dates")):
+                                      description="The reader's language for numbers and dates"),
+        calculate: str = Query("on", pattern=r"^(cached|on)$",
+                               description="cached: use a calculation already made for this "
+                                           "file; on: calculate formulas without a saved value")):
     """The workbook model of one page of one sheet, for the spreadsheet viewer: every sheet,
     the page's cells with their display text in ``locale`` (a locale tag in a number format
     wins), styles, widths, merges and frozen panes. The load waits in the framework's
-    ``workbook`` queue under the caller's scope and runs in the workbook worker."""
+    ``workbook`` queue under the caller's scope and runs in the workbook worker.
+
+    ``calculate`` is `read_workbook`'s: formulas the file holds without a value (a workbook
+    a script wrote) are calculated with LibreOffice once per file revision and account,
+    never written into the file; the viewer asks ``cached`` first, so the grid shows at
+    once, and ``on`` only when the answer's ``calculation`` is ``pending``."""
     target = _allowed_file_path(path, request)
     if target.suffix.lower() not in (".xlsx", ".xlsm"):
         raise HTTPException(status_code=400, detail="Only .xlsx and .xlsm can be shown here")
@@ -4790,9 +4798,12 @@ async def get_file_xlsx_model(
         # Revision first, content after (`_editor_headers`): the grid editor's save names it,
         # and a file changed in between is refused rather than overwritten.
         headers = _editor_headers(target)
+        # The revision stays the file's own while the cells may be calculated: the editor's
+        # save names the file it was opened from, never the calculated bytes.
         return headers, read_workbook(target, sheet=sheet, first_row=first_row,
                                       max_rows=XLSX_VIEW_ROWS, max_cols=XLSX_VIEW_COLS,
-                                      locale=locale, queue_key=key).to_dict()
+                                      locale=locale, queue_key=key,
+                                      calculate=calculate).to_dict()
 
     try:
         revision, model = await asyncio.to_thread(_load)

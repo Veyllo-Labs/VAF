@@ -1122,6 +1122,10 @@ For semantic analysis across many files, consider librarian_agent instead."""
                     # The checked target (is_safe_path resolved it): the workbook is opened
                     # without following a link, so one reached through a link in the jail
                     # reads as a text file does.
+                    # calculate="on": a workbook a script wrote holds its formulas without
+                    # values, and an empty total read as "nothing" is a wrong answer. The
+                    # framework calculates them once per file and account with LibreOffice,
+                    # never writes the file, and the text says the values are VAF's.
                     text = workbook_text(
                         os.path.realpath(res),
                         sheet=str(sheet) if sheet not in (None, "") else None,
@@ -1129,7 +1133,7 @@ For semantic analysis across many files, consider librarian_agent instead."""
                         last_row=int(end_line) if end_line is not None else None,
                         max_chars=self._TEXT_WINDOW_CHARS, locale="en",
                         more_hint="Continue with sheet={sheet}, start_line={row}.",
-                        queue_key=kwargs.get("user_scope_id"))
+                        queue_key=kwargs.get("user_scope_id"), calculate="on")
                     return f"### Excel File: {file_path.name}\n{text}"
                 except ImportError:
                     return "Error: Excel support not installed. Run: pip install \"vaf[docs]\""

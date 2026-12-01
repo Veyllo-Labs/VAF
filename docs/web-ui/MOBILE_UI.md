@@ -130,6 +130,12 @@ toolbar line, which wraps nothing at 390 px. The chat's green workbook chip is t
 every width. Every mobile difference is `max-md:`, `max-lg:` or touch-only
 (`.touch-target` sits under `pointer: coarse`), so the desktop is unchanged.
 
+The grid fills its box with empty rows and columns below and right of a short sheet, as on a
+desktop, so on a phone more empty grid shows under a small table than before. Inside the
+Document Viewer a workbook card has no page width cap any more and is as tall as the panel
+measures; a 390 px screen was always narrower than that cap (896 px), so nothing else changes
+there. The line about calculated values under the grid wraps like the other notes.
+
 The Spreadsheet Editor (section 7c of [WEB_UI.md](WEB_UI.md)) is the same grid. A tap on the
 selected cell edits it, because a double tap is unreliable on a touch screen; the formula bar
 is an input and takes the on-screen keyboard as well. The **Edit** and **Save** labels and the

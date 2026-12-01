@@ -122,6 +122,17 @@ export interface SheetWindow {
     cells: CellModel[];
 }
 
+/** What a calculated read did (the route asks `calculate=cached`, then `on`): the
+ *  framework's `WorkbookCalculation`. */
+export interface WorkbookCalculation {
+    state: 'calculated' | 'pending' | 'failed' | 'unavailable' | 'off';
+    engine: 'container' | 'host' | '';
+    reason_code: string;
+    formulas: number;
+    calculated: number;
+    not_calculated: number;
+}
+
 export interface WorkbookModel {
     schema_version: number;
     source_format: 'xlsx' | 'xlsm';
@@ -132,6 +143,7 @@ export interface WorkbookModel {
     sheet: SheetWindow | null;
     styles: CellStyle[];
     warnings: WorkbookWarning[];
+    calculation?: WorkbookCalculation | null;
 }
 
 // ---- which files and which paths ----------------------------------------------------------
@@ -149,13 +161,55 @@ export function spreadsheetPath(doc: { name?: string; path?: unknown }): string 
     return /^(\/|[A-Za-z]:[\\/])/.test(path) ? path : null;
 }
 
+/** How a page asks for calculated values: `cached` uses a calculation the server already
+ *  made for this file and starts none, `on` calculates formulas without a saved value. */
+export type CalcMode = 'cached' | 'on';
+
 /** The route of one page of one sheet. `locale` is the reader's UI language: the server
  *  renders numbers and dates in it, and without it every reader would get en-US. */
-export function modelUrl(base: string, path: string, sheet: number | null, firstRow: number, locale: string): string {
+export function modelUrl(base: string, path: string, sheet: number | null, firstRow: number, locale: string, calculate: CalcMode = 'cached'): string {
     const q = new URLSearchParams({ path, first_row: String(Math.max(1, Math.floor(firstRow) || 1)) });
     if (sheet != null && sheet >= 0) q.set('sheet', String(Math.floor(sheet)));
     if (locale) q.set('locale', locale);
+    q.set('calculate', calculate === 'on' ? 'on' : 'cached');
     return `${base}/api/file/xlsx-model?${q.toString()}`;
+}
+
+/** One answer of the route, as `fetch` gives it. */
+export interface PageAnswer {
+    ok: boolean;
+    status: number;
+    body: unknown;
+    headers: { get(name: string): string | null };
+}
+
+/** A page in two steps: asked `cached` first, so the grid shows at once; when that answer
+ *  says the calculation is `pending`, the same page is asked again with `on`, exactly once,
+ *  and its answer replaces the first. `isLatest` is the viewer's latest-only gate: a newer
+ *  switch or page drops both answers. `first` is `on` for Try again after a busy server. */
+export async function loadPage(fetchPage: (calculate: CalcMode) => Promise<PageAnswer>, isLatest: () => boolean,
+                               onAnswer: (answer: PageAnswer, calculate: CalcMode) => void, first: CalcMode = 'cached'): Promise<void> {
+    const answer = await fetchPage(first);
+    if (!isLatest()) return;
+    onAnswer(answer, first);
+    const body = answer.body as WorkbookModel | null;
+    if (first !== 'cached' || !answer.ok || !body || typeof body !== 'object' || body.calculation?.state !== 'pending') return;
+    const calculated = await fetchPage('on');
+    if (!isLatest()) return;
+    onAnswer(calculated, 'on');
+}
+
+/** The least height a workbook card in the Document Viewer gets, however short the panel. */
+export const SHEET_CARD_MIN_PX = 320;
+
+/** The height of a workbook card in the Document Viewer: the content area as measured, less
+ *  what surrounds the card there (`chromePx`: the area's padding, the name line, the card's
+ *  own padding), so a single workbook fills the visible panel with its tabs at the bottom and
+ *  follows a resize. At least `SHEET_CARD_MIN_PX`; that least before the first measurement. */
+export function sheetCardHeightPx(areaPx: number, chromePx: number): number {
+    const area = Number(areaPx);
+    if (!(area > 0) || !isFinite(area)) return SHEET_CARD_MIN_PX;
+    return Math.max(SHEET_CARD_MIN_PX, Math.floor(area - Math.max(0, Number(chromePx) || 0)));
 }
 
 /** The format badge's word: the file's own extension, upper case. */
@@ -228,6 +282,8 @@ function frozenRowsOf(n: number): number {
 /** The display is at least this large, so a small table still reads as a sheet. */
 export const MIN_GRID_COLS = 12;
 export const MIN_GRID_ROWS = 40;
+/** Empty rows a fill adds at most: the grid's own box decides, this bounds a very tall one. */
+export const FILL_ROWS_MAX = 200;
 
 /** Rows from an earlier page of the same sheet that stay on top: its frozen rows, with the
  *  styles of that page (every page's style list is its own). */
@@ -322,6 +378,13 @@ export interface EditPadding {
     editCols?: number;
 }
 
+/** The grid's measured box: empty rows and columns are drawn until it is full, as a
+ *  spreadsheet program fills its window. */
+export interface GridFill {
+    heightPx?: number;
+    widthPx?: number;
+}
+
 /** The rendered rows and columns of a page (hidden ones left out), the cells by coordinate,
  *  and the merges as anchors with their spans. With a carry, the frozen rows of the sheet's
  *  first page come first, so a frozen header stays on page 2 and later.
@@ -330,9 +393,15 @@ export interface EditPadding {
  *  under them: rows on the sheet's last page, columns when every used column is on the
  *  page, and never past row 1,048,576 or the page's hundredth column. A padded cell past
  *  data the page does not show would look empty while it is not. Without `edit` the layout
- *  is the viewer's. */
+ *  is the viewer's.
+ *
+ *  `fill` (the grid's measured box) adds default-sized empty rows until the rows drawn reach
+ *  its height and empty columns until its width, under the same rule as `edit` (rows only
+ *  on the sheet's last page, columns only when every used column is on the page), at most
+ *  `FILL_ROWS_MAX` rows and within the same caps. Without `fill` nothing is added. */
 export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, styles: CellStyle[] = [],
-                             sticky: { rowsPx?: number; colsPx?: number } = {}, edit: EditPadding = {}): GridLayout {
+                             sticky: { rowsPx?: number; colsPx?: number } = {}, edit: EditPadding = {},
+                             fill: GridFill = {}): GridLayout {
     const firstCol = window.first_col;
     let lastCol = Math.max(window.last_col, firstCol + MIN_GRID_COLS - 1);
     let lastRow = Math.max(window.last_row, window.first_row + MIN_GRID_ROWS - 1);
@@ -346,6 +415,8 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
     }
     const carryRows = carry ? frozenRowsOf(carry.frozen_rows) : 0;
     const useCarry = !!carry && carryRows > 0 && window.first_row > carryRows;
+    const fillHeight = Math.max(0, Number(fill.heightPx) || 0);
+    const fillWidth = Math.max(0, Number(fill.widthPx) || 0);
 
     const colInfo = new Map<number, ColumnInfo>();
     for (const c of window.columns || []) colInfo.set(c.index, c);
@@ -354,6 +425,16 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
         const info = colInfo.get(c);
         if (info?.hidden) continue;
         cols.push({ index: c, size: info ? info.width_px : window.default_col_width_px });
+    }
+    if (fillWidth > 0 && window.max_col <= window.last_col) {
+        const colLimit = firstCol + PAGE_COLS - 1;
+        const step = Math.max(1, window.default_col_width_px);
+        let width = cols.reduce((sum, c) => sum + c.size, 0);
+        for (let c = lastCol + 1; c <= colLimit && width < fillWidth; c++) {
+            cols.push({ index: c, size: window.default_col_width_px });
+            width += step;
+            lastCol = c;
+        }
     }
 
     const rowInfo = new Map<number, RowInfo>();
@@ -391,6 +472,17 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
             const auto = largestPt.has(r) ? autoRowHeightPx(largestPt.get(r) as number) : 0;
             rows.push({ index: r, size: info ? info.height_px : Math.max(window.default_row_height_px, auto), fixed: !!info });
         }
+    }
+    if (fillHeight > 0 && window.last_row >= window.max_row) {
+        const step = Math.max(1, window.default_row_height_px);
+        let height = rows.reduce((sum, r) => sum + r.size, 0);
+        const rowLimit = Math.min(SHEET_MAX_ROW, lastRow + FILL_ROWS_MAX);
+        for (let r = lastRow + 1; r <= rowLimit && height < fillHeight; r++) {
+            rows.push({ index: r, size: window.default_row_height_px, fixed: false });
+            height += step;
+            lastRow = r;
+        }
+        bands[bands.length - 1][1] = lastRow;
     }
 
     // The frozen band, bounded by height: rows past the cut scroll as ordinary rows. On a
@@ -892,6 +984,56 @@ export const WARNING_CODES = [
 export function warningCodes(warnings: WorkbookWarning[] | undefined): string[] {
     const present = new Set((warnings || []).map(w => w && w.code));
     return WARNING_CODES.filter(c => present.has(c));
+}
+
+/** The catalogue key (`spreadsheet.*`) for each reason code of `vaf.RECALC_REASON_CODES`,
+ *  worded for a view: what happened, and that Excel or LibreOffice shows the values when the
+ *  file is opened. Not the editor's words (`RECALC_REASON_KEYS`), which advise the next
+ *  save. A guard test fails when the framework gains a code this table does not word. */
+export const CALC_VIEW_REASON_KEYS: Record<string, string> = {
+    unavailable: 'calcView_unavailable',
+    no_container: 'calcView_no_container',
+    no_soffice: 'calcView_no_soffice',
+    off: 'calcView_off',
+    skipped: 'calcView_skipped',
+    busy: 'calcView_busy',
+    no_time: 'calcView_no_time',
+    timeout: 'calcView_timeout',
+    not_started: 'calcView_not_started',
+    no_result: 'calcView_no_result',
+    too_large: 'calcView_too_large',
+    unreadable_result: 'calcView_unreadable_result',
+    unreadable_file: 'calcView_unreadable_file',
+    too_complex: 'calcView_too_complex',
+    refused_copy: 'calcView_refused_copy',
+};
+
+/** One line under the grid about the calculated values. `reason` is the catalogue key of
+ *  the failure's words; `retry` offers Try again (a moment later the server may have room);
+ *  `busy` shows a spinner while the values are being calculated. */
+export interface CalcNote {
+    key: 'calc_pending' | 'calc_done' | 'calc_partial' | 'calc_failed';
+    reason?: string;
+    retry?: boolean;
+    busy?: boolean;
+}
+
+/** What the footer says about the calculated values; empty when the page asked for none or
+ *  nothing was missing. */
+export function calcNotes(model: WorkbookModel | null | undefined): CalcNote[] {
+    const calc = model?.calculation;
+    if (!calc || typeof calc !== 'object') return [];
+    if (calc.state === 'pending') return [{ key: 'calc_pending', busy: true }];
+    if (calc.state === 'calculated') {
+        const left = (model?.warnings || []).some(w => w && w.code === 'no_cached_values');
+        return [{ key: left ? 'calc_partial' : 'calc_done' }];
+    }
+    const code = typeof calc.reason_code === 'string' ? calc.reason_code : '';
+    return [{
+        key: 'calc_failed',
+        reason: Object.prototype.hasOwnProperty.call(CALC_VIEW_REASON_KEYS, code) ? CALC_VIEW_REASON_KEYS[code] : 'calcView_no_result',
+        retry: code === 'busy' || code === 'no_time',
+    }];
 }
 
 /** The refusal codes the route answers with, mapped to the viewer's message keys. Anything

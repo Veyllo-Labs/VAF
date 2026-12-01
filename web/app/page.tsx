@@ -395,6 +395,25 @@ function openInEditor(prev: SessionEditorDocumentState, fp: string, title: strin
     };
 }
 
+/** What the dock's Code Viewer shows. `dirty`: its text holds unsaved changes (the viewer
+ *  reports them through `onDirtyChange`). */
+type CodeViewerOpenState = { isOpen: boolean; filePath: string; title?: string; initialContent?: string; liveRefresh?: boolean; loadedContent?: string; dirty?: boolean };
+
+/** The one way a file opens whole in the Code Viewer. The viewer stays mounted for the same
+ *  open path and keeps its unsaved text, and it reports `dirty` only when that changes, so
+ *  the page keeps the flag it already has: dropping it would let the next document open
+ *  close the view over the text. Another file starts clean; the viewer reloads it and
+ *  reports a change itself. */
+function openInCodeViewer(prev: CodeViewerOpenState, filePath: string, title: string, initialContent?: string): CodeViewerOpenState {
+    return {
+        isOpen: true,
+        filePath,
+        title,
+        initialContent,
+        dirty: prev.isOpen && prev.filePath === filePath ? prev.dirty : false,
+    };
+}
+
 /** Replace plain-text range [start, end] in HTML with newText; returns new HTML. */
 function replaceTextInHtml(html: string, start: number, end: number, newText: string): string {
     const wrap = `<div id="__replaceRoot">${html}</div>`;
@@ -4438,7 +4457,7 @@ function VAFDashboardContent() {
     // Code Viewer state (VS Code-like editor panel for .py/.js/.ts etc.). `dirty`: its text
     // holds unsaved changes (the viewer says so), which the agent opening a document never
     // closes over: the CodeViewer keeps them only while it is mounted.
-    const [codeViewerState, setCodeViewerState] = useState<{ isOpen: boolean; filePath: string; title?: string; initialContent?: string; liveRefresh?: boolean; loadedContent?: string; dirty?: boolean }>({
+    const [codeViewerState, setCodeViewerState] = useState<CodeViewerOpenState>({
         isOpen: false, filePath: '',
     });
 
@@ -4550,7 +4569,7 @@ function VAFDashboardContent() {
             return;
         }
         if (!docExts.has(ext) && (isCodeFile(name) || isTextFile(name))) {
-            setCodeViewerState({ isOpen: true, filePath: full, title: name });
+            setCodeViewerState(prev => openInCodeViewer(prev, full, name));
             setShowSubAgentPanel(true);
             closeWorkspaceModal();
             return;
@@ -6800,7 +6819,7 @@ function VAFDashboardContent() {
                         if (!isDocumentFile && (isCodeFile(fp) || isTextFile(fp))) {
                             // Code files → CodeViewer (not DocumentEditor)
                             if (sid === activeSid) {
-                                setCodeViewerState({ isOpen: true, filePath: fp, title: data.title || fp.split('/').pop() || 'Code' });
+                                setCodeViewerState(prev => openInCodeViewer(prev, fp, data.title || fp.split('/').pop() || 'Code'));
                                 setShowSubAgentPanel(true);
                                 setDocumentViewerStateForSession(sid, (prev) => ({ ...prev, isOpen: false }));
                                 setDocumentEditorStateForSession(sid, (prev) => ({ ...prev, isOpen: false }));
@@ -8996,7 +9015,7 @@ function VAFDashboardContent() {
             if (isHtmlFile(first.name)) {
                 setHtmlViewerState({ isOpen: true, filePath: first.name, title: first.name, initialContent: text });
             } else {
-                setCodeViewerState({ isOpen: true, filePath: first.name, title: first.name, initialContent: text } as typeof codeViewerState);
+                setCodeViewerState(prev => openInCodeViewer(prev, first.name, first.name, text));
             }
             setShowSubAgentPanel(true);
             // Also send as context attachment if there's content (so the agent can see the code)
@@ -11474,7 +11493,7 @@ function VAFDashboardContent() {
                                                                             // dead-end: it fell through to a raw navigation link.
                                                                             <button
                                                                                 key={fi}
-                                                                                onClick={() => { setCodeViewerState({ isOpen: true, filePath: f.path, title: f.name }); setShowSubAgentPanel(true); }}
+                                                                                onClick={() => { setCodeViewerState(prev => openInCodeViewer(prev, f.path, f.name)); setShowSubAgentPanel(true); }}
                                                                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-violet-200 bg-violet-50 text-violet-700 text-xs font-medium hover:bg-violet-100 transition-colors"
                                                                             >
                                                                                 <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>

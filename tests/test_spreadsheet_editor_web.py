@@ -1132,3 +1132,45 @@ def test_the_agent_never_closes_a_code_view_over_unsaved_text():
     dock = dock[:dock.index("/>")]
     assert "onDirtyChange={(dirty) => setCodeViewerState(prev => (prev.dirty === dirty ? prev : { ...prev, dirty }))}" in dock
     assert "onClose={() => setCodeViewerState(prev => ({ ...prev, isOpen: false, dirty: false }))}" in dock
+
+
+_OPEN_CODE = (
+    "const ts = require(process.argv[1]);"
+    "const js = ts.transpileModule(process.argv[2], {compilerOptions: {module: ts.ModuleKind.CommonJS,"
+    " target: ts.ScriptTarget.ES2019}}).outputText;"
+    "const open = new Function(js + '; return openInCodeViewer;')();"
+    "process.stdout.write(JSON.stringify(JSON.parse(process.argv[3]).map(c => open(...c))));"
+)
+
+
+def test_opening_the_same_code_file_again_keeps_its_unsaved_flag():
+    """The Code Viewer stays mounted for the same open path and reports `dirty` only when it
+    changes, so an open that replaces the page's state must carry the flag over, or the next
+    document open closes the view over the text. Another file, or a closed view, starts
+    clean. MUTATION: `dirty: false` for every open - red; one opener back to a whole-object
+    `setCodeViewerState({ ... })` - red."""
+    src = _src(PAGE)
+    assert src.count("function openInCodeViewer(") == 1
+    helper = src[src.index("function openInCodeViewer("):]
+    helper = helper[:helper.index("\n}\n") + 2]
+    if shutil.which("node") is None or not _TS.is_dir():
+        pytest.skip("node or web/node_modules/typescript is not installed")
+    dirty_a = {"isOpen": True, "filePath": "/work/a.py", "title": "a.py", "dirty": True}
+    cases = [
+        [dirty_a, "/work/a.py", "a.py"],
+        [dirty_a, "/work/b.py", "b.py"],
+        [{**dirty_a, "isOpen": False}, "/work/a.py", "a.py"],
+        [{"isOpen": True, "filePath": "notes.txt", "dirty": True}, "notes.txt", "notes.txt", "x"],
+    ]
+    out = subprocess.run(["node", "-e", _OPEN_CODE, str(_TS), helper, json.dumps(cases)],
+                         capture_output=True, text=True, check=True, timeout=300).stdout
+    got = json.loads(out)
+    assert [g["dirty"] for g in got] == [True, False, False, True]
+    assert got[1] == {"isOpen": True, "filePath": "/work/b.py", "title": "b.py", "dirty": False}
+    assert got[3]["initialContent"] == "x"
+    # Every opener goes through it: the workspace list, the agent's code file, a dropped
+    # file and the file chip; none replaces the state whole.
+    assert "setCodeViewerState({" not in src
+    assert src.count("setCodeViewerState(prev => openInCodeViewer(prev, ") == 4
+    ready = src[src.index("else if (data.type === 'document_ready')"):src.index("else if (data.type === 'editor_apply_edit')")]
+    assert "setCodeViewerState(prev => openInCodeViewer(prev, fp, data.title || fp.split('/').pop() || 'Code'));" in ready

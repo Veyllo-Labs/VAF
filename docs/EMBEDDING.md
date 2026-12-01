@@ -1103,6 +1103,37 @@ can find again (`more_hint="NEXT {row}"`) and read the row from it. There is no 
 window: columns past the 200th are named as not shown and are reached with
 `read_workbook(first_col=...)`.
 
+**Formulas without a saved value: `calculate=`.** A workbook written by a program that does
+not calculate (openpyxl, a script, an export tool) stores every formula without its value,
+so `display` is "" for every total. Both readers take `calculate`: `"off"` (the default)
+shows exactly what the file holds; `"on"` calculates such formulas with LibreOffice when the
+window (or a window the text renders) holds one, and reads the window from the calculated
+bytes; `"cached"` uses a calculation already made and never starts one.
+
+```python
+model = vaf.read_workbook(path, locale="de", queue_key=scope, calculate="on")
+model.calculation        # WorkbookCalculation(state="calculated", engine="container", ...)
+text = vaf.workbook_text(path, locale="en", queue_key=scope, calculate="on")
+```
+
+What `"on"` costs and does: it runs the same pass an edit's save runs
+(`vaf.recalculate_workbook`), in the lane the `workbook_recalc` setting names (a throwaway
+container without network, or a LibreOffice on the host, which is no sandbox; `off` switches
+it off), as one request of the `workbook` queue under your `queue_key`: 1.6 s for a small
+book and 3.6 s for 942 formulas in the container, measured, once per file revision. It never
+writes the file; the calculated bytes are kept in this process's memory, keyed on
+`queue_key` and the bytes' SHA-256, so every later window of the same file starts nothing.
+Pass the person's scope as `queue_key`: the key, the per-account rate (12 calculations per
+10 minutes) and the waits are per key, and every caller without one shares one bucket.
+`model.calculation` (None when nothing was asked or nothing was missing) says what happened:
+`calculated`, `pending` (`"cached"` found none), `failed`, `unavailable` or `off`, with a
+`reason_code` from `vaf.RECALC_REASON_CODES` and the pass's counts; the text says it in a line
+after its sheet list. Any state but `calculated` keeps the file's own values. Say to your
+reader that the values are calculated by VAF with LibreOffice: LibreOffice is not Excel, and
+the measured differences are in
+[EXCEL_WORKBOOK.md](documents/EXCEL_WORKBOOK.md#calculated-reads-calculate). Any other value
+of `calculate` raises `ValueError` before the file is opened.
+
 **Editing a workbook: `vaf.edit_workbook`.** A list of operations applied to one load and
 saved once, all or nothing, in the same capped worker: the `edit` load, the operations, the
 save and a readback of the changed rows are ONE worker request (one admission, the memory
@@ -1335,7 +1366,8 @@ What you get back per call:
 
 - `read_workbook` runs entirely in the worker; the model comes back as data, checked field
   by field. Nothing of the workbook is parsed in your process. `workbook_text` likewise:
-  only its text comes back.
+  only its text comes back. A calculated read (`calculate="on"`) is one more request of the
+  same kind, the recalculation pass, whose calculated bytes your process keeps in memory.
 - `open_workbook(mode="stream")` returns a `vaf.WorkbookStream` (the live parser cannot
   cross a process): `sheetnames`, `wb[name]` with `title`, `max_row`, `max_column` and
   `iter_rows(min_row=None, max_row=None, min_col=None, max_col=None, values_only=True)`,

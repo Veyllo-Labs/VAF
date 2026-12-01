@@ -984,6 +984,22 @@ def _workbook_recalc_off():
         os.environ["VAF_WORKBOOK_RECALC"] = previous
 
 
+@pytest.fixture(autouse=True)
+def _workbook_calc_cache_empty():
+    """Every test starts with no calculated workbook kept (vaf/core/workbook_calc_cache.py).
+
+    The cache is process-wide and keyed on the bytes' SHA-256: two tests reading the same
+    synthetic workbook under the same key would otherwise share a calculation, and a test
+    counting LibreOffice starts would count none. Only reset when a test loaded the module.
+    """
+    import sys
+
+    cache = sys.modules.get("vaf.core.workbook_calc_cache")
+    if cache is not None:
+        cache.reset()
+    yield
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _sandbox_env_image_never_builds():
     """No test may start a build of the sandbox environment image.

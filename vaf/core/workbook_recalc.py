@@ -8,7 +8,9 @@ Every openpyxl save writes each formula with an empty value and sets ``fullCalcO
 (measured: ``<v>5</v>`` becomes empty), so every reader that does not calculate (the
 viewer, `workbook_text`, a phone's preview) shows formula cells empty until Excel or
 LibreOffice opens the file. `recalculate_workbook` and the pass `edit_workbook` runs after
-its save fill those values:
+its save fill those values, and a calculated read (``calculate="on"`` of `read_workbook` and
+`workbook_text`, vaf/core/workbook_calc_cache.py) runs the same pass, `_recalculate_package`,
+for the viewer and the agent's readers, keeping the bytes in memory instead of writing them:
 
 1. **LibreOffice reads only what openpyxl wrote** (content disarm and reconstruction,
    `prepare`). The calculator's copy is never made from the person's bytes: it is the
@@ -2341,8 +2343,21 @@ def recalculate_workbook(path, *, max_bytes: int = OFFICE_OPEN_MAX_BYTES,
     never an exception. Raises what `vaf.read_workbook` raises for the file:
     `OfficeFileUnreadable`, `vaf.QueueBusy`, `vaf.ReaderUnavailable`, ImportError naming
     ``vaf[docs]`` without openpyxl, and the OSError of reading it."""
-    import hashlib
     _import_openpyxl()
+    with _package_reader(path, max_bytes) as package:
+        return _recalculate_package(package, max_out=max_bytes,
+                                    max_unpacked_bytes=max_unpacked_bytes, max_cells=max_cells,
+                                    queue_key=queue_key)
+
+
+def _recalculate_package(package, *, max_out: int, max_unpacked_bytes: int, max_cells: int,
+                         queue_key=None) -> WorkbookRecalc:
+    """`recalculate_workbook`'s body on an opened package (`office_package._PackageFile`,
+    read inside the queue's lease): the calculator's turn (`recalc_slot`), then one
+    ``recalc`` request of the ``workbook`` queue under ``queue_key``, the result at most
+    ``max_out`` bytes. Writes no file. The calculated read (vaf/core/workbook_calc_cache.py)
+    runs the same pass through here, with its own output cap."""
+    import hashlib
     from vaf.core import workbook_pool
     held: dict = {}
 
@@ -2351,24 +2366,21 @@ def recalculate_workbook(path, *, max_bytes: int = OFFICE_OPEN_MAX_BYTES,
         held["revision"] = hashlib.sha256(data).hexdigest()
         return data
 
-    with _package_reader(path, max_bytes) as package:
-        with recalc_slot(recalc_request(True)) as recalculator:
-            if "lane" not in recalculator:
-                data = read(package)
-                if recalculator["state"] == "failed":
-                    report = _empty_report("failed", recalculator["engine"],
-                                           recalculator["reason"])
-                else:
-                    report = _empty_report(recalculator["state"],
-                                           reason=recalculator["reason"])
-                return from_report(report, data, held["revision"])
-            request = {"recalc": recalculator, "max_out": int(max_bytes)}
-            if not workbook_pool.isolated():
-                answer, out = _recalc_op(read(package), request, max_unpacked_bytes,
-                                         max_cells)
-                report = answer["report"]
+    with recalc_slot(recalc_request(True)) as recalculator:
+        if "lane" not in recalculator:
+            data = read(package)
+            if recalculator["state"] == "failed":
+                report = _empty_report("failed", recalculator["engine"],
+                                       recalculator["reason"])
             else:
-                report, out = workbook_pool.recalc_package(
-                    lambda: read(package), request, max_unpacked_bytes=max_unpacked_bytes,
-                    max_cells=max_cells, queue_key=queue_key)
+                report = _empty_report(recalculator["state"], reason=recalculator["reason"])
+            return from_report(report, data, held["revision"])
+        request = {"recalc": recalculator, "max_out": int(max_out)}
+        if not workbook_pool.isolated():
+            answer, out = _recalc_op(read(package), request, max_unpacked_bytes, max_cells)
+            report = answer["report"]
+        else:
+            report, out = workbook_pool.recalc_package(
+                lambda: read(package), request, max_unpacked_bytes=max_unpacked_bytes,
+                max_cells=max_cells, queue_key=queue_key)
     return from_report(report, out, held.get("revision"))

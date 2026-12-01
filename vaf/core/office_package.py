@@ -80,6 +80,7 @@ import io
 import zipfile
 from collections import Counter, namedtuple
 from pathlib import Path
+from typing import Optional
 from xml.parsers import expat
 
 __all__ = ["OFFICE_OPEN_MAX_BYTES", "OfficeFileUnreadable", "XLSX_MAX_ATTRIBUTES",
@@ -263,6 +264,9 @@ class _PackageFile:
         except PathEscape:
             raise OfficeFileUnreadable(_NOT_A_REGULAR_FILE, "invalid") from None
         self.max_bytes = max_bytes
+        # The bytes' SHA-256 and their count, once `revision` has read them.
+        self._revision: Optional[str] = None
+        self.size = 0
         try:
             if os.fstat(self._fh.fileno()).st_size > max_bytes:
                 raise _file_too_large(max_bytes)
@@ -277,6 +281,19 @@ class _PackageFile:
             raise _file_too_large(self.max_bytes)
         _refuse_ole2(data)
         return data
+
+    def revision(self) -> str:
+        """The SHA-256 of the file's bytes, streamed from the same handle the reads read (no
+        copy held, no queue lease needed), and remembered: a calculated read keys its cache
+        on it. Over ``max_bytes`` is refused as the read refuses it."""
+        if self._revision is None:
+            from vaf.core.file_revision import digest_of_handle
+            self._fh.seek(0)
+            digest, size = digest_of_handle(self._fh, self.max_bytes)
+            if size > self.max_bytes:
+                raise _file_too_large(self.max_bytes)
+            self._revision, self.size = digest, size
+        return self._revision
 
     def close(self) -> None:
         self._fh.close()

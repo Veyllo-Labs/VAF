@@ -38,20 +38,23 @@ def test_the_signatures_are_the_documented_ones():
     reader = inspect.signature(vaf.read_workbook).parameters
     assert list(reader) == ["path", "sheet", "first_row", "first_col", "max_rows", "max_cols",
                             "max_bytes", "max_unpacked_bytes", "max_cells", "locale",
-                            "queue_key"]
+                            "queue_key", "calculate"]
     assert all(reader[name].kind is inspect.Parameter.KEYWORD_ONLY for name in list(reader)[1:])
     assert reader["sheet"].default is None
     assert (reader["first_row"].default, reader["first_col"].default) == (1, 1)
     assert (reader["max_rows"].default, reader["max_cols"].default) == (500, 50)
     assert reader["locale"].default is None
     assert reader["queue_key"].default is None
+    # A calculated read is asked for: by default the file's own values, nothing started.
+    assert reader["calculate"].default == "off"
 
 
 def test_workbook_text_signature():
     text = inspect.signature(vaf.workbook_text).parameters
     assert list(text) == ["path", "sheet", "first_row", "last_row", "max_chars", "locale",
                           "more_hint", "max_bytes", "max_unpacked_bytes", "max_cells",
-                          "queue_key"]
+                          "queue_key", "calculate"]
+    assert text["calculate"].default == "off"
     assert all(text[name].kind is inspect.Parameter.KEYWORD_ONLY for name in list(text)[1:])
     assert (text["sheet"].default, text["first_row"].default, text["last_row"].default) == (
         None, 1, None)
@@ -81,9 +84,14 @@ def test_workbook_text_is_framed_and_bounded(tmp_path):
 def test_the_model_fields_are_the_documented_ones():
     fields = {f.name for f in dataclasses.fields(vaf.WorkbookModel)}
     assert fields == {"schema_version", "source_format", "locale", "date1904", "active_sheet",
-                      "sheets", "sheet", "styles", "warnings"}
+                      "sheets", "sheet", "styles", "warnings", "calculation"}
     assert callable(vaf.WorkbookModel.to_dict)
     assert vaf.WorkbookModel().schema_version == 1
+    # Additive and None by default: an older reader of the JSON sees the same model.
+    assert vaf.WorkbookModel().calculation is None
+    from vaf.core.workbook_model import WorkbookCalculation
+    assert [f.name for f in dataclasses.fields(WorkbookCalculation)] == [
+        "state", "engine", "reason_code", "formulas", "calculated", "not_calculated"]
 
 
 def test_the_refusal_is_a_value_error_with_a_reason():
@@ -221,6 +229,28 @@ def test_the_model_serialises_to_plain_json(tmp_path):
     assert json.loads(json.dumps(payload)) == payload
     assert payload["sheet"]["cells"][0]["formula"] == "=1+1"
     assert [w["code"] for w in payload["warnings"]] == ["no_cached_values"]
+    assert payload["calculation"] is None
+
+
+def test_calculate_is_checked_before_the_file_and_off_changes_nothing(tmp_path):
+    """``calculate`` takes "off", "cached" or "on"; anything else is a ValueError before the
+    file is opened (the path does not even exist here). With the suite's workbook_recalc
+    off, "on" reports that instead of calculating, and keeps the file's own values."""
+    openpyxl = pytest.importorskip("openpyxl")
+    for bad in ("yes", "", None, True, "ON"):
+        with pytest.raises(ValueError):
+            vaf.read_workbook(tmp_path / "missing.xlsx", calculate=bad)
+        with pytest.raises(ValueError):
+            vaf.workbook_text(tmp_path / "missing.xlsx", calculate=bad)
+    wb = openpyxl.Workbook()
+    wb.active["B2"] = "=1+1"
+    buf = io.BytesIO()
+    wb.save(buf)
+    target = tmp_path / "formula.xlsx"
+    target.write_bytes(buf.getvalue())
+    on = vaf.read_workbook(target, calculate="on")
+    assert (on.calculation.state, on.calculation.reason_code) == ("off", "off")
+    assert on.sheet.cells[0].display == ""
 
 
 def test_edit_workbook_signature():

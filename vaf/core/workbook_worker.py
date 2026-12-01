@@ -536,9 +536,10 @@ def _run(header: dict, data: bytes, out, inp, clock) -> dict:
         write_frame(out, {"recalc": answer})
         return result
     if op == "text":
-        from vaf.core.workbook_model import _workbook_text_local
+        from vaf.core.workbook_model import _workbook_text_answer
         try:
-            return {"text": _workbook_text_local(data, header["request"], unpacked, cells)}
+            text, uncached = _workbook_text_answer(data, header["request"], unpacked, cells)
+            return {"text": text, "uncached": uncached}
         except KeyError as e:
             return {"error": "no_sheet", "message": str(e.args[0]) if e.args else ""}
     names = _checked_package(data, "stream", unpacked, cells)

@@ -26,10 +26,19 @@ holds formulas one more pass in ``stream`` mode (read-only, flat memory) over th
 reads the cached values of exactly the window; a second full load would double the memory
 (measured: 200k cells, +82 MB for each full load, +2.5 MB for the read-only pass). A formula
 whose file cached nothing (a workbook written by a program that does not calculate) shows
-``""`` and the model says so with a ``no_cached_values`` warning; nothing is computed here.
+``""`` and the model says so with a ``no_cached_values`` warning.
 
-Content is data. No formula is evaluated, no hyperlink, external link or DDE target is
-fetched (``read`` mode drops external links), no macro runs. Cell text, formulas and sheet
+Calculated reads. With ``calculate="on"`` such a formula gets the value LibreOffice
+calculates for it: the read finds a formula without a value, the existing recalculation
+pass (`workbook_recalc._recalculate_package`) runs once for the file's bytes, and the
+window or the text is read again from the bytes it returned. The file is never written; the
+calculated bytes are kept in memory per account and revision (vaf/core/workbook_calc_cache.py),
+and ``WorkbookModel.calculation`` (or a line of the text) says the values are VAF's.
+``calculate="cached"`` uses a calculation already made and never starts one; ``"off"``, the
+default, reads exactly what the file holds.
+
+Content is data. No formula is evaluated by the reader itself, no hyperlink, external link
+or DDE target is fetched (``read`` mode drops external links), no macro runs. Cell text, formulas and sheet
 names come back verbatim; whoever hands them to a model frames them as data
 (docs/documents/EXCEL_WORKBOOK.md).
 
@@ -54,10 +63,10 @@ from vaf.core.office_package import (OFFICE_OPEN_MAX_BYTES, XLSX_MAX_CELLS,
                                      _checked_package, _import_openpyxl, _load_workbook,
                                      _package_reader)
 
-__all__ = ["CellModel", "CellStyle", "ColumnInfo", "MergedRange", "RowInfo", "SheetInfo",
-           "SheetWindow", "WINDOW_MAX_CELLS", "WINDOW_MAX_COLS", "WINDOW_MAX_ROWS",
-           "TEXT_FRAMING", "WorkbookModel", "WorkbookWarning", "read_workbook",
-           "workbook_text"]
+__all__ = ["CALCULATE_MODES", "CellModel", "CellStyle", "ColumnInfo", "MergedRange", "RowInfo",
+           "SheetInfo", "SheetWindow", "WINDOW_MAX_CELLS", "WINDOW_MAX_COLS", "WINDOW_MAX_ROWS",
+           "TEXT_FRAMING", "WorkbookCalculation", "WorkbookModel", "WorkbookWarning",
+           "read_workbook", "workbook_text"]
 
 WINDOW_MAX_ROWS = 5_000
 WINDOW_MAX_COLS = 200
@@ -173,6 +182,24 @@ class SheetWindow:
 
 
 @dataclass
+class WorkbookCalculation:
+    """What a calculated read did (``calculate`` of `read_workbook`). ``state``:
+    ``calculated`` (formulas without a saved value got LibreOffice's values, read from the
+    calculated bytes), ``pending`` (``calculate="cached"`` found no calculation for these
+    bytes yet), ``failed``, ``unavailable`` (no calculator here) or ``off`` (setting
+    ``workbook_recalc``); with any state but ``calculated`` the values are the file's own.
+    ``engine``: ``container``, ``host`` or "". ``reason_code``: one of
+    `vaf.RECALC_REASON_CODES` ("" when calculated). ``formulas``, ``calculated`` and
+    ``not_calculated`` are the pass's counts for the whole workbook."""
+    state: Literal["calculated", "pending", "failed", "unavailable", "off"]
+    engine: Literal["container", "host", ""] = ""
+    reason_code: str = ""
+    formulas: int = 0
+    calculated: int = 0
+    not_calculated: int = 0
+
+
+@dataclass
 class WorkbookModel:
     schema_version: int = 1
     source_format: Literal["xlsx", "xlsm"] = "xlsx"
@@ -183,6 +210,8 @@ class WorkbookModel:
     sheet: Optional[SheetWindow] = None
     styles: list[CellStyle] = field(default_factory=list)
     warnings: list[WorkbookWarning] = field(default_factory=list)
+    # Set by the reading process for a calculated read, never by the worker.
+    calculation: Optional[WorkbookCalculation] = None
 
     def to_dict(self) -> dict[str, Any]:
         return dataclass_to_dict(self)
@@ -448,12 +477,134 @@ def _cached_values(openpyxl, data, names, wanted_by_sheet: dict) -> dict:
     return found
 
 
+# ---- calculated reads ------------------------------------------------------------------------
+
+CALCULATE_MODES = ("off", "cached", "on")
+
+_UNCACHED_PLAIN = ("Formulas in this window have no value saved in the file; they are shown "
+                   "empty")
+_UNCACHED_DEFAULT = _UNCACHED_PLAIN + " and are not calculated here."
+_UNCACHED_LEFT = ("Formulas in this window have no value: VAF did not calculate them (they "
+                  "refer to another workbook or a pivot table, read the computer, fetch or "
+                  "run something, or depend on such a formula).")
+_CALC_NOTE_DONE = ("Formulas without a saved value were calculated by VAF with LibreOffice "
+                   "when this file was read; Excel can show different values.")
+
+
+def _calculate_mode(calculate) -> str:
+    """``calculate`` checked before the file is opened: one of `CALCULATE_MODES`."""
+    if type(calculate) is not str or calculate not in CALCULATE_MODES:
+        raise ValueError(f"calculate must be one of {', '.join(CALCULATE_MODES)}, "
+                         f"not {calculate!r}"[:200])
+    return calculate
+
+
+def _reason_sentence(code: str) -> str:
+    from vaf.core.workbook_recalc import REASONS
+    return REASONS.get(code, "") or REASONS["no_result"]
+
+
+def _uncached_message(calculation: Optional[dict]) -> str:
+    """The ``no_cached_values`` sentence for the outcome of a read: today's without a
+    calculated read; without "not calculated here" while one is pending; after a
+    calculation, the formulas it left; after a failure, the fixed reason. Nothing from the
+    file enters it."""
+    if not calculation:
+        return _UNCACHED_DEFAULT
+    state = calculation.get("state")
+    if state == "calculated":
+        return _UNCACHED_LEFT
+    if state == "pending":
+        return _UNCACHED_PLAIN + "."
+    return (f"{_UNCACHED_PLAIN}; VAF could not calculate them here: "
+            f"{_reason_sentence(calculation.get('reason_code', ''))}.")
+
+
+def _calc_note(calculation: Optional[dict], uncached: bool) -> str:
+    """The line `workbook_text` states a calculated read in, after its sheet list: always
+    after a calculation, after a failure only when a formula shown has no value."""
+    if not calculation:
+        return ""
+    state = calculation.get("state")
+    if state == "calculated":
+        return _CALC_NOTE_DONE
+    if state in ("failed", "unavailable", "off") and uncached:
+        return ("Formulas without a saved value show empty: VAF could not calculate them here "
+                f"({_reason_sentence(calculation.get('reason_code', ''))}). Excel or "
+                "LibreOffice calculates them when the file is opened.")
+    return ""
+
+
+def _calc_request(calculation) -> Optional[dict]:
+    """What the worker's text op is told of a calculation: its state and reason code."""
+    if calculation is None:
+        return None
+    return {"state": calculation.state, "reason_code": calculation.reason_code}
+
+
+def _with_calculation(model: WorkbookModel, calculation) -> WorkbookModel:
+    model.calculation = calculation
+    message = _uncached_message(_calc_request(calculation))
+    for warning in model.warnings:
+        if warning.code == "no_cached_values":
+            warning.message = message
+    return model
+
+
+def _uncached(model: WorkbookModel) -> bool:
+    return any(warning.code == "no_cached_values" for warning in model.warnings)
+
+
+def _read_model(source, request: dict, max_unpacked_bytes: int, max_cells: int,
+                queue_key) -> WorkbookModel:
+    """One model read of ``source`` (an opened package, or bytes), in the worker."""
+    from vaf.core import workbook_pool
+    if not workbook_pool.isolated():
+        data = source() if callable(source) else source
+        return _read_workbook_local(data, request, max_unpacked_bytes, max_cells)
+    return _model_from_dict(workbook_pool.read_model(
+        source, request, max_unpacked_bytes=max_unpacked_bytes, max_cells=max_cells,
+        queue_key=queue_key))
+
+
+def _calc_key(package, max_unpacked_bytes: int, max_cells: int, queue_key) -> dict:
+    return {"queue_key": queue_key, "max_bytes": package.max_bytes,
+            "max_unpacked_bytes": max_unpacked_bytes, "max_cells": max_cells}
+
+
+def _calculated_model(package, request: dict, mode: str, max_unpacked_bytes: int,
+                      max_cells: int, queue_key) -> WorkbookModel:
+    """`read_workbook` with ``calculate`` "cached" or "on": a calculation kept for these
+    bytes is read at once; otherwise the file's own window, and when it holds a formula
+    without a value, the calculation (``on``) or what stands in its way."""
+    from vaf.core import workbook_calc_cache, workbook_recalc
+    revision = package.revision()
+    keyed = _calc_key(package, max_unpacked_bytes, max_cells, queue_key)
+    known = workbook_calc_cache.lookup(revision, **keyed)
+    if known is not None and known[0] is not None:
+        return _with_calculation(_read_model(known[0], request, max_unpacked_bytes, max_cells,
+                                             queue_key), known[1])
+    model = _read_model(package, request, max_unpacked_bytes, max_cells, queue_key)
+    if not _uncached(model):
+        return model
+    if known is not None:
+        return _with_calculation(model, known[1])
+    if workbook_recalc.recalc_setting() == "off":
+        return _with_calculation(model, WorkbookCalculation(state="off", reason_code="off"))
+    if mode == "cached":
+        return _with_calculation(model, WorkbookCalculation(state="pending"))
+    data, calculation = workbook_calc_cache.calculated_bytes(package, revision, **keyed)
+    if data is not None:
+        model = _read_model(data, request, max_unpacked_bytes, max_cells, queue_key)
+    return _with_calculation(model, calculation)
+
+
 def read_workbook(path, *, sheet=None, first_row: int = 1, first_col: int = 1,
                   max_rows: int = 500, max_cols: int = 50,
                   max_bytes: int = OFFICE_OPEN_MAX_BYTES,
                   max_unpacked_bytes: int = XLSX_MAX_UNPACKED_BYTES,
                   max_cells: int = XLSX_MAX_CELLS, locale=None,
-                  queue_key=None) -> WorkbookModel:
+                  queue_key=None, calculate: str = "off") -> WorkbookModel:
     """The `WorkbookModel` of the workbook at ``path``: all sheets, and one window of the
     chosen ``sheet`` (a name, an index from 0, or None for the active sheet) starting at
     ``first_row`` / ``first_col``. The window is clipped to ``max_rows`` (at most 5,000)
@@ -465,21 +616,31 @@ def read_workbook(path, *, sheet=None, first_row: int = 1, first_col: int = 1,
     (or to en) with an ``unknown_locale`` warning. ``queue_key`` is the person the load
     waits for in the ``workbook`` queue.
 
+    ``calculate``: ``"off"`` (the default) shows what the file holds, a formula without a
+    saved value empty. ``"on"``: when the window holds such a formula, LibreOffice
+    calculates the workbook (the ``workbook_recalc`` setting's lane, as after an edit; one
+    ``recalc`` request of the ``workbook`` queue under ``queue_key``), the window is read
+    from the calculated bytes, and the calculation is kept in memory for these bytes and
+    this ``queue_key``, so later windows of the same file start none. ``"cached"``: only a
+    calculation already kept is used, none is started (``state`` ``pending``). The file is
+    never written. ``calculation`` says what happened (None when nothing was asked or
+    nothing was missing); a failure keeps the file's own values and names its reason.
+    Another value raises ValueError before the file is opened.
+
     The whole read runs in an isolated worker process (vaf/core/workbook_pool.py): this
     process reads the file's bytes and gets the model back, and nothing of the workbook is
     loaded here. Raises KeyError for a sheet the workbook does not have, and whatever
     `open_workbook` raises (ImportError naming ``vaf[docs]``, OfficeFileUnreadable,
     `vaf.QueueBusy`, RuntimeError when the worker cannot start, the OSError of reading)."""
+    mode = _calculate_mode(calculate)
     _import_openpyxl()
     request = {"sheet": sheet, "first_row": first_row, "first_col": first_col,
                "max_rows": max_rows, "max_cols": max_cols, "locale": locale}
-    from vaf.core import workbook_pool
     with _package_reader(path, max_bytes) as package:
-        if not workbook_pool.isolated():
-            return _read_workbook_local(package(), request, max_unpacked_bytes, max_cells)
-        return _model_from_dict(workbook_pool.read_model(
-            package, request, max_unpacked_bytes=max_unpacked_bytes, max_cells=max_cells,
-            queue_key=queue_key))
+        if mode == "off":
+            return _read_model(package, request, max_unpacked_bytes, max_cells, queue_key)
+        return _calculated_model(package, request, mode, max_unpacked_bytes, max_cells,
+                                 queue_key)
 
 
 class _Opened(NamedTuple):
@@ -602,7 +763,10 @@ def _model_from_dict(payload) -> WorkbookModel:
     set exactly, every value of its declared type (a bool is no int, a list holds only its
     element type, a border is ``{style, color}``), and nothing else. Raises ValueError for
     anything that is not such a model. Internal: the model the facade hands out is a view,
-    and no caller sends one back."""
+    and no caller sends one back. The worker never sets ``calculation``: only this process
+    knows of a calculation, so a worker naming one is out of protocol."""
+    if isinstance(payload, dict) and payload.get("calculation") is not None:
+        raise ValueError("WorkbookModel has a calculation from the worker")
     return _strict(WorkbookModel, payload)
 
 
@@ -1311,7 +1475,7 @@ class _Plan:
 
 def _render_workbook_text(sheets: list, parts: list, *, max_chars: int, locale_key: str,
                           more_hint: Optional[str], notes: list, overview: bool,
-                          values_only: bool = False) -> str:
+                          values_only: bool = False, calc_note: str = "") -> str:
     """The text `workbook_text` returns, from the sheets' `SheetInfo` and the parts read of
     them, at most ``max_chars`` long. Pure: no workbook is loaded here.
 
@@ -1319,7 +1483,8 @@ def _render_workbook_text(sheets: list, parts: list, *, max_chars: int, locale_k
     parts ordered by the length of their rows each take ``min(their need, what is left /
     parts left)``, so small sheets come out whole and large ones share the rest evenly. When
     the fixed lines of every part do not fit, the last parts are left out (listed as not
-    shown), then the per-sheet details and notes are dropped."""
+    shown), then the per-sheet details and notes are dropped. ``calc_note`` (a calculated
+    read's line, VAF's own words) follows the sheet list on every level."""
     max_chars = _clamp_chars(max_chars)
     template = _hint_template(more_hint)
     for level in (0, 1, 2):
@@ -1329,22 +1494,24 @@ def _render_workbook_text(sheets: list, parts: list, *, max_chars: int, locale_k
             if count == 0 and parts and not overview:
                 break
             text = _render_level(sheets, plans[:count], level, max_chars, locale_key,
-                                 notes, overview, values_only, template)
+                                 notes, overview, values_only, template, calc_note=calc_note)
             if text is not None:
                 return text
     # Unreachable at TEXT_MIN_CHARS and above; a last bound all the same.
     text = _render_level(sheets, [], 2, max_chars, locale_key, [], overview, values_only,
-                         template, force=True)
+                         template, force=True, calc_note=calc_note)
     cut = text.rfind("\n", 0, max_chars + 1)
     return text if len(text) <= max_chars else text[:max(cut, 0)]
 
 
 def _render_level(sheets, plans, level, max_chars, locale_key, notes, overview,
-                  values_only, template: str, force: bool = False):
+                  values_only, template: str, force: bool = False, calc_note: str = ""):
     rendered = {plan.part.index for plan in plans}
     head = [TEXT_FRAMING, _numbers_line(locale_key, values_only),
             _sheets_line(sheets, rendered, overview,
                          max_chars // 8 if level < 2 else max_chars // 20)]
+    if calc_note:
+        head.append(calc_note)
     if notes and level < 2:
         head.append(_sentences("Notes: ", list(notes), max_chars // 10))
     used = len("\n".join(head))
@@ -1397,7 +1564,8 @@ def _text_request(sheet, first_row, last_row, max_chars, locale, more_hint) -> d
             "last_row": None if last_row is None else max(1, int(last_row)),
             "max_chars": _clamp_chars(max_chars),
             "locale": None if locale is None else str(locale),
-            "more_hint": None if more_hint is None else str(more_hint)[:_TEXT_HINT_MAX]}
+            "more_hint": None if more_hint is None else str(more_hint)[:_TEXT_HINT_MAX],
+            "calculation": None}
 
 
 def _overview(request: dict) -> bool:
@@ -1414,11 +1582,54 @@ def _window_rows(request: dict, count: int, shown_cols: int, end: int) -> int:
                WINDOW_MAX_CELLS // (max(1, count) * max(1, shown_cols)), end - first_row + 1)
 
 
+def _text_of(source, request: dict, max_unpacked_bytes: int, max_cells: int,
+             queue_key) -> tuple:
+    """``(text, uncached)`` of one text read of ``source`` (an opened package, or bytes), in
+    the worker: ``uncached`` says a window read held a formula without a value."""
+    from vaf.core import workbook_pool
+    if not workbook_pool.isolated():
+        data = source() if callable(source) else source
+        return _workbook_text_answer(data, request, max_unpacked_bytes, max_cells)
+    return workbook_pool.read_text(source, request, max_unpacked_bytes=max_unpacked_bytes,
+                                   max_cells=max_cells, queue_key=queue_key)
+
+
+def _calculated_text(package, request: dict, mode: str, max_unpacked_bytes: int,
+                     max_cells: int, queue_key) -> str:
+    """`workbook_text` with ``calculate`` "cached" or "on", as `_calculated_model` decides:
+    the worker is told the outcome, so the note and the sheets' sentences are rendered
+    inside ``max_chars`` there. A failed calculation reads the file once more, now with its
+    reason."""
+    from vaf.core import workbook_calc_cache, workbook_recalc
+    revision = package.revision()
+    keyed = _calc_key(package, max_unpacked_bytes, max_cells, queue_key)
+    known = workbook_calc_cache.lookup(revision, **keyed)
+
+    def told(calculation) -> dict:
+        return dict(request, calculation=_calc_request(calculation))
+
+    if known is not None and known[0] is not None:
+        return _text_of(known[0], told(known[1]), max_unpacked_bytes, max_cells, queue_key)[0]
+    if known is not None:
+        ahead = known[1]
+    elif workbook_recalc.recalc_setting() == "off":
+        ahead = WorkbookCalculation(state="off", reason_code="off")
+    else:
+        ahead = WorkbookCalculation(state="pending")
+    text, uncached = _text_of(package, told(ahead), max_unpacked_bytes, max_cells, queue_key)
+    if not uncached or ahead.state != "pending" or mode == "cached":
+        return text
+    data, calculation = workbook_calc_cache.calculated_bytes(package, revision, **keyed)
+    return _text_of(package if data is None else data, told(calculation), max_unpacked_bytes,
+                    max_cells, queue_key)[0]
+
+
 def workbook_text(path, *, sheet=None, first_row: int = 1, last_row: Optional[int] = None,
                   max_chars: int = 12_000, locale=None, more_hint: Optional[str] = None,
                   max_bytes: int = OFFICE_OPEN_MAX_BYTES,
                   max_unpacked_bytes: int = XLSX_MAX_UNPACKED_BYTES,
-                  max_cells: int = XLSX_MAX_CELLS, queue_key=None) -> str:
+                  max_cells: int = XLSX_MAX_CELLS, queue_key=None,
+                  calculate: str = "off") -> str:
     """The workbook at ``path`` as text for a model: framed as data, every cell as Excel
     shows it with its formula and the ISO value of a date, at most ``max_chars`` long (clamped
     to 2,000..200,000), with a line naming the rows left out and how to ask for them.
@@ -1435,18 +1646,20 @@ def workbook_text(path, *, sheet=None, first_row: int = 1, last_row: Optional[in
     One ``read``-mode load and one read-only pass for the cached values, in the worker like
     `read_workbook`; a workbook over ``max_cells`` (the cell cap of formatted reading) is
     read streamed instead, its values without number formats and its formulas not shown,
-    with a note saying so. Raises KeyError for a sheet the workbook does not have, and what
-    `read_workbook` raises."""
+    with a note saying so. ``calculate`` is `read_workbook`'s: with ``"on"`` formulas
+    without a saved value show LibreOffice's values and a line after the sheet list says
+    they were calculated by VAF (or, when that failed, why they show empty); the streamed
+    fallback never calculates. Raises KeyError for a sheet the workbook does not have, and
+    what `read_workbook` raises."""
+    mode = _calculate_mode(calculate)
     _import_openpyxl()
     request = _text_request(sheet, first_row, last_row, max_chars, locale, more_hint)
-    from vaf.core import workbook_pool
     with _package_reader(path, max_bytes) as package:
         try:
-            if not workbook_pool.isolated():
-                return _workbook_text_local(package(), request, max_unpacked_bytes, max_cells)
-            return workbook_pool.read_text(package, request,
-                                           max_unpacked_bytes=max_unpacked_bytes,
-                                           max_cells=max_cells, queue_key=queue_key)
+            if mode == "off":
+                return _text_of(package, request, max_unpacked_bytes, max_cells, queue_key)[0]
+            return _calculated_text(package, request, mode, max_unpacked_bytes, max_cells,
+                                    queue_key)
         except OfficeFileUnreadable as e:
             if e.reason != "too_many_cells":
                 raise
@@ -1458,10 +1671,20 @@ def workbook_text(path, *, sheet=None, first_row: int = 1, last_row: Optional[in
 
 def _workbook_text_local(data: bytes, request: dict, max_unpacked_bytes: int,
                          max_cells: int) -> str:
+    """`workbook_text` on the package bytes, in this process (the edit's readback)."""
+    return _workbook_text_answer(data, request, max_unpacked_bytes, max_cells)[0]
+
+
+def _workbook_text_answer(data: bytes, request: dict, max_unpacked_bytes: int,
+                          max_cells: int) -> tuple:
     """`workbook_text` on the package bytes, in this process: the body the worker runs. ONE
     ``read``-mode load, every window collected from it, ONE read-only pass for the cached
-    values of all of them, then the text."""
+    values of all of them, then the text. Returns ``(text, uncached)``: whether a window
+    held a formula without a value. ``request["calculation"]`` (None, or the outcome of a
+    calculated read) words that sentence and the note after the sheet list."""
     openpyxl = _import_openpyxl()
+    calculation = request.get("calculation")
+    uncached = False
     from openpyxl.utils.cell import get_column_letter
 
     first_row, last_row = request["first_row"], request["last_row"]
@@ -1510,7 +1733,12 @@ def _workbook_text_local(data: bytes, request: dict, max_unpacked_bytes: int,
                 window, _styles, sheet_warnings = _finish_window(
                     c, cached.get(c.ws.title, {}), opened.theme, opened.palette,
                     model.date1904, get_column_letter, model.locale, unknown)
-                sheet_notes = [message for _code, _severity, message, _name in sheet_warnings]
+                sheet_notes = []
+                for code, _severity, message, _name in sheet_warnings:
+                    if code == "no_cached_values":
+                        uncached = True
+                        message = _uncached_message(calculation)
+                    sheet_notes.append(message)
                 if unknown:
                     sheet_notes.append(_unknown_locale_warning(unknown, model.locale, "")[2])
                 end = ends[index]
@@ -1524,10 +1752,12 @@ def _workbook_text_local(data: bytes, request: dict, max_unpacked_bytes: int,
             raise OfficeFileUnreadable("not a valid Excel file") from e
         if not opened.known_locale:
             notes.append(_passed_locale_warning(request["locale"], model.locale)[2])
-        return _render_workbook_text(model.sheets, [parts[index] for index in chosen],
+        text = _render_workbook_text(model.sheets, [parts[index] for index in chosen],
                                      max_chars=request["max_chars"], locale_key=model.locale,
                                      more_hint=request["more_hint"], notes=notes,
-                                     overview=overview)
+                                     overview=overview,
+                                     calc_note=_calc_note(calculation, uncached))
+        return text, uncached
     finally:
         wb.close()
 

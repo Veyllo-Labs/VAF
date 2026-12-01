@@ -47,18 +47,33 @@ class RevisionConflict(Exception):
         self.current = current
 
 
+def digest_of_handle(fh, max_bytes: Optional[int] = None) -> tuple:
+    """``(SHA-256 hex, size)`` of an open binary handle's bytes from where it stands, read in
+    1 MB pieces, so no copy of the file is held. With ``max_bytes`` at most one byte past it
+    is read: a size over it means the file is larger (the caller refuses it)."""
+    digest = hashlib.sha256()
+    size = 0
+    while True:
+        want = 1 << 20 if max_bytes is None else min(1 << 20, max_bytes + 1 - size)
+        if want <= 0:
+            break
+        chunk = fh.read(want)
+        if not chunk:
+            break
+        digest.update(chunk)
+        size += len(chunk)
+    return digest.hexdigest(), size
+
+
 def revision_of(path) -> Optional[str]:
     """The SHA-256 of the file's bytes, or None when there is no such file."""
-    digest = hashlib.sha256()
     try:
         with open(path, "rb") as f:
-            for chunk in iter(lambda: f.read(1 << 20), b""):
-                digest.update(chunk)
+            return digest_of_handle(f)[0]
     except FileNotFoundError:
         return None
     except IsADirectoryError:
         return None
-    return digest.hexdigest()
 
 
 def _lock_for(path: Path) -> threading.Lock:

@@ -20,7 +20,8 @@ What runs where:
   inspection, openpyxl's discovery and load, the model, the cached-value pass and every
   row a stream gives.
 - ``read_workbook`` runs entirely in the worker and its model comes back as JSON, checked
-  field by field; ``workbook_text`` runs there too and only its text comes back.
+  field by field; ``workbook_text`` runs there too and only its text comes back, with one
+  bool saying whether a window it read held a formula without a value.
   ``edit_workbook`` runs there whole (the ``edit`` load, the operations, the save, the
   recalculation and the readback, one request): its fields come back checked field by field
   and the saved workbook as one raw frame of at most ``max_bytes``, so this process holds
@@ -730,11 +731,14 @@ def _one_request(op: str, source, request: dict, frame_limit: int,
 def read_model(source, request: dict, *, max_unpacked_bytes: int, max_cells: int,
                queue_key=None) -> dict:
     """`read_workbook` in the worker: the model's dictionary as the worker answered it. An
-    unknown sheet raises KeyError."""
+    unknown sheet raises KeyError. The worker never names a calculation (only this process
+    knows of one): a model whose ``calculation`` is not None is out of protocol."""
     def accept(answer: dict, worker: _Worker) -> dict:
-        if set(answer) != {"model"}:
+        model = answer.get("model")
+        if set(answer) != {"model"} or type(model) is not dict \
+                or "calculation" not in model or model["calculation"] is not None:
             raise worker.out_of_protocol()
-        return answer["model"]
+        return model
 
     return _one_request("model", source, request, MODEL_FRAME_MAX, accept,
                         max_unpacked_bytes=max_unpacked_bytes, max_cells=max_cells,
@@ -742,22 +746,25 @@ def read_model(source, request: dict, *, max_unpacked_bytes: int, max_cells: int
 
 
 def read_text(source, request: dict, *, max_unpacked_bytes: int, max_cells: int,
-              queue_key=None) -> str:
-    """`workbook_text` in the worker: the text it answered, which must be one string of at
-    most the request's ``max_chars`` (200,000 at most, so one ordinary frame holds it). An
-    unknown sheet raises KeyError."""
+              queue_key=None) -> tuple:
+    """`workbook_text` in the worker: ``(text, uncached)`` as it answered them. The text must
+    be one string of at most the request's ``max_chars`` (200,000 at most, so one ordinary
+    frame holds it); ``uncached`` a bool, True when a window it read held a formula without
+    a value (what decides whether a calculated read calculates). An unknown sheet raises
+    KeyError."""
     limit = int(request["max_chars"])
 
-    def accept(answer: dict, worker: _Worker) -> str:
+    def accept(answer: dict, worker: _Worker) -> tuple:
         from vaf.core.workbook_model import TEXT_FRAMING
         text = answer.get("text")
         # The worker parses hostile files: its text must have the shape the renderer makes,
         # opening with the framing line and with no line break but "\n".
-        if set(answer) != {"text"} or type(text) is not str or len(text) > limit \
+        if set(answer) != {"text", "uncached"} or type(answer["uncached"]) is not bool \
+                or type(text) is not str or len(text) > limit \
                 or not text.startswith(TEXT_FRAMING + "\n") \
                 or text.splitlines() != text.split("\n"):
             raise worker.out_of_protocol()
-        return text
+        return text, answer["uncached"]
 
     return _one_request("text", source, request, FRAME_MAX, accept,
                         max_unpacked_bytes=max_unpacked_bytes, max_cells=max_cells,

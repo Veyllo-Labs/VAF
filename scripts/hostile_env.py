@@ -270,6 +270,33 @@ locally, in the time the suite already takes:
                   ids named, the whole run under the axis had no test refused. Named
                   boundary: an env= dict handed to subprocess is not checked, since it
                   never goes through putenv.
+  CASELESS TEMP   TMPDIR and pytest's basetemp lie in a folder that ignores case, as
+                  macOS's APFS and Windows' NTFS do by default: a tmpfs mounted with
+                  casefold (Linux 6.13 or later) in a user namespace of its own, the
+                  folder marked case-insensitive (chattr +F), and pytest run in a nested
+                  namespace that maps this account's ids back, so files keep their owner.
+                  Lookups ignore case and realpath keeps the spelling typed, as on APFS.
+                  The macOS and Windows runners failed on a test that made
+                  `ATTACHMENTS` next to the fixture's `attachments` (FileExistsError,
+                  WinError 183); under this axis it failed the same way. Before the run
+                  the axis checks that its folder really answers to another spelling and
+                  stops with a message when it does not, since a run on a case-sensitive
+                  folder would claim what it did not test. Measured when this was added,
+                  over the touched files (11 files, the workbook, attachment, folder-pin
+                  and lock tests): 1 failed, 824 passed, 8 skipped; that one and the one
+                  of a first run (5 files: 1 failed, 413 passed) were no case defects but
+                  test oracles the axis's paths exposed, both fixed: a containment test
+                  asserted that no path it saw contained "host", and the temporary folder
+                  now lies under "vaf-hostile-"; a helper asked psutil for a process
+                  between its existence check and its read. Named boundaries: real root
+                  is not mapped inside, so a file owned by root reads as the overflow id,
+                  `workbook_worker.neutral_temp` passes /tmp over, and four tests that
+                  need a neutral folder skip there (three recalculation tests and the
+                  real-LibreOffice host read; that one failed with refused_copy before it
+                  asked for the folder, measured in a third run: 1 failed, 336 passed,
+                  2 skipped over five workbook and attachment files); without
+                  unprivileged user namespaces, tmpfs casefold or unshare --map-user the
+                  axis says it is not available and the run goes on without it.
 
 WHAT IT CANNOT DO. Real Windows file semantics - ACLs, MoveFileEx sharing
 violations, the read-only-flag-only chmod - need a real Windows machine. Those
@@ -1006,6 +1033,60 @@ def _venv_launcher(directory, real):
     return launcher, None
 
 
+# The caseless-temp axis, run as ``sh -c _CASELESS_SCRIPT sh <mount> <uid> <gid> <argv...>``
+# inside ``unshare -rm`` (root of a user namespace with its own mounts): a tmpfs that folds
+# case (Linux 6.13 or later), a folder in it marked case-insensitive, a check that it really
+# answers to another spelling, then the command in a nested user namespace that maps this
+# account's ids back, so files keep their owner. Every value is an argument, never part of
+# the script's text.
+_CASELESS_SCRIPT = r"""
+dir=$1; uid=$2; gid=$3; shift 3
+mount -t tmpfs -o casefold=utf8-12.1.0 tmpfs "$dir" || exit 97
+mkdir "$dir/t" && chattr +F "$dir/t" || exit 97
+mkdir "$dir/t/CASECHECK" || exit 97
+if [ ! "$dir/t/casecheck" -ef "$dir/t/CASECHECK" ]; then
+    echo "caseless temp: $dir/t does not fold case; the run is stopped" >&2
+    exit 98
+fi
+rmdir "$dir/t/CASECHECK" || exit 97
+exec unshare --map-user="$uid" --map-group="$gid" "$@"
+"""
+# The script's exit code when the folder it mounted does not fold case.
+_CASELESS_NOT_FOLDED = 98
+
+
+def _caseless_command(mount) -> list:
+    """The argv prefix that runs a command with ``<mount>/t`` a case-insensitive folder."""
+    return ["unshare", "-rm", "sh", "-c", _CASELESS_SCRIPT, "sh", str(mount),
+            str(os.getuid()), str(os.getgid())]
+
+
+def _caseless_temp(directory):
+    """The caseless-temp axis in `directory`: (argv prefix, the case-insensitive folder,
+    None), or (None, None, the announcement's reason) where the host cannot make one. Tried
+    once with ``true`` before the run, the self-check included: a folder that was mounted
+    but does not fold case raises SystemExit, since a run that silently tested a
+    case-sensitive folder would claim what it did not test."""
+    if not sys.platform.startswith("linux"):
+        return None, None, "real host, not simulated"
+    if not shutil.which("unshare") or not shutil.which("chattr"):
+        return None, None, "not available here (no unshare or chattr)"
+    mount = Path(directory) / "caseless"
+    mount.mkdir(exist_ok=True)
+    try:
+        probe = subprocess.run(_caseless_command(mount) + ["true"], capture_output=True,
+                               timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None, None, "not available here (unshare failed)"
+    if probe.returncode == _CASELESS_NOT_FOLDED:
+        raise SystemExit(probe.stderr.decode("utf-8", errors="replace").strip()
+                         or "caseless temp: the folder does not fold case")
+    if probe.returncode != 0:
+        return None, None, ("not available here (needs unprivileged user namespaces, "
+                            "tmpfs casefold from Linux 6.13, and unshare --map-user)")
+    return _caseless_command(mount), mount / "t", None
+
+
 _NO_DOCKER = ("npipe:////./pipe/vaf-hostile-no-docker" if os.name == "nt"
               else "unix:///nonexistent/vaf-hostile/docker.sock")
 
@@ -1089,6 +1170,11 @@ def main() -> int:
             # For a Linux-only test that inspects its own child process (comm, pid): there
             # the launcher is an artefact, since such a test never runs on Windows.
             env["VAF_HOSTILE_REAL_PYTHON"] = sys.executable
+        caseless, caseless_tmp, caseless_off = _caseless_temp(tmp)
+        pytest_options = []
+        if caseless is not None:
+            env["TMPDIR"] = str(caseless_tmp)
+            pytest_options = [f"--basetemp={caseless_tmp / 'pt'}"]
 
         print("Running the suite with:")
         print(f"  narrow output   PYTHONIOENCODING=cp1252")
@@ -1122,9 +1208,16 @@ def main() -> int:
         print(f"  long env value  " + (
             "a variable whose name=value exceeds 32767 UTF-16 units is refused, as on Windows"
             if os.name != "nt" else "real host, Windows has the real limit"))
+        print(f"  caseless temp   " + (
+            f"TMPDIR and pytest's basetemp in {caseless_tmp}, a folder that ignores case "
+            "(tmpfs casefold in a user namespace), as on macOS's APFS"
+            if caseless is not None else caseless_off))
         print()
-        code = subprocess.run([python, "-m", "pytest", "-p", "vaf_hostile_refusals", *args],
-                              cwd=str(ROOT), env=env).returncode
+        command = [python, "-m", "pytest", *pytest_options, "-p", "vaf_hostile_refusals",
+                   *args]
+        code = subprocess.run((caseless or []) + command, cwd=str(ROOT), env=env).returncode
+        if caseless is not None and code == _CASELESS_NOT_FOLDED:
+            print("FAILED caseless temp: the folder did not fold case, no test ran")
         try:
             with open(refusal_log, encoding="utf-8", errors="replace") as log:
                 lines = log.readlines()

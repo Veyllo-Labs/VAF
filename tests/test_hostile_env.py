@@ -646,6 +646,7 @@ def test_main_fails_a_green_run_over_budget(tmp_path, monkeypatch, capsys):
     module = _module()
     monkeypatch.setattr(module, "_crlf_checkout_files", lambda: [])
     monkeypatch.setattr(module, "_venv_launcher", _no_launcher)
+    monkeypatch.setattr(module, "_caseless_temp", _no_caseless)
     monkeypatch.setattr(sys, "argv", ["hostile_env.py", "tests/test_example.py"])
     seen = []
 
@@ -683,13 +684,20 @@ def _no_launcher(directory, real):
     return None, "not available here (stubbed)"
 
 
-def _child_env(module, monkeypatch, platform, tunables, launcher=_no_launcher, argv=None):
+def _no_caseless(directory):
+    return None, None, "not available here (stubbed)"
+
+
+def _child_env(module, monkeypatch, platform, tunables, launcher=_no_launcher, argv=None,
+               caseless=_no_caseless, returncode=0):
     """The environment main() hands pytest, on `platform`, with GLIBC_TUNABLES set to
     `tunables` in this process (None: unset); subprocess.run is faked, nothing runs. The
-    venv launcher comes from `launcher` (a stand-in for _venv_launcher); `argv`, a list,
-    receives the command main() ran."""
+    venv launcher comes from `launcher` (a stand-in for _venv_launcher), the caseless temp
+    from `caseless` (one for _caseless_temp); `argv`, a list, receives the command main()
+    ran, which answers `returncode`."""
     monkeypatch.setattr(module, "_crlf_checkout_files", lambda: [])
     monkeypatch.setattr(module, "_venv_launcher", launcher)
+    monkeypatch.setattr(module, "_caseless_temp", caseless)
     monkeypatch.setattr(sys, "argv", ["hostile_env.py", "tests/test_example.py"])
     monkeypatch.setattr(module.sys, "platform", platform)
     # A surrounding hostile run exports these; main() must be seen setting them itself.
@@ -705,9 +713,9 @@ def _child_env(module, monkeypatch, platform, tunables, launcher=_no_launcher, a
         seen.append(dict(env))
         if argv is not None:
             argv[:] = command
-        return SimpleNamespace(returncode=0)
+        return SimpleNamespace(returncode=returncode)
     monkeypatch.setattr(module.subprocess, "run", fake_run)
-    assert module.main() == 0
+    assert module.main() == returncode
     return seen[-1]
 
 
@@ -1153,3 +1161,96 @@ def test_main_runs_pytest_through_the_launcher(monkeypatch, capsys, tmp_path):
     assert argv[0] == sys.executable
     assert "VAF_HOSTILE_VENV_LAUNCHER" not in env and "VAF_HOSTILE_REAL_PYTHON" not in env
     assert "  venv launcher   not available here (stubbed)" in capsys.readouterr().out
+
+
+# ---- the caseless-temp axis ------------------------------------------------------------------
+
+def test_the_caseless_axis_wraps_the_run(monkeypatch, capsys, tmp_path):
+    """Where the host can make a case-insensitive folder, pytest runs behind the axis's
+    command with TMPDIR and its basetemp in that folder, and the announcement says so; a
+    run stopped by the self-check is named. MUTATION: run pytest without the prefix - red;
+    leave TMPDIR as it was - red; drop the basetemp - red."""
+    module = _module()
+    folder = tmp_path / "caseless" / "t"
+
+    def caseless(directory):
+        return ["unshare-stand-in"], folder, None
+
+    argv = []
+    env = _child_env(module, monkeypatch, "linux", None, argv=argv, caseless=caseless)
+    assert argv[0] == "unshare-stand-in" and argv[2:4] == ["-m", "pytest"]
+    assert f"--basetemp={folder / 'pt'}" in argv
+    assert argv[-3:] == ["-p", "vaf_hostile_refusals", "tests/test_example.py"]
+    assert env["TMPDIR"] == str(folder)
+    assert f"  caseless temp   TMPDIR and pytest's basetemp in {folder}" in \
+        capsys.readouterr().out
+    _child_env(module, monkeypatch, "linux", None, caseless=caseless,
+               returncode=module._CASELESS_NOT_FOLDED)
+    assert "FAILED caseless temp: the folder did not fold case" in capsys.readouterr().out
+
+
+def test_without_the_caseless_axis_the_run_is_unchanged(monkeypatch, capsys):
+    """Where no case-insensitive folder can be made, pytest runs as before and the
+    announcement gives the reason; off Linux the host is real. MUTATION: set TMPDIR without
+    the axis - red; report macOS as simulated - red."""
+    module = _module()
+    monkeypatch.delenv("TMPDIR", raising=False)
+    argv = []
+    env = _child_env(module, monkeypatch, "linux", None, argv=argv)
+    assert "TMPDIR" not in env
+    assert not any(arg.startswith("--basetemp") for arg in argv)
+    assert "  caseless temp   not available here (stubbed)" in capsys.readouterr().out
+    fresh = _module()
+    monkeypatch.setattr(fresh.sys, "platform", "darwin")
+    assert fresh._caseless_temp("unused") == (None, None, "real host, not simulated")
+
+
+def _caseless_or_skip(module, tmp_path):
+    prefix, folder, why = module._caseless_temp(tmp_path)
+    if prefix is None:
+        pytest.skip(f"caseless temp {why}")
+    return prefix, folder
+
+
+_CASE_PROBE = r"""
+import os, pathlib, sys
+folder = pathlib.Path(sys.argv[1])
+(folder / "Ab").mkdir()
+print(int((folder / "aB").is_dir()), os.path.basename(os.path.realpath(folder / "aB")),
+      os.getuid(), os.stat(sys.argv[2]).st_uid)
+"""
+
+
+def test_the_caseless_folder_ignores_case_as_apfs_does(tmp_path):
+    """The axis's folder answers to another spelling, ``realpath`` keeps the typed one (as
+    on APFS), and a file of this account keeps its owner inside. Runs the real namespace
+    where the host allows it (Linux 6.13 or later, unprivileged user namespaces).
+    MUTATION: drop ``chattr +F`` - red (the self-check stops it); drop the nested
+    ``--map-user`` - red (the owner reads as root)."""
+    module = _module()
+    prefix, folder = _caseless_or_skip(module, tmp_path)
+    mine = tmp_path / "mine"
+    mine.write_bytes(b"")
+    out = subprocess.run(prefix + [sys.executable, "-I", "-c", _CASE_PROBE, str(folder),
+                                   str(mine)], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split() == ["1", "aB", str(os.getuid()), str(os.getuid())]
+
+
+def test_a_caseless_folder_that_does_not_fold_stops_the_run(tmp_path, monkeypatch):
+    """A tmpfs that was mounted but whose folder does not ignore case (no ``chattr +F``)
+    must not pass for the axis: the probe stops the run with a message, and the run's own
+    command exits with the script's code. MUTATION: drop the self-check - red."""
+    module = _module()
+    for name in ("real", "plain", "probe"):
+        (tmp_path / name).mkdir()
+    _caseless_or_skip(module, tmp_path / "real")
+    broken = module._CASELESS_SCRIPT.replace('chattr +F "$dir/t"', "true")
+    assert broken != module._CASELESS_SCRIPT
+    monkeypatch.setattr(module, "_CASELESS_SCRIPT", broken)
+    out = subprocess.run(module._caseless_command(tmp_path / "plain") + ["true"],
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == module._CASELESS_NOT_FOLDED, out.stderr
+    assert "does not fold case" in out.stderr
+    with pytest.raises(SystemExit, match="does not fold case"):
+        module._caseless_temp(tmp_path / "probe")

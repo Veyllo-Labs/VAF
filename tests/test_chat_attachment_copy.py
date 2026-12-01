@@ -12,6 +12,7 @@ scratch home; each test names the mutation it catches.
 """
 import asyncio
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -187,13 +188,29 @@ def test_other_accounts_chat_id_is_not_an_attachment(chat):
 
 
 def test_an_upload_spelled_in_another_case_is_still_an_attachment(chat, monkeypatch):
-    """On a case-insensitive volume ATTACHMENTS/x.xlsx is the upload; the folder name is
-    compared ignoring case, the safe direction (a copy instead of a write)."""
+    """``ATTACHMENTS/x.xlsx`` counts as an upload on both kinds of volume, the safe direction
+    (a copy instead of a write). The test asks the volume: on a case-insensitive one
+    (macOS's default, or the CASELESS TEMP run of ``scripts/hostile_env.py``) the spelling
+    names the fixture's own upload, which is checked as that same file and never written,
+    and so does the whole path spelled otherwise above the chat (``realpath`` keeps the
+    typed spelling there, so only the folders themselves can tell); on a case-sensitive
+    one it is a folder of its own, made here. MUTATION: compare the folder name without
+    ``casefold()`` in ``is_chat_attachment`` - red on both; compare as paths only in
+    ``_relative_in`` (no ``samefile``) - red on a case-insensitive one."""
     from vaf.core.session import is_chat_attachment
     upper = chat["workspace"] / "ATTACHMENTS" / "budget.xlsx"
-    upper.parent.mkdir()
-    upper.write_bytes(b"x")
+    before = chat["attachment"].read_bytes()
+    if upper.parent.exists():
+        assert os.path.samefile(upper, chat["attachment"])
+        below = chat["attachment"].relative_to(chat["home"] / "Documents" / "VAF_Projects")
+        respelled = chat["home"] / "DOCUMENTS" / "vaf_projects" / below
+        assert os.path.samefile(respelled, chat["attachment"])
+        assert is_chat_attachment(respelled, user_scope_id=TENANT)
+    else:
+        upper.parent.mkdir()
+        upper.write_bytes(b"x")
     assert is_chat_attachment(upper, user_scope_id=TENANT)
+    assert chat["attachment"].read_bytes() == before
     assert not is_chat_attachment(chat["workspace"] / "budget.xlsx", user_scope_id=TENANT)
     nested = chat["workspace"] / "project" / "attachments" / "x.xlsx"
     assert not is_chat_attachment(nested, user_scope_id=TENANT)

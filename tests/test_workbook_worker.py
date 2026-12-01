@@ -322,21 +322,39 @@ def test_a_bomb_dies_in_the_worker_and_the_server_stays_flat(tmp_path, monkeypat
     needs more, the r10 shape of rows openpyxl never frees (foreign rows, admitted by the
     pre-filter: +283 MB in-process) and of rows held in the content types (+224 MB
     in-process, built by openpyxl's discovery) are each refused for memory, and this
-    process's resident size rises less than the file plus 32 MB. MUTATION: route the load
-    through the in-process path - red."""
+    process's resident size and its Python heap each rise less than the file plus 32 MB.
+
+    The heap is the platform-free half: the resident size of untouched pages differs by
+    platform. Reading the file with ``read(limit + 1)`` allocated the whole 100 MB limit for
+    every open; Linux never touched those pages (resident +1 to +10 MB), a Windows runner's
+    working set grew 60 to 99 MB, and the heap's peak read 100 MB here, so this half catches
+    it on every host. MUTATION: route the load through the in-process path - red; read the
+    file with ``read(limit + 1)`` in `_PackageFile` - red (heap peak 100 MB)."""
+    import tracemalloc
     _cap(monkeypatch, 32 if bomb == "honest" else 64)
     # Warm: the first load imports openpyxl and psutil here, which is no cost of the file.
     vaf.open_workbook(_write(tmp_path, _small()), mode="read")
     path = bombs[bomb]
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    tracemalloc.reset_peak()
+    heap_base = tracemalloc.get_traced_memory()[0]
     rss = _Rss()
     try:
         with pytest.raises(OfficeFileUnreadable) as refused:
             _open(path, mode, keep=False)
     finally:
         grown = rss.stop()
+        heap = tracemalloc.get_traced_memory()[1] - heap_base
+        if not tracing:
+            tracemalloc.stop()
     assert refused.value.reason == "too_large"
     assert _MEMORY_TEXT.fullmatch(str(refused.value)), str(refused.value)
-    assert grown < path.stat().st_size + (32 << 20), grown >> 20
+    seen = {"resident_mb": grown >> 20, "heap_peak_mb": heap >> 20,
+            "file_mb": path.stat().st_size >> 20}
+    assert heap < path.stat().st_size + (32 << 20), seen
+    assert grown < path.stat().st_size + (32 << 20), seen
     assert _running() == 0
 
 
@@ -383,9 +401,12 @@ def _gone(worker) -> None:
     for pid in {worker.proc.pid, getattr(worker._watched, "pid", worker.proc.pid)}:
         end = time.monotonic() + 5
         while time.monotonic() < end:
-            if not psutil.pid_exists(pid) or psutil.Process(pid).status() == \
-                    psutil.STATUS_ZOMBIE:
-                break
+            try:
+                if not psutil.pid_exists(pid) or psutil.Process(pid).status() == \
+                        psutil.STATUS_ZOMBIE:
+                    break
+            except psutil.NoSuchProcess:
+                break   # it went between the two reads
             time.sleep(0.02)
         else:
             raise AssertionError(f"process {pid} of the worker is still running")

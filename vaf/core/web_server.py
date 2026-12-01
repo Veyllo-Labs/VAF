@@ -4499,8 +4499,9 @@ def _docx_to_pdf_via_libreoffice(docx_path: str) -> bytes | None:
     if not soffice:
         return None
     try:
+        from vaf.core.office_package import read_at_most
         with open(docx_path, "rb") as fh:
-            data = fh.read(_PREVIEW_DOCX_MAX_BYTES + 1)
+            data = read_at_most(fh, _PREVIEW_DOCX_MAX_BYTES)
     except OSError:
         return None
     if len(data) > _PREVIEW_DOCX_MAX_BYTES:

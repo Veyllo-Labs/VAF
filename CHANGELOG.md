@@ -107,6 +107,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - **No LibreOffice process is left behind on macOS**: with Python 3.12, the
   installer's default on macOS, a LibreOffice process left behind after a document
   preview or a recalculation is now ended, as on Linux.
+- **Opening a workbook no longer reserves 100 MB in the server**: every open of an Excel
+  file, a recalculation's result and the DOCX preview set aside memory for the largest
+  allowed file before reading; on Windows that showed as 60 to 99 MB more memory for the
+  server per open. The read now takes only what the file holds.
 - **Excel amounts calculated by a formula show in the viewer and to the agent**: a
   workbook saved by a program that does not calculate (a script, another tool) showed its
   formula cells empty. VAF now calculates them with LibreOffice when the workbook is opened

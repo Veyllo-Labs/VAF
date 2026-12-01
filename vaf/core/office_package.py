@@ -220,6 +220,38 @@ class OfficeFileUnreadable(ValueError):
         self.reason = reason if reason in self.REASONS else "invalid"
 
 
+def read_at_most(fh, limit: int) -> bytes:
+    """An open binary handle's bytes from where it stands, at most ``limit + 1`` of them, so
+    a result longer than ``limit`` means the file is larger (the caller refuses it).
+
+    ``fh.read(limit + 1)`` is not that: CPython allocates a buffer of the whole requested size
+    before the read and shrinks it after (measured: a 1,000-byte file read with a 100 MB
+    limit peaked at 100 MB, buffered or raw). Linux never touches those pages, but Windows
+    charges the commit, and a Windows runner's working set grew 60 to 99 MB per workbook
+    open. Here a regular file is read with one buffer of its size plus one byte; one that
+    grew since its size was read, or a handle without a size (a pipe), is read on in 1 MB
+    pieces. In this module because the workbook worker imports it already."""
+    import os
+    want = limit + 1
+    try:
+        size = os.fstat(fh.fileno()).st_size - fh.tell()
+    except (AttributeError, OSError, ValueError, io.UnsupportedOperation):
+        size = -1
+    chunks, got = [], 0
+    if 0 <= size < want:
+        first = fh.read(size + 1)
+        if len(first) <= size:
+            return first
+        chunks, got = [first], len(first)
+    while got < want:
+        chunk = fh.read(min(want - got, 1 << 20))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        got += len(chunk)
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
+
+
 def _file_too_large(max_bytes: int) -> OfficeFileUnreadable:
     return OfficeFileUnreadable(
         f"too large to open here (over {max_bytes // (1024 * 1024)} MB)", "too_large")
@@ -230,7 +262,7 @@ def _package_bytes(path, max_bytes: int) -> io.BytesIO:
     # before it. An OSError (missing, no permission) is the caller's to answer, through
     # describe_error, which keeps only its reason.
     with open(Path(path), "rb") as fh:
-        data = fh.read(max_bytes + 1)
+        data = read_at_most(fh, max_bytes)
     if len(data) > max_bytes:
         raise _file_too_large(max_bytes)
     return io.BytesIO(data)
@@ -276,7 +308,7 @@ class _PackageFile:
 
     def __call__(self) -> bytes:
         self._fh.seek(0)
-        data = self._fh.read(self.max_bytes + 1)
+        data = read_at_most(self._fh, self.max_bytes)
         if len(data) > self.max_bytes:
             raise _file_too_large(self.max_bytes)
         _refuse_ole2(data)

@@ -293,7 +293,12 @@ Before openpyxl loads anything, in this order, the first three steps in the VAF 
 inside its lease) and the rest in the worker. The pre-filter gives cheap, clear refusals
 with words of their own; it is not the guarantee, the worker's limits are:
 
-1. At most `OFFICE_OPEN_MAX_BYTES` (100 MB) are read; a larger file is refused.
+1. At most `OFFICE_OPEN_MAX_BYTES` (100 MB) are read; a larger file is refused. The read
+   (`office_package.read_at_most`) allocates for the file's own size: `read(limit + 1)`
+   makes CPython allocate the whole limit before it reads, which Linux never touches but
+   Windows charges, and a Windows runner's server grew 60 to 99 MB per open of files of
+   1 to 10 MB. The recalculation's result and the document preview read the same way
+   (tests/test_read_at_most.py refuses `read(limit + 1)` in `vaf/`).
 2. An OLE2 container (`D0 CF 11 E0 A1 B1 1A E1`) is named: a password-protected workbook
    (it holds an `EncryptedPackage` stream), "a password-protected workbook, which cannot be
    opened here; save a copy without a password", otherwise an Excel 97-2003 file, "an

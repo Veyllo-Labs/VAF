@@ -105,7 +105,8 @@ from xml.parsers import expat
 from vaf.core.office_package import (OFFICE_OPEN_MAX_BYTES, XLSX_MAX_CELLS,
                                      XLSX_MAX_UNPACKED_BYTES, OfficeFileUnreadable,
                                      _check_unpacked, _checked_package, _import_openpyxl,
-                                     _load_workbook, _not_utf8, _package_reader)
+                                     _load_workbook, _not_utf8, _package_reader,
+                                     read_at_most)
 
 __all__ = ["DEFAULT_RECALC", "ERROR_CODES", "FormulaError", "RECALC_IMAGE",
            "RECALC_REASON_CODES", "REASONS", "WorkbookRecalc", "find_recalculator",
@@ -681,7 +682,7 @@ def run_soffice(program: list, source: bytes, *, convert_to: str, suffix: str,
             if made.stat().st_size > max_bytes:
                 return b"", "too_large"
             with open(made, "rb") as fh:
-                out = fh.read(max_bytes + 1)
+                out = read_at_most(fh, max_bytes)
         except OSError:
             return b"", "no_result"
         if len(out) > max_bytes:

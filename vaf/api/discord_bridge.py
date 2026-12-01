@@ -200,7 +200,10 @@ async def _handle_discord_document(message, attachment, session_id, caption, ext
             f.write(raw)
             tmp = f.name
         from vaf.tools.librarian import LibrarianTool
-        extracted = await _aio.to_thread(LibrarianTool()._read_file, _Path(tmp), True)
+        # The Discord lane runs as the local admin (its turns carry user_scope_id None), so a
+        # workbook's read waits and is calculated in that account's bucket, named here.
+        extracted = await _aio.to_thread(
+            lambda: LibrarianTool()._read_file(_Path(tmp), True, queue_key=None))
     except Exception as e:
         logger.warning("discord document extract failed: %s", e)
         return False

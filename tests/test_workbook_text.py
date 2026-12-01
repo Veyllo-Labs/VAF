@@ -548,6 +548,70 @@ def test_every_tool_lane_passes_its_person_and_every_chat_lane_takes_xlsm():
         assert '".xlsx", ".xlsm",' in source, bridge
 
 
+def _unkeyed_reads(tree) -> list:
+    """Line numbers in ``tree`` where a workbook may be read without naming its person: a
+    `LibrarianTool._read_file` call without ``queue_key=``, the bound method handed on as
+    a value (to a thread, an executor: the key cannot be seen there), and a calculating
+    `workbook_text` / `read_workbook` call (any ``calculate`` but a literal "off") without
+    ``queue_key=``."""
+    import ast
+    # A module whose own class (not the librarian) has a `_read_file` reads its own files
+    # there (vaf/core/persistence.py): its `self._read_file` is not the librarian's.
+    own = any(isinstance(cls, ast.ClassDef) and cls.name != "LibrarianTool"
+              and any(isinstance(f, ast.FunctionDef) and f.name == "_read_file" for f in cls.body)
+              for cls in ast.walk(tree))
+    called = {id(node) for node in ast.walk(tree)
+              if own and isinstance(node, ast.Attribute) and node.attr == "_read_file"
+              and isinstance(node.value, ast.Name) and node.value.id == "self"}
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+        keys = {k.arg for k in node.keywords}
+        if name == "_read_file" and isinstance(func, ast.Attribute):
+            if id(func) in called:
+                continue
+            called.add(id(func))
+            if "queue_key" not in keys:
+                found.append(node.lineno)
+        elif name in ("workbook_text", "read_workbook"):
+            calc = next((k.value for k in node.keywords if k.arg == "calculate"), None)
+            off = calc is None or (isinstance(calc, ast.Constant) and calc.value == "off")
+            if not off and "queue_key" not in keys:
+                found.append(node.lineno)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == "_read_file" \
+                and isinstance(node.ctx, ast.Load) and id(node) not in called:
+            found.append(node.lineno)
+    return sorted(found)
+
+
+def test_every_workbook_read_in_vaf_names_its_person():
+    """A calculated read is cached, single-flighted and rated per ``queue_key``: a lane that
+    reads without one calculates in the local admin's bucket, shared with every other lane
+    that forgot it. Every `_read_file` and every calculating `workbook_text` /
+    `read_workbook` call in vaf/ names ``queue_key=``, and the bound method is never handed
+    on bare (to a thread or an executor). MUTATION: drop queue_key from the chat upload,
+    the sidebar upload, the Telegram or the Discord lane - red."""
+    import ast
+    missing = []
+    for path in sorted((REPO / "vaf").rglob("*.py")):
+        tree = ast.parse(path.read_bytes().decode("utf-8"))
+        missing += [f"{path.relative_to(REPO).as_posix()}:{line}" for line in _unkeyed_reads(tree)]
+    assert missing == []
+    # The guard sees what it is for: a bare call, a bound method handed on, a calculating
+    # read without a key; and lets the keyed forms and an uncalculated read pass.
+    bad = ast.parse("a._read_file(p, True)\nto_thread(a._read_file, p, True)\n"
+                    "workbook_text(p, calculate='on')\nread_workbook(p, calculate=mode)\n")
+    assert _unkeyed_reads(bad) == [1, 2, 3, 4]
+    good = ast.parse("a._read_file(p, True, queue_key=k)\nto_thread(lambda: a._read_file(p, queue_key=k))\n"
+                     "workbook_text(p)\nread_workbook(p, calculate='off')\n"
+                     "workbook_text(p, calculate='on', queue_key=k)\n")
+    assert _unkeyed_reads(good) == []
+
+
 @pytest.mark.skipif(os.name == "nt", reason="makes a symlink")
 def test_a_workbook_reached_through_a_link_in_the_jail_is_read(tmp_path):
     """read_file and the librarian open the target the path check resolved, so a workbook
@@ -1159,8 +1223,8 @@ def test_a_failed_calculation_says_why_in_the_text(tmp_path, monkeypatch):
     target = _write(tmp_path, _calculated_book())
     text = workbook_text(target, calculate="on")
     note = text.splitlines()[3]
-    assert note == ("Formulas without a saved value show empty: VAF could not calculate them "
-                    f"here ({REASONS['no_result']}). Excel or LibreOffice calculates them when "
+    assert note == ("Formulas without a saved value show empty. VAF could not calculate them "
+                    f"here: {REASONS['no_result']}. Excel or LibreOffice calculates them when "
                     "the file is opened.")
     assert "3 | Rent | [=SUMIFS(" in text
     clean = workbook_text(target, calculate="on", sheet=0, last_row=2)

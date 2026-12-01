@@ -28,7 +28,7 @@ def rig(tmp_path, monkeypatch):
                         lambda session_id, user_scope_id=None, create=True: attach_dir)
     # The librarian preview is irrelevant here; keep it cheap and offline.
     monkeypatch.setattr("vaf.tools.librarian.LibrarianTool._read_file",
-                        lambda self, path, chunking=True, first_page=None, last_page=None:
+                        lambda self, path, chunking=True, first_page=None, last_page=None, queue_key=None:
                         "### PDF: x\n**Pages:** 1-1 of 1\ncontent")
     return attach_dir
 

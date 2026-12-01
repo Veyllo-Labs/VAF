@@ -59,7 +59,9 @@ import {
     type FrozenCarry,
     type GridLayout,
     type WorkbookModel,
+    FILL_ROWS_MAX,
     FONT_FALLBACK,
+    SHEET_MAX_ROW,
     anchorOf,
     calcNotes,
     cellCss,
@@ -530,9 +532,10 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
         const el = gridRef.current;
         if (!el || typeof ResizeObserver === 'undefined') return;
         const observer = new ResizeObserver(() => {
-            // In steps of 20 px: every new size lays the page out again.
-            const h = Math.round(el.clientHeight / 20) * 20;
-            const w = Math.round(el.clientWidth / 20) * 20;
+            // In steps of 20 px: every new size lays the page out again. Rounded down, so the
+            // empty grid drawn to this box never runs past the real one.
+            const h = Math.floor(el.clientHeight / 20) * 20;
+            const w = Math.floor(el.clientWidth / 20) * 20;
             setGridBox(prev => (prev.h === h && prev.w === w ? prev : { h, w }));
         });
         observer.observe(el);
@@ -544,8 +547,11 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
     }), [gridBox]);
     const editable = !!editing;
     // The grid fills its box with empty rows and columns (gridBox steps by 20 px, so a resize
-    // lays the page out again only when it is a row or a few pixels of a column larger).
-    const fill = useMemo(() => ({ heightPx: gridBox.h - COL_HEADER_PX, widthPx: gridBox.w }), [gridBox]);
+    // lays the page out again only when it is a row or a few pixels of a column larger). The
+    // header row and the row numbers take their part of the box: the numbers' column at its
+    // widest for the rows a fill can add, so the cells never run past the edge.
+    const fillRowHeader = rowHeaderWidthPx(Math.min(SHEET_MAX_ROW, (window_?.last_row ?? 1) + FILL_ROWS_MAX));
+    const fill = useMemo(() => ({ heightPx: gridBox.h - COL_HEADER_PX, widthPx: gridBox.w - fillRowHeader }), [gridBox, fillRowHeader]);
     const layout = useMemo(() => (window_ ? layoutWindow(window_, carries.current.get(window_.index) ?? null, model?.styles ?? [], stickyBudget, editable ? EDIT_PADDING : undefined, fill) : null), [window_, model, stickyBudget, editable, fill]);
     const lastRowIndex = layout && layout.rows.length ? layout.rows[layout.rows.length - 1].index : 1;
     const rowHeaderPx = rowHeaderWidthPx(lastRowIndex);
@@ -854,7 +860,7 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
 
     const links = window_ ? pageLinks(window_, pageRows) : { prev: null, next: null };
     // A calculation note says more than "no saved result": the warning then stays out.
-    const calc = calcNotes(model);
+    const calc = calcNotes(model, !!failure);
     const notes = warningCodes(model?.warnings).filter(code => !(code === 'chartsheet' && !window_) && !(code === 'no_cached_values' && calc.length > 0));
     const nf = useMemo(() => new Intl.NumberFormat(locale), [locale]);
     const lastFrozenRowIndex = useMemo(() => {

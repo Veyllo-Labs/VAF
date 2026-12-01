@@ -127,7 +127,7 @@ def upload(tmp_path, monkeypatch):
     monkeypatch.setattr("vaf.core.session.get_session_attachments_dir",
                         lambda session_id, user_scope_id=None, create=True: attach_dir)
     monkeypatch.setattr("vaf.tools.librarian.LibrarianTool._read_file",
-                        lambda self, path, chunking=True, first_page=None, last_page=None:
+                        lambda self, path, chunking=True, first_page=None, last_page=None, queue_key=None:
                         "extracted text of the document")
     host = []
     monkeypatch.setattr(ws, "_docx_to_pdf_via_libreoffice",
@@ -248,7 +248,7 @@ def test_no_place_is_shown_after_busy(tmp_path, monkeypatch):
     monkeypatch.setattr("vaf.core.session.get_session_attachments_dir",
                         lambda session_id, user_scope_id=None, create=True: attach_dir)
     monkeypatch.setattr("vaf.tools.librarian.LibrarianTool._read_file",
-                        lambda self, path, chunking=True, first_page=None, last_page=None:
+                        lambda self, path, chunking=True, first_page=None, last_page=None, queue_key=None:
                         "extracted text of the document")
     monkeypatch.setattr(ws, "_docx_to_pdf_via_libreoffice", lambda path: None)
     monkeypatch.setattr(ws, "GOTENBERG_WAIT_S", 0.3)
@@ -317,7 +317,7 @@ def _bob(monkeypatch, tmp_path):
     monkeypatch.setattr(session_mod, "get_session_attachments_dir",
                         lambda session_id, user_scope_id=None, create=True: attach_dir)
     monkeypatch.setattr("vaf.tools.librarian.LibrarianTool._read_file",
-                        lambda self, path, chunking=True, first_page=None, last_page=None:
+                        lambda self, path, chunking=True, first_page=None, last_page=None, queue_key=None:
                         "extracted text of the document")
     mgr = session_mod.SessionManager(storage_dir=str(sessions_dir))
     monkeypatch.setattr(real_server, "session_mgr", mgr)
@@ -469,7 +469,7 @@ def test_the_report_viewer_sends_to_its_session_only(monkeypatch, tmp_path):
     s.id = SID
     mgr.save(s)
     monkeypatch.setattr("vaf.tools.librarian.LibrarianTool._read_file",
-                        lambda self, path, chunking=True, first_page=None, last_page=None:
+                        lambda self, path, chunking=True, first_page=None, last_page=None, queue_key=None:
                         "extracted text of the document")
     monkeypatch.setattr(ws, "_docx_to_pdf_via_libreoffice", lambda path: None)
     monkeypatch.setattr(ws, "GOTENBERG_WAIT_S", 0.3)
@@ -529,7 +529,7 @@ def test_the_report_index_takes_the_owner_recorded_after_the_wait(monkeypatch, t
 
     monkeypatch.setattr(ws, "session_mgr", _Sessions())
     monkeypatch.setattr("vaf.tools.librarian.LibrarianTool._read_file",
-                        lambda self, path, chunking=True, first_page=None, last_page=None:
+                        lambda self, path, chunking=True, first_page=None, last_page=None, queue_key=None:
                         "extracted text of the document")
     _config(monkeypatch, url="")
     real_get = Config.get.__func__
@@ -605,3 +605,28 @@ def test_page_forwards_and_shows_the_preview_place():
     assert "previewNotice ? 'flex items-center gap-2 text-[10px] text-gray-500 flex-nowrap'" in viewer
     assert ": 'flex items-center gap-2 text-[10px] text-gray-500 flex-wrap'" in viewer
     assert viewer.count("previewNotice && 'max-md:hidden'") == 3
+
+
+def test_every_upload_lane_reads_as_its_person(upload, monkeypatch, tmp_path):
+    """The sidebar upload, the chat upload and a Telegram document hand the reader their
+    person's scope, so a workbook among them is read, calculated and cached as that person,
+    never in the local admin's bucket. MUTATION: drop queue_key from any of the three - red
+    (tests/test_workbook_text.py guards the source too)."""
+    from vaf.api import telegram_bridge
+    from vaf.core import web_server as ws
+    keys = []
+
+    def read(self, path, enable_chunking=True, first_page=None, last_page=None,
+             queue_key="missing"):
+        keys.append(queue_key)
+        return "extracted text of the document"
+
+    monkeypatch.setattr("vaf.tools.librarian.LibrarianTool._read_file", read)
+    upload["run"]("notes.txt", b"plain text", "text/plain", with_notify=False)
+    files = [{"name": "notes.txt", "data": base64.b64encode(b"plain text").decode(),
+              "mimeType": "text/plain"}]
+    asyncio.run(ws.process_uploaded_files(files, user_scope_id=OTHER))
+    doc = tmp_path / "doc.txt"
+    doc.write_text("plain text", encoding="utf-8")
+    telegram_bridge._extract_document_text(str(doc), SCOPE)
+    assert keys == [SCOPE, OTHER, SCOPE], keys

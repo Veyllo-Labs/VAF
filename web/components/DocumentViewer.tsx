@@ -640,6 +640,8 @@ export default function DocumentViewer({
     }, [selectedId]);
 
     const hasDocuments = documents.length > 0;
+    // A workbook card is as wide as the panel (no page width), so the open list needs room.
+    const hasSheetCard = documents.some(doc => sheetPathOf(doc) !== null);
     useEffect(() => {
         const el = contentAreaRef.current;
         if (!el || typeof ResizeObserver === 'undefined') return;
@@ -731,7 +733,11 @@ export default function DocumentViewer({
                     <div
                         className={cn(
                             'flex flex-1 flex-col min-w-0 bg-[#F9FAFB] rounded-r-2xl overflow-hidden transition-[padding] duration-300 ease-out',
-                            !listExpanded && 'pr-12'
+                            !listExpanded && 'pr-12',
+                            // A workbook card spans the panel: the open list would cover its
+                            // toolbar, its scrollbar and its right columns, so its width is
+                            // kept free (a page-like card is centred and clears it).
+                            listExpanded && hasSheetCard && 'lg:pr-[280px]'
                         )}
                     >
                         <div className="flex h-12 items-center justify-between gap-3 border-b border-gray-200 bg-white px-4 shrink-0">
@@ -1030,7 +1036,8 @@ export default function DocumentViewer({
                 <div
                     className={cn(
                         'flex flex-1 flex-col min-w-0 bg-[#F9FAFB] overflow-hidden transition-[padding] duration-300 ease-out',
-                        !listExpanded && 'pr-12'
+                        !listExpanded && 'pr-12',
+                        listExpanded && hasSheetCard && 'md:pr-[320px]'
                     )}
                 >
                     <div className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-gray-200 bg-white px-6">

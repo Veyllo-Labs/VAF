@@ -395,16 +395,21 @@ export interface GridFill {
  *  data the page does not show would look empty while it is not. Without `edit` the layout
  *  is the viewer's.
  *
- *  `fill` (the grid's measured box) adds default-sized empty rows until the rows drawn reach
- *  its height and empty columns until its width, under the same rule as `edit` (rows only
- *  on the sheet's last page, columns only when every used column is on the page), at most
- *  `FILL_ROWS_MAX` rows and within the same caps. Without `fill` nothing is added. */
+ *  `fill` (the grid's measured box) adds default-sized empty rows and columns while a whole
+ *  one still fits its height and width, under the same rule as `edit` (rows only on the
+ *  sheet's last page, columns only when every used column is on the page), at most
+ *  `FILL_ROWS_MAX` rows and within the same caps; with a box the fixed minimum of
+ *  `MIN_GRID_ROWS` and `MIN_GRID_COLS` is not drawn. Without `fill` nothing changes. */
 export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, styles: CellStyle[] = [],
                              sticky: { rowsPx?: number; colsPx?: number } = {}, edit: EditPadding = {},
                              fill: GridFill = {}): GridLayout {
     const firstCol = window.first_col;
-    let lastCol = Math.max(window.last_col, firstCol + MIN_GRID_COLS - 1);
-    let lastRow = Math.max(window.last_row, window.first_row + MIN_GRID_ROWS - 1);
+    const fillHeight = Math.max(0, Number(fill.heightPx) || 0);
+    const fillWidth = Math.max(0, Number(fill.widthPx) || 0);
+    // A measured box decides how much empty grid shows: the fixed minimum would overflow a
+    // short box and leave a scrollbar on a sheet that fits.
+    let lastCol = Math.max(window.last_col, firstCol + (fillWidth > 0 ? 1 : MIN_GRID_COLS) - 1);
+    let lastRow = Math.max(window.last_row, window.first_row + (fillHeight > 0 ? 1 : MIN_GRID_ROWS) - 1);
     const editRows = Math.max(0, Math.floor(Number(edit.editRows) || 0));
     const editCols = Math.max(0, Math.floor(Number(edit.editCols) || 0));
     if (editRows > 0 && window.last_row >= window.max_row) {
@@ -415,8 +420,6 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
     }
     const carryRows = carry ? frozenRowsOf(carry.frozen_rows) : 0;
     const useCarry = !!carry && carryRows > 0 && window.first_row > carryRows;
-    const fillHeight = Math.max(0, Number(fill.heightPx) || 0);
-    const fillWidth = Math.max(0, Number(fill.widthPx) || 0);
 
     const colInfo = new Map<number, ColumnInfo>();
     for (const c of window.columns || []) colInfo.set(c.index, c);
@@ -430,7 +433,8 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
         const colLimit = firstCol + PAGE_COLS - 1;
         const step = Math.max(1, window.default_col_width_px);
         let width = cols.reduce((sum, c) => sum + c.size, 0);
-        for (let c = lastCol + 1; c <= colLimit && width < fillWidth; c++) {
+        // Only whole columns that fit: one that crosses the edge would leave a scrollbar.
+        for (let c = lastCol + 1; c <= colLimit && width + step <= fillWidth; c++) {
             cols.push({ index: c, size: window.default_col_width_px });
             width += step;
             lastCol = c;
@@ -473,17 +477,6 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
             rows.push({ index: r, size: info ? info.height_px : Math.max(window.default_row_height_px, auto), fixed: !!info });
         }
     }
-    if (fillHeight > 0 && window.last_row >= window.max_row) {
-        const step = Math.max(1, window.default_row_height_px);
-        let height = rows.reduce((sum, r) => sum + r.size, 0);
-        const rowLimit = Math.min(SHEET_MAX_ROW, lastRow + FILL_ROWS_MAX);
-        for (let r = lastRow + 1; r <= rowLimit && height < fillHeight; r++) {
-            rows.push({ index: r, size: window.default_row_height_px, fixed: false });
-            height += step;
-            lastRow = r;
-        }
-        bands[bands.length - 1][1] = lastRow;
-    }
 
     // The frozen band, bounded by height: rows past the cut scroll as ordinary rows. On a
     // later page the carried rows past it are left out (the first page has them).
@@ -491,6 +484,19 @@ export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, st
     if (useCarry) {
         for (let i = rows.length - 1; i >= 0; i--) if (rows[i].index <= carryRows && rows[i].index > rowCut) rows.splice(i, 1);
         bands[0][1] = rowCut;
+    }
+    // The fill is counted on the rows that are drawn, after the carried rows past the band
+    // are left out; only whole rows that fit are added.
+    if (fillHeight > 0 && window.last_row >= window.max_row) {
+        const step = Math.max(1, window.default_row_height_px);
+        let height = rows.reduce((sum, r) => sum + r.size, 0);
+        const rowLimit = Math.min(SHEET_MAX_ROW, lastRow + FILL_ROWS_MAX);
+        for (let r = lastRow + 1; r <= rowLimit && height + step <= fillHeight; r++) {
+            rows.push({ index: r, size: window.default_row_height_px, fixed: false });
+            height += step;
+            lastRow = r;
+        }
+        bands[bands.length - 1][1] = lastRow;
     }
     const colCut = stickyCut(cols, Math.max(0, window.frozen_cols), sticky.colsPx ?? Infinity);
 
@@ -1019,11 +1025,13 @@ export interface CalcNote {
 }
 
 /** What the footer says about the calculated values; empty when the page asked for none or
- *  nothing was missing. */
-export function calcNotes(model: WorkbookModel | null | undefined): CalcNote[] {
+ *  nothing was missing. `failed`: the last request failed (the calculated follow-up, or a
+ *  switch that kept this page): then no line says a calculation is running, and no Try
+ *  again of its own competes with the failure's, which asks for what failed. */
+export function calcNotes(model: WorkbookModel | null | undefined, failed = false): CalcNote[] {
     const calc = model?.calculation;
     if (!calc || typeof calc !== 'object') return [];
-    if (calc.state === 'pending') return [{ key: 'calc_pending', busy: true }];
+    if (calc.state === 'pending') return failed ? [] : [{ key: 'calc_pending', busy: true }];
     if (calc.state === 'calculated') {
         const left = (model?.warnings || []).some(w => w && w.code === 'no_cached_values');
         return [{ key: left ? 'calc_partial' : 'calc_done' }];
@@ -1032,7 +1040,7 @@ export function calcNotes(model: WorkbookModel | null | undefined): CalcNote[] {
     return [{
         key: 'calc_failed',
         reason: Object.prototype.hasOwnProperty.call(CALC_VIEW_REASON_KEYS, code) ? CALC_VIEW_REASON_KEYS[code] : 'calcView_no_result',
-        retry: code === 'busy' || code === 'no_time',
+        retry: !failed && (code === 'busy' || code === 'no_time'),
     }];
 }
 

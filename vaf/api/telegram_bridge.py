@@ -609,13 +609,15 @@ async def _download_telegram_file(bot_token: str, file_id: str, suffix: str = ""
         return None
 
 
-def _extract_document_text(temp_path: str) -> str:
-    """Extract text from document (PDF, DOCX, etc.) using Librarian. Returns extracted content or error message."""
+def _extract_document_text(temp_path: str, user_scope_id=None) -> str:
+    """Extract text from document (PDF, DOCX, etc.) using Librarian. Returns extracted content or error message.
+    ``user_scope_id`` is the VAF account the chat belongs to: a workbook's read waits, and is
+    calculated and cached, as that account, never in the local admin's bucket."""
     try:
         from pathlib import Path
         from vaf.tools.librarian import LibrarianTool
         librarian = LibrarianTool()
-        return librarian._read_file(Path(temp_path), enable_chunking=True)
+        return librarian._read_file(Path(temp_path), enable_chunking=True, queue_key=user_scope_id)
     except Exception as e:
         logger.warning("Document extraction failed: %s", e)
         return f"[ERROR] Could not extract text from document: {e}"
@@ -1304,7 +1306,8 @@ def _run_bot():
         try:
             # Extract text (sync, run in thread)
             loop = asyncio.get_event_loop()
-            extracted = await loop.run_in_executor(None, _extract_document_text, temp_path)
+            extracted = await loop.run_in_executor(None, _extract_document_text, temp_path,
+                                                   user_scope_id)
         finally:
             try:
                 os.unlink(temp_path)

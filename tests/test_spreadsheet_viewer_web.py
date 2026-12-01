@@ -236,11 +236,15 @@ _FUZZ_LAYOUT = r"""((draws, seed) => {
     const rowIdx = l.rows.map(r => r.index), colIdx = l.cols.map(c => c.index);
     // The fill adds rows only on the sheet's last page and columns only when every used
     // column is on it, within the caps.
-    const baseRow = Math.max(w.last_row, first_row + 39), baseCol = Math.max(nc, 12);
+    const baseRow = fill.heightPx ? w.last_row : Math.max(w.last_row, first_row + 39);
+    const baseCol = fill.widthPx ? nc : Math.max(nc, 12);
     const extraRows = rowIdx.filter(r => r > baseRow).length, extraCols = colIdx.filter(c => c > baseCol).length;
     if (extraRows > 0 && (!fill.heightPx || w.last_row < w.max_row)) bad.push(['fill rows off the rule', i]);
     if (extraCols > 0 && (!fill.widthPx || w.max_col > w.last_col)) bad.push(['fill cols off the rule', i]);
     if (extraRows > 200 || rowIdx.some(r => r > 1048576) || colIdx.some(c => c > 100)) bad.push(['fill past a cap', i]);
+    // What the fill adds never runs past its box.
+    if (extraRows > 0 && l.rows.reduce((s, r) => s + r.size, 0) > fill.heightPx) bad.push(['fill rows past the box', i]);
+    if (extraCols > 0 && l.cols.reduce((s, c) => s + c.size, 0) > fill.widthPx) bad.push(['fill cols past the box', i]);
     const count = new Map();
     for (const r of rowIdx) for (const c of colIdx) {
       const k = r + ',' + c;
@@ -934,7 +938,8 @@ def test_document_viewer_embeds_in_both_chains():
     for name in ("sheetPath", "sheetPathOverlay"):
         branch = src.index(f"{{{name} ? (")
         assert branch < src.index("isWorkbookPending(doc) ? (", branch) < src.index("PdfWithHighlights\n", branch), name
-    assert src.count("sheetPathOf(doc)") == 2
+    # Each chain once, and once for the list's room beside a workbook card.
+    assert src.count("sheetPathOf(doc)") == 3
     # A workbook the viewer may not read (403, 404) falls back to its text, as before.
     assert "onUnavailable={() => markUnreadable(doc.id, sheetPath)}" in src
     assert "onUnavailable={() => markUnreadable(doc.id, sheetPathOverlay)}" in src
@@ -1008,6 +1013,11 @@ def test_calc_notes():
               {"calculation": _calc("unavailable", "no_container"), "warnings": uncached},
               {"calculation": _calc("off", "off"), "warnings": uncached},
               {"calculation": _calc("failed", "something new"), "warnings": uncached}]
+    failed = _js("d.map(m => x.calcNotes(m, true))", models)
+    # After a failed request: no "calculating" line, and no Try again of its own (the
+    # failure's asks for what failed).
+    assert failed[2] == [] and failed[5] == [{"key": "calc_failed", "reason": "calcView_busy", "retry": False}]
+    assert failed[3] == [{"key": "calc_done"}]
     got = _js("d.map(m => x.calcNotes(m))", models)
     assert got[0] == [] and got[1] == []
     assert got[2] == [{"key": "calc_pending", "busy": True}]
@@ -1039,9 +1049,14 @@ def test_every_recalc_reason_code_has_view_words():
             assert str(sheet.get(key, "")).strip(), (loc, key)
         assert "{reason}" in sheet["calc_failed"], loc
         assert claims[loc] not in sheet["warn_no_cached_values"], loc
+        # The view's words name no setting key; the person reads who can switch it on.
+        assert not any("workbook_recalc" in sheet[keys[c]] for c in codes), loc
+        assert sheet[keys["skipped"]] == sheet[keys["unavailable"]], loc
     # The view's words advise no save: that is the editor's table (RECALC_REASON_KEYS).
     en = json.loads((MESSAGES / "en.json").read_bytes())["spreadsheet"]
     assert not any("save" in en[keys[c]].lower() for c in codes)
+    for code in ("off", "unavailable", "no_container", "no_soffice"):
+        assert "Whoever runs VAF can" in en[keys[code]], code
 
 
 _LOAD = r"""(async (bodies, latest) => {
@@ -1074,9 +1089,10 @@ def test_a_pending_page_asks_on_exactly_once():
     # for the second answer (the reset is spent on the first).
     assert "loadPage(fetchPage, () => gate.isLatest(token), (res) => {" in src
     assert "const fetchPage = async (calculate: CalcMode) => {" in src
-    assert "calcFirst.current = 'on';\n        resetSelection.current = false;" in src
+    assert re.search(r"calcFirst\.current = 'on';\s+resetSelection\.current = false;", src)
     assert "{note.retry && !loading && (" in src and "onClick={retryCalculation}" in src
     assert "!(code === 'no_cached_values' && calc.length > 0)" in src
+    assert "const calc = calcNotes(model, !!failure);" in src
 
 
 def test_the_grid_fills_its_box():
@@ -1091,12 +1107,40 @@ def test_the_grid_fills_its_box():
     assert all(r["size"] == 20 for r in filled["rows"]) and all(c["size"] == 64 for c in filled["cols"])
     not_last = _window(last_row=3, last_col=3, max_row=900, max_col=40)
     kept = _js("x.layoutWindow(d, null, [], {}, {}, {heightPx: 1200, widthPx: 1600})", not_last)
-    assert len(kept["rows"]) == 40 and len(kept["cols"]) == 12
+    assert len(kept["rows"]) == 3 and len(kept["cols"]) == 3
     tall = _js("x.layoutWindow(d, null, [], {}, {}, {heightPx: 100000, widthPx: 100000})", small)
-    assert len(tall["rows"]) == 40 + 200 and tall["cols"][-1]["index"] == 100
+    assert len(tall["rows"]) == 3 + 200 and tall["cols"][-1]["index"] == 100
     # The edit padding and the fill share the rule; the editor's 20 rows are not lost.
     both = _js("x.layoutWindow(d, null, [], {}, {editRows: 20, editCols: 5}, {heightPx: 400, widthPx: 300})", small)
-    assert len(both["rows"]) == 40 and len(both["cols"]) == 12
+    assert len(both["rows"]) == 23 and len(both["cols"]) == 8
+
+
+def test_the_fill_never_runs_past_its_box():
+    """Only whole rows and columns that fit are added, and with a box the fixed minimum of
+    40 rows and 12 columns is not drawn, so a sheet that fits shows no scrollbar.
+    MUTATION: add the column that crosses the edge - red; keep the minimum with a box - red."""
+    small = _window(last_row=3, last_col=3, max_row=3, max_col=3)
+    for height, width in ((649, 1836), (1630, 1630), (200, 150), (61, 70)):
+        got = _js(f"(l => [l.rows.reduce((s, r) => s + r.size, 0), l.cols.reduce((s, c) => s + c.size, 0)])"
+                  f"(x.layoutWindow(d, null, [], {{}}, {{}}, {{heightPx: {height}, widthPx: {width}}}))", small)
+        assert got[0] <= max(height, 60) and got[1] <= max(width, 192), (height, width, got)
+        assert got[0] > height - 20 or got[0] == 60, (height, got)
+        assert got[1] > width - 64 or got[1] == 192, (width, got)
+
+
+def test_the_fill_counts_the_rows_left_after_the_frozen_band_is_cut():
+    """On a later page the carried frozen rows past the sticky band are left out; the fill is
+    counted on the rows that remain, so a tall box still fills. MUTATION: fill before the
+    carried rows are cut - red."""
+    last = _window(first_row=501, last_row=510, max_row=510, last_col=3, max_col=3, frozen_rows=100)
+    carry = {"frozen_rows": 100, "styles": [], "cells": [], "merges": [],
+             "rows": []}
+    got = _js("(l => [l.rows.length, l.rows.reduce((s, r) => s + r.size, 0), l.rows[l.rows.length - 1].index])"
+              "(x.layoutWindow(d[0], d[1], [], {rowsPx: 540}, {}, {heightPx: 1600, widthPx: 300}))",
+              [last, carry])
+    rows, height, last_index = got
+    assert height <= 1600 and height > 1600 - 20, got
+    assert last_index > 510, got
 
 
 def test_the_document_viewer_gives_a_workbook_the_whole_panel():
@@ -1114,6 +1158,10 @@ def test_the_document_viewer_gives_a_workbook_the_whole_panel():
         assert f"style={{{{ height: sheetCardHeightPx(contentHeight, {chrome}) }}}}" in box
         assert "100vh" not in box and "min-h-[320px]" in box
     assert "const observer = new ResizeObserver(measure);" in src
+    # The open list keeps its width free beside a workbook card, which spans the panel.
+    assert "listExpanded && hasSheetCard && 'lg:pr-[280px]'" in src
+    assert "listExpanded && hasSheetCard && 'md:pr-[320px]'" in src
+    assert "const hasSheetCard = documents.some(doc => sheetPathOf(doc) !== null);" in src
     assert "}, [mode, isOpen, hasDocuments]);" in src
     assert _js("[x.sheetCardHeightPx(900, 64), x.sheetCardHeightPx(0, 64), x.sheetCardHeightPx(300, 64)]") == [
         836, 320, 320]

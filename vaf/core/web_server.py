@@ -7418,7 +7418,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         # Process text/document files (extract content as before)
                         if text_files:
                             print(f"[WebUI] Processing {len(text_files)} attached file(s)...")
-                            file_contents = await process_uploaded_files(text_files)
+                            file_contents = await process_uploaded_files(
+                                text_files, user_scope_id=manager.get_connection_user(websocket))
                             if file_contents:
                                 content = content + "\n\n" + file_contents if content else file_contents
 
@@ -11231,7 +11232,7 @@ async def a2a_room_endpoint(websocket: WebSocket, room_id: str,
             pass
 
 
-async def process_uploaded_files(files: list) -> str:
+async def process_uploaded_files(files: list, user_scope_id: str = None) -> str:
     """
     Process uploaded files and return their text content.
     Mimics CLI @filename behavior by reading file contents and formatting them.
@@ -11290,8 +11291,10 @@ async def process_uploaded_files(files: list) -> str:
                 
                 # In a thread, as the sidebar lane below does: a read (a workbook's queue
                 # wait and its worker, a PDF's parse) must not stall the event loop that
-                # serves every other user's stream.
-                content = await asyncio.to_thread(librarian._read_file, Path(temp_path), True)
+                # serves every other user's stream. The uploader's scope is the queue key:
+                # a workbook's read waits, and is calculated and cached, as that person.
+                content = await asyncio.to_thread(
+                    lambda: librarian._read_file(Path(temp_path), True, queue_key=user_scope_id))
                 
                 # Format like CLI does: --- FILE: name ---\nCONTENTS\n----------------
                 formatted = (f"\n\n--- FILE: {filename} ---\n{content}"
@@ -11540,7 +11543,9 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
                 librarian = LibrarianTool()
                 # Run in a thread — PDF parsing (PyPDF2) is CPU-bound and blocks the
                 # event loop, which delays WebSocket streaming for the entire duration.
-                content = await asyncio.to_thread(librarian._read_file, Path(temp_path), True)
+                # Under the uploader's scope, as process_uploaded_files reads.
+                content = await asyncio.to_thread(
+                    lambda: librarian._read_file(Path(temp_path), True, queue_key=user_scope_id))
                 # Strip lone Unicode surrogates (e.g. \u{DE16} from PDF emoji).
                 # They survive json.dumps but crash UTF-8 encoding in WebSocket sends,
                 # session file writes, and API request serialization.

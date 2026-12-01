@@ -510,6 +510,11 @@ def _exited_unreaped(held) -> Optional[bool]:
         return None
 
 
+# How far psutil's start time of a process may lie after the real one: on Linux it is derived
+# from a boot time in whole seconds (measured up to 0.99 s off, always early).
+_START_SLACK_S = 1.0
+
+
 def _wait_unreaped(proc, timeout_s: float, stop: Optional[threading.Event] = None) -> bool:
     """Whether ``proc`` exited within ``timeout_s`` (or ``stop`` was set first: False). On
     POSIX it is left unreaped (a zombie) while it is waited for, so its id still names its
@@ -518,7 +523,14 @@ def _wait_unreaped(proc, timeout_s: float, stop: Optional[threading.Event] = Non
     macOS) by reading its state through psutil. When the process was reaped elsewhere
     (SIGCHLD ignored by the embedding program: ``waitid`` raises ChildProcessError, psutil
     finds it gone or its id reused) it is marked as reaped, so no group is signalled by an
-    id that may be free. On Windows the wait reaps it; the job holds what it started."""
+    id that may be free. Through psutil the id is held only when it names a child of this
+    process that started before this wait began (called once ``Popen`` returned), so an id
+    the system reaped and gave to another child of the embedding program, one that leads a
+    session of its own, is not held. NAMED BOUNDARY: a process that got the id within
+    `_START_SLACK_S` of the wait's start, which needs the child's exit, its reaping and the
+    id's reuse inside that second. On Windows the wait reaps it; the job holds what it
+    started."""
+    not_after = time.time() + _START_SLACK_S
     end = time.monotonic() + max(0.0, timeout_s)
     posix = os.name == "posix"
     nonreaping = posix and hasattr(os, "waitid")
@@ -527,9 +539,9 @@ def _wait_unreaped(proc, timeout_s: float, stop: Optional[threading.Event] = Non
         import psutil
         try:
             held = psutil.Process(proc.pid)
-            # Only this process's own child is held: an id the system reaped and gave to
-            # another process before this read belongs to a stranger's group.
-            ours = held.ppid() == os.getpid()
+            # Only this process's own child, started before this wait, is held: an id the
+            # system reaped and gave to another process belongs to a stranger's group.
+            ours = held.ppid() == os.getpid() and held.create_time() <= not_after
         except psutil.NoSuchProcess:
             ours = False
         if not ours:

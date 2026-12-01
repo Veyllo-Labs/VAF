@@ -294,11 +294,14 @@ inside its lease) and the rest in the worker. The pre-filter gives cheap, clear 
 with words of their own; it is not the guarantee, the worker's limits are:
 
 1. At most `OFFICE_OPEN_MAX_BYTES` (100 MB) are read; a larger file is refused. The read
-   (`office_package.read_at_most`) allocates for the file's own size: `read(limit + 1)`
-   makes CPython allocate the whole limit before it reads, which Linux never touches but
-   Windows charges, and a Windows runner's server grew 60 to 99 MB per open of files of
-   1 to 10 MB. The recalculation's result and the document preview read the same way
-   (tests/test_read_at_most.py refuses `read(limit + 1)` in `vaf/`).
+   (`office_package.read_at_most`) allocates for the file's own size, at most the limit
+   plus one byte: `read(limit + 1)` makes CPython allocate the whole limit before it reads
+   (measured here: a 100 MB heap peak for every file). Linux never touches those pages;
+   on the Windows CI runner the server's working set grew 60 to 99 MB per open of files
+   of 1 to 10 MB, which this allocation explains, inferred and not yet confirmed by a
+   Windows run. The recalculation's result and the document preview read the same way;
+   tests/test_read_at_most.py refuses such a read in `vaf/`, with one counted exception,
+   the 5 MB read of an HTTP response in `vaf/api/mail_routes.py`.
 2. An OLE2 container (`D0 CF 11 E0 A1 B1 1A E1`) is named: a password-protected workbook
    (it holds an `EncryptedPackage` stream), "a password-protected workbook, which cannot be
    opened here; save a copy without a password", otherwise an Excel 97-2003 file, "an
@@ -2064,8 +2067,13 @@ session of its own and is waited for unreaped, so its id still names its group w
 group is ended after a clean exit: with `os.waitid` where Python has it, otherwise (Python
 before 3.13 on macOS, the installer's default there) by reading the child's state through
 psutil, which tells a zombie from a running process without reaping it. The id is held
-only while it names this process's own child (its parent and start time are compared), so
-an id the system gave to another process is never signalled.
+only while it names a child of this process that started before the wait began (its parent
+and its start time are compared; psutil's start time is up to 1 s early on Linux, so the
+comparison allows 1 s), and while it stays that process (`Process.is_running` compares the
+start time again). NAMED BOUNDARY: an embedding program that ignores SIGCHLD, whose child
+gets the freed id within that second and leads a session of its own, would have its group
+signalled; that takes LibreOffice's exit, the system's reaping and the id's reuse inside
+one second.
 
 **At most two at once.** The workbook admission reserves the worker, not its child, and
 each child is a container of up to `workbook_worker_memory_mb` and one CPU or a local

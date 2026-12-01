@@ -2013,6 +2013,9 @@ def test_without_waitid_a_child_reaped_during_the_wait_signals_no_group(monkeypa
         assert killed == []
     finally:
         monkeypatch.undo()
+        # The wait marked it reaped (returncode 0); the real child still runs, so it is
+        # signalled and reaped here.
+        proc.returncode = None
         proc.kill()
         proc.wait()
 
@@ -2038,6 +2041,37 @@ def test_without_waitid_an_id_that_is_not_our_child_is_not_held(monkeypatch):
         assert killed == []
     finally:
         monkeypatch.undo()
+        # The wait marked it reaped (returncode 0); the real child still runs, so it is
+        # signalled and reaped here.
+        proc.returncode = None
+        proc.kill()
+        proc.wait()
+
+
+@pytest.mark.skipif(not _POSIX, reason="process groups")
+def test_without_waitid_an_id_given_to_a_later_child_is_not_held(monkeypatch):
+    """Without ``os.waitid`` and with SIGCHLD ignored, the child's id can go to another
+    child of the same program that started after this wait began: the parent matches, the
+    start time does not, so it counts as reaped and its group is never signalled. Simulated
+    by psutil reading a start time after the wait's start plus its slack. MUTATION: drop
+    the start-time check - red."""
+    import psutil
+    monkeypatch.delattr(workbook_recalc.os, "waitid", raising=False)
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                            start_new_session=True)
+    later = time.time() + workbook_recalc._START_SLACK_S + 5
+    killed = []
+    try:
+        monkeypatch.setattr(psutil.Process, "create_time", lambda self: later)
+        monkeypatch.setattr(workbook_recalc.os, "killpg", lambda *a: killed.append(a),
+                            raising=False)
+        assert workbook_recalc._wait_unreaped(proc, 0.5) is True
+        assert proc.returncode == 0
+        workbook_recalc._signal(proc, False)
+        assert killed == []
+    finally:
+        monkeypatch.undo()
+        proc.returncode = None
         proc.kill()
         proc.wait()
 

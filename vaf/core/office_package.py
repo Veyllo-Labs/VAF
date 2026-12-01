@@ -226,19 +226,23 @@ def read_at_most(fh, limit: int) -> bytes:
 
     ``fh.read(limit + 1)`` is not that: CPython allocates a buffer of the whole requested size
     before the read and shrinks it after (measured: a 1,000-byte file read with a 100 MB
-    limit peaked at 100 MB, buffered or raw). Linux never touches those pages, but Windows
+    limit peaked at 100 MB, buffered or raw). Linux never touches those pages; Windows
     charges the commit, and a Windows runner's working set grew 60 to 99 MB per workbook
-    open. Here a regular file is read with one buffer of its size plus one byte; one that
-    grew since its size was read, or a handle without a size (a pipe), is read on in 1 MB
-    pieces. In this module because the workbook worker imports it already."""
+    open, which this allocation explains (inferred, until a Windows run confirms it). Here a regular file is read with one buffer of its size plus one byte, or of
+    ``limit + 1`` when it is that large (the refused case, peak the limit); one that grew
+    since its size was read, or a handle without a size (a pipe), is read on in 1 MB
+    pieces, whose join holds up to twice what was read for a moment. In this module because
+    the workbook worker imports it already."""
     import os
     want = limit + 1
     try:
         size = os.fstat(fh.fileno()).st_size - fh.tell()
     except (AttributeError, OSError, ValueError, io.UnsupportedOperation):
         size = -1
+    if size >= want:
+        return fh.read(want)
     chunks, got = [], 0
-    if 0 <= size < want:
+    if size >= 0:
         first = fh.read(size + 1)
         if len(first) <= size:
             return first

@@ -5,9 +5,14 @@
 
 ``fh.read(limit + 1)`` makes CPython allocate the whole limit before the read. Linux never
 touches those pages, so no resident-size check here could see it; a Windows runner's working
-set grew 60 to 99 MB per workbook open with a 100 MB limit. The class is guarded statically:
-no ``.read(<limit> + 1)`` call in ``vaf/``, with one named exception, an HTTP response capped
-at 5 MB in ``vaf/api/mail_routes.py`` (a response object, not a file, and a 5 MB buffer).
+set grew 60 to 99 MB per workbook open with a 100 MB limit (this allocation is the inferred
+cause, until a Windows run confirms it). The class is guarded statically:
+no ``read`` call in ``vaf/`` whose size is a sum with 1 (``fh.read(limit + 1)``,
+``fh.read(1 + limit)``, ``os.read(fd, limit + 1)``, as a keyword too), with one named
+exception counted exactly: the one read of an HTTP response capped at 5 MB in
+``vaf/api/mail_routes.py`` (a response object, not a file, and a 5 MB buffer). Named
+boundary: a bound computed into a name first (``want = limit + 1; fh.read(want)``), any
+other addend than 1, and ``readinto`` are not seen.
 """
 import ast
 import io
@@ -20,7 +25,8 @@ import pytest
 from vaf.core.office_package import read_at_most
 
 _ROOT = Path(__file__).resolve().parents[1]
-_EXCEPTIONS = {"vaf/api/mail_routes.py"}
+# file -> how many such reads it may hold, exactly.
+_EXCEPTIONS = {"vaf/api/mail_routes.py": 1}
 
 
 def _peak(run) -> int:
@@ -46,6 +52,20 @@ def test_a_small_file_under_a_large_limit_allocates_for_its_bytes(tmp_path):
         peak = _peak(lambda: got.append(read_at_most(fh, 100 << 20)))
     assert got == [b"x" * 1000]
     assert peak < (1 << 20), peak
+
+
+def test_a_file_over_the_limit_peaks_at_the_limit(tmp_path):
+    """The refused case: a file larger than the limit is read as one buffer of the limit
+    plus one byte, never as pieces joined into a second copy. MUTATION: read it in pieces
+    and join them - red (twice the limit)."""
+    limit = 8 << 20
+    path = tmp_path / "big.bin"
+    path.write_bytes(b"y" * (limit + 4096))
+    got = []
+    with open(path, "rb") as fh:
+        peak = _peak(lambda: got.append(read_at_most(fh, limit)))
+    assert len(got[0]) == limit + 1
+    assert peak < limit * 5 // 4, peak
 
 
 def test_over_the_limit_one_byte_more_is_read(tmp_path):
@@ -97,27 +117,32 @@ def test_a_handle_without_a_size_is_read_in_pieces(data, limit, expected):
     assert read_at_most(io.BytesIO(data), limit) == expected
 
 
+def _plus_one(node) -> bool:
+    return isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add) and any(
+        isinstance(side, ast.Constant) and side.value == 1 for side in (node.left, node.right))
+
+
 def _bounded_reads(source: str) -> list:
-    """Lines of ``<x>.read(<expr> + 1)`` calls, outside ``read_at_most`` itself (which reads
-    the file's own size plus one)."""
+    """Lines of ``read`` calls whose size (the last positional argument, or a keyword) is a
+    sum with 1, outside ``read_at_most`` itself (which reads the file's own size plus one)."""
     tree = ast.parse(source)
     inside = {id(node) for func in ast.walk(tree)
               if isinstance(func, ast.FunctionDef) and func.name == "read_at_most"
               for node in ast.walk(func)}
     found = []
     for node in ast.walk(tree):
-        if id(node) not in inside and isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
-                and node.func.attr == "read" and len(node.args) == 1:
-            arg = node.args[0]
-            if isinstance(arg, ast.BinOp) and isinstance(arg.op, ast.Add) \
-                    and isinstance(arg.right, ast.Constant) and arg.right.value == 1:
-                found.append(node.lineno)
+        if id(node) in inside or not isinstance(node, ast.Call) \
+                or not isinstance(node.func, ast.Attribute) or node.func.attr != "read":
+            continue
+        sizes = node.args[-1:] + [kw.value for kw in node.keywords]
+        if any(_plus_one(size) for size in sizes):
+            found.append(node.lineno)
     return found
 
 
 def test_no_read_of_a_bound_plus_one_in_vaf():
     """MUTATION: put ``fh.read(max_bytes + 1)`` back in workbook_recalc.run_soffice - red;
-    drop the exception - red."""
+    drop the exception - red; a second such read in mail_routes.py - red."""
     wrong = []
     for path in sorted((_ROOT / "vaf").rglob("*.py")):
         rel = path.relative_to(_ROOT).as_posix()
@@ -126,9 +151,10 @@ def test_no_read_of_a_bound_plus_one_in_vaf():
             wrong += [f"{rel}:{line}" for line in _bounded_reads(text)]
     assert wrong == [], ("read with office_package.read_at_most(fh, limit): read(limit + 1) "
                          "allocates the whole limit first", wrong)
-    for rel in _EXCEPTIONS:
-        assert _bounded_reads((_ROOT / rel).read_text(encoding="utf-8")), (
-            f"{rel} no longer reads a bound plus one: drop it from the exceptions")
+    for rel, allowed in _EXCEPTIONS.items():
+        found = len(_bounded_reads((_ROOT / rel).read_text(encoding="utf-8")))
+        assert found == allowed, (f"{rel} holds {found} reads of a bound plus one, {allowed} "
+                                  "allowed: use read_at_most, or lower the exception")
 
 
 @pytest.mark.parametrize("source, hits", [
@@ -140,6 +166,11 @@ def test_no_read_of_a_bound_plus_one_in_vaf():
     ("data = fh.read(n - 1)\n", 0),
     ("def read_at_most(fh, limit):\n    return fh.read(size + 1)\n", 0),
     ("def other(fh, limit):\n    return fh.read(size + 1)\n", 1),
+    ("data = fh.read(1 + limit)\n", 1),
+    ("data = os.read(fd, limit + 1)\n", 1),
+    ("data = fh.read(size=limit + 1)\n", 1),
+    ("data = os.read(fd + 1, 4096)\n", 0),
+    ("want = limit + 1\ndata = fh.read(want)\n", 0),
 ])
 def test_bounded_read_spellings(source, hits):
     assert len(_bounded_reads(source)) == hits

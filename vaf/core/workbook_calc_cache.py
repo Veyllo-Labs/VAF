@@ -33,10 +33,10 @@ The readers call `lookup` and `calculated_bytes`; the rest is internal.
 - **Gates, in order**: the account's rate (`CALC_PER_KEY` starts per `CALC_WINDOW_S`, a
   `RateWindow`; the unit is given back when no pass ran: ``off``, ``unavailable``,
   ``busy``, a worker that could not start) and its time (`CALC_SECONDS_PER_KEY` seconds of
-  passes per `CALC_WINDOW_S`, charged by the time each pass took (its waits for the queue and
-  the LibreOffice turn included, none for a pass that did not run), so one account cannot
-  hold the read turn with slow workbooks: 12 starts of up to 60 s each would be 720 s per
-  600 s), the read turn (`CALC_READ_CHILDREN` calculations started by reads at once per
+  the read turn per `CALC_WINDOW_S`, charged by the seconds each request held the turn,
+  also when it ended busy after waiting for the queue or for LibreOffice's turn, and checked
+  on arrival and again once the turn is held, so one account cannot hold the read turn with
+  slow workbooks: 12 starts of up to 60 s each would be 720 s per 600 s), the read turn (`CALC_READ_CHILDREN` calculations started by reads at once per
   process, waited for at most `workbook_recalc.RECALC_WAIT_S`), then the unchanged pass
   with its own turn (`workbook_recalc.soffice_slot`, two children per process). With one
   read turn, a read never takes both LibreOffice turns: an edit's pass always finds one.
@@ -61,9 +61,12 @@ that is deleted leaves its entries until they idle out or are evicted (at most
 `CALC_IDLE_S` plus one sweep); with one read turn per process, a second person's first
 calculation waits for the first person's (measured 1.6 to 3.6 s in the container for 6 to
 942 formulas) or answers ``busy``. Adversarially, one account holds the read turn for at
-most `CALC_SECONDS_PER_KEY` seconds per `CALC_WINDOW_S` plus the one pass that crosses the
-budget (at most the worker timeout, 60 s by default): 180 s of every 600 s, so other
-accounts keep at least 70 % of the turn. ``queue_key`` None is one account like any other
+most `CALC_SECONDS_PER_KEY` seconds per `CALC_WINDOW_S` plus the one request that crosses
+the budget, which holds it at most for the queue's wait (`workbook_pool.WORKBOOK_WAIT_S`,
+15 s), LibreOffice's turn (`workbook_recalc.RECALC_WAIT_S`, 10 s) and the worker's timeout
+(60 s by default): 120 + 85 = 205 s of every 600 s, so other accounts keep at least 65 %
+of the turn. With Inbound on, a stranger's workbook read for an account spends that
+account's budget. ``queue_key`` None is one account like any other
 (the local admin's, and every embedder caller that passes none): VAF's own lanes name their
 person (tests/test_workbook_text.py guards it).
 
@@ -451,6 +454,12 @@ def _run(store: _Store, package, account, *, max_unpacked_bytes: int, max_cells:
     if turn != "got":
         store.refund(account)
         return None, _busy(), None
+    # Checked again with the turn held: while this request waited, the account's own pass
+    # before it may have used up its time, and a queued request must not run past it.
+    if not store.has_seconds(account):
+        store.release_turn()
+        store.refund(account)
+        return None, _busy(), None
     started = time.monotonic()
     try:
         recalc = workbook_recalc._recalculate_package(
@@ -468,16 +477,17 @@ def _run(store: _Store, package, account, *, max_unpacked_bytes: int, max_cells:
                                         and str(e) == _NOT_STARTED):
             store.refund(account)
             return None, _busy(), None
-        store.spend_seconds(account, time.monotonic() - started)
         reason = "unreadable_file" if isinstance(e, OfficeFileUnreadable) else "no_result"
         return None, _calculation("failed", reason_code=reason), None
     finally:
+        # The seconds the read turn was held, whatever came of it: a request that waited
+        # 15 s for the queue or 10 s for LibreOffice's turn and then answered busy held this
+        # turn as long as a pass, and every other account waited for it.
+        store.spend_seconds(account, time.monotonic() - started)
         store.release_turn()
     calculation = _from_recalc(recalc)
     if calculation.reason_code in _REFUNDED:
         store.refund(account)
-    else:
-        store.spend_seconds(account, time.monotonic() - started)
     data = recalc.data if calculation.state == "calculated" else None
     return data, calculation, recalc.source_revision
 

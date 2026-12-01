@@ -1123,8 +1123,9 @@ it off), as one request of the `workbook` queue under your `queue_key`: 1.6 s fo
 book and 3.6 s for 942 formulas in the container, measured, once per file revision. It never
 writes the file; the calculated bytes are kept in this process's memory, keyed on
 `queue_key` and the bytes' SHA-256, so every later window of the same file starts nothing.
-Pass the person's scope as `queue_key`: the key, the per-account rate (12 calculations per
-10 minutes) and the waits are per key, and every caller without one shares one bucket.
+Pass the person's scope as `queue_key`: the key, the per-account rate (12 calculations and
+120 s of LibreOffice's read turn per 10 minutes) and the waits are per key, and every caller
+without one shares one bucket.
 `model.calculation` (None when nothing was asked or nothing was missing) says what happened:
 `calculated`, `pending` (`"cached"` found none), `failed`, `unavailable` or `off`, with a
 `reason_code` from `vaf.RECALC_REASON_CODES` and the pass's counts; the text says it in a line

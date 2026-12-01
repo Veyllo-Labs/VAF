@@ -725,8 +725,10 @@ a failure it carries the fixed `REASONS` sentence. Nothing from the file enters 
   31 minutes;
 - gates, in order: the account's rate (`CALC_PER_KEY` 12 starts per `CALC_WINDOW_S` 10 min,
   a `RateWindow`; given back when no pass ran: `off`, `unavailable`, `busy`, a worker that
-  could not start) and its time (`CALC_SECONDS_PER_KEY` 120 s of passes per window, charged
-  by the time each pass took), the read turn
+  could not start) and its time (`CALC_SECONDS_PER_KEY` 120 s of the read turn per window,
+  charged by the seconds each request held the turn, also when it ended busy after waiting
+  for the queue or for LibreOffice's turn, and checked on arrival and again once the turn is
+  held), the read turn
   (`CALC_READ_CHILDREN` 1 per process, waited for at most `RECALC_WAIT_S`, so a read never
   takes both LibreOffice turns and an edit always finds one), then the pass with its own
   `soffice_slot` turn;
@@ -753,9 +755,12 @@ counts workers; an account or chat that is deleted leaves its entries until they
 or are evicted (31 min at most); with one read turn per process, a second person's first
 calculation waits for the first person's (1.6 to 3.6 s measured in the container for 6 to
 942 formulas, up to the child's 30 s for very large books) or answers `busy`; adversarially,
-one account holds that turn for at most 120 s of passes per 10 minutes plus the one pass
-that crosses the budget (60 s at most, the worker timeout), 180 s of every 600 s, so the
-other accounts keep at least 70 % of it; a first
+one account holds that turn for at most 120 s per 10 minutes plus the one request that
+crosses the budget, which holds it for at most the queue's wait (15 s), LibreOffice's turn
+(10 s) and the worker's timeout (60 s by default), 205 s of every 600 s, so the other
+accounts keep at least 65 % of it; with Inbound on (contacts reach the agent through a
+channel), a workbook a stranger sends is read under the account it reached and spends that
+account's rate and time; a first
 calculated read costs one extra read (the file's own, then the calculated one: 0.34 s for
 the small book, 0.88 s for 18 sheets); LibreOffice is not Excel, and its measured
 differences (see "Recalculation") now reach what the person sees, which is why every
@@ -811,7 +816,9 @@ worded for a view per code, `CALC_VIEW_REASON_KEYS`, and Try again for `busy` an
 `no_time`, which asks `on` at once). `warn_no_cached_values` shows only when no such line
 says more. When the request after `pending`, or a switch, fails, the page stays with the
 failure and its Try again, and no line says a calculation is running (`calcNotes(model,
-failed)`).
+failed)`); a failed calculating request of a page on screen says that the calculation did
+not finish and the grid shows the file's own values (`calcRequestFailed`, `failureKey`),
+not that the workbook could not be read.
 
 The page is the server's: 250 rows by 100 columns, inside the model's
 `WINDOW_MAX_CELLS` (50,000), so a page is never clipped by the cell cap, and it always

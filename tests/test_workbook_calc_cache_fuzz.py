@@ -17,7 +17,8 @@ busy); at most one running calculation per key; running read
 calculations never exceed CALC_READ_CHILDREN and waiters never CALC_WAITERS; kept bytes
 within CALC_CACHE_BYTES and CALC_CACHE_KEY_BYTES, entries within CALC_CACHE_ENTRIES; no
 entry served after its idle time or its expiry; no failure kept for busy, no_time,
-unavailable or off; the rate window's charges equal the starts minus the refunds.
+unavailable or off; the rate window's charges equal the starts minus the refunds; the
+seconds charged equal the seconds the read turn was held by the passes that ran.
 
 2,000 draws in the suite (seed 524); VAF_FUZZ_DRAWS raises the count outside it.
 """
@@ -60,6 +61,7 @@ def _draw(rng, store, clock, bad):
     joiners = []        # (key, flight)
     shadow = {}         # key -> {"data", "used", "expires"}
     charges = {a: [] for a in ACCOUNTS}
+    seconds = {a: [] for a in ACCOUNTS}
     counter = [0]
 
     def key(account, revision):
@@ -165,6 +167,11 @@ def _draw(rng, store, clock, bad):
             running = [x for x, v in leaders.items() if v["phase"] == "running"]
             if running:
                 x = rng.choice(running)
+                # The seconds the turn was held are charged whatever the outcome.
+                held = rng.choice((0.0, 0.25, 1.5, 7.0))
+                store.spend_seconds(x[0], held)
+                if held > 0:
+                    seconds[x[0]].append((clock.now, held))
                 store.release_turn()
                 moved = rng.choice([r for r in REVISIONS if r != x[1]]) if rng.random() < 0.15 else None
                 finish(x, rng.choice(OUTCOMES), rng.randint(1, 60), moved)
@@ -213,6 +220,9 @@ def _draw(rng, store, clock, bad):
             live = sum(1 for t in charges[account] if clock.now - t <= cc.CALC_WINDOW_S)
             if store.charged(account) != live:
                 bad.append(("rate", account, store.charged(account), live))
+            held = sum(s for t, s in seconds[account] if clock.now - t <= cc.CALC_WINDOW_S)
+            if abs(store._seconds.used(account) - held) > 1e-9:
+                bad.append(("seconds", account, store._seconds.used(account), held))
         if len(bad) > 5:
             return
     # Drain: every running and waiting leader finishes, every joiner gets its result.

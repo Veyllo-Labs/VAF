@@ -736,3 +736,49 @@ def test_the_agent_note_reads_as_one_sentence():
         assert f"here: {workbook_recalc.REASONS[code] or workbook_recalc.REASONS['no_result']}." in note
         assert ("Reading the file again in a moment" in note) == (code in ("busy", "no_time")), code
     assert _calc_note({"state": "failed", "reason_code": "busy"}, False) == ""
+
+
+def test_a_request_that_waited_for_the_turn_checks_the_time_again(gates):
+    """A request that queued while its account was under the time budget, behind the
+    account's own pass that used it up, is ``busy`` once it gets the turn, before any pass,
+    and its start is given back. MUTATION: drop the check once the turn is held - red."""
+    gates.setattr(workbook_calc_cache, "CALC_SECONDS_PER_KEY", 0.05)
+    workbook_calc_cache.reset()
+    fake = _Pass(gates)
+    results, threads = _threads([("first", lambda: _read("r1"))])
+    _settle(0.2)
+    queued, queued_threads = _threads([("second", lambda: _read("r2"))])
+    _settle(0.2)
+    assert workbook_calc_cache._STORE.sizes()["waiting"] == 1
+    fake.go.set()
+    for thread in threads + queued_threads:
+        thread.join(20)
+    assert results["first"][1].state == "calculated"
+    data, busy = queued["second"]
+    assert data is None and busy.reason_code == "busy" and fake.calls == 1
+    assert workbook_calc_cache._STORE.charged("acct-a") == 1
+    assert workbook_calc_cache._STORE.sizes()["running"] == 0
+
+
+def test_a_failed_pass_spends_the_time_it_held_the_turn(gates):
+    """A pass that ran out of time raises (the worker killed for its time is
+    `OfficeFileUnreadable`): the seconds it held the turn are charged all the same, so the
+    account's next start is ``busy`` before any pass while another account calculates.
+    MUTATION: charge no seconds on the failure path - red."""
+    from vaf.core.office_package import OfficeFileUnreadable
+    gates.setattr(workbook_calc_cache, "CALC_SECONDS_PER_KEY", 0.05)
+    workbook_calc_cache.reset()
+    calls = []
+
+    def slow_failure(package, **kwargs):
+        calls.append(kwargs.get("queue_key"))
+        time.sleep(0.1)
+        raise OfficeFileUnreadable("too large to open here", "too_large")
+
+    gates.setattr(workbook_recalc, "_recalculate_package", slow_failure)
+    first = _read("r1")[1]
+    assert (first.state, first.reason_code) == ("failed", "unreadable_file")
+    data, busy = _read("r2")
+    assert data is None and busy.reason_code == "busy" and calls == ["acct-a"]
+    assert _read("r3", account="acct-b")[1].reason_code == "unreadable_file"
+    assert calls == ["acct-a", "acct-b"]

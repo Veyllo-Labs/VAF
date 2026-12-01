@@ -21,6 +21,7 @@ import pytest
 import vaf.core.git_runner as gr
 import vaf.tools.workspace_exec as wx
 from vaf.core import containers, folder_mount, path_jail
+from fd_window import DescriptorWindow
 from test_git_and_notes_folder_pinned import A, _git, _swap, world  # noqa: F401 - fixture
 
 _LINUX = pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -755,30 +756,29 @@ def test_the_container_fallback_carries_the_guard_on_a_shared_kernel(tmp_path, m
 
 # ── 12. no handle is left open ──────────────────────────────────────────────
 
-@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="counts /proc/self/fd")
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="names /proc/self/fd")
 def test_no_file_descriptor_is_left_open(world, monkeypatch):
-    """50 git calls and 50 shell starts, half of them refused. MUTATION: leave the started
-    pipe's write end open in run_guarded - red."""
+    """50 git calls and 50 shell starts, half of them refused, judged by the descriptors
+    they opened themselves (tests/fd_window.py), not by the process's count. MUTATION:
+    leave the started pipe's write end open in run_guarded - red."""
     a = str(world.a)
     elsewhere = str(world.b)
 
-    def _count():
-        return len(os.listdir("/proc/self/fd"))
-
     gr.run_project_git(["log", "--oneline"], cwd=a, expect_folder=a)    # warm-up
-    before = _count()
-    for i in range(50):
-        if i % 2:
-            assert gr.run_project_git(["log", "--oneline"], cwd=a,
-                                      expect_folder=a).returncode == 0
-        else:
-            assert gr.run_project_git(["log"], cwd=a, expect_folder=elsewhere).returncode == -1
     monkeypatch.setattr(wx, "_bwrap_available", lambda: True)
-    for i in range(50):
-        monkeypatch.setattr(wx, "_run", _starting_run([], start=bool(i % 2)))
-        rc, _, _, mode = wx.run_in_workspace(a, "true", **_NO_ACCOUNT)
-        assert mode == ("host-jail (bwrap)" if i % 2 else "refused")
-    assert _count() == before
+    with DescriptorWindow() as window:
+        for i in range(50):
+            if i % 2:
+                assert gr.run_project_git(["log", "--oneline"], cwd=a,
+                                          expect_folder=a).returncode == 0
+            else:
+                assert gr.run_project_git(["log"], cwd=a,
+                                          expect_folder=elsewhere).returncode == -1
+        for i in range(50):
+            monkeypatch.setattr(wx, "_run", _starting_run([], start=bool(i % 2)))
+            rc, _, _, mode = wx.run_in_workspace(a, "true", **_NO_ACCOUNT)
+            assert mode == ("host-jail (bwrap)" if i % 2 else "refused")
+    assert window.left_open() == [], window.recorded
 
 
 # ── docker's kernel ─────────────────────────────────────────────────────────

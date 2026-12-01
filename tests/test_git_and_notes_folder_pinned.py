@@ -20,6 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fd_window import DescriptorWindow
 
 import vaf.core.git_runner as gr
 from vaf.core import folder_mount, path_jail
@@ -432,25 +433,25 @@ def test_the_path_branches_without_expect_folder_still_run(world, branch):
 
 @_PROC
 def test_no_file_descriptor_is_left_open(world):
-    """MUTATION: drop the os.close of the pin's handles - red."""
+    """Judged by the descriptors the calls opened themselves (tests/fd_window.py), not by the
+    process's count, which other threads of the run move. MUTATION: drop the os.close of
+    the pin's handles - red."""
     elsewhere = str(world.b)
     nogit = world.tmp / "nogit"
     nogit.mkdir()
 
-    def _count():
-        return len(os.listdir("/proc/self/fd"))
-
     gr.run_project_git(["log", "--oneline"], cwd=str(world.a))   # warm-up (hooks dir etc.)
-    before = _count()
-    for i in range(50):
-        if i % 2:
-            assert gr.run_project_git(["log", "--oneline"], cwd=str(world.a / "sub")).returncode == 0
-        elif i % 4:
-            assert gr.run_project_git(["log"], cwd=str(world.a),
-                                      expect_folder=elsewhere).returncode == -1
-        else:
-            assert gr.run_project_git(["log"], cwd=str(nogit)).returncode == -1
-    assert _count() == before
+    with DescriptorWindow() as window:
+        for i in range(50):
+            if i % 2:
+                assert gr.run_project_git(["log", "--oneline"],
+                                          cwd=str(world.a / "sub")).returncode == 0
+            elif i % 4:
+                assert gr.run_project_git(["log"], cwd=str(world.a),
+                                          expect_folder=elsewhere).returncode == -1
+            else:
+                assert gr.run_project_git(["log"], cwd=str(nogit)).returncode == -1
+    assert window.left_open() == [], window.recorded
 
 
 # ── 11. /undo in a subfolder, and what rev-parse prints ─────────────────────

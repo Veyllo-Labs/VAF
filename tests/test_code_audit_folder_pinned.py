@@ -25,6 +25,7 @@ from pathlib import Path
 
 import pytest
 
+from fd_window import DescriptorWindow
 from test_git_and_notes_folder_pinned import (_git, _repo, _swap, _symlink_or_skip,  # noqa: F401
                                               world)
 from vaf.core import code_audit as ca
@@ -752,7 +753,8 @@ def test_the_last_report_and_a_dismissal_use_the_same_checked_state(pair):
 
 @_PROC
 def test_no_handle_is_left_open_after_audits_kept_and_refused(pair, monkeypatch):
-    """MUTATION: drop one os.close in _save_state - red."""
+    """Judged by the descriptors the audits opened themselves (tests/fd_window.py), not by
+    the process's count. MUTATION: drop one os.close in _save_state - red."""
     real = ca._default_base
     flip = {"n": 0}
 
@@ -767,9 +769,9 @@ def test_no_handle_is_left_open_after_audits_kept_and_refused(pair, monkeypatch)
             _restore(pair.a)
 
     _audit(pair.a, _Stub())                     # warm-up: imports, lazy handles
-    before = len(os.listdir("/proc/self/fd"))
     monkeypatch.setattr(ca, "_default_base", _maybe_swapped)
-    statuses = [_audit(pair.a, _Stub(), expect_folder=str(pair.a)).status for _ in range(20)]
-    after = len(os.listdir("/proc/self/fd"))
+    with DescriptorWindow() as window:
+        statuses = [_audit(pair.a, _Stub(), expect_folder=str(pair.a)).status
+                    for _ in range(20)]
     assert statuses.count("failed") == 10 and statuses.count("complete") == 10, statuses
-    assert after == before
+    assert window.left_open() == [], window.recorded

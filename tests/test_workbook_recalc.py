@@ -1631,11 +1631,25 @@ def test_a_sheet_keeps_only_what_its_values_need():
     assert b"calculatedColumnFormula" not in table and b"CELL" not in table
 
 
+def _without_waitid(monkeypatch, wait: str) -> None:
+    """``wait`` "waitid": the host's own wait (skipped where Python lacks it); "psutil": the
+    wait of a Python without ``os.waitid`` (before 3.13 on macOS), simulated by removing it."""
+    if wait == "waitid":
+        if not hasattr(os, "waitid"):
+            pytest.skip("no os.waitid here")
+    else:
+        monkeypatch.delattr(workbook_recalc.os, "waitid", raising=False)
+
+
 @pytest.mark.skipif(not _POSIX, reason="process groups")
-def test_what_a_clean_exit_leaves_in_the_group_is_ended(tmp_path):
+@pytest.mark.parametrize("wait", ["waitid", "psutil"])
+def test_what_a_clean_exit_leaves_in_the_group_is_ended(tmp_path, monkeypatch, wait):
     """Outside a worker the child's group is ended after it ends too, while its id is still
-    reserved (the child is waited for unreaped), so a process it left behind goes.
-    MUTATION: end the group only on a timeout - red."""
+    reserved (the child is waited for unreaped), so a process it left behind goes; with
+    ``os.waitid`` and without it (Python before 3.13 on macOS, the installer's default
+    there). MUTATION: end the group only on a timeout - red; reap the child in the wait
+    without ``waitid`` (``proc.wait(timeout=0.02)``) - the psutil case red."""
+    _without_waitid(monkeypatch, wait)
     record = tmp_path / "record.json"
     pdf, why = workbook_recalc.run_soffice(
         _fake_program() + ["--fake=orphan", f"--fake=record={record}"], _single_formula(),
@@ -1957,6 +1971,89 @@ def test_a_child_reaped_elsewhere_signals_no_group(monkeypatch):
     assert workbook_recalc._wait_unreaped(proc, 1) is True
     workbook_recalc._finish(proc, False)
     assert killed == []
+
+
+@pytest.mark.skipif(not _POSIX, reason="process groups")
+def test_without_waitid_a_child_reaped_elsewhere_signals_no_group(monkeypatch):
+    """Without ``os.waitid`` a child the system reaped (SIGCHLD ignored by an embedding
+    program) is gone before the wait: it counts as reaped and no group is signalled.
+    MUTATION: leave its return code unset there - red (the group is signalled)."""
+    monkeypatch.delattr(workbook_recalc.os, "waitid", raising=False)
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+    proc.wait()
+    proc.returncode = None
+    killed = []
+    monkeypatch.setattr(workbook_recalc.os, "killpg", lambda *a: killed.append(a),
+                        raising=False)
+    assert workbook_recalc._wait_unreaped(proc, 1) is True
+    assert proc.returncode == 0
+    workbook_recalc._finish(proc, False)
+    assert killed == []
+
+
+@pytest.mark.skipif(not _POSIX, reason="process groups")
+def test_without_waitid_a_child_reaped_during_the_wait_signals_no_group(monkeypatch):
+    """Without ``os.waitid`` a child reaped elsewhere while it is waited for, or whose id
+    names another process by then (psutil compares the start time), counts as reaped: no
+    group is signalled by that id. Simulated by psutil reading it as no longer running.
+    MUTATION: drop the ``is_running`` check - red (the wait runs to its timeout and the
+    group is signalled)."""
+    import psutil
+    monkeypatch.delattr(workbook_recalc.os, "waitid", raising=False)
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                            start_new_session=True)
+    killed = []
+    try:
+        monkeypatch.setattr(psutil.Process, "is_running", lambda self: False)
+        monkeypatch.setattr(workbook_recalc.os, "killpg", lambda *a: killed.append(a),
+                            raising=False)
+        assert workbook_recalc._wait_unreaped(proc, 0.5) is True
+        assert proc.returncode == 0
+        workbook_recalc._signal(proc, False)
+        assert killed == []
+    finally:
+        monkeypatch.undo()
+        proc.kill()
+        proc.wait()
+
+
+@pytest.mark.skipif(not _POSIX, reason="process groups")
+def test_without_waitid_an_id_that_is_not_our_child_is_not_held(monkeypatch):
+    """Without ``os.waitid`` the id is held only while it names this process's own child: an
+    id the system reaped and gave to another process before the first read is not ours, so
+    it counts as reaped and its group is never signalled. Simulated by psutil reading
+    another parent. MUTATION: drop the parent check - red."""
+    import psutil
+    monkeypatch.delattr(workbook_recalc.os, "waitid", raising=False)
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                            start_new_session=True)
+    killed = []
+    try:
+        monkeypatch.setattr(psutil.Process, "ppid", lambda self: 1)
+        monkeypatch.setattr(workbook_recalc.os, "killpg", lambda *a: killed.append(a),
+                            raising=False)
+        assert workbook_recalc._wait_unreaped(proc, 0.5) is True
+        assert proc.returncode == 0
+        workbook_recalc._signal(proc, False)
+        assert killed == []
+    finally:
+        monkeypatch.undo()
+        proc.kill()
+        proc.wait()
+
+
+@pytest.mark.skipif(not _POSIX, reason="process groups")
+def test_without_waitid_a_timeout_ends_the_group(tmp_path, monkeypatch):
+    """Without ``os.waitid`` a LibreOffice that runs past its time is still running for the
+    wait (no zombie yet): the run answers ``timeout`` and its whole group is ended.
+    MUTATION: count the child as exited on the first turn - red (no ``timeout``)."""
+    monkeypatch.delattr(workbook_recalc.os, "waitid", raising=False)
+    record = tmp_path / "record.json"
+    pdf, why = workbook_recalc.run_soffice(
+        _fake_program() + ["--fake=grandchild", f"--fake=record={record}"],
+        _single_formula(), convert_to="pdf", suffix=".docx", timeout_s=2, max_bytes=1 << 20)
+    assert (pdf, why) == (b"", "timeout")
+    _gone_pid(int((tmp_path / "record.json.grandchild").read_text()))
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux") or not hasattr(os, "waitid"),

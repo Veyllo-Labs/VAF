@@ -1273,7 +1273,8 @@ calculation settings as they are, so Excel opens such a file by those.
 
 To run a local LibreOffice on bytes of your own the same contained way, use
 `vaf.core.workbook_recalc.run_soffice` (a private folder, a fresh profile, the environment
-allowlist, the whole process group or a Windows job ended on its timeout) inside one of the
+allowlist, the whole process group or a Windows job ended on its timeout, and on POSIX the
+group also after LibreOffice ends by itself) inside one of the
 same two turns, `soffice_slot()`, which yields False when none came free in time:
 
 ```python

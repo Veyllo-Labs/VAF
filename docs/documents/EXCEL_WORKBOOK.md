@@ -2039,7 +2039,13 @@ container whose client the worker ended itself (its time, or more output than
 `max_bytes`) is removed by the worker; only the thread that waits for the child ends it,
 the one reading its output just reports the excess. A LibreOffice can leave a process
 (`soffice.bin`) in the group whether it was ended or ended by itself, so the worker ends
-its group once it has answered, after every host child.
+its group once it has answered, after every host child. Outside a worker the child leads a
+session of its own and is waited for unreaped, so its id still names its group when the
+group is ended after a clean exit: with `os.waitid` where Python has it, otherwise (Python
+before 3.13 on macOS, the installer's default there) by reading the child's state through
+psutil, which tells a zombie from a running process without reaping it. The id is held
+only while it names this process's own child (its parent and start time are compared), so
+an id the system gave to another process is never signalled.
 
 **At most two at once.** The workbook admission reserves the worker, not its child, and
 each child is a container of up to `workbook_worker_memory_mb` and one CPU or a local
@@ -2133,10 +2139,8 @@ LibreOffice's. A file given to `recalculate_workbook` keeps its own calculation 
   purpose and grows only with a measurement.
 - A pass stopped by the work bound or the clock writes no value at all, not a partial set:
   the dependency pass decides for all formulas or for none.
-- On POSIX without `waitid` (Python before 3.13 on macOS) the wait reaps the child, so
-  outside a worker the group of a LibreOffice that ended by itself is not ended after it;
-  a timeout still ends it. When an embedding program ignores SIGCHLD the child is reaped by
-  the system, counts as ended and no group is signalled by an id that may be free.
+- When an embedding program ignores SIGCHLD the child is reaped by the system, counts as
+  ended and no group is signalled by an id that may be free.
 - On Windows outside the workbook worker LibreOffice is never started (`not_started`) when
   no kill-on-close job could be made for it; the moment between its start and the
   assignment to the job stays a named boundary.

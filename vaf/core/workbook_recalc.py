@@ -493,17 +493,47 @@ def _held(proc, job) -> bool:
     return False
 
 
+def _exited_unreaped(held) -> Optional[bool]:
+    """Through psutil, which reads a process's state without reaping it: True once ``held``
+    is a zombie (exited, its id still reserved), None when it is gone or its id names
+    another process now (reaped elsewhere; `Process.is_running` compares the start time),
+    False while it runs."""
+    import psutil
+    try:
+        if not held.is_running():
+            return None
+        return held.status() == psutil.STATUS_ZOMBIE
+    except psutil.ZombieProcess:
+        return True
+    except psutil.NoSuchProcess:
+        return None
+
+
 def _wait_unreaped(proc, timeout_s: float, stop: Optional[threading.Event] = None) -> bool:
     """Whether ``proc`` exited within ``timeout_s`` (or ``stop`` was set first: False). On
-    POSIX with ``waitid`` it is left unreaped (a zombie) while it is waited for, so its id
-    still names its process group for the group kill after it, never a process that got
-    the id since. When the process was reaped elsewhere (SIGCHLD ignored by the embedding
-    program: ``waitid`` raises ChildProcessError) it is marked as reaped, so no group is
-    signalled by an id that may be free. NAMED BOUNDARY: without ``waitid`` (Python before
-    3.13 on macOS) the wait reaps the child, so the group of a child that ended by itself
-    is not ended after it; a timeout still ends it, the child being alive then."""
+    POSIX it is left unreaped (a zombie) while it is waited for, so its id still names its
+    process group for the group kill after it, never a process that got the id since:
+    with ``os.waitid`` (``WNOWAIT``) where Python has it, otherwise (Python before 3.13 on
+    macOS) by reading its state through psutil. When the process was reaped elsewhere
+    (SIGCHLD ignored by the embedding program: ``waitid`` raises ChildProcessError, psutil
+    finds it gone or its id reused) it is marked as reaped, so no group is signalled by an
+    id that may be free. On Windows the wait reaps it; the job holds what it started."""
     end = time.monotonic() + max(0.0, timeout_s)
-    nonreaping = os.name == "posix" and hasattr(os, "waitid")
+    posix = os.name == "posix"
+    nonreaping = posix and hasattr(os, "waitid")
+    held = None
+    if posix and not nonreaping:
+        import psutil
+        try:
+            held = psutil.Process(proc.pid)
+            # Only this process's own child is held: an id the system reaped and gave to
+            # another process before this read belongs to a stranger's group.
+            ours = held.ppid() == os.getpid()
+        except psutil.NoSuchProcess:
+            ours = False
+        if not ours:
+            proc.returncode = 0
+            return True
     while True:
         if nonreaping:
             try:
@@ -512,6 +542,13 @@ def _wait_unreaped(proc, timeout_s: float, stop: Optional[threading.Event] = Non
             except ChildProcessError:
                 # Popen.wait's own rule for a child reaped elsewhere.
                 proc.returncode = 0
+                return True
+        elif held is not None:
+            state = _exited_unreaped(held)
+            if state is None:
+                proc.returncode = 0
+                return True
+            if state:
                 return True
         else:
             try:
@@ -523,7 +560,7 @@ def _wait_unreaped(proc, timeout_s: float, stop: Optional[threading.Event] = Non
             return False
         if time.monotonic() >= end:
             return False
-        if nonreaping:
+        if posix:
             time.sleep(0.02)
 
 

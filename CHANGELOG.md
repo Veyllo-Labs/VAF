@@ -104,6 +104,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- **No LibreOffice process is left behind on macOS**: with Python 3.12, the
+  installer's default on macOS, a LibreOffice process left behind after a document
+  preview or a recalculation is now ended, as on Linux.
 - **Excel amounts calculated by a formula show in the viewer and to the agent**: a
   workbook saved by a program that does not calculate (a script, another tool) showed its
   formula cells empty. VAF now calculates them with LibreOffice when the workbook is opened

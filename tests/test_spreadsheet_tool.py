@@ -309,9 +309,14 @@ def test_containment_matrix(home, chips, monkeypatch):
         assert _run(path=share, operations=ops).startswith("Access denied: a network share")
         assert _run(path="Book.xlsx", operations=ops,
                     save_as=share).startswith("Access denied: a network share")
-    # The share's own spelling, not the bare word: a temporary folder may hold "host"
-    # (scripts/hostile_env.py puts pytest's under "vaf-hostile-...").
-    assert not any("host/share" in p.replace("\\", "/") for p in touched)
+    # The share's own spellings, not the bare word: a temporary folder may hold "host"
+    # (scripts/hostile_env.py puts pytest's under "vaf-hostile-..."). A stat of the host
+    # itself (//host) counts as much as one of the share.
+    def _share(seen: str) -> bool:
+        seen = seen.replace("\\", "/")
+        return "host/share" in seen or seen.rstrip("/") == "//host"
+
+    assert not any(_share(p) for p in touched)
     monkeypatch.setattr(os, "stat", real_stat)
     monkeypatch.setattr(os, "lstat", real_lstat)
     outside = home / "Desktop" / "Mine.xlsx"

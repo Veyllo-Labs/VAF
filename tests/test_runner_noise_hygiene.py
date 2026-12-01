@@ -33,7 +33,10 @@
    descriptors its code opened itself, `fd_window.DescriptorWindow`. Exceptions:
    ``tests/fd_window.py`` itself, and ``tests/test_mcp_stdio_deadline.py``, whose count is
    an upper bound with slack (``after - before < 4``) that a decrease passes. A path check
-   (``os.path.islink("/proc/self/fd/0")``) is not a count and is not matched.
+   (``os.path.islink("/proc/self/fd/0")``) is not a count and is not matched. Named
+   boundary: only a string literal naming the folder is matched; a ``listdir`` of a name or
+   an f-string holding it (``os.listdir(FD_DIR)``), and this process's folder spelled by
+   its number (``/proc/<pid>/fd``), are not seen.
 
 Both scans read every test file that holds a clock or ``fd`` in its text and parse it.
 """
@@ -83,16 +86,19 @@ def _clock_subtraction(node):
     return None
 
 
+_NESTED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+
+
 def _own_nodes(func):
-    """The nodes of ``func`` outside its nested functions and classes."""
+    """The nodes of ``func`` outside its nested functions, classes and lambdas, which are
+    counted as their own (a nested assert is never counted for both)."""
     stack = list(func.body)
     while stack:
         node = stack.pop()
+        if isinstance(node, _NESTED):
+            continue
         yield node
-        for child in ast.iter_child_nodes(node):
-            if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef,
-                                      ast.Lambda)):
-                stack.append(child)
+        stack.extend(ast.iter_child_nodes(node))
 
 
 def _seconds(node, kind):
@@ -299,6 +305,8 @@ _FLAGGED = {
           "    assert time.monotonic_ns() - t < 2_000_000_000\n",
     "async": "async def test_a():\n    t = time.monotonic()\n"
              "    assert time.monotonic() - t < 1\n",
+    "nested": "def test_a():\n    def inner():\n        t = time.monotonic()\n"
+              "        assert time.monotonic() - t < 1\n    inner()\n",
 }
 _NOT_FLAGGED = {
     "process time": "def test_a():\n    t = time.process_time()\n"
@@ -372,9 +380,12 @@ def test_best_cpu_time_takes_the_least_run_and_stops_within_the_bound(monkeypatc
 
 def test_a_foreign_thread_moves_the_count_but_is_not_reported(tmp_path):
     """A thread alive before the window closes a descriptor of its own and keeps a new pipe
-    and a folder inside it: the process's count moves, the window reports nothing.
-    MUTATION: record foreign threads too - red."""
-    old = os.open(str(tmp_path), os.O_RDONLY)
+    and a file inside it: the process's count moves, the window reports nothing. Regular
+    files only: Windows refuses os.open of a folder. MUTATION: record foreign threads too -
+    red."""
+    for name in ("old", "kept", "own"):
+        (tmp_path / name).write_bytes(b"x")
+    old = os.open(str(tmp_path / "old"), os.O_RDONLY)
     go, done = threading.Event(), threading.Event()
     kept = []
 
@@ -382,7 +393,7 @@ def test_a_foreign_thread_moves_the_count_but_is_not_reported(tmp_path):
         go.wait(10)
         os.close(old)
         kept.extend(os.pipe())
-        kept.append(os.open(str(tmp_path), os.O_RDONLY))
+        kept.append(os.open(str(tmp_path / "kept"), os.O_RDONLY))
         done.set()
 
     thread = threading.Thread(target=foreign, daemon=True)
@@ -391,7 +402,7 @@ def test_a_foreign_thread_moves_the_count_but_is_not_reported(tmp_path):
         with DescriptorWindow() as window:
             go.set()
             assert done.wait(10)
-            own = os.open(str(tmp_path), os.O_RDONLY)
+            own = os.open(str(tmp_path / "own"), os.O_RDONLY)
             os.close(own)
         assert window.left_open() == []
         assert window.recorded >= 1
@@ -404,10 +415,11 @@ def test_a_foreign_thread_moves_the_count_but_is_not_reported(tmp_path):
 def test_a_leak_on_the_test_thread_or_a_thread_started_inside_is_reported(tmp_path):
     """MUTATION: report nothing for a thread started inside the window - red (treat every
     thread but the opener as foreign)."""
+    (tmp_path / "f").write_bytes(b"x")
     leaked = []
     try:
         with DescriptorWindow() as window:
-            leaked.append(os.open(str(tmp_path), os.O_RDONLY))
+            leaked.append(os.open(str(tmp_path / "f"), os.O_RDONLY))
             inner = threading.Thread(target=lambda: leaked.extend(os.pipe()))
             inner.start()
             inner.join(10)
@@ -421,20 +433,22 @@ def test_a_leak_on_the_test_thread_or_a_thread_started_inside_is_reported(tmp_pa
 
 
 def test_a_number_reused_for_another_object_is_not_reported(tmp_path):
-    """A descriptor the block closed, whose number now names something else, was not left
-    open by the block. MUTATION: compare numbers only - red."""
-    (tmp_path / "f").write_bytes(b"x")
-    other = os.open(str(tmp_path / "f"), os.O_RDONLY)
+    """A number the block opened that names another object by now was not left open by the
+    block. Two distinct files; the block's descriptor stays open until os.dup2 replaces it
+    in one step, so no other thread can take the number in between (os.dup2 is not
+    recorded). MUTATION: compare numbers only - red."""
+    (tmp_path / "a").write_bytes(b"a")
+    (tmp_path / "b").write_bytes(b"b")
+    other = os.open(str(tmp_path / "b"), os.O_RDONLY)
+    fd = None
     try:
         with DescriptorWindow() as window:
-            fd = os.open(str(tmp_path), os.O_RDONLY)
-            os.close(fd)
-        os.dup2(other, fd)   # os.dup2 is not recorded: another object at the same number
-        try:
-            assert window.left_open() == []
-        finally:
-            os.close(fd)
+            fd = os.open(str(tmp_path / "a"), os.O_RDONLY)
+        os.dup2(other, fd)
+        assert window.left_open() == []
     finally:
+        if fd is not None:
+            os.close(fd)
         os.close(other)
 
 

@@ -271,8 +271,10 @@ locally, in the time the suite already takes:
                   boundary: an env= dict handed to subprocess is not checked, since it
                   never goes through putenv.
   CASELESS TEMP   TMPDIR and pytest's basetemp lie in a folder that ignores case, as
-                  macOS's APFS and Windows' NTFS do by default: a tmpfs mounted with
-                  casefold (Linux 6.13 or later) in a user namespace of its own, the
+                  macOS's APFS and Windows' NTFS do by default: a tmpfs of 8 GB (the
+                  kernel's default would be half the RAM; the run prints its use at the
+                  end, raise the size when it reports "No space left on device") mounted
+                  with casefold (Linux 6.13 or later) in a user namespace of its own, the
                   folder marked case-insensitive (chattr +F), and pytest run in a nested
                   namespace that maps this account's ids back, so files keep their owner.
                   Lookups ignore case and realpath keeps the spelling typed, as on APFS.
@@ -281,7 +283,9 @@ locally, in the time the suite already takes:
                   WinError 183); under this axis it failed the same way. Before the run
                   the axis checks that its folder really answers to another spelling and
                   stops with a message when it does not, since a run on a case-sensitive
-                  folder would claim what it did not test. Measured when this was added,
+                  folder would claim what it did not test; for the same reason a
+                  --basetemp of the caller's is refused while the axis is on. Measured
+                  when this was added,
                   over the touched files (11 files, the workbook, attachment, folder-pin
                   and lock tests): 1 failed, 824 passed, 8 skipped; that one and the one
                   of a first run (5 files: 1 failed, 413 passed) were no case defects but
@@ -1037,11 +1041,11 @@ def _venv_launcher(directory, real):
 # inside ``unshare -rm`` (root of a user namespace with its own mounts): a tmpfs that folds
 # case (Linux 6.13 or later), a folder in it marked case-insensitive, a check that it really
 # answers to another spelling, then the command in a nested user namespace that maps this
-# account's ids back, so files keep their owner. Every value is an argument, never part of
-# the script's text.
+# account's ids back, so files keep their owner, and the folder's use once it ended. Every
+# value is an argument, never part of the script's text.
 _CASELESS_SCRIPT = r"""
-dir=$1; uid=$2; gid=$3; shift 3
-mount -t tmpfs -o casefold=utf8-12.1.0 tmpfs "$dir" || exit 97
+dir=$1; uid=$2; gid=$3; size=$4; shift 4
+mount -t tmpfs -o "casefold=utf8-12.1.0,size=$size" tmpfs "$dir" || exit 97
 mkdir "$dir/t" && chattr +F "$dir/t" || exit 97
 mkdir "$dir/t/CASECHECK" || exit 97
 if [ ! "$dir/t/casecheck" -ef "$dir/t/CASECHECK" ]; then
@@ -1049,8 +1053,15 @@ if [ ! "$dir/t/casecheck" -ef "$dir/t/CASECHECK" ]; then
     exit 98
 fi
 rmdir "$dir/t/CASECHECK" || exit 97
-exec unshare --map-user="$uid" --map-group="$gid" "$@"
+unshare --map-user="$uid" --map-group="$gid" "$@"
+code=$?
+echo "caseless temp: $(df -k --output=used "$dir" | tail -n 1) KiB of $size in use after the run" >&2
+exit $code
 """
+# The tmpfs's bound: without one the kernel gives half the RAM, on a machine that has frozen
+# under load. pytest keeps every test's tmp_path until the next run, so the run prints its
+# use at the end; raise this when a run reports "No space left on device".
+_CASELESS_SIZE = "8g"
 # The script's exit code when the folder it mounted does not fold case.
 _CASELESS_NOT_FOLDED = 98
 
@@ -1058,7 +1069,7 @@ _CASELESS_NOT_FOLDED = 98
 def _caseless_command(mount) -> list:
     """The argv prefix that runs a command with ``<mount>/t`` a case-insensitive folder."""
     return ["unshare", "-rm", "sh", "-c", _CASELESS_SCRIPT, "sh", str(mount),
-            str(os.getuid()), str(os.getgid())]
+            str(os.getuid()), str(os.getgid()), _CASELESS_SIZE]
 
 
 def _caseless_temp(directory):
@@ -1172,6 +1183,12 @@ def main() -> int:
             env["VAF_HOSTILE_REAL_PYTHON"] = sys.executable
         caseless, caseless_tmp, caseless_off = _caseless_temp(tmp)
         pytest_options = []
+        if caseless is not None and any(arg == "--basetemp" or arg.startswith("--basetemp=")
+                                        for arg in args):
+            # A basetemp of the caller's would lie outside the folder that ignores case, and
+            # the run would claim what it did not test.
+            print("hostile_env: --basetemp is set by the caseless temp axis; leave it out")
+            return 2
         if caseless is not None:
             env["TMPDIR"] = str(caseless_tmp)
             pytest_options = [f"--basetemp={caseless_tmp / 'pt'}"]
@@ -1210,7 +1227,7 @@ def main() -> int:
             if os.name != "nt" else "real host, Windows has the real limit"))
         print(f"  caseless temp   " + (
             f"TMPDIR and pytest's basetemp in {caseless_tmp}, a folder that ignores case "
-            "(tmpfs casefold in a user namespace), as on macOS's APFS"
+            f"(tmpfs casefold of {_CASELESS_SIZE} in a user namespace), as on macOS's APFS"
             if caseless is not None else caseless_off))
         print()
         command = [python, "-m", "pytest", *pytest_options, "-p", "vaf_hostile_refusals",

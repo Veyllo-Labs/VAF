@@ -327,8 +327,9 @@ def test_a_bomb_dies_in_the_worker_and_the_server_stays_flat(tmp_path, monkeypat
     The heap is the platform-free half: the resident size of untouched pages differs by
     platform. Reading the file with ``read(limit + 1)`` allocated the whole 100 MB limit for
     every open; Linux never touched those pages (resident +1 to +10 MB), a Windows runner's
-    working set grew 60 to 99 MB, and the heap's peak read 100 MB here, so this half catches
-    it on every host. MUTATION: route the load through the in-process path - red; read the
+    working set grew 60 to 99 MB (this allocation is the inferred cause until a Windows run
+    confirms it), and the heap's peak read 100 MB here, so this half catches it on every
+    host. MUTATION: route the load through the in-process path - red; read the
     file with ``read(limit + 1)`` in `_PackageFile` - red (heap peak 100 MB)."""
     import tracemalloc
     _cap(monkeypatch, 32 if bomb == "honest" else 64)
@@ -1342,7 +1343,8 @@ def test_watchdog_branch_kills_over_threshold(monkeypatch, bombs, bomb):
     at the first sample past its size at ready plus the cap. Every sample is recorded (a
     wrapper of psutil's reading), so on every platform the test asserts what the watch
     itself decides: ended for memory, at the first sample over the threshold, with a median
-    gap between samples of at most five polls.
+    gap between samples of at most 100 ms (five polls of 20 ms; a literal, so a slower poll
+    cannot move its own bound).
 
     The overshoot is what the worker grows between two samples, so its number belongs to
     the host. Measured on Linux: 20.1 to 20.2 ms between samples (also on one core shared
@@ -1351,7 +1353,8 @@ def test_watchdog_branch_kills_over_threshold(monkeypatch, bombs, bomb):
     133 MB (``content_types``) over a 64 MB cap, both bombs ended and refused; whether its
     gaps or its growth are longer is not measured yet, so the failure message carries the
     overshoot, the gaps and the largest step for the next run to answer.
-    MUTATION: poll at 1 s (``WATCH_INTERVAL_S``) - red; end the worker only at the second
+    MUTATION: poll at 1 s (``WATCH_INTERVAL_S``) - red, also with the Linux-only bound
+    skipped as on macOS (median gap about 1 s); end the worker only at the second
     sample over the threshold - red."""
     import statistics
 
@@ -1384,7 +1387,8 @@ def test_watchdog_branch_kills_over_threshold(monkeypatch, bombs, bomb):
     assert worker.killed == "memory", seen
     assert len(mine) >= 2 and mine[-1][1] == worker.kill_rss, seen
     assert all(rss <= worker.threshold for _at, rss in mine[:-1]), seen
-    assert statistics.median(gaps) <= 5 * workbook_pool.WATCH_INTERVAL_S, seen
+    assert workbook_pool.WATCH_INTERVAL_S <= 0.02, seen
+    assert statistics.median(gaps) <= 0.1, seen
     if sys.platform.startswith("linux"):
         assert worker.kill_rss - worker.threshold < (32 << 20), seen
     _gone(worker)

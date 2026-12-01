@@ -1216,17 +1216,20 @@ _CASE_PROBE = r"""
 import os, pathlib, sys
 folder = pathlib.Path(sys.argv[1])
 (folder / "Ab").mkdir()
+st = os.statvfs(folder)
 print(int((folder / "aB").is_dir()), os.path.basename(os.path.realpath(folder / "aB")),
-      os.getuid(), os.stat(sys.argv[2]).st_uid)
+      os.getuid(), os.stat(sys.argv[2]).st_uid, st.f_blocks * st.f_frsize)
 """
 
 
 def test_the_caseless_folder_ignores_case_as_apfs_does(tmp_path):
     """The axis's folder answers to another spelling, ``realpath`` keeps the typed one (as
     on APFS), and a file of this account keeps its owner inside. Runs the real namespace
-    where the host allows it (Linux 6.13 or later, unprivileged user namespaces).
+    where the host allows it (Linux 6.13 or later, unprivileged user namespaces). The
+    tmpfs is bounded at 8 GiB, never the kernel's default of half the RAM, and its use is
+    reported once the command ended.
     MUTATION: drop ``chattr +F`` - red (the self-check stops it); drop the nested
-    ``--map-user`` - red (the owner reads as root)."""
+    ``--map-user`` - red (the owner reads as root); mount without ``size=`` - red."""
     module = _module()
     prefix, folder = _caseless_or_skip(module, tmp_path)
     mine = tmp_path / "mine"
@@ -1234,7 +1237,9 @@ def test_the_caseless_folder_ignores_case_as_apfs_does(tmp_path):
     out = subprocess.run(prefix + [sys.executable, "-I", "-c", _CASE_PROBE, str(folder),
                                    str(mine)], capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
-    assert out.stdout.split() == ["1", "aB", str(os.getuid()), str(os.getuid())]
+    assert out.stdout.split() == ["1", "aB", str(os.getuid()), str(os.getuid()),
+                                  str(8 << 30)]
+    assert "KiB of 8g in use after the run" in out.stderr
 
 
 def test_a_caseless_folder_that_does_not_fold_stops_the_run(tmp_path, monkeypatch):
@@ -1254,3 +1259,41 @@ def test_a_caseless_folder_that_does_not_fold_stops_the_run(tmp_path, monkeypatc
     assert "does not fold case" in out.stderr
     with pytest.raises(SystemExit, match="does not fold case"):
         module._caseless_temp(tmp_path / "probe")
+
+
+def test_a_basetemp_of_the_callers_is_refused_under_the_caseless_axis(monkeypatch, capsys,
+                                                                     tmp_path):
+    """A caller's --basetemp would put pytest's folders outside the folder that ignores
+    case: with the axis active the run is refused before pytest starts; without the axis
+    the option passes through. MUTATION: drop the refusal - red."""
+    module = _module()
+    folder = tmp_path / "caseless" / "t"
+    ran = []
+    monkeypatch.setattr(module, "_crlf_checkout_files", lambda: [])
+    monkeypatch.setattr(module, "_venv_launcher", _no_launcher)
+    monkeypatch.setattr(module.subprocess, "run",
+                        lambda command, cwd, env: (ran.append(command),
+                                                   SimpleNamespace(returncode=0))[1])
+    for spelling in (["--basetemp=/elsewhere"], ["--basetemp", "/elsewhere"]):
+        monkeypatch.setattr(module, "_caseless_temp",
+                            lambda directory: (["unshare-stand-in"], folder, None))
+        monkeypatch.setattr(sys, "argv", ["hostile_env.py", "tests/test_example.py",
+                                          *spelling])
+        assert module.main() == 2
+        assert "--basetemp is set by the caseless temp axis" in capsys.readouterr().out
+        assert ran == []
+    monkeypatch.setattr(module, "_caseless_temp", _no_caseless)
+    assert module.main() == 0
+    assert ran[-1][-1] == "/elsewhere"
+    capsys.readouterr()
+
+
+def test_the_caseless_axis_passes_the_commands_exit_code_on(tmp_path):
+    """The axis waits for pytest to report the folder's use, so pytest's own exit code must
+    come out unchanged, or a red run would read green. MUTATION: exit 0 after the command -
+    red."""
+    module = _module()
+    prefix, _folder = _caseless_or_skip(module, tmp_path)
+    out = subprocess.run(prefix + [sys.executable, "-I", "-c", "raise SystemExit(3)"],
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 3, out.stderr

@@ -258,9 +258,10 @@ def test_accounts_never_share_a_calculation(tmp_path, monkeypatch):
 # ---- AC 6: cached never starts one --------------------------------------------------------------
 
 def test_cached_never_starts_a_calculation(tmp_path, monkeypatch):
-    """``cached`` on a miss returns the file's own values as ``pending``; with the setting
-    off it says ``off``; a window without a formula lacking its value has no calculation.
-    MUTATION: let ``cached`` fall through to a calculation - red."""
+    """``cached`` on a miss returns the file's own values as ``pending``, in the model and in
+    the text; with the setting off it says ``off``; a window without a formula lacking its
+    value has no calculation. MUTATION: let ``cached`` fall through to a calculation, in
+    the model reader or in the text reader - red."""
     fake_recalculator(monkeypatch)
     starts = _Starts(monkeypatch)
     target = _write(tmp_path, _book())
@@ -271,9 +272,15 @@ def test_cached_never_starts_a_calculation(tmp_path, monkeypatch):
                                "are shown empty.")
     clean = vaf.read_workbook(target, calculate="cached", max_cols=1)
     assert clean.calculation is None and not _uncached_warnings(clean)
+    text = vaf.workbook_text(target, calculate="cached")
+    assert "3 | Rent | [=SUMIFS(" in text and "calculated by VAF" not in text
+    assert "they are shown empty." in text and "VAF could not calculate" not in text
     monkeypatch.setenv("VAF_WORKBOOK_RECALC", "off")
     off = vaf.read_workbook(target, calculate="cached")
     assert (off.calculation.state, off.calculation.reason_code) == ("off", "off")
+    off_text = vaf.workbook_text(target, calculate="cached")
+    assert ("VAF could not calculate them here: "
+            f"{workbook_recalc.REASONS['off']}.") in off_text
     assert len(starts) == 0
 
 
@@ -593,3 +600,139 @@ def test_real_libreoffice_values(tmp_path, monkeypatch, lane):
         "922,50 €", "47,50 €", "1.282,40 €")
     assert cells["B6"].display == ""
     assert _state(target) == before
+
+
+# ---- round 1: the joiners, the transient start failure, the sentinel, the sweep, the time --------
+
+class _Moved(_Pass):
+    """A pass whose bytes were another revision (the file changed in place meanwhile)."""
+
+    def __call__(self, package, **kwargs):
+        result = super().__call__(package, **kwargs)
+        result.source_revision = "moved"
+        return result
+
+
+def _lookup(revision: str, account: str = "acct-a"):
+    return workbook_calc_cache.lookup(revision, queue_key=account, max_bytes=_Package.max_bytes,
+                                      max_unpacked_bytes=1, max_cells=1)
+
+
+def test_a_file_changed_in_place_is_kept_under_its_own_revision(gates):
+    """The pass read other bytes than the revision looked up: the read that calculated gets
+    the result, it is kept under the bytes' own revision (the old one misses, the new one
+    hits), and a read that joined for the old revision gets ``busy``, uncharged, never the
+    other bytes' values. MUTATION: keep it under the looked-up key - red; hand the joiners
+    the leader's bytes - red."""
+    fake = _Moved(gates)
+    results, threads = _threads([("leader", lambda: _read("old"))])
+    _settle()
+    joined, joined_threads = _threads([("joiner", lambda: _read("old"))])
+    _settle()
+    fake.go.set()
+    for thread in threads + joined_threads:
+        thread.join(20)
+    assert fake.calls == 1
+    assert results["leader"][0] == b"x" * 10 and results["leader"][1].state == "calculated"
+    data, calc = joined["joiner"]
+    assert data is None and (calc.state, calc.reason_code) == ("failed", "busy")
+    assert _lookup("old") is None
+    assert _lookup("moved") == (b"x" * 10, results["leader"][1])
+    assert workbook_calc_cache._STORE.charged("acct-a") == 1
+
+
+@pytest.mark.parametrize("message, remembered", [
+    ("start", False), ("protocol", True)])
+def test_a_worker_that_cannot_start_is_not_remembered(gates, message, remembered):
+    """No worker could start: that is this machine's state, not the file's, so the read is
+    ``busy``, refunded and not remembered; a worker that answered out of protocol is the
+    file's doing and is remembered as ``no_result``. MUTATION: remember a start failure -
+    red."""
+    from vaf.core.workbook_pool import _NOT_STARTED, _OUT_OF_PROTOCOL, ReaderUnavailable
+    text = _NOT_STARTED if message == "start" else _OUT_OF_PROTOCOL
+
+    def broken(package, **kwargs):
+        raise ReaderUnavailable(text)
+
+    gates.setattr(workbook_recalc, "_recalculate_package", broken)
+    data, calc = _read("r1")
+    assert data is None
+    if remembered:
+        assert calc.reason_code == "no_result" and _lookup("r1") is not None
+        assert workbook_calc_cache._STORE.charged("acct-a") == 1
+    else:
+        assert calc.reason_code == "busy" and _lookup("r1") is None
+        assert workbook_calc_cache._STORE.charged("acct-a") == 0
+
+
+def test_the_none_account_evicts_only_its_own_entries(gates):
+    """``queue_key`` None is the local admin's account: past its share it gives up its own
+    oldest entry, never another account's. MUTATION: use None as "every account" in the
+    eviction - red."""
+    gates.setattr(workbook_calc_cache, "CALC_CACHE_KEY_BYTES", 50)
+    clock = _Clock()
+    workbook_calc_cache.reset(clock)
+    fake = _Pass(gates, size=20)
+    fake.go.set()
+    _read("b0", "acct-b")
+    clock.now += 1
+    for k in range(3):
+        _read(f"n{k}", None)
+        clock.now += 1
+    keys = [(key[0], key[1]) for key in workbook_calc_cache._STORE.keys()]
+    assert ("acct-b", "b0") in keys
+    assert [k for k in keys if k[0] is None] == [(None, "n1"), (None, "n2")]
+
+
+def test_an_idle_server_drops_its_calculations_without_a_read(gates):
+    """Kept figures do not wait for the next read to idle out: a sweep drops them.
+    MUTATION: never arm the sweep - red."""
+    gates.setattr(workbook_calc_cache, "CALC_SWEEP_S", 0.05)
+    clock = _Clock()
+    workbook_calc_cache.reset(clock)
+    fake = _Pass(gates)
+    fake.go.set()
+    _read("r1")
+    store = workbook_calc_cache._STORE
+    assert store.sizes()["entries"] == 1
+    clock.now += workbook_calc_cache.CALC_IDLE_S + 1
+    deadline = time.monotonic() + 5
+    while store.sizes()["entries"] and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert store.sizes()["entries"] == 0 and store.sizes()["bytes"] == 0
+    assert store._sweeper is None
+
+
+def test_an_account_has_a_time_budget_for_the_read_turn(gates):
+    """Slow workbooks cannot hold the read turn: past CALC_SECONDS_PER_KEY seconds of passes
+    in the window the account's next calculation is ``busy`` before any pass, and another
+    account still calculates. MUTATION: drop the time check - red."""
+    gates.setattr(workbook_calc_cache, "CALC_SECONDS_PER_KEY", 0.05)
+    workbook_calc_cache.reset()
+    fake = _Pass(gates)
+    real = fake.__class__.__call__
+
+    def slow(package, **kwargs):
+        time.sleep(0.1)
+        return real(fake, package, **kwargs)
+
+    gates.setattr(workbook_recalc, "_recalculate_package", slow)
+    fake.go.set()
+    assert _read("r1")[1].state == "calculated"
+    data, busy = _read("r2")
+    assert data is None and busy.reason_code == "busy" and fake.calls == 1
+    assert workbook_calc_cache._STORE.charged("acct-a") == 1
+    assert _read("r2", account="acct-b")[1].state == "calculated"
+
+
+def test_the_agent_note_reads_as_one_sentence():
+    """The failure note joins the fixed reason with a colon (a reason can carry brackets of
+    its own), and for busy and no_time says that reading again may calculate them.
+    MUTATION: drop the hint - red; put the reason in brackets - red."""
+    from vaf.core.workbook_model import _calc_note
+    for code in workbook_recalc.RECALC_REASON_CODES:
+        note = _calc_note({"state": "failed", "reason_code": code}, True)
+        assert "((" not in note and "))" not in note, code
+        assert f"here: {workbook_recalc.REASONS[code] or workbook_recalc.REASONS['no_result']}." in note
+        assert ("Reading the file again in a moment" in note) == (code in ("busy", "no_time")), code
+    assert _calc_note({"state": "failed", "reason_code": "busy"}, False) == ""

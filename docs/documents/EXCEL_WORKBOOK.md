@@ -705,15 +705,28 @@ a failure it carries the fixed `REASONS` sentence. Nothing from the file enters 
   max_cells)`, the revision being the SHA-256 of the bytes read, streamed from the open
   handle (`_PackageFile.revision`, the same digest loop as `file_revision.revision_of`). The
   account is part of the key: an entry, a wait and a rate are never shared across accounts.
-  Pass the person's scope as `queue_key`, or every caller without one shares one bucket;
+  Pass the person's scope as `queue_key`, or every caller without one shares one bucket,
+  the local admin's (`None` is that account's scope). Every VAF lane that reads a workbook
+  names its person (`read_file`, the librarian and through it the chat and sidebar uploads,
+  Telegram, Discord, cloud storage and the document viewer tool), and a guard test refuses a
+  `_read_file` or a calculating read in `vaf/` without `queue_key=`
+  (`test_every_workbook_read_in_vaf_names_its_person`). The framework does not refuse
+  `calculate="on"` without a key: `None` is a real account here (the tokenless local admin's
+  viewer reads under it, and so does the Discord lane, which runs as that admin), and
+  telling "left out" from "None on purpose" would need a sentinel default on both readers
+  for no lane that needs it;
 - memory only, never disk: the calculated bytes are derived private data, and a disk cache
   would be a second, unencrypted copy outside the account's stores. A restart loses them;
 - bounds: `CALC_ENTRY_MAX_BYTES` 32 MiB per result (a larger input is `failed`/`too_large`
   before any work), `CALC_CACHE_BYTES` 96 MiB in all, `CALC_CACHE_KEY_BYTES` 32 MiB per
   account (its oldest entry goes first), `CALC_CACHE_ENTRIES` 64, an entry unused for
-  `CALC_IDLE_S` (30 min) is dropped;
+  `CALC_IDLE_S` (30 min) is dropped, on any use of the cache and by a sweep every
+  `CALC_SWEEP_S` (60 s) while anything is kept, so an idle server keeps nothing longer than
+  31 minutes;
 - gates, in order: the account's rate (`CALC_PER_KEY` 12 starts per `CALC_WINDOW_S` 10 min,
-  a `RateWindow`; given back when no pass ran: `off`, `unavailable`, `busy`), the read turn
+  a `RateWindow`; given back when no pass ran: `off`, `unavailable`, `busy`, a worker that
+  could not start) and its time (`CALC_SECONDS_PER_KEY` 120 s of passes per window, charged
+  by the time each pass took), the read turn
   (`CALC_READ_CHILDREN` 1 per process, waited for at most `RECALC_WAIT_S`, so a read never
   takes both LibreOffice turns and an edit always finds one), then the pass with its own
   `soffice_slot` turn;
@@ -725,7 +738,8 @@ a failure it carries the fixed `REASONS` sentence. Nothing from the file enters 
   `unreadable_result`, `no_result`, `not_started`) for `CALC_FAILED_S` (10 min), so a slow
   file cannot be reopened into a loop. Never kept: `busy`, `no_time`, `unavailable`, `off`.
   A result whose source revision is not the one looked up (the file changed in place
-  meanwhile) serves that read and is kept under its own revision.
+  meanwhile) serves the read that calculated it and is kept under its own revision; a read
+  that joined that calculation for the old bytes gets `busy`, never values of other bytes.
 
 **Never writes a file.** The file is opened for reading only (`_PackageFile`); the pass
 returns bytes, and no path is written and no temporary file made outside the worker's
@@ -736,9 +750,12 @@ on opening.
 `max_cells`) never calculates, since the pass refuses the same cap; the calculated bytes
 (up to 96 MiB) live in the server process outside the workbook memory admission, which
 counts workers; an account or chat that is deleted leaves its entries until they idle out
-or are evicted (30 min at most); with one read turn per process, a second person's first
+or are evicted (31 min at most); with one read turn per process, a second person's first
 calculation waits for the first person's (1.6 to 3.6 s measured in the container for 6 to
-942 formulas, up to the child's 30 s for very large books) or answers `busy`; a first
+942 formulas, up to the child's 30 s for very large books) or answers `busy`; adversarially,
+one account holds that turn for at most 120 s of passes per 10 minutes plus the one pass
+that crosses the budget (60 s at most, the worker timeout), 180 s of every 600 s, so the
+other accounts keep at least 70 % of it; a first
 calculated read costs one extra read (the file's own, then the calculated one: 0.34 s for
 the small book, 0.88 s for 18 sheets); LibreOffice is not Excel, and its measured
 differences (see "Recalculation") now reach what the person sees, which is why every
@@ -792,7 +809,11 @@ calculated the formulas without a saved result with LibreOffice (`calc_done`), t
 stay empty (`calc_partial`), or why none was calculated (`calc_failed`, with the reason
 worded for a view per code, `CALC_VIEW_REASON_KEYS`, and Try again for `busy` and
 `no_time`, which asks `on` at once). `warn_no_cached_values` shows only when no such line
-says more. The page is the server's: 250 rows by 100 columns, inside the model's
+says more. When the request after `pending`, or a switch, fails, the page stays with the
+failure and its Try again, and no line says a calculation is running (`calcNotes(model,
+failed)`).
+
+The page is the server's: 250 rows by 100 columns, inside the model's
 `WINDOW_MAX_CELLS` (50,000), so a page is never clipped by the cell cap, and it always
 starts in column A, so frozen columns are always on it. Why 250, measured in a production
 build in headless Chromium on four cores at the lowest priority: the browser drew a dense
@@ -1232,9 +1253,10 @@ librarian pass) the formulas a script left without a value show LibreOffice's va
 line right after the sheet list, inside `max_chars`, says so: "Formulas without a saved
 value were calculated by VAF with LibreOffice when this file was read; Excel can show
 different values." When the calculation failed, the line says why in the fixed `REASONS`
-words ("Formulas without a saved value show empty: VAF could not calculate them here
-(...). Excel or LibreOffice calculates them when the file is opened."), and only when a
-formula shown has no value. The framing line stays first. The worker answers the text with
+words ("Formulas without a saved value show empty. VAF could not calculate them here:
+<reason>. Excel or LibreOffice calculates them when the file is opened.", with "Reading the
+file again in a moment may calculate them." before the last sentence for `busy` and
+`no_time`), and only when a formula shown has no value. The framing line stays first. The worker answers the text with
 one bool more, `uncached` (a window it read held a formula without a value), which is what
 decides whether a calculation starts; a failed calculation reads the file once more, now
 with its reason. The edit's readback is unchanged.

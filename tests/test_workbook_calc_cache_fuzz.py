@@ -11,7 +11,9 @@ six revisions and small patched caps. No step blocks: a wait is the store's own
 non-blocking half (`take_waited_turn`, a finished flight), a timeout is drawn.
 
 The oracle is the set of invariants, checked after every step: no entry of one account is
-ever served for another; at most one running calculation per key; running read
+ever served for another, and no read gets values of bytes other than its revision (a leader
+whose file changed in place keeps its result under the bytes' own revision; its joiners get
+busy); at most one running calculation per key; running read
 calculations never exceed CALC_READ_CHILDREN and waiters never CALC_WAITERS; kept bytes
 within CALC_CACHE_BYTES and CALC_CACHE_KEY_BYTES, entries within CALC_CACHE_ENTRIES; no
 entry served after its idle time or its expiry; no failure kept for busy, no_time,
@@ -34,7 +36,7 @@ OUTCOMES = ("calculated", "calculated", "calculated", "timeout", "too_complex", 
             "not_started", "busy", "no_time", "unavailable", "off")
 CAPS = {"CALC_CACHE_BYTES": 100, "CALC_CACHE_KEY_BYTES": 50, "CALC_CACHE_ENTRIES": 5,
         "CALC_READ_CHILDREN": 1, "CALC_WAITERS": 2, "CALC_PER_KEY": 3, "CALC_IDLE_S": 50,
-        "CALC_FAILED_S": 20, "CALC_WINDOW_S": 30}
+        "CALC_FAILED_S": 20, "CALC_WINDOW_S": 30, "CALC_SWEEP_S": 3600}
 
 
 class _Clock:
@@ -89,29 +91,37 @@ def _draw(rng, store, clock, bad):
         store.refund(account)
         charges[account].pop()
 
-    def finish(k, outcome, size=0):
+    def finish(k, outcome, size=0, moved=None):
+        """The leader's result; ``moved``: the bytes it read were that revision instead
+        (the file changed in place), so the result belongs under that key."""
         flight = leaders.pop(k)["flight"]
+        where = k if moved is None else (k[0], moved) + k[2:]
         data = None
         if outcome == "calculated":
             counter[0] += 1
-            data = f"{k[0]}:{k[1]}:{counter[0]}:".encode().ljust(size, b".")
+            data = f"{where[0]}:{where[1]}:{counter[0]}:".encode().ljust(size, b".")
         calc = _calc(outcome)
         if outcome in ("busy", "unavailable", "off"):
             refund(k[0])
-        store.finish(k, flight, data, calc)
-        if outcome == "calculated" and len(data) <= min(cc.CALC_CACHE_KEY_BYTES,
-                                                         cc.CALC_CACHE_BYTES):
-            shadow[k] = {"data": data, "used": clock.now, "expires": float("inf")}
+        store.finish(k, flight, data, calc, keep_key=where)
+        # The shadow follows what the store keeps: a calculation that fits, or a failure that
+        # repeats, replaces the entry under ``where``; a calculation too large drops it; any
+        # other outcome leaves the entries as they are.
+        if outcome == "calculated":
+            if len(data) <= min(cc.CALC_CACHE_KEY_BYTES, cc.CALC_CACHE_BYTES):
+                shadow[where] = {"data": data, "used": clock.now, "expires": float("inf")}
+            else:
+                shadow.pop(where, None)
         elif outcome in cc._REMEMBERED:
-            shadow[k] = {"data": None, "used": clock.now,
-                         "expires": clock.now + cc.CALC_FAILED_S}
-        else:
-            shadow.pop(k, None)
+            shadow[where] = {"data": None, "used": clock.now,
+                             "expires": clock.now + cc.CALC_FAILED_S}
         for j in [j for j in joiners if j[1] is flight]:
             joiners.remove(j)
             got = store.wait_flight(flight, 0)
-            if got != (data, calc):
-                bad.append(("join", "a joiner got another result", k))
+            # A joiner of the old revision never gets the other bytes' values.
+            want = (data, calc) if where == k else (None, _calc("busy"))
+            if got != want:
+                bad.append(("join", "a joiner got another result", k, moved))
 
     for _step in range(rng.randint(5, 80)):
         k = key(rng.choice(ACCOUNTS), rng.choice(REVISIONS))
@@ -156,7 +166,8 @@ def _draw(rng, store, clock, bad):
             if running:
                 x = rng.choice(running)
                 store.release_turn()
-                finish(x, rng.choice(OUTCOMES), rng.randint(1, 60))
+                moved = rng.choice([r for r in REVISIONS if r != x[1]]) if rng.random() < 0.15 else None
+                finish(x, rng.choice(OUTCOMES), rng.randint(1, 60), moved)
         elif roll < 0.75:
             waiting = [x for x, v in leaders.items() if v["phase"] == "turn"]
             if waiting:

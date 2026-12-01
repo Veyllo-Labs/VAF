@@ -27,10 +27,16 @@ The readers call `lookup` and `calculated_bytes`; the rest is internal.
 - **Bounds** (the constants below): at most `CALC_CACHE_ENTRIES` entries, `CALC_CACHE_BYTES`
   of calculated bytes in all and `CALC_CACHE_KEY_BYTES` per account; eviction takes the
   least recently used entry of the account over its share first, then of all. An entry
-  unused for `CALC_IDLE_S` is dropped, a remembered failure after `CALC_FAILED_S`.
+  unused for `CALC_IDLE_S` is dropped, a remembered failure after `CALC_FAILED_S`: on every
+  use of the cache, and by a sweep `CALC_SWEEP_S` apart while anything is kept, so an idle
+  server holds calculated figures at most `CALC_IDLE_S` plus one sweep.
 - **Gates, in order**: the account's rate (`CALC_PER_KEY` starts per `CALC_WINDOW_S`, a
   `RateWindow`; the unit is given back when no pass ran: ``off``, ``unavailable``,
-  ``busy``), the read turn (`CALC_READ_CHILDREN` calculations started by reads at once per
+  ``busy``, a worker that could not start) and its time (`CALC_SECONDS_PER_KEY` seconds of
+  passes per `CALC_WINDOW_S`, charged by the time each pass took (its waits for the queue and
+  the LibreOffice turn included, none for a pass that did not run), so one account cannot
+  hold the read turn with slow workbooks: 12 starts of up to 60 s each would be 720 s per
+  600 s), the read turn (`CALC_READ_CHILDREN` calculations started by reads at once per
   process, waited for at most `workbook_recalc.RECALC_WAIT_S`), then the unchanged pass
   with its own turn (`workbook_recalc.soffice_slot`, two children per process). With one
   read turn, a read never takes both LibreOffice turns: an edit's pass always finds one.
@@ -43,15 +49,23 @@ The readers call `lookup` and `calculated_bytes`; the rest is internal.
   repeats on the same bytes (`_REMEMBERED`), so a slow file cannot be opened into a loop.
   ``busy``, ``no_time``, ``unavailable`` and ``off`` are cheap or transient and never kept.
   A result whose source revision is not the one looked up (the file changed in place
-  meanwhile) serves this read only and is kept under its own revision.
+  meanwhile) serves the read that calculated it and is kept under its own revision; a read
+  that joined that flight for the old revision gets ``busy`` instead (uncharged, nothing
+  kept), never values of other bytes.
 - **Never writes a file**: the pass gets the opened package and returns bytes; nothing is
   written anywhere but the worker's existing private folder.
 
 NAMED BOUNDARIES: the calculated bytes (up to `CALC_CACHE_BYTES`) live in the server
 process outside the workbook memory admission, which counts workers; an account or chat
-that is deleted leaves its entries until they idle out or are evicted; with one read turn
-per process, a second person's first calculation waits for the first person's (measured
-1.6 to 3.6 s in the container for 6 to 942 formulas) or answers ``busy``.
+that is deleted leaves its entries until they idle out or are evicted (at most
+`CALC_IDLE_S` plus one sweep); with one read turn per process, a second person's first
+calculation waits for the first person's (measured 1.6 to 3.6 s in the container for 6 to
+942 formulas) or answers ``busy``. Adversarially, one account holds the read turn for at
+most `CALC_SECONDS_PER_KEY` seconds per `CALC_WINDOW_S` plus the one pass that crosses the
+budget (at most the worker timeout, 60 s by default): 180 s of every 600 s, so other
+accounts keep at least 70 % of the turn. ``queue_key`` None is one account like any other
+(the local admin's, and every embedder caller that passes none): VAF's own lanes name their
+person (tests/test_workbook_text.py guards it).
 
 Stdlib at import (the rate window is stdlib only); the model and the pass are imported when
 they are used.
@@ -68,8 +82,8 @@ from vaf.core.rate_window import RateWindow
 
 __all__ = ["CALC_CACHE_BYTES", "CALC_CACHE_ENTRIES", "CALC_CACHE_KEY_BYTES",
            "CALC_ENTRY_MAX_BYTES", "CALC_FAILED_S", "CALC_IDLE_S", "CALC_PER_KEY",
-           "CALC_READ_CHILDREN", "CALC_WAITERS", "CALC_WINDOW_S", "calculated_bytes",
-           "lookup", "reset"]
+           "CALC_READ_CHILDREN", "CALC_SECONDS_PER_KEY", "CALC_SWEEP_S", "CALC_WAITERS",
+           "CALC_WINDOW_S", "calculated_bytes", "lookup", "reset"]
 
 # The calculated bytes of one workbook at most: the output cap handed to the pass. An input
 # over it is refused before any work, since the output is at least the input's size.
@@ -89,15 +103,21 @@ CALC_FAILED_S = 600
 CALC_READ_CHILDREN = 1
 # Requests waiting for that turn or for a running calculation of their key, in all.
 CALC_WAITERS = 4
-# Calculations an account may start per window.
+# Calculations an account may start per window, and the seconds of passes it may use in it:
+# the benign workbooks measured took 1.6 to 3.6 s, so 120 s is about 33 of the large ones.
 CALC_PER_KEY = 12
+CALC_SECONDS_PER_KEY = 120
 CALC_WINDOW_S = 600
+# How often a store holding anything drops what idled out, without waiting for a read.
+CALC_SWEEP_S = 60
 
 # Failures that would repeat on the same bytes: remembered for CALC_FAILED_S.
 _REMEMBERED = frozenset({"timeout", "too_complex", "too_large", "refused_copy",
                          "unreadable_file", "unreadable_result", "no_result", "not_started"})
 # Outcomes after which no pass ran: the rate unit goes back.
 _REFUNDED = frozenset({"off", "unavailable", "no_container", "no_soffice", "busy"})
+# `_oldest` over every account: None is an account of its own (the local admin's).
+_ALL = object()
 
 
 def _calculation(state: str, engine: str = "", reason_code: str = "", formulas: int = 0,
@@ -127,7 +147,8 @@ class _Entry:
 
 
 class _Flight:
-    """A calculation running for one key; its result once it is ``done``."""
+    """A calculation running for one key; its result once it is ``done``: what the requests
+    that joined it get, which is ``busy`` when the leader's bytes were another revision."""
     __slots__ = ("done", "data", "calculation")
 
     def __init__(self):
@@ -152,6 +173,9 @@ class _Store:
         self.running = 0
         self.waiting = 0
         self._rate = RateWindow(CALC_WINDOW_S, clock=clock)
+        self._seconds = RateWindow(CALC_WINDOW_S, clock=clock)
+        self._sweeper: Optional[threading.Timer] = None
+        self._closed = False
 
     # ---- entries ----------------------------------------------------------------------------
 
@@ -186,9 +210,9 @@ class _Store:
             entry = self._get(key)
             return None if entry is None else (entry.data, entry.calculation)
 
-    def _oldest(self, account=None, with_bytes: bool = False) -> Optional[tuple]:
+    def _oldest(self, account=_ALL, with_bytes: bool = False) -> Optional[tuple]:
         for key, entry in self._entries.items():
-            if (account is None or key[0] == account) and (entry.size or not with_bytes):
+            if (account is _ALL or key[0] == account) and (entry.size or not with_bytes):
                 return key
         return None
 
@@ -212,6 +236,32 @@ class _Store:
         if size:
             self._bytes += size
             self._account_bytes[account] = self._account_bytes.get(account, 0) + size
+        self._arm_sweep()
+
+    # ---- the sweep ------------------------------------------------------------------------------
+
+    def _arm_sweep(self) -> None:
+        """A sweep `CALC_SWEEP_S` from now while anything is kept (under the lock)."""
+        if self._sweeper is not None or self._closed or not self._entries:
+            return
+        timer = threading.Timer(CALC_SWEEP_S, self.sweep)
+        timer.daemon = True
+        self._sweeper = timer
+        timer.start()
+
+    def sweep(self) -> None:
+        """Drop what idled out or expired, and sweep again while anything is left."""
+        with self._lock:
+            self._sweeper = None
+            self._purge(self._clock())
+            self._arm_sweep()
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            if self._sweeper is not None:
+                self._sweeper.cancel()
+                self._sweeper = None
 
     # ---- flights, turns, rate -----------------------------------------------------------------
 
@@ -239,6 +289,15 @@ class _Store:
 
     def charged(self, account: Hashable) -> float:
         return self._rate.used(account)
+
+    def has_seconds(self, account: Hashable) -> bool:
+        """Whether the account's passes used less than `CALC_SECONDS_PER_KEY` in the window."""
+        return self._seconds.used(account) < CALC_SECONDS_PER_KEY
+
+    def spend_seconds(self, account: Hashable, seconds: float) -> None:
+        """Record the seconds a pass took; always recorded, the check is `has_seconds`."""
+        if seconds > 0:
+            self._seconds.take(account, seconds, limit=1e18)
 
     def turn(self) -> str:
         """``got`` (a read turn is held), ``wait`` (counted as a waiter) or ``busy``."""
@@ -297,6 +356,10 @@ class _Store:
                 elif calculation.state == "failed" and calculation.reason_code in _REMEMBERED:
                     self._keep(where, None, calculation, failed=True)
             finally:
+                if where != key:
+                    # The leader's file changed in place: its result is other bytes than
+                    # the ones the joiners looked up. They get busy, never those values.
+                    data, calculation = None, _busy()
                 flight.data, flight.calculation, flight.done = data, calculation, True
                 if self._flights.get(key) is flight:
                     del self._flights[key]
@@ -336,6 +399,7 @@ _STORE = _Store()
 def reset(clock: Optional[Callable[[], float]] = None) -> None:
     """Empty the cache and the rate (a new store, the constants read again); for tests."""
     global _STORE
+    _STORE.close()
     _STORE = _Store(clock or time.monotonic)
 
 
@@ -379,7 +443,7 @@ def _run(store: _Store, package, account, *, max_unpacked_bytes: int, max_cells:
     from vaf.core import workbook_recalc
     if package.size > CALC_ENTRY_MAX_BYTES:
         return None, _calculation("failed", reason_code="too_large"), None
-    if not store.charge(account):
+    if not store.has_seconds(account) or not store.charge(account):
         return None, _busy(), None
     turn = store.turn()
     if turn == "wait":
@@ -387,6 +451,7 @@ def _run(store: _Store, package, account, *, max_unpacked_bytes: int, max_cells:
     if turn != "got":
         store.refund(account)
         return None, _busy(), None
+    started = time.monotonic()
     try:
         recalc = workbook_recalc._recalculate_package(
             package, max_out=CALC_ENTRY_MAX_BYTES, max_unpacked_bytes=max_unpacked_bytes,
@@ -394,11 +459,16 @@ def _run(store: _Store, package, account, *, max_unpacked_bytes: int, max_cells:
     except MemoryError:
         raise
     except Exception as e:
-        from vaf.core.office_package import OfficeFileUnreadable
         from vaf.core.fair_queue import QueueBusy
-        if isinstance(e, QueueBusy):
+        from vaf.core.office_package import OfficeFileUnreadable
+        from vaf.core.workbook_pool import _NOT_STARTED, ReaderUnavailable
+        # Nothing ran: the queue was full, or no worker could start (a transient state of
+        # this machine, not of the file).
+        if isinstance(e, QueueBusy) or (isinstance(e, ReaderUnavailable)
+                                        and str(e) == _NOT_STARTED):
             store.refund(account)
             return None, _busy(), None
+        store.spend_seconds(account, time.monotonic() - started)
         reason = "unreadable_file" if isinstance(e, OfficeFileUnreadable) else "no_result"
         return None, _calculation("failed", reason_code=reason), None
     finally:
@@ -406,6 +476,8 @@ def _run(store: _Store, package, account, *, max_unpacked_bytes: int, max_cells:
     calculation = _from_recalc(recalc)
     if calculation.reason_code in _REFUNDED:
         store.refund(account)
+    else:
+        store.spend_seconds(account, time.monotonic() - started)
     data = recalc.data if calculation.state == "calculated" else None
     return data, calculation, recalc.source_revision
 

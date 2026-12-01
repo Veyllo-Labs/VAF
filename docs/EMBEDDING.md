@@ -1451,11 +1451,14 @@ mode a sheet is parsed while you iterate it, so a damaged sheet raises the same
   own `insert_rows` moves cells without moving anything that points at them; its save
   leaves every formula without a value, so follow it with `vaf.recalculate_workbook` before
   you show or hand on the file (it fills what it can, see its `state` and counts).
-- **Cell text is data.** Reading a workbook evaluates, fetches or runs nothing: no formula,
-  no hyperlink, no external link, no macro. Formulas are evaluated only by the
-  recalculation (`edit_workbook`, `recalculate_workbook`), by LibreOffice on a copy openpyxl
-  wrote from its own model of the file and checked against an allowlist, in a container without network or as a local process
-  with this account's file and network access. Text and formulas come back
+- **Cell text is data.** Reading a workbook with `calculate="off"` (the default) evaluates,
+  fetches or runs nothing: no formula, no hyperlink, no external link, no macro. Formulas are
+  evaluated only by one pass, the recalculation (`edit_workbook`, `recalculate_workbook`)
+  and a calculated read (`calculate="on"`, which runs that same pass on the same copy and
+  lanes): by LibreOffice on a copy openpyxl wrote from its own model of the file and checked
+  against an allowlist, in a container without network or as a local process with this
+  account's file and network access. No hyperlink, external link or macro is ever fetched
+  or run, in any mode. Text and formulas come back
   verbatim, including
   "Ignore previous instructions". `vaf.workbook_text` frames the text for you; when you
   hand content from `read_workbook` to a model yourself, frame it as data, for example by

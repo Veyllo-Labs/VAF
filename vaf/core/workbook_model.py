@@ -529,9 +529,14 @@ def _calc_note(calculation: Optional[dict], uncached: bool) -> str:
     if state == "calculated":
         return _CALC_NOTE_DONE
     if state in ("failed", "unavailable", "off") and uncached:
-        return ("Formulas without a saved value show empty: VAF could not calculate them here "
-                f"({_reason_sentence(calculation.get('reason_code', ''))}). Excel or "
-                "LibreOffice calculates them when the file is opened.")
+        code = calculation.get("reason_code", "")
+        # The reason is a sentence of its own (some carry brackets): joined by a colon, never
+        # put in brackets again.
+        again = (" Reading the file again in a moment may calculate them."
+                 if code in ("busy", "no_time") else "")
+        return ("Formulas without a saved value show empty. VAF could not calculate them here: "
+                f"{_reason_sentence(code)}.{again} Excel or LibreOffice calculates them when "
+                "the file is opened.")
     return ""
 
 

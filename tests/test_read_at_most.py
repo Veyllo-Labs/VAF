@@ -7,12 +7,14 @@
 touches those pages, so no resident-size check here could see it; a Windows runner's working
 set grew 60 to 99 MB per workbook open with a 100 MB limit (this allocation is the inferred
 cause, until a Windows run confirms it). The class is guarded statically:
-no ``read`` call in ``vaf/`` whose size is a sum with 1 (``fh.read(limit + 1)``,
-``fh.read(1 + limit)``, ``os.read(fd, limit + 1)``, as a keyword too), with one named
-exception counted exactly: the one read of an HTTP response capped at 5 MB in
-``vaf/api/mail_routes.py`` (a response object, not a file, and a 5 MB buffer). Named
-boundary: a bound computed into a name first (``want = limit + 1; fh.read(want)``), any
-other addend than 1, and ``readinto`` are not seen.
+no ``read``, ``read1`` or ``pread`` call in ``vaf/`` whose size is a sum with 1
+(``fh.read(limit + 1)``, ``fh.read(1 + limit)``, ``os.read(fd, limit + 1)``,
+``fh.read1(limit + 1)``, ``os.pread(fd, limit + 1, offset)``, as a keyword too), with one
+named exception counted exactly: the one read of an HTTP response capped at 5 MB in
+``vaf/api/mail_routes.py`` (a response object, not a file, and a 5 MB buffer). The helper
+itself, which reads a file's own size plus one, is exempt in ``vaf/core/office_package.py``
+only. Named boundary: a bound computed into a name first (``want = limit + 1;
+fh.read(want)``), any other addend than 1, and ``readinto`` are not seen.
 """
 import ast
 import io
@@ -122,19 +124,29 @@ def _plus_one(node) -> bool:
         isinstance(side, ast.Constant) and side.value == 1 for side in (node.left, node.right))
 
 
-def _bounded_reads(source: str) -> list:
-    """Lines of ``read`` calls whose size (the last positional argument, or a keyword) is a
-    sum with 1, outside ``read_at_most`` itself (which reads the file's own size plus one)."""
+_HELPER_HOME = "vaf/core/office_package.py"
+
+
+def _bounded_reads(source: str, helper_home: bool = False) -> list:
+    """Lines of ``read``/``read1`` calls whose size (the last positional argument, or a
+    keyword) and ``pread`` calls whose size (the second argument) is a sum with 1; with
+    ``helper_home``, outside ``read_at_most`` itself, which reads the file's own size plus
+    one."""
     tree = ast.parse(source)
     inside = {id(node) for func in ast.walk(tree)
-              if isinstance(func, ast.FunctionDef) and func.name == "read_at_most"
+              if helper_home and isinstance(func, ast.FunctionDef)
+              and func.name == "read_at_most"
               for node in ast.walk(func)}
     found = []
     for node in ast.walk(tree):
         if id(node) in inside or not isinstance(node, ast.Call) \
-                or not isinstance(node.func, ast.Attribute) or node.func.attr != "read":
+                or not isinstance(node.func, ast.Attribute) \
+                or node.func.attr not in ("read", "read1", "pread"):
             continue
-        sizes = node.args[-1:] + [kw.value for kw in node.keywords]
+        if node.func.attr == "pread":
+            sizes = node.args[1:2] + [kw.value for kw in node.keywords if kw.arg == "n"]
+        else:
+            sizes = node.args[-1:] + [kw.value for kw in node.keywords]
         if any(_plus_one(size) for size in sizes):
             found.append(node.lineno)
     return found
@@ -148,7 +160,7 @@ def test_no_read_of_a_bound_plus_one_in_vaf():
         rel = path.relative_to(_ROOT).as_posix()
         text = path.read_text(encoding="utf-8", errors="replace")
         if ".read(" in text and rel not in _EXCEPTIONS:
-            wrong += [f"{rel}:{line}" for line in _bounded_reads(text)]
+            wrong += [f"{rel}:{line}" for line in _bounded_reads(text, rel == _HELPER_HOME)]
     assert wrong == [], ("read with office_package.read_at_most(fh, limit): read(limit + 1) "
                          "allocates the whole limit first", wrong)
     for rel, allowed in _EXCEPTIONS.items():
@@ -164,13 +176,26 @@ def test_no_read_of_a_bound_plus_one_in_vaf():
     ("data = fh.read(1 << 20)\n", 0),
     ("data = read_at_most(fh, max_bytes)\n", 0),
     ("data = fh.read(n - 1)\n", 0),
-    ("def read_at_most(fh, limit):\n    return fh.read(size + 1)\n", 0),
+    ("def read_at_most(fh, limit):\n    return fh.read(size + 1)\n", 1),
     ("def other(fh, limit):\n    return fh.read(size + 1)\n", 1),
     ("data = fh.read(1 + limit)\n", 1),
     ("data = os.read(fd, limit + 1)\n", 1),
     ("data = fh.read(size=limit + 1)\n", 1),
     ("data = os.read(fd + 1, 4096)\n", 0),
     ("want = limit + 1\ndata = fh.read(want)\n", 0),
+    ("data = fh.read1(limit + 1)\n", 1),
+    ("data = os.pread(fd, limit + 1, 0)\n", 1),
+    ("data = os.pread(fd, 4096, offset + 1)\n", 0),
 ])
 def test_bounded_read_spellings(source, hits):
+    """Outside the helper's own module every spelling counts, a function named
+    ``read_at_most`` included. MUTATION: stop matching read1 - red; read pread's offset as
+    its size - red; exempt ``read_at_most`` in every file - red."""
     assert len(_bounded_reads(source)) == hits
+
+
+def test_only_the_helpers_own_module_exempts_it():
+    """MUTATION: drop the exemption in office_package.py - red (the tree test)."""
+    helper = "def read_at_most(fh, limit):\n    return fh.read(size + 1)\n"
+    assert _bounded_reads(helper, helper_home=True) == []
+    assert _bounded_reads(helper, helper_home=False) == [2]

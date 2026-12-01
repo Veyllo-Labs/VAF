@@ -1288,6 +1288,38 @@ def test_a_basetemp_of_the_callers_is_refused_under_the_caseless_axis(monkeypatc
     capsys.readouterr()
 
 
+def test_a_basetemp_inside_an_argfile_is_refused_too(monkeypatch, capsys, tmp_path):
+    """pytest reads ``@file`` as one argument per line, nested files too: a --basetemp in
+    one is refused under the caseless axis like one on the command line, and an argfile
+    that only selects tests runs. MUTATION: check the command line without expanding
+    argfiles - red."""
+    module = _module()
+    folder = tmp_path / "caseless" / "t"
+    ran = []
+    monkeypatch.setattr(module, "_crlf_checkout_files", lambda: [])
+    monkeypatch.setattr(module, "_venv_launcher", _no_launcher)
+    monkeypatch.setattr(module, "_caseless_temp",
+                        lambda directory: (["unshare-stand-in"], folder, None))
+    monkeypatch.setattr(module.subprocess, "run",
+                        lambda command, cwd, env: (ran.append(command),
+                                                   SimpleNamespace(returncode=0))[1])
+    inner = tmp_path / "inner.args"
+    inner.write_text("-q\n--basetemp=/elsewhere\n", encoding="utf-8")
+    outer = tmp_path / "outer.args"
+    outer.write_text(f"tests/test_example.py\n@{inner}\n", encoding="utf-8")
+    selects = tmp_path / "selects.args"
+    selects.write_text("tests/test_example.py\n-k\nfast\n", encoding="utf-8")
+    for argfile in (inner, outer):
+        monkeypatch.setattr(sys, "argv", ["hostile_env.py", f"@{argfile}"])
+        assert module.main() == 2
+        assert "--basetemp is set by the caseless temp axis" in capsys.readouterr().out
+    assert ran == []
+    monkeypatch.setattr(sys, "argv", ["hostile_env.py", f"@{selects}"])
+    assert module.main() == 0
+    assert ran[-1][-1] == f"@{selects}"
+    capsys.readouterr()
+
+
 def test_the_caseless_axis_passes_the_commands_exit_code_on(tmp_path):
     """The axis waits for pytest to report the folder's use, so pytest's own exit code must
     come out unchanged, or a red run would read green. MUTATION: exit 0 after the command -
@@ -1297,3 +1329,51 @@ def test_the_caseless_axis_passes_the_commands_exit_code_on(tmp_path):
     out = subprocess.run(prefix + [sys.executable, "-I", "-c", "raise SystemExit(3)"],
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 3, out.stderr
+
+
+# Ends with its own code on TERM, so the axis's exit code shows whether it waited for the
+# command's real end after passing the signal on.
+_TERM_SLEEPER = ("import os, signal, sys, time\n"
+                 "signal.signal(signal.SIGTERM, lambda *a: sys.exit(3))\n"
+                 "print(os.getpid(), flush=True)\n"
+                 "time.sleep(60)\n")
+
+
+def _pid_alive(pid: int) -> bool:
+    """Whether ``pid`` runs (a zombie has ended)."""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="ascii") as fh:
+            return fh.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def test_ending_the_caseless_axis_ends_the_run_inside(tmp_path):
+    """The axis waits for its command instead of becoming it: a TERM to the axis ends the
+    command too (no pytest left running without its runner), and the axis exits with the
+    command's own code. MUTATION: drop the trap - red (the command outlives the axis);
+    stop waiting once the signal interrupted the wait - red (143 instead of 3)."""
+    import signal
+    module = _module()
+    prefix, _folder = _caseless_or_skip(module, tmp_path)
+    runner = subprocess.Popen(prefix + [sys.executable, "-I", "-c", _TERM_SLEEPER],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    inner = None
+    try:
+        inner = int(runner.stdout.readline())
+        runner.send_signal(signal.SIGTERM)
+        runner.wait(timeout=20)
+        end = time.monotonic() + 10
+        while _pid_alive(inner) and time.monotonic() < end:
+            time.sleep(0.05)
+        assert not _pid_alive(inner), "the command outlived the axis"
+        assert runner.returncode == 3, runner.stderr.read()[-2000:]
+    finally:
+        if runner.poll() is None:
+            runner.kill()
+            runner.wait(5)
+        if inner is not None:
+            try:
+                os.kill(inner, signal.SIGKILL)
+            except OSError:
+                pass

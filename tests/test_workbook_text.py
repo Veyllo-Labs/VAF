@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from command_cost import best_cpu_time
 from command_cost import cpu_clock_step as _cpu_clock_step
 from workbook_packages import MAIN_NS, SHEET1, rewrite, saved, with_shared_strings
 
@@ -771,23 +772,19 @@ def test_the_librarian_task_arguments_cost_is_linear():
     the comparisons).
     MUTATION: compare each match with every path - red; rebuild the task once per argument
     - red."""
-    import time
-
     from vaf.tools import librarian
     unit = '"/a/b\U0001F600.xlsx" start_line=1 '
 
     def took(length: int, bound=None) -> float:
         task = (unit * (length // len(unit) + 1))[:length]
-        best = None
-        for _ in range(3):
-            started = time.process_time()
-            found = librarian._sheet_window(task)
-            rest = librarian._without_sheet_window(task)
-            spent = time.process_time() - started
-            best = spent if best is None else min(best, spent)
-            assert found == {"start_line": 1} and "start_line" not in rest
-            if bound is not None and best <= bound:
-                break   # within the bound already: the remaining runs could only lower it
+        seen = []
+
+        def run():
+            seen.append((librarian._sheet_window(task), librarian._without_sheet_window(task)))
+
+        best = best_cpu_time(run, bound=bound)
+        assert all(found == {"start_line": 1} and "start_line" not in rest
+                   for found, rest in seen)
         return best
 
     short = max(took(50_000), 4 * _cpu_clock_step())

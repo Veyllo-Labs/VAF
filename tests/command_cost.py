@@ -43,6 +43,40 @@ class CheckCost(NamedTuple):
     chars: int
 
 
+def _clock() -> float:
+    """This module's process-time clock, a seam of its own: a test replaces it here, never on
+    the shared `time` module."""
+    return time.process_time()
+
+
+def best_cpu_time(run, *, runs=3, bound=None) -> float:
+    """The least process time (`time.process_time`, so neither a busy runner nor sleeping
+    counts) of up to `runs` calls of `run()`, stopping as soon as one is within `bound`, since
+    the remaining runs could only lower it.
+
+    The house form of a cost gate pins the cost by its GROWTH, never by wall time against a
+    constant: a short and a long input in one process, each timed by this best of three, the
+    short one floored at `4 * cpu_clock_step()` (a tick-counted clock reads a short run as
+    zero), and the long one asserted at most a factor of the short one that lies between the
+    linear ratio of their sizes and the quadratic one. A slower runner slows both runs alike;
+    a quadratic algorithm still multiplies. A wall-clock bound under a few seconds instead
+    measures the runner (a parse that took 0.17 s here took 1.07 s on a CI runner).
+
+    tests/test_workbook_edit.py keeps a loop of its own: it repeats the work inside one run,
+    to lift a short text above the clock's step, and stops a run in the middle once it is
+    over the bound, so a quadratic case is not waited out; neither fits one call of `run()`.
+    """
+    best = None
+    for _ in range(runs):
+        started = _clock()
+        run()
+        spent = _clock() - started
+        best = spent if best is None else min(best, spent)
+        if bound is not None and best <= bound:
+            break
+    return best
+
+
 def cpu_clock_step() -> float:
     """The largest of five consecutive steps `time.process_time()` takes on this host: about
     a microsecond on Linux, one scheduler tick on a host that counts process time per tick

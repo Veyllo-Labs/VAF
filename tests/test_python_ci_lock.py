@@ -33,6 +33,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from command_cost import best_cpu_time, cpu_clock_step
 from packaging.markers import Marker
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
@@ -1827,17 +1828,43 @@ def _gen_lock(rng):
     return newline.join(lines) + newline, expected
 
 
+def _lock_head(text: str, share: float) -> str:
+    """The lock's lines up to the first entry boundary past ``share`` of its characters: a
+    line that does not continue (no trailing backslash), followed by one in column 0."""
+    lines = text.splitlines(keepends=True)
+    size = 0
+    for i, line in enumerate(lines[:-1]):
+        size += len(line)
+        if size > len(text) * share and not line.rstrip("\r\n").endswith("\\") \
+                and lines[i + 1][:1] not in (" ", "\t", "\r", "\n"):
+            return "".join(lines[:i + 1])
+    return text
+
+
 def test_the_lock_parser_round_trips_generated_locks():
     """Seeded fuzz of parse_lock against the generator's own entry list, and every entry's
     requirement text against packaging's parser. VAF_LOCK_FUZZ_DRAWS raises the draw count
-    outside the suite. Bound: the real lock parses in under a second, the run in under ten."""
+    outside the suite.
+
+    The parse cost is pinned by its growth, not by wall time: the whole lock (about 7.8
+    times the characters of its head, the entries up to one eighth of it) takes at most
+    three times that ratio of the head's CPU time, best of three each (measured: linear
+    8.0x, 0.021 to 0.171 s; a parser that re-reads the text for every entry 64x). A wall
+    bound of one second went red on a CI runner at 1.07 s, 6.3 times this machine. A run is
+    bounded by the draw count times the generator's caps (30 entries, 40 hashes per draw).
+    MUTATION: re-read the logical lines for every entry in parse_lock - red."""
     check = _checker()
-    started = time.monotonic()
-    real = check.parse_lock(LOCK.read_bytes().decode("utf-8"))
-    assert time.monotonic() - started < 1.0 and len(real) > 300
+    text = LOCK.read_bytes().decode("utf-8")
+    real = check.parse_lock(text)
+    assert len(real) > 300
+    head = _lock_head(text, 1 / 8)
+    assert len(check.parse_lock(head)) >= 30
+    ratio = len(text) / len(head)
+    short = max(best_cpu_time(lambda: check.parse_lock(head)), 4 * cpu_clock_step())
+    long = best_cpu_time(lambda: check.parse_lock(text), bound=3 * ratio * short)
+    assert long <= 3 * ratio * short, (ratio, short, long)
     draws = int(os.environ.get("VAF_LOCK_FUZZ_DRAWS", "200"))
     rng = random.Random(393)
-    started = time.monotonic()
     for draw in range(draws):
         text, expected = _gen_lock(rng)
         got = check.parse_lock(text)
@@ -1846,5 +1873,3 @@ def test_the_lock_parser_round_trips_generated_locks():
             assert (entry.name, entry.version, entry.extras, entry.hashes) == (name, version, extras, hashes), draw
             assert (str(entry.marker) if entry.marker else None) == (str(Marker(marker)) if marker else None), draw
             assert str(Requirement(entry.requirement)) == str(Requirement(req)), draw
-    if draws <= 200:
-        assert time.monotonic() - started < 10.0

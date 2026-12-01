@@ -3694,7 +3694,7 @@
     "calc_done": "VAF 已使用 LibreOffice 计算没有已保存结果的公式；极少数情况下 Excel 可能显示不同的值。",
     "calc_partial": "VAF 已使用 LibreOffice 计算没有已保存结果的公式；极少数情况下 Excel 可能显示不同的值。部分公式仍为空：它们引用了其他工作簿或数据透视表，或者读取、获取或运行 VAF 不计算的内容。",
     "calc_failed": "没有已保存结果的公式显示为空。{reason}",
-    "calcRequestFailed": "计算未能完成。表格显示的是文件中保存的值。",
+    "calcRequestFailed": "计算未能完成。工作表显示的是文件中保存的值。",
     "calcView_unavailable": "此处没有设置计算程序。运行 VAF 的人可以安装 LibreOffice，或启动 VAF 的 Docker 服务。在 Excel 或 LibreOffice 中打开文件时会显示这些值。",
     "calcView_no_container": "VAF 使用 Docker 中的 LibreOffice 进行计算，但其镜像尚未就绪。运行 VAF 的人可以启动 VAF 的 Docker 服务。在 Excel 或 LibreOffice 中打开文件时会显示这些值。",
     "calcView_no_soffice": "VAF 使用此电脑上的 LibreOffice 进行计算，但未安装 LibreOffice。运行 VAF 的人可以安装它。在 Excel 或 LibreOffice 中打开文件时会显示这些值。",

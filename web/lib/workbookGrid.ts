@@ -416,18 +416,24 @@ export function fillBox(box: { h: number; w: number }, lastRow: number, colHeade
  *  `fill` (the grid's measured box) adds default-sized empty rows and columns while a whole
  *  one still fits its height and width, under the same rule as `edit` (rows only on the
  *  sheet's last page, columns only when every used column is on the page), at most
- *  `FILL_ROWS_MAX` rows and within the same caps; with a box the fixed minimum of
- *  `MIN_GRID_ROWS` and `MIN_GRID_COLS` is not drawn. Without `fill` nothing changes. */
+ *  `FILL_ROWS_MAX` rows and within the same caps; with a box (a measured zero included)
+ *  the fixed minimum of `MIN_GRID_ROWS` and `MIN_GRID_COLS` is not drawn. Without `fill`
+ *  nothing changes. */
 export function layoutWindow(window: SheetWindow, carry?: FrozenCarry | null, styles: CellStyle[] = [],
                              sticky: { rowsPx?: number; colsPx?: number } = {}, edit: EditPadding = {},
                              fill: GridFill = {}): GridLayout {
     const firstCol = window.first_col;
-    const fillHeight = Math.max(0, Number(fill.heightPx) || 0);
-    const fillWidth = Math.max(0, Number(fill.widthPx) || 0);
+    // A box that was measured, a zero included (a grid under 40 px high has no room for one
+    // more row), is not an omitted one.
+    const measured = (px: unknown) => px !== undefined && px !== null && Number.isFinite(Number(px));
+    const hasFillHeight = measured(fill.heightPx);
+    const hasFillWidth = measured(fill.widthPx);
+    const fillHeight = hasFillHeight ? Math.max(0, Number(fill.heightPx)) : 0;
+    const fillWidth = hasFillWidth ? Math.max(0, Number(fill.widthPx)) : 0;
     // A measured box decides how much empty grid shows: the fixed minimum would overflow a
-    // short box and leave a scrollbar on a sheet that fits.
-    let lastCol = Math.max(window.last_col, firstCol + (fillWidth > 0 ? 1 : MIN_GRID_COLS) - 1);
-    let lastRow = Math.max(window.last_row, window.first_row + (fillHeight > 0 ? 1 : MIN_GRID_ROWS) - 1);
+    // short box and leave a scrollbar on a sheet that fits. It is drawn only without a box.
+    let lastCol = Math.max(window.last_col, firstCol + (hasFillWidth ? 1 : MIN_GRID_COLS) - 1);
+    let lastRow = Math.max(window.last_row, window.first_row + (hasFillHeight ? 1 : MIN_GRID_ROWS) - 1);
     const editRows = Math.max(0, Math.floor(Number(edit.editRows) || 0));
     const editCols = Math.max(0, Math.floor(Number(edit.editCols) || 0));
     if (editRows > 0 && window.last_row >= window.max_row) {

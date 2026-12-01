@@ -408,9 +408,10 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
     const [selected, setSelected] = useState<Selected>(null);
     const [expanded, setExpanded] = useState(false);
     const gateRef = useRef(latestGate());
-    // Whether a page is on screen, for the words of a failed calculating request.
+    // Whether a page is on screen, for the words of a failed calculating request: set where
+    // an answer is stored (a model, once there, is only ever replaced), so it never depends
+    // on whether that answer has rendered yet.
     const shownRef = useRef(false);
-    shownRef.current = !!model;
     // Try again after a busy calculation asks `on` at once, not `cached` first.
     const calcFirst = useRef<CalcMode>('cached');
     const onUnavailableRef = useRef(onUnavailable);
@@ -479,6 +480,7 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                 if (next.sheet && next.sheet.first_row === 1) carries.current.set(next.sheet.index, frozenCarry(next.sheet, next.styles || []));
                 setPageRows(Number(res.headers.get('X-VAF-Page-Rows')) || 0);
                 setModel(next);
+                shownRef.current = true;
                 // The reset belongs to this answer: only its first layout selects the first
                 // cell, never a layout of the old page rebuilt for a new size meanwhile.
                 if (resetSelection.current) resetFor.current = next;

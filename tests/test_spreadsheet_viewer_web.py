@@ -236,8 +236,8 @@ _FUZZ_LAYOUT = r"""((draws, seed) => {
     const rowIdx = l.rows.map(r => r.index), colIdx = l.cols.map(c => c.index);
     // The fill adds rows only on the sheet's last page and columns only when every used
     // column is on it, within the caps.
-    const baseRow = fill.heightPx ? w.last_row : Math.max(w.last_row, first_row + 39);
-    const baseCol = fill.widthPx ? nc : Math.max(nc, 12);
+    const baseRow = fill.heightPx !== undefined ? w.last_row : Math.max(w.last_row, first_row + 39);
+    const baseCol = fill.widthPx !== undefined ? nc : Math.max(nc, 12);
     const extraRows = rowIdx.filter(r => r > baseRow).length, extraCols = colIdx.filter(c => c > baseCol).length;
     if (extraRows > 0 && (!fill.heightPx || w.last_row < w.max_row)) bad.push(['fill rows off the rule', i]);
     if (extraCols > 0 && (!fill.widthPx || w.max_col > w.last_col)) bad.push(['fill cols off the rule', i]);
@@ -1208,4 +1208,20 @@ def test_a_failed_calculating_request_says_so():
     assert got == ["calcRequestFailed", "calcRequestFailed", "forbidden", "notFound", "readerBusy", "error"]
     src = _src(VIEWER)
     assert "const failed = failureKey(code, res.status, calculate, shownRef.current);" in src
+    # The page counts as on screen from the moment its answer is stored, not from a render.
+    assert re.search(r"setModel\(next\);\s+shownRef\.current = true;", src)
+    assert "shownRef.current = !!model" not in src
     assert "return { ok: false, status: 0, body: null, headers: { get: () => null } };" in src
+
+
+def test_a_measured_zero_box_is_not_an_omitted_one():
+    """A grid box too short for one more row measures a fill of zero: the sheet keeps its own
+    rows and columns and gets no fixed minimum (40 rows, 12 columns), which would overflow
+    the box; an omitted fill still draws the minimum. MUTATION: treat a zero box as
+    omitted - red."""
+    one = _window(last_row=1, last_col=1, max_row=1, max_col=1)
+    zero = _js("(l => [l.rows.length, l.cols.length])(x.layoutWindow(d, null, [], {}, {}, x.fillBox({h: 20, w: 30}, 1, 20)))", one)
+    assert _js("x.fillBox({h: 20, w: 30}, 1, 20)") == {"heightPx": 0, "widthPx": 0}
+    assert zero == [1, 1]
+    assert _js("(l => [l.rows.length, l.cols.length])(x.layoutWindow(d, null, [], {}, {}, {}))", one) == [40, 12]
+    assert _js("(l => [l.rows.length, l.cols.length])(x.layoutWindow(d, null, [], {}, {}, {heightPx: 0, widthPx: 0}))", one) == [1, 1]

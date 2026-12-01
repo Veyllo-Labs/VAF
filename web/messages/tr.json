@@ -3694,7 +3694,7 @@
     "calc_done": "VAF, kayıtlı sonucu olmayan formülleri LibreOffice ile hesapladı; Excel nadiren farklı değerler gösterebilir.",
     "calc_partial": "VAF, kayıtlı sonucu olmayan formülleri LibreOffice ile hesapladı; Excel nadiren farklı değerler gösterebilir. Bazıları boş kalıyor: başka bir çalışma kitabına veya pivot tabloya başvuruyorlar ya da VAF'ın hesaplamadığı bir şeyi okuyor, getiriyor veya çalıştırıyorlar.",
     "calc_failed": "Kayıtlı sonucu olmayan formüller boş görünüyor. {reason}",
-    "calcRequestFailed": "Hesaplama tamamlanamadı. Tabloda dosyadaki değerler gösteriliyor.",
+    "calcRequestFailed": "Hesaplama tamamlanamadı. Sayfada dosyadaki değerler gösteriliyor.",
     "calcView_unavailable": "Burada kurulu bir hesaplama programı yok. VAF'ı çalıştıran kişi LibreOffice'i kurabilir ya da VAF'ın Docker hizmetlerini başlatabilir. Excel veya LibreOffice, dosya açıldığında değerleri gösterir.",
     "calcView_no_container": "VAF, Docker'daki LibreOffice ile hesaplıyor ve imajı henüz yok. VAF'ı çalıştıran kişi VAF'ın Docker hizmetlerini başlatabilir. Excel veya LibreOffice, dosya açıldığında değerleri gösterir.",
     "calcView_no_soffice": "VAF, bu bilgisayardaki LibreOffice ile hesaplıyor ve LibreOffice kurulu değil. VAF'ı çalıştıran kişi onu kurabilir. Excel veya LibreOffice, dosya açıldığında değerleri gösterir.",

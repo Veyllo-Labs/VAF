@@ -4,9 +4,15 @@
 """Two oracles that measure the test runner instead of the code under test, kept from growing.
 
 1. A WALL-CLOCK GATE UNDER 5 S: an ``assert`` that compares a difference of
-   ``time.monotonic``, ``perf_counter``, ``time.time`` or an ``_ns`` form (directly, or
-   through a name assigned from one in the same function) with a numeric literal below
-   5 s, in either direction. A loaded or slower runner moves wall time by integer factors:
+   ``time.monotonic``, ``perf_counter``, ``time.time`` or an ``_ns`` form with a numeric
+   literal below 5 s, in either direction. The difference is seen directly, through a
+   name assigned from one in the same function (``took = t1 - t0``), with a STAMP on one
+   side (a name assigned from a clock reading in the same function, ``before =
+   time.time()`` or ``later = time.time() + 601``), and inside a call around it
+   (``abs(x - (before + 600)) <= 2``, ``round(..., 1)``): a Windows runner measured 2.85 s
+   between a stamp and the card it bounded, and the two app-link expiry asserts of that
+   spelling (the only two the extended scan found) now bound the card by its own clock
+   reading instead. A loaded or slower runner moves wall time by integer factors:
    a lock parse that takes 0.17 s here took 1.07 s on a CI runner and failed its 1.0 s
    gate, and four earlier commits fixed the same class one test at a time. A COST is
    pinned by its growth instead: a short and a long run in one process, timed by process
@@ -23,8 +29,9 @@
    and on an entry above what the scan finds (lower it: the baseline only shrinks).
    Keyed by the function's name, so a rename shows as one new and one stale entry.
    Named boundary: a time measured by a helper and returned (``out, took = _timed()``),
-   a bound that is not a literal, and a difference of two names each assigned from a
-   clock are not seen; the scan follows the shape of the expression, not values.
+   a bound that is not a literal, a stamp taken in another function or a fixture, and
+   ``datetime`` clocks (measured: no assert in tests/ bounds a ``total_seconds()`` by a
+   literal) are not seen; the scan follows the shape of the expression, not values.
 
 2. A PROCESS-WIDE DESCRIPTOR COUNT: ``os.listdir`` or ``os.scandir`` of ``/proc/self/fd``
    or ``/dev/fd``, or psutil's ``num_fds()``. The count belongs to every thread and
@@ -74,13 +81,47 @@ def _clock_kind(node):
     return None
 
 
-def _clock_subtraction(node):
-    """'s' or 'ns' when ``node`` is a subtraction one of whose sides calls a wall clock."""
+def _clock_subtraction(node, stamps=None):
+    """'s' or 'ns' when ``node`` is a subtraction one of whose sides calls a wall clock or
+    names a stamp (a name assigned from a clock, ``stamps`` maps it to its kind)."""
     if not (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Sub)):
         return None
     for side in (node.left, node.right):
         for sub in ast.walk(side):
             kind = _clock_kind(sub)
+            if kind:
+                return kind
+            if stamps and isinstance(sub, ast.Name) and sub.id in stamps:
+                return stamps[sub.id]
+    return None
+
+
+def _clock_in(node):
+    """'s' or 'ns' when a wall clock is called anywhere in ``node``."""
+    for sub in ast.walk(node):
+        kind = _clock_kind(sub)
+        if kind:
+            return kind
+    return None
+
+
+def _assigned_names(node):
+    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+    return [t.id for t in targets if isinstance(t, ast.Name)]
+
+
+def _compared_clock(term, stamps, elapsed):
+    """The kind of a compared term that is a wall-clock difference: a subtraction with a
+    clock or a stamp on one side, a name assigned from one, or a call one of whose
+    positional arguments is such a subtraction (``abs(...)``, ``round(..., 1)``)."""
+    kind = _clock_subtraction(term, stamps)
+    if kind:
+        return kind
+    if isinstance(term, ast.Name):
+        return elapsed.get(term.id)
+    if isinstance(term, ast.Call):
+        for arg in term.args:
+            kind = _clock_subtraction(arg, stamps)
             if kind:
                 return kind
     return None
@@ -115,15 +156,22 @@ def wall_gates(source):
         if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         own = list(_own_nodes(func))
+        assigns = [node for node in own
+                   if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None]
+        # Stamps first (``before = time.time()``, ``later = time.time() + 601``): a clock
+        # reading kept in a name, not itself a difference.
+        stamps = {}
+        for node in assigns:
+            kind = _clock_in(node.value)
+            if kind and not _clock_subtraction(node.value):
+                for name in _assigned_names(node):
+                    stamps[name] = kind
         elapsed = {}
-        for node in own:
-            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
-                kind = _clock_subtraction(node.value)
-                if kind:
-                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                    for t in targets:
-                        if isinstance(t, ast.Name):
-                            elapsed[t.id] = kind
+        for node in assigns:
+            kind = _clock_subtraction(node.value, stamps)
+            if kind:
+                for name in _assigned_names(node):
+                    elapsed[name] = kind
         for node in own:
             if not isinstance(node, ast.Assert):
                 continue
@@ -136,8 +184,7 @@ def wall_gates(source):
                 hit = False
                 for a, b in zip(terms, terms[1:]):
                     for clock, bound in ((a, b), (b, a)):
-                        kind = _clock_subtraction(clock) or (
-                            elapsed.get(clock.id) if isinstance(clock, ast.Name) else None)
+                        kind = _compared_clock(clock, stamps, elapsed)
                         seconds = _seconds(bound, kind) if kind else None
                         if seconds is not None and seconds < _LIMIT_S:
                             hit = True
@@ -307,6 +354,13 @@ _FLAGGED = {
              "    assert time.monotonic() - t < 1\n",
     "nested": "def test_a():\n    def inner():\n        t = time.monotonic()\n"
               "        assert time.monotonic() - t < 1\n    inner()\n",
+    "abs stamp": "def test_a():\n    before = time.time()\n    x = make()\n"
+                 "    assert abs(x - (before + 600)) <= 2\n",
+    "stamp difference": "def test_a():\n    t0 = monotonic()\n    work()\n"
+                        "    t1 = monotonic()\n    assert t1 - t0 < 1\n",
+    "stamp elapsed": "def test_a():\n    t0 = monotonic()\n    t1 = monotonic()\n"
+                     "    took = t1 - t0\n    assert took < 1\n",
+    "wrapped": "def test_a(t):\n    assert round(time.monotonic() - t, 1) < 1\n",
 }
 _NOT_FLAGGED = {
     "process time": "def test_a():\n    t = time.process_time()\n"
@@ -319,18 +373,30 @@ _NOT_FLAGGED = {
     "bound by a name": "def test_a():\n    t = time.monotonic()\n"
                        "    assert time.monotonic() - t < LIMIT\n",
     "equality": "def test_a():\n    t = time.monotonic()\n    assert time.monotonic() - t != 0\n",
+    "stamp bracket": "def test_a():\n    before = time.time()\n    created = make()\n"
+                     "    after = time.time()\n    assert before <= created <= after\n",
+    "abs of process time": "def test_a():\n    t = time.process_time()\n"
+                           "    assert abs(time.process_time() - t) < 1\n",
+    "abs at five seconds": "def test_a():\n    before = time.time()\n    x = make()\n"
+                           "    assert abs(x - before) < 5\n",
+    "stamp equality": "def test_a():\n    before = time.time()\n    x = make()\n"
+                      "    assert x - before == approx(600)\n",
 }
 
 
 @pytest.mark.parametrize("label", sorted(_FLAGGED))
 def test_wall_clock_spellings_are_found(label):
     """MUTATION: drop the flipped branch - red (flipped); drop the named-elapsed branch -
-    red (named elapsed); read _ns bounds as seconds - red (ns)."""
+    red (named elapsed); read _ns bounds as seconds - red (ns); drop the stamps - red (abs
+    stamp, stamp difference, stamp elapsed); drop the look through a call - red (abs
+    stamp, wrapped)."""
     assert sum(wall_gates(_FLAGGED[label]).values()) == 1, label
 
 
 @pytest.mark.parametrize("label", sorted(_NOT_FLAGGED))
 def test_wall_clock_lookalikes_are_not_found(label):
+    """MUTATION: count process_time as a clock - red (abs of process time, process time);
+    count a 5 s bound - red (abs at five seconds, five seconds)."""
     assert sum(wall_gates(_NOT_FLAGGED[label]).values()) == 0, label
 
 

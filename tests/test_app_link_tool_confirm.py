@@ -271,6 +271,12 @@ def test_front_office_turn_cannot_reach_channel_tools():
 # ── a person's message from the app: the card (AC 4) ──────────────────────────────────────
 
 def test_person_turn_sends_one_whole_card(world, monkeypatch):
+    """One whole card to the asking device only. Its expiry is pinned by the card's own
+    clock reading, never by elapsed wall time: the frame's ``exp`` is the entry's, the gate's
+    duration after its ``created``, which lies between the test's two clock reads (named
+    boundary: a system clock stepped back between them).
+    MUTATION: DEVICE_GATE_SECONDS 301 - red; the frame's exp from ``created`` - red; a
+    ``created`` stamped before the call - red (the bracket)."""
     agent = world.make()
     runs = _host_bash(agent, monkeypatch)
     client, row = _device()
@@ -286,12 +292,16 @@ def test_person_turn_sends_one_whole_card(world, monkeypatch):
     client.pump()
     other.pump()
     stranger.pump()
+    after = time.time()
     frames = client.of("confirm")
     assert len(frames) == 1, client.frames
     frame = frames[0]
     assert list(frame) == ["t", "id", "ask", "kind", "tool", "what", "exp"]
     assert frame["kind"] == "tool" and frame["tool"] == "host_bash" and frame["ask"] == reply
-    assert abs(frame["exp"] - (before + confirmations.DEVICE_GATE_SECONDS)) <= 2
+    assert frame["id"] == card.id and frame["exp"] == int(card.exp)
+    assert card.exp - card.created == pytest.approx(confirmations.DEVICE_GATE_SECONDS,
+                                                    abs=1e-3)
+    assert before <= card.created <= after
     assert f"command: {command}" in frame["what"].split("\n"), "the command was cut"
     assert frame["what"].split("\n")[0] == agent_origin.confirm_headline("host_bash", "en") \
         or frame["what"].split("\n")[0] == agent_origin.confirm_headline("host_bash", "de")

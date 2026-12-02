@@ -369,14 +369,26 @@ def test_one_card_per_ask(agent_world, monkeypatch):
 # ── the card on the phone ─────────────────────────────────────────────────────────────────
 
 def test_the_asker_gets_one_card(app_link_home):
+    """The card's expiry is pinned by the card's own clock reading, never by how long the
+    runner took to get there (a Windows runner measured 2.85 s between the test's stamp and
+    the card): the frame carries the entry's ``exp``, ten minutes after its ``created``,
+    which lies between the test's two clock reads. Named boundary: the bracket fails only if
+    the system clock is stepped back between those two reads.
+    MUTATION: CONFIRM_SECONDS 601 - red; the frame's exp from ``created`` - red; a
+    ``created`` stamped before the request was parked - red (the bracket)."""
     w = _two_devices()
     client, row, other = w.client, w.row, w.other_client
     before = time.time()
     _ask_parked(client, row, action=_parked())
     other.pump()
     card = _card(client)
+    after = time.time()
     assert card["ask"] == A1 and card["kind"] == "automation"
-    assert abs(card["exp"] - (before + 600)) <= 2
+    pending = confirmations.card(card["id"])
+    assert pending is not None
+    assert card["exp"] == int(pending.exp)
+    assert pending.exp - pending.created == pytest.approx(600, abs=1e-3)
+    assert before <= pending.created <= after
     lines = card["what"].split("\n")
     assert lines[0] == "VAF soll eine Automation anlegen" and lines[1] == ""
     assert "prompt: Erinnere mich an Wasser" in lines and "schedule: 0 8 * * *" in lines

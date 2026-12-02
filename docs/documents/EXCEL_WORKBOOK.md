@@ -2068,7 +2068,7 @@ group is ended after a clean exit: with `os.waitid` where Python has it, otherwi
 before 3.13 on macOS, the installer's default there) by reading the child's state through
 psutil, which tells a zombie from a running process without reaping it. The child's
 identity (its id and its start time, through psutil) is taken right after it starts, while
-the id surely names it, and the group is signalled only while the id still names that same
+the id names it, and the group is signalled only while the id still names that same
 process (`Process.is_running`; a zombie of it still counts), on both waits. That matters
 for an embedding program that ignores SIGCHLD: the system reaps LibreOffice there and can
 give its id to the program's own next child, which `os.waitid` then reports as if it were

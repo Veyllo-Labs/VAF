@@ -291,9 +291,10 @@ locally, in the time the suite already takes:
                   background of the axis's shell, which reports the folder's use after it,
                   in a process group of its own (job control): an INT to the shell reaches
                   that group as INT, so pytest tears down and its children go too, a TERM
-                  or HUP as TERM, and the shell exits with pytest's own code. A shell that
-                  turns job control off without a terminal (dash) sends the command alone a
-                  TERM instead. Measured
+                  or HUP as TERM, and the shell exits with pytest's own code. The shell is
+                  bash, named explicitly: dash, Ubuntu's sh, turns job control off without
+                  a terminal, and pytest would start with INT ignored; without bash the
+                  axis says it is not available. Measured
                   when this was added,
                   over the touched files (11 files, the workbook, attachment, folder-pin
                   and lock tests): 1 failed, 824 passed, 8 skipped; that one and the one
@@ -1055,10 +1056,12 @@ def _venv_launcher(directory, real):
 # (`set -m`): it leads a process group of its own and keeps SIGINT (a background job of a
 # shell without job control starts with SIGINT ignored). An INT to the script reaches that
 # group as INT, so pytest tears down after a KeyboardInterrupt and the children it started
-# go too; a TERM or HUP reaches it as TERM. A shell that turns job control off without a
-# terminal (dash) has no such group: the command alone then gets TERM. A wait the signal
-# interrupted is waited again, so the command's own exit code comes out. Every value is an
-# argument, never part of the script's text.
+# go too; a TERM or HUP reaches it as TERM. The script runs under bash, which keeps job
+# control without a terminal; dash (Ubuntu's sh) turns `set -m` off there, so the command
+# would start with SIGINT ignored. Without bash the axis is not available. Should the group
+# still be missing, the command alone gets TERM. A wait the signal interrupted is waited
+# again, so the command's own exit code comes out. Every value is an argument, never part
+# of the script's text.
 _CASELESS_SCRIPT = r"""
 dir=$1; uid=$2; gid=$3; size=$4; shift 4
 mount -t tmpfs -o "casefold=utf8-12.1.0,size=$size" tmpfs "$dir" || exit 97
@@ -1140,8 +1143,10 @@ def _expanded_args(args, cwd=None, _chain=()) -> list:
 
 
 def _caseless_command(mount) -> list:
-    """The argv prefix that runs a command with ``<mount>/t`` a case-insensitive folder."""
-    return ["unshare", "-rm", "sh", "-c", _CASELESS_SCRIPT, "sh", str(mount),
+    """The argv prefix that runs a command with ``<mount>/t`` a case-insensitive folder; the
+    script runs under bash, never ``sh`` (see `_CASELESS_SCRIPT`: job control)."""
+    bash = shutil.which("bash") or "bash"
+    return ["unshare", "-rm", bash, "-c", _CASELESS_SCRIPT, "bash", str(mount),
             str(os.getuid()), str(os.getgid()), _CASELESS_SIZE]
 
 
@@ -1155,6 +1160,9 @@ def _caseless_temp(directory):
         return None, None, "real host, not simulated"
     if not shutil.which("unshare") or not shutil.which("chattr"):
         return None, None, "not available here (no unshare or chattr)"
+    if not shutil.which("bash"):
+        return None, None, ("not available here (no bash: the axis needs job control without "
+                            "a terminal, which dash turns off)")
     mount = Path(directory) / "caseless"
     mount.mkdir(exist_ok=True)
     try:

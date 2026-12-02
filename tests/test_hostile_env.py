@@ -1493,3 +1493,41 @@ def test_an_interrupt_to_the_caseless_axis_tears_the_run_down(tmp_path):
                 os.kill(kid, signal.SIGKILL)
             except OSError:
                 pass
+
+
+def test_the_caseless_axis_runs_under_bash_and_needs_it(monkeypatch, tmp_path):
+    """The axis's script runs under bash, never ``sh``: dash, Ubuntu's sh, turns job
+    control off without a terminal. Without bash the axis is not available. MUTATION: run
+    the script with ``sh`` - red; drop the bash check - red."""
+    module = _module()
+    argv = module._caseless_command(tmp_path / "mount")
+    assert os.path.basename(argv[2]) == "bash" and argv[3] == "-c", argv[:4]
+    real_which = module.shutil.which
+    monkeypatch.setattr(module.sys, "platform", "linux")
+    monkeypatch.setattr(module.shutil, "which",
+                        lambda name, *a, **k: None if name == "bash" else
+                        (real_which(name, *a, **k) or f"/usr/bin/{name}"))
+    prefix, folder, why = module._caseless_temp(tmp_path)
+    assert (prefix, folder) == (None, None)
+    assert why.startswith("not available here (no bash"), why
+
+
+# Whether the command runs in a process group other than its caller's (under hostile_env's
+# venv launcher the interpreter is the launcher's child, so it need not lead that group),
+# and whether it started with SIGINT not ignored.
+_JOB_PROBE = ("import os, signal, sys\n"
+              "print(os.getpgrp() != int(sys.argv[1]), "
+              "signal.getsignal(signal.SIGINT) is signal.default_int_handler)\n")
+
+
+def test_job_control_is_on_inside_the_caseless_axis(tmp_path):
+    """Inside the axis the command runs in a process group of its own, not its caller's,
+    and starts with SIGINT not ignored (Python installs its handler only then), which is
+    what an INT to the axis needs to reach pytest's teardown. MUTATION: ``set +m`` after
+    ``set -m``, as dash leaves it without a terminal - red."""
+    module = _module()
+    prefix, _folder = _caseless_or_skip(module, tmp_path)
+    out = subprocess.run(prefix + [sys.executable, "-I", "-c", _JOB_PROBE, str(os.getpgrp())],
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.split() == ["True", "True"], out.stdout + out.stderr[-2000:]

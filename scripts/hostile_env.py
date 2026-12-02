@@ -1047,7 +1047,8 @@ def _venv_launcher(directory, real):
     return launcher, None
 
 
-# The caseless-temp axis, run as ``sh -c _CASELESS_SCRIPT sh <mount> <uid> <gid> <argv...>``
+# The caseless-temp axis, run as ``bash -c _CASELESS_SCRIPT bash <mount> <uid> <gid> <size>
+# <argv...>``
 # inside ``unshare -rm`` (root of a user namespace with its own mounts): a tmpfs that folds
 # case (Linux 6.13 or later), a folder in it marked case-insensitive, a check that it really
 # answers to another spelling, then the command in a nested user namespace that maps this

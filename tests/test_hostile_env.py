@@ -1495,13 +1495,24 @@ def test_an_interrupt_to_the_caseless_axis_tears_the_run_down(tmp_path):
                 pass
 
 
-def test_the_caseless_axis_runs_under_bash_and_needs_it(monkeypatch, tmp_path):
+@pytest.mark.parametrize("host", ["here", "windows"])
+def test_the_caseless_axis_runs_under_bash_and_needs_it(monkeypatch, tmp_path, host):
     """The axis's script runs under bash, never ``sh``: dash, Ubuntu's sh, turns job
-    control off without a terminal. Without bash the axis is not available. MUTATION: run
-    the script with ``sh`` - red; drop the bash check - red."""
+    control off without a terminal. Without bash the axis is not available. The command
+    line is built with stand-ins for the ids, so the test runs on every host; the
+    ``windows`` case removes ``os.getuid`` and ``os.getgid``, which Windows lacks (the
+    platform name is left alone: set process-wide, it would send ``shutil.which`` into its
+    Windows-only branch). MUTATION: run the script with ``sh`` - red; drop the bash check
+    - red; build the command line with the real ids - red (the ``windows`` case)."""
     module = _module()
+    if host == "windows":
+        monkeypatch.delattr(module.os, "getuid", raising=False)
+        monkeypatch.delattr(module.os, "getgid", raising=False)
+    monkeypatch.setattr(module.os, "getuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(module.os, "getgid", lambda: 1000, raising=False)
     argv = module._caseless_command(tmp_path / "mount")
-    assert os.path.basename(argv[2]) == "bash" and argv[3] == "-c", argv[:4]
+    shell = os.path.splitext(os.path.basename(argv[2]))[0].lower()
+    assert shell == "bash" and argv[3] == "-c", argv[:4]
     real_which = module.shutil.which
     monkeypatch.setattr(module.sys, "platform", "linux")
     monkeypatch.setattr(module.shutil, "which",

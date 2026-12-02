@@ -155,9 +155,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - **The web interface's development tools use cross-spawn 7.1.2.** Version 7.0.6, which
   the code checker ESLint pulls in, could let a crafted argument break out of its quotes on
   Windows when it started a batch file through `cmd.exe` (GHSA-ghv9-86vm-4v8m, rated
-  critical). VAF never runs ESLint and the built interface does not contain it, so a
-  running VAF was not exposed. Source installs still had the old version in
-  `web/node_modules`, and `vaf update` replaces it. The pip package never contained it.
+  critical). The built web interface does not contain the package, so a running VAF web
+  interface was not exposed, and the pip package never contained it. If you installed VAF
+  from source, `vaf update` replaces the old copy in `web/node_modules`; otherwise there is
+  nothing to do. The coding agent's lint tool loads its own ESLint when it is used and is
+  not changed by this entry; a freshly fetched copy already gets the fixed cross-spawn.
 
 ## [0.1.0a37] - 2026-11-23
 

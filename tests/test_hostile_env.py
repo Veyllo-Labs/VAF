@@ -1369,9 +1369,21 @@ def test_argfiles_nest_to_any_depth_and_a_cycle_is_refused(monkeypatch, capsys, 
     assert "names itself" in capsys.readouterr().out
 
 
-def _argparse_reads(argfile):
-    """Whether argparse itself, as pytest configures it (``fromfile_prefix_chars="@"``),
-    reads ``argfile`` under the current error handler: the oracle of the argfile tests."""
+def _argparse_reads(argfile, version=None):
+    """Whether pytest could read ``argfile`` under the current error handler: the oracle of
+    the argfile tests. From Python 3.12 on that is argparse itself, as pytest configures it
+    (``fromfile_prefix_chars="@"``), which decodes with the file-system encoding and its
+    handler. Before 3.12 argparse opened the file with the locale encoding and strict
+    errors, and the script keeps 3.12's reading there (`_read_argfile`, deliberate), so the
+    oracle is that reading itself. ``version`` stands in for ``sys.version_info``."""
+    if (version or sys.version_info) < (3, 12):
+        try:
+            with open(argfile, encoding=sys.getfilesystemencoding(),
+                      errors=sys.getfilesystemencodeerrors()) as fh:
+                fh.read()
+        except UnicodeDecodeError:
+            return False
+        return True
     import argparse
     parser = argparse.ArgumentParser(fromfile_prefix_chars="@")
     parser.add_argument("paths", nargs="*")
@@ -1383,36 +1395,51 @@ def _argparse_reads(argfile):
     return True
 
 
+def _strict_utf8_open(path, *args, **kwargs):
+    """argparse 3.10 and 3.11's ``open(path)`` on a UTF-8 locale: strict UTF-8."""
+    return open(path, encoding="utf-8", errors="strict")
+
+
+@pytest.mark.parametrize("argparse_of", ["this python", "3.11"])
 @pytest.mark.parametrize("handler", ["host", "surrogatepass", "strict"])
 def test_an_undecodable_argfile_is_read_as_argparse_reads_it(monkeypatch, capsys, tmp_path,
-                                                             handler):
-    """argparse decodes an argfile with the file-system encoding and its error handler, and
-    the script does what argparse does under each: where argparse reads a line that is not
-    valid there (POSIX, surrogateescape), its --basetemp is refused and its other lines
-    reach pytest unchanged; where argparse raises (Windows, surrogatepass; or strict), the
-    run is refused with exit 2 and a message naming the argfile, never a traceback.
+                                                             handler, argparse_of):
+    """argparse of Python 3.12 and later decodes an argfile with the file-system encoding and
+    its error handler, and the script does what it does under each: where it reads a line
+    that is not valid there (POSIX, surrogateescape), its --basetemp is refused and its
+    other lines reach pytest unchanged; where it raises (Windows, surrogatepass; or strict),
+    the run is refused with exit 2 and a message naming the argfile, never a traceback.
 
     The non-host handlers are the simulated Windows branch: the handler is read at call
     time by argparse and the script alike, so a test that assumed Linux's handler (the
     undecodable line is read) failed here under surrogatepass the way it failed on the
-    Windows runner.
+    Windows runner. ``3.11`` emulates the argparse of Python 3.10 and 3.11 (``open(path)``,
+    strict UTF-8): the script keeps 3.12's reading there, so the oracle is that reading and
+    the outcome is the same as on 3.12.
     MUTATION: decode strictly and pass the file through when that fails - red (host);
     hardcode errors="surrogateescape" - red (surrogatepass, strict); let the
-    UnicodeDecodeError escape main() - red (surrogatepass, strict)."""
+    UnicodeDecodeError escape main() - red (surrogatepass, strict); drop the version gate
+    of the oracle - red (host, 3.11)."""
     module = _module()
+    version = None
+    if argparse_of == "3.11":
+        import argparse
+        monkeypatch.setattr(argparse, "open", _strict_utf8_open, raising=False)
+        version = (3, 11)
     if handler != "host":
         monkeypatch.setattr(sys, "getfilesystemencodeerrors", lambda: handler)
     argfile = tmp_path / "odd.args"
     argfile.write_bytes(b"tests/test_\xff.py\n--basetemp=/elsewhere\n")
-    reads = _argparse_reads(argfile)
+    reads = _argparse_reads(argfile, version)
     if handler == "host" and sys.platform.startswith("linux"):
-        assert reads, "Linux's handler is surrogateescape: argparse reads the line"
+        assert reads, "Linux's handler is surrogateescape: the line is read"
     code, ran = _argfile_main(module, monkeypatch, [f"@{argfile}"])
     out = capsys.readouterr().out
     assert code == 2 and ran == []
     if not reads:
         assert f"the argfile @{argfile} is not valid" in out, out
-        assert "cannot read it either" in out and "Traceback" not in out, out
+        assert "cannot read it either" in out and "save it as" in out, out
+        assert "Traceback" not in out, out
         return
     assert "--basetemp is set by the caseless temp axis" in out, out
     argfile.write_bytes(b"tests/test_\xff.py\n")
@@ -1420,6 +1447,21 @@ def test_an_undecodable_argfile_is_read_as_argparse_reads_it(monkeypatch, capsys
     assert code == 0
     assert os.fsencode(ran[-1][-1]) == b"tests/test_\xff.py"
     capsys.readouterr()
+
+
+def test_the_undecodable_argfile_message_fits_a_terminal(monkeypatch, capsys, tmp_path):
+    """The refusal is split into lines of at most 80 columns besides the argfile's own path,
+    and says what to do. MUTATION: print it on one line - red."""
+    module = _module()
+    monkeypatch.setattr(sys, "getfilesystemencodeerrors", lambda: "strict")
+    argfile = tmp_path / "odd.args"
+    argfile.write_bytes(b"tests/test_\xff.py\n")
+    code, _ran = _argfile_main(module, monkeypatch, [f"@{argfile}"])
+    out = capsys.readouterr().out
+    assert code == 2
+    lines = out.replace(f"@{argfile}", "@F").splitlines()
+    assert len(lines) == 3 and all(len(line) <= 80 for line in lines), lines
+    assert lines[-1].strip().startswith("save it as"), lines
 
 
 def test_the_caseless_axis_passes_the_commands_exit_code_on(tmp_path):

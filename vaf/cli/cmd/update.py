@@ -177,7 +177,8 @@ def _install_web_deps(root: Path, prev_sha: str = "", force: bool = False) -> No
     """Update frontend npm deps after a checkout. Without this, the lazy `npm run build` on the
     next start would build against stale node_modules and the Web UI could break. Runs
     `npm install` only when web/package.json|package-lock.json changed (or node_modules is
-    missing, or force on rollback). Non-fatal: a failure warns but does not roll back."""
+    missing, or force: on rollback, and after converting a ZIP install, which has no previous
+    commit to diff against). Non-fatal: a failure warns but does not roll back."""
     web = root / "web"
     if not (web / "package.json").exists():
         return
@@ -460,7 +461,8 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
             "stop the VAF service",
             *checkout_steps,
             f"pip install -e .  +  pip install -r {update_check.requirements_file(root).name}",
-            "npm install in web/ (only if frontend deps changed)",
+            ("npm ci in web/ (always: no previous commit to compare the lockfile with)"
+             if non_git else "npm ci in web/ (only if frontend deps changed)"),
             "npm ci in vaf/whatsapp_node (only if the bridge's packages differ from its lockfile)",
             "invalidate web/.next (lazy rebuild on next start)",
             "run config/state migrations",
@@ -544,7 +546,11 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
                 raise _UpdateError(f"git checkout {target} failed: {err}")
 
         _install_python_deps(root)
-        _install_web_deps(root, cur_sha)
+        # Without a previous commit there is nothing to diff the lockfile
+        # against: a converted ZIP install keeps the node_modules its ZIP came
+        # with, and "reinstall only when node_modules is missing" left those
+        # stale packages in place. No previous SHA therefore always reinstalls.
+        _install_web_deps(root, cur_sha, force=not cur_sha)
         _install_bridge_deps()
         _invalidate_web_build(root)
         _run_migrations()

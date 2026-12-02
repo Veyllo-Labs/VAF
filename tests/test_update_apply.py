@@ -400,3 +400,55 @@ def test_the_dry_run_lists_the_bridge_dependency_step(patched, monkeypatch):
         upd._apply(dry_run=True, assume_yes=True, target_tag=None)
     assert ("  - npm ci in vaf/whatsapp_node (only if the bridge's packages differ from its lockfile)"
             in msgs)
+
+
+def _web_tree(root):
+    """A checkout with web/ manifests and an existing node_modules, as a ZIP install has it."""
+    web = root / "web"
+    (web / "node_modules").mkdir(parents=True)
+    (web / "package.json").write_text("{}", encoding="utf-8")
+    (web / "package-lock.json").write_text("{}", encoding="utf-8")
+    return web
+
+
+def _record_npm(monkeypatch, root):
+    """Point the update at ``root`` with npm present, and record every npm call."""
+    from vaf.core import node_runtime
+    monkeypatch.setattr(upd, "_repo_root", lambda: root)
+    monkeypatch.setattr(node_runtime, "find", lambda name: "npm")
+    monkeypatch.setattr(node_runtime, "child_env", lambda tool, base=None: {})
+    calls = []
+    inner = upd.subprocess.run
+
+    def run(cmd, **kw):
+        if cmd and cmd[0] == "npm":
+            calls.append(list(cmd))
+        return inner(cmd, **kw)
+
+    monkeypatch.setattr(upd.subprocess, "run", run)
+    return calls
+
+
+def test_a_converted_zip_install_reinstalls_the_web_packages(patched, monkeypatch, tmp_path):
+    """A ZIP install converted to a git checkout has no previous commit, so there is no
+    lockfile diff to decide by, and its node_modules exist: the old rule (reinstall only
+    when node_modules is missing) kept the ZIP's packages, a vulnerable one included,
+    while the update reported success.
+    MUTATION: the call back to `_install_web_deps(root, cur_sha)` - red."""
+    _web_tree(tmp_path)
+    npm = _record_npm(monkeypatch, tmp_path)
+    monkeypatch.setattr(upd, "is_git_repo", lambda p: False)
+    upd._apply(dry_run=False, assume_yes=True, target_tag=None)
+    assert ["npm", "ci"] in npm
+    assert _result(patched)["outcome"] == "succeeded"
+
+
+def test_a_git_update_with_an_unchanged_lockfile_does_not_reinstall(patched, monkeypatch, tmp_path):
+    """The counterpart: with a previous commit and no lockfile change, node_modules stay.
+    MUTATION: force the web install on every update - red."""
+    _web_tree(tmp_path)
+    npm = _record_npm(monkeypatch, tmp_path)
+    upd._apply(dry_run=False, assume_yes=True, target_tag=None)
+    assert npm == []
+    assert ["diff", "--name-only", "abcdef1234567890", "HEAD",
+            "--", "web/package.json", "web/package-lock.json"] in patched.git.calls

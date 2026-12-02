@@ -149,6 +149,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   a font size with nothing selected (the change now shows, and a later save sends what you
   see), and saving an HTML file no longer keeps the colour marking of passages you marked
   for the agent.
+- After converting a ZIP install into a git checkout, `vaf update` now reinstalls the web
+  interface's packages. It used to keep the packages the ZIP came with whenever
+  `web/node_modules` existed, and still reported a successful update.
 
 ### Security
 
@@ -158,8 +161,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   critical). The built web interface does not contain the package, so a running VAF web
   interface was not exposed, and the pip package never contained it. If you installed VAF
   from source, `vaf update` replaces the old copy in `web/node_modules`; otherwise there is
-  nothing to do. The coding agent's lint tool loads its own ESLint when it is used and is
-  not changed by this entry; a freshly fetched copy already gets the fixed cross-spawn.
+  nothing to do. The coding agent's lint tool fetches its own ESLint on use and is not
+  affected by this change.
 
 ## [0.1.0a37] - 2026-11-23
 

@@ -285,10 +285,15 @@ locally, in the time the suite already takes:
                   stops with a message when it does not, since a run on a case-sensitive
                   folder would claim what it did not test; for the same reason a
                   --basetemp of the caller's is refused while the axis is on, on the
-                  command line or in an @argfile. pytest runs in the background of the
-                  axis's shell, which reports the folder's use after it: a TERM, INT or
-                  HUP to the shell reaches pytest as TERM (its INT is ignored in a
-                  background job), and the shell exits with pytest's own code. Measured
+                  command line or in an @argfile; argfiles are expanded once (nested to
+                  any depth, a cycle refused, decoded as argparse decodes them) and pytest
+                  gets that expansion, so a pipe is not read twice. pytest runs in the
+                  background of the axis's shell, which reports the folder's use after it,
+                  in a process group of its own (job control): an INT to the shell reaches
+                  that group as INT, so pytest tears down and its children go too, a TERM
+                  or HUP as TERM, and the shell exits with pytest's own code. A shell that
+                  turns job control off without a terminal (dash) sends the command alone a
+                  TERM instead. Measured
                   when this was added,
                   over the touched files (11 files, the workbook, attachment, folder-pin
                   and lock tests): 1 failed, 824 passed, 8 skipped; that one and the one
@@ -1046,10 +1051,14 @@ def _venv_launcher(directory, real):
 # case (Linux 6.13 or later), a folder in it marked case-insensitive, a check that it really
 # answers to another spelling, then the command in a nested user namespace that maps this
 # account's ids back, so files keep their owner, and the folder's use once it ended. The
-# command runs in the background so the use can be reported after it; a TERM, INT or HUP to
-# the script is passed on to it as TERM (a background job of a non-interactive shell starts
-# with SIGINT ignored, so Python would not see an INT), and the wait goes on until it ended,
-# so its exit code comes out. Every value is an argument, never part of the script's text.
+# command runs in the background so the use can be reported after it, with job control on
+# (`set -m`): it leads a process group of its own and keeps SIGINT (a background job of a
+# shell without job control starts with SIGINT ignored). An INT to the script reaches that
+# group as INT, so pytest tears down after a KeyboardInterrupt and the children it started
+# go too; a TERM or HUP reaches it as TERM. A shell that turns job control off without a
+# terminal (dash) has no such group: the command alone then gets TERM. A wait the signal
+# interrupted is waited again, so the command's own exit code comes out. Every value is an
+# argument, never part of the script's text.
 _CASELESS_SCRIPT = r"""
 dir=$1; uid=$2; gid=$3; size=$4; shift 4
 mount -t tmpfs -o "casefold=utf8-12.1.0,size=$size" tmpfs "$dir" || exit 97
@@ -1060,13 +1069,26 @@ if [ ! "$dir/t/casecheck" -ef "$dir/t/CASECHECK" ]; then
     exit 98
 fi
 rmdir "$dir/t/CASECHECK" || exit 97
+set -m
 unshare --map-user="$uid" --map-group="$gid" "$@" <&0 &
 pid=$!
-trap 'kill -TERM "$pid" 2>/dev/null' TERM INT HUP
+trap 'interrupted=1; kill -INT -- -"$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null' INT
+trap 'interrupted=1; kill -TERM -- -"$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null' TERM HUP
+code=
 while :; do
+    interrupted=0
     wait "$pid"
-    code=$?
-    kill -0 "$pid" 2>/dev/null || break
+    status=$?
+    if [ "$interrupted" = 1 ] && [ "$status" -gt 128 ]; then
+        code=$status
+        continue
+    fi
+    # 127 after an interrupted wait: the shell had collected the command meanwhile, and
+    # the status the interrupted wait saw is its own.
+    if [ "$status" != 127 ] || [ -z "$code" ]; then
+        code=$status
+    fi
+    break
 done
 echo "caseless temp: $(df -k --output=used "$dir" | tail -n 1) KiB of $size in use after the run" >&2
 exit $code
@@ -1079,23 +1101,41 @@ _CASELESS_SIZE = "8g"
 _CASELESS_NOT_FOLDED = 98
 
 
-def _expanded_args(args, cwd=None, depth: int = 0) -> list:
+class ArgfileCycle(ValueError):
+    """An ``@file`` argument that names itself, directly or through other files."""
+
+
+def _read_argfile(path) -> list:
+    """An argfile's lines, decoded as argparse decodes them (the file-system encoding with
+    its error handler, so undecodable bytes survive as surrogates)."""
+    with open(path, encoding=sys.getfilesystemencoding(),
+              errors=sys.getfilesystemencodeerrors()) as fh:
+        return fh.read().splitlines()
+
+
+def _expanded_args(args, cwd=None, _chain=()) -> list:
     """`args` as pytest reads them: an ``@file`` argument stands for the file's lines, one
     argument per line (argparse's ``fromfile_prefix_chars``, which pytest sets), read
-    relative to `cwd` (the checkout, where pytest runs), nested files included. A file that
-    cannot be read stays as it is; pytest reports it."""
+    relative to `cwd` (the checkout, where pytest runs), nested files included to any
+    depth. Each file is read once, and main() hands pytest this expansion, never the
+    ``@file`` again: a pipe or ``/dev/stdin`` cannot be read twice. A file that names itself
+    raises `ArgfileCycle` (argparse would recurse until it fails); one that cannot be opened
+    stays as it is, and pytest reports it."""
     out = []
     for arg in args:
-        if arg.startswith("@") and depth < 10:
-            try:
-                path = Path(cwd or ROOT) / arg[1:]
-                lines = path.read_text(encoding="utf-8").splitlines()
-            except (OSError, UnicodeDecodeError):
-                out.append(arg)
-                continue
-            out.extend(_expanded_args(lines, cwd, depth + 1))
-        else:
+        if not arg.startswith("@"):
             out.append(arg)
+            continue
+        path = Path(cwd or ROOT) / arg[1:]
+        key = os.path.realpath(path)
+        if key in _chain:
+            raise ArgfileCycle(arg)
+        try:
+            lines = _read_argfile(path)
+        except OSError:
+            out.append(arg)
+            continue
+        out.extend(_expanded_args(lines, cwd, _chain + (key,)))
     return out
 
 
@@ -1170,6 +1210,12 @@ def _crlf_checkout_files() -> list:
 
 def main() -> int:
     args = sys.argv[1:] or ["tests/", "--ignore=tests/test_gpu_inference.py", "-q"]
+    try:
+        args = _expanded_args(args)
+    except ArgfileCycle as cycle:
+        print(f"hostile_env: the argfile {cycle} names itself; pytest would never finish "
+              "reading it")
+        return 2
 
     with tempfile.TemporaryDirectory(prefix="vaf-hostile-") as tmp:
         real_home = Path(tmp) / "home-real"
@@ -1217,7 +1263,7 @@ def main() -> int:
         caseless, caseless_tmp, caseless_off = _caseless_temp(tmp)
         pytest_options = []
         if caseless is not None and any(arg == "--basetemp" or arg.startswith("--basetemp=")
-                                        for arg in _expanded_args(args)):
+                                        for arg in args):
             # A basetemp of the caller's would lie outside the folder that ignores case, and
             # the run would claim what it did not test.
             print("hostile_env: --basetemp is set by the caseless temp axis; leave it out")

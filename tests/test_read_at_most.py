@@ -152,15 +152,31 @@ def _bounded_reads(source: str, helper_home: bool = False) -> list:
     return found
 
 
+def _offenders(sources) -> list:
+    """``file:line`` of every bounded read in ``(relative path, text)`` pairs, the named
+    exceptions left to their count. The text filter only skips files that cannot hold any
+    ``read``, ``read1`` or ``pread`` call."""
+    wrong = []
+    for rel, text in sources:
+        if "read" in text and rel not in _EXCEPTIONS:
+            wrong += [f"{rel}:{line}" for line in _bounded_reads(text, rel == _HELPER_HOME)]
+    return wrong
+
+
+def test_the_scan_sees_a_file_whose_only_bounded_read_is_read1_or_pread():
+    """A file without any ``.read(`` still holds ``read1`` or ``pread``. MUTATION: filter
+    files on ``.read(`` - red."""
+    assert _offenders([("vaf/x.py", "data = os.pread(fd, limit + 1, 0)\n"),
+                       ("vaf/y.py", "data = fh.read1(limit + 1)\n")]) == ["vaf/x.py:1",
+                                                                         "vaf/y.py:1"]
+
+
 def test_no_read_of_a_bound_plus_one_in_vaf():
     """MUTATION: put ``fh.read(max_bytes + 1)`` back in workbook_recalc.run_soffice - red;
     drop the exception - red; a second such read in mail_routes.py - red."""
-    wrong = []
-    for path in sorted((_ROOT / "vaf").rglob("*.py")):
-        rel = path.relative_to(_ROOT).as_posix()
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if ".read(" in text and rel not in _EXCEPTIONS:
-            wrong += [f"{rel}:{line}" for line in _bounded_reads(text, rel == _HELPER_HOME)]
+    wrong = _offenders(
+        (path.relative_to(_ROOT).as_posix(), path.read_text(encoding="utf-8", errors="replace"))
+        for path in sorted((_ROOT / "vaf").rglob("*.py")))
     assert wrong == [], ("read with office_package.read_at_most(fh, limit): read(limit + 1) "
                          "allocates the whole limit first", wrong)
     for rel, allowed in _EXCEPTIONS.items():

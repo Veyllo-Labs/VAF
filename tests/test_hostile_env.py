@@ -1316,7 +1316,74 @@ def test_a_basetemp_inside_an_argfile_is_refused_too(monkeypatch, capsys, tmp_pa
     assert ran == []
     monkeypatch.setattr(sys, "argv", ["hostile_env.py", f"@{selects}"])
     assert module.main() == 0
-    assert ran[-1][-1] == f"@{selects}"
+    assert ran[-1][-3:] == ["tests/test_example.py", "-k", "fast"]
+    capsys.readouterr()
+
+
+def _argfile_main(module, monkeypatch, argv):
+    """main() with `argv` and the axis on, subprocess.run faked: (its code, the commands)."""
+    ran = []
+    monkeypatch.setattr(module, "_crlf_checkout_files", lambda: [])
+    monkeypatch.setattr(module, "_venv_launcher", _no_launcher)
+    monkeypatch.setattr(module, "_caseless_temp",
+                        lambda directory: (["unshare-stand-in"], Path(directory) / "t", None))
+    monkeypatch.setattr(module.subprocess, "run",
+                        lambda command, cwd, env: (ran.append(command),
+                                                   SimpleNamespace(returncode=0))[1])
+    monkeypatch.setattr(sys, "argv", ["hostile_env.py", *argv])
+    return module.main(), ran
+
+
+def test_an_argfile_is_read_once_and_pytest_gets_its_lines(monkeypatch, capsys, tmp_path):
+    """A pipe or /dev/stdin cannot be read twice: the check and pytest share one reading,
+    and pytest gets the lines, never the @file again. MUTATION: hand pytest the original
+    arguments - red."""
+    module = _module()
+    argfile = tmp_path / "selects.args"
+    argfile.write_text("tests/test_example.py\n-k\nfast\n", encoding="utf-8")
+    reads = []
+    real = module._read_argfile
+    monkeypatch.setattr(module, "_read_argfile", lambda path: (reads.append(path), real(path))[1])
+    code, ran = _argfile_main(module, monkeypatch, [f"@{argfile}"])
+    assert code == 0 and len(reads) == 1
+    assert ran[-1][-3:] == ["tests/test_example.py", "-k", "fast"]
+    assert not any(arg.startswith("@") for arg in ran[-1])
+    capsys.readouterr()
+
+
+def test_argfiles_nest_to_any_depth_and_a_cycle_is_refused(monkeypatch, capsys, tmp_path):
+    """Twelve nested argfiles are all read, so a --basetemp in the last is refused; a file
+    that names itself again is refused with a message instead of reading forever.
+    MUTATION: stop expanding after ten levels - red; drop the cycle check - red."""
+    module = _module()
+    files = [tmp_path / f"a{i}.args" for i in range(12)]
+    for here, nxt in zip(files, files[1:]):
+        here.write_text(f"@{nxt}\n", encoding="utf-8")
+    files[-1].write_text("--basetemp=/elsewhere\n", encoding="utf-8")
+    code, ran = _argfile_main(module, monkeypatch, [f"@{files[0]}"])
+    assert code == 2 and ran == []
+    assert "--basetemp is set by the caseless temp axis" in capsys.readouterr().out
+    files[-1].write_text(f"@{files[0]}\n", encoding="utf-8")
+    code, ran = _argfile_main(module, monkeypatch, [f"@{files[0]}"])
+    assert code == 2 and ran == []
+    assert "names itself" in capsys.readouterr().out
+
+
+def test_an_undecodable_argfile_is_read_as_argparse_reads_it(monkeypatch, capsys, tmp_path):
+    """argparse decodes an argfile with the file-system encoding and its error handler, so
+    a line that is not valid there still counts: its --basetemp is refused, and its other
+    lines reach pytest unchanged. MUTATION: decode strictly and pass the file through when
+    that fails - red."""
+    module = _module()
+    argfile = tmp_path / "odd.args"
+    argfile.write_bytes(b"tests/test_\xff.py\n--basetemp=/elsewhere\n")
+    code, ran = _argfile_main(module, monkeypatch, [f"@{argfile}"])
+    assert code == 2 and ran == []
+    capsys.readouterr()
+    argfile.write_bytes(b"tests/test_\xff.py\n")
+    code, ran = _argfile_main(module, monkeypatch, [f"@{argfile}"])
+    assert code == 0
+    assert os.fsencode(ran[-1][-1]) == b"tests/test_\xff.py"
     capsys.readouterr()
 
 
@@ -1332,9 +1399,13 @@ def test_the_caseless_axis_passes_the_commands_exit_code_on(tmp_path):
 
 
 # Ends with its own code on TERM, so the axis's exit code shows whether it waited for the
-# command's real end after passing the signal on.
+# command's real end after passing the signal on. A repeat of the signal is ignored: under
+# hostile_env's venv launcher a group's signal reaches the interpreter twice.
 _TERM_SLEEPER = ("import os, signal, sys, time\n"
-                 "signal.signal(signal.SIGTERM, lambda *a: sys.exit(3))\n"
+                 "def end(*a):\n"
+                 "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                 "    sys.exit(3)\n"
+                 "signal.signal(signal.SIGTERM, end)\n"
                  "print(os.getpid(), flush=True)\n"
                  "time.sleep(60)\n")
 
@@ -1375,5 +1446,50 @@ def test_ending_the_caseless_axis_ends_the_run_inside(tmp_path):
         if inner is not None:
             try:
                 os.kill(inner, signal.SIGKILL)
+            except OSError:
+                pass
+
+
+# Starts a child of its own, then sleeps; an INT is its teardown (exit 4), a repeat of it
+# ignored (under hostile_env's venv launcher a group's signal arrives twice).
+_INT_SLEEPER = ("import signal, subprocess, sys, time\n"
+                "def end(*a):\n"
+                "    signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+                "    sys.exit(4)\n"
+                "signal.signal(signal.SIGINT, end)\n"
+                "kid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                "print(kid.pid, flush=True)\n"
+                "time.sleep(60)\n")
+
+
+def test_an_interrupt_to_the_caseless_axis_tears_the_run_down(tmp_path):
+    """Ctrl-C reaches the axis's shell: the command (pytest) gets an INT of its own, where
+    pytest tears down after its KeyboardInterrupt (here: its INT handler), and the children
+    it started go with its process group; the axis exits with the command's code.
+    MUTATION: drop ``set -m`` - red (the command's child is left running); pass the INT on
+    as TERM - red (no teardown)."""
+    import signal
+    module = _module()
+    prefix, _folder = _caseless_or_skip(module, tmp_path)
+    runner = subprocess.Popen(prefix + [sys.executable, "-I", "-c", _INT_SLEEPER],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    kid = None
+    try:
+        # Printed after its INT handler is in place: from here an INT is its teardown.
+        kid = int(runner.stdout.readline())
+        runner.send_signal(signal.SIGINT)
+        runner.wait(timeout=20)
+        end = time.monotonic() + 10
+        while _pid_alive(kid) and time.monotonic() < end:
+            time.sleep(0.05)
+        assert not _pid_alive(kid), "the command's child outlived the interrupt"
+        assert runner.returncode == 4, runner.stderr.read()[-2000:]
+    finally:
+        if runner.poll() is None:
+            runner.kill()
+            runner.wait(5)
+        if kid is not None:
+            try:
+                os.kill(kid, signal.SIGKILL)
             except OSError:
                 pass

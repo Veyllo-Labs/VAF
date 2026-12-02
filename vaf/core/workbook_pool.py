@@ -62,7 +62,10 @@ The limits, per platform (`_guard`):
 
 The watchdog runs on every platform: it reads the worker's resident size every 20 ms and
 ends it past its size at ready plus the cap (measured overshoot at 3 GB/s: 9 to 61 MB). On
-Linux and Windows it is the backstop, on macOS the guard. The cap is memory a load may add
+Linux and Windows it is the backstop, on macOS the guard. Its poll waits on a timer the
+kernel does not defer (`_watch_pause`): with a plain sleep the macOS CI runner measured 122
+to 124 ms between samples, and Linux with a 100 ms timer slack 120.0 ms and a 126 MB
+overshoot, against 20.1 ms with the request. The cap is memory a load may add
 above the worker's ready state, the package bytes included. A request (a load, a model, a
 batch of rows) may take the timeout; a stream worker has four times the timeout of CPU in
 all, and ends itself after a timeout without a request.
@@ -133,8 +136,17 @@ WORKBOOK_MAX_WAITING = 12
 WORKBOOK_MAX_WAITING_PER_KEY = 3
 WORKBOOK_WAIT_S = 15.0
 # The watchdog's poll: at 3 GB/s a worker overshot its threshold by 9 to 61 MB at 20 ms, by
-# 51 to 155 MB at 50 ms.
+# 51 to 155 MB at 50 ms. It waits on a timer the kernel does not defer (`_watch_pause`): a
+# deferred one was measured at 120 ms between samples (the macOS runner 122 to 124 ms;
+# Linux with a 100 ms timer slack 120.0 ms, overshoot 126 MB), against 20.1 ms with it.
 WATCH_INTERVAL_S = 0.02
+# Darwin <sys/event.h>, for the watch's timer: NOTE_USECONDS (data is microseconds) and
+# NOTE_CRITICAL (no leeway; without it the leeway follows the thread's class). FreeBSD's
+# kqueue gives these bits other meanings, so they are used on "darwin" only.
+_NOTE_USECONDS = 0x2
+_NOTE_CRITICAL = 0x20
+# Linux <linux/prctl.h>: the calling thread's timer slack in ns (0 means the default).
+_PR_SET_TIMERSLACK = 29
 # A whole sheet at the stream cap is about 31 s of CPU here, served over many requests.
 STREAM_CPU_FACTOR = 4
 # How the memory limit is held; None chooses by platform. The tests force a branch.
@@ -246,6 +258,75 @@ def _log(message: str) -> None:
 
 
 # ---- the worker process ----------------------------------------------------------------------
+
+_inexact_timer_logged = False
+
+
+def _nothing() -> None:
+    return None
+
+
+def _watch_pause(platform: str):
+    """The watch's wait as ``(pause, close)``: ``pause(seconds)`` waits on a timer the kernel
+    does not defer, and ``close()`` frees what it holds. Called in the watch thread itself,
+    because both requests belong to the calling thread (Linux) or to the timer (macOS); the
+    thread that creates a worker keeps its own timer.
+
+    A plain ``time.sleep`` is a timer the kernel may let fire late, to batch it with other
+    timers. On macOS the leeway follows the thread's scheduling class, and XNU's published
+    source caps a background-class timer's deferral at 100 ms; the macOS CI runner measured
+    122 to 124 ms between the watch's samples (20 ms plus about 100), with an overshoot of
+    74 to 133 MB over a 64 MB cap. Linux's per-thread timer slack is the same mechanism:
+    with a 100 ms slack the watch measured 120.0 ms and overshot by 126 MB, and 20.1 ms with
+    the request below. So:
+
+    - ``linux*``: the thread's own timer slack is set to 1 ns (``PR_SET_TIMERSLACK``; 0
+      would mean the default again); the pause is ``time.sleep``.
+    - ``darwin`` exactly: a one-shot kqueue timer with ``NOTE_CRITICAL | NOTE_USECONDS``
+      (the ``kqueue(2)`` manual: "the system makes a best effort to fire this timer as
+      scheduled"). The wait's own timeout is only a backstop; a failed wait sleeps instead.
+    - everything else: ``time.sleep``. Windows' sleep already waits on a high-resolution
+      timer, and the forced watchdog test holds its cadence on the Windows runner.
+
+    A request that fails (no ``ctypes``, ``prctl`` refused by a seccomp profile, no
+    ``kqueue``) falls back to ``time.sleep`` and is logged once per process; the watch
+    always starts. The macOS half is reasoned from the platform's source and proven by the
+    macOS CI job (the forced watchdog test), not measured on a Mac here.
+
+    NAMED BOUNDARY: private, because this is the only guard that samples on a sub-second
+    cadence to enforce a limit (the other ``memory_info()`` readers in vaf/ are logs and
+    coarse checks). A second such guard moves this into a shared module."""
+    global _inexact_timer_logged
+    try:
+        if platform.startswith("linux"):
+            import ctypes
+            libc = ctypes.CDLL(None, use_errno=True)
+            if libc.prctl(_PR_SET_TIMERSLACK, ctypes.c_ulong(1), ctypes.c_ulong(0),
+                          ctypes.c_ulong(0), ctypes.c_ulong(0)) != 0:
+                raise OSError(ctypes.get_errno(), "prctl(PR_SET_TIMERSLACK) was refused")
+            return time.sleep, _nothing
+        if platform == "darwin":
+            import select
+            queue = select.kqueue()
+
+            def pause(seconds: float) -> None:
+                timer = select.kevent(1, select.KQ_FILTER_TIMER,
+                                      select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                                      fflags=_NOTE_CRITICAL | _NOTE_USECONDS,
+                                      data=max(1, round(seconds * 1e6)))
+                try:
+                    queue.control([timer], 1, seconds + 1.0)
+                except OSError:
+                    time.sleep(seconds)
+
+            return pause, queue.close
+    except Exception as e:
+        if not _inexact_timer_logged:
+            _inexact_timer_logged = True
+            _log(f"the workbook watch could not ask for an exact timer here ({e}); its "
+                 "samples follow the system's timer")
+    return time.sleep, _nothing
+
 
 def _guard() -> str:
     if _GUARD is not None:
@@ -436,7 +517,11 @@ class _Worker:
     # -- the watch ---------------------------------------------------------------------------
 
     def _watch(self) -> None:
+        close = None
         try:
+            # Asked for here, in the watch thread: the timer request is this thread's, never
+            # the creating thread's.
+            pause, close = _watch_pause(sys.platform)
             while self.proc.poll() is None:
                 if self._deadline_passed():
                     self.kill("time")
@@ -450,8 +535,13 @@ class _Worker:
                     if rss > self.threshold:
                         self.kill_rss = rss
                         self.kill("memory")
-                time.sleep(WATCH_INTERVAL_S)
+                pause(WATCH_INTERVAL_S)
         finally:
+            if close is not None:
+                try:
+                    close()
+                except Exception:
+                    pass
             self._exited.set()
             for callback in self._take_exit_callbacks():
                 try:

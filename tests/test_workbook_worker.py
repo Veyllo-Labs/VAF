@@ -24,6 +24,7 @@ import threading
 import time
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1336,6 +1337,78 @@ def test_upload_preview_converts_off_the_loop(tmp_path, monkeypatch):
 
 # ---- AC 9: the platform branches -------------------------------------------------------------
 
+_WATCH_THREAD = "workbook-worker-watch"
+
+
+def _record_samples(monkeypatch) -> list:
+    """Every psutil reading of a resident size while installed, as (time after, pid, rss,
+    seconds the read took, the reading thread's name): the handshake reads once on the
+    opener's thread, the watch on its own."""
+    import psutil
+    samples = []
+    real = psutil.Process.memory_info
+
+    def recorded(self):
+        start = time.monotonic()
+        info = real(self)
+        done = time.monotonic()
+        samples.append((done, self.pid, info.rss, done - start,
+                        threading.current_thread().name))
+        return info
+
+    monkeypatch.setattr(psutil.Process, "memory_info", recorded)
+    return samples
+
+
+def _darwin_background():
+    """The raw ``getpriority(PRIO_DARWIN_PROCESS, 0)``: whether this process runs in the
+    background class, which widens a timer's leeway. Reported, never asserted."""
+    try:
+        return os.getpriority(4, 0)
+    except Exception:
+        return None
+
+
+def _bomb_under_the_watchdog(monkeypatch, path, samples):
+    """``path`` opened under the forced watchdog with a 64 MB cap and refused for memory:
+    (the worker, its samples, the watch thread's samples)."""
+    _cap(monkeypatch, 64)
+    monkeypatch.setattr(workbook_pool, "_GUARD", "watchdog")
+    workers = _Workers(monkeypatch)
+    with pytest.raises(OfficeFileUnreadable) as refused:
+        vaf.open_workbook(path, mode="read")
+    assert _MEMORY_TEXT.fullmatch(str(refused.value)), str(refused.value)
+    worker = workers.started[0]
+    pid = worker._watched.pid
+    mine = [s for s in samples if s[1] == pid]
+    return worker, mine, [s for s in mine if s[4] == _WATCH_THREAD]
+
+
+def _watch_verdict(worker, mine, watch) -> dict:
+    """What the watch decided, asserted from its samples; returns what was seen. ``mine`` is
+    every sample of the worker (the handshake's included), ``watch`` the watch thread's:
+    only those make its cadence."""
+    import statistics
+    gaps = [b[0] - a[0] for a, b in zip(watch, watch[1:])]
+    steps = [b[2] - a[2] for a, b in zip(watch, watch[1:])]
+    seen = {"overshoot_mb": (worker.kill_rss - worker.threshold) >> 20,
+            "samples": len(mine), "watch_samples": len(watch),
+            "median_gap_ms": round(statistics.median(gaps) * 1000, 1) if gaps else None,
+            "largest_gap_ms": round(max(gaps) * 1000, 1) if gaps else None,
+            "largest_step_mb": max(steps) >> 20 if steps else None,
+            "largest_read_ms": round(max(s[3] for s in mine) * 1000, 2) if mine else None}
+    if sys.platform == "darwin":
+        seen["darwin_bg"] = _darwin_background()
+    assert worker.killed == "memory", seen
+    assert len(mine) >= 2 and mine[-1][2] == worker.kill_rss, seen
+    assert all(s[2] <= worker.threshold for s in mine[:-1]), seen
+    assert workbook_pool.WATCH_INTERVAL_S <= 0.02, seen
+    # Two gaps at least: one gap is a phase, not a cadence.
+    assert len(watch) >= 3, seen
+    assert statistics.median(gaps) <= 0.1, seen
+    return seen
+
+
 @pytest.mark.parametrize("bomb", ["content_types", "foreign_rows"])
 def test_watchdog_branch_kills_over_threshold(monkeypatch, bombs, bomb):
     """The watchdog, forced on Linux and real on macOS: no data limit in the worker, only
@@ -1343,55 +1416,220 @@ def test_watchdog_branch_kills_over_threshold(monkeypatch, bombs, bomb):
     at the first sample past its size at ready plus the cap. Every sample is recorded (a
     wrapper of psutil's reading), so on every platform the test asserts what the watch
     itself decides: ended for memory, at the first sample over the threshold, with a median
-    gap between samples of at most 100 ms (five polls of 20 ms; a literal, so a slower poll
-    cannot move its own bound).
+    gap between the watch thread's samples of at most 100 ms (five polls of 20 ms; a
+    literal, so a slower poll cannot move its own bound).
+
+    The gaps come from the watch thread's samples only: the handshake's reading of the same
+    process, on the opener's thread, is not a poll and made the first gap an arbitrary
+    phase (48.9 ms on the macOS runner). That filter corrects the measurement; it has no red
+    mutation on a 20 ms host, since it moves the median by at most one gap.
+
+    The macOS runner measured 122 to 124 ms between the watch's samples, with the watch
+    sleeping on a plain ``time.sleep``: a timer the kernel deferred by about 100 ms (XNU's
+    cap for a background-class timer). Linux's timer slack is the same mechanism, and with
+    a 100 ms slack this test measured 120.0 ms and a 126 MB overshoot, 20.1 ms once the
+    watch asked for a timer that is not deferred (`_watch_pause`; see
+    test_the_watch_keeps_its_cadence_when_timers_are_stretched). The failure message
+    carries the slowest read and, on macOS, the background state, so a red run says
+    whether the read or the wait took the time.
 
     The overshoot is what the worker grows between two samples, so its number belongs to
     the host. Measured on Linux: 20.1 to 20.2 ms between samples (also on one core shared
     with a busy process), up to 24 MB growth per sample, overshoot 0 to 13 MB; the bound
-    32 MB is asserted there only. The macOS runner overshot by 39 MB (``foreign_rows``) and
-    133 MB (``content_types``) over a 64 MB cap, both bombs ended and refused; whether its
-    gaps or its growth are longer is not measured yet, so the failure message carries the
-    overshoot, the gaps and the largest step for the next run to answer.
+    32 MB is asserted there only. The macOS runner overshot by 39 to 133 MB over a 64 MB
+    cap with the deferred timer, both bombs ended and refused.
     MUTATION: poll at 1 s (``WATCH_INTERVAL_S``) - red, also with the Linux-only bound
     skipped as on macOS (median gap about 1 s); end the worker only at the second
     sample over the threshold - red."""
-    import statistics
-
-    import psutil
-    samples = []
-    real = psutil.Process.memory_info
-
-    def recorded(self):
-        info = real(self)
-        samples.append((time.monotonic(), self.pid, info.rss))
-        return info
-
-    monkeypatch.setattr(psutil.Process, "memory_info", recorded)
-    _cap(monkeypatch, 64)
-    monkeypatch.setattr(workbook_pool, "_GUARD", "watchdog")
-    workers = _Workers(monkeypatch)
-    with pytest.raises(OfficeFileUnreadable) as refused:
-        vaf.open_workbook(bombs[bomb], mode="read")
-    assert _MEMORY_TEXT.fullmatch(str(refused.value)), str(refused.value)
-    worker = workers.started[0]
-    pid = worker._watched.pid
-    mine = [(at, rss) for at, who, rss in samples if who == pid]
-    gaps = [b[0] - a[0] for a, b in zip(mine, mine[1:])]
-    steps = [b[1] - a[1] for a, b in zip(mine, mine[1:])]
-    seen = {"overshoot_mb": (worker.kill_rss - worker.threshold) >> 20,
-            "samples": len(mine),
-            "median_gap_ms": round(statistics.median(gaps) * 1000, 1) if gaps else None,
-            "largest_gap_ms": round(max(gaps) * 1000, 1) if gaps else None,
-            "largest_step_mb": max(steps) >> 20 if steps else None}
-    assert worker.killed == "memory", seen
-    assert len(mine) >= 2 and mine[-1][1] == worker.kill_rss, seen
-    assert all(rss <= worker.threshold for _at, rss in mine[:-1]), seen
-    assert workbook_pool.WATCH_INTERVAL_S <= 0.02, seen
-    assert statistics.median(gaps) <= 0.1, seen
+    samples = _record_samples(monkeypatch)
+    worker, mine, watch = _bomb_under_the_watchdog(monkeypatch, bombs[bomb], samples)
+    seen = _watch_verdict(worker, mine, watch)
     if sys.platform.startswith("linux"):
         assert worker.kill_rss - worker.threshold < (32 << 20), seen
     _gone(worker)
+
+
+def test_the_watch_verdict_needs_two_gaps():
+    """One gap is a phase, not a cadence: two watch samples are refused, three pass.
+    MUTATION: drop the ``len(watch) >= 3`` check - red."""
+    worker = SimpleNamespace(killed="memory", kill_rss=300, threshold=200)
+    handshake = (0.0, 7, 100, 0.0001, "MainThread")
+
+    def at(t, rss):
+        return (t, 7, rss, 0.0001, _WATCH_THREAD)
+
+    two = [at(0.01, 150), at(0.03, 300)]
+    with pytest.raises(AssertionError):
+        _watch_verdict(worker, [handshake, *two], two)
+    three = [at(0.01, 120), at(0.03, 150), at(0.05, 300)]
+    assert _watch_verdict(worker, [handshake, *three], three)["watch_samples"] == 3
+
+
+def _timer_slack(value=None) -> int:
+    """This thread's timer slack in ns, set to ``value`` first when one is given (Linux's
+    ``PR_SET_TIMERSLACK`` 29 and ``PR_GET_TIMERSLACK`` 30)."""
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    zero = ctypes.c_ulong(0)
+    if value is not None:
+        assert libc.prctl(29, ctypes.c_ulong(value), zero, zero, zero) == 0
+    return libc.prctl(30, zero, zero, zero, zero)
+
+
+_STRETCHED_NS = 100_000_000
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"),
+                    reason="timer slack is Linux's; the macOS half is "
+                           "test_watchdog_branch_kills_over_threshold on the macOS job")
+def test_the_watch_keeps_its_cadence_when_timers_are_stretched(monkeypatch, bombs):
+    """Linux's analogue of the macOS runner's deferred timer: the opening thread's timer
+    slack at 100 ms, which the watch thread inherits when it is created. The watch asks for
+    its own exact timer, so its median gap stays within 100 ms (measured 20.1 ms; with a
+    plain sleep 120.0 ms and a 126 MB overshoot), and the opener's slack is untouched.
+    MUTATION: drop the prctl in `_watch_pause` - red (median 120 ms); ask for the timer in
+    `_Worker.__init__` instead of the watch thread - red (the opener's slack is 1 ns)."""
+    samples = _record_samples(monkeypatch)
+    old = _timer_slack()
+    try:
+        assert _timer_slack(_STRETCHED_NS) == _STRETCHED_NS
+        worker, mine, watch = _bomb_under_the_watchdog(monkeypatch, bombs["content_types"],
+                                                       samples)
+        assert _timer_slack() == _STRETCHED_NS, "the watch changed its creator's timer"
+    finally:
+        _timer_slack(old)
+    _watch_verdict(worker, mine, watch)
+    _gone(worker)
+
+
+class _FakeKqueue:
+    def __init__(self):
+        self.waits = []
+        self.closed = False
+
+    def control(self, changes, max_events, timeout=None):
+        self.waits.append((changes, max_events, timeout))
+        return []
+
+    def close(self):
+        self.closed = True
+
+
+def _fake_select(monkeypatch, *, broken=False) -> list:
+    """A kqueue on the real select module (faked on every platform): the queues it made."""
+    import select
+    made = []
+
+    def kqueue():
+        if broken:
+            raise OSError("no kqueue here")
+        made.append(_FakeKqueue())
+        return made[-1]
+
+    def kevent(ident, filter, flags, fflags=0, data=0, udata=0):
+        return {"ident": ident, "filter": filter, "flags": flags, "fflags": fflags,
+                "data": data}
+
+    for name, value in {"kqueue": kqueue, "kevent": kevent, "KQ_FILTER_TIMER": -7,
+                        "KQ_EV_ADD": 0x1, "KQ_EV_ONESHOT": 0x10}.items():
+        monkeypatch.setattr(select, name, value, raising=False)
+    return made
+
+
+def test_the_watch_pause_per_platform(monkeypatch):
+    """The timer the watch asks for, per platform (the platform is the factory's argument):
+    on macOS a one-shot kqueue timer, critical and in microseconds, never the background
+    leeway; a failed wait sleeps instead; the queue is closed when the watch ends, before
+    its exit callbacks. Everywhere else but Linux a plain sleep, with no kqueue made (not
+    on FreeBSD, whose kqueue reads these bits otherwise). A failed request sleeps and is
+    logged once per process.
+    MUTATION: drop NOTE_CRITICAL - red; NOTE_BACKGROUND (0x40) instead - red; data in ms -
+    red; no close in `_watch`'s finally - red; the kqueue branch on any platform but Linux
+    - red (win32, freebsd)."""
+    logged = []
+    monkeypatch.setattr(workbook_pool, "_log", logged.append)
+    monkeypatch.setattr(workbook_pool, "_inexact_timer_logged", False)
+    made = _fake_select(monkeypatch)
+    pause, close = workbook_pool._watch_pause("darwin")
+    (queue,) = made
+    pause(0.02)
+    ((changes, max_events, timeout),) = queue.waits
+    assert changes == [{"ident": 1, "filter": -7, "flags": 0x1 | 0x10,
+                        "fflags": 0x20 | 0x2, "data": 20000}]
+    assert max_events == 1 and math.isfinite(timeout) and timeout > 0.02
+    assert not queue.closed
+    close()
+    assert queue.closed
+
+    # A wait the queue refuses still waits, on the module's own sleep.
+    slept = []
+
+    def refused(*args):
+        raise OSError("refused")
+
+    pause, _close = workbook_pool._watch_pause("darwin")
+    made[-1].control = refused
+    monkeypatch.setattr(workbook_pool, "time", SimpleNamespace(sleep=slept.append,
+                                                               monotonic=time.monotonic))
+    pause(0.02)
+    assert slept == [0.02]
+    monkeypatch.setattr(workbook_pool, "time", time)
+
+    # The watch closes its queue when it ends, before its exit callbacks run.
+    real = workbook_pool._watch_pause
+    monkeypatch.setattr(workbook_pool, "_watch_pause", lambda platform: real("darwin"))
+    worker = workbook_pool._Worker.__new__(workbook_pool._Worker)
+    polls = iter([None, 0])
+    worker.proc = SimpleNamespace(poll=lambda: next(polls))
+    worker._lock, worker._deadline, worker.killed = threading.Lock(), None, None
+    worker._watched, worker._on_exit, worker._exited = None, [], threading.Event()
+    at_exit = []
+    count = len(made)
+    worker.on_exit(lambda: at_exit.append(made[-1].closed))
+    worker._watch()
+    assert len(made) == count + 1 and len(made[-1].waits) == 1
+    assert made[-1].closed and at_exit == [True]
+    monkeypatch.setattr(workbook_pool, "_watch_pause", real)
+
+    count = len(made)
+    for platform in ("win32", "freebsd14"):
+        pause, close = workbook_pool._watch_pause(platform)
+        assert pause is time.sleep and close() is None, platform
+    assert len(made) == count and logged == []
+
+    # A request that fails: a plain sleep, logged once.
+    _fake_select(monkeypatch, broken=True)
+    for _ in range(2):
+        pause, close = workbook_pool._watch_pause("darwin")
+        assert pause is time.sleep and close() is None
+    (line,) = logged
+    assert "could not ask for an exact timer" in line and "no kqueue here" in line
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="timer slack is Linux's")
+def test_the_linux_pause_sets_only_its_own_threads_slack():
+    """The watch thread inherits its creator's timer slack; the request sets that thread's
+    own to 1 ns and leaves the creator's as it was.
+    MUTATION: drop the prctl - red; set 0 (the default again) instead of 1 - red."""
+    old = _timer_slack()
+    seen = {}
+
+    def watch_thread():
+        seen["inherited"] = _timer_slack()
+        pause, close = workbook_pool._watch_pause("linux")
+        seen["own"] = _timer_slack()
+        seen["pause"] = pause
+        close()
+
+    try:
+        _timer_slack(_STRETCHED_NS)
+        thread = threading.Thread(target=watch_thread)
+        thread.start()
+        thread.join(10)
+        assert seen == {"inherited": _STRETCHED_NS, "own": 1, "pause": time.sleep}
+        assert _timer_slack() == _STRETCHED_NS
+    finally:
+        _timer_slack(old)
 
 
 class _Kernel32:

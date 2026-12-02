@@ -164,15 +164,26 @@ before, when the document view opened a workbook twice (its loss report and its 
 
 The watchdog runs on every platform: it reads the worker's resident size every 20 ms and
 ends it past its size at ready plus the cap. On Linux and Windows it is the backstop, on
-macOS the guard, so one code path is tested everywhere. The overshoot past the threshold
-is what the worker grows between two samples, so its size belongs to the host. Measured on
-Linux: a child allocating at 3 GB/s overshot by 9 to 61 MB at a 20 ms poll and by 51 to
+macOS the guard, so one code path is tested everywhere. Its poll waits on a timer the
+kernel does not defer (`_watch_pause` in `vaf/core/workbook_pool.py`): on macOS a one-shot
+kqueue timer with `NOTE_CRITICAL`, on Linux the watch thread's own timer slack at 1 ns,
+elsewhere a plain sleep. A plain sleep is a timer the kernel may fire late to batch it with
+others: the macOS CI runner measured 122 to 124 ms between samples with it, and an
+overshoot of 74 to 133 MB over a 64 MB cap. Linux's timer slack is the same mechanism, and
+at 100 ms it gave 120.0 ms and a 126 MB overshoot, against 20.1 ms with the request. The
+macOS half is reasoned from the platform's source; whether its cadence is back at 20 ms is
+shown by the macOS CI job, whose watchdog test asserts a median gap of at most 100 ms
+between the watch's samples. A request the system refuses (a seccomp profile without
+`prctl`, no kqueue) falls back to the plain sleep, logged once. The overshoot past the
+threshold is what the worker grows between two samples, so its size belongs to the
+host. Measured on Linux: a child allocating at 3 GB/s overshot by 9 to 61 MB at a 20 ms poll and by 51 to
 155 MB at 50 ms; the bombs of the test suite, with the data limit off, overshot by 0 to
 13 MB, with 20.1 to 20.2 ms between samples (also on one core shared with a busy process)
 and up to 24 MB of growth per sample. Measured on the macOS CI runner, where the watchdog
-is the guard: two of those bombs at a 64 MB cap overshot by 39 and 133 MB, both ended and
-refused; whether the gaps between samples or the growth are longer there is not measured
-yet (the test's failure message logs both). `RLIMIT_AS` is not used:
+is the guard, with the plain sleep: two of those bombs at a 64 MB cap overshot by 39 and
+133 MB, both ended and refused, with 122 to 124 ms between samples (the deferred timer
+above); the test's failure message logs the gaps, the growth, the slowest read and the
+process's background state. `RLIMIT_AS` is not used:
 virtual size grows 1.3 times as fast as the resident size and starts 200 MB above it, and
 glibc reserves 64 MB of address space per malloc arena. Data grows with the resident size,
 1.04 to 1.1 times, and a load over `RLIMIT_DATA` ends in a clean `MemoryError`. lxml
@@ -260,9 +271,10 @@ drawing relationships by 100,000 members took 88.6 s in a 9.2 MB file at a flat 
 - On macOS the sampled watchdog is the only memory bound: `setrlimit` on data is not
   enforced there, `RLIMIT_AS` is ruled out for the growth shape above, and the kernel's own
   memory limit is not settable by an unprivileged process. A worker can therefore pass its
-  cap by what it grows between two samples (measured on the CI runner: 39 and 133 MB over
-  a 64 MB cap, which is 4 to 13 % of the default 1,024 MB cap, since the overshoot
-  follows the growth rate and not the cap),
+  cap by what it grows between two samples (measured on the CI runner with a deferred
+  timer, 122 to 124 ms between samples: 39 and 133 MB over a 64 MB cap, which is 4 to 13 %
+  of the default 1,024 MB cap, since the overshoot follows the growth rate and not the cap;
+  the watch now asks for a timer that is not deferred, see above),
   and concurrent workers each overshoot on their own, since the admission counts the cap.
 - macOS's resident size leaves out compressed pages, so under memory pressure the watchdog
   reads low (not measured; no Mac here).

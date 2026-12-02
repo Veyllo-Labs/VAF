@@ -104,6 +104,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- **Excel's memory limit on macOS holds closer to the cap**: the check that ends a worker
+  past its memory limit ran about every 120 ms instead of every 20 ms when the system
+  deferred its timer, so a file that explodes could pass the limit by more. It now asks
+  for a timer that is not deferred.
 - **No LibreOffice process is left behind on macOS**: with Python 3.12, the
   installer's default on macOS, a LibreOffice process left behind after a document
   preview or a recalculation is now ended, as on Linux.

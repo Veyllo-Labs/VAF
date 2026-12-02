@@ -2073,8 +2073,18 @@ process (`Process.is_running`; a zombie of it still counts), on both waits. That
 for an embedding program that ignores SIGCHLD: the system reaps LibreOffice there and can
 give its id to the program's own next child, which `os.waitid` then reports as if it were
 LibreOffice (measured in a pid namespace: without the identity that child's group was
-killed on both waits; with it, on neither). NAMED BOUNDARY: the id can still change hands
-in the moment between the start and that snapshot, and between the check and the kill.
+killed on both waits; with it, on neither). The identity is asked before every look at
+the id, so the wait ends at once when the id names another process, and the child is then
+not waited for by that id either, which could reap the other process. Only psutil's
+`NoSuchProcess` counts as gone: when psutil cannot read the child at all (not
+importable, access refused), the id is trusted as before, so a timeout still ends the
+child and its group. NAMED BOUNDARIES: the id can still change hands in the moment
+between the start and the snapshot (psutil is imported before the start, so that moment is
+microseconds) and between the check and the kill; psutil's start time on Linux counts
+clock ticks of 10 ms, so a process that got the id within the tick the child started in
+reads as the child (a LibreOffice run takes seconds); without psutil and without
+`os.waitid` a clean exit's leftovers stay. A `pidfd` would make the identity exact on
+Linux; it is not used, being a second path for one platform.
 
 **At most two at once.** The workbook admission reserves the worker, not its child, and
 each child is a container of up to `workbook_worker_memory_mb` and one CPU or a local
@@ -2171,7 +2181,8 @@ LibreOffice's. A file given to `recalculate_workbook` keeps its own calculation 
 - When an embedding program ignores SIGCHLD the child is reaped by the system and counts as
   ended, and a group is signalled only while the id still names the child's snapshot; the
   id can still change hands in the moment between the child's start and the snapshot, and
-  between that check and the kill.
+  between that check and the kill, and a process that got it within the 10 ms tick the
+  child started in reads as the child on Linux.
 - On Windows outside the workbook worker LibreOffice is never started (`not_started`) when
   no kill-on-close job could be made for it; the moment between its start and the
   assignment to the job stays a named boundary.

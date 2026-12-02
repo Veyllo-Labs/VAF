@@ -510,33 +510,61 @@ def _exited_unreaped(held) -> Optional[bool]:
         return None
 
 
-def _snapshot(proc):
-    """The child's identity through psutil (its id and its start time), taken right after
-    ``Popen`` returned, while the id surely names this process's own child; None on Windows
-    (the job holds what it started) and when it is already gone or not ours. The group kill
-    asks it again before signalling (`_same`), so an id the system reaped and gave to
-    another process is never signalled by group: an embedding program that ignores SIGCHLD
-    has its children reaped by the system, and its own next child can get the id, on either
-    wait (``os.waitid`` reports any child of this process by that id)."""
-    if os.name != "posix":
-        return None
+# A snapshot that could not be taken (psutil missing, access refused): the id is trusted as
+# the child's, so a live child is still waited for by its id and its group still ended.
+_UNKNOWN = object()
+
+
+def _load_psutil():
+    """psutil, imported before the child starts (the first import takes about 10 ms, which
+    would otherwise lie between the start and the snapshot); None when it cannot be."""
     try:
         import psutil
-        held = psutil.Process(proc.pid)
-        return held if held.ppid() == os.getpid() else None
+        return psutil
     except Exception:
         return None
+
+
+def _snapshot(proc):
+    """The child's identity through psutil (its id and its start time), taken right after
+    ``Popen`` returned, while the id names this process's own child. None on Windows (the
+    job holds what it started), and when the child is already gone (``NoSuchProcess``) or
+    has another parent; `_UNKNOWN` when psutil cannot read it, so the child is then treated
+    as before any snapshot existed: waited for and its group ended by its id. The wait and
+    the group kill ask the snapshot again (`_same`): an embedding program that ignores
+    SIGCHLD has its children reaped by the system, and its own next child can get the id,
+    on either wait (``os.waitid`` reports any child of this process by that id). NAMED
+    BOUNDARIES: the id can change hands between ``Popen`` returning and this read
+    (microseconds, psutil being imported already), and psutil's start time on Linux counts
+    clock ticks of 10 ms, so a process that got the id within the tick the child started
+    in reads as the child; a LibreOffice run takes seconds. A ``pidfd`` (Linux) would make
+    the identity exact; it is not used, as it would be a second path for one platform."""
+    if os.name != "posix":
+        return None
+    psutil = _load_psutil()
+    if psutil is None:
+        return _UNKNOWN
+    try:
+        held = psutil.Process(proc.pid)
+        return held if held.ppid() == os.getpid() else None
+    except psutil.NoSuchProcess:
+        return None
+    except Exception:
+        return _UNKNOWN
 
 
 def _same(held) -> bool:
     """Whether the id in ``held`` still names that process (`Process.is_running` compares
-    the id and the start time; a zombie of it still counts)."""
+    the id and the start time; a zombie of it still counts). True for `_UNKNOWN`, and when
+    psutil cannot answer, so a child is never given up for want of a reading."""
     if held is None:
         return False
+    if held is _UNKNOWN:
+        return True
     try:
         return held.is_running()
     except Exception:
-        return False
+        return True
 
 
 def _wait_unreaped(proc, timeout_s: float, stop: Optional[threading.Event] = None,
@@ -546,18 +574,29 @@ def _wait_unreaped(proc, timeout_s: float, stop: Optional[threading.Event] = Non
     process group for the group kill after it: with ``os.waitid`` (``WNOWAIT``) where Python
     has it, otherwise (Python before 3.13 on macOS) by reading the state of ``held``, the
     child's `_snapshot`, through psutil. When the process was reaped elsewhere (SIGCHLD
-    ignored by the embedding program: ``waitid`` raises ChildProcessError; through psutil
-    the snapshot no longer names a running process, or there is none) it is marked as
-    reaped. Whether a group may be signalled is decided at the kill (`_signal`), by the
-    same snapshot. On Windows the wait reaps it; the job holds what it started."""
+    ignored by the embedding program: ``waitid`` raises ChildProcessError; the snapshot no
+    longer names that process, which is asked before every ``waitid``, since ``waitid``
+    looks up the id and would report a child that got it since; or there is no snapshot) it
+    is marked as reaped. Whether a group may be signalled is decided at the kill
+    (`_signal`), by the same snapshot. Without a reading (`_UNKNOWN`) the id is trusted:
+    ``waitid`` by the id, or, without ``waitid``, a wait that reaps the child, so a timeout
+    still ends its group but a clean exit's leftovers stay. On Windows the wait reaps it;
+    the job holds what it started."""
     end = time.monotonic() + max(0.0, timeout_s)
     posix = os.name == "posix"
     nonreaping = posix and hasattr(os, "waitid")
-    if posix and not nonreaping and held is None:
-        proc.returncode = 0
-        return True
+    reaping = not posix or (not nonreaping and held is _UNKNOWN)
     while True:
-        if nonreaping:
+        if posix and not _same(held):
+            proc.returncode = 0
+            return True
+        if reaping:
+            try:
+                proc.wait(timeout=0.02)
+                return True
+            except subprocess.TimeoutExpired:
+                pass
+        elif nonreaping:
             try:
                 if os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
                     return True
@@ -565,24 +604,18 @@ def _wait_unreaped(proc, timeout_s: float, stop: Optional[threading.Event] = Non
                 # Popen.wait's own rule for a child reaped elsewhere.
                 proc.returncode = 0
                 return True
-        elif posix:
+        else:
             state = _exited_unreaped(held)
             if state is None:
                 proc.returncode = 0
                 return True
             if state:
                 return True
-        else:
-            try:
-                proc.wait(timeout=0.02)
-                return True
-            except subprocess.TimeoutExpired:
-                pass
         if stop is not None and stop.is_set():
             return False
         if time.monotonic() >= end:
             return False
-        if posix:
+        if not reaping:
             time.sleep(0.02)
 
 
@@ -623,6 +656,10 @@ def _finish(proc, in_worker: bool, job=None, killed: bool = False, held=None) ->
         _LEFT_RUNNING[0] = True
     if killed or (os.name == "posix" and not in_worker):
         _signal(proc, in_worker, job, held)
+    if os.name == "posix" and proc.returncode is None and not _same(held):
+        # The id no longer names the child: waiting by it could reap another process that
+        # got it (a child of the embedding program), so the child counts as reaped.
+        proc.returncode = 0
     try:
         proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
@@ -683,6 +720,8 @@ def run_soffice(program: list, source: bytes, *, convert_to: str, suffix: str,
         argv = list(program) + ["-env:UserInstallation=" + profile.as_uri(), "--headless",
                                 "--norestore", "--convert-to", convert_to, "--outdir",
                                 str(result), str(given)]
+        if os.name == "posix":
+            _load_psutil()   # imported now, so the snapshot follows the start at once
         try:
             proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL, cwd=str(folder), env=child_env,
@@ -1804,6 +1843,8 @@ def _run_child(recalculator: dict, copy: bytes, budget_s: float, max_bytes: int,
     needed, job = _new_job(in_worker)
     if needed and job is None:
         return b"", "not_started"
+    if os.name == "posix":
+        _load_psutil()   # imported now, so the snapshot follows the start at once
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, env=env, close_fds=True,

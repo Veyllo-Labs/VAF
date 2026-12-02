@@ -1977,7 +1977,7 @@ def test_a_child_reaped_elsewhere_signals_no_group(monkeypatch):
 def test_without_waitid_a_child_reaped_elsewhere_signals_no_group(monkeypatch):
     """Without ``os.waitid`` a child the system reaped (SIGCHLD ignored by an embedding
     program) before its snapshot has none: it counts as reaped and no group is signalled.
-    MUTATION: drop the early answer for a child without a snapshot - red."""
+    MUTATION: read a missing snapshot as the child (`_same(None)` True) - red."""
     monkeypatch.delattr(workbook_recalc.os, "waitid", raising=False)
     proc = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
     proc.wait()
@@ -2071,14 +2071,15 @@ other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
 if other.pid != proc.pid:
     print("NOT REUSED")
     sys.exit(0)
-exited = wr._wait_unreaped(proc, 0.5, held=held)
-wr._signal(proc, False, held=held)
+exited = wr._wait_unreaped(proc, 5, held=held)
+wr._finish(proc, False, killed=not exited, held=held)
 time.sleep(0.2)
 try:
     os.kill(other.pid, 0)
-    print("OTHER ALIVE")
+    alive = "ALIVE"
 except ProcessLookupError:
-    print("OTHER KILLED")
+    alive = "KILLED"
+print(f"EXITED {exited} RC {proc.returncode} OTHER {alive}")
 other.kill()
 """
 
@@ -2101,11 +2102,13 @@ def _pid_namespace() -> list:
 def test_an_id_given_to_another_child_of_the_program_is_never_signalled(wait):
     """Real pid reuse: an embedding program that ignores SIGCHLD has LibreOffice reaped by
     the system, and its own next child, a session leader, gets the freed id before the
-    wait. The group kill asks the snapshot taken right after ``Popen`` (id and start time)
-    and leaves that group alone, with ``os.waitid`` (which reports any child of this
-    process by that id) and without it. MUTATION: signal without asking the snapshot
-    (`_same` always True) - red with waitid; that and a wait that reads the id afresh
-    instead of the snapshot - red without it (the round's earlier code killed both)."""
+    wait. The wait asks the snapshot taken right after ``Popen`` (id and start time) and
+    ends at once with the child counted as reaped (not after its timeout, as ``waitid``
+    by the id alone, which reports any child of this process by that id, would), and the
+    group kill leaves that group alone, with ``os.waitid`` and without it. MUTATION: drop
+    the snapshot check before ``waitid`` - red (the wait runs to its timeout); signal
+    without asking the snapshot (`_same` always True) - red; that and a wait that reads
+    the id afresh instead of the snapshot - red without ``waitid``."""
     prefix = _pid_namespace()
     if not prefix:
         pytest.skip("no user and pid namespace here")
@@ -2117,7 +2120,73 @@ def test_an_id_given_to_another_child_of_the_program_is_never_signalled(wait):
     assert out.returncode == 0, out.stderr[-2000:]
     if "NOT REUSED" in out.stdout:
         pytest.skip("the namespace did not hand the id on")
-    assert out.stdout.strip().splitlines()[-1] == "OTHER ALIVE", out.stdout + out.stderr[-2000:]
+    assert out.stdout.strip().splitlines()[-1] == "EXITED True RC 0 OTHER ALIVE", (
+        out.stdout + out.stderr[-2000:])
+
+
+@pytest.mark.skipif(not _POSIX, reason="process groups")
+@pytest.mark.parametrize("wait", ["waitid", "psutil"])
+def test_without_a_snapshot_a_timeout_still_ends_the_group(tmp_path, monkeypatch, wait):
+    """When psutil cannot be read (here: not importable) the snapshot is unknown, and the
+    child is treated as before snapshots existed: waited for by its id and, on its timeout,
+    ended with its whole group, never given up as gone. MUTATION: read an unknown snapshot
+    as gone (`_same` False for it) - red; turn psutil's failure into "gone" in `_snapshot`
+    - red."""
+    _without_waitid(monkeypatch, wait)
+    record = tmp_path / "record.json"
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    pdf, why = workbook_recalc.run_soffice(
+        _fake_program() + ["--fake=grandchild", f"--fake=record={record}"],
+        _single_formula(), convert_to="pdf", suffix=".docx", timeout_s=2, max_bytes=1 << 20)
+    monkeypatch.undo()
+    assert (pdf, why) == (b"", "timeout")
+    _gone_pid(json.loads(record.read_text(encoding="utf-8"))["pid"])
+    _gone_pid(int((tmp_path / "record.json.grandchild").read_text()))
+
+
+@pytest.mark.skipif(not _POSIX, reason="process groups")
+def test_a_snapshot_psutil_cannot_read_is_unknown_not_gone(monkeypatch):
+    """Only ``NoSuchProcess`` means the child is gone; any other failure of the reading
+    (here ``AccessDenied``) gives the unknown snapshot. MUTATION: catch every failure as
+    gone - red."""
+    import psutil
+
+    def refused(self, *a, **k):
+        raise psutil.AccessDenied(self.pid)
+
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                            start_new_session=True)
+    try:
+        monkeypatch.setattr(psutil.Process, "ppid", refused)
+        assert workbook_recalc._snapshot(proc) is workbook_recalc._UNKNOWN
+    finally:
+        monkeypatch.undo()
+        proc.kill()
+        proc.wait()
+
+
+@pytest.mark.skipif(not _POSIX, reason="process groups")
+def test_a_stale_snapshot_is_not_waited_for_by_its_id(monkeypatch):
+    """Once the snapshot no longer names the child (its id given to another process), the
+    end does not wait by that id, which could reap the other process: the child counts as
+    reaped at once. Simulated by psutil reading the snapshot as no longer running while the
+    real process sleeps. MUTATION: wait by the id anyway - red (no return code after 5 s)."""
+    import psutil
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],
+                            start_new_session=True)
+    held = workbook_recalc._snapshot(proc)
+    killed = []
+    try:
+        monkeypatch.setattr(psutil.Process, "is_running", lambda self: False)
+        monkeypatch.setattr(workbook_recalc.os, "killpg", lambda *a: killed.append(a),
+                            raising=False)
+        workbook_recalc._finish(proc, False, killed=True, held=held)
+        assert proc.returncode == 0 and killed == []
+    finally:
+        monkeypatch.undo()
+        proc.returncode = None
+        proc.kill()
+        proc.wait()
 
 
 @pytest.mark.skipif(not _POSIX, reason="process groups")

@@ -767,9 +767,15 @@ fetch-use==0.4.0 ; python_full_version >= '3.11' \
     --hash=sha256:9511987d4907ec6dac501e21d66946d10098f66b5d21bc2aba4189cd81ba189a \
     --hash=sha256:b7885f2907e7920373fa75dcdb00afd6e603a25a9ee2151aa2881f5465e1a2c0
     # via browser-harness
-filelock==3.29.0 \
-    --hash=sha256:69974355e960702e789734cb4871f884ea6fe50bd8404051a3530bc07809cf90 \
-    --hash=sha256:96f5f6344709aa1572bbf631c640e4ebeeb519e08da902c39a001882f30ac258
+filelock==4.1.0 ; python_full_version < '3.11' \
+    --hash=sha256:2ce9818e3e2d8f284c1a964414447ef148d42a5fd5e2a477a7118e574b293ec1 \
+    --hash=sha256:ad7f724afef953e731b1cc39bcd3a09166d72ed7fcdf29e6e88b1c3235c6715d
+    # via
+    #   -r requirements-headless.txt
+    #   huggingface-hub
+filelock==4.3.2 ; python_full_version >= '3.11' \
+    --hash=sha256:02a8801bc6b2a80921bf3d7895c63084d53bae2a3c86783adce5ae2b89a1825b \
+    --hash=sha256:4f0a21c70447782453c06bb20a9863ee385ead1abaef22049af79289496851b3
     # via
     #   -r requirements-headless.txt
     #   huggingface-hub
@@ -2675,7 +2681,7 @@ pyobjc-core==12.1 ; (python_full_version >= '3.11' and platform_system == 'darwi
     #   pyobjc-framework-vision
     #   pyobjc-framework-webkit
     #   pywebview
-pyobjc-framework-accessibility==12.1 ; (python_full_version >= '3.11' and platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-accessibility==12.1 ; python_full_version >= '3.11' and ((platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:0a14c794af7f38d8b59f6d7b03f708e61473a42d4a43663e7a2a6355121d11f7 \
     --hash=sha256:44d872d8a1f9d1569da0590c5a9185d2c02dc2e08e410c84a03aa54ca6e05c2c \
     --hash=sha256:4b9e2079ad0da736ba32a10e63698ff1db9667b5f6342a81220aa86cfa0de8c8 \
@@ -2685,7 +2691,7 @@ pyobjc-framework-accessibility==12.1 ; (python_full_version >= '3.11' and platfo
     --hash=sha256:bc517a0eff3989ea98197858fbe4bbb4c673e171f4acbb94dc8cf94415b11e0b \
     --hash=sha256:ca72a049a9dc56686cfe7b8c0bbb556205fb7a955a48cabf7f90447708d89651
     # via pyobjc
-pyobjc-framework-accounts==12.1 ; (python_full_version >= '3.11' and platform_release >= '12.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '12' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-accounts==12.1 ; python_full_version >= '3.11' and ((platform_release >= '12.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '12' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:76d62c5e7b831eb8f4c9ca6abaf79d9ed961dfffe24d89a041fb1de97fe56a3e \
     --hash=sha256:e1544ad11a2f889a7aaed649188d0e76d58595a27eec07ca663847a7adb21ae5
     # via
@@ -2701,11 +2707,11 @@ pyobjc-framework-addressbook==12.1 ; python_full_version >= '3.11' and platform_
     --hash=sha256:e6291d67436112057df27f76d758a8fb9a6ff1557420dee0baf52e61cf174872 \
     --hash=sha256:f03312faeb3c381e040f965b288379468d567b1449c1cfe66d150885b48510a3
     # via pyobjc
-pyobjc-framework-adservices==12.1 ; (python_full_version >= '3.11' and platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-adservices==12.1 ; python_full_version >= '3.11' and ((platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:7a31fc8d5c6fd58f012db87c89ba581361fc905114bfb912e0a3a87475c02183 \
     --hash=sha256:9ca3c55e35b2abb3149a0bce5de9a1f7e8ee4f8642036910ca8586ab2e161538
     # via pyobjc
-pyobjc-framework-adsupport==12.1 ; (python_full_version >= '3.11' and platform_release >= '18.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '18' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-adsupport==12.1 ; python_full_version >= '3.11' and ((platform_release >= '18.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '18' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:97dcd8799dd61f047bb2eb788bbde81f86e95241b5e5173a3a61cfc05b5598b1 \
     --hash=sha256:9a68480e76de567c339dca29a8c739d6d7b5cad30e1cd585ff6e49ec2fc283dd
     # via pyobjc
@@ -2713,7 +2719,7 @@ pyobjc-framework-applescriptkit==12.1 ; python_full_version >= '3.11' and platfo
     --hash=sha256:b955fc017b524027f635d92a8a45a5fd9fbae898f3e03de16ecd94aa4c4db987 \
     --hash=sha256:cb09f88cf0ad9753dedc02720065818f854b50e33eb4194f0ea34de6d7a3eb33
     # via pyobjc
-pyobjc-framework-applescriptobjc==12.1 ; (python_full_version >= '3.11' and platform_release >= '10.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '10' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-applescriptobjc==12.1 ; python_full_version >= '3.11' and ((platform_release >= '10.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '10' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:79068f982cc22471712ce808c0a8fd5deea11258fc8d8c61968a84b1962a3d10 \
     --hash=sha256:dce080ed07409b0dda2fee75d559bd312ea1ef0243a4338606440f282a6a0f5f
     # via pyobjc
@@ -2727,15 +2733,15 @@ pyobjc-framework-applicationservices==12.1 ; python_full_version >= '3.11' and p
     --hash=sha256:c8f6e2fb3b3e9214ab4864ef04eee18f592b46a986c86ea0113448b310520532 \
     --hash=sha256:f43c9a24ad97a9121276d4d571aa04a924282c80d7291cfb3b29839c3e2013a8
     # via pyobjc
-pyobjc-framework-apptrackingtransparency==12.1 ; (python_full_version >= '3.11' and platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-apptrackingtransparency==12.1 ; python_full_version >= '3.11' and ((platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:23a98ade55495f2f992ecf62c3cbd8f648cbd68ba5539c3f795bf66de82e37ca \
     --hash=sha256:e25bf4e4dfa2d929993ee8e852b28fdf332fa6cde0a33328fdc3b2f502fa50ec
     # via pyobjc
-pyobjc-framework-arkit==12.1 ; (python_full_version >= '3.11' and platform_release >= '25.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '25' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-arkit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '25.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '25' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:0c5c6b702926179700b68ba29b8247464c3b609fd002a07a3308e72cfa953adf \
     --hash=sha256:f6d39e28d858ee03f052d6780a552247e682204382dbc090f1d3192fa1b21493
     # via pyobjc
-pyobjc-framework-audiovideobridging==12.1 ; (python_full_version >= '3.11' and platform_release >= '12.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '12' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-audiovideobridging==12.1 ; python_full_version >= '3.11' and ((platform_release >= '12.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '12' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:010021502649e2cca4e999a7c09358d48c6b0ed83530bbc0b85bba6834340e4b \
     --hash=sha256:0c57fdf1762f616d10549c0eddf84e59c193800f4a7932aaa7d5f13c123609c0 \
     --hash=sha256:6230ace6bec1f38e8a727c35d054a7be54e039b3053f98e6dd8d08d6baee2625 \
@@ -2745,7 +2751,7 @@ pyobjc-framework-audiovideobridging==12.1 ; (python_full_version >= '3.11' and p
     --hash=sha256:a9901a88b6c8dbc982d8605c6b1ff0330ff80647a0a96a8187b6784249eb42dc \
     --hash=sha256:c2fa51d674ba30801cfe67d1b5e71424635b62f6377b96602bce124ae3086823
     # via pyobjc
-pyobjc-framework-authenticationservices==12.1 ; (python_full_version >= '3.11' and platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-authenticationservices==12.1 ; python_full_version >= '3.11' and ((platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:39bba6cc6041467d0046a04610e8aacc852961c82055d84bf3981971780ee5eb \
     --hash=sha256:3ee69de818ce91c3bea6f87deba59ab8392a2c17c48f3d6fce0639c0e548bb0c \
     --hash=sha256:4491a2352cd53a38c7d057d674b1aa40d05eddb8dd7a1a2f415d9f2858b52d40 \
@@ -2755,7 +2761,7 @@ pyobjc-framework-authenticationservices==12.1 ; (python_full_version >= '3.11' a
     --hash=sha256:c15bb81282356f3f062ac79ff4166c93097448edc44b17dcf686e1dac78cc832 \
     --hash=sha256:cef71faeae2559f5c0ff9a81c9ceea1c81108e2f4ec7de52a98c269feff7a4b6
     # via pyobjc
-pyobjc-framework-automaticassessmentconfiguration==12.1 ; (python_full_version >= '3.11' and platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-automaticassessmentconfiguration==12.1 ; python_full_version >= '3.11' and ((platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:096c1f0dcd96a6e9903b70b3090747e76344324c02066026c4f7c347bc1823ae \
     --hash=sha256:2b732c02d9097682ca16e48f5d3b10056b740bc091e217ee4d5715194c8970b1 \
     --hash=sha256:2e84dee31c3cb7dda4cded047f8b2080378da5c13e8682e45852be5e34b647ed \
@@ -2775,7 +2781,7 @@ pyobjc-framework-automator==12.1 ; python_full_version >= '3.11' and platform_sy
     --hash=sha256:fa9189b481db4429e3aea6b567b0888f8c6f6ba388064be2ce6f287e19cea096 \
     --hash=sha256:fb6a177cac056f2ecacaae1d4815f4e10529025cb13184fdee297989b55846f7
     # via pyobjc
-pyobjc-framework-avfoundation==12.1 ; (python_full_version >= '3.11' and platform_release >= '11.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '11' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-avfoundation==12.1 ; python_full_version >= '3.11' and ((platform_release >= '11.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '11' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:370d5f1149c1041028cb1f5fb61b9f56655fe53bbffafc79393b0824a474bef0 \
     --hash=sha256:394c99876b9a38db4851ddf8146db363556895c12e9c711ccd3c3f907ac8e273 \
     --hash=sha256:51aba2c6816badfb1fb5a2de1b68b33a23f065bf9e3b99d46ede0c8c774ac7a4 \
@@ -2790,7 +2796,7 @@ pyobjc-framework-avfoundation==12.1 ; (python_full_version >= '3.11' and platfor
     #   pyobjc-framework-mediaextension
     #   pyobjc-framework-mediaplayer
     #   pyobjc-framework-phase
-pyobjc-framework-avkit==12.1 ; (python_full_version >= '3.11' and platform_release >= '13.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '13' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-avkit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '13.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '13' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:19d46d8da214d8fad03f0a8edd384762dea55933c0c094425a34ac6e53eacb71 \
     --hash=sha256:78bd31a8aed48644e5407b444dec8b1e15ff77af765607b52edf88b8f1213ac7 \
     --hash=sha256:869fd54ccdac097abe36d7d4ef8945c80b9c886d881173f590b382f6c743ff12 \
@@ -2800,7 +2806,7 @@ pyobjc-framework-avkit==12.1 ; (python_full_version >= '3.11' and platform_relea
     --hash=sha256:eef2c0a51465de025a4509db05ef18ca2b678bb00ee0a8fbad7fd470edfd58f9 \
     --hash=sha256:f49ee90e4f8737ae5dea7579016cdf344b64092810bf5b5acf0cb9c1c6a0d328
     # via pyobjc
-pyobjc-framework-avrouting==12.1 ; (python_full_version >= '3.11' and platform_release >= '22.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '22' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-avrouting==12.1 ; python_full_version >= '3.11' and ((platform_release >= '22.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '22' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:0b9724fcd834a8ee206df25139c3033bd508a4a830ac6d91dd7c611a03085386 \
     --hash=sha256:18c62af1ce9ac99b04c36f66959ca64530d51b62aa0e6f00400dea600112e370 \
     --hash=sha256:4c0fb0d3d260527320377a70c87688ca5e4a208b09fddcae2b4257d7fe9b1e18 \
@@ -2810,7 +2816,7 @@ pyobjc-framework-avrouting==12.1 ; (python_full_version >= '3.11' and platform_r
     --hash=sha256:defaad8e98793dfaceb7e36eba3da9bf92d0840207d39e39b018ce6eb41d80f8 \
     --hash=sha256:e5a1d2e4e431aae815e38b75dbe644aa1fd495f8ec1e2194fc175132d7cfc1d3
     # via pyobjc
-pyobjc-framework-backgroundassets==12.1 ; (python_full_version >= '3.11' and platform_release >= '22.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '22' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-backgroundassets==12.1 ; python_full_version >= '3.11' and ((platform_release >= '22.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '22' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:17de7990b5ea8047d447339f9e9e6f54b954ffc06647c830932a1688c4743fea \
     --hash=sha256:2c11cb98650c1a4bc68eeb4b040541ba96613434c5957e98e9bb363413b23c91 \
     --hash=sha256:57d77b1babd450b18e32e852a47dd1095329323e1bed9f258b46c43e20e6d0fc \
@@ -2820,7 +2826,7 @@ pyobjc-framework-backgroundassets==12.1 ; (python_full_version >= '3.11' and pla
     --hash=sha256:acaa091ff12acb24536745803af95e10d535b22e2e123fd2dd5920f3d47338ee \
     --hash=sha256:e8c560f1aaa7a4bf6e336806749ce0a20f2a792ab924d9424714e299a59b3edf
     # via pyobjc
-pyobjc-framework-browserenginekit==12.1 ; (python_full_version >= '3.11' and platform_release >= '23.4' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '23.4' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-browserenginekit==12.1 ; python_full_version >= '3.11' and platform_release >= '23.4' and platform_system == 'darwin' and (sys_platform != 'darwin' or sys_platform == 'darwin') \
     --hash=sha256:1aa2da131bbdf81748894c18d253cd2711dc535f1711263c6c604e20cdc094a6 \
     --hash=sha256:41229c766fb3e5bba2de5e580776388297303b4d63d3065fef3f67b77ec46c3f \
     --hash=sha256:657d78bb5c1a51097560cb3219692321640d0d5c8e57e9160765e1ecfb3fe7ef \
@@ -2830,15 +2836,15 @@ pyobjc-framework-browserenginekit==12.1 ; (python_full_version >= '3.11' and pla
     --hash=sha256:c52a3b0000e67fbaa51eef0b455d90b1140e3f6a0014945227cedf242fa57dcc \
     --hash=sha256:d15766bb841b081447015c9626e2a766febfe651f487893d29c5d72bef976b94
     # via pyobjc
-pyobjc-framework-businesschat==12.1 ; (python_full_version >= '3.11' and platform_release >= '18.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '18' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-businesschat==12.1 ; python_full_version >= '3.11' and ((platform_release >= '18.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '18' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:f66ce741507b324de3c301d72ba0cfa6aaf7093d7235972332807645c118cc29 \
     --hash=sha256:f6fa3a8369a1a51363e1757530128741d9d09ed90692a1d6777a4c0fbad25868
     # via pyobjc
-pyobjc-framework-calendarstore==12.1 ; (python_full_version >= '3.11' and platform_release >= '9.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '9' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-calendarstore==12.1 ; python_full_version >= '3.11' and ((platform_release >= '9.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '9' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:18533e0fcbcdd29ee5884dfbd30606710f65df9b688bf47daee1438ee22e50cc \
     --hash=sha256:f9a798d560a3c99ad4c0d2af68767bc5695d8b1aabef04d8377861cd1d6d1670
     # via pyobjc
-pyobjc-framework-callkit==12.1 ; (python_full_version >= '3.11' and platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-callkit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:12adc0ace464a057f8908187698e1d417c6c53619797a69d096f4329bffb1089 \
     --hash=sha256:57e8c04d8e4f9358d0fe1f14862caf9aa74ae5ba90c8cae1751798a24b459166 \
     --hash=sha256:9ec6635b6a6fecde6e5252ceff76c71d699ed8e0f3ebc6fd220a351dc653040b \
@@ -2862,11 +2868,11 @@ pyobjc-framework-cfnetwork==12.1 ; python_full_version >= '3.11' and platform_sy
     --hash=sha256:b94c190bdfdf0c8f3f6f7bf8e19ccc2847ecb67adab0068f8d12a25ab7df3c1a \
     --hash=sha256:d54206b13f44f2503db53efbdb76d892c719959fb620266875d9934ceb586f2d
     # via pyobjc
-pyobjc-framework-cinematic==12.1 ; (python_full_version >= '3.11' and platform_release >= '23.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '23' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-cinematic==12.1 ; python_full_version >= '3.11' and ((platform_release >= '23.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '23' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:795068c30447548c0e8614e9c432d4b288b13d5614622ef2f9e3246132329b06 \
     --hash=sha256:c003543bb6908379680a93dfd77a44228686b86c118cf3bc930f60241d0cd141
     # via pyobjc
-pyobjc-framework-classkit==12.1 ; (python_full_version >= '3.11' and platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-classkit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:0ac959a4e91a40865f12f041c083fa8862672f13e596c983f2b99afc8c67bc4e \
     --hash=sha256:5d0a5cd026c51a22d13eb75404f8317089aabb3faef723aeafc4ca9a0c17e66e \
     --hash=sha256:61fdac9e3bad384b47725587b77f932dbed71d0ae63b749eddfa390791eed4a2 \
@@ -2876,7 +2882,7 @@ pyobjc-framework-classkit==12.1 ; (python_full_version >= '3.11' and platform_re
     --hash=sha256:c027a3cd9be5fee3f605589118b8b278297c384a271f224c1a98b224e0c087e6 \
     --hash=sha256:c95cd6a4f598e877197a93cc202d40d0d830bf09be5a2b15942e5a1b03e29cd4
     # via pyobjc
-pyobjc-framework-cloudkit==12.1 ; (python_full_version >= '3.11' and platform_release >= '14.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '14' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-cloudkit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '14.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '14' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:1dddd38e60863f88adb3d1d37d3b4ccb9cbff48c4ef02ab50e36fa40c2379d2f \
     --hash=sha256:875e37bf1a2ce3d05c2492692650104f2d908b56b71a0aedf6620bc517c6c9ca
     # via pyobjc
@@ -3042,19 +3048,19 @@ pyobjc-framework-cocoa==12.1 ; (python_full_version >= '3.11' and platform_syste
     #   pyobjc-framework-webkit
     #   pywebview
     #   screeninfo
-pyobjc-framework-collaboration==12.1 ; (python_full_version >= '3.11' and platform_release >= '9.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '9' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-collaboration==12.1 ; python_full_version >= '3.11' and ((platform_release >= '9.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '9' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:182d6e6080833b97f9bef61738ae7bacb509714538f0d7281e5f0814c804b315 \
     --hash=sha256:2afa264d3233fc0a03a56789c6fefe655ffd81a2da4ba1dc79ea0c45931ad47b
     # via pyobjc
-pyobjc-framework-colorsync==12.1 ; (python_full_version >= '3.11' and platform_release >= '17.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '17' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-colorsync==12.1 ; python_full_version >= '3.11' and ((platform_release >= '17.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '17' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:41e08d5b9a7af4b380c9adab24c7ff59dfd607b3073ae466693a3e791d8ffdc9 \
     --hash=sha256:d69dab7df01245a8c1bd536b9231c97993a5d1a2765d77692ce40ebbe6c1b8e9
     # via pyobjc
-pyobjc-framework-compositorservices==12.1 ; (python_full_version >= '3.11' and platform_release >= '25.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '25' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-compositorservices==12.1 ; python_full_version >= '3.11' and ((platform_release >= '25.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '25' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:028e357bbee7fbd3723339a321bbe14e6da5a772708a661a13eea5f17c89e4ab \
     --hash=sha256:9ef22d4eacd492e13099b9b8936db892cdbbef1e3d23c3484e0ed749f83c4984
     # via pyobjc
-pyobjc-framework-contacts==12.1 ; (python_full_version >= '3.11' and platform_release >= '15.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '15' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-contacts==12.1 ; python_full_version >= '3.11' and ((platform_release >= '15.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '15' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:1fac7feca7428047abf3f094fab678c4d0413296f34c30085119850509bc2905 \
     --hash=sha256:2e5ce33b686eb9c0a39351938a756442ea8dea88f6ae2f16bff5494a8569c687 \
     --hash=sha256:62d985098aa86a86d23bff408aac47389680da4edc61f6acf10b2197efcbd0e0 \
@@ -3066,7 +3072,7 @@ pyobjc-framework-contacts==12.1 ; (python_full_version >= '3.11' and platform_re
     # via
     #   pyobjc
     #   pyobjc-framework-contactsui
-pyobjc-framework-contactsui==12.1 ; (python_full_version >= '3.11' and platform_release >= '15.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '15' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-contactsui==12.1 ; python_full_version >= '3.11' and ((platform_release >= '15.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '15' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:057f40d2f6eb1b169a300675ec75cc7a747cddcbcee8ece133e652a7086c5ab5 \
     --hash=sha256:10e7ce3b105795919605be89ebeecffd656e82dbf1bafa5db6d51d6def2265ee \
     --hash=sha256:1bbb9bee9535505398771886ac43399400ffc9a84836e845e6d9708ac88e2d5d \
@@ -3100,7 +3106,7 @@ pyobjc-framework-coreaudiokit==12.1 ; python_full_version >= '3.11' and platform
     --hash=sha256:dc1589cda7a4ae0560bf73e1a0623bb710de09ef030d585035f8a428a3e8d6a1 \
     --hash=sha256:e1144c272f8d6429a34a6757700048f4631eb067c4b08d4768ddc28c371a7014
     # via pyobjc
-pyobjc-framework-corebluetooth==12.1 ; (python_full_version >= '3.11' and platform_release >= '14.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '14' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-corebluetooth==12.1 ; python_full_version >= '3.11' and ((platform_release >= '14.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '14' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:15ba5207ca626dffe57ccb7c1beaf01f93930159564211cb97d744eaf0d812aa \
     --hash=sha256:1daf07a0047c3ed89fab84ad5f6769537306733b6a6e92e631581a0f419e3f32 \
     --hash=sha256:37e6456c8a076bd5a2bdd781d0324edd5e7397ef9ac9234a97433b522efb13cf \
@@ -3123,11 +3129,11 @@ pyobjc-framework-coredata==12.1 ; python_full_version >= '3.11' and platform_sys
     #   pyobjc
     #   pyobjc-framework-cloudkit
     #   pyobjc-framework-syncservices
-pyobjc-framework-corehaptics==12.1 ; (python_full_version >= '3.11' and platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-corehaptics==12.1 ; python_full_version >= '3.11' and ((platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:521dd2986c8a4266d583dd9ed9ae42053b11ae7d3aa89bf53fbee88307d8db10 \
     --hash=sha256:a3b07d36ddf5c86a9cdaa411ab53d09553d26ea04fc7d4f82d21a84f0fc05fc0
     # via pyobjc
-pyobjc-framework-corelocation==12.1 ; (python_full_version >= '3.11' and platform_release >= '10.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '10' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-corelocation==12.1 ; python_full_version >= '3.11' and ((platform_release >= '10.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '10' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:0a80ba8e8d9120eb80486235c483a0c734cb451265e5aa81bcf315f0e644eb00 \
     --hash=sha256:3674e9353f949d91dde6230ad68f6d5748a7f0424751e08a2c09d06050d66231 \
     --hash=sha256:3ed12521c457e484944fd91b1d19643d00596d3b0ea3455984c9e918a9c65138 \
@@ -3140,7 +3146,7 @@ pyobjc-framework-corelocation==12.1 ; (python_full_version >= '3.11' and platfor
     #   pyobjc
     #   pyobjc-framework-cloudkit
     #   pyobjc-framework-mapkit
-pyobjc-framework-coremedia==12.1 ; (python_full_version >= '3.11' and platform_release >= '11.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '11' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-coremedia==12.1 ; python_full_version >= '3.11' and ((platform_release >= '11.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '11' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:161a627f5c8cd30a5ebb935189f740e21e6cd94871a9afd463efdb5d51e255fa \
     --hash=sha256:166c66a9c01e7a70103f3ca44c571431d124b9070612ef63a1511a4e6d9d84a7 \
     --hash=sha256:4fce8570db3eaa7b841456a7890b24546504d1059157dc33e700b14d9d3073d8 \
@@ -3158,7 +3164,7 @@ pyobjc-framework-coremedia==12.1 ; (python_full_version >= '3.11' and platform_r
     #   pyobjc-framework-oslog
     #   pyobjc-framework-screencapturekit
     #   pyobjc-framework-videotoolbox
-pyobjc-framework-coremediaio==12.1 ; (python_full_version >= '3.11' and platform_release >= '11.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '11' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-coremediaio==12.1 ; python_full_version >= '3.11' and ((platform_release >= '11.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '11' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:1108f8a278928fbca465f95123ea4a56456bd6571c1dc8b91793e6c61d624517 \
     --hash=sha256:1a471e82fddeaa8a172d96dd897c3489f0a0ad8d5e5d2b46ae690e273c254cd0 \
     --hash=sha256:3da79c5b9785c5ccc1f5982de61d4d0f1ba29717909eb6720734076ccdc0633c \
@@ -3178,7 +3184,7 @@ pyobjc-framework-coremidi==12.1 ; python_full_version >= '3.11' and platform_sys
     --hash=sha256:bcbe70bdd5f79999d028aee7a8b34e72ff955547c7d277357c4d67afd8a23024 \
     --hash=sha256:e84ffc1de59691c04201b0872e184fe55b5589f3a14876bd14460f3b5f3cd109
     # via pyobjc
-pyobjc-framework-coreml==12.1 ; (python_full_version >= '3.11' and platform_release >= '17.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '17' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-coreml==12.1 ; python_full_version >= '3.11' and ((platform_release >= '17.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '17' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:0d1a4216891a18775c9e0170d908714c18e4f53f9dc79fb0f5263b2aa81609ba \
     --hash=sha256:10dc8e8db53d7631ebc712cad146e3a9a9a443f4e1a037e844149a24c3c42669 \
     --hash=sha256:16dafcfb123f022e62f47a590a7eccf7d0cb5957a77fd5f062b5ee751cb5a423 \
@@ -3190,7 +3196,7 @@ pyobjc-framework-coreml==12.1 ; (python_full_version >= '3.11' and platform_rele
     # via
     #   pyobjc
     #   pyobjc-framework-vision
-pyobjc-framework-coremotion==12.1 ; (python_full_version >= '3.11' and platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-coremotion==12.1 ; python_full_version >= '3.11' and ((platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:0da3c3e82744cf555537d65ad796e9ad2687d26aeb458078c74896496538eace \
     --hash=sha256:531ea82945266d78e23d1f35de0cae2391e18677ed54120b90a4b9dd19f32596 \
     --hash=sha256:8e1b094d34084cc8cf07bedc0630b4ee7f32b0215011f79c9e3cd09d205a27c7 \
@@ -3214,7 +3220,7 @@ pyobjc-framework-coreservices==12.1 ; python_full_version >= '3.11' and platform
     #   pyobjc-framework-dictionaryservices
     #   pyobjc-framework-launchservices
     #   pyobjc-framework-searchkit
-pyobjc-framework-corespotlight==12.1 ; (python_full_version >= '3.11' and platform_release >= '17.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '17' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-corespotlight==12.1 ; python_full_version >= '3.11' and ((platform_release >= '17.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '17' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:0041b9a10d7f6c4a8d05f2ed281194a3d8bc5b2d0ceca4f4a9d9a8ce064fd68e \
     --hash=sha256:37003bfea415ff21859d44403c3a13ac55f90b6dca92c69b81b61d96cee0c7be \
     --hash=sha256:404a1e362fe19f0dff477edc1665d8ad90aada928246802da777399f7c06b22e \
@@ -3236,7 +3242,7 @@ pyobjc-framework-coretext==12.1 ; python_full_version >= '3.11' and platform_sys
     # via
     #   pyobjc
     #   pyobjc-framework-applicationservices
-pyobjc-framework-corewlan==12.1 ; (python_full_version >= '3.11' and platform_release >= '10.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '10' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-corewlan==12.1 ; python_full_version >= '3.11' and ((platform_release >= '10.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '10' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:336536ecfd503118f79c8337cc983bbf0768e3ba4ac142e0cf8db1408c644965 \
     --hash=sha256:3e3f2614eb37dfd6860d6a0683877c2f3b909758ef78b68e5f6b7ea9c858cc51 \
     --hash=sha256:440db62f4ecc0c3b636fa06928d51f147b58c4cb000c0ba2dfc820ad484c2358 \
@@ -3246,7 +3252,7 @@ pyobjc-framework-corewlan==12.1 ; (python_full_version >= '3.11' and platform_re
     --hash=sha256:dae63c36affcc933c9161980e4fe7333e0c59c968174a00a75cb5f6e4ede10c6 \
     --hash=sha256:fe6373e83e12be6854f7c1f054e2f68b41847fd739aa578d3c5478bd3fd4014f
     # via pyobjc
-pyobjc-framework-cryptotokenkit==12.1 ; (python_full_version >= '3.11' and platform_release >= '14.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '14' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-cryptotokenkit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '14.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '14' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:05d40859a40ba4ed3dd8befabefc02aa224336c660b2f33ebf14d5397a30ffb3 \
     --hash=sha256:94fa4b3903a1a39fe1d5874a5ae5b67471f488925c485a7e9c3575fbf9eba43e \
     --hash=sha256:c95116b4b7a41bf5b54aff823a4ef6f4d9da4d0441996d6d2c115026a42d82f5 \
@@ -3256,19 +3262,19 @@ pyobjc-framework-cryptotokenkit==12.1 ; (python_full_version >= '3.11' and platf
     --hash=sha256:e65a8e4558e6cf1e46a9b4a52fcbf7b2ddd17958d675e9047d8a9f131d0a4d33 \
     --hash=sha256:ef51a86c1d0125fabdfad0b3efa51098fb03660d8dad2787d82e8b71c9f189de
     # via pyobjc
-pyobjc-framework-datadetection==12.1 ; (python_full_version >= '3.11' and platform_release >= '21.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '21' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-datadetection==12.1 ; python_full_version >= '3.11' and ((platform_release >= '21.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '21' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:4dc8e1d386d655b44b2681a4a2341fb2fc9addbf3dda14cb1553cd22be6a5387 \
     --hash=sha256:95539e46d3bc970ce890aa4a97515db10b2690597c5dd362996794572e5d5de0
     # via pyobjc
-pyobjc-framework-devicecheck==12.1 ; (python_full_version >= '3.11' and platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-devicecheck==12.1 ; python_full_version >= '3.11' and ((platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:567e85fc1f567b3fe64ac1cdc323d989509331f64ee54fbcbde2001aec5adbdb \
     --hash=sha256:ffd58148bdef4a1ee8548b243861b7d97a686e73808ca0efac5bef3c430e4a15
     # via pyobjc
-pyobjc-framework-devicediscoveryextension==12.1 ; (python_full_version >= '3.11' and platform_release >= '24.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '24' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-devicediscoveryextension==12.1 ; python_full_version >= '3.11' and ((platform_release >= '24.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '24' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:60e12445fad97ff1f83472255c943685a8f3a9d95b3126d887cfe769b7261044 \
     --hash=sha256:d6d6b606d27d4d88efc0bed4727c375e749149b360290c3ad2afc52337739a1b
     # via pyobjc
-pyobjc-framework-dictionaryservices==12.1 ; (python_full_version >= '3.11' and platform_release >= '9.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '9' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-dictionaryservices==12.1 ; python_full_version >= '3.11' and ((platform_release >= '9.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '9' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:354158f3c55d66681fa903c7b3cb05a435b717fa78d0cef44d258d61156454a7 \
     --hash=sha256:578854eec17fa473ac17ab30050a7bbb2ab69f17c5c49b673695254c3e88ad4b
     # via pyobjc
@@ -3296,7 +3302,7 @@ pyobjc-framework-dvdplayback==12.1 ; python_full_version >= '3.11' and platform_
     --hash=sha256:279345d4b5fb2c47dd8e5c2fd289e644b6648b74f5c25079805eeb61bfc4a9cd \
     --hash=sha256:af911cc222272a55b46a1a02a46a355279aecfd8132231d8d1b279e252b8ad4c
     # via pyobjc
-pyobjc-framework-eventkit==12.1 ; (python_full_version >= '3.11' and platform_release >= '12.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '12' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-eventkit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '12.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '12' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:3d2d36d5bd9e0a13887a6ac7cdd36675985ebe2a9cb3cdf8cec0725670c92c60 \
     --hash=sha256:7c1882be2f444b1d0f71e9a0cd1e9c04ad98e0261292ab741fc9de0b8bbbbae9
     # via pyobjc
@@ -3304,11 +3310,11 @@ pyobjc-framework-exceptionhandling==12.1 ; python_full_version >= '3.11' and pla
     --hash=sha256:2f1eae14cf0162e53a0888d9ffe63f047501fe583a23cdc9c966e89f48cf4713 \
     --hash=sha256:7f0719eeea6695197fce0e7042342daa462683dc466eb6a442aad897032ab00d
     # via pyobjc
-pyobjc-framework-executionpolicy==12.1 ; (python_full_version >= '3.11' and platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-executionpolicy==12.1 ; python_full_version >= '3.11' and ((platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:682866589365cd01d3a724d8a2781794b5cba1e152411a58825ea52d7b972941 \
     --hash=sha256:c3a9eca3bd143cf202787dd5e3f40d954c198f18a5e0b8b3e2fcdd317bf33a52
     # via pyobjc
-pyobjc-framework-extensionkit==12.1 ; (python_full_version >= '3.11' and platform_release >= '22.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '22' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-extensionkit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '22.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '22' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:570e8a89116380a27dd8df7ce28cd5f7296eb785aea4cb7dc6447954005360c2 \
     --hash=sha256:6764f7477bb0f6407a5217cbfc2da13a71a5d402ac5f005300958886e25fd9b5 \
     --hash=sha256:773987353e8aba04223dbba3149253db944abfb090c35318b3a770195b75da6d \
@@ -3318,7 +3324,7 @@ pyobjc-framework-extensionkit==12.1 ; (python_full_version >= '3.11' and platfor
     --hash=sha256:b002bd4ee7aa951298f8bdd41e2a59d172050975499f94a26caff263b5fadca4 \
     --hash=sha256:d14ebebffe05d33d189bf2bec5b676721790cf041b7ee628bfd05bcda4c148cc
     # via pyobjc
-pyobjc-framework-externalaccessory==12.1 ; (python_full_version >= '3.11' and platform_release >= '17.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '17' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-externalaccessory==12.1 ; python_full_version >= '3.11' and ((platform_release >= '17.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '17' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:079f770a115d517a6ab87db1b8a62ca6cdf6c35ae65f45eecc21b491e78776c0 \
     --hash=sha256:22efc5bf68f5f0ef39f4308ef06403c42544f5fc75f6eeb137a87af99357dda1 \
     --hash=sha256:32208e05c9448c8f41b3efdd35dbea4a8b119af190f7a2db0d580be8a5cf962e \
@@ -3328,7 +3334,7 @@ pyobjc-framework-externalaccessory==12.1 ; (python_full_version >= '3.11' and pl
     --hash=sha256:dedbf7a09375ac19668156c1417bd7829565b164a246b714e225b9cbb6a351ad \
     --hash=sha256:ee55a06fe8ef7ff07a435d75544d8c7177e790afaff60b5a55e3ceea1c9f03e7
     # via pyobjc
-pyobjc-framework-fileprovider==12.1 ; (python_full_version >= '3.11' and platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-fileprovider==12.1 ; python_full_version >= '3.11' and ((platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:45034e0d00ae153c991aa01cb1fd41874650a30093e77ba73401dcce5534c8ad \
     --hash=sha256:520b8c83b1ce63e0f668ea1683e3843f2e5379c0af76dceb19d5d540d584ff54 \
     --hash=sha256:6d6744c8c4f915b6193a982365d947b63286cea605f990a2aaa3bb37069471f2 \
@@ -3340,11 +3346,11 @@ pyobjc-framework-fileprovider==12.1 ; (python_full_version >= '3.11' and platfor
     # via
     #   pyobjc
     #   pyobjc-framework-fileproviderui
-pyobjc-framework-fileproviderui==12.1 ; (python_full_version >= '3.11' and platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-fileproviderui==12.1 ; python_full_version >= '3.11' and ((platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:15296429d9db0955abc3242b2920b7a810509a85118dbc185f3ac8234e5a6165 \
     --hash=sha256:521a914055089e28631018bd78df4c4f7416e98b4150f861d4a5bc97d5b1ffe4
     # via pyobjc
-pyobjc-framework-findersync==12.1 ; (python_full_version >= '3.11' and platform_release >= '14.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '14' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-findersync==12.1 ; python_full_version >= '3.11' and ((platform_release >= '14.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '14' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:c513104cef0013c233bf8655b527df665ce6f840c8bc0b3781e996933d4dcfa6 \
     --hash=sha256:e07abeca52c486cf14927f617afc27afa7a3828b99fab3ad02355105fb29203e
     # via pyobjc
@@ -3360,7 +3366,7 @@ pyobjc-framework-fsevents==12.1 ; python_full_version >= '3.11' and platform_sys
     # via
     #   pyobjc
     #   pyobjc-framework-coreservices
-pyobjc-framework-fskit==12.1 ; (python_full_version >= '3.11' and platform_release >= '24.4' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '24.4' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-fskit==12.1 ; python_full_version >= '3.11' and platform_release >= '24.4' and platform_system == 'darwin' and (sys_platform != 'darwin' or sys_platform == 'darwin') \
     --hash=sha256:1fc9ccf7a0f483ce98274ed89bc91226c3f1aaa32cb380b4fdd8b258317cc8fb \
     --hash=sha256:50972897adea86508cfee33ec4c23aa91dede97e9da1640ea2fe74702b065be1 \
     --hash=sha256:521423e7dfc4d2c5c262ba1db0adeb0e0b60976a2d74dec285642914f50252b2 \
@@ -3370,7 +3376,7 @@ pyobjc-framework-fskit==12.1 ; (python_full_version >= '3.11' and platform_relea
     --hash=sha256:d856df1b12ef79803e11904571411ffe5720ceb8840f489ca7ec977c1d789e57 \
     --hash=sha256:ec54e941cdb0b7d800616c06ca76a93685bd7119b8aa6eb4e7a3ee27658fc7ba
     # via pyobjc
-pyobjc-framework-gamecenter==12.1 ; (python_full_version >= '3.11' and platform_release >= '12.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '12' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-gamecenter==12.1 ; python_full_version >= '3.11' and ((platform_release >= '12.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '12' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:16c885eae6ad29abb8d3ad17a9068c920f778622bff5401df31842fdbcebdd84 \
     --hash=sha256:25f6a403352aaf8755a3874477fb70b1107ca28769e585541b52727ec50834be \
     --hash=sha256:30943512f2aa8cb129f8e1abf951bf06922ca20b868e918b26c19202f4ee5cc4 \
@@ -3380,7 +3386,7 @@ pyobjc-framework-gamecenter==12.1 ; (python_full_version >= '3.11' and platform_
     --hash=sha256:de4118f14c9cf93eb0316d49da410faded3609ce9cd63425e9ef878cebb7ea72 \
     --hash=sha256:e8d6d10b868be7c00c2d5a0944cc79315945735dcf17eaa3fec1a7986d26be9b
     # via pyobjc
-pyobjc-framework-gamecontroller==12.1 ; (python_full_version >= '3.11' and platform_release >= '13.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '13' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-gamecontroller==12.1 ; python_full_version >= '3.11' and ((platform_release >= '13.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '13' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:2105b4309222e538b9bccf906d24f083c3cbf1cd1c18b3ae6876e842e84d2163 \
     --hash=sha256:2633c2703fb30ce068b2f5ce145edbd10fd574d2670b5cdee77a9a126f154fec \
     --hash=sha256:3404a6488bb498989304aa87ce6217c973505a627b6eb9ae7884fd804569b8e4 \
@@ -3390,7 +3396,7 @@ pyobjc-framework-gamecontroller==12.1 ; (python_full_version >= '3.11' and platf
     --hash=sha256:a772cc9fbe09bcc601abcc36855a70cbad4640bd3349c1d611c09fcc7e45b73b \
     --hash=sha256:f4a16cd469aec142ec8e199d52a797f771441b3ea7198d21f6d75c2cc218b4e6
     # via pyobjc
-pyobjc-framework-gamekit==12.1 ; (python_full_version >= '3.11' and platform_release >= '12.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '12' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-gamekit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '12.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '12' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:014d032c3484093f1409f8f631ba8a0fd2ff7a3ae23fd9d14235340889854c16 \
     --hash=sha256:14080fdea98ec01c3e06260f1f5b31aaf59c78c2872fe8b843e17fd0ce151fa4 \
     --hash=sha256:2eee796d5781157f2c5684f7ef4c2a7ace9d9b408a26a9e7e92e8adf5a3f63d7 \
@@ -3400,7 +3406,7 @@ pyobjc-framework-gamekit==12.1 ; (python_full_version >= '3.11' and platform_rel
     --hash=sha256:b15492801dafcbb569dee8c58d26e16ce06b33912872e85dfd50cf39b8f98f1e \
     --hash=sha256:eb263e90a6af3d7294bc1b1ea5907f8e33bb77d62fb806696f8df7e14806ccad
     # via pyobjc
-pyobjc-framework-gameplaykit==12.1 ; (python_full_version >= '3.11' and platform_release >= '15.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '15' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-gameplaykit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '15.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '15' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:1af3963897c1ff2dfbcc6782ff162d6bf34488f6736e60cfc73411fdfaba2b31 \
     --hash=sha256:309b0d7479f702830c9be92dbe5855ac2557a9d23f05f063caf9d9fdb85ff5f0 \
     --hash=sha256:3218de7a56ac63a47ab7c50ce30592d626759196c937d20426a0ea74091e0614 \
@@ -3410,11 +3416,11 @@ pyobjc-framework-gameplaykit==12.1 ; (python_full_version >= '3.11' and platform
     --hash=sha256:b2fb27f9f48c3279937e938a0456a5231b5c89e53e3199b9d54009a0bbd1228a \
     --hash=sha256:d58c0cc671ac8b80a4bf702efabbb9c0a42020999b87efed162b71830db005a9
     # via pyobjc
-pyobjc-framework-gamesave==12.1 ; (python_full_version >= '3.11' and platform_release >= '25.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '25' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-gamesave==12.1 ; python_full_version >= '3.11' and ((platform_release >= '25.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '25' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:432e69f8404be9290d42c89caba241a3156ed52013947978ac54f0f032a14ffd \
     --hash=sha256:eb731c97aa644e78a87838ed56d0e5bdbaae125bdc8854a7772394877312cc2e
     # via pyobjc
-pyobjc-framework-healthkit==12.1 ; (python_full_version >= '3.11' and platform_release >= '22.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '22' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-healthkit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '22.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '22' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:15b6fc958ff5de42888b18dffdec839cb36d2dd8b82076ed2f21a51db5271109 \
     --hash=sha256:1f10a3abf6d5a326192e96343e7e1d9d16efa0cf4b39266335e385455680bc69 \
     --hash=sha256:29c5e5de54b41080b7a4b0207698ac6f600dcb9149becc9c6b3a69957e200e5c \
@@ -3424,7 +3430,7 @@ pyobjc-framework-healthkit==12.1 ; (python_full_version >= '3.11' and platform_r
     --hash=sha256:e67bce41f8f63c11000394c6ce1dc694655d9ff0458771340d2c782f9eafcc6e \
     --hash=sha256:f1850c4f079374aaa3e91f22ab22b83817872460cc3a9c5310fe18c6140dc307
     # via pyobjc
-pyobjc-framework-imagecapturecore==12.1 ; (python_full_version >= '3.11' and platform_release >= '10.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '10' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-imagecapturecore==12.1 ; python_full_version >= '3.11' and ((platform_release >= '10.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '10' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:08f8ed5434ee5cc7605e71227c284c0c3fa0a32a6d83e1862e7870543a65a630 \
     --hash=sha256:1fcfcc907673331cc4be3ea63fce6e1346620ac74661a19566dfcdf855bb8eee \
     --hash=sha256:2ae57b54e7b92e2efb40b7346e12d7767f42ed2bcf8f050cd9a88a9926a1e387 \
@@ -3434,7 +3440,7 @@ pyobjc-framework-imagecapturecore==12.1 ; (python_full_version >= '3.11' and pla
     --hash=sha256:b7a7feeb0b53f5b0e0305c5c41f6b722d5f8cfca506c49678902244cd339ac10 \
     --hash=sha256:c4776c59f4db57727389d17e1ffd9c567b854b8db52198b3ccc11281711074e5
     # via pyobjc
-pyobjc-framework-inputmethodkit==12.1 ; (python_full_version >= '3.11' and platform_release >= '9.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '9' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-inputmethodkit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '9.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '9' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:0b7d813d46a060572fc0c14ef832e4fe538ebf64e5cab80ee955191792ce0110 \
     --hash=sha256:1f065cb44041821a1812861e13ee1eca4aee37b57c8de0ce7ffd7e55f7af8907 \
     --hash=sha256:3b27c166574ad08d196129c979c5eec891cd630d249c75a970e26f3949578cb9 \
@@ -3448,11 +3454,11 @@ pyobjc-framework-installerplugins==12.1 ; python_full_version >= '3.11' and plat
     --hash=sha256:1329a193bd2e92a2320a981a9a421a9b99749bade3e5914358923e94fe995795 \
     --hash=sha256:d2201c81b05bdbe0abf0af25db58dc230802573463bea322f8b2863e37b511d5
     # via pyobjc
-pyobjc-framework-instantmessage==12.1 ; (python_full_version >= '3.11' and platform_release >= '9.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '9' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-instantmessage==12.1 ; python_full_version >= '3.11' and ((platform_release >= '9.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '9' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:cd91d38e8f356afd726b6ea8c235699316ea90edfd3472965c251efbf4150bc9 \
     --hash=sha256:f453118d5693dc3c94554791bd2aaafe32a8b03b0e3d8ec3934b44b7fdd1f7e7
     # via pyobjc
-pyobjc-framework-intents==12.1 ; (python_full_version >= '3.11' and platform_release >= '16.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '16' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-intents==12.1 ; python_full_version >= '3.11' and ((platform_release >= '16.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '16' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:03cbccec0380a431bc291725af0fcbaf61ea1bb1301a70cb267c8ecf2d04d608 \
     --hash=sha256:0ea9f3e79bf4baf6c7b0fd2d2797184ed51a372bf7f32974b4424f9bd067ef50 \
     --hash=sha256:1da8d1501c8c85198dfbc4623ea18db96077f9947f6e1fe5ffa2ed06935e8a3b \
@@ -3464,7 +3470,7 @@ pyobjc-framework-intents==12.1 ; (python_full_version >= '3.11' and platform_rel
     # via
     #   pyobjc
     #   pyobjc-framework-intentsui
-pyobjc-framework-intentsui==12.1 ; (python_full_version >= '3.11' and platform_release >= '21.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '21' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-intentsui==12.1 ; python_full_version >= '3.11' and ((platform_release >= '21.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '21' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:16bdf4b7b91c0d1ec9d5513a1182861f1b5b7af95d4f4218ff7cf03032d57f99 \
     --hash=sha256:369a88db1ff3647e4d8cf38d315f1e9b381fc7732d765b08994036f9d330f57d \
     --hash=sha256:547aef7233b6c7495b3c679aa779f01368fc992883732ade065523235f07fa3b \
@@ -3490,15 +3496,15 @@ pyobjc-framework-iobluetoothui==12.1 ; python_full_version >= '3.11' and platfor
     --hash=sha256:81f8158bdfb2966a574b6988eb346114d6a4c277300c8c0a978c272018184e6f \
     --hash=sha256:a6d8ab98efa3029130577a57ee96b183c35c39b0f1c53a7534f8838260fab993
     # via pyobjc
-pyobjc-framework-iosurface==12.1 ; (python_full_version >= '3.11' and platform_release >= '10.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '10' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-iosurface==12.1 ; python_full_version >= '3.11' and ((platform_release >= '10.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '10' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:4b9d0c66431aa296f3ca7c4f84c00dc5fc961194830ad7682fdbbc358fa0db55 \
     --hash=sha256:e784e248397cfebef4655d2c0025766d3eaa4a70474e363d084fc5ce2a4f2a3f
     # via pyobjc
-pyobjc-framework-ituneslibrary==12.1 ; (python_full_version >= '3.11' and platform_release >= '10.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '10' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-ituneslibrary==12.1 ; python_full_version >= '3.11' and ((platform_release >= '10.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '10' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:7f3aa76c4d05f6fa6015056b88986cacbda107c3f29520dd35ef0936c7367a6e \
     --hash=sha256:fb678d7c3ff14c81672e09c015e25880dac278aa819971f4d5f75d46465932ef
     # via pyobjc
-pyobjc-framework-kernelmanagement==12.1 ; (python_full_version >= '3.11' and platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-kernelmanagement==12.1 ; python_full_version >= '3.11' and ((platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:488062893ac2074e0c8178667bf864a21f7909c11111de2f6a10d9bc579df59d \
     --hash=sha256:926381bfbfbc985c3e6dfcb7004af21bb16ff66ecbc08912b925989a705944ff
     # via pyobjc
@@ -3510,7 +3516,7 @@ pyobjc-framework-launchservices==12.1 ; python_full_version >= '3.11' and platfo
     --hash=sha256:4d2d34c9bd6fb7f77566155b539a2c70283d1f0326e1695da234a93ef48352dc \
     --hash=sha256:e63e78fceeed4d4dc807f9dabd5cf90407e4f552fab6a0d75a8d0af63094ad3c
     # via pyobjc
-pyobjc-framework-libdispatch==12.1 ; (python_full_version >= '3.11' and platform_release >= '12.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '12' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-libdispatch==12.1 ; python_full_version >= '3.11' and ((platform_release >= '12.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '12' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:0e9570d7a9a3136f54b0b834683bf3f206acd5df0e421c30f8fd4f8b9b556789 \
     --hash=sha256:0ebfd9e4446ab6528126bff25cfb09e4213ddf992b3208978911cfd3152e45f5 \
     --hash=sha256:23fc9915cba328216b6a736c7a48438a16213f16dfb467f69506300b95938cc7 \
@@ -3520,7 +3526,7 @@ pyobjc-framework-libdispatch==12.1 ; (python_full_version >= '3.11' and platform
     --hash=sha256:954cc2d817b71383bd267cc5cd27d83536c5f879539122353ca59f1c945ac706 \
     --hash=sha256:e9f49517e253716e40a0009412151f527005eec0b9a2311ac63ecac1bdf02332
     # via pyobjc
-pyobjc-framework-libxpc==12.1 ; (python_full_version >= '3.11' and platform_release >= '12.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '12' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-libxpc==12.1 ; python_full_version >= '3.11' and ((platform_release >= '12.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '12' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:1c36e3e109a95275f90b319161265a7f6a5e0e674938ce49babdf3a64d9fc892 \
     --hash=sha256:635520187a6456ad259e40dd04829caeef08561d0a1a0cfd09787ebd281d47b3 \
     --hash=sha256:8d7201db995e5dcd38775fd103641d8fb69b8577d8e6a405c5562e6c0bb72fd1 \
@@ -3530,11 +3536,11 @@ pyobjc-framework-libxpc==12.1 ; (python_full_version >= '3.11' and platform_rele
     --hash=sha256:e46363a735f3ecc9a2f91637750623f90ee74f9938a4e7c833e01233174af44d \
     --hash=sha256:f135b9734ee461c30dc692e58ce4b58c84c9a455738afe9ac70040c893625f4f
     # via pyobjc
-pyobjc-framework-linkpresentation==12.1 ; (python_full_version >= '3.11' and platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-linkpresentation==12.1 ; python_full_version >= '3.11' and ((platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:84df6779591bb93217aa8bd82c10e16643441678547d2d73ba895475a02ade94 \
     --hash=sha256:853a84c7b525b77b114a7a8d798aef83f528ed3a6803bda12184fe5af4e79a47
     # via pyobjc
-pyobjc-framework-localauthentication==12.1 ; (python_full_version >= '3.11' and platform_release >= '14.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '14' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-localauthentication==12.1 ; python_full_version >= '3.11' and ((platform_release >= '14.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '14' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:02357cddc979aa169782bf09f380aab1c3af475c9eb6ffb07c77084ed10f6a6a \
     --hash=sha256:2284f587d8e1206166e4495b33f420c1de486c36c28c4921d09eec858a699d05 \
     --hash=sha256:2d7e1b3f987dc387361517525c2c38550dc44dfb3ba42dec3a9fbf35015831a6 \
@@ -3546,15 +3552,15 @@ pyobjc-framework-localauthentication==12.1 ; (python_full_version >= '3.11' and 
     # via
     #   pyobjc
     #   pyobjc-framework-localauthenticationembeddedui
-pyobjc-framework-localauthenticationembeddedui==12.1 ; (python_full_version >= '3.11' and platform_release >= '21.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '21' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-localauthenticationembeddedui==12.1 ; python_full_version >= '3.11' and ((platform_release >= '21.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '21' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:a15ec44bf2769c872e86c6b550b6dd4f58d4eda40ad9ff00272a67d279d1d4e9 \
     --hash=sha256:a7ce7b56346597b9f4768be61938cbc8fc5b1292137225b6c7f631b9cde97cd7
     # via pyobjc
-pyobjc-framework-mailkit==12.1 ; (python_full_version >= '3.11' and platform_release >= '21.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '21' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-mailkit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '21.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '21' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:536ac0c4ea3560364cd159a6512c3c18a744a12e4e0883c07df0f8a2ff21e3fe \
     --hash=sha256:d5574b7259baec17096410efcaacf5d45c7bb5f893d4c25cbb7072369799b652
     # via pyobjc
-pyobjc-framework-mapkit==12.1 ; (python_full_version >= '3.11' and platform_release >= '13.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '13' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-mapkit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '13.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '13' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:59a746ac2d4bb32fca301325430b37cde7959213ce1b6c3e30fa40d6085bf75a \
     --hash=sha256:84ad7766271c114bdc423e4e2ff5433e5fc6771a3338b5f8e4b54d0340775800 \
     --hash=sha256:c2f47e813e81cb13e48343108ea3185a856c13bab1cb17e76d0d87568e18459b \
@@ -3564,11 +3570,11 @@ pyobjc-framework-mapkit==12.1 ; (python_full_version >= '3.11' and platform_rele
     --hash=sha256:ea210ba88bef2468adb5c8303071d86118d630bf37a29d28cf236c13c3bb85ad \
     --hash=sha256:f48a5c9a95735d41a12929446fc45fd43913367faddedf852ab02e0452e06db4
     # via pyobjc
-pyobjc-framework-mediaaccessibility==12.1 ; (python_full_version >= '3.11' and platform_release >= '13.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '13' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-mediaaccessibility==12.1 ; python_full_version >= '3.11' and ((platform_release >= '13.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '13' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:2ff8845c97dd52b0e5cf53990291e6d77c8a73a7aac0e9235d62d9a4256916d1 \
     --hash=sha256:cc4e3b1d45e84133d240318d53424eff55968f5c6873c2c53267598853445a3f
     # via pyobjc
-pyobjc-framework-mediaextension==12.1 ; (python_full_version >= '3.11' and platform_release >= '24.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '24' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-mediaextension==12.1 ; python_full_version >= '3.11' and ((platform_release >= '24.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '24' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:0101b8495051bac9791a0488530386eefe9c722477a5239c5bd208967d0eaa67 \
     --hash=sha256:0f3bdca0eb11923efc1e3b95beb1e6e01c675fd7809ed7ef0b475334e3562931 \
     --hash=sha256:1aa7964ffa9e1d877a45c86692047928dbe2735188d89b52aad7d6e24b2fbcb9 \
@@ -3578,15 +3584,15 @@ pyobjc-framework-mediaextension==12.1 ; (python_full_version >= '3.11' and platf
     --hash=sha256:9555f937f2508bd2b6264cba088e2c2e516b2f94a6c804aee40e33fd89c2fb78 \
     --hash=sha256:eef6ab5104fdfb257e17a73c2e7c11b0db09a94ced24f2a4948e1d593ec6200e
     # via pyobjc
-pyobjc-framework-medialibrary==12.1 ; (python_full_version >= '3.11' and platform_release >= '13.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '13' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-medialibrary==12.1 ; python_full_version >= '3.11' and ((platform_release >= '13.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '13' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:1f03ad6802a5c6e19ee3208b065689d3ec79defe1052cb80e00f54e1eff5f2a0 \
     --hash=sha256:690dcca09b62511df18f58e8566cb33d9652aae09fe63a83f594bd018b5edfcd
     # via pyobjc
-pyobjc-framework-mediaplayer==12.1 ; (python_full_version >= '3.11' and platform_release >= '16.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '16' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-mediaplayer==12.1 ; python_full_version >= '3.11' and ((platform_release >= '16.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '16' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:5ef3f669bdf837d87cdb5a486ec34831542360d14bcba099c7c2e0383380794c \
     --hash=sha256:85d9baec131807bfdf0f4c24d4b943e83cce806ab31c95c7e19c78e3fb7eefc8
     # via pyobjc
-pyobjc-framework-mediatoolbox==12.1 ; (python_full_version >= '3.11' and platform_release >= '13.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '13' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-mediatoolbox==12.1 ; python_full_version >= '3.11' and ((platform_release >= '13.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '13' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:13afec7d9f094ca5642e32b98680d1ee59aaa11a3d694cb1a6e454f72003f51c \
     --hash=sha256:1529a754cdb5b32797d297c0bf6279c7c14a3f7088f2dfbded09edcbfda19838 \
     --hash=sha256:385b48746a5f08756ee87afc14037e552954c427ed5745d7ece31a21a7bad5ab \
@@ -3596,7 +3602,7 @@ pyobjc-framework-mediatoolbox==12.1 ; (python_full_version >= '3.11' and platfor
     --hash=sha256:d7bcfeeff3fbf7e9e556ecafd8eaed2411df15c52baf134efa7480494e6faf6d \
     --hash=sha256:d99bf31c46b382f466888d1d80f738309916cbb83be0b4f1ccab5200de8f06c9
     # via pyobjc
-pyobjc-framework-metal==12.1 ; (python_full_version >= '3.11' and platform_release >= '15.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '15' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-metal==12.1 ; python_full_version >= '3.11' and ((platform_release >= '15.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '15' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:2440db9b7057b6bafbabe8a2c5dde044865569176058ee34a7d138df0fc96c8c \
     --hash=sha256:2f04a1a687cc346d23f3baf1ec56e3f42206709b590058d9778b52d45ca1c8ab \
     --hash=sha256:38ab566b5a2979a43e13593d3eb12000a45e574576fe76996a5e1eb75ad7ac78 \
@@ -3612,7 +3618,7 @@ pyobjc-framework-metal==12.1 ; (python_full_version >= '3.11' and platform_relea
     #   pyobjc-framework-metalfx
     #   pyobjc-framework-metalkit
     #   pyobjc-framework-metalperformanceshaders
-pyobjc-framework-metalfx==12.1 ; (python_full_version >= '3.11' and platform_release >= '22.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '22' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-metalfx==12.1 ; python_full_version >= '3.11' and ((platform_release >= '22.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '22' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:1551b686fb80083a97879ce0331bdb1d4c9b94557570b7ecc35ebf40ff65c90b \
     --hash=sha256:1ec3f7ab036eae45e067fbf209676f98075892aa307d73bb9394304960746cd2 \
     --hash=sha256:795f081c558312f51079de2d739412d286229f421282cfab36e195fef557f2ca \
@@ -3622,7 +3628,7 @@ pyobjc-framework-metalfx==12.1 ; (python_full_version >= '3.11' and platform_rel
     --hash=sha256:d443b0ee06de1b21a3ec5adab315840e71d52a74f8585090200228ab2fa1e59d \
     --hash=sha256:dcd334b42c5c50ec88e049f1b0bf43544b52e3ac09fd57b712fec8f63507190e
     # via pyobjc
-pyobjc-framework-metalkit==12.1 ; (python_full_version >= '3.11' and platform_release >= '15.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '15' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-metalkit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '15.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '15' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:14cc5c256f0e3471b412a5b3582cb2a0d36d3d57401a8aa09e433252d1c34824 \
     --hash=sha256:1c4869076571d94788fe539fabfdd568a5c8e340936c7726d2551196640bd152 \
     --hash=sha256:28636454f222d9b20cb61f6e8dc1ebd48237903feb4d0dbdf9d7904c542475e5 \
@@ -3632,7 +3638,7 @@ pyobjc-framework-metalkit==12.1 ; (python_full_version >= '3.11' and platform_re
     --hash=sha256:d16958c0d4e2a75e1ea973de8951c775da1e39e378a7a7762fbce1837bf3179c \
     --hash=sha256:e8d2cfdf2dc4e8fc229dafe7c76787caa5430a0588d205bc9b61affd2d35d26a
     # via pyobjc
-pyobjc-framework-metalperformanceshaders==12.1 ; (python_full_version >= '3.11' and platform_release >= '17.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '17' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-metalperformanceshaders==12.1 ; python_full_version >= '3.11' and ((platform_release >= '17.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '17' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:0aa287ee357fe5bd5660b3d0688f947a768cda8565dbbca3b876307b9876639e \
     --hash=sha256:240321f2fad1555b5ede3aed938c9f37da40a57fc3e7e9c96a45658dc12c3771 \
     --hash=sha256:5d5a0a5c859c5493d597842f3d011c59bf7c10d04a29852016298364fca9e16e \
@@ -3644,11 +3650,11 @@ pyobjc-framework-metalperformanceshaders==12.1 ; (python_full_version >= '3.11' 
     # via
     #   pyobjc
     #   pyobjc-framework-metalperformanceshadersgraph
-pyobjc-framework-metalperformanceshadersgraph==12.1 ; (python_full_version >= '3.11' and platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-metalperformanceshadersgraph==12.1 ; python_full_version >= '3.11' and ((platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:85a1c7a6114ada05c7924b3235a1a98c45359410d148097488f15aee5ebb6ab9 \
     --hash=sha256:b8fd017b47698037d7b172d41bed7a4835f4c4f2a288235819d200005f89ee35
     # via pyobjc
-pyobjc-framework-metrickit==12.1 ; (python_full_version >= '3.11' and platform_release >= '21.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '21' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-metrickit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '21.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '21' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:37674b0e049035d8b32d0221d0afbfedd3f643e4a2ee74b9a0e4e6d1b94fcd69 \
     --hash=sha256:3ec96e9ec7dc37fbce57dae277f0d89c66ffe1c3fa2feaca1b7125f8b2b29d87 \
     --hash=sha256:77841daf6b36ba0c19df88545fd910c0516acf279e6b7b4fa0a712a046eaa9f1 \
@@ -3658,11 +3664,11 @@ pyobjc-framework-metrickit==12.1 ; (python_full_version >= '3.11' and platform_r
     --hash=sha256:da6650afd9523cf7a9cae177f4bbd1ad45cc122d97784785fa1482847485142c \
     --hash=sha256:f6cde78ba1a401660fe0e3a945d1941efef255c1021a8772a838aceb31bd74e6
     # via pyobjc
-pyobjc-framework-mlcompute==12.1 ; (python_full_version >= '3.11' and platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-mlcompute==12.1 ; python_full_version >= '3.11' and ((platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:3281db120273dcc56e97becffd5cedf9c62042788289f7be6ea067a863164f1e \
     --hash=sha256:4f0fc19551d710a03dfc4c7129299897544ff8ea76db6c7539ecc2f9b2571bde
     # via pyobjc
-pyobjc-framework-modelio==12.1 ; (python_full_version >= '3.11' and platform_release >= '15.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '15' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-modelio==12.1 ; python_full_version >= '3.11' and ((platform_release >= '15.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '15' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:1c2c99d47a7e4956a75ce19bddbe2d8ada7d7ce9e2f56ff53fc2898367187749 \
     --hash=sha256:5250e7f58cc71ca8928b33a00ac0dc56ca0eead97507f4bfcf777582a4b05e39 \
     --hash=sha256:68d971917c289fdddf69094c74915d2ccb746b42b150e0bdc16d8161e6164022 \
@@ -3672,7 +3678,7 @@ pyobjc-framework-modelio==12.1 ; (python_full_version >= '3.11' and platform_rel
     --hash=sha256:e25d153ab231ca95954e3d12082f48aea4ec72db48269421011679f926638d07 \
     --hash=sha256:f00b739f9333d611e7124acf95491bdf025dd32ba7c48b7521f6845b92e2dcce
     # via pyobjc
-pyobjc-framework-multipeerconnectivity==12.1 ; (python_full_version >= '3.11' and platform_release >= '14.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '14' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-multipeerconnectivity==12.1 ; python_full_version >= '3.11' and ((platform_release >= '14.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '14' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:014f92d7e176154531c3173cf7113b6be374c041646c4b86d93afb84d2ea334c \
     --hash=sha256:1c3bd254a16debed321debf4858f9c9b7d41572ddf1058a4bacf6a5bcfedeeff \
     --hash=sha256:25169a2fded90d13431db03787ac238b4ed551c44f7656996f8dfb6b6986b997 \
@@ -3682,15 +3688,15 @@ pyobjc-framework-multipeerconnectivity==12.1 ; (python_full_version >= '3.11' an
     --hash=sha256:7123f734b7174cacbe92a51a62b4645cc9033f6b462ff945b504b62e1b9e6c1c \
     --hash=sha256:7372e505ed050286aeb83d7e158fda65ad379eae12e1526f32da0a260a8b7d06
     # via pyobjc
-pyobjc-framework-naturallanguage==12.1 ; (python_full_version >= '3.11' and platform_release >= '18.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '18' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-naturallanguage==12.1 ; python_full_version >= '3.11' and ((platform_release >= '18.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '18' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:a02ef383ec88948ca28f03ab8995523726b3bc75c49f593b5c89c218bcbce7ce \
     --hash=sha256:cb27a1e1e5b2913d308c49fcd2fd04ab5ea87cb60cac4a576a91ebf6a50e52f6
     # via pyobjc
-pyobjc-framework-netfs==12.1 ; (python_full_version >= '3.11' and platform_release >= '10.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '10' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-netfs==12.1 ; python_full_version >= '3.11' and ((platform_release >= '10.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '10' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:0021f8b141e693d3821524c170e9c645090eb320e80c2935ddb978a6e8b8da81 \
     --hash=sha256:e8d0c25f41d7d9ced1aa2483238d0a80536df21f4b588640a72e1bdb87e75c1e
     # via pyobjc
-pyobjc-framework-network==12.1 ; (python_full_version >= '3.11' and platform_release >= '18.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '18' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-network==12.1 ; python_full_version >= '3.11' and ((platform_release >= '18.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '18' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:07264f1dc5d7c437dfbbbf9302a60ead87bbce14692c4cc20b2a259a9fe20b3d \
     --hash=sha256:25e20ec81e23699e1182808384b8e426cb3ae9adaf639684232fc205edb48183 \
     --hash=sha256:39be2f25b13d2d530e893f06ddd3f277b83233020a0ab58413554fe8e0496624 \
@@ -3700,7 +3706,7 @@ pyobjc-framework-network==12.1 ; (python_full_version >= '3.11' and platform_rel
     --hash=sha256:dbf736ff84d1caa41224e86ff84d34b4e9eb6918ae4e373a44d3cb597648a16a \
     --hash=sha256:e341beb32c7f95ed3e38f00cfed0a9fe7f89b8d80679bf2bd97c1a8d2280180a
     # via pyobjc
-pyobjc-framework-networkextension==12.1 ; (python_full_version >= '3.11' and platform_release >= '15.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '15' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-networkextension==12.1 ; python_full_version >= '3.11' and ((platform_release >= '15.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '15' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:06d78bab27d4a7c51c9787b1f4cfcfed4d85488fcd96d93bac400bb2690ddceb \
     --hash=sha256:21076ec44790023b579f21f6b88e13388d353de98658dbb50369df53e6a9c967 \
     --hash=sha256:36abc339a7f214ab6a05cb2384a9df912f247163710741e118662bd049acfa2e \
@@ -3710,7 +3716,7 @@ pyobjc-framework-networkextension==12.1 ; (python_full_version >= '3.11' and pla
     --hash=sha256:dd96684be3a942a301eb38b5f46236091c87ec9830ed8d56be434e420af45387 \
     --hash=sha256:e21d8ec762ded95afaff41b68425219df55ca8c3f777b810238441a4f7c221e3
     # via pyobjc
-pyobjc-framework-notificationcenter==12.1 ; (python_full_version >= '3.11' and platform_release >= '14.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '14' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-notificationcenter==12.1 ; python_full_version >= '3.11' and ((platform_release >= '14.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '14' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:06470683f568803f55f1646accfbf5eaa3fda56d15f27fca31bdbff4eaa8796c \
     --hash=sha256:1aca78efbf3ceab878758ec11dacef0c85629f844eee9e21645319dd98fd3673 \
     --hash=sha256:2d09f5ab9dc39770bae4fa0c7cfe961e6c440c8fc465191d403633dccc941094 \
@@ -3720,7 +3726,7 @@ pyobjc-framework-notificationcenter==12.1 ; (python_full_version >= '3.11' and p
     --hash=sha256:bdf87e5f027bec727b24bb1764a9933af9728862f6a0e9a7f4a1835061f283dd \
     --hash=sha256:f227d4b2e197f614b64302faea974f25434827da30f6d46b3a8d73cb3788cf69
     # via pyobjc
-pyobjc-framework-opendirectory==12.1 ; (python_full_version >= '3.11' and platform_release >= '10.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '10' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-opendirectory==12.1 ; python_full_version >= '3.11' and ((platform_release >= '10.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '10' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:2c63ce5dd179828ef2d8f9e3961da3bfa971a57db07a6c34eedc296548a928bb \
     --hash=sha256:b5b5a5cf3cc2fb25147b16b79f046b90e3982bf3ded1b210a993d8cfdba737c4
     # via pyobjc
@@ -3728,7 +3734,7 @@ pyobjc-framework-osakit==12.1 ; python_full_version >= '3.11' and platform_syste
     --hash=sha256:36ea6acf03483dc1e4344a0cce7250a9656f44277d12bc265fa86d4cbde01f23 \
     --hash=sha256:c49165336856fd75113d2e264a98c6deb235f1bd033eae48f661d4d832d85e6b
     # via pyobjc
-pyobjc-framework-oslog==12.1 ; (python_full_version >= '3.11' and platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-oslog==12.1 ; python_full_version >= '3.11' and ((platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:072a41d36fcf780a070f13ac2569f8bafbb5ae4792fab4136b1a4d602dd9f5b4 \
     --hash=sha256:16d98c49698da839b79904a2c63fee658fd4a8c4fa9223e5694270533127e8d4 \
     --hash=sha256:302956914b0d28dc9d8e27c2428d46c89cde8e2c64a426cda241d4b0c64315fd \
@@ -3738,7 +3744,7 @@ pyobjc-framework-oslog==12.1 ; (python_full_version >= '3.11' and platform_relea
     --hash=sha256:d0ec6f4e3d1689d5e4341bc1130c6f24cb4ad619939f6c14d11a7e80c0ac4553 \
     --hash=sha256:d26ce39be2394695cf4c4c699e47f9b85479cf1ccb0472614bb88027803a8986
     # via pyobjc
-pyobjc-framework-passkit==12.1 ; (python_full_version >= '3.11' and platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-passkit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:4a360e98b29eee8642f3e7d973c636284c24fb2ec2c3ee56022eeae6270943be \
     --hash=sha256:64287e6dc54ab4c0aa8ba80a7a51762e36591602c77c6a803aee690e7464b6b2 \
     --hash=sha256:7e95a484ec529dbf1d44f5f7f1406502a77bda733511e117856e3dca9fa29c5c \
@@ -3748,15 +3754,15 @@ pyobjc-framework-passkit==12.1 ; (python_full_version >= '3.11' and platform_rel
     --hash=sha256:d8c27c352e86a3549bf696504e6b25af5f2134b173d9dd60d66c6d3da53bb078 \
     --hash=sha256:e28dcf1074cddd82c2bd3ee5c3800952ac59850578b1135b38871ff584ea9d41
     # via pyobjc
-pyobjc-framework-pencilkit==12.1 ; (python_full_version >= '3.11' and platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-pencilkit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:33b88e5ed15724a12fd8bf27a68614b654ff739d227e81161298bc0d03acca4f \
     --hash=sha256:d404982d1f7a474369f3e7fea3fbd6290326143fa4138d64b6753005a6263dc4
     # via pyobjc
-pyobjc-framework-phase==12.1 ; (python_full_version >= '3.11' and platform_release >= '21.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '21' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-phase==12.1 ; python_full_version >= '3.11' and ((platform_release >= '21.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '21' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:3a69005c572f6fd777276a835115eb8359a33673d4a87e754209f99583534475 \
     --hash=sha256:99a1c1efc6644f5312cce3693117d4e4482538f65ad08fe59e41e2579b67ab17
     # via pyobjc
-pyobjc-framework-photos==12.1 ; (python_full_version >= '3.11' and platform_release >= '15.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '15' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-photos==12.1 ; python_full_version >= '3.11' and ((platform_release >= '15.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '15' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:77f181d3cb3fde9c04301c9a96693d02a139d478891e49ed76573dedf0437f49 \
     --hash=sha256:95d5036bdaf1c50559adfa60fd715b57c68577d2574241ed1890e359849f923f \
     --hash=sha256:adb68aaa29e186832d3c36a0b60b0592a834e24c5263e9d78c956b2b77dce563 \
@@ -3766,7 +3772,7 @@ pyobjc-framework-photos==12.1 ; (python_full_version >= '3.11' and platform_rele
     --hash=sha256:eda8a584a851506a1ebbb2ee8de2cb1ed9e3431e6a642ef6a9543e32117d17b9 \
     --hash=sha256:f28db92602daac9d760067449fc9bf940594536e65ad542aec47d52b56f51959
     # via pyobjc
-pyobjc-framework-photosui==12.1 ; (python_full_version >= '3.11' and platform_release >= '15.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '15' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-photosui==12.1 ; python_full_version >= '3.11' and ((platform_release >= '15.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '15' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:02ca941187b2a2dcbbd4964d7b2a05de869653ed8484dc059a51cc70f520cd07 \
     --hash=sha256:14a088aeb67232a2e8f8658bd52fa0ccb896a2fe7c4e580299ec2da486c597fa \
     --hash=sha256:1b3e9226601533843d6764a7006c2f218123a9c22ac935345c6fb88691b9f78b \
@@ -3784,7 +3790,7 @@ pyobjc-framework-pubsub==12.1 ; python_full_version >= '3.11' and platform_relea
     --hash=sha256:6bf254217645a493edd82090dbe9ab3e4ec97b9d1416a6f126ce3c2f7d7389af \
     --hash=sha256:dc9dea4b2e82eb8e3370b399587b6b3bb1a8b9f9361178a83d608ec82cac0d89
     # via pyobjc
-pyobjc-framework-pushkit==12.1 ; (python_full_version >= '3.11' and platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-pushkit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:03f41be8b27d06302ea487a6b250aaf811917a0e7d648cd4043fac759d027210 \
     --hash=sha256:64955af6441635449c2af6c6f468c9ba5e413e1494b87617bc1e9fbd8be7e5bf \
     --hash=sha256:69c7a03a706bc7fb24ca69a9f79d030927be1e5166c0d2a5a9afc1c5d82a07ec \
@@ -3827,11 +3833,11 @@ pyobjc-framework-quartz==12.1 ; (python_full_version >= '3.11' and platform_syst
     #   pyobjc-framework-vision
     #   pystray
     #   pywebview
-pyobjc-framework-quicklookthumbnailing==12.1 ; (python_full_version >= '3.11' and platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-quicklookthumbnailing==12.1 ; python_full_version >= '3.11' and ((platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:4f7e09e873e9bda236dce6e2f238cab571baeb75eca2e0bc0961d5fcd85f3c8f \
     --hash=sha256:5efe50b0318188b3a4147681788b47fce64709f6fe0e1b5d020e408ef40ab08e
     # via pyobjc
-pyobjc-framework-replaykit==12.1 ; (python_full_version >= '3.11' and platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-replaykit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:05c8e4cbda2ff22cd5180bee4a892306a4004127365b15e18335ab39e577faa8 \
     --hash=sha256:18af5ab59574102978790ce9ccc89fe24be9fa57579f24ed8cfc2b44ea28d839 \
     --hash=sha256:31c826a71b76cd7d12c3f30956c202116b0c985a19eb420e91fc1f51bedd2f72 \
@@ -3841,7 +3847,7 @@ pyobjc-framework-replaykit==12.1 ; (python_full_version >= '3.11' and platform_r
     --hash=sha256:b0528c2a6188440fdc2017f0924c0a0f15d0a2f6aa295f1d1c2d6b3894c22f1d \
     --hash=sha256:d6d8046825149f7f2627987a1b48ac7e4c9747a15e263054de0dfde1926a0f42
     # via pyobjc
-pyobjc-framework-safariservices==12.1 ; (python_full_version >= '3.11' and platform_release >= '16.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '16' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-safariservices==12.1 ; python_full_version >= '3.11' and ((platform_release >= '16.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '16' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:090afa066820de497d2479a1c5bd4c8ed381eb36a615e4644e12e347ec9d9a3e \
     --hash=sha256:097a2166f79c60633e963913722a087a13b1c5849f3173655b24a8be47039ac4 \
     --hash=sha256:3fc553396c51a7fd60c0a2e2b1cdb3fecab135881115adf2f1bbaeb64f801863 \
@@ -3851,7 +3857,7 @@ pyobjc-framework-safariservices==12.1 ; (python_full_version >= '3.11' and platf
     --hash=sha256:ae709cf7a72ac7b95d2f131349f852d5d7a1729a8d760ea3308883f8269a4c37 \
     --hash=sha256:b475abc82504fc1c0801096a639562d6a6d37370193e8e4a406de9199a7cea13
     # via pyobjc
-pyobjc-framework-safetykit==12.1 ; (python_full_version >= '3.11' and platform_release >= '22.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '22' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-safetykit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '22.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '22' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:0cd4850659fb9b5632fd8ad21f2de6863e8303ff0d51c5cc9c0034aac5db08d8 \
     --hash=sha256:1b0e8761fd53e6a83a48dbd93961434b05fe17658478b9001c65627da46ba02b \
     --hash=sha256:20170b4869c4ee5485f750ad02bbfcb25c53bbfe86892e5328096dc3c6478b83 \
@@ -3861,7 +3867,7 @@ pyobjc-framework-safetykit==12.1 ; (python_full_version >= '3.11' and platform_r
     --hash=sha256:cbb7bcacc88aab1ab4d8dacedc9569be00e26bb7e761b7759dc4d4a2c2656586 \
     --hash=sha256:e4977f7069a23252053d1a42b1a053aefc19b85c960a5214b05daf3c037a6f16
     # via pyobjc
-pyobjc-framework-scenekit==12.1 ; (python_full_version >= '3.11' and platform_release >= '11.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '11' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-scenekit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '11.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '11' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:01bf1336a7a8bdc96fabde8f3506aa7a7d1905e20a5c46030a57daf0ce2cbd16 \
     --hash=sha256:1bd5b866f31fd829f26feac52e807ed942254fd248115c7c742cfad41d949426 \
     --hash=sha256:269760fa2ab44df11be1a7898907d2f01eb05d1d98a8997ae876ed49803be75b \
@@ -3871,7 +3877,7 @@ pyobjc-framework-scenekit==12.1 ; (python_full_version >= '3.11' and platform_re
     --hash=sha256:b99a99edf37c8fe4194a9c0ab2092f57e564e07adb1ad54ef82b7213184be668 \
     --hash=sha256:d4c8512c9186f12602ac19558072cdeec3a607d628c269317d5965341a14372c
     # via pyobjc
-pyobjc-framework-screencapturekit==12.1 ; (python_full_version >= '3.11' and platform_release >= '21.4' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '21.4' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-screencapturekit==12.1 ; python_full_version >= '3.11' and platform_release >= '21.4' and platform_system == 'darwin' and (sys_platform != 'darwin' or sys_platform == 'darwin') \
     --hash=sha256:168125388fb35c6909bec93b259508156e89b9e30fec5748d4a04fd0157f0e0d \
     --hash=sha256:27df138ce2dfa9d4aae5106d4877e9ed694b5a174643c058f1c48678ffc7001a \
     --hash=sha256:4fc2fe72c1da5ac1b8898a7b2082ed69803e6d9c11f414bb5a5ec94422a5f74f \
@@ -3891,11 +3897,11 @@ pyobjc-framework-screensaver==12.1 ; python_full_version >= '3.11' and platform_
     --hash=sha256:c249dffcb95d55fc6be626bf17f70b477e320c33d94e234597bc0074e302cfcd \
     --hash=sha256:c4ca111317c5a3883b7eace0a9e7dd72bc6ffaa2ca954bdec918c3ab7c65c96f
     # via pyobjc
-pyobjc-framework-screentime==12.1 ; (python_full_version >= '3.11' and platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-screentime==12.1 ; python_full_version >= '3.11' and ((platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:583de46b365543bbbcf27cd70eedd375d397441d64a2cf43c65286fd9c91af55 \
     --hash=sha256:d34a068ec8ba2704987fcd05c37c9a9392de61d92933e6e71c8e4eaa4dfce029
     # via pyobjc
-pyobjc-framework-scriptingbridge==12.1 ; (python_full_version >= '3.11' and platform_release >= '9.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '9' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-scriptingbridge==12.1 ; python_full_version >= '3.11' and ((platform_release >= '9.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '9' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:0e90f866a7e6a8aeaf723d04c826657dd528c8c1b91e7a605f8bb947c74ad082 \
     --hash=sha256:148191010b4e10c3938cdb2dcecad43fa0884cefb5a78499a21bdaf5a78318b3 \
     --hash=sha256:48f4bc33b2cab6634f58f37549096bda9ec7d3ec664b4b40e7d3248d9f481f69 \
@@ -3939,19 +3945,19 @@ pyobjc-framework-securityinterface==12.1 ; python_full_version >= '3.11' and pla
     --hash=sha256:deef11ad03be8d9ff77db6e7ac40f6b641ee2d72eaafcf91040537942472e88b \
     --hash=sha256:ed599be750122376392e95c2407d57bd94644e8320ddef1d67660e16e96b0d06
     # via pyobjc
-pyobjc-framework-securityui==12.1 ; (python_full_version >= '3.11' and platform_release >= '24.4' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '24.4' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-securityui==12.1 ; python_full_version >= '3.11' and platform_release >= '24.4' and platform_system == 'darwin' and (sys_platform != 'darwin' or sys_platform == 'darwin') \
     --hash=sha256:3e988b83c9a2bb0393207eaa030fc023a8708a975ac5b8ea0508cdafc2b60705 \
     --hash=sha256:f1435fed85edc57533c334a4efc8032170424b759da184cb7a7a950ceea0e0b6
     # via pyobjc
-pyobjc-framework-sensitivecontentanalysis==12.1 ; (python_full_version >= '3.11' and platform_release >= '23.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '23' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-sensitivecontentanalysis==12.1 ; python_full_version >= '3.11' and ((platform_release >= '23.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '23' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:2c615ac10e93eb547b32b214cd45092056bee0e79696426fd09978dc3e670f25 \
     --hash=sha256:faf19d32d4599ac2b18fb1ccdc3e33b2b242bdf34c02e69978bd62d3643ad068
     # via pyobjc
-pyobjc-framework-servicemanagement==12.1 ; (python_full_version >= '3.11' and platform_release >= '10.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '10' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-servicemanagement==12.1 ; python_full_version >= '3.11' and ((platform_release >= '10.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '10' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:08120981749a698033a1d7a6ab99dbbe412c5c0d40f2b4154014b52113511c1d \
     --hash=sha256:9a2941f16eeb71e55e1cd94f50197f91520778c7f48ad896761f5e78725cc08f
     # via pyobjc
-pyobjc-framework-sharedwithyou==12.1 ; (python_full_version >= '3.11' and platform_release >= '22.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '22' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-sharedwithyou==12.1 ; python_full_version >= '3.11' and ((platform_release >= '22.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '22' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:167d84794a48f408ee51f885210c616fda1ec4bff3dd8617a4b5547f61b05caf \
     --hash=sha256:1b65c51a8f6f5baf382e419cda74896d196625f1468710660a1a87a8b02b34dc \
     --hash=sha256:359c03096a6988371ea89921806bb81483ea509c9aa7114f9cd20efd511b3576 \
@@ -3961,7 +3967,7 @@ pyobjc-framework-sharedwithyou==12.1 ; (python_full_version >= '3.11' and platfo
     --hash=sha256:a99a6ebc6b6de7bc8663b1f07332fab9560b984a57ce344dc5703f25258f258d \
     --hash=sha256:b5e05940bd0b9107340437ecef4502a2d2326072b0fa0b458f41c02a173d1047
     # via pyobjc
-pyobjc-framework-sharedwithyoucore==12.1 ; (python_full_version >= '3.11' and platform_release >= '22.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '22' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-sharedwithyoucore==12.1 ; python_full_version >= '3.11' and ((platform_release >= '22.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '22' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:0813149eeb755d718b146ec9365eb4ca3262b6af9ff9ba7db2f7b6f4fd104518 \
     --hash=sha256:0a55c843bd4cfdefa4a4566ccb64782466341715ecab3956c3566dbfbad0d1e5 \
     --hash=sha256:13eebca21722556449e47b0eda3339165b5afbb455ae00b34aabe03988affd7a \
@@ -3973,7 +3979,7 @@ pyobjc-framework-sharedwithyoucore==12.1 ; (python_full_version >= '3.11' and pl
     # via
     #   pyobjc
     #   pyobjc-framework-sharedwithyou
-pyobjc-framework-shazamkit==12.1 ; (python_full_version >= '3.11' and platform_release >= '21.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '21' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-shazamkit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '21.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '21' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:0c10ba22de524fbedf06270a71bb0a3dbd4a3853b7002ddf54394589c3be6939 \
     --hash=sha256:18ff0a83a6d2517d30669cf5337e688310e424d1cdc1fa90acf3753a73cc1bd4 \
     --hash=sha256:70f203ffe3e4c130b3a9c699d9a2081884bd7b3bd1ce08c7402b6d60fc755d75 \
@@ -3983,15 +3989,15 @@ pyobjc-framework-shazamkit==12.1 ; (python_full_version >= '3.11' and platform_r
     --hash=sha256:e184dd0f61a604b1cfcf44418eb95b943e7b8f536058a29e4b81acadd27a9420 \
     --hash=sha256:eb2875ddf18d3cd2dc2b1327f58e142b9bd86fafd32078387ed867ec5a6c5571
     # via pyobjc
-pyobjc-framework-social==12.1 ; (python_full_version >= '3.11' and platform_release >= '12.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '12' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-social==12.1 ; python_full_version >= '3.11' and ((platform_release >= '12.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '12' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:1963db6939e92ae40dd9d68852e8f88111cbfd37a83a9fdbc9a0c08993ca7e60 \
     --hash=sha256:2f3b36ba5769503b1bc945f85fd7b255d42d7f6e417d78567507816502ff2b44
     # via pyobjc
-pyobjc-framework-soundanalysis==12.1 ; (python_full_version >= '3.11' and platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-soundanalysis==12.1 ; python_full_version >= '3.11' and ((platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:8b2029ab48c1a9772f247f0aea995e8c3ff4706909002a9c1551722769343a52 \
     --hash=sha256:e2deead8b9a1c4513dbdcf703b21650dcb234b60a32d08afcec4895582b040b1
     # via pyobjc
-pyobjc-framework-speech==12.1 ; (python_full_version >= '3.11' and platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-speech==12.1 ; python_full_version >= '3.11' and ((platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:0301bfae5d0d09b6e69bd4dbabc5631209e291cc40bda223c69ed0c618f8f2dc \
     --hash=sha256:2a2a546ba6c52d5dd35ddcfee3fd9226a428043d1719597e8701851a6566afdd \
     --hash=sha256:49df0ac39ae6fb44a83b2f4d7f500e0fa074ff58fbc53106d8f626d325079c23 \
@@ -4001,7 +4007,7 @@ pyobjc-framework-speech==12.1 ; (python_full_version >= '3.11' and platform_rele
     --hash=sha256:cae4b88ef9563157a6c9e66b37778fc4022ee44dd1a2a53081c2adbb69698945 \
     --hash=sha256:ed5455f6d9e473c08ebf904ae280ad5fd0d00a073448bf4f0a01fee5887c5537
     # via pyobjc
-pyobjc-framework-spritekit==12.1 ; (python_full_version >= '3.11' and platform_release >= '13.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '13' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-spritekit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '13.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '13' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:1649e57c25145795d04bb6a1ec44c20ef7cf0af7c60a9f6f5bc7998dd269db1e \
     --hash=sha256:26fd12944684713ae1e3cdd229348609c1142e60802624161ca0c3540eec3ffa \
     --hash=sha256:5c9cb8f23436fc7bd0a8149f1271b307131a4c5669dfbb8302beef56cdca057f \
@@ -4013,7 +4019,7 @@ pyobjc-framework-spritekit==12.1 ; (python_full_version >= '3.11' and platform_r
     # via
     #   pyobjc
     #   pyobjc-framework-gameplaykit
-pyobjc-framework-storekit==12.1 ; (python_full_version >= '3.11' and platform_release >= '11.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '11' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-storekit==12.1 ; python_full_version >= '3.11' and ((platform_release >= '11.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '11' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:15d4643bc4de4aa62f72efcb7a4930bd7e15280867be225bd2c582b3367d75ae \
     --hash=sha256:556c3dc187646ab8bda714a7e5630201b931956b81b0162ba420c64f55e5faaf \
     --hash=sha256:5e9354f2373b243066358bf32988d07d8a2da6718563ee6946a40c981a37c7c1 \
@@ -4023,7 +4029,7 @@ pyobjc-framework-storekit==12.1 ; (python_full_version >= '3.11' and platform_re
     --hash=sha256:d11ffe3f8e638ebe7c156c5bf2919115c7562f44f44be8067521b7c5f6e50553 \
     --hash=sha256:e67341cb14adfdecbd230393f3b02d4b19fbb3ada427b06d4f82a703ae90431f
     # via pyobjc
-pyobjc-framework-symbols==12.1 ; (python_full_version >= '3.11' and platform_release >= '23.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '23' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-symbols==12.1 ; python_full_version >= '3.11' and ((platform_release >= '23.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '23' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:7d8e999b8a59c97d38d1d343b6253b1b7d04bf50b665700957d89c8ac43b9110 \
     --hash=sha256:c72eecbc25f6bfcd39c733067276270057c5aca684be20fdc56def645f2b6446
     # via pyobjc
@@ -4047,7 +4053,7 @@ pyobjc-framework-systemconfiguration==12.1 ; python_full_version >= '3.11' and p
     --hash=sha256:e9c597c13b9815dce7e1fccdfae7c66b9df98e8c688b7afdf4af39de26d917b3 \
     --hash=sha256:f4ff57defb4dcd933db392eb8ea9e5a46005cb7a6f2b46c27ab2dd5e13a459ab
     # via pyobjc
-pyobjc-framework-systemextensions==12.1 ; (python_full_version >= '3.11' and platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-systemextensions==12.1 ; python_full_version >= '3.11' and ((platform_release >= '19.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '19' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:01fac4f8d88c0956d9fc714d24811cd070e67200ba811904317d91e849e38233 \
     --hash=sha256:038032801d46cc7b1ea69400f43d5c17b25d7a16efa7a7d9727b25789387a8cf \
     --hash=sha256:243e043e2daee4b5c46cd90af5fff46b34596aac25011bab8ba8a37099685eeb \
@@ -4057,7 +4063,7 @@ pyobjc-framework-systemextensions==12.1 ; (python_full_version >= '3.11' and pla
     --hash=sha256:820f2d0364340395efafdfa85630b2e4a3ffc3f40b469b2880bab2c03f1e2907 \
     --hash=sha256:b393e3bf85ccb9321f134405eac6fd16a8e7f048286301b67f0cf8d99588bf29
     # via pyobjc
-pyobjc-framework-threadnetwork==12.1 ; (python_full_version >= '3.11' and platform_release >= '22.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '22' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-threadnetwork==12.1 ; python_full_version >= '3.11' and ((platform_release >= '22.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '22' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:07d937748fc54199f5ec04d5a408e8691a870481c11b641785c2adc279dd8e4b \
     --hash=sha256:e071eedb41bfc1b205111deb54783ec5a035ccd6929e6e0076336107fdd046ee
     # via pyobjc
@@ -4067,7 +4073,7 @@ pyobjc-framework-uniformtypeidentifiers==12.1 ; (python_full_version >= '3.11' a
     # via
     #   pyobjc
     #   pywebview
-pyobjc-framework-usernotifications==12.1 ; (python_full_version >= '3.11' and platform_release >= '18.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '18' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-usernotifications==12.1 ; python_full_version >= '3.11' and ((platform_release >= '18.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '18' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:019ccdf2d400f9a428769df7dba4ea97c02453372bc5f8b75ce7ae54dfe130f9 \
     --hash=sha256:0746d2a67ca05ae907b7551ccd3a534e9d6e76115882ab962365f9ad259c4032 \
     --hash=sha256:40a5457f4157ca007f80f0644413f44f0dc141f7864b28e1728623baf56a8539 \
@@ -4079,15 +4085,15 @@ pyobjc-framework-usernotifications==12.1 ; (python_full_version >= '3.11' and pl
     # via
     #   pyobjc
     #   pyobjc-framework-usernotificationsui
-pyobjc-framework-usernotificationsui==12.1 ; (python_full_version >= '3.11' and platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-usernotificationsui==12.1 ; python_full_version >= '3.11' and ((platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:11af59dc5abfcb72c08769ab4d7ca32a628527a8ba341786431a0d2dacf31605 \
     --hash=sha256:51381c97c7344099377870e49ed0871fea85ba50efe50ab05ccffc06b43ec02e
     # via pyobjc
-pyobjc-framework-videosubscriberaccount==12.1 ; (python_full_version >= '3.11' and platform_release >= '18.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '18' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-videosubscriberaccount==12.1 ; python_full_version >= '3.11' and ((platform_release >= '18.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '18' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:381a5e8a3016676e52b88e38b706559fa09391d33474d8a8a52f20a883104a7b \
     --hash=sha256:750459fa88220ab83416f769f2d5d210a1f77b8938fa4d119aad0002fc32846b
     # via pyobjc
-pyobjc-framework-videotoolbox==12.1 ; (python_full_version >= '3.11' and platform_release >= '12.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '12' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-videotoolbox==12.1 ; python_full_version >= '3.11' and ((platform_release >= '12.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '12' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:5cb63e0e69aac148fa45d577f049e1e4846d65d046fcb0f7744fb90ac85da936 \
     --hash=sha256:67227431c340e308c4ecdce743b5d1d27757994663c983f179f2e934acdacb99 \
     --hash=sha256:7adc8670f3b94b086aed6e86c3199b388892edab4f02933c2e2d9b1657561bef \
@@ -4097,7 +4103,7 @@ pyobjc-framework-videotoolbox==12.1 ; (python_full_version >= '3.11' and platfor
     --hash=sha256:e67a3890916346b7c15c9270d247e191c3899e4698fee79d460a476145715401 \
     --hash=sha256:eb6ce6837344ee319122066c16ada4beb913e7bfd62188a8d14b1ecbb5a89234
     # via pyobjc
-pyobjc-framework-virtualization==12.1 ; (python_full_version >= '3.11' and platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-virtualization==12.1 ; python_full_version >= '3.11' and ((platform_release >= '20.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '20' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:232956de8a0c3086a58c96621e0a2148497d1750ebb1bb6bea9f7f34ec3c83c6 \
     --hash=sha256:7d5724b38e64b39ab5ec3b45993afa29fc88b307d99ee2c7a1c0fd770e9b4b21 \
     --hash=sha256:8d53e81f1928c4e90cbebebd39b965aa679f7fadda1fd075e18991872c4cb56b \
@@ -4107,7 +4113,7 @@ pyobjc-framework-virtualization==12.1 ; (python_full_version >= '3.11' and platf
     --hash=sha256:e40bff972adfefbe8a02e508571b32c58e90e4d974d65470eab75c53fe47006d \
     --hash=sha256:e96afd8e801e92c6863da0921e40a3b68f724804f888bce43791330658abdb0f
     # via pyobjc
-pyobjc-framework-vision==12.1 ; (python_full_version >= '3.11' and platform_release >= '17.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (python_full_version >= '3.11' and platform_release >= '17' and platform_system == 'darwin' and sys_platform == 'darwin') \
+pyobjc-framework-vision==12.1 ; python_full_version >= '3.11' and ((platform_release >= '17.0' and platform_system == 'darwin' and sys_platform != 'darwin') or (platform_release >= '17' and platform_system == 'darwin' and sys_platform == 'darwin')) \
     --hash=sha256:04296f0848cc8cdead66c76df6063720885cbdf24fdfd1900749a6e2297313db \
     --hash=sha256:1edbf2fc18ce3b31108f845901a88f2236783ae6bf0bc68438d7ece572dc2a29 \
     --hash=sha256:631add775ed1dafb221a6116137cdcd78432addc16200ca434571c2a039c0e03 \

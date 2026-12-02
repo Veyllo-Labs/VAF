@@ -222,8 +222,8 @@ command.
   its library directory first on `LD_LIBRARY_PATH` (`gpu_detection.rocm_library_dir`,
   `vllm_server.with_rocm_library`; a relative `$ROCM_PATH` is named as an absolute path);
   the CUDA build's environment is untouched. The ROCm lock (219 pinned releases) is
-  generated with uv (`uv==0.13.6` in a throwaway venv, the command is in
-  `vllm_requirements_rocm.in`):
+  generated with uv (the uv pinned in `.github/requirements/uv.lock`, in a throwaway venv;
+  the command is in `vllm_requirements_rocm.in`):
   pip-compile resolves only for the interpreter it runs on, and this lock is for cp312 x86_64
   glibc 2.39. uv is a release-time tool only, never a runtime dependency. The ROCm index
   publishes no digests, so each of its eight packages carries exactly one hash, the one file

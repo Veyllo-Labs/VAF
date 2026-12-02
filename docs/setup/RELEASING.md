@@ -213,7 +213,9 @@ waiting for a stable `X.Y.Z`.
    are rebuilt. The environment is installed from the hash-locked tree
    `vaf/core/vllm_requirements.lock`; regenerate it with the PIN, from the repository
    root in a throwaway venv with pip==26.1.2 and pip-tools==7.5.3 (Python 3.13;
-   pip-tools is this lock's tool only, `requirements.lock` is made with uv): edit the `vllm==` line of
+   pip-tools is this lock's tool only, `requirements.lock` is made with uv; pip-tools 7.5.3
+   does not run with pip 26.2 or newer, so this lane keeps its own pip, not the one in
+   `.github/requirements/pip.lock`): edit the `vllm==` line of
    `vaf/core/vllm_requirements.in`, run `pip-compile --allow-unsafe --generate-hashes
    --output-file=vaf/core/vllm_requirements.lock vaf/core/vllm_requirements.in`
    (it resolves metadata and hashes only, nothing is installed; the lock's header then
@@ -227,8 +229,8 @@ waiting for a stable `X.Y.Z`.
    `PYTORCH_ROCM_ARCH` in `docker/Dockerfile.rocm_base` at the tag, `MIN_GLIBC_ROCM` from
    the manylinux tags of the index's wheels, `MIN_ROCM` from the build image, and the
    extensions `_PROBE_ROCM` imports (`vllm/platforms/rocm.py`). Regenerate
-   `vaf/core/vllm_requirements_rocm.lock` with uv in a throwaway venv (`uv==0.13.6`, about
-   3.4 GB of downloads to hash; delete the uv cache afterwards): edit the `vllm==` line of
+   `vaf/core/vllm_requirements_rocm.lock` with uv in a throwaway venv (the uv pinned in
+   `.github/requirements/uv.lock`, about 3.4 GB of downloads to hash; delete the uv cache afterwards): edit the `vllm==` line of
    `vaf/core/vllm_requirements_rocm.in` and run the command written there, then
    `venv/bin/python scripts/check_vllm_lock.py vaf/core/vllm_requirements_rocm.lock`, which
    must report 0 problems for `x86_64 cp312 glibc 2.39`. The ROCm index publishes no

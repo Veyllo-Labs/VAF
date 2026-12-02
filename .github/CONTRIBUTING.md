@@ -144,7 +144,14 @@ the diff.
 does and runs the same suite. It never blocks a push. When it is red, its job summary lists
 the installed versions that differ from the lock: reproduce with the newer version, then fix
 the code or cap the range (in `requirements*.txt`, `pyproject.toml` and
-`docs/legal/THIRD_PARTY.md` alike), and refresh the lock as above.
+`docs/legal/THIRD_PARTY.md` alike), and refresh the lock as above. Every local gate installs
+the lock too, so a test that depends on how the LOCKED release of a library behaves (rather
+than on what the range allows) is visible only in that daily run; reproduce it locally by
+putting the newer wheel first on `PYTHONPATH`. Running the whole suite against the newest set
+locally would need a second venv (about 1.6 GB) and a second full run (2064 s measured on
+the CI's ubuntu 3.13), so the daily run is the gate for this class, and
+[RELEASING.md](../docs/setup/RELEASING.md) wants its last run green, or its red understood,
+before a tag.
 
 ## PR Guidelines
 

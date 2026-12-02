@@ -1369,17 +1369,52 @@ def test_argfiles_nest_to_any_depth_and_a_cycle_is_refused(monkeypatch, capsys, 
     assert "names itself" in capsys.readouterr().out
 
 
-def test_an_undecodable_argfile_is_read_as_argparse_reads_it(monkeypatch, capsys, tmp_path):
-    """argparse decodes an argfile with the file-system encoding and its error handler, so
-    a line that is not valid there still counts: its --basetemp is refused, and its other
-    lines reach pytest unchanged. MUTATION: decode strictly and pass the file through when
-    that fails - red."""
+def _argparse_reads(argfile):
+    """Whether argparse itself, as pytest configures it (``fromfile_prefix_chars="@"``),
+    reads ``argfile`` under the current error handler: the oracle of the argfile tests."""
+    import argparse
+    parser = argparse.ArgumentParser(fromfile_prefix_chars="@")
+    parser.add_argument("paths", nargs="*")
+    parser.add_argument("--basetemp")
+    try:
+        parser.parse_known_args([f"@{argfile}"])
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("handler", ["host", "surrogatepass", "strict"])
+def test_an_undecodable_argfile_is_read_as_argparse_reads_it(monkeypatch, capsys, tmp_path,
+                                                             handler):
+    """argparse decodes an argfile with the file-system encoding and its error handler, and
+    the script does what argparse does under each: where argparse reads a line that is not
+    valid there (POSIX, surrogateescape), its --basetemp is refused and its other lines
+    reach pytest unchanged; where argparse raises (Windows, surrogatepass; or strict), the
+    run is refused with exit 2 and a message naming the argfile, never a traceback.
+
+    The non-host handlers are the simulated Windows branch: the handler is read at call
+    time by argparse and the script alike, so a test that assumed Linux's handler (the
+    undecodable line is read) failed here under surrogatepass the way it failed on the
+    Windows runner.
+    MUTATION: decode strictly and pass the file through when that fails - red (host);
+    hardcode errors="surrogateescape" - red (surrogatepass, strict); let the
+    UnicodeDecodeError escape main() - red (surrogatepass, strict)."""
     module = _module()
+    if handler != "host":
+        monkeypatch.setattr(sys, "getfilesystemencodeerrors", lambda: handler)
     argfile = tmp_path / "odd.args"
     argfile.write_bytes(b"tests/test_\xff.py\n--basetemp=/elsewhere\n")
+    reads = _argparse_reads(argfile)
+    if handler == "host" and sys.platform.startswith("linux"):
+        assert reads, "Linux's handler is surrogateescape: argparse reads the line"
     code, ran = _argfile_main(module, monkeypatch, [f"@{argfile}"])
+    out = capsys.readouterr().out
     assert code == 2 and ran == []
-    capsys.readouterr()
+    if not reads:
+        assert f"the argfile @{argfile} is not valid" in out, out
+        assert "cannot read it either" in out and "Traceback" not in out, out
+        return
+    assert "--basetemp is set by the caseless temp axis" in out, out
     argfile.write_bytes(b"tests/test_\xff.py\n")
     code, ran = _argfile_main(module, monkeypatch, [f"@{argfile}"])
     assert code == 0

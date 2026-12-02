@@ -286,8 +286,9 @@ locally, in the time the suite already takes:
                   folder would claim what it did not test; for the same reason a
                   --basetemp of the caller's is refused while the axis is on, on the
                   command line or in an @argfile; argfiles are expanded once (nested to
-                  any depth, a cycle refused, decoded as argparse decodes them) and pytest
-                  gets that expansion, so a pipe is not read twice. pytest runs in the
+                  any depth, a cycle refused, decoded as argparse decodes them and
+                  refused where argparse cannot decode them: Windows' error handler is
+                  surrogatepass, not surrogateescape) and pytest gets that expansion, so a pipe is not read twice. pytest runs in the
                   background of the axis's shell, which reports the folder's use after it,
                   in a process group of its own (job control): an INT to the shell reaches
                   that group as INT, so pytest tears down and its children go too, a TERM
@@ -1109,9 +1110,22 @@ class ArgfileCycle(ValueError):
     """An ``@file`` argument that names itself, directly or through other files."""
 
 
+class ArgfileUndecodable(ValueError):
+    """An ``@file`` argument whose file is not valid in the file-system encoding under its
+    error handler: argparse raises the same `UnicodeDecodeError` there (it catches only
+    `OSError`), so pytest could not read it either. A `ValueError`, so the ``except
+    OSError`` that passes an unopenable file through does not catch it."""
+
+    def __init__(self, arg):
+        super().__init__(arg)
+        self.encoding = sys.getfilesystemencoding()
+        self.errors = sys.getfilesystemencodeerrors()
+
+
 def _read_argfile(path) -> list:
-    """An argfile's lines, decoded as argparse decodes them (the file-system encoding with
-    its error handler, so undecodable bytes survive as surrogates)."""
+    """An argfile's lines, decoded as argparse decodes them: the file-system encoding with
+    its error handler, so on POSIX (surrogateescape) undecodable bytes survive as
+    surrogates, and on Windows (surrogatepass) they raise, as in argparse."""
     with open(path, encoding=sys.getfilesystemencoding(),
               errors=sys.getfilesystemencodeerrors()) as fh:
         return fh.read().splitlines()
@@ -1123,8 +1137,9 @@ def _expanded_args(args, cwd=None, _chain=()) -> list:
     relative to `cwd` (the checkout, where pytest runs), nested files included to any
     depth. Each file is read once, and main() hands pytest this expansion, never the
     ``@file`` again: a pipe or ``/dev/stdin`` cannot be read twice. A file that names itself
-    raises `ArgfileCycle` (argparse would recurse until it fails); one that cannot be opened
-    stays as it is, and pytest reports it."""
+    raises `ArgfileCycle` (argparse would recurse until it fails); one that is not valid in
+    the file-system encoding under its error handler raises `ArgfileUndecodable`, where
+    argparse raises too; one that cannot be opened stays as it is, and pytest reports it."""
     out = []
     for arg in args:
         if not arg.startswith("@"):
@@ -1136,6 +1151,8 @@ def _expanded_args(args, cwd=None, _chain=()) -> list:
             raise ArgfileCycle(arg)
         try:
             lines = _read_argfile(path)
+        except UnicodeDecodeError as e:
+            raise ArgfileUndecodable(arg) from e
         except OSError:
             out.append(arg)
             continue
@@ -1224,6 +1241,10 @@ def main() -> int:
     except ArgfileCycle as cycle:
         print(f"hostile_env: the argfile {cycle} names itself; pytest would never finish "
               "reading it")
+        return 2
+    except ArgfileUndecodable as odd:
+        print(f"hostile_env: the argfile {odd} is not valid {odd.encoding} under the "
+              f"'{odd.errors}' error handler; pytest's argparse cannot read it either")
         return 2
 
     with tempfile.TemporaryDirectory(prefix="vaf-hostile-") as tmp:

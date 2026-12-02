@@ -8,8 +8,10 @@
    literal below 5 s, in either direction. The difference is seen directly, through a
    name assigned from one in the same function (``took = t1 - t0``), with a STAMP on one
    side (a name assigned from a clock reading in the same function, ``before =
-   time.time()`` or ``later = time.time() + 601``), and inside a call around it
-   (``abs(x - (before + 600)) <= 2``, ``round(..., 1)``): a Windows runner measured 2.85 s
+   time.time()`` or ``later = time.time() + 601``), and inside a numeric call around it,
+   nested to any depth (``abs(x - (before + 600)) <= 2``, ``round(..., 1)``, ``abs(took)``;
+   abs, round, float, int, max and min, never ``len``, ``str`` or ``format``, which change
+   what is compared): a Windows runner measured 2.85 s
    between a stamp and the card it bounded, and the two app-link expiry asserts of that
    spelling (the only two the extended scan found) now bound the card by its own clock
    reading instead. A loaded or slower runner moves wall time by integer factors:
@@ -110,17 +112,24 @@ def _assigned_names(node):
     return [t.id for t in targets if isinstance(t, ast.Name)]
 
 
+# Calls that keep a number a number of the same seconds: a difference inside one is still
+# the difference. Any other call (``len``, ``str``, ``repr``, ``format``) changes what is
+# compared, so the look-through stops there.
+_NUMERIC_WRAPPERS = {"abs", "round", "float", "int", "max", "min"}
+
+
 def _compared_clock(term, stamps, elapsed):
     """The kind of a compared term that is a wall-clock difference: a subtraction with a
-    clock or a stamp on one side, a name assigned from one, or a call one of whose
-    positional arguments is any of these, nested to any depth (``abs(...)``,
-    ``round(..., 1)``, ``abs(took)``)."""
+    clock or a stamp on one side, a name assigned from one, or a numeric wrapper
+    (`_NUMERIC_WRAPPERS`) one of whose positional arguments is any of these, nested to any
+    depth (``abs(...)``, ``round(..., 1)``, ``abs(took)``)."""
     kind = _clock_subtraction(term, stamps)
     if kind:
         return kind
     if isinstance(term, ast.Name):
         return elapsed.get(term.id)
-    if isinstance(term, ast.Call):
+    if isinstance(term, ast.Call) and isinstance(term.func, ast.Name) \
+            and term.func.id in _NUMERIC_WRAPPERS:
         for arg in term.args:
             kind = _compared_clock(arg, stamps, elapsed)
             if kind:
@@ -382,6 +391,11 @@ _NOT_FLAGGED = {
                            "    assert abs(time.process_time() - t) < 1\n",
     "abs at five seconds": "def test_a():\n    before = time.time()\n    x = make()\n"
                            "    assert abs(x - before) < 5\n",
+    "length of a formatted elapsed": "def test_a():\n    t0 = monotonic()\n"
+                                     "    took = monotonic() - t0\n"
+                                     "    assert len(str(round(took, 1))) > 2\n",
+    "format of a difference": "def test_a(t):\n"
+                              "    assert len(format(time.monotonic() - t, '.3f')) < 4\n",
     "abs of process elapsed": "def test_a():\n    t0 = time.process_time()\n"
                               "    took = time.process_time() - t0\n    assert abs(took) < 1\n",
     "stamp equality": "def test_a():\n    before = time.time()\n    x = make()\n"
@@ -401,7 +415,8 @@ def test_wall_clock_spellings_are_found(label):
 @pytest.mark.parametrize("label", sorted(_NOT_FLAGGED))
 def test_wall_clock_lookalikes_are_not_found(label):
     """MUTATION: count process_time as a clock - red (abs of process time, process time);
-    count a 5 s bound - red (abs at five seconds, five seconds)."""
+    count a 5 s bound - red (abs at five seconds, five seconds); look through every call -
+    red (length of a formatted elapsed, format of a difference)."""
     assert sum(wall_gates(_NOT_FLAGGED[label]).values()) == 0, label
 
 

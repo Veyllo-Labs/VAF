@@ -1133,9 +1133,12 @@ def _read_argfile(path) -> list:
     the locale encoding and strict errors, so there the two can differ in both directions:
     on a UTF-8 locale the script reads a file that pytest alone would refuse (an undecodable
     byte), and on Windows' cp1252 it refuses a file that pytest alone would read (cp1252
-    maps 0xFC and 0xFF to letters). Nothing is lost by it: pytest gets this expansion and
-    never reads the file itself, so every line it runs with is a line the --basetemp check
-    saw, and a file the check cannot read is refused with a message, never passed on."""
+    maps 0xFC and 0xFF to letters). Nothing is lost by it: a file read here reaches pytest
+    only as this expansion, so pytest never reads it itself and runs with exactly the lines
+    the --basetemp check saw; an undecodable file is refused with a message. A file that
+    cannot be opened is passed on unchanged and pytest reports it. Named race, accepted for
+    a local dev script: a file that becomes readable between the two opens is read by pytest
+    unchecked."""
     with open(path, encoding=sys.getfilesystemencoding(),
               errors=sys.getfilesystemencodeerrors()) as fh:
         return fh.read().splitlines()
@@ -1145,7 +1148,7 @@ def _expanded_args(args, cwd=None, _chain=()) -> list:
     """`args` as pytest reads them: an ``@file`` argument stands for the file's lines, one
     argument per line (argparse's ``fromfile_prefix_chars``, which pytest sets), read
     relative to `cwd` (the checkout, where pytest runs), nested files included to any
-    depth. Each file is read once, and main() hands pytest this expansion, never the
+    depth. Each file is read once, and main() hands pytest this expansion, never a read
     ``@file`` again: a pipe or ``/dev/stdin`` cannot be read twice. A file that names itself
     raises `ArgfileCycle` (argparse would recurse until it fails); one that is not valid in
     the file-system encoding under its error handler raises `ArgfileUndecodable`, where

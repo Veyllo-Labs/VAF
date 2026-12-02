@@ -1553,14 +1553,14 @@ def test_the_watch_pause_per_platform(monkeypatch):
     """The timer the watch asks for, per platform (the platform is the factory's argument):
     on macOS a one-shot kqueue timer, critical and in microseconds, never the background
     leeway; a wait that raises (any exception) or answers with an EV_ERROR event sleeps
-    instead, so the watch neither spins nor dies; the queue is closed when the watch ends,
-    before its exit callbacks. Everywhere else but Linux a plain sleep, with no kqueue made (not
-    on FreeBSD, whose kqueue reads these bits otherwise). A failed request sleeps and is
-    logged once per process.
+    instead, so the watch neither spins nor dies, and the first such wait in a process is
+    logged; the queue is closed when the watch ends, before its exit callbacks. Everywhere
+    else but Linux a plain sleep, with no kqueue made (not on FreeBSD, whose kqueue reads
+    these bits otherwise). A failed request sleeps and is logged once per process.
     MUTATION: drop NOTE_CRITICAL - red; NOTE_BACKGROUND (0x40) instead - red; data in ms -
     red; no close in `_watch`'s finally - red; the kqueue branch on any platform but Linux
     - red (win32, freebsd); ignore the returned events - red (EV_ERROR); catch OSError
-    only - red (ValueError)."""
+    only - red (ValueError); no log for a failed wait - red; log every failed wait - red."""
     logged, slept = [], []
     monkeypatch.setattr(workbook_pool, "_log", logged.append)
     monkeypatch.setattr(workbook_pool, "_inexact_timer_logged", False)
@@ -1581,15 +1581,25 @@ def test_the_watch_pause_per_platform(monkeypatch):
     assert queue.closed
 
     # A wait the queue refuses, a timer answered with EV_ERROR, and a wait that raises
-    # anything else each still wait, on the module's own sleep.
-    for answer in (OSError("refused"), [SimpleNamespace(flags=0x1 | _KQ_EV_ERROR)],
-                   ValueError("closed queue")):
+    # anything else each still wait, on the module's own sleep, and the first in a process
+    # is logged with its reason, once: a refused timer fails on every poll.
+    for answer, reason in ((OSError("refused"), "the wait failed: refused"),
+                           ([SimpleNamespace(flags=0x1 | _KQ_EV_ERROR)],
+                            "the kernel answered the timer with an error"),
+                           (ValueError("closed queue"), "the wait failed: closed queue")):
         slept.clear()
+        logged.clear()
+        monkeypatch.setattr(workbook_pool, "_inexact_timer_logged", False)
         pause, _close = workbook_pool._watch_pause("darwin")
         made[-1].answer = answer
         pause(0.02)
-        assert slept == [0.02], answer
+        pause(0.02)
+        assert slept == [0.02, 0.02], answer
+        (line,) = logged
+        assert f"({reason})" in line and "could not ask for an exact timer" in line, line
     monkeypatch.setattr(workbook_pool, "time", time)
+    logged.clear()
+    monkeypatch.setattr(workbook_pool, "_inexact_timer_logged", False)
 
     # The watch closes its queue when it ends, before its exit callbacks run.
     real = workbook_pool._watch_pause

@@ -266,6 +266,17 @@ def _nothing() -> None:
     return None
 
 
+def _note_inexact_timer(reason) -> None:
+    """Log, once per process, that the watch's samples follow the system's timer: a timer
+    request refused when the watch starts, or a wait that failed later. Once, because a
+    refused timer fails again on every 20 ms poll."""
+    global _inexact_timer_logged
+    if not _inexact_timer_logged:
+        _inexact_timer_logged = True
+        _log(f"the workbook watch could not ask for an exact timer here ({reason}); its "
+             "samples follow the system's timer")
+
+
 def _watch_pause(platform: str):
     """The watch's wait as ``(pause, close)``: ``pause(seconds)`` waits on a timer the kernel
     does not defer, and ``close()`` frees what it holds. Called in the watch thread itself,
@@ -290,14 +301,14 @@ def _watch_pause(platform: str):
       timer, and the forced watchdog test holds its cadence on the Windows runner.
 
     A request that fails (no ``ctypes``, ``prctl`` refused by a seccomp profile, no
-    ``kqueue``) falls back to ``time.sleep`` and is logged once per process; the watch
-    always starts. The macOS half is reasoned from the platform's source and proven by the
+    ``kqueue``) falls back to ``time.sleep``, and so does a macOS wait that fails later; the
+    first of either in a process is logged (`_note_inexact_timer`). The watch always
+    starts. The macOS half is reasoned from the platform's source and proven by the
     macOS CI job (the forced watchdog test), not measured on a Mac here.
 
     NAMED BOUNDARY: private, because this is the only guard that samples on a sub-second
     cadence to enforce a limit (the other ``memory_info()`` readers in vaf/ are logs and
     coarse checks). A second such guard moves this into a shared module."""
-    global _inexact_timer_logged
     try:
         if platform.startswith("linux"):
             import ctypes
@@ -321,17 +332,16 @@ def _watch_pause(platform: str):
                 try:
                     events = queue.control([timer], 1, seconds + 1.0)
                     refused = any(event.flags & select.KQ_EV_ERROR for event in events)
-                except Exception:
-                    refused = True
+                    reason = "the kernel answered the timer with an error"
+                except Exception as e:
+                    refused, reason = True, f"the wait failed: {e}"
                 if refused:
+                    _note_inexact_timer(reason)
                     time.sleep(seconds)
 
             return pause, queue.close
     except Exception as e:
-        if not _inexact_timer_logged:
-            _inexact_timer_logged = True
-            _log(f"the workbook watch could not ask for an exact timer here ({e}); its "
-                 "samples follow the system's timer")
+        _note_inexact_timer(e)
     return time.sleep, _nothing
 
 

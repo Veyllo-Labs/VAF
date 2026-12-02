@@ -174,11 +174,12 @@ Linux's timer slack is the same mechanism, and at 100 ms it gave 120.0 ms and a 
 overshoot, against 20.1 ms with the request. The macOS half is reasoned from the
 platform's source; whether its cadence is back at 20 ms is shown by the macOS CI job,
 whose watchdog test asserts a median gap of at most 100 ms between the watch's samples. A
-request the system refuses (a seccomp profile without `prctl`, no kqueue, a timer the
-kernel answers with an error) falls back to the plain sleep; a refused request is logged
-once. The overshoot past the threshold is what the worker grows between two samples, so
-its size belongs to the host. Measured on Linux: a child allocating at 3 GB/s overshot by
-9 to 61 MB at a 20 ms poll and by 51 to 155 MB at 50 ms; the bombs of the test suite, with
+request the system refuses (a seccomp profile without `prctl`, no kqueue) and a macOS wait
+that fails later (a timer the kernel answers with an error, a wait that raises) fall back
+to the plain sleep; the first such fallback in a process is logged, the rest are not.
+The overshoot past the threshold is what the worker grows between two samples, so its
+size belongs to the host. Measured on Linux: a child allocating at 3 GB/s overshot by 9 to
+61 MB at a 20 ms poll and by 51 to 155 MB at 50 ms; the bombs of the test suite, with
 the data limit off, overshot by 0 to 13 MB, with 20.1 to 20.2 ms between samples (also on
 one core shared with a busy process) and up to 24 MB of growth per sample. Measured on the
 macOS CI runner, where the watchdog is the guard, with the plain sleep: the bombs at a

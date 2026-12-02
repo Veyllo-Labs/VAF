@@ -1403,7 +1403,9 @@ def _watch_verdict(worker, mine, watch) -> dict:
     assert len(mine) >= 2 and mine[-1][2] == worker.kill_rss, seen
     assert all(s[2] <= worker.threshold for s in mine[:-1]), seen
     assert workbook_pool.WATCH_INTERVAL_S <= 0.02, seen
-    # Two gaps at least: one gap is a phase, not a cadence.
+    # Two gaps at least: one gap is a phase, not a cadence. Measured: 21 to 89 watch
+    # samples on Linux, 3 on the macOS runner at 120 ms; NAMED BOUNDARY: not measured on
+    # Windows yet, so a red there reads ``watch_samples`` in this message first.
     assert len(watch) >= 3, seen
     assert statistics.median(gaps) <= 0.1, seen
     return seen
@@ -1437,7 +1439,8 @@ def test_watchdog_branch_kills_over_threshold(monkeypatch, bombs, bomb):
     the host. Measured on Linux: 20.1 to 20.2 ms between samples (also on one core shared
     with a busy process), up to 24 MB growth per sample, overshoot 0 to 13 MB; the bound
     32 MB is asserted there only. The macOS runner overshot by 39 to 133 MB over a 64 MB
-    cap with the deferred timer, both bombs ended and refused.
+    cap with the deferred timer across two runs (39 and 133 MB, then 74 MB), every bomb
+    ended and refused.
     MUTATION: poll at 1 s (``WATCH_INTERVAL_S``) - red, also with the Linux-only bound
     skipped as on macOS (median gap about 1 s); end the worker only at the second
     sample over the threshold - red."""
@@ -1502,14 +1505,23 @@ def test_the_watch_keeps_its_cadence_when_timers_are_stretched(monkeypatch, bomb
     _gone(worker)
 
 
+_KQ_EV_ERROR = 0x4000
+
+
 class _FakeKqueue:
+    """A kqueue whose wait returns ``answer`` (the timer fired: one event without
+    EV_ERROR), or raises it when it is an exception."""
+
     def __init__(self):
         self.waits = []
         self.closed = False
+        self.answer = [SimpleNamespace(flags=0x1 | 0x10)]
 
     def control(self, changes, max_events, timeout=None):
         self.waits.append((changes, max_events, timeout))
-        return []
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
 
     def close(self):
         self.closed = True
@@ -1531,7 +1543,8 @@ def _fake_select(monkeypatch, *, broken=False) -> list:
                 "data": data}
 
     for name, value in {"kqueue": kqueue, "kevent": kevent, "KQ_FILTER_TIMER": -7,
-                        "KQ_EV_ADD": 0x1, "KQ_EV_ONESHOT": 0x10}.items():
+                        "KQ_EV_ADD": 0x1, "KQ_EV_ONESHOT": 0x10,
+                        "KQ_EV_ERROR": _KQ_EV_ERROR}.items():
         monkeypatch.setattr(select, name, value, raising=False)
     return made
 
@@ -1539,20 +1552,26 @@ def _fake_select(monkeypatch, *, broken=False) -> list:
 def test_the_watch_pause_per_platform(monkeypatch):
     """The timer the watch asks for, per platform (the platform is the factory's argument):
     on macOS a one-shot kqueue timer, critical and in microseconds, never the background
-    leeway; a failed wait sleeps instead; the queue is closed when the watch ends, before
-    its exit callbacks. Everywhere else but Linux a plain sleep, with no kqueue made (not
+    leeway; a wait that raises (any exception) or answers with an EV_ERROR event sleeps
+    instead, so the watch neither spins nor dies; the queue is closed when the watch ends,
+    before its exit callbacks. Everywhere else but Linux a plain sleep, with no kqueue made (not
     on FreeBSD, whose kqueue reads these bits otherwise). A failed request sleeps and is
     logged once per process.
     MUTATION: drop NOTE_CRITICAL - red; NOTE_BACKGROUND (0x40) instead - red; data in ms -
     red; no close in `_watch`'s finally - red; the kqueue branch on any platform but Linux
-    - red (win32, freebsd)."""
-    logged = []
+    - red (win32, freebsd); ignore the returned events - red (EV_ERROR); catch OSError
+    only - red (ValueError)."""
+    logged, slept = [], []
     monkeypatch.setattr(workbook_pool, "_log", logged.append)
     monkeypatch.setattr(workbook_pool, "_inexact_timer_logged", False)
+    # The module's own reference to time: a fallback sleep is recorded, never slept.
+    monkeypatch.setattr(workbook_pool, "time", SimpleNamespace(sleep=slept.append,
+                                                               monotonic=time.monotonic))
     made = _fake_select(monkeypatch)
     pause, close = workbook_pool._watch_pause("darwin")
     (queue,) = made
     pause(0.02)
+    assert slept == [], "a timer that fired is no reason to sleep as well"
     ((changes, max_events, timeout),) = queue.waits
     assert changes == [{"ident": 1, "filter": -7, "flags": 0x1 | 0x10,
                         "fflags": 0x20 | 0x2, "data": 20000}]
@@ -1561,18 +1580,15 @@ def test_the_watch_pause_per_platform(monkeypatch):
     close()
     assert queue.closed
 
-    # A wait the queue refuses still waits, on the module's own sleep.
-    slept = []
-
-    def refused(*args):
-        raise OSError("refused")
-
-    pause, _close = workbook_pool._watch_pause("darwin")
-    made[-1].control = refused
-    monkeypatch.setattr(workbook_pool, "time", SimpleNamespace(sleep=slept.append,
-                                                               monotonic=time.monotonic))
-    pause(0.02)
-    assert slept == [0.02]
+    # A wait the queue refuses, a timer answered with EV_ERROR, and a wait that raises
+    # anything else each still wait, on the module's own sleep.
+    for answer in (OSError("refused"), [SimpleNamespace(flags=0x1 | _KQ_EV_ERROR)],
+                   ValueError("closed queue")):
+        slept.clear()
+        pause, _close = workbook_pool._watch_pause("darwin")
+        made[-1].answer = answer
+        pause(0.02)
+        assert slept == [0.02], answer
     monkeypatch.setattr(workbook_pool, "time", time)
 
     # The watch closes its queue when it ends, before its exit callbacks run.

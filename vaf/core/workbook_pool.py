@@ -274,17 +274,18 @@ def _watch_pause(platform: str):
 
     A plain ``time.sleep`` is a timer the kernel may let fire late, to batch it with other
     timers. On macOS the leeway follows the thread's scheduling class, and XNU's published
-    source caps a background-class timer's deferral at 100 ms; the macOS CI runner measured
-    122 to 124 ms between the watch's samples (20 ms plus about 100), with an overshoot of
-    74 to 133 MB over a 64 MB cap. Linux's per-thread timer slack is the same mechanism:
-    with a 100 ms slack the watch measured 120.0 ms and overshot by 126 MB, and 20.1 ms with
-    the request below. So:
+    source caps a background-class timer's deferral at 100 ms; the macOS CI runner overshot
+    by 39 to 133 MB over a 64 MB cap across two runs, and the run that logged its gaps
+    measured 122 to 124 ms between the watch's samples (20 ms plus about 100). Linux's
+    per-thread timer slack is the same mechanism: with a 100 ms slack the watch measured
+    120.0 ms and overshot by 126 MB, and 20.1 ms with the request below. So:
 
     - ``linux*``: the thread's own timer slack is set to 1 ns (``PR_SET_TIMERSLACK``; 0
       would mean the default again); the pause is ``time.sleep``.
     - ``darwin`` exactly: a one-shot kqueue timer with ``NOTE_CRITICAL | NOTE_USECONDS``
       (the ``kqueue(2)`` manual: "the system makes a best effort to fire this timer as
-      scheduled"). The wait's own timeout is only a backstop; a failed wait sleeps instead.
+      scheduled"). The wait's own timeout is only a backstop; a wait that raises, or a
+      timer the kernel answers with an ``EV_ERROR`` event, sleeps instead.
     - everything else: ``time.sleep``. Windows' sleep already waits on a high-resolution
       timer, and the forced watchdog test holds its cadence on the Windows runner.
 
@@ -314,9 +315,15 @@ def _watch_pause(platform: str):
                                       select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
                                       fflags=_NOTE_CRITICAL | _NOTE_USECONDS,
                                       data=max(1, round(seconds * 1e6)))
+                # A refused timer comes back at once as an EV_ERROR event, and anything
+                # the wait raises would end the watch while its worker runs on: both
+                # sleep instead, so the watch neither spins nor stops.
                 try:
-                    queue.control([timer], 1, seconds + 1.0)
-                except OSError:
+                    events = queue.control([timer], 1, seconds + 1.0)
+                    refused = any(event.flags & select.KQ_EV_ERROR for event in events)
+                except Exception:
+                    refused = True
+                if refused:
                     time.sleep(seconds)
 
             return pause, queue.close

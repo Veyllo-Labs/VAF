@@ -378,6 +378,52 @@ def test_next_is_at_or_past_the_november_advisory_floor():
         f"web/package.json declares next {declared}")
 
 
+_CROSS_SPAWN_FLOOR = (7, 1, 0)
+
+
+def _cross_spawn_below_floor(packages: dict) -> dict:
+    """Install path -> version of every cross-spawn copy in a lock's ``packages`` map that
+    sits below the advisory floor, nested copies under another package included."""
+    return {
+        path: entry.get("version", "")
+        for path, entry in packages.items()
+        if (path == "node_modules/cross-spawn" or path.endswith("/node_modules/cross-spawn"))
+        and _npm_version(entry.get("version", "")) < _CROSS_SPAWN_FLOOR
+    }
+
+
+def test_cross_spawn_is_at_or_past_the_windows_batch_advisory_floor():
+    """cross-spawn 7.1.0 fixes GHSA-ghv9-86vm-4v8m: on Windows it starts a .bat/.cmd file
+    through cmd.exe and escaped arguments only for the npm shims in node_modules/.bin, so a
+    crafted argument to any other batch file broke out of its quotes. It is transitive
+    (ESLint's own range ^7.0.6 still admits 7.0.6), so the floor lives in the overrides of
+    web/package.json, and npm ci refuses a lock below it. Removing the override AND
+    restoring an old lock passes npm ci again, which only this pin sees. Every copy in the
+    lock is checked; a lock with none left keeps only the override check.
+    MUTATION: the override deleted or set to ^7.0.6, or the lock's cross-spawn back to
+    7.0.6 - red."""
+    data = json.loads((ROOT / "web/package.json").read_text(encoding="utf-8-sig"))
+    declared = data.get("overrides", {}).get("cross-spawn")
+    assert declared, "web/package.json overrides no longer pin cross-spawn"
+    assert _npm_version(declared.lstrip("^~=")) >= _CROSS_SPAWN_FLOOR, (
+        f"web/package.json overrides cross-spawn to {declared}")
+    stale = _cross_spawn_below_floor(_web_lock_packages())
+    assert not stale, f"web/package-lock.json holds cross-spawn below 7.1.0: {stale}"
+
+
+def test_cross_spawn_floor_sees_a_nested_copy():
+    """A second cross-spawn nested under one package (npm does that when two ranges
+    disagree) is the copy a top-level-only check misses.
+    MUTATION: drop the endswith branch in _cross_spawn_below_floor - red."""
+    packages = {
+        "node_modules/cross-spawn": {"version": "7.1.2"},
+        "node_modules/eslint/node_modules/cross-spawn": {"version": "7.0.6"},
+        "node_modules/not-cross-spawn": {"version": "1.0.0"},
+    }
+    assert _cross_spawn_below_floor(packages) == {
+        "node_modules/eslint/node_modules/cross-spawn": "7.0.6"}
+
+
 def _upper_bounds(spec: str) -> frozenset:
     """The `<` / `<=` clauses of one requirement's version range, markers dropped."""
     rng = spec.split(";", 1)[0]

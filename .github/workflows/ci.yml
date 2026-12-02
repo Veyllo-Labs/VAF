@@ -34,8 +34,12 @@ jobs:
     # The node version pins the npm version, and that decides whether the lock is
     # accepted at all: npm 10.9.8 (node 22) refused a lock that npm 11 had happily
     # written, which is exactly how a developer machine stayed green while users
-    # could not install. Regenerate the lock with the npm this job runs, not with
-    # whatever is on your machine:  npx npm@10.9.8 install --package-lock-only
+    # could not install. The reverse does not hold: npm 10.9 rewriting the lock drops
+    # the 20 "libc" blocks npm 11 writes (sharp, lightningcss, the SWC and oxide
+    # binaries), while npm 10.9 installs the npm-11 lock as it is. So regenerate the
+    # lock with npm 11:  npm install --package-lock-only --ignore-scripts
+    # and then check that the npm this job runs accepts it:
+    #   npx npm@10 ci --dry-run --ignore-scripts
     strategy:
       fail-fast: false
       matrix:

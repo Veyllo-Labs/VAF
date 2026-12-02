@@ -49,6 +49,7 @@
     "typescript": "^6"
   },
   "overrides": {
+    "cross-spawn": "^7.1.0",
     "dompurify": "$dompurify",
     "nanoid": "^3.3.18",
     "postcss": "$postcss"

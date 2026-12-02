@@ -150,6 +150,15 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   see), and saving an HTML file no longer keeps the colour marking of passages you marked
   for the agent.
 
+### Security
+
+- **The web interface's development tools use cross-spawn 7.1.2.** Version 7.0.6, which
+  the code checker ESLint pulls in, could let a crafted argument break out of its quotes on
+  Windows when it started a batch file through `cmd.exe` (GHSA-ghv9-86vm-4v8m, rated
+  critical). VAF never runs ESLint and the built interface does not contain it, so a
+  running VAF was not exposed. Source installs still had the old version in
+  `web/node_modules`, and `vaf update` replaces it. The pip package never contained it.
+
 ## [0.1.0a37] - 2026-11-23
 
 ### Added

@@ -59,6 +59,10 @@ def http_status(error: Exception):
 # How long a Piper install waits for another VAF process that is installing it (the
 # download is about 20-26 MB).
 PIPER_INSTALL_LOCK_TIMEOUT = 600.0
+# The file lock of the Piper install, at the top of bin/. Whether it is still there after a
+# release depends on the filelock release (Unix: kept by most of them, 4.x included), so it
+# is a normal entry of bin/.
+PIPER_INSTALL_LOCK = ".piper.lock"
 
 # NO LOCAL TTS! pyttsx3/comtypes causes 1-4GB RAM explosion via Windows SAPI
 # All TTS must go through Docker (speech_tts_engine=docker or chatterbox)
@@ -480,7 +484,7 @@ class SpeechManager:
         program = self._get_piper_binary().name
         try:
             bin_root.mkdir(parents=True, exist_ok=True)
-            lock = FileLock(str(bin_root / ".piper.lock"))
+            lock = FileLock(str(bin_root / PIPER_INSTALL_LOCK))
             try:
                 lock.acquire(timeout=0)
             except Timeout:

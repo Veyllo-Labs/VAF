@@ -139,6 +139,23 @@ def test_the_walk_takes_what_is_backed_up_and_reports_the_rest(fake_roots):
     assert sum(1 for p in walked if p.parent == home and p.name == "config.json") == 1
 
 
+@pytest.mark.parametrize("name", ["config.json.lock", "inference_profile.lock"])
+def test_the_lock_files_of_config_and_the_profile_switch_are_runtime(fake_roots, name):
+    """Config._locked and the profile switch lock a file in the app root, and most filelock
+    releases keep that file after release on Unix (4.x included), so a backup listed it as
+    "not one of VAF's stores". The root scan in
+    test_every_name_the_code_joins_onto_a_root_has_a_row cannot see these two: one is
+    built as str(CONFIG_FILE) + ".lock". MUTATION: delete either row - red."""
+    rows = [s for s in ds.STORES if s.root == "app"]
+    row = ds.classify(name, rows)
+    assert row is not None and row.kind == ds.RUNTIME, (name, row)
+    path = fake_roots["app"] / name
+    path.write_bytes(b"")
+    walked = _walked()
+    assert walked[path] is not None and walked[path].kind == ds.RUNTIME, walked.get(path)
+    assert not ds.backed_up(walked[path])
+
+
 def test_the_working_folders_can_be_left_out(fake_roots):
     walked = _walked(include_projects=False)
     assert not any(fake_roots["projects"] in p.parents for p in walked)

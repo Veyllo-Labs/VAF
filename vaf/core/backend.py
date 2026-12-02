@@ -570,6 +570,10 @@ _PROBE_CANNOT_RUN_ERRNOS = frozenset({errno.ENOEXEC, errno.EACCES, errno.EPERM, 
 # How long a start waits for another VAF process that is installing the backend (the
 # download of the Windows NVIDIA build alone is about 700 MB).
 INSTALL_LOCK_TIMEOUT = 1800.0
+# The file lock of the install, at the top of bin/. Whether it is still there after a
+# release depends on the filelock release (Unix: kept by most of them, 4.x included), so it
+# is a normal entry of bin/ that nothing here may remove (see _remove_legacy_layout).
+LLAMA_INSTALL_LOCK = ".llama-cpp.lock"
 # What a llama.cpp release archive puts at the top of its folder, on every platform: its
 # programs (llama-*, rpc-server, ggml-rpc-server), the ggml, llama and mtmd libraries with
 # their version links, the runtime libraries of the Windows CUDA, ROCm and SYCL builds and
@@ -1131,7 +1135,7 @@ class ServerManager:
         # the other's and leave no build. _ENSURE_LOCAL_LOCK covers the threads of one.
         try:
             os.makedirs(self.bin_root, exist_ok=True)
-            lock = FileLock(os.path.join(self.bin_root, ".llama-cpp.lock"))
+            lock = FileLock(os.path.join(self.bin_root, LLAMA_INSTALL_LOCK))
             try:
                 lock.acquire(timeout=0)
             except Timeout:
@@ -1399,6 +1403,11 @@ class ServerManager:
         ensure_server_exists, whose recovery and leftover steps decide about them. This
         runs on the up-to-date path too, where those steps do not run, so a .previous left
         there (a link whose disk is offline included) waits for them.
+
+        Lock files (LLAMA_INSTALL_LOCK, Piper's speech.PIPER_INSTALL_LOCK) are never removed,
+        and LEGACY_LLAMA_FILE matches neither. This runs while the install lock is held, and
+        on Unix unlinking a held lock file lets a second process create and lock a new file of
+        the same name, so two installs would run at once.
 
         A file that cannot be removed (still open on Windows) is reported and left for the
         next start, which tries again: the retry is keyed on legacy_server_path, so the

@@ -853,7 +853,7 @@ def test_a_link_never_counts_as_a_verified_file(monkeypatch, tmp_path):
 # ── fixtures for the speech stack ─────────────────────────────────────────────────
 
 from vaf.core import speech_pin  # noqa: E402
-from vaf.core.speech import SpeechManager  # noqa: E402
+from vaf.core.speech import PIPER_INSTALL_LOCK, SpeechManager  # noqa: E402
 
 ASSET = "piper_linux_x86_64.tar.gz"
 REVISION = "0123456789abcdef0123456789abcdef01234567"
@@ -958,7 +958,14 @@ def _old_install(sm) -> dict:
     (bin_root / "vllm").mkdir()
     (bin_root / "vllm" / "x").write_bytes(b"vllm")
     (bin_root / "top-file").write_bytes(b"top")
-    return _snapshot(bin_root)
+    return _bin_snapshot(bin_root)
+
+
+def _bin_snapshot(bin_root: Path) -> dict:
+    """_snapshot(bin_root) without the install's lock file at the top: whether that is still
+    there after the lock is released depends on the filelock release (Unix: kept by 3.12 to
+    3.20 and from 3.29.5 on, 4.x included; removed by 3.21 to 3.29.4)."""
+    return {k: v for k, v in _snapshot(bin_root).items() if k != PIPER_INSTALL_LOCK}
 
 
 # ── Piper ─────────────────────────────────────────────────────────────────────────
@@ -975,7 +982,7 @@ def test_piper_bytes_that_miss_the_pin_change_nothing(speech, monkeypatch, tmp_p
     _get_by_url(monkeypatch, {ASSET: archive + b"tampered"})
     assert speech._check_piper() is False
     bin_root = speech.bin_dir.parent
-    assert _snapshot(bin_root) == before
+    assert _bin_snapshot(bin_root) == before
     assert not (bin_root / "piper.staging").exists() and not (bin_root / "piper.previous").exists()
     assert any("did not match its expected checksum" in e and "github.com/Veyllo-Labs/VAF/issues" in e
                for e in speech.said["error"]), speech.said
@@ -997,7 +1004,7 @@ def test_a_piper_link_that_escapes_is_refused(speech, monkeypatch, tmp_path, lin
     before = _old_install(speech)
     _get_by_url(monkeypatch, {ASSET: archive})
     assert speech._check_piper() is False
-    assert _snapshot(speech.bin_dir.parent) == before
+    assert _bin_snapshot(speech.bin_dir.parent) == before
 
 
 @NO_LINKS
@@ -1011,7 +1018,7 @@ def test_too_many_links_are_refused_before_unpacking(speech, monkeypatch, tmp_pa
     before = _old_install(speech)
     _get_by_url(monkeypatch, {ASSET: archive})
     assert speech._check_piper() is False
-    assert _snapshot(speech.bin_dir.parent) == before
+    assert _bin_snapshot(speech.bin_dir.parent) == before
     assert any("links" in e for e in speech.said["event"]), speech.said["event"]
 
 
@@ -1032,7 +1039,7 @@ def test_no_data_filter_no_unpack(speech, monkeypatch, tmp_path):
     monkeypatch.setattr(tarfile.TarFile, "extractall", old_python)
     _get_by_url(monkeypatch, {ASSET: archive})
     assert speech._check_piper() is False
-    assert _snapshot(speech.bin_dir.parent) == before
+    assert _bin_snapshot(speech.bin_dir.parent) == before
     assert any("data filter" in e for e in speech.said["event"]), speech.said["event"]
 
 
@@ -1077,6 +1084,27 @@ def test_another_program_is_replaced_whole_and_tenants_stay(speech, monkeypatch,
     assert any("not the version this VAF release expects" in e for e in speech.said["event"]), speech.said["event"]
 
 
+def test_a_lock_file_an_earlier_start_left_does_not_stop_the_piper_install(speech, monkeypatch, tmp_path):
+    """Most filelock releases keep the lock file after release on Unix, so the next install
+    finds it in bin/: it takes the lock on it as usual, installs the pinned program and
+    leaves the other tenants of bin/ byte-identical. MUTATION: replace the FileLock in
+    _install_piper with an os.open(..., O_CREAT | O_EXCL) marker: refused ("cannot be
+    used"), red."""
+    program = b"pinned piper"
+    archive = _piper_archive(speech, program)
+    _write_pin(monkeypatch, tmp_path, archive=archive, program=program)
+    before = _old_install(speech)
+    bin_root = speech.bin_dir.parent
+    (bin_root / PIPER_INSTALL_LOCK).write_bytes(b"")
+    _get_by_url(monkeypatch, {ASSET: archive})
+    assert speech._check_piper() is True, speech.said["error"]
+    after = _snapshot(bin_root)
+    for tenant in ("llama-cpp", "llama-cpp/llama-server", "vllm", "vllm/x", "top-file"):
+        assert after[tenant] == before[tenant], tenant
+    assert after[f"piper/{_program_name(speech)}"] == ("file", program)
+    assert not (bin_root / "piper.previous").exists() and not (bin_root / "piper.staging").exists()
+
+
 @pytest.mark.skipif(os.name == "nt", reason="symlink privilege")
 def test_a_program_that_is_a_link_is_replaced_and_its_target_left_alone(speech, monkeypatch, tmp_path):
     """bin/piper/piper as a link to a file with the pinned bytes elsewhere is not the
@@ -1108,7 +1136,7 @@ def test_an_archive_whose_program_is_not_the_pinned_one_is_refused(speech, monke
     before = _old_install(speech)
     _get_by_url(monkeypatch, {ASSET: archive})
     assert speech._check_piper() is False
-    assert _snapshot(speech.bin_dir.parent) == before
+    assert _bin_snapshot(speech.bin_dir.parent) == before
     assert any("not the pinned program" in e for e in speech.said["event"]), speech.said["event"]
 
 
@@ -1200,7 +1228,7 @@ def test_a_failed_swap_puts_the_old_piper_back(speech, monkeypatch, tmp_path):
     monkeypatch.setattr(os, "rename", rename)
     _get_by_url(monkeypatch, {ASSET: archive})
     assert speech._check_piper() is False
-    assert _snapshot(speech.bin_dir.parent) == before
+    assert _bin_snapshot(speech.bin_dir.parent) == before
     assert any("could not be replaced right now" in e for e in speech.said["error"]), speech.said["error"]
     assert not any("Errno" in e for e in speech.said["error"]), "the raw error goes to the dim event"
 
@@ -1224,7 +1252,7 @@ def test_a_held_lock_says_it_waits(speech, monkeypatch, tmp_path):
     _write_pin(monkeypatch, tmp_path, archive=_piper_archive(speech, program), program=program)
     monkeypatch.setattr(speech_mod, "PIPER_INSTALL_LOCK_TIMEOUT", 0.2)
     speech.bin_dir.parent.mkdir(parents=True)
-    other = FileLock(str(speech.bin_dir.parent / ".piper.lock"))
+    other = FileLock(str(speech.bin_dir.parent / PIPER_INSTALL_LOCK))
     other.acquire()
     try:
         _no_download(monkeypatch)

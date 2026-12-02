@@ -130,6 +130,19 @@ def test_what_must_not_leave_the_machine_never_does(install):
     assert any("vm-backups" in s for s in result.skipped), "an unknown folder is reported"
 
 
+def test_the_lock_files_vaf_leaves_in_its_folder_are_neither_taken_nor_reported(install):
+    """Config._locked and the profile switch lock a file next to config.json, and most
+    filelock releases keep it after release on Unix: a backup listed both as "not one of
+    VAF's stores" in its report. MUTATION: delete either RUNTIME row in data_stores - red."""
+    home = install["roots"]["app"]
+    for name in ("config.json.lock", "inference_profile.lock"):
+        (home / name).write_bytes(b"")
+    result = backup.create_backup(install["out"], include_volumes=False)
+    assert not any(".lock" in s for s in result.skipped), result.skipped
+    names = {name for name, _ in _members(result.path)}
+    assert not any(n.endswith(".lock") for n in names), names
+
+
 def test_a_database_in_use_is_captured_consistent(install):
     """A SQLite store in WAL mode keeps recent writes in its -wal file until a checkpoint;
     copying the main file alone loses them. MUTATION: copy the file instead of SQLite's

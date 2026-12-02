@@ -360,6 +360,18 @@ def _snapshot(bin_root: Path) -> dict:
     return {d: _tree(bin_root / d) for d in ("vllm", "piper")}
 
 
+def _bin_names(bin_root: Path) -> list:
+    """The entries at the top of bin/ without the install's lock file: whether that is still
+    there after the lock is released depends on the filelock release (Unix: kept by 3.12 to
+    3.20 and from 3.29.5 on, 4.x included; removed by 3.21 to 3.29.4)."""
+    return sorted(p.name for p in bin_root.iterdir() if p.name != backend.LLAMA_INSTALL_LOCK)
+
+
+def _bin_tree(bin_root: Path) -> dict:
+    """_tree(bin_root) without the install's lock file at the top (see _bin_names)."""
+    return {k: v for k, v in _tree(bin_root).items() if k != backend.LLAMA_INSTALL_LOCK}
+
+
 @pytest.mark.parametrize("old_build", [None, 10021], ids=["install", "reinstall"])
 def test_a_reinstall_keeps_the_other_tenants_of_bin(linux_install, monkeypatch, old_build):
     """The install swapped the whole of bin/ and rmtree'd the old one, the vLLM environment
@@ -377,7 +389,7 @@ def test_a_reinstall_keeps_the_other_tenants_of_bin(linux_install, monkeypatch, 
     assert Path(m.server_path) == bin_root / "llama-cpp" / "llama-server"
     assert m.installed_build() == 10955
     assert _snapshot(bin_root) == before, "bin/vllm and bin/piper are byte-identical after the install"
-    assert sorted(p.name for p in bin_root.iterdir()) == ["llama-cpp", "piper", "vllm"]
+    assert _bin_names(bin_root) == ["llama-cpp", "piper", "vllm"]
 
 
 def _legacy_layout(m) -> Path:
@@ -407,7 +419,7 @@ def test_a_legacy_layout_moves_and_cleans_up(linux_install, monkeypatch):
     _fake_get(monkeypatch, payload)
     assert m.ensure_server_exists() is True
     assert m.installed_build() == 10955
-    assert sorted(p.name for p in bin_root.iterdir()) == ["llama-cpp", "piper", "vllm"], \
+    assert _bin_names(bin_root) == ["llama-cpp", "piper", "vllm"], \
         "the top-level files and links of the old layout are gone, the folders stay"
     assert _snapshot(bin_root) == before
     assert any("Moving the backend into bin/llama-cpp" in e and "b10955" in e for e in events), events
@@ -418,10 +430,47 @@ def test_a_refused_download_leaves_a_legacy_layout_as_it_was(linux_install, monk
     it before the download and this goes red."""
     m, payload = linux_install
     bin_root = _legacy_layout(m)
-    before = _tree(bin_root)
+    before = _bin_tree(bin_root)
     _fake_get(monkeypatch, payload + b"tampered")
     assert m.ensure_server_exists() is False
-    assert _tree(bin_root) == before, "nothing in bin/ changed"
+    assert _bin_tree(bin_root) == before, "nothing in bin/ changed"
+
+
+def test_the_legacy_cleanup_never_removes_a_lock_file(linux_install):
+    """The cleanup runs while the install lock is held: unlinking a held lock file would let
+    a second process lock a new file of that name, so two installs would run at once. Piper's
+    lock file lives in bin/ too. No FileLock here, so the filelock release does not matter.
+    MUTATION: add `|\\..*\\.lock` to LEGACY_LLAMA_FILE, or unlink every *.lock in the
+    cleanup: red."""
+    from vaf.core import speech
+    m, _ = linux_install
+    bin_root = _legacy_layout(m)
+    for name in (backend.LLAMA_INSTALL_LOCK, speech.PIPER_INSTALL_LOCK):
+        (bin_root / name).write_bytes(b"")
+    m._remove_legacy_layout()
+    assert (bin_root / backend.LLAMA_INSTALL_LOCK).is_file()
+    assert (bin_root / speech.PIPER_INSTALL_LOCK).is_file()
+    assert sorted(p.name for p in bin_root.iterdir()) == sorted(
+        [backend.LLAMA_INSTALL_LOCK, speech.PIPER_INSTALL_LOCK, "piper", "vllm"]), \
+        "the old llama.cpp files are gone, the lock files and the tenants stay"
+
+
+def test_a_lock_file_an_earlier_start_left_does_not_stop_the_install(linux_install, monkeypatch):
+    """Most filelock releases keep the lock file after release on Unix, so the next start
+    finds it in bin/: the install takes the lock on it as usual and the tenants stay
+    byte-identical. MUTATION: replace the FileLock in ensure_server_exists with an
+    os.open(..., O_CREAT | O_EXCL) marker: refused ("cannot be used"), red."""
+    m, payload = linux_install
+    bin_root = Path(m.bin_root)
+    bin_root.mkdir()
+    _other_tenants(bin_root)
+    (bin_root / backend.LLAMA_INSTALL_LOCK).write_bytes(b"")
+    before = _snapshot(bin_root)
+    _fake_get(monkeypatch, payload)
+    assert m.ensure_server_exists() is True
+    assert m.installed_build() == 10955
+    assert _snapshot(bin_root) == before, "bin/vllm and bin/piper are byte-identical after the install"
+    assert _bin_names(bin_root) == ["llama-cpp", "piper", "vllm"]
 
 
 class _Swap:
@@ -891,7 +940,7 @@ def test_a_linked_tenant_folder_survives_the_legacy_cleanup(linux_install, monke
     _fake_get(monkeypatch, payload)
     assert m.ensure_server_exists() is True
     assert os.path.islink(bin_root / "vllm") and (bin_root / "vllm" / "venv" / "marker").read_bytes() == b"vLLM"
-    assert sorted(p.name for p in bin_root.iterdir()) == ["llama-cpp", "vllm"]
+    assert _bin_names(bin_root) == ["llama-cpp", "vllm"]
 
 
 def test_a_cleanup_that_could_not_finish_is_retried_on_the_next_start(linux_install, monkeypatch):
@@ -942,7 +991,7 @@ def test_a_cleanup_that_could_not_finish_is_retried_on_the_next_start(linux_inst
     monkeypatch.setattr("vaf.core.verified_download.requests.get",
                         lambda *a, **k: (_ for _ in ()).throw(AssertionError("no download")))
     assert m.ensure_server_exists() is True
-    assert sorted(p.name for p in bin_root.iterdir()) == ["llama-cpp", "piper", "vllm"]
+    assert _bin_names(bin_root) == ["llama-cpp", "piper", "vllm"]
 
 
 # ── a server that does not stop stays tracked ────────────────────────────────────
@@ -1511,7 +1560,7 @@ def test_an_install_waits_for_another_process_and_gives_up_with_a_message(linux_
     monkeypatch.setattr(backend.UI, "error", lambda *a, **k: errors.append(" ".join(map(str, a))))
     monkeypatch.setattr("vaf.core.verified_download.requests.get",
                         lambda *a, **k: (_ for _ in ()).throw(AssertionError("no download while locked")))
-    other = FileLock(os.path.join(m.bin_root, ".llama-cpp.lock"))
+    other = FileLock(os.path.join(m.bin_root, backend.LLAMA_INSTALL_LOCK))
     other.acquire()
     try:
         assert m.ensure_server_exists() is False
@@ -1735,7 +1784,7 @@ def test_a_start_that_finds_the_install_lock_held_says_it_waits(linux_install, m
     monkeypatch.setattr(backend, "INSTALL_LOCK_TIMEOUT", 0.2)
     events = []
     monkeypatch.setattr(backend.UI, "event", lambda *a, **k: events.append(" ".join(map(str, a))))
-    other = FileLock(os.path.join(m.bin_root, ".llama-cpp.lock"))
+    other = FileLock(os.path.join(m.bin_root, backend.LLAMA_INSTALL_LOCK))
     other.acquire()
     try:
         assert m.ensure_server_exists() is False
@@ -1799,7 +1848,7 @@ def test_the_lock_is_tried_without_waiting_before_the_message_and_the_long_wait(
     m, _ = linux_install
     Path(m.bin_dir).mkdir(parents=True); _stub_server(m.server_path, 10955)
     monkeypatch.setattr(backend, "INSTALL_LOCK_TIMEOUT", 0.2)
-    other = filelock.FileLock(os.path.join(m.bin_root, ".llama-cpp.lock"))
+    other = filelock.FileLock(os.path.join(m.bin_root, backend.LLAMA_INSTALL_LOCK))
     other.acquire()
     order = []
     real_acquire = filelock.FileLock.acquire

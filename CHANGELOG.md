@@ -156,6 +156,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - After converting a ZIP install into a git checkout, `vaf update` now reinstalls the web
   interface's packages. It used to keep the packages the ZIP came with whenever
   `web/node_modules` existed, and still reported a successful update.
+- Backups no longer list VAF's own `config.json.lock` and `inference_profile.lock` as "not
+  one of VAF's stores": newer releases of the filelock library keep these empty lock files
+  after use.
 
 ### Security
 

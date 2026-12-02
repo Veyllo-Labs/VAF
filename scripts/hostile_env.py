@@ -1114,8 +1114,9 @@ class ArgfileCycle(ValueError):
 class ArgfileUndecodable(ValueError):
     """An ``@file`` argument whose file is not valid in the file-system encoding under its
     error handler: argparse of Python 3.12 and later raises the same `UnicodeDecodeError`
-    there (it catches only `OSError`), so pytest could not read it either. A `ValueError`,
-    so the ``except OSError`` that passes an unopenable file through does not catch it."""
+    there (it catches only `OSError`); on 3.10 and 3.11 pytest may read it or not, by its
+    locale (`_read_argfile`). A `ValueError`, so the ``except OSError`` that passes an
+    unopenable file through does not catch it."""
 
     def __init__(self, arg):
         super().__init__(arg)
@@ -1129,9 +1130,12 @@ def _read_argfile(path) -> list:
     bytes survive as surrogates, and on Windows (surrogatepass) they raise.
 
     Deliberate: the same reading on every Python. argparse 3.10 and 3.11 open the file with
-    the locale encoding and strict errors, so there the script reads a file that pytest
-    alone would refuse. Nothing is lost by it: pytest gets this expansion and never reads
-    the file itself, so every line it runs with is a line the --basetemp check saw."""
+    the locale encoding and strict errors, so there the two can differ in both directions:
+    on a UTF-8 locale the script reads a file that pytest alone would refuse (an undecodable
+    byte), and on Windows' cp1252 it refuses a file that pytest alone would read (cp1252
+    maps 0xFC and 0xFF to letters). Nothing is lost by it: pytest gets this expansion and
+    never reads the file itself, so every line it runs with is a line the --basetemp check
+    saw, and a file the check cannot read is refused with a message, never passed on."""
     with open(path, encoding=sys.getfilesystemencoding(),
               errors=sys.getfilesystemencodeerrors()) as fh:
         return fh.read().splitlines()
@@ -1251,7 +1255,7 @@ def main() -> int:
         return 2
     except ArgfileUndecodable as odd:
         print(f"hostile_env: the argfile {odd} is not valid {odd.encoding}\n"
-              f"  (error handler '{odd.errors}'), and pytest cannot read it either;\n"
+              f"  (error handler '{odd.errors}'), so the check cannot read it;\n"
               f"  save it as {odd.encoding}")
         return 2
 

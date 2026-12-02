@@ -1438,7 +1438,8 @@ def test_an_undecodable_argfile_is_read_as_argparse_reads_it(monkeypatch, capsys
     assert code == 2 and ran == []
     if not reads:
         assert f"the argfile @{argfile} is not valid" in out, out
-        assert "cannot read it either" in out and "save it as" in out, out
+        assert "so the check cannot read it" in out and "save it as" in out, out
+        assert "pytest" not in out.replace(f"@{argfile}", "@F"), out
         assert "Traceback" not in out, out
         return
     assert "--basetemp is set by the caseless temp axis" in out, out

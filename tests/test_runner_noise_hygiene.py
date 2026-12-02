@@ -113,7 +113,8 @@ def _assigned_names(node):
 def _compared_clock(term, stamps, elapsed):
     """The kind of a compared term that is a wall-clock difference: a subtraction with a
     clock or a stamp on one side, a name assigned from one, or a call one of whose
-    positional arguments is such a subtraction (``abs(...)``, ``round(..., 1)``)."""
+    positional arguments is any of these, nested to any depth (``abs(...)``,
+    ``round(..., 1)``, ``abs(took)``)."""
     kind = _clock_subtraction(term, stamps)
     if kind:
         return kind
@@ -121,7 +122,7 @@ def _compared_clock(term, stamps, elapsed):
         return elapsed.get(term.id)
     if isinstance(term, ast.Call):
         for arg in term.args:
-            kind = _clock_subtraction(arg, stamps)
+            kind = _compared_clock(arg, stamps, elapsed)
             if kind:
                 return kind
     return None
@@ -361,6 +362,8 @@ _FLAGGED = {
     "stamp elapsed": "def test_a():\n    t0 = monotonic()\n    t1 = monotonic()\n"
                      "    took = t1 - t0\n    assert took < 1\n",
     "wrapped": "def test_a(t):\n    assert round(time.monotonic() - t, 1) < 1\n",
+    "wrapped elapsed": "def test_a():\n    t0 = monotonic()\n    t1 = monotonic()\n"
+                       "    took = t1 - t0\n    assert abs(took) < 1\n",
 }
 _NOT_FLAGGED = {
     "process time": "def test_a():\n    t = time.process_time()\n"
@@ -379,6 +382,8 @@ _NOT_FLAGGED = {
                            "    assert abs(time.process_time() - t) < 1\n",
     "abs at five seconds": "def test_a():\n    before = time.time()\n    x = make()\n"
                            "    assert abs(x - before) < 5\n",
+    "abs of process elapsed": "def test_a():\n    t0 = time.process_time()\n"
+                              "    took = time.process_time() - t0\n    assert abs(took) < 1\n",
     "stamp equality": "def test_a():\n    before = time.time()\n    x = make()\n"
                       "    assert x - before == approx(600)\n",
 }
@@ -389,7 +394,7 @@ def test_wall_clock_spellings_are_found(label):
     """MUTATION: drop the flipped branch - red (flipped); drop the named-elapsed branch -
     red (named elapsed); read _ns bounds as seconds - red (ns); drop the stamps - red (abs
     stamp, stamp difference, stamp elapsed); drop the look through a call - red (abs
-    stamp, wrapped)."""
+    stamp, wrapped); look through a call for subtractions only - red (wrapped elapsed)."""
     assert sum(wall_gates(_FLAGGED[label]).values()) == 1, label
 
 

@@ -146,10 +146,19 @@ the installed versions that differ from the lock: reproduce with the newer versi
 the code or cap the range (in `requirements*.txt`, `pyproject.toml` and
 `docs/legal/THIRD_PARTY.md` alike), and refresh the lock as above. Every local gate installs
 the lock too, so a test that depends on how the LOCKED release of a library behaves (rather
-than on what the range allows) is visible only in that daily run; reproduce it locally by
-putting the newer wheel first on `PYTHONPATH`. Running the whole suite against the newest set
-locally would need a second venv (about 1.6 GB) and a second full run (2064 s measured on
-the CI's ubuntu 3.13), so the daily run is the gate for this class, and
+than on what the range allows) is visible only in that daily run. To reproduce it locally,
+install the newer release into a folder of its own and put that folder first on `PYTHONPATH`,
+so it shadows the locked release for that one run (`--no-deps` keeps every other package at
+its locked version; filelock and one of its tests as the example):
+
+```bash
+venv/bin/python -m pip install --no-deps --target ../newest filelock==4.3.2
+PYTHONPATH=../newest venv/bin/python -m pytest -q tests/test_llama_server_pin.py
+```
+
+Running the whole suite against the newest set locally would need a second venv (about
+1.6 GB) and a second full run (2064 s measured on the CI's ubuntu 3.13), so the daily run is
+the gate for this class, and
 [RELEASING.md](../docs/setup/RELEASING.md) wants its last run green, or its red understood,
 before a tag.
 

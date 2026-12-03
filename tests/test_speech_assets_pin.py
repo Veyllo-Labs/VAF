@@ -965,7 +965,8 @@ def _bin_snapshot(bin_root: Path) -> dict:
     """_snapshot(bin_root) without the install's lock file at the top: whether that is still
     there after the lock is released depends on the filelock release (Unix: kept by 3.12 to
     3.20 and from 3.29.5 on, 4.x included; removed by 3.21 to 3.29.4)."""
-    return {k: v for k, v in _snapshot(bin_root).items() if k != PIPER_INSTALL_LOCK}
+    return {k: v for k, v in _snapshot(bin_root).items()
+            if k != PIPER_INSTALL_LOCK or v[0] != "file"}
 
 
 # ── Piper ─────────────────────────────────────────────────────────────────────────

@@ -363,13 +363,16 @@ def _snapshot(bin_root: Path) -> dict:
 def _bin_names(bin_root: Path) -> list:
     """The entries at the top of bin/ without the install's lock file: whether that is still
     there after the lock is released depends on the filelock release (Unix: kept by 3.12 to
-    3.20 and from 3.29.5 on, 4.x included; removed by 3.21 to 3.29.4)."""
-    return sorted(p.name for p in bin_root.iterdir() if p.name != backend.LLAMA_INSTALL_LOCK)
+    3.20 and from 3.29.5 on, 4.x included; removed by 3.21 to 3.29.4). Only a plain file of
+    that name is left out: a folder or link of that name would be a change to see."""
+    return sorted(p.name for p in bin_root.iterdir()
+                  if p.name != backend.LLAMA_INSTALL_LOCK or p.is_symlink() or not p.is_file())
 
 
 def _bin_tree(bin_root: Path) -> dict:
     """_tree(bin_root) without the install's lock file at the top (see _bin_names)."""
-    return {k: v for k, v in _tree(bin_root).items() if k != backend.LLAMA_INSTALL_LOCK}
+    return {k: v for k, v in _tree(bin_root).items()
+            if k != backend.LLAMA_INSTALL_LOCK or v[0] != "file"}
 
 
 @pytest.mark.parametrize("old_build", [None, 10021], ids=["install", "reinstall"])

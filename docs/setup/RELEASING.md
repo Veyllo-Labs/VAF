@@ -230,7 +230,8 @@ waiting for a stable `X.Y.Z`.
    the manylinux tags of the index's wheels, `MIN_ROCM` from the build image, and the
    extensions `_PROBE_ROCM` imports (`vllm/platforms/rocm.py`). Regenerate
    `vaf/core/vllm_requirements_rocm.lock` with uv in a throwaway venv (the uv pinned in
-   `.github/requirements/uv.lock`, about 3.4 GB of downloads to hash; delete the uv cache afterwards): edit the `vllm==` line of
+   `.github/requirements/uv.lock`, about 3.4 GB of downloads to hash; delete the uv cache
+   afterwards): edit the `vllm==` line of
    `vaf/core/vllm_requirements_rocm.in` and run the command written there, then
    `venv/bin/python scripts/check_vllm_lock.py vaf/core/vllm_requirements_rocm.lock`, which
    must report 0 problems for `x86_64 cp312 glibc 2.39`. The ROCm index publishes no

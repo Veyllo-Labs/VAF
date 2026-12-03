@@ -22,6 +22,7 @@ import vaf.core.git_runner as gr
 import vaf.tools.workspace_exec as wx
 from vaf.core import containers, folder_mount, path_jail
 from fd_window import DescriptorWindow
+from platform_gaps import namespace_lane_on, starting_run
 from test_git_and_notes_folder_pinned import A, _git, _swap, world  # noqa: F401 - fixture
 
 _LINUX = pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -87,19 +88,19 @@ def test_git_and_the_shell_leave_the_lane_for_a_folder_inside_a_read_only_bind(
         world, monkeypatch):
     """MUTATION: ask overlaps_ro nowhere in the git runner - red (the call would start a
     namespace whose view is not private, refused by namespace_argv)."""
-    monkeypatch.setattr(folder_mount, "namespace_available", lambda: True)
+    namespace_lane_on(monkeypatch, shell=False, git=True)
     monkeypatch.setattr(gr, "_namespace_ro", lambda: [str(world.a.parent)])
     seen = _record(monkeypatch)
     proc = gr.run_project_git(["log", "--oneline"], cwd=str(world.a))
     assert proc.returncode == 0 and "A-OWN" in proc.stdout, proc.stderr
     assert seen and not any(argv[0] == "bwrap" for argv, _ in seen)
     monkeypatch.setattr(folder_mount, "overlaps_ro", lambda real, extra=(): "/opt")
-    monkeypatch.setattr(wx, "_bwrap_available", lambda: True)
+    namespace_lane_on(monkeypatch)
     monkeypatch.setattr(wx, "_docker_available", lambda: False)
     monkeypatch.setattr(folder_mount, "bwrap_installed", lambda: True)
     monkeypatch.setattr(folder_mount, "namespace_unavailable_reason", lambda: "")
     ran = []
-    monkeypatch.setattr(wx, "_run", _starting_run(ran))
+    monkeypatch.setattr(wx, "_run", starting_run(ran))
     rc, out, err, mode = wx.run_in_workspace(str(world.a), "true", **_NO_ACCOUNT)
     assert (rc, mode) == (-2, "refused") and "binds read-only" in err and ran == []
 
@@ -637,7 +638,7 @@ def test_a_linked_worktree_never_starts_the_namespace(world, monkeypatch):
     """A linked worktree's `.git` is a file git follows itself: only the work tree is pinned,
     and git has to reach the shared git folder outside it. MUTATION: use the lane for a
     linked worktree - red."""
-    monkeypatch.setattr(folder_mount, "namespace_available", lambda: True)
+    namespace_lane_on(monkeypatch, shell=False, git=True)
     linked = world.a.parent / "linked"
     _git("worktree", "add", "-q", str(linked), cwd=world.a)
     seen = _record(monkeypatch)
@@ -658,18 +659,6 @@ def test_without_the_lane_git_starts_through_the_handles_alone(world, monkeypatc
 
 # ── 10. and 11. the jailed shell ────────────────────────────────────────────
 
-def _starting_run(ran, *, start=True):
-    """A stand-in for `workspace_exec._run`: records, and reports a start like the guard does
-    (one byte into the started pipe) unless ``start`` is False."""
-    def _run(argv, hard_timeout, **kwargs):
-        ran.append(argv)
-        if start:
-            for fd in kwargs.get("pass_fds", ()):
-                os.write(fd, b"x")
-        return 0, "ok", ""
-    return _run
-
-
 @pytest.mark.skipif(not path_jail._DIR_FD, reason="no folder handles here")
 def test_a_shell_folder_swapped_after_the_check_is_refused_before_anything_starts(
         world, monkeypatch):
@@ -684,8 +673,8 @@ def test_a_shell_folder_swapped_after_the_check_is_refused_before_anything_start
 
     ran = []
     monkeypatch.setattr(wx, "_assert_safe_workspace", _swapping)
-    monkeypatch.setattr(wx, "_bwrap_available", lambda: True)
-    monkeypatch.setattr(wx, "_run", _starting_run(ran))
+    namespace_lane_on(monkeypatch)
+    monkeypatch.setattr(wx, "_run", starting_run(ran))
     rc, out, err, mode = wx.run_in_workspace(str(world.a), "touch marker", **_NO_ACCOUNT)
     assert done and (rc, mode) == (-2, "refused")
     assert "moved or replaced by a link after it was checked" in err and "again" in err
@@ -765,7 +754,7 @@ def test_no_file_descriptor_is_left_open(world, monkeypatch):
     elsewhere = str(world.b)
 
     gr.run_project_git(["log", "--oneline"], cwd=a, expect_folder=a)    # warm-up
-    monkeypatch.setattr(wx, "_bwrap_available", lambda: True)
+    namespace_lane_on(monkeypatch)
     with DescriptorWindow() as window:
         for i in range(50):
             if i % 2:
@@ -775,7 +764,7 @@ def test_no_file_descriptor_is_left_open(world, monkeypatch):
                 assert gr.run_project_git(["log"], cwd=a,
                                           expect_folder=elsewhere).returncode == -1
         for i in range(50):
-            monkeypatch.setattr(wx, "_run", _starting_run([], start=bool(i % 2)))
+            monkeypatch.setattr(wx, "_run", starting_run([], start=bool(i % 2)))
             rc, _, _, mode = wx.run_in_workspace(a, "true", **_NO_ACCOUNT)
             assert mode == ("host-jail (bwrap)" if i % 2 else "refused")
     assert window.left_open() == [], window.recorded
@@ -828,7 +817,7 @@ def test_docker_shares_no_kernel_off_linux(monkeypatch, fresh_kernel_answer):
 def test_a_shell_jail_that_cannot_start_says_why(tmp_path, monkeypatch):
     """Three empty starts are not always a moved folder: the refusal carries the last start's
     own words and what to do. MUTATION: drop proc.stderr from the shell's refusal - red."""
-    monkeypatch.setattr(wx, "_bwrap_available", lambda: True)
+    namespace_lane_on(monkeypatch)
     monkeypatch.setattr(wx, "_run", lambda argv, t, **k: (
         1, "", "bwrap: No permissions to create new namespace\n"))
     rc, out, err, mode = wx.run_in_workspace(str(tmp_path), "true", **_NO_ACCOUNT)

@@ -857,6 +857,74 @@ def test_the_long_env_axis_is_not_installed_on_windows(tmp_path):
 
 
 
+# The OLD TARFILE axis, checked in a child that ran the snippet: the filter functions are
+# gone, a filter keyword is a TypeError, and a call without one unpacks every member as it
+# is, a member that climbs out of the target included, without a warning.
+_TAR_CHILD = r'''
+import os, sys
+snippet, target, early = sys.argv[1:4]
+if early == "1":
+    import tarfile
+with open(snippet, encoding="utf-8") as f:
+    exec(compile(f.read(), "sitecustomize", "exec"))
+import io, tarfile, warnings
+warnings.simplefilter("error")
+out = [str(hasattr(tarfile, name)) for name in ("data_filter", "tar_filter", "fully_trusted_filter")]
+buf = io.BytesIO()
+with tarfile.open(fileobj=buf, mode="w") as tar:
+    for name in ("inner.txt", "../climbed.txt"):
+        info = tarfile.TarInfo(name)
+        info.size = 2
+        tar.addfile(info, io.BytesIO(b"ok"))
+inner = os.path.join(target, "into")
+for call in ("extractall", "extract"):
+    buf.seek(0)
+    with tarfile.open(fileobj=buf) as tar:
+        try:
+            if call == "extractall":
+                tar.extractall(inner, filter="data")
+            else:
+                tar.extract("inner.txt", inner, filter="data")
+            out.append("accepted")
+        except TypeError as e:
+            out.append("refused:filter" if "'filter'" in str(e) else "refused:" + str(e))
+buf.seek(0)
+with tarfile.open(fileobj=buf) as tar:
+    tar.extractall(inner)
+    tar.extract("inner.txt", os.path.join(target, "one"))
+out += [str(os.path.isfile(os.path.join(inner, "inner.txt"))),
+        str(os.path.isfile(os.path.join(target, "climbed.txt"))),
+        str(os.path.isfile(os.path.join(target, "one", "inner.txt")))]
+print(" ".join(out))
+'''
+
+
+def test_the_old_tarfile_axis_ages_tarfile_as_3_10_11(tmp_path, monkeypatch, capsys):
+    """tarfile as 3.10.11 (the last macOS and Windows installer of 3.10) and Debian 12's
+    3.11.2 ship it: no filter functions, a `filter` keyword refused with a TypeError, and a
+    plain unpack unfiltered (a climbing member lands outside) and silent (warnings are
+    errors in the child: 3.12 and 3.13 warn on an unpack without a filter). The install
+    tests stopped at VAF's refusal on exactly that Python on the macos-3.10 nightly job.
+    The axis is applied when tarfile is first imported, or at once when it already was.
+    MUTATION: never install the import hook - red; skip the module already imported - red;
+    let the wrapper accept `filter` - red; call the
+    real method without filter="fully_trusted" - red (DeprecationWarning on 3.12 and 3.13);
+    drop its line from the announcement - red."""
+    snippet = tmp_path / "sitecustomize_snippet.py"
+    snippet.write_text(_blocker(), encoding="utf-8")
+    for early in ("0", "1"):         # tarfile imported after the snippet ran, or before it
+        target = tmp_path / f"t{early}"
+        target.mkdir()
+        out = subprocess.run([sys.executable, "-c", _TAR_CHILD, str(snippet), str(target), early],
+                             capture_output=True, text=True, timeout=60, env=_clean_env())
+        assert out.returncode == 0, out.stderr
+        assert out.stdout.split() == ["False", "False", "False", "refused:filter",
+                                      "refused:filter", "True", "True", "True"], early
+    _child_env(_module(), monkeypatch, "linux", None)
+    assert ("  old tarfile     tarfile without the data filter (3.10.11, Debian 12's 3.11.2)"
+            in capsys.readouterr().out)
+
+
 def test_the_last_test_plugin_survives_an_id_over_the_limit(tmp_path):
     """The hostile run's own plugin writes each finished test's id into the environment;
     an id over Windows' limit stopped the whole session there (INTERNALERROR) under the

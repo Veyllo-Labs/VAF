@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import platform
 import random
 import re
 import shutil
@@ -26,6 +27,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from platform_gaps import NEEDS_TAR_DATA_FILTER
 from vaf.core import verified_download
 from vaf.core.verified_download import extract_archive
 
@@ -97,6 +99,7 @@ def test_backend_keeps_no_archive_helper_of_its_own():
 # ── the lift ──────────────────────────────────────────────────────────────────────
 
 @NO_LINKS
+@NEEDS_TAR_DATA_FILTER
 def test_a_folder_named_like_its_program_is_lifted_whole(tmp_path):
     """Piper keeps its program in a folder of the same name (piper/piper). Moving that
     entry to the top used to remove the folder being lifted, program and all (measured:
@@ -148,6 +151,7 @@ def test_a_zip_with_its_program_in_a_folder_of_the_same_name_is_lifted(tmp_path)
 @NO_LINKS
 @pytest.mark.parametrize("member", [("piper/evil", None, "/etc/passwd"), ("piper/evil", None, "../../x")],
                          ids=["absolute", "climbs-after-lift"])
+@NEEDS_TAR_DATA_FILTER
 def test_the_word_in_the_message_names_the_folder(tmp_path, member):
     into = tmp_path / "staging"
     into.mkdir()
@@ -1024,8 +1028,9 @@ def test_too_many_links_are_refused_before_unpacking(speech, monkeypatch, tmp_pa
 
 
 def test_no_data_filter_no_unpack(speech, monkeypatch, tmp_path):
-    """A Python without tarfile's data filter gets an error, not an unfiltered unpack.
-    MUTATION: fall back to extractall without the filter and Piper installs."""
+    """A Python without tarfile's data filter gets an error, not an unfiltered unpack, and
+    the details name the running Python and the installer as the way out. MUTATION: fall back
+    to extractall without the filter and Piper installs; drop the remedy - red."""
     program = b"pinned piper"
     archive = _piper_archive(speech, program)
     _write_pin(monkeypatch, tmp_path, archive=archive, program=program)
@@ -1041,7 +1046,8 @@ def test_no_data_filter_no_unpack(speech, monkeypatch, tmp_path):
     _get_by_url(monkeypatch, {ASSET: archive})
     assert speech._check_piper() is False
     assert _bin_snapshot(speech.bin_dir.parent) == before
-    assert any("data filter" in e for e in speech.said["event"]), speech.said["event"]
+    assert any("data filter" in e and f"Python {platform.python_version()} " in e
+               and "Run the installer again" in e for e in speech.said["event"]), speech.said["event"]
 
 
 def test_a_pinned_program_downloads_nothing(speech, monkeypatch, tmp_path):
@@ -1057,6 +1063,7 @@ def test_a_pinned_program_downloads_nothing(speech, monkeypatch, tmp_path):
     assert speech.said["event"] == [] and speech.said["error"] == []
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_another_program_is_replaced_whole_and_tenants_stay(speech, monkeypatch, tmp_path):
     """An installed Piper whose program is not the pinned one is replaced by the whole
     folder swap: the stray file and the old archive of the earlier install are gone, no
@@ -1085,6 +1092,7 @@ def test_another_program_is_replaced_whole_and_tenants_stay(speech, monkeypatch,
     assert any("not the version this VAF release expects" in e for e in speech.said["event"]), speech.said["event"]
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_lock_file_an_earlier_start_left_does_not_stop_the_piper_install(speech, monkeypatch, tmp_path):
     """Most filelock releases keep the lock file after release on Unix, so the next install
     finds it in bin/: it takes the lock on it as usual, installs the pinned program and
@@ -1107,6 +1115,7 @@ def test_a_lock_file_an_earlier_start_left_does_not_stop_the_piper_install(speec
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlink privilege")
+@NEEDS_TAR_DATA_FILTER
 def test_a_program_that_is_a_link_is_replaced_and_its_target_left_alone(speech, monkeypatch, tmp_path):
     """bin/piper/piper as a link to a file with the pinned bytes elsewhere is not the
     pinned program: the folder is swapped, and the link's target is neither followed by
@@ -1128,6 +1137,7 @@ def test_a_program_that_is_a_link_is_replaced_and_its_target_left_alone(speech, 
     assert elsewhere.read_bytes() == program and (elsewhere.stat().st_mode & 0o777) == 0o600
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_an_archive_whose_program_is_not_the_pinned_one_is_refused(speech, monkeypatch, tmp_path):
     """The archive matches its pinned digest, but the program inside differs from the
     pinned program digest (a manifest whose two digests disagree): nothing is installed.
@@ -1142,6 +1152,7 @@ def test_an_archive_whose_program_is_not_the_pinned_one_is_refused(speech, monke
 
 
 @NO_LINKS
+@NEEDS_TAR_DATA_FILTER
 def test_an_installed_piper_with_a_link_leading_out_is_installed_again(speech, monkeypatch, tmp_path):
     """An older VAF unpacked Piper without a filter, so its folder may hold a link that
     leads outside it. The program alone matching is not enough then: the folder is
@@ -1173,6 +1184,7 @@ def test_an_unreachable_server_is_said_in_one_line(speech, monkeypatch, tmp_path
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlink privilege")
+@NEEDS_TAR_DATA_FILTER
 def test_a_piper_folder_that_is_a_link_is_not_the_installed_piper(speech, monkeypatch, tmp_path):
     """bin/piper itself a link to a folder elsewhere holding the pinned program: not this
     install's own folder, so it is installed again (the link is moved aside and removed,
@@ -1211,6 +1223,7 @@ def test_a_first_install_never_says_the_current_piper_is_unchanged(speech, monke
     assert line.endswith("https://github.com/Veyllo-Labs/VAF/issues"), line
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_failed_swap_puts_the_old_piper_back(speech, monkeypatch, tmp_path):
     """The second rename (staging into bin/piper) fails: the old folder is renamed back.
     MUTATION: drop the rename-back and bin/piper is gone."""

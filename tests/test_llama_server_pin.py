@@ -24,6 +24,7 @@ import errno
 import hashlib
 import io
 import os
+import platform
 import re
 import stat
 import tarfile
@@ -32,6 +33,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from platform_gaps import NEEDS_TAR_DATA_FILTER
 from vaf.core import backend, verified_download
 from vaf.core.verified_download import DownloadIntegrityError, download_verified
 
@@ -227,6 +229,7 @@ def test_the_pinned_build_on_disk_downloads_nothing(linux_install, monkeypatch):
     assert m.ensure_server_exists() is True
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_an_older_build_on_disk_is_replaced_whole_by_the_pinned_one(linux_install, monkeypatch):
     m, payload = linux_install
     Path(m.bin_dir).mkdir(parents=True); _stub_server(m.server_path, 10021)
@@ -240,6 +243,7 @@ def test_an_older_build_on_disk_is_replaced_whole_by_the_pinned_one(linux_instal
     assert not Path(m.bin_dir + ".staging").exists() and not Path(m.bin_dir + ".previous").exists()
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_fresh_install_has_no_bin_dir_yet(linux_install, monkeypatch):
     m, payload = linux_install
     assert not Path(m.bin_dir).exists()
@@ -376,6 +380,7 @@ def _bin_tree(bin_root: Path) -> dict:
 
 
 @pytest.mark.parametrize("old_build", [None, 10021], ids=["install", "reinstall"])
+@NEEDS_TAR_DATA_FILTER
 def test_a_reinstall_keeps_the_other_tenants_of_bin(linux_install, monkeypatch, old_build):
     """The install swapped the whole of bin/ and rmtree'd the old one, the vLLM environment
     and Piper with it (measured: a bin/ of llama-server, piper, vllm held only llama-server
@@ -411,6 +416,7 @@ def _legacy_layout(m) -> Path:
     return bin_root
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_legacy_layout_moves_and_cleans_up(linux_install, monkeypatch):
     """MUTATION: skip _remove_legacy_layout and this goes red."""
     m, payload = linux_install
@@ -458,6 +464,7 @@ def test_the_legacy_cleanup_never_removes_a_lock_file(linux_install):
         "the old llama.cpp files are gone, the lock files and the tenants stay"
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_lock_file_an_earlier_start_left_does_not_stop_the_install(linux_install, monkeypatch):
     """Most filelock releases keep the lock file after release on Unix, so the next start
     finds it in bin/: the install takes the lock on it as usual and the tenants stay
@@ -506,6 +513,7 @@ class _Swap:
         monkeypatch.setattr(backend.ServerManager, "hand_over_from_llama", hand_over)
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_running_old_server_is_stopped_before_the_swap(linux_install, monkeypatch):
     """MUTATION: drop the stop and the order assertion and the Windows rename both fail."""
     m, payload = linux_install
@@ -519,6 +527,7 @@ def test_a_running_old_server_is_stopped_before_the_swap(linux_install, monkeypa
     assert m.installed_build() == 10955
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_server_that_will_not_stop_aborts_the_swap(linux_install, monkeypatch):
     """MUTATION: ignore hand_over_from_llama's answer and this goes red."""
     m, payload = linux_install
@@ -546,6 +555,7 @@ def _previous_next_to_another_build(m) -> None:
     _stub_server(os.path.join(m.bin_dir + ".previous", m.server_exe), 10954)
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_running_server_is_stopped_before_previous_is_put_back(linux_install, monkeypatch):
     """The recovery renames bin/llama-cpp aside to put .previous back, at the top of a start,
     while a server of this installation may still run from it; Windows refuses that rename
@@ -580,6 +590,7 @@ def test_a_server_that_will_not_stop_keeps_both_folders_for_the_recovery(linux_i
                and m.bin_dir + ".previous" in e and "Stop that process" in e for e in errors), errors
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_recovery_with_no_server_running_stops_nothing(linux_install, monkeypatch):
     """MUTATION: stop before every recovery (red: a stop is called)."""
     m, payload = linux_install
@@ -592,6 +603,7 @@ def test_a_recovery_with_no_server_running_stops_nothing(linux_install, monkeypa
     assert m.installed_build() == 10955
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_dangling_link_at_the_install_folder_is_replaced_in_one_start(linux_install, monkeypatch, tmp_path):
     """The swap moved bin/llama-cpp aside only when it was a folder, so a dangling link there
     made the rename of staging fail with ENOTDIR at every start, each after a new download.
@@ -609,6 +621,7 @@ def test_a_dangling_link_at_the_install_folder_is_replaced_in_one_start(linux_in
     assert not os.path.lexists(m.bin_dir + ".previous")
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_plain_file_at_the_install_folder_is_replaced_in_one_start(linux_install, monkeypatch):
     """MUTATION: isdir instead of lexists (red: False)."""
     m, payload = linux_install
@@ -620,6 +633,7 @@ def test_a_plain_file_at_the_install_folder_is_replaced_in_one_start(linux_insta
     assert not os.path.lexists(m.bin_dir + ".previous")
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_on_windows_a_read_only_file_at_the_install_folder_leaves_no_leftover(linux_install, monkeypatch):
     """Windows' rule played on Linux: a read-only file cannot be unlinked. The plain file at
     bin/llama-cpp goes to .previous and, once the new build is verified, through the staging
@@ -657,8 +671,11 @@ def test_an_up_to_date_build_stops_nothing(linux_install, monkeypatch):
 # ── the extraction (tarfile's data filter is required) ───────────────────────────
 
 def test_extraction_without_the_data_filter_is_refused(linux_install, monkeypatch):
-    """A Python whose tarfile has no `filter` argument (3.10.0 to 3.10.11) used to fall back
-    to an unfiltered extractall. MUTATION: restore that fallback and this goes red."""
+    """A Python whose tarfile has no `filter` argument (3.10 before 3.10.12, 3.11 before
+    3.11.4) used to fall back to an unfiltered extractall. The refusal names the running
+    Python and a remedy a python.org Mac on 3.10.11 can follow: the installer, which sets up
+    Python 3.12. MUTATION: restore that fallback and this goes red; drop the version or the
+    installer from the message - red."""
     m, payload = linux_install
     real = tarfile.TarFile.extractall
 
@@ -673,7 +690,8 @@ def test_extraction_without_the_data_filter_is_refused(linux_install, monkeypatc
     _fake_get(monkeypatch, payload)
     assert m.ensure_server_exists() is False
     assert not Path(m.bin_dir).exists() and not Path(m.bin_dir + ".staging").exists(), "nothing is installed"
-    assert any("data filter" in e and "3.11.4" in e for e in errors), errors
+    assert any("data filter" in e and "3.11.4" in e and f"Python {platform.python_version()} " in e
+               and "Run the installer again" in e and "Python 3.12 or newer" in e for e in errors), errors
 
 
 @pytest.mark.parametrize("target", ["../../../../etc/passwd", "/etc/passwd"], ids=["climbing", "absolute"])
@@ -688,6 +706,7 @@ def test_an_escaping_link_is_refused(linux_install, monkeypatch, target):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="a release's library links are a Linux and macOS shape")
+@NEEDS_TAR_DATA_FILTER
 def test_library_links_survive(linux_install, monkeypatch):
     """The SONAME chain of a release (libllama.so -> libllama.so.1 -> libllama.so.1.0.0)
     stays links next to llama-server. MUTATION: lift with a copy that follows links and
@@ -901,6 +920,7 @@ def test_a_server_binary_that_is_a_link_is_refused(linux_install, monkeypatch):
     assert not os.path.lexists(m.bin_dir)
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_linked_install_folder_and_leftover_are_unlinked_not_followed(linux_install, monkeypatch, tmp_path):
     """bin/llama-cpp as a link (to a folder elsewhere) is swapped out as the link; rmtree
     refuses a link, so the old code left bin/llama-cpp.previous behind, and every later
@@ -927,6 +947,7 @@ def test_a_linked_install_folder_and_leftover_are_unlinked_not_followed(linux_in
     assert not os.path.lexists(m.bin_dir + ".previous") and (elsewhere / "llama-server").exists()
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_linked_tenant_folder_survives_the_legacy_cleanup(linux_install, monkeypatch, tmp_path):
     """bin/vllm as a link to an environment on another disk is a tenant, not an archive
     file. MUTATION: decide with is_dir(follow_symlinks=False) again and this goes red."""
@@ -946,6 +967,7 @@ def test_a_linked_tenant_folder_survives_the_legacy_cleanup(linux_install, monke
     assert _bin_names(bin_root) == ["llama-cpp", "vllm"]
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_cleanup_that_could_not_finish_is_retried_on_the_next_start(linux_install, monkeypatch):
     """A locked file (Windows) stops the legacy cleanup: the person is told which file, the
     server binary stays as the key of the retry, and the next start (already up to date,
@@ -1002,6 +1024,7 @@ def test_a_cleanup_that_could_not_finish_is_retried_on_the_next_start(linux_inst
 _REAL_LLAMA_PID = backend.ServerManager._llama_pid
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_server_that_did_not_stop_is_stopped_on_the_retry(linux_install, monkeypatch):
     """Through the real hand_over_from_llama and stop_server, with the process faked:
     stop_server removes the pid file and the vision record before it knows whether the
@@ -1083,6 +1106,7 @@ def test_a_leftover_that_cannot_be_removed_ends_the_install_cleanly(linux_instal
     assert m.installed_build() == 10021
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_replaced_build_that_cannot_be_removed_does_not_fail_the_install(linux_install, monkeypatch):
     """The swap went through; only retiring the replaced build failed, both its rename and
     its removal. The new build runs, the person is told. MUTATION: let that failure reach
@@ -1159,6 +1183,7 @@ def _archive_chmodding_a_folder(build: int) -> bytes:
 
 @pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
                     reason="folder modes are POSIX, and root ignores them")
+@NEEDS_TAR_DATA_FILTER
 def test_a_folder_chmodded_through_an_archive_link_does_not_block_the_next_install(linux_install, monkeypatch, tmp_path):
     """The archive leaves a staging folder without x; the staged server reports another build,
     so the install removes its staging folder. A raw rmtree(ignore_errors) left it, and every
@@ -1206,6 +1231,7 @@ def _failing_probe(monkeypatch, fails):
     monkeypatch.setattr(backend.ServerManager, "_version_output", version_output)
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_staged_build_that_does_not_start_leaves_the_old_server_and_install(linux_install, monkeypatch):
     """The checksum proves the bytes, not that they run here. The staged binary is asked
     for its build before the running server is stopped. MUTATIONS: drop that probe, or
@@ -1225,6 +1251,7 @@ def test_a_staged_build_that_does_not_start_leaves_the_old_server_and_install(li
     assert any("does not start" in e and "unchanged" in e for e in errors), errors
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_build_that_fails_at_its_final_place_puts_the_previous_one_back(linux_install, monkeypatch):
     """The replaced build stays until the new one also reports the pinned number where it
     will run. MUTATIONS: drop the roll-back, or remove .previous before that probe: each
@@ -1274,6 +1301,7 @@ def test_a_failed_second_rename_puts_the_previous_build_back(linux_install, monk
     assert not os.path.lexists(m.bin_dir + ".previous") and not os.path.lexists(m.bin_dir + ".staging")
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_previous_build_that_could_not_go_back_is_recovered_next_time(linux_install, monkeypatch):
     """The restore failed too: .previous is the only copy of the old build. The next
     attempt moves it back before anything treats it as a leftover; with a refused download
@@ -1293,6 +1321,7 @@ def test_a_previous_build_that_could_not_go_back_is_recovered_next_time(linux_in
     assert not os.path.lexists(m.bin_dir + ".previous")
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_the_install_stops_the_server_on_the_port_the_start_serves(linux_install, monkeypatch):
     """MUTATION: hand over on the default port again and this goes red."""
     m, payload = linux_install
@@ -1303,6 +1332,7 @@ def test_the_install_stops_the_server_on_the_port_the_start_serves(linux_install
     assert swap.port == 8090
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_the_legacy_cleanup_removes_llama_cpp_files_only(linux_install, monkeypatch, tmp_path):
     """A tenant link whose disk is not mounted (is_dir() is False) and a file of another
     name stay; the llama.cpp files go. MUTATION: remove every non-folder entry again (no
@@ -1324,6 +1354,7 @@ def test_the_legacy_cleanup_removes_llama_cpp_files_only(linux_install, monkeypa
     assert not os.path.lexists(bin_root / "libllama.so.0.0.1")
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_plain_file_leftover_is_removed(linux_install, monkeypatch):
     """bin/llama-cpp.staging as a plain file (not a folder, not a link) is removed like
     any leftover. MUTATION: drop the plain-file branch and the install stops on it."""
@@ -1336,6 +1367,7 @@ def test_a_plain_file_leftover_is_removed(linux_install, monkeypatch):
 
 # ── .previous is never lost while it is the only working build ───────────────────
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_roll_back_whose_cleanup_fails_still_keeps_the_previous_build(linux_install, monkeypatch):
     """The new build fails at its final place and nothing can be removed (a locked file):
     the roll-back moves the folders by renames, so the previous build is back in
@@ -1387,6 +1419,7 @@ def test_a_crash_after_the_swap_with_a_build_that_does_not_start_recovers_the_pr
     assert any("Recovered the previous backend" in e for e in events), events
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_verified_install_retires_previous_even_when_its_removal_fails(linux_install, monkeypatch):
     """.previous next to a build that is not the pinned one is read as an unfinished swap,
     so a verified install must not leave one behind: it is renamed to the staging name
@@ -1550,6 +1583,7 @@ def test_a_pinned_install_is_not_swapped_out_on_one_timeout(linux_install, monke
 
 # ── one install at a time, across processes ──────────────────────────────────────
 
+@NEEDS_TAR_DATA_FILTER
 def test_an_install_waits_for_another_process_and_gives_up_with_a_message(linux_install, monkeypatch):
     """Another process holds the install lock: this start waits a bounded time, says why
     it gives up, and downloads or renames nothing. MUTATION: drop the file lock and the
@@ -1575,6 +1609,7 @@ def test_an_install_waits_for_another_process_and_gives_up_with_a_message(linux_
     assert m.ensure_server_exists() is True and m.installed_build() == 10955
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_denied_roll_back_is_completed_by_the_next_start(linux_install, monkeypatch):
     """The new build reports another number at its final place and bin/llama-cpp cannot
     be renamed aside: the message says where .previous is and that the next start asks
@@ -1670,6 +1705,7 @@ def test_a_pinned_install_that_could_not_be_asked_is_not_downloaded_again(linux_
                for e in errors), errors
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_final_probe_that_could_not_run_rolls_nothing_back(linux_install, monkeypatch):
     """The new build passed in staging and its probe at the final place times out: it is
     neither verified nor refuted, so it stays, .previous stays, and the message says
@@ -1705,6 +1741,7 @@ def test_a_final_probe_that_could_not_run_rolls_nothing_back(linux_install, monk
     assert not os.path.lexists(m.bin_dir + ".previous")
 
 
+@NEEDS_TAR_DATA_FILTER
 def test_a_staged_probe_that_could_not_run_installs_nothing_and_says_so(linux_install, monkeypatch):
     """MUTATION: report a staged probe that could not run as "does not start on this
     computer" and the message blames the build."""

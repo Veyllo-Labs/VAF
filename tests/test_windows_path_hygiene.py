@@ -300,6 +300,23 @@ WhatsApp request claim, written later on the same belief, lost send requests the
 without a trace. A function whose name says claim and that moves a file
 (`os.rename`, `os.replace`, a one-argument `.rename(` or `.replace(`) names `O_EXCL`
 in the same function: the claim itself is `os.open(..., O_CREAT | O_EXCL)`.
+
+## 25. An os function that Windows gained inside the supported range is not a POSIX probe.
+`os.set_blocking` exists on Windows only from Python 3.12, `os.fchmod` from 3.13, where it
+sets only the read-only flag. Neither is POSIX-only, so neither is in section 3's list:
+`hasattr(os, "fchmod")` is true on a Windows 3.13 runner, and `_true_on_windows` must keep
+answering None for these names, never False. Two nightly classes came from reading them
+as POSIX probes, both green here, where Linux has every one of them:
+`folder_mount.run_guarded` calls `os.set_blocking`, its lane runs on Linux only, and tests
+that turned the lane on by hand died on Windows 3.10 and 3.11 with an AttributeError (five
+tests); a test that skipped only `if not hasattr(os, "fchmod")` asserted mode 0o600 on
+Windows 3.13 and read 0o666. Two scans hold the class. (a) A truthy patch of
+`workspace_exec._bwrap_available` or `folder_mount.namespace_available` in a test (a lambda
+or a function returning a truthy constant) sits only in tests/platform_gaps.py, whose
+`namespace_lane_on` skips where `os.set_blocking` is missing. (b) A `hasattr(os, "fchmod")`
+or `hasattr(os, "lchmod")` in a test shares its boolean expression with a platform probe
+(`os.name`, `sys.platform`, `platform.system()`). Named boundary: (a) reads `setattr` calls
+only, not `mock.patch.object` with a `return_value`, which no test uses for the lane.
 """
 import ast
 import ntpath
@@ -2757,3 +2774,132 @@ def test_no_claim_moves_a_file_without_an_exclusive_create():
             for no in _claims_without_an_exclusive_create(ast.parse(path.read_text(encoding="utf-8")))]
     assert hits == [], ("a rename is no mutex on Windows (MoveFileEx opens by name, renames by "
                         "handle); claim with os.open(..., O_CREAT | O_EXCL): " + ", ".join(hits))
+
+
+# 25 -- an os function Windows gained inside the supported range read as a POSIX probe
+
+# Name -> the first Python whose Windows build has it (Python's os docs: set_blocking and
+# get_blocking "Changed in version 3.12: Added support for pipes on Windows", fchmod and
+# lchmod "Changed in version 3.13: Added support on Windows").
+_WINDOWS_SINCE_OS_ATTRS = {"set_blocking": (3, 12), "get_blocking": (3, 12),
+                           "fchmod": (3, 13), "lchmod": (3, 13)}
+# The lane switches a test may only turn on through tests/platform_gaps.namespace_lane_on.
+_LANE_SWITCHES = ("_bwrap_available", "namespace_available")
+_LANE_HELPER = "tests/platform_gaps.py"
+
+
+def _returns_truthy_constant(fn) -> bool:
+    body = [s for s in fn.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))]
+    return (len(body) == 1 and isinstance(body[0], ast.Return)
+            and isinstance(body[0].value, ast.Constant) and bool(body[0].value.value))
+
+
+def _truthy_lane_patches(tree) -> list:
+    """Lines of `<x>.setattr(<target>, "<lane switch>", <truthy stub>)` (and the string form,
+    `setattr("pkg.mod.<lane switch>", <stub>)`): a lambda whose body is a truthy constant, or
+    the name of a function of this module that returns one."""
+    truthy_defs = {fn.name for fn in ast.walk(tree)
+                   if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+                   and _returns_truthy_constant(fn)}
+
+    def truthy(value) -> bool:
+        if isinstance(value, ast.Lambda):
+            return isinstance(value.body, ast.Constant) and bool(value.body.value)
+        return isinstance(value, ast.Name) and value.id in truthy_defs
+
+    hits = []
+    for call in ast.walk(tree):
+        if not (isinstance(call, ast.Call) and _call_name(call) == "setattr" and call.args):
+            continue
+        first = call.args[0]
+        if (len(call.args) >= 3 and isinstance(call.args[1], ast.Constant)
+                and call.args[1].value in _LANE_SWITCHES):
+            value = call.args[2]
+        elif (len(call.args) >= 2 and isinstance(first, ast.Constant) and isinstance(first.value, str)
+              and first.value.rpartition(".")[2] in _LANE_SWITCHES):
+            value = call.args[1]
+        else:
+            continue
+        if truthy(value):
+            hits.append(call.lineno)
+    return hits
+
+
+def _fchmod_probes_without_a_platform_probe(tree) -> list:
+    """Lines of `hasattr(os, "fchmod" | "lchmod")` whose boolean expression (the run of
+    `and`, `or` and `not` around it) holds no platform probe (`_probe`, section 5)."""
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    hits = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and getattr(node.func, "id", "") == "hasattr"
+                and len(node.args) == 2 and ast.unparse(node.args[0]) == "os"
+                and isinstance(node.args[1], ast.Constant)
+                and node.args[1].value in ("fchmod", "lchmod")):
+            continue
+        top = node
+        while isinstance(parents.get(top), (ast.BoolOp, ast.UnaryOp)):
+            top = parents[top]
+        if not any(_probe(n) for n in ast.walk(top)):
+            hits.append(node.lineno)
+    return hits
+
+
+def test_the_windows_since_names_are_not_posix_only():
+    """A name Windows gained inside the supported range in section 3's list would make
+    `_true_on_windows` answer False for `hasattr(os, name)`, which a Windows 3.13 runner
+    contradicts. On Windows the table itself is measured against the running version.
+    MUTATION: add set_blocking to _POSIX_ONLY_OS_ATTRS - red."""
+    assert not set(_WINDOWS_SINCE_OS_ATTRS) & set(_POSIX_ONLY_OS_ATTRS)
+    for name in _WINDOWS_SINCE_OS_ATTRS:
+        assert _true_on_windows(ast.parse(f'hasattr(os, "{name}")', mode="eval").body) is None
+    if os.name == "nt":
+        for name, since in _WINDOWS_SINCE_OS_ATTRS.items():
+            assert hasattr(os, name) == (sys.version_info[:2] >= since), name
+    else:
+        assert all(hasattr(os, name) for name in ("set_blocking", "get_blocking", "fchmod"))
+
+
+def test_the_lane_patch_scanner_reads_lambdas_functions_and_the_string_form():
+    def hits(source):
+        return _truthy_lane_patches(ast.parse(source))
+    assert hits('m.setattr(wx, "_bwrap_available", lambda: True)') == [1]
+    assert hits('m.setattr(folder_mount, "namespace_available", lambda: 1)') == [1]
+    assert hits('def on():\n    """Doc."""\n    return True\n'
+                'm.setattr(wx, "_bwrap_available", on)') == [4]
+    assert hits('m.setattr("vaf.core.folder_mount.namespace_available", lambda: True)') == [1]
+    assert hits('m.setattr(wx, "_bwrap_available", lambda: False)') == []
+    assert hits('m.setattr(wx, "_docker_available", lambda: True)') == []
+    assert hits('def off():\n    return False\nm.setattr(wx, "_bwrap_available", off)') == []
+
+
+def test_the_lane_is_turned_on_only_through_the_shared_helper():
+    """MUTATION: a raw `monkeypatch.setattr(wx, "_bwrap_available", lambda: True)` back in
+    tests/test_workspace_exec.py - red."""
+    hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees()
+            for no in _truthy_lane_patches(tree) if rel != _LANE_HELPER]
+    assert hits == [], ("the namespace lane runs on Linux only and folder_mount.run_guarded "
+                        "calls os.set_blocking, which Windows has from Python 3.12; turn the "
+                        "lane on with platform_gaps.namespace_lane_on, which skips there: "
+                        + ", ".join(hits))
+
+
+def test_the_fchmod_probe_scanner_wants_a_platform_probe_beside_it():
+    def hits(source):
+        return _fchmod_probes_without_a_platform_probe(ast.parse(source))
+    assert hits('if not hasattr(os, "fchmod"):\n    pytest.skip("x")') == [1]
+    assert hits('ok = hasattr(os, "lchmod")') == [1]
+    assert hits('if os.name == "nt" or not hasattr(os, "fchmod"):\n    pytest.skip("x")') == []
+    assert hits('mark = pytest.mark.skipif(sys.platform == "win32" or not hasattr(os, "fchmod"), '
+                'reason="x")') == []
+    assert hits('if platform.system() != "Windows" and hasattr(os, "fchmod"):\n    pass') == []
+    assert hits('if hasattr(os, "chmod"):\n    pass') == []
+
+
+def test_no_fchmod_probe_stands_for_posix_alone():
+    """MUTATION: `if not hasattr(os, "fchmod")` alone back in
+    tests/test_browser_interactive.py's owner-only sweep test - red."""
+    hits = [f"{rel}:{no}" for rel, tree, _ in _test_trees()
+            for no in _fchmod_probes_without_a_platform_probe(tree)]
+    assert hits == [], ("Windows has os.fchmod and os.lchmod from Python 3.13, where they set "
+                        "only the read-only flag, so hasattr is no POSIX probe; add "
+                        "`os.name == \"nt\" or` to the condition: " + ", ".join(hits))

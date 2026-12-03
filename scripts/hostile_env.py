@@ -61,6 +61,24 @@ locally, in the time the suite already takes:
                   thirteen nights (a display name read as the sender) and then
                   again on a test fixture that passed `strict=False`; every
                   local run had a patched stdlib and stayed green.
+  OLD TARFILE     tarfile as Python 3.10.11 ships it, the last macOS and Windows
+                  installer of 3.10, and as Debian 12 ships 3.11.2: no
+                  data_filter, tar_filter or fully_trusted_filter, and
+                  TarFile.extractall and extract with 3.10.11's signature, so a
+                  `filter` keyword raises TypeError and a call without one
+                  unpacks every member as it is (the "fully_trusted" filter,
+                  which is also what keeps 3.12 and 3.13 from warning), applied
+                  when tarfile is first imported. VAF
+                  refuses to unpack a tar archive without the filter, and the
+                  install tests built tar.gz archives on every host: the
+                  nightly macos-3.10 job failed 40 of them, every local run had
+                  the filter and stayed green. Measured when this was added:
+                  the two pin files under this axis failed exactly those 40 (an
+                  empty diff against the job's list), 42 after two more install
+                  tests landed; marked with tests/platform_gaps.py's
+                  NEEDS_TAR_DATA_FILTER they skip, and the two refusal tests
+                  still pass. Named boundary: only tarfile is aged, not
+                  shutil.unpack_archive, which VAF does not call.
   FOREIGN OS      platform.system() reports Darwin and platform.machine() arm64,
                   on a Linux host only; a real macOS or Windows host has nothing
                   to add here. Code that detects its host reads these two, and a
@@ -551,6 +569,61 @@ if getattr(_email_utils, "supports_strict_parsing", False):
     _email_utils.getaddresses = _old_getaddresses
     _email_utils.parseaddr = _old_parseaddr
     del _email_utils.supports_strict_parsing
+
+
+import importlib.machinery as _machinery
+
+
+def _age_tarfile(tarfile):
+    """tarfile as 3.10.11 ships it: no filter functions, and extractall and extract with
+    that version's signature, a filter keyword a TypeError, every member unpacked as it is."""
+    if not hasattr(tarfile, "data_filter"):
+        return
+    filtered_extractall = tarfile.TarFile.extractall
+    filtered_extract = tarfile.TarFile.extract
+
+    def extractall(self, path=".", members=None, *, numeric_owner=False):
+        return filtered_extractall(self, path, members, numeric_owner=numeric_owner,
+                                   filter="fully_trusted")
+
+    def extract(self, member, path="", set_attrs=True, *, numeric_owner=False):
+        return filtered_extract(self, member, path, set_attrs, numeric_owner=numeric_owner,
+                                filter="fully_trusted")
+
+    # The TypeError names the method as 3.10.11's does: "TarFile.extractall() got an
+    # unexpected keyword argument 'filter'".
+    extractall.__qualname__ = "TarFile.extractall"
+    extract.__qualname__ = "TarFile.extract"
+    tarfile.TarFile.extractall = extractall
+    tarfile.TarFile.extract = extract
+    for name in ("data_filter", "tar_filter", "fully_trusted_filter"):
+        delattr(tarfile, name)
+
+
+class _OldTarfile:
+    """Ages tarfile when it is first imported, not here: a Python that never unpacks pays
+    nothing for it (tarfile pulls in shutil, bz2 and lzma), and a test's child that set
+    os.name to "nt" before running this snippet never reaches shutil's `import nt`."""
+
+    def find_spec(self, name, path=None, target=None):
+        if name != "tarfile":
+            return None
+        spec = _machinery.PathFinder.find_spec(name, path)
+        if spec is None or spec.loader is None:
+            return spec
+        load = spec.loader.exec_module
+
+        def exec_module(module):
+            load(module)
+            _age_tarfile(module)
+        spec.loader.exec_module = exec_module
+        return spec
+
+
+if "tarfile" in sys.modules:
+    _age_tarfile(sys.modules["tarfile"])
+else:
+    sys.meta_path.insert(0, _OldTarfile())
 
 
 import platform as _platform
@@ -1326,6 +1399,7 @@ def main() -> int:
                                      else "not available here (no symlinks)"))
         print(f"  no docker       DOCKER_HOST={_NO_DOCKER}")
         print(f"  old mail parser email.utils without strict parsing (3.10.11, 3.11.9)")
+        print(f"  old tarfile     tarfile without the data filter (3.10.11, Debian 12's 3.11.2)")
         print(f"  foreign os      " + ("platform.system() reports Darwin (arm64)"
                                      if sys.platform.startswith("linux")
                                      else "real host, not faked"))

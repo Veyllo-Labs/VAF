@@ -1568,8 +1568,10 @@ def test_sweep_makes_the_file_owner_only_before_the_first_byte(monkeypatch, tmp_
     import os
     import shutil as _shutil
     import stat
-    if not hasattr(os, "fchmod"):
-        pytest.skip("no fchmod on this host")
+    if os.name == "nt" or not hasattr(os, "fchmod"):
+        # Owner-only mode bits are POSIX. Windows has os.fchmod from Python 3.13, and there it
+        # sets only the read-only flag, so the mode reads 0o666 whatever was asked for.
+        pytest.skip("owner-only mode bits are POSIX")
     _sweep_lab(monkeypatch, tmp_path)
     modes = []
     real_copy = _shutil.copyfileobj

@@ -24,6 +24,7 @@ from vaf.tools.workspace_exec import (
 )
 
 from vaf.core.workspace_guard import _VAF_ROOT
+from platform_gaps import namespace_lane_on, starting_run
 
 VAF_ROOT = str(_VAF_ROOT)
 # A caller with no account (the machine owner's freedoms): the confinement these tests pin
@@ -57,7 +58,7 @@ def test_docker_is_always_refused(tmp_path, monkeypatch):
     assert _invokes_docker("docker build .")
     assert _invokes_docker("cd x && docker run --privileged -v /:/h alpine ls")
     assert not _invokes_docker("ls docker-compose.yml")  # substring, not an invocation
-    monkeypatch.setattr(wx, "_bwrap_available", lambda: True)
+    namespace_lane_on(monkeypatch)
     ran = {"x": False}
     monkeypatch.setattr(wx, "_run", lambda *a, **k: ran.__setitem__("x", True) or (0, "", ""))
     for cmd in (
@@ -83,24 +84,13 @@ def test_refuses_when_no_sandbox_available(tmp_path, monkeypatch):
     assert "no sandbox" in err.lower()
 
 
-def _starting_run(ran):
-    """A stand-in for `_run` that records and reports a start the way the folder guard does:
-    one byte into the started pipe (`folder_mount.run_guarded` repeats a start without it)."""
-    def _run(argv, hard_timeout, **kwargs):
-        ran.append(argv)
-        for fd in kwargs.get("pass_fds", ()):
-            os.write(fd, b"x")
-        return 0, "ok", ""
-    return _run
-
-
 def test_bwrap_argv_is_locked_down(tmp_path, monkeypatch):
     """The argv the shell really starts. MUTATION: start the jail without the folder guard -
     red."""
     ws = os.path.realpath(tmp_path)
     ran = []
-    monkeypatch.setattr(wx, "_bwrap_available", lambda: True)
-    monkeypatch.setattr(wx, "_run", _starting_run(ran))
+    namespace_lane_on(monkeypatch)
+    monkeypatch.setattr(wx, "_run", starting_run(ran))
     rc, out, err, mode = run_in_workspace(ws, "echo x", **_NO_ACCOUNT)
     assert (rc, mode) == (0, "host-jail (bwrap)") and len(ran) == 1
     argv = ran[0]
@@ -221,8 +211,8 @@ def accounts(tmp_path, monkeypatch):
     a_proj.mkdir(parents=True)
     b_proj.mkdir(parents=True)
     ran = []
-    monkeypatch.setattr(wx, "_bwrap_available", lambda: True)
-    monkeypatch.setattr(wx, "_run", _starting_run(ran))
+    namespace_lane_on(monkeypatch)
+    monkeypatch.setattr(wx, "_run", starting_run(ran))
     yield SimpleNamespace(a_proj=a_proj, b_proj=b_proj, systemp=systemp, ran=ran)
     fs._shared_room_roots_cache.clear()
 

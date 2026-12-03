@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import platform
 import re
 import shutil
 import stat
@@ -443,8 +444,10 @@ def extract_archive(archive_path: str, into: str, *, program: str, what: str = "
     """Unpack a release archive into `into` and lift the folder holding `program` to its top.
 
     Tarballs go through tarfile's "data" filter, which refuses an absolute link and one
-    that climbs out of `into`. A Python without that filter (3.10.0 to 3.10.11) gets no
-    unfiltered fallback: the install fails instead. The filter judges a link where it
+    that climbs out of `into`. A Python without that filter (3.10 before 3.10.12, 3.11
+    before 3.11.4; Debian 12 ships 3.11.2 without it) gets no unfiltered fallback: the
+    install fails instead, and the message names the installer, which sets up Python 3.12
+    for VAF where the one it found lacks the filter. The filter judges a link where it
     is unpacked, though, and the lift then moves build/bin/ two levels up without
     rewriting links, so `build/bin/d -> ../x` passes the filter and points out of the
     folder afterwards. Every link is therefore checked again after the lift, on its
@@ -471,8 +474,10 @@ def extract_archive(archive_path: str, into: str, *, program: str, what: str = "
                 tar_ref.extractall(into, filter="data")
             except TypeError as e:     # a Python without the filter argument
                 raise RuntimeError(
-                    f"this Python cannot unpack the {what} safely (tarfile has no data filter); "
-                    "update Python to 3.10.12 or newer, 3.11.4 or newer, or 3.12 or newer") from e
+                    f"Python {platform.python_version()} cannot unpack the {what} safely: its "
+                    "tarfile has no data filter (added in 3.10.12, 3.11.4 and 3.12). Run the "
+                    "installer again; it sets up Python 3.12 for VAF. Or use Python 3.12 or "
+                    "newer.") from e
             except OSError as e:
                 # The filter resolves link targets strictly on newer Pythons: a target that
                 # runs through a regular file raises NotADirectoryError there. Refused as

@@ -324,25 +324,43 @@ def test_many_rows_under_one_name_stay_cheap(store, monkeypatch):
     one stops at the second scope. Measured before: 10,000 such rows and 3,000 lookups,
     15.7 s. MUTATIONS: decide the forward twin check by scanning the rows; drop the early
     stop in `_accounts_named_casefolded`; find the exact name by scanning the rows under
-    its casefolded name instead of `first_by_name`."""
-    import time as _time
+    its casefolded name instead of `first_by_name`.
 
+    Pinned by growth, not wall time: 5,000 rows with a forward lookup per row and 10,000
+    reverse lookups cost at most 8 times 1,250 rows with 2,500 lookups, in process time,
+    best of three each. Both directions are linear in that pair (rows and lookups four
+    times apart: measured 4.0x forward, 3.9x reverse); a scan per lookup makes it about
+    16x (measured 16.0x forward with the twin check scanning the rows, 17.9x reverse
+    without the early stop)."""
+    from command_cost import best_cpu_time, cpu_clock_step
     from vaf.core.config import account_for_username
     from vaf.core.thinking_mode import _resolve_username_for_scope
 
-    rows = [{"username": "alice", "user_scope_id": f"ab12cd34-0000-4000-8000-{i:012d}"}
-            for i in range(5000)]
-    monkeypatch.setattr(tool_dispatch, "_account_directory_resolver", lambda: rows)
-    with account_directory_once():
-        started = _time.perf_counter()
-        names = {_resolve_username_for_scope(row["user_scope_id"]) for row in rows}
-        forward = _time.perf_counter() - started
-        started = _time.perf_counter()
-        found = {account_for_username("ALICE") for _ in range(10000)}
-        reverse = _time.perf_counter() - started
-    assert "alice" not in names and found == {None}
-    assert forward < 1.0, f"forward lookups took {forward:.2f} s"
-    assert reverse < 1.0, f"reverse lookups took {reverse:.2f} s"
+    def directory(count):
+        return [{"username": "alice", "user_scope_id": f"ab12cd34-0000-4000-8000-{i:012d}"}
+                for i in range(count)]
+
+    def costs(rows, lookups):
+        monkeypatch.setattr(tool_dispatch, "_account_directory_resolver", lambda: rows)
+        seen = {}
+        with account_directory_once():
+            def forward():
+                seen["names"] = {_resolve_username_for_scope(row["user_scope_id"])
+                                 for row in rows}
+
+            def reverse():
+                seen["found"] = {account_for_username("ALICE") for _ in range(lookups)}
+            # The index is built once per block: built before either is timed.
+            account_for_username("ALICE")
+            out = best_cpu_time(forward), best_cpu_time(reverse)
+        assert "alice" not in seen["names"] and seen["found"] == {None}
+        return out
+
+    floor = 4 * cpu_clock_step()
+    short = [max(t, floor) for t in costs(directory(1250), 2500)]
+    long = costs(directory(5000), 10000)
+    assert long[0] <= 8 * short[0], f"forward lookups: {long[0]:.3f} s against {short[0]:.3f} s"
+    assert long[1] <= 8 * short[1], f"reverse lookups: {long[1]:.3f} s against {short[1]:.3f} s"
 
 
 def test_a_name_one_account_alone_carries_is_kept(store, monkeypatch):

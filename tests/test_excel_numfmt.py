@@ -1170,8 +1170,13 @@ def test_theme_index_swap_and_tint():
 
 def test_a_hostile_theme_keeps_the_office_theme_fast():
     """The part is untrusted: no document type, at most THEME_MAX_BYTES, one linear pass.
-    Measured before: 520 KB of unclosed scheme tags took 85 s with a pattern.
-    MUTATION: drop the size cap, or allow a document type - red."""
+    Measured before: 520 KB of unclosed scheme tags took 85 s with a pattern. The pass is
+    pinned by growth, not wall time: 40,000 openers cost at most 8 times 10,000 in process
+    time, best of three (measured 4.2x; 15.8x with every open tag kept in a list and each
+    new one looked up in it). The scheme openers that never close their tag are refused by
+    expat at once; the slot openers reach the handler, one call each.
+    MUTATION: drop the size cap, or allow a document type - red. MUTATION: keep every open
+    tag in a list and look each new one up in it - red (the growth)."""
     colored = (b'<a:theme xmlns:a="x"><a:clrScheme><a:accent1><a:srgbClr val="123456"/>'
                b"</a:accent1></a:clrScheme></a:theme>")
     assert theme_colors(colored)[4] == "#123456"
@@ -1179,11 +1184,18 @@ def test_a_hostile_theme_keeps_the_office_theme_fast():
     oversized = b'<a:theme xmlns:a="x"><a:clrScheme><a:accent1><a:srgbClr val="123456"/>' \
         b"</a:accent1></a:clrScheme>" + b" " * excel_numfmt.THEME_MAX_BYTES + b"</a:theme>"
     assert theme_colors(oversized) == DEFAULT_THEME
-    start = time.perf_counter()
-    assert theme_colors(b"<a:clrScheme " * 40_000) == DEFAULT_THEME
-    assert theme_colors(b'<a:theme xmlns:a="x"><a:clrScheme>' + b"<a:dk1>" * 40_000) == (
-        DEFAULT_THEME)
-    assert time.perf_counter() - start < 1.0
+    from command_cost import best_cpu_time, cpu_clock_step
+
+    def hostile(count):
+        return [b"<a:clrScheme " * count,
+                b'<a:theme xmlns:a="x"><a:clrScheme>' + b"<a:dk1>" * count]
+
+    def read(themes):
+        return lambda: [theme_colors(theme) for theme in themes]
+    assert read(hostile(40_000))() == [DEFAULT_THEME, DEFAULT_THEME]
+    short = max(best_cpu_time(read(hostile(10_000))), 4 * cpu_clock_step())
+    long = best_cpu_time(read(hostile(40_000)), bound=8 * short)
+    assert long <= 8 * short, (short, long)
 
 
 # ---- fuzz --------------------------------------------------------------------------------

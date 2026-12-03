@@ -157,10 +157,17 @@ def test_cleaning_stays_linear_on_hostile_input(spam):
     """Bounded patterns, and a string sequence's body holds no control character, so a run
     of introducers is not retried 2048 characters at every position. Measured with the
     body that admitted C1 introducers: 2.5 s for 100 KB of U+009D, about 5 s here.
-    MUTATION: let the string body admit the C1 introducers again - red."""
-    started = time.perf_counter()
-    cleaned = terminal_text(spam)
-    assert time.perf_counter() - started < 1.0
+    MUTATION: let the string body admit the C1 introducers again - red.
+
+    That retry is linear in the text (2048 characters at each position), so growth cannot
+    see it: the bound is absolute, on process time (`command_cost.best_cpu_time`), never
+    the wall clock. The worst shape costs 0.049 s here and the mutation 2.7 to 5.5 s per
+    shape; the bound of 2 s is 41 times the fixed cost and below the mutation."""
+    from command_cost import best_cpu_time
+    out = []
+    took = best_cpu_time(lambda: out.append(terminal_text(spam)), bound=2.0)
+    assert took < 2.0, took
+    cleaned = out[-1]
     assert not _unsafe_in(cleaned)
 
 

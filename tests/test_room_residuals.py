@@ -757,21 +757,39 @@ def test_a_name_holding_a_zero_width_space_beside_its_cut_goes_to_the_room(tmp_p
 
 # Named ids: pytest writes a test's id into PYTEST_CURRENT_TEST, and Windows refuses a
 # variable over 32767 characters, so an id built from these 65 K-character lines errored there.
-@pytest.mark.parametrize("line", ["@" + ZWSP * 65535 + " hi", "@" + "." * 65534 + ZWSP + " hi"],
-                         ids=["zero-width-run", "full-stops-then-zero-width"])
-def test_a_long_run_of_zero_width_spaces_costs_one_pass(tmp_path, line):
+_ZERO_WIDTH_LINES = {"zero-width-run": lambda n: "@" + ZWSP * n + " hi",
+                     "full-stops-then-zero-width": lambda n: "@" + "." * (n - 1) + ZWSP + " hi"}
+
+
+@pytest.mark.parametrize("shape", sorted(_ZERO_WIDTH_LINES))
+def test_a_long_run_of_zero_width_spaces_costs_one_pass(tmp_path, shape):
+    """A line of 65,535 zero-width spaces or full stops costs one pass: its forms are counted
+    and its memory peak bounded, and its cost is pinned by growth, not wall time: the
+    65,535-character line costs at most 8 times the 16,383 one in process time, best of
+    three each (measured 1.7x and 3.9x). The shorter line is checked first, so a returning copy
+    of every form fails on 16 K characters instead of allocating about 2 GB.
+    MUTATION: keep every shorter form - red (the count of forms). MUTATION: skip the gap
+    after the "@" by slicing the rest of the line once per character - red (the growth,
+    12.5x on the zero-width run; the 5 s wall bound this replaced passed it at 0.18 s)."""
     import tracemalloc
+
+    from command_cost import best_cpu_time, cpu_clock_step
+    make = _ZERO_WIDTH_LINES[shape]
     room = _members_room(tmp_path, ["Bob"], "room-zw3")
-    candidates = mention_candidates(line)
-    assert len(candidates) <= 2 * MENTION_MAX_CHARS
-    assert all(len(c) <= MENTION_MAX_CHARS for c in candidates)
+    short_line, line = make(16_383), make(65_535)
+    for text in (short_line, line):
+        candidates = mention_candidates(text)
+        assert len(candidates) <= 2 * MENTION_MAX_CHARS
+        assert all(len(c) <= MENTION_MAX_CHARS for c in candidates)
     tracemalloc.start()
-    started = time.perf_counter()
     assert room.address_from_mention(line) is None
-    elapsed = time.perf_counter() - started
     _now, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
-    assert elapsed < 5.0 and peak < 20_000_000, (elapsed, peak)
+    assert peak < 20_000_000, peak
+    short = max(best_cpu_time(lambda: room.address_from_mention(short_line)),
+                4 * cpu_clock_step())
+    long = best_cpu_time(lambda: room.address_from_mention(line), bound=8 * short)
+    assert long <= 8 * short, (short, long)
 
 
 _ALPHABET = (list("abMiBo19") + [".", ",", "?", "!", "'", "@", " ", "\xa0", "\u3000", ZWSP,

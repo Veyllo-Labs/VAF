@@ -377,22 +377,30 @@ def test_a_pairing_answers_its_qr_as_an_image(app_link_home, monkeypatch):
     client = _app(monkeypatch)
     client.post("/api/app-link/pairing-window", json={"code": "123456"})
     for mode in ("relay", "local"):
+        # This machine's clock, bracketed by the test's own readings: the route answers
+        # int(time.time()), never a value from before the request or after it.
+        before = time.time()
         r = client.post("/api/app-link/pairings", json={"mode": mode})
+        after = time.time()
         body = r.json()
         assert r.status_code == 200 and r.headers.get("cache-control") == "no-store"
         assert drawn[-1] == body["qr"] == pairing._issued[SCOPE_A].qr
         assert base64.b64decode(body["qr_png"]).startswith(b"\x89PNG\r\n\x1a\n")
-        assert abs(body["server_time"] - time.time()) < 5
+        assert int(before) <= body["server_time"] <= after, (before, body["server_time"], after)
         assert body["expires_at"] - body["server_time"] > 500
 
 
 def test_current_carries_server_time(app_link_home, monkeypatch):
+    """MUTATION: answer int(time.time()) - 5 - red (the bracket of the test's own clock
+    readings around the request)."""
     import time
     client = _app(monkeypatch)
     for _ in range(2):
+        before = time.time()
         r = client.get("/api/app-link/pairings/current")
+        after = time.time()
         assert r.headers.get("cache-control") == "no-store"
-        assert abs(r.json()["server_time"] - time.time()) < 5
+        assert int(before) <= r.json()["server_time"] <= after, (before, r.json(), after)
         client.post("/api/app-link/pairing-window", json={"code": "123456"})
         client.post("/api/app-link/pairings", json={"mode": "local"})
     assert r.json()["state"] == "issued"

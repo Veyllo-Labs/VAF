@@ -1362,11 +1362,22 @@ def test_a_late_start_at_a_normal_exit_stops_its_server_before_the_interpreter_e
                 pass
 
 
-def test_an_exit_during_a_replacements_wait_stops_the_old_group(stub):
-    """The replacement waits up to the 2 s grace for the old group; an exit in that window
-    finds the old process in `_stopping` and stops its group with its own short grace."""
+def test_an_exit_during_a_replacements_wait_stops_the_old_group(stub, monkeypatch):
+    """The replacement waits up to its grace for the old group; an exit in that window finds
+    the old process in `_stopping` and stops its group with its own short grace (0.5 s).
+
+    The replacement's grace (`_STOP_GRACE`, 2 s, the default of `_stop_process_tree`) is
+    raised to 10 s here, so the two are far apart: the group is gone 0.5 s after the exit
+    (measured 0.55 s with the overhead), and an exit that missed it would leave it to the
+    replacement's 10 s. The bound of 5 s sits between, (5 - 0.5) / 0.05, about 90x the
+    measured overhead. MUTATION: leave the stops in flight to themselves in
+    `stop_all_servers` - red."""
     if os.name == "nt":
         pytest.skip("POSIX process groups")
+    import vaf.tools.mcp_client as mcp_client
+    real_stop = mcp_client._stop_process_tree
+    monkeypatch.setattr(mcp_client, "_stop_process_tree",
+                        lambda process, grace=10.0: real_stop(process, grace))
     client, command = stub("stray", how="leave", deaf=True)
     assert _bounded(lambda: client.call_stdio(command, "echo", {"text": "a"})) == "echoed: a"
     first_child = stub.child()
@@ -1381,9 +1392,9 @@ def test_an_exit_during_a_replacements_wait_stops_the_old_group(stub):
             "the old server was in neither place during its stop")
         began = time.monotonic()
         _bounded(client.stop_all_servers)
-        # The exit's grace is 0.5 s, the replacement's 2 s: gone by the first, not the second.
-        assert _wait_until(lambda: _gone(first_child), seconds=1.0), "the exit missed the group"
-        assert time.monotonic() - began < 1.5
+        # The exit's grace is 0.5 s, the replacement's 10 s: gone by the first, not the second.
+        assert _wait_until(lambda: _gone(first_child), seconds=5.0), "the exit missed the group"
+        assert time.monotonic() - began < 5.0
     finally:
         replacing.join(10)
     assert len(stub.started) == 1, "a replacement started after the exit"

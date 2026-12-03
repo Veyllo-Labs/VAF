@@ -59,8 +59,9 @@ def best_cpu_time(run, *, runs=3, bound=None) -> float:
     short one floored at `4 * cpu_clock_step()` (a tick-counted clock reads a short run as
     zero), and the long one asserted at most a factor of the short one that lies between the
     linear ratio of their sizes and the quadratic one. A slower runner slows both runs alike;
-    a quadratic algorithm still multiplies. A wall-clock bound under a few seconds instead
-    measures the runner (a parse that took 0.17 s here took 1.07 s on a CI runner).
+    a quadratic algorithm still multiplies. A wall-clock bound measures the runner at any
+    magnitude (a parse that took 0.17 s here took 1.07 s on a CI runner, a fuzz of 2.1 s
+    took 32.9 s on a Windows runner and failed its 30 s bound).
 
     tests/test_workbook_edit.py keeps a loop of its own: it repeats the work inside one run,
     to lift a short text above the clock's step, and stops a run in the middle once it is

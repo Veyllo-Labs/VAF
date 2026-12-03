@@ -262,6 +262,42 @@ a frozen set is read by someone who did not write it.
 
 ## Timing gates
 
+No new wall-clock bound, at any magnitude, and no test ordered by a fixed sleep:
+`tests/test_runner_noise_hygiene.py` holds the ones that exist in frozen, shrink-only
+baselines and refuses any other. A shared runner stretches wall time by a factor that is
+no property of the code: measured 15.4x on a file-heavy fuzz on a Windows runner (2.1 s
+here, 32.9 s there, red at its 30 s bound) and 6.3x on a CPU-bound parse (0.17 s here,
+1.07 s on a CI runner, red at 1.0 s). A bound that stays keeps a margin of at least 30x,
+twice the worst factor, measured here: for a cost the bound over the interval, for a wait
+the bound minus the designed wait over the interval minus the designed wait.
+
+What each kind of timing check becomes:
+
+- C1, a cost bound on a fixed workload whose regression a deterministic measure already
+  catches (a count, a state, a memory peak), or that guards no cost shape: removed.
+- C2, a cost whose regression is superlinear: pinned by growth, a short and a long input
+  four times apart in one process, each timed by `command_cost.best_cpu_time`, the short
+  floored at `4 * command_cost.cpu_clock_step()`, the long at most 8 times the short
+  (linear is 4, quadratic 16).
+- C3, a cost whose regression is linear with a large constant, which growth cannot see:
+  an absolute bound on `best_cpu_time`'s process time, with the fixed cost and the
+  regression's measured cost written next to it.
+- C4, a wait: the designed wait and the regression's wait set far apart (a patched
+  constant), the bound between them with the margin written next to it; or no bound, when
+  a condition wait already turns the regression red.
+- C5, a freshness check: the value bracketed by the test's own readings,
+  `int(before) <= value <= after`.
+- C6, an ordering: wait on the condition with `tests/timing.py` (`wait_until`,
+  `async_wait_until`, which return a bool the test asserts; their deadline bounds a
+  failure and is never a measurement). A real timer of the code under test is handed out
+  by the test (the relay's `KeepaliveGate` in `tests/app_link_relay_stub.py`), never
+  raced. `timing.settle` is the one fixed wait, and only before asserting an absence.
+
+No slow-runner axis in `scripts/hostile_env.py`: both measured reds were run on one core
+shared with three busy loops at nice 19, and neither reproduced (the fuzz took 3.9x, the
+relay test passed), while the axis would make the hostile run about four times as long.
+A test that waits on its condition is the witness no runner speed can reorder.
+
 A test that bounds how long something takes times CPU (`time.process_time`), not the wall
 clock, which a shared runner stretches. It judges either a ratio against a twin measured
 alternately with it (the same heap and the same neighbours land on both sides) or an

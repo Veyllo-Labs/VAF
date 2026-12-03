@@ -449,12 +449,20 @@ def test_failures_keep_the_save(monkeypatch, mode, reason, lane):
     """A child that never answers, exits without a result, writes over ``max_bytes`` or a
     file the package checks refuse: the edit is saved, ``failed`` with the reason, and no
     text of the child's reaches any message. MUTATION: raise from the edit on a child
-    failure - red; put the child's stderr in the reason - red."""
+    failure - red; put the child's stderr in the reason - red; ignore the calculator's
+    ``max_s`` (take ``RECALC_MAX_S``) - red (the child is waited for 30 s, past the bound).
+
+    The wall-clock bound separates the designed wait from the regression's: the child gets
+    3 s (``max_s``), the container lane waits 2 s more for its client, so the designed wait is
+    3 s on the host and 5 s in the container lane, and the overhead around it measured 0.35 s.
+    A run that ignores ``max_s`` waits ``RECALC_MAX_S`` (30 s; the edit runs in the worker
+    process, so a patch of the constant here would not reach it). The bound of 20 s sits
+    between: a margin of (20 - 5) / 0.35, about 43x the overhead."""
     from vaf.tools.spreadsheet import _formula_note
     fake_recalculator(monkeypatch, mode, "size=300000", lane=lane, max_s=3)
     started = time.monotonic()
     edit = vaf.edit_workbook(None, _budget_ops(), max_bytes=200_000)
-    assert time.monotonic() - started < 15
+    assert time.monotonic() - started < 20
     if not reason:
         assert edit.recalc.state == "calculated"
     else:
@@ -855,17 +863,18 @@ def test_real_libreoffice_values(monkeypatch, lane):
 
 
 def test_real_grid_within_budget(monkeypatch):
-    """A 10,000 x 10 grid with 10,000 SUMs recalculates within the 30 s a child gets."""
+    """A 10,000 x 10 grid with 10,000 SUMs recalculates within the 30 s a child gets: the
+    child is stopped at that budget (``RECALC_MAX_S``) and the edit then reads ``failed``, so
+    ``calculated`` with all 10,000 values is the proof. No wall-clock bound of the test's own:
+    6.5 s here, and a runner's factor on it would only measure the runner."""
     lane = next((name for name in ("container", "host") if _real_lane(name)), None)
     if lane is None:
         pytest.skip("no LibreOffice here")
     monkeypatch.setenv("VAF_WORKBOOK_RECALC", lane)
     rows = [[r * c for c in range(1, 10)] + [f"=SUM(A{r}:I{r})"] for r in range(1, 10_001)]
-    started = time.monotonic()
     edit = vaf.edit_workbook(None, [{"op": "set_values", "start": "A1", "values": rows}],
                              readback_chars=0)
     assert edit.recalc.state == "calculated" and edit.recalc.calculated == 10_000
-    assert time.monotonic() - started < 60
     assert _values(edit.data)["J10000"] == 45 * 10_000
 
 
@@ -1528,16 +1537,15 @@ def test_the_dependency_pass_visits_only_the_sheets_that_changed(monkeypatch):
     reading a sheet that changed, so the work is about the chain's (400 x 400 / 2 visits and
     comparisons), not the chain times the rest (400 rounds x 2,000 more): with reading the
     formulas (10 plus their length each, about 185,000) it comes to 406,892, under a bound of
-    500,000, and it takes well under a second. MUTATION: visit every waiting formula in every
-    round - red (800,000 more visits, past the bound)."""
+    500,000. MUTATION: visit every waiting formula in every round - red (800,000 more visits,
+    past the bound). The bound is the work count, never the wall clock: the pass took 0.49 s
+    here, and the mutation is caught by the count alone."""
     monkeypatch.setattr(workbook_recalc, "DEPENDENCY_WORK", 500_000)
     homes = [(0, row, 1, f"A{row - 1}+1", (row, 1, row, 1)) for row in range(2, 402)]
     homes += [(1, row, 1, "+".join(f"B{k}" for k in range(1, 21)), (row, 1, row, 1))
               for row in range(1, 2001)]
-    started = time.perf_counter()
     tainted = workbook_recalc._tainted({"s": 0, "t": 1}, homes, {0: [(1, 1, 1, 1)]})
     assert tainted is not None and len(tainted) == 400
-    assert time.perf_counter() - started < 5
 
 
 def test_every_comparison_counts(monkeypatch):

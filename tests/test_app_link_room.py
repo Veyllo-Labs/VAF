@@ -1360,8 +1360,10 @@ def test_a_mention_of_65535_full_stops_costs_one_pass(tmp_path):
     walked by index now and only forms a name can have are kept. The number of forms is checked
     first on 5,000 stops, which the old loop answers in well under a second with 5,000 forms, so
     a returning old loop fails here at once instead of after minutes. MUTATION: keep every
-    shorter form (the previous loop) - red in about a second; MUTATION: no length bound - red."""
-    import time
+    shorter form (the previous loop) - red in about a second; MUTATION: no length bound - red.
+    Both are caught by the count of forms and the memory peak, deterministic measures: no
+    wall clock is read (it measured 0.43 s here, and a runner's factor on it only measured
+    the runner)."""
     import tracemalloc
 
     from vaf.core.a2a.room import MENTION_MAX_CHARS, mention_candidates
@@ -1372,13 +1374,11 @@ def test_a_mention_of_65535_full_stops_costs_one_pass(tmp_path):
     assert all(len(c) <= MENTION_MAX_CHARS for c in candidates)
     agent_room = _members(tmp_path, ["Bob"])
     tracemalloc.start()
-    started = time.perf_counter()
     assert agent_room.address_from_mention(line) is None
     assert agent_room.address_from_mention("@Bob" + "." * 65532) == {"peer": "p-0"}
-    elapsed = time.perf_counter() - started
     _now, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
-    assert elapsed < 5.0 and peak < 20_000_000, (elapsed, peak)
+    assert peak < 20_000_000, peak
 
 
 @pytest.mark.parametrize("display, line", [("a@b", "@a@b@ hi"), ("x\\y", "@x\\y\\ hi"),

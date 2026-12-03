@@ -48,11 +48,11 @@ MUTATIONS, each turns the named test red:
 import ast
 import random
 import re
-import time
 from pathlib import Path
 
 import pytest
 
+from command_cost import best_cpu_time, cpu_clock_step
 from vaf.core import completion
 from vaf.core.completion import drop_redacted_blocks, split_think_blocks, strip_think_blocks
 
@@ -110,8 +110,8 @@ def test_probe_keeps_the_longer_reading():
 N = 128 * 1024
 
 
-def _fill(unit: str, head: str = "") -> str:
-    return head + unit * (N // len(unit))
+def _fill(unit: str, head: str = "", n: int = N) -> str:
+    return head + unit * (n // len(unit))
 
 
 def _agent():
@@ -124,47 +124,49 @@ def _speak(text):
     return SpeechManager.__new__(SpeechManager)._clean_markdown(text)
 
 
-def _shapes():
+def _shapes(n: int = N):
+    """Every shape at ``n`` characters (``N`` by default)."""
     from vaf.core import composer, composer_lane, headless_runner, session
     from vaf.core.agent import _final_answer_probe, _reply_is_reasoning_echo
     return {
-        "echo-think-runs": (_reply_is_reasoning_echo, _fill("<think>")),
-        "echo-unclosed-openers": (_reply_is_reasoning_echo, _fill("<think>a ")),
-        "probe-think-runs": (_final_answer_probe, _fill("<think>")),
-        "probe-angle-runs": (_final_answer_probe, _fill("<", "x")),
-        "probe-angle-a-runs": (_final_answer_probe, _fill("<a ", "x")),
-        "sanitize-blank-run": (_agent()._sanitize_response, _fill(" ", "x") + "x"),
-        "sanitize-tool-call-openers": (_agent()._sanitize_response, _fill("<|tool_call>a ")),
-        "clean-reasoning-tool-call-openers": (_agent()._clean_reasoning, _fill("<|tool_call>a ")),
-        "speech-think-openers": (_speak, _fill("<think>a ")),
-        "speech-redacted-openers": (_speak, _fill("<redacted_reasoning>a ")),
+        "echo-think-runs": (_reply_is_reasoning_echo, _fill("<think>", n=n)),
+        "echo-unclosed-openers": (_reply_is_reasoning_echo, _fill("<think>a ", n=n)),
+        "probe-think-runs": (_final_answer_probe, _fill("<think>", n=n)),
+        "probe-angle-runs": (_final_answer_probe, _fill("<", "x", n=n)),
+        "probe-angle-a-runs": (_final_answer_probe, _fill("<a ", "x", n=n)),
+        "sanitize-blank-run": (_agent()._sanitize_response, _fill(" ", "x", n=n) + "x"),
+        "sanitize-tool-call-openers": (_agent()._sanitize_response, _fill("<|tool_call>a ", n=n)),
+        "clean-reasoning-tool-call-openers": (_agent()._clean_reasoning,
+                                              _fill("<|tool_call>a ", n=n)),
+        "speech-think-openers": (_speak, _fill("<think>a ", n=n)),
+        "speech-redacted-openers": (_speak, _fill("<redacted_reasoning>a ", n=n)),
         "web-copy-redacted-openers": (headless_runner._clean_for_session,
-                                      _fill("<redacted_reasoning>a ")),
+                                      _fill("<redacted_reasoning>a ", n=n)),
         "channel-outbound-think-openers": (headless_runner._prepare_channel_outbound,
-                                           _fill("<think>a ", "Answer. ")),
+                                           _fill("<think>a ", "Answer. ", n=n)),
         "drain-copy-think-openers": (headless_runner._clean_drain_text,
-                                     _fill("<think>a ", "Answer. ")),
-        "compose-box-think-openers": (composer.clean_output, _fill("<think>a ", "Answer. ")),
+                                     _fill("<think>a ", "Answer. ", n=n)),
+        "compose-box-think-openers": (composer.clean_output, _fill("<think>a ", "Answer. ", n=n)),
         "compose-leak-check-think-openers": (
-            lambda t: composer_lane.reasoning_leaked(t, "Answer."), _fill("<think>a ")),
+            lambda t: composer_lane.reasoning_leaked(t, "Answer."), _fill("<think>a ", n=n)),
         "failed-turn-think-openers": (
             lambda t: session.is_failed_turn({"role": "assistant", "content": t}),
-            _fill("<think>a ")),
+            _fill("<think>a ", n=n)),
         "sanitize-name-fragment-blanks": (_agent()._sanitize_response,
-                                          ', "name": "' + " " * N + 'x"y'),
-        "speech-blank-run": (_speak, "x" + " " * N + "x"),
-        "speech-newline-run": (_speak, "x" + "\n" * N + "x"),
-        "speech-filler-then-blanks": (_speak, "Moment" + " " * N + "x"),
-        "speech-leading-fillers": (_speak, _fill("\u7b49\u4e00\u4e0b ")),
+                                          ', "name": "' + " " * n + 'x"y'),
+        "speech-blank-run": (_speak, "x" + " " * n + "x"),
+        "speech-newline-run": (_speak, "x" + "\n" * n + "x"),
+        "speech-filler-then-blanks": (_speak, "Moment" + " " * n + "x"),
+        "speech-leading-fillers": (_speak, _fill("\u7b49\u4e00\u4e0b ", n=n)),
         "speech-leading-fillers-then-dotted-i": (
-            _speak, "\u7b49\u4e00\u4e0b " * 12 + "\u0130" + " " * N + "x"),
-        "delivery-judgement-think-openers": (_reply_failure, _fill("<think>a ", "Answer. ")),
+            _speak, "\u7b49\u4e00\u4e0b " * 12 + "\u0130" + " " * n + "x"),
+        "delivery-judgement-think-openers": (_reply_failure, _fill("<think>a ", "Answer. ", n=n)),
         "delivery-name-fragment-in-unclosed-think": (
-            _channel_reply_text, "Answer. <think>" + ', "name": "' + " " * N + 'x"y'),
+            _channel_reply_text, "Answer. <think>" + ', "name": "' + " " * n + 'x"y'),
         # 1 MB: the old walk was quadratic with a small constant (0.38 s at 128 KB, about
         # 12 s here); the walk now takes a fraction of a second.
         "delivery-single-quoted-tool-call-blocks-1mb": (
-            _channel_reply_text, "Answer. " + "{'tool_calls': 1}" * (8 * N // 17)),
+            _channel_reply_text, "Answer. " + "{'tool_calls': 1}" * (8 * n // 17)),
     }
 
 
@@ -180,11 +182,19 @@ def _reply_failure(text):
 
 @pytest.mark.parametrize("name", list(_shapes()))
 def test_cleaners_are_linear(name):
-    """Measured on the lazy regexes: 1 to 11 s at 64 KB, about four times that at 128 KB."""
+    """Measured on the lazy regexes: 1 to 11 s at 64 KB, about four times that at 128 KB.
+
+    Pinned by growth, never by wall time: each shape at 128 KB costs at most 8 times its
+    quarter-size twin in process time, best of three each, the quarter floored at four
+    steps of the process clock. Linear is 4x (measured 1.3 to 4.2x across the shapes: a
+    cleaner that stops early grows less), a quadratic cleaner 16x. A 2 s wall bound on the 0.42 s worst shape measured the runner.
+    MUTATION: run a lazy ``<think>.*?</think>`` pass first in `strip_think_blocks` - red
+    (every shape of unclosed think openers that reaches it)."""
+    short_func, short_text = _shapes(N // 4)[name]
     func, text = _shapes()[name]
-    started = time.perf_counter()
-    func(text)
-    assert time.perf_counter() - started < 2.0
+    short = max(best_cpu_time(lambda: short_func(short_text)), 4 * cpu_clock_step())
+    long = best_cpu_time(lambda: func(text), bound=8 * short)
+    assert long <= 8 * short, (name, short, long)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

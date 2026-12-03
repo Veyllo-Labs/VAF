@@ -253,17 +253,18 @@ def test_no_em_dash_in_the_run_answers():
 
 
 def test_stop_ends_a_waiting_run(rig):
-    """Stop pressed while the run still waits for its browser ends the wait within a
-    poll, before the run drives anything. MUTATION: pass no `cancelled` - red."""
+    """Stop pressed while the run still waits for its browser ends the wait before the run
+    drives anything, while the run ahead still holds the browser. How fast a waiter leaves
+    is the queue's own poll, pinned in tests/test_fair_queue.py
+    (test_cancel_leaves_the_queue); here no wall clock is read. MUTATION: pass no
+    `cancelled` - red (B1 waits for the held browser and never answers)."""
     from vaf.core.task_queue import TaskQueue
 
     rig["start"]("A1", "scope-a", hold=True)
     assert rig["entered"].setdefault("A1", threading.Event()).wait(5)
     _queue_up(rig, "B1", "scope-b", sid="sess-b")
-    pressed = time.monotonic()
     TaskQueue().request_stop("sess-b")
     assert _wait_until(lambda: "B1" in rig["results"], timeout=5)
-    assert time.monotonic() - pressed < 1.0
     assert rig["results"]["B1"] == "Browser task stopped by user."
     assert "B1" not in rig["order"]
     assert rig["abandoned"] == ["run-B1"]

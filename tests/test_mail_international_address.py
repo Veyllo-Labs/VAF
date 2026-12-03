@@ -380,11 +380,14 @@ def test_every_refusal_code_has_a_sentence_in_every_catalogue():
 
 def test_the_record_refuses_at_queue_time(svc, stub):
     s = stub(False)
+    before = time.time()
     out, outcome = _send(svc, s.port, EAI)
+    after = time.time()
     assert outcome["state"] == "failed" and "Nothing was sent" in outcome["error"], outcome
     apk = svc.store.account_pk(OWN)
     rec = svc.store.account_state(apk)["smtp_utf8"]
-    assert rec["offered"] is False and abs(rec["checked_ts"] - time.time()) < 60
+    # Stamped with int(time.time()) during the send, so it lies between the test's readings.
+    assert rec["offered"] is False and int(before) <= rec["checked_ts"] <= after, (before, rec)
     before = _ops(svc)
     with pytest.raises(UndeliverableAddress) as caught:
         svc.queue_send(OWN, f"Anna <anna@example.org>, {EAI}", "Hallo", "Text", hold=True)

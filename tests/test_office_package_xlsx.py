@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from command_cost import best_cpu_time, cpu_clock_step
 from workbook_packages import (RICH_RUN, SHEET1, billion_laughs, cache_value, external_entity,
                                grid, inline_string_bomb, replace, rewrite, rich_text_rows,
                                saved, with_shared_strings)
@@ -426,6 +427,42 @@ def _totals(data: bytes, mode: str = "read"):
     """What the inspection counts for a package, with no cap in the way."""
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         return office_package._inspect(zf, mode, 10 ** 12, 1 << 40)
+
+
+def _refusal(run) -> str:
+    """``run()``'s refusal reason, or "ok"."""
+    try:
+        run()
+    except (OfficeFileUnreadable, office_package._Refused) as e:
+        return e.reason
+    return "ok"
+
+
+def _checked(data: bytes) -> str:
+    """The pre-filter the worker runs on a package (`_checked_package`: the zip, the unpacked
+    size and the inspection), here in this process, so a cost gate times it with
+    `command_cost.best_cpu_time`: `open_workbook` hands it to the worker process, whose time
+    is not this process's. "ok" or the refusal's reason."""
+    return _refusal(lambda: office_package._checked_package(
+        data, "read", office_package.XLSX_MAX_UNPACKED_BYTES, office_package.XLSX_MAX_CELLS))
+
+
+def _inspected(data: bytes, max_cells: int = 10 ** 12, max_unpacked: int = 1 << 40) -> str:
+    """`_inspect` alone on a package, without the zip-level checks before it: "ok" or the
+    refusal's reason."""
+    def run():
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            office_package._inspect(zf, "read", max_cells, max_unpacked)
+    return _refusal(run)
+
+
+def _growth(short_run, long_run, factor: int = 8):
+    """The house form of a cost gate (`command_cost.best_cpu_time`): the process time of the
+    long run against the short one, best of three each, the short floored at four steps of
+    the process clock. Inputs four times apart: linear is 4x, quadratic 16x."""
+    short = max(best_cpu_time(short_run), 4 * cpu_clock_step())
+    long = best_cpu_time(long_run, bound=factor * short)
+    return short, long
 
 
 @pytest.mark.parametrize("kind", ["sheet_entries", "sheet_relationships",
@@ -1324,34 +1361,49 @@ def test_a_member_the_load_never_opens_is_still_bounded(tmp_path):
     assert open_workbook(_write(tmp_path, data, "big.xlsx"), mode="read", max_cells=3_000)
 
 
+def _drawing_named_by(named: int, inner: int) -> bytes:
+    """``named`` relationships of the sheet naming one drawing, whose own relationships part
+    holds ``inner``."""
+    rels = b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    names = b"".join((b'<Relationship Id="rN%d" Type="' % k) + _RELS + b'drawing" '
+                     b'Target="../drawings/drawing1.xml"/>' for k in range(named))
+    parts = b"".join(b'<Relationship Id="rM%d" Type="x" Target="../media/m%d.png"/>'
+                     % (k, k) for k in range(inner))
+    return rewrite(_small(), add={
+        "xl/worksheets/_rels/sheet1.xml.rels": rels + names + b"</Relationships>",
+        "xl/drawings/drawing1.xml": b"<x/>",
+        "xl/drawings/_rels/drawing1.xml.rels": rels + parts + b"</Relationships>"})
+
+
 def test_a_part_named_by_many_relationships_costs_no_more_than_the_package(tmp_path):
     """Each level of the discovery is summed over its distinct targets before the next is
     expanded: 400 relationships naming one drawing whose own part holds 40,000 took 47 s
-    while every relationship expanded the drawing again. MUTATION: expand per relationship
-    - red on time."""
-    rels = b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-    named = b"".join((b'<Relationship Id="rN%d" Type="' % k) + _RELS + b'drawing" '
-                     b'Target="../drawings/drawing1.xml"/>' for k in range(400))
-    inner = b"".join(b'<Relationship Id="rM%d" Type="x" Target="../media/m%d.png"/>'
-                     % (k, k) for k in range(40_000))
-    data = rewrite(_small(), add={
-        "xl/worksheets/_rels/sheet1.xml.rels": rels + named + b"</Relationships>",
-        "xl/drawings/drawing1.xml": b"<x/>",
-        "xl/drawings/_rels/drawing1.xml.rels": rels + inner + b"</Relationships>"})
-    start = time.perf_counter()
+    while every relationship expanded the drawing again. Pinned by growth, not wall time:
+    200 relationships naming a drawing of 20,000 against 50 naming one of 5,000, four times
+    both, cost at most 8 times as much (measured 3.9x; expanded per relationship 16.0x,
+    2.2 s against 34.6 s). MUTATION: expand the drawing once per relationship naming it -
+    red."""
+    short_data, long_data = _drawing_named_by(50, 5_000), _drawing_named_by(200, 20_000)
+    assert _checked(short_data) == _checked(long_data) == "too_large"
+    short, long = _growth(lambda: _checked(short_data), lambda: _checked(long_data))
+    assert long <= 8 * short, (short, long)
     with pytest.raises(OfficeFileUnreadable):
-        open_workbook(_write(tmp_path, data), mode="read")
-    assert time.perf_counter() - start < 5.0
+        open_workbook(_write(tmp_path, _drawing_named_by(400, 40_000)), mode="read")
 
 
 def test_many_empty_members_cost_little(tmp_path):
     """Each member is inspected once with no scan over the others: 30,000 empty
     relationship parts took 6.5 s while each was looked up in a list of all members, 0.6 s
-    now. MUTATION: restore that lookup - red on time."""
-    data = rewrite(_small(), add={f"xl/e{k}/_rels/p.xml.rels": b"" for k in range(30_000)})
-    start = time.perf_counter()
-    open_workbook(_write(tmp_path, data), mode="read")
-    assert time.perf_counter() - start < 3.0
+    now. Pinned by growth, not wall time: 30,000 members cost at most 8 times 7,500
+    (measured 4.1x; looked up in the list of all members 15.7x,
+    2.1 s against 33.5 s). MUTATION: look each member up in the list of all
+    members again - red."""
+    def package(count: int) -> bytes:
+        return rewrite(_small(), add={f"xl/e{k}/_rels/p.xml.rels": b"" for k in range(count)})
+    short_data, long_data = package(7_500), package(30_000)
+    short, long = _growth(lambda: _checked(short_data), lambda: _checked(long_data))
+    assert long <= 8 * short, (short, long)
+    assert open_workbook(_write(tmp_path, long_data), mode="read") is not None
 
 
 def test_a_sheet_entry_costs_thirty_entries(tmp_path):
@@ -1368,35 +1420,58 @@ def test_a_sheet_entry_costs_thirty_entries(tmp_path):
     assert time.perf_counter() - start < 5.0
 
 
+def _walk_shape(named: int, selfs: int) -> bytes:
+    """``named`` root relationships to a part whose own ``named`` go to a part naming itself
+    ``selfs`` times."""
+    names = b"".join(b'<Relationship Type="x" Target="a.xml" Id="r%d"/>' % k for k in range(named))
+    own = b"".join(b'<Relationship Type="x" Target="b.xml" Id="s%d"/>' % k for k in range(selfs))
+    return rewrite(_small(), {"_rels/.rels": lambda x: x.replace(b"</Relationships>",
+                                                                 names + b"</Relationships>")},
+                   add={"a.xml": b"<a/>", "_rels/a.xml.rels": b"<Relationships>" + names.replace(
+                       b"a.xml", b"b.xml") + b"</Relationships>",
+                        "b.xml": b"<b/>", "_rels/b.xml.rels": b"<Relationships>" + own
+                        + b"</Relationships>"})
+
+
+def _sidecar_shape(count: int, external: int) -> bytes:
+    """``count`` more sheet entries on the grid's one sheet, whose relationships part holds
+    ``external`` external relationships."""
+    links = b"".join(b'<Relationship Type="x" Target="http://e/%d" TargetMode="External" '
+                     b'Id="e%d"/>' % (k, k) for k in range(external))
+    return rewrite(_entries_on_one_part(count=count),
+                   add={"xl/worksheets/_rels/sheet1.xml.rels":
+                        b'<Relationships xmlns="http://schemas.openxmlformats.org/'
+                        b'package/2006/relationships">' + links + b"</Relationships>"})
+
+
 def test_repetition_costs_no_more_than_the_package(tmp_path):
     """The second inspection walked 300 x 300 relationships into a part that names itself
     99,000 times: a 287 KB file held it for 224 s. Discovery now reads each relationships
     part once, and a sidecar shared by many sheet entries counts once per entry without
-    being read again. MUTATION: parse a sheet's relationships per entry - red on time."""
-    names = b"".join(b'<Relationship Type="x" Target="a.xml" Id="r%d"/>' % k for k in range(300))
-    selfs = b"".join(b'<Relationship Type="x" Target="b.xml" Id="s%d"/>' % k for k in range(99_000))
-    shape = rewrite(_small(), {"_rels/.rels": lambda x: x.replace(b"</Relationships>",
-                                                                  names + b"</Relationships>")},
-                    add={"a.xml": b"<a/>", "_rels/a.xml.rels": b"<Relationships>" + names.replace(
-                        b"a.xml", b"b.xml") + b"</Relationships>",
-                         "b.xml": b"<b/>", "_rels/b.xml.rels": b"<Relationships>" + selfs
-                         + b"</Relationships>"})
-    start = time.perf_counter()
+    being read again.
+
+    Both pinned by growth, not wall time, each shape against its quarter (four times both
+    of its counts), at most 8x in process time. The walk: 100 names into 33,000
+    self-relationships against 25 into 8,250 (measured 3.7x; with the member's counts
+    rescanned at every token 15.8x, 3.3 s against 52.6 s), and the whole 300 into 99,000
+    still opens. The sidecar: 40 entries on one sidecar of 3,000 relationships against 10
+    on 750 (measured 3.0x; parsed per entry 13.3x). A wall bound on the walk never saw the
+    per-entry parse: its package has one sheet entry.
+    MUTATION: parse a sheet's relationships per entry - red (the sidecar). MUTATION: rescan
+    the member's counts at every token - red (the walk)."""
+    walk_short, walk_long = _walk_shape(25, 8_250), _walk_shape(100, 33_000)
+    short, long = _growth(lambda: _checked(walk_short), lambda: _checked(walk_long))
+    assert long <= 8 * short, ("walk", short, long)
     try:
-        open_workbook(_write(tmp_path, shape, "walk.xlsx"), mode="read")
+        open_workbook(_write(tmp_path, _walk_shape(300, 99_000), "walk.xlsx"), mode="read")
     except OfficeFileUnreadable:
         pass
-    assert time.perf_counter() - start < 5.0
-    external = b"".join(b'<Relationship Type="x" Target="http://e/%d" TargetMode="External" '
-                        b'Id="e%d"/>' % (k, k) for k in range(3_000))
-    sidecar = _entries_on_one_part(count=40)
-    sidecar = rewrite(sidecar, add={"xl/worksheets/_rels/sheet1.xml.rels":
-                                    b'<Relationships xmlns="http://schemas.openxmlformats.org/'
-                                    b'package/2006/relationships">' + external
-                                    + b"</Relationships>"})
+    side_short, side_long = _sidecar_shape(10, 750), _sidecar_shape(40, 3_000)
+    short, long = _growth(lambda: _inspected(side_short), lambda: _inspected(side_long))
+    assert long <= 8 * short, ("sidecar", short, long)
     # 41 entries read one sidecar of 3,000 relationships each: 123,000 entries.
     with pytest.raises(office_package._Refused, match="styles, names and other entries"):
-        _totals(sidecar)
+        _totals(side_long)
 
 
 def _shared_picture() -> bytes:
@@ -1495,20 +1570,28 @@ def test_a_real_workbook_opens_in_every_mode(tmp_path):
 
 def test_the_inspection_is_linear_on_its_worst_shapes(tmp_path):
     """The first version's counter was quadratic on an unfinished tag (64 MB: 18.9 s), and
-    so was the theme pattern. One pass of expat over each member now; an 8 MB tag name and
-    a sheet of 100,000 cells each take well under the bound. MUTATION: restore a carried
-    unbounded tail - red on the time bound."""
-    tag = _write(tmp_path, rewrite(_small(), {SHEET1: lambda _: b"<" + b"a" * (8 << 20)}),
-                 "tag.xlsx")
-    start = time.perf_counter()
+    so was the theme pattern. One pass of expat over each member now. Pinned by growth, not
+    wall time, at most 8x in process time for four times the input: an 8 MB tag name
+    against a 2 MB one, both refused at the one-tag cap (measured 1.0x; the first version's
+    carried tail 10.5x), and a sheet of 40,000 cells against 10,000 (measured 3.8x; with the
+    member's counts rescanned at every token 15.8x, 8.7 s against 138 s). The tag is timed
+    on `_inspect` itself: the whole package is refused before it, by the unpacked ratio.
+    MUTATION: carry the unfinished tag's bytes from block to block and rescan them, without
+    the one-tag cap (the first version's counter) - red (the tag). MUTATION: rescan the
+    member's counts at every token - red (the cells)."""
+    def tag(megabytes: int) -> bytes:
+        return rewrite(_small(), {SHEET1: lambda _: b"<" + b"a" * (megabytes << 20)})
     with pytest.raises(OfficeFileUnreadable):
-        open_workbook(tag, mode="read")
-    assert time.perf_counter() - start < 3.0
-    cells = _write(tmp_path, grid(openpyxl, 1000, 100), "cells.xlsx")
-    with zipfile.ZipFile(cells) as zf:
-        start = time.perf_counter()
-        office_package._inspect(zf, "read", 1_000_000, 1 << 30)
-    assert time.perf_counter() - start < 3.0
+        open_workbook(_write(tmp_path, tag(8), "tag.xlsx"), mode="read")
+    tag_short, tag_long = tag(2), tag(8)
+    assert _inspected(tag_short) == _inspected(tag_long) == "too_large"
+    short, long = _growth(lambda: _inspected(tag_short), lambda: _inspected(tag_long))
+    assert long <= 8 * short, ("tag", short, long)
+    cells_short, cells_long = grid(openpyxl, 100, 100), grid(openpyxl, 400, 100)
+    assert _inspected(cells_long, 1_000_000, 1 << 30) == "ok"
+    short, long = _growth(lambda: _inspected(cells_short, 1_000_000, 1 << 30),
+                          lambda: _inspected(cells_long, 1_000_000, 1 << 30))
+    assert long <= 8 * short, ("cells", short, long)
 
 
 _ALL_CAPS_PROBE = """

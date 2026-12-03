@@ -22,29 +22,47 @@ brew install portaudio git ffmpeg || echo "⚠️  Brew finished with warnings."
 MIN_PYTHON_VERSION="3.10"
 MAX_PYTHON_VERSION="3.13"
 
-# Exit 0 when interpreter "$1" runs, its major.minor lies within the supported range and its
-# tarfile has the data filter. The interpreter compares its own version_info, so no version
-# text is parsed here. The filter is asked for too: VAF unpacks llama.cpp and Piper from
-# tar.gz archives only through it, and python.org's last macOS installer of 3.10 (3.10.11)
-# and 3.11.0 to 3.11.3 lack it.
+# Exit 0 when interpreter "$1" runs and its major.minor lies within the supported range.
+# The interpreter compares its own version_info, so no version text is parsed here.
 python_in_range() {
-    "$1" -c "import sys, tarfile; sys.exit(0 if (${MIN_PYTHON_VERSION/./,}) <= sys.version_info[:2] <= (${MAX_PYTHON_VERSION/./,}) and hasattr(tarfile, 'data_filter') else 1)" 2>/dev/null
+    "$1" -c "import sys; sys.exit(0 if (${MIN_PYTHON_VERSION/./,}) <= sys.version_info[:2] <= (${MAX_PYTHON_VERSION/./,}) else 1)" 2>/dev/null
+}
+
+# Exit 0 when interpreter "$1" has tarfile's data filter (3.10.12, 3.11.4, 3.12 and up). VAF
+# unpacks llama.cpp and Piper from tar.gz archives only through it, and python.org's last
+# macOS installer of 3.10 (3.10.11) and 3.11.0 to 3.11.3 lack it. The same function as in
+# install.sh (tests/test_installer_python_gate.py keeps the two equal), current folder
+# dropped from sys.path before the import for the same reason.
+python_unpacks_safely() {
+    "$1" -c 'import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]; import tarfile; sys.exit(0 if hasattr(tarfile, "data_filter") else 1)' 2>/dev/null
+}
+
+# The venv's interpreter as one line for the messages below, by the reason it is replaced.
+venv_problem() {
+    if [ "$VENV_STATE" = "too_old" ]; then
+        echo "The existing venv uses $(venv/bin/python --version 2>&1), too old for the local AI engine (3.10.12, 3.11.4 or newer is needed)$1"
+    else
+        echo "The existing venv uses $(venv/bin/python --version 2>&1), outside $MIN_PYTHON_VERSION to $MAX_PYTHON_VERSION$1"
+    fi
 }
 
 # An existing venv on a supported Python is used as it is, whatever PATH offers. One built
 # with an unsupported Python (for example 3.14 from an earlier run) reproduces the failed
-# wheel builds; it holds only the packages this script installs, so it is rebuilt. With the
-# dependency install skipped a rebuilt venv would stay empty, so stop instead.
+# wheel builds, and one whose Python is too old to unpack the local engine never gets it; it
+# holds only the packages this script installs, so it is rebuilt. With the dependency
+# install skipped a rebuilt venv would stay empty, so stop instead.
 VENV_STATE="missing"
 if [ -x "venv/bin/python" ]; then
-    if python_in_range "venv/bin/python"; then
-        VENV_STATE="supported"
-    else
+    if ! python_in_range "venv/bin/python"; then
         VENV_STATE="unsupported"
+    elif ! python_unpacks_safely "venv/bin/python"; then
+        VENV_STATE="too_old"
+    else
+        VENV_STATE="supported"
     fi
 fi
-if [ "$VENV_STATE" = "unsupported" ] && [ "$VAF_SKIP_PIP_INSTALL" = "1" ]; then
-    echo "The existing venv uses $(venv/bin/python --version 2>&1), outside $MIN_PYTHON_VERSION to $MAX_PYTHON_VERSION or without tarfile's data filter."
+if [ "$VENV_STATE" != "supported" ] && [ "$VENV_STATE" != "missing" ] && [ "$VAF_SKIP_PIP_INSTALL" = "1" ]; then
+    venv_problem "."
     echo "Remove the venv folder and run the installer again."
     exit 1
 fi
@@ -61,20 +79,20 @@ if [ "$VENV_STATE" != "supported" ]; then
     done
     PYTHON_CMD=""
     for cmd in $PY_CANDIDATES python3; do
-        if command -v "$cmd" &> /dev/null && python_in_range "$cmd"; then
+        if command -v "$cmd" &> /dev/null && python_in_range "$cmd" && python_unpacks_safely "$cmd"; then
             PYTHON_CMD="$cmd"
             break
         fi
     done
     if [ -z "$PYTHON_CMD" ]; then
-        echo "No supported Python found. VAF supports Python $MIN_PYTHON_VERSION to $MAX_PYTHON_VERSION, with tarfile's data filter (3.10.12, 3.11.4 and up)."
+        echo "No supported Python found. VAF supports Python $MIN_PYTHON_VERSION to $MAX_PYTHON_VERSION (3.10.12, 3.11.4 or newer within those)."
         echo "Install Python $MAX_PYTHON_VERSION with:  brew install python@$MAX_PYTHON_VERSION"
         echo "Then run this script again."
         exit 1
     fi
     echo "Using $("$PYTHON_CMD" --version 2>&1) ($(command -v "$PYTHON_CMD"))"
-    if [ "$VENV_STATE" = "unsupported" ]; then
-        echo "The existing venv uses $(venv/bin/python --version 2>&1), outside $MIN_PYTHON_VERSION to $MAX_PYTHON_VERSION or without tarfile's data filter - recreating it..."
+    if [ "$VENV_STATE" != "missing" ]; then
+        venv_problem " - recreating it..."
         rm -rf venv
     fi
     echo "Creating virtual environment..."

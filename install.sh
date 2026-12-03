@@ -50,11 +50,14 @@ python_version_supported() {
 # VAF unpacks the local engine (llama.cpp) and Piper from tar.gz archives only through that
 # filter and refuses to on a Python without it, which an in-range version can still be:
 # Debian 12 and Raspberry Pi OS ship 3.11.2, python.org's last macOS installer of 3.10 is
-# 3.10.11. Asked of the interpreter itself, never read from a version number. install.ps1
-# needs no such check: every Windows asset is a zip (vaf/core/backend.py, vaf/core/speech.py),
-# and zipfile has no filter to lack.
+# 3.10.11. Asked of the interpreter itself, never read from a version number. The current
+# folder (the "" that -c puts first on sys.path) is dropped before the import: the selection
+# loop runs before the cd into the project, and a tarfile.py, or a module tarfile imports,
+# in whatever folder the installer was started from would otherwise run here (-I would also
+# drop PYTHONPATH, and -P needs 3.11). install.ps1 needs no such check: every Windows asset
+# is a zip (vaf/core/backend.py, vaf/core/speech.py), and zipfile has no filter to lack.
 python_unpacks_safely() {
-    "$1" -c 'import sys, tarfile; sys.exit(0 if hasattr(tarfile, "data_filter") else 1)' 2>/dev/null
+    "$1" -c 'import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]; import tarfile; sys.exit(0 if hasattr(tarfile, "data_filter") else 1)' 2>/dev/null
 }
 
 # The system packages of a Linux install, one line per install call: the line is that call's
@@ -450,8 +453,8 @@ for cmd in python3 python; do
     fi
 done
 if [[ -n "$UNSAFE_TAR_PYTHON" && -z "$PYTHON_CMD" ]]; then
-    print_warning "Python $UNSAFE_TAR_PYTHON found, but its tarfile cannot unpack the local engine and Piper safely (no data filter before 3.10.12 and 3.11.4)."
-    print_info "Provisioning a supported Python via uv instead."
+    print_warning "Python $UNSAFE_TAR_PYTHON found, but it is too old to install the local AI engine safely."
+    print_info "VAF needs 3.10.12, 3.11.4 or newer - provisioning a supported Python via uv instead."
 elif [[ -n "$UNSUPPORTED_PYTHON" && -z "$PYTHON_CMD" ]]; then
     print_warning "Python $UNSUPPORTED_PYTHON found, but VAF supports $MIN_PYTHON_VERSION-$MAX_PYTHON_VERSION (the CI-tested range)."
     print_info "Out-of-range interpreters are not covered by CI or prebuilt wheels - provisioning a supported Python via uv instead."
@@ -473,11 +476,14 @@ elif [[ -n "$PYTHON_CMD" ]]; then
 else
     print_error "No supported Python ($MIN_PYTHON_VERSION-$MAX_PYTHON_VERSION) found and uv could not be installed!"
     if [[ -n "$UNSAFE_TAR_PYTHON" ]]; then
-        print_info "Python $UNSAFE_TAR_PYTHON is in range, but its tarfile has no data filter (added in 3.10.12, 3.11.4 and 3.12), so VAF could not unpack the local engine and Piper with it."
+        print_info "Python $UNSAFE_TAR_PYTHON was found, but it is too old to install the local AI engine safely."
     fi
     echo ""
     if [[ "$OS_TYPE" == "macos" ]]; then
         echo -e "  Install with: ${CYAN}brew install python@3.12${NC}  or  ${CYAN}curl -LsSf https://astral.sh/uv/install.sh | sh${NC}"
+    elif [[ -n "$UNSAFE_TAR_PYTHON" ]]; then
+        # The distribution's own python3 is the one that is too old (Debian 12: 3.11.2).
+        echo -e "  Install uv: ${CYAN}curl -LsSf https://astral.sh/uv/install.sh | sh${NC}  or a Python 3.12 or newer package"
     else
         echo -e "  Install Python via your package manager, or: ${CYAN}curl -LsSf https://astral.sh/uv/install.sh | sh${NC}"
     fi
@@ -812,7 +818,7 @@ if [[ -d "venv/bin" ]]; then
             print_warning "Existing venv uses Python $venv_version (supported: $MIN_PYTHON_VERSION-$MAX_PYTHON_VERSION) - recreating it..."
             rm -rf venv
         elif [ -n "$venv_version" ] && ! python_unpacks_safely "$venv_py"; then
-            print_warning "Existing venv uses Python $venv_version, whose tarfile cannot unpack the local engine and Piper safely (no data filter) - recreating it..."
+            print_warning "Existing venv uses $($venv_py --version 2>&1), too old for the local AI engine - recreating it..."
             rm -rf venv
         fi
     fi

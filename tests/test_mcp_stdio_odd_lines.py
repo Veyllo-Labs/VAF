@@ -1369,8 +1369,8 @@ def test_an_exit_during_a_replacements_wait_stops_the_old_group(stub, monkeypatc
     The replacement's grace (`_STOP_GRACE`, 2 s, the default of `_stop_process_tree`) is
     raised to 10 s here, so the two are far apart: the group is gone 0.5 s after the exit
     (measured 0.55 s with the overhead), and an exit that missed it would leave it to the
-    replacement's 10 s. The bound of 5 s sits between, (5 - 0.5) / 0.05, about 90x the
-    measured overhead. MUTATION: leave the stops in flight to themselves in
+    replacement's 10 s. The wait for the group, at most 5 s, sits between: (5 - 0.5) /
+    0.05, about 90x the measured overhead. MUTATION: leave the stops in flight to themselves in
     `stop_all_servers` - red."""
     if os.name == "nt":
         pytest.skip("POSIX process groups")
@@ -1390,11 +1390,9 @@ def test_an_exit_during_a_replacements_wait_stops_the_old_group(stub, monkeypatc
         replacing.start()
         assert _wait_until(lambda: old in client._stopping, seconds=5), (
             "the old server was in neither place during its stop")
-        began = time.monotonic()
         _bounded(client.stop_all_servers)
         # The exit's grace is 0.5 s, the replacement's 10 s: gone by the first, not the second.
         assert _wait_until(lambda: _gone(first_child), seconds=5.0), "the exit missed the group"
-        assert time.monotonic() - began < 5.0
     finally:
         replacing.join(10)
     assert len(stub.started) == 1, "a replacement started after the exit"

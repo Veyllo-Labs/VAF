@@ -162,7 +162,10 @@ def test_cleaning_stays_linear_on_hostile_input(spam):
     That retry is linear in the text (2048 characters at each position), so growth cannot
     see it: the bound is absolute, on process time (`command_cost.best_cpu_time`), never
     the wall clock. The worst shape costs 0.049 s here and the mutation 2.7 to 5.5 s per
-    shape; the bound of 2 s is 41 times the fixed cost and below the mutation."""
+    shape; the bound of 2 s is 41 times the fixed cost and below the mutation. Both figures
+    are this machine's: on one about 1.4 times faster the cheapest mutated shape (2.7 s)
+    would pass under the bound, so the bound loses its proof there; it cannot go red
+    without the mutation, since a slower runner only stretches the 0.049 s."""
     from command_cost import best_cpu_time
     out = []
     took = best_cpu_time(lambda: out.append(terminal_text(spam)), bound=2.0)

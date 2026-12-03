@@ -187,7 +187,8 @@ def test_cleaners_are_linear(name):
     Pinned by growth, never by wall time: each shape at 128 KB costs at most 8 times its
     quarter-size twin in process time, best of three each, the quarter floored at four
     steps of the process clock. Linear is 4x (measured 1.3 to 4.2x across the shapes: a
-    cleaner that stops early grows less), a quadratic cleaner 16x. A 2 s wall bound on the 0.42 s worst shape measured the runner.
+    cleaner that stops early grows less), a quadratic cleaner 16x. A 2 s wall bound on the
+    0.42 s worst shape measured the runner.
     MUTATION: run a lazy ``<think>.*?</think>`` pass first in `strip_think_blocks` - red
     (every shape of unclosed think openers that reaches it)."""
     short_func, short_text = _shapes(N // 4)[name]

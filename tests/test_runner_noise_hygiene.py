@@ -82,9 +82,13 @@ growing.
    condition with `timing.wait_until` / `timing.async_wait_until`; before asserting an
    ABSENCE, `timing.settle` is the one sanctioned fixed wait (not matched). The sites that
    exist are the frozen, generated `_ORDERING_SLEEPS` (shrink-only, as above); no yield
-   loop is left and none may come back. Named boundary: sleeps in helpers, fakes, nested
-   functions and methods are not counted (they simulate work), nor ``sleep(0)`` alone, a
-   non-literal argument, or a coroutine handed to something else than the two drivers.
+   loop is left and none may come back. Named boundary: sleeps in helpers, fixtures, fakes,
+   nested functions and methods of a class not named ``Test*`` are not counted (they
+   simulate work), nor ``sleep(0)`` alone, a non-literal argument, or a coroutine handed to
+   something else than the two drivers. The polling exemption is syntactic: a ``for`` with
+   any ``if``, ``break`` or ``return`` in its body counts as polling, whatever that
+   condition waits for. A bare ``sleep(...)`` from ``from time import sleep``, or a module
+   bound to another name than ``time``, ``_time`` or ``asyncio``, is not seen.
 
 The scans read every test file that holds a clock, ``sleep(`` or ``fd`` in its text and
 parse each once.
@@ -103,6 +107,7 @@ import pytest
 
 import command_cost
 import timing
+from fake_clock import only_on_thread
 from fd_window import DescriptorWindow
 
 _TESTS = Path(__file__).resolve().parent
@@ -299,7 +304,6 @@ _WALL_GATES = {
     ("tests/test_marked_reasoning_only.py", "test_strip_think_blocks_is_linear"): 1,
     ("tests/test_mcp_oauth.py", "test_a_sign_in_started_and_abandoned_changes_nothing"): 1,
     ("tests/test_mcp_oauth.py", "test_a_sign_in_the_service_revoked_asks_to_sign_in_again_at_once"): 1,
-    ("tests/test_mcp_stdio_odd_lines.py", "test_an_exit_during_a_replacements_wait_stops_the_old_group"): 1,
     ("tests/test_mcp_stdio_odd_lines.py", "test_the_connection_test_stops_a_server_that_never_answers"): 1,
     ("tests/test_messenger_subkeys_route_owned.py", "test_a_large_whitelist_strips_in_linear_time"): 1,
     ("tests/test_office_package_xlsx.py", "test_a_sheet_entry_costs_thirty_entries"): 1,
@@ -694,12 +698,16 @@ def _ordering_in(func, follow: bool = True) -> Counter:
 
 
 def _test_functions(tree):
-    """The functions pytest collects as tests: ``test*`` at module level or in a class body."""
+    """The functions pytest collects as tests: ``test*`` at module level or in the body of a
+    class named ``Test*`` (pytest's default ``python_classes``; no configuration here
+    changes it). A helper class such as ``class Fake`` is not entered: its methods are
+    fakes, even one named ``test_connection``."""
     stack = list(tree.body)
     while stack:
         node = stack.pop()
         if isinstance(node, ast.ClassDef):
-            stack.extend(node.body)
+            if node.name.startswith("Test"):
+                stack.extend(node.body)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) \
                 and node.name.startswith("test"):
             yield node
@@ -787,6 +795,7 @@ _SLEEP_FLAGGED = {
     "plain for": "def test_a():\n    for i in range(3):\n        push(i)\n"
                  "        time.sleep(0.01)\n",
     "async test": "async def test_a():\n    await asyncio.sleep(0.1)\n",
+    "test class method": "class TestRelay:\n    def test_a(self):\n        time.sleep(0.05)\n",
 }
 _SLEEP_NOT_FLAGGED = {
     "polling while": "def test_a():\n    while not done():\n        time.sleep(0.01)\n",
@@ -802,6 +811,7 @@ _SLEEP_NOT_FLAGGED = {
     "lambda": "def test_a():\n    run(lambda: time.sleep(1))\n",
     "class method": "def test_a():\n    class Fake:\n        def go(self):\n"
                     "            time.sleep(1)\n    run(Fake())\n",
+    "helper class": "class Fake:\n    def test_connection(self):\n        time.sleep(1)\n",
     "driver not run": "def test_a():\n    async def _go():\n        await asyncio.sleep(1)\n"
                       "    hand(_go)\n",
     "yield loop with more": "def test_a():\n    async def _go():\n        for _ in range(3):\n"
@@ -814,7 +824,8 @@ _SLEEP_NOT_FLAGGED = {
 def test_ordering_sleep_spellings_are_found(label):
     """MUTATION: stop following asyncio.run drivers - red (driver sleep, yield loop); stop
     following run_until_complete - red (loop driver); drop the yield-loop rule - red (yield
-    loop); count only time.sleep - red (flipped _time, async test)."""
+    loop); count only time.sleep - red (flipped _time, async test); skip every class body -
+    red (test class method)."""
     assert sum(ordering_sleeps(_SLEEP_FLAGGED[label]).values()) == 1, label
 
 
@@ -822,7 +833,8 @@ def test_ordering_sleep_spellings_are_found(label):
 def test_ordering_sleep_lookalikes_are_not_found(label):
     """MUTATION: count sleeps inside polling loops - red (polling while, for with if, for
     with break); count nested functions - red (nested fake, class method); count every
-    nested coroutine - red (driver not run); count sleep(0) - red (zero alone)."""
+    nested coroutine - red (driver not run); count sleep(0) - red (zero alone); enter every
+    class body - red (helper class)."""
     assert sum(ordering_sleeps(_SLEEP_NOT_FLAGGED[label]).values()) == 0, label
 
 
@@ -907,6 +919,24 @@ def _raises(*_args):
     raise AssertionError("a sleep or clock this test forbids was called")
 
 
+def _on_this_thread(fake, real):
+    """``fake`` on the calling thread, ``real`` on every other: a shared clock or sleep this
+    test replaces must not reach a loop another test left running (tests/fake_clock.py)."""
+    owner = threading.current_thread()
+    return lambda *args: fake(*args) if threading.current_thread() is owner else real(*args)
+
+
+def _async_on_this_thread(fake, real):
+    """`_on_this_thread` for a coroutine function such as ``asyncio.sleep``."""
+    owner = threading.current_thread()
+
+    async def sleep(*args):
+        if threading.current_thread() is owner:
+            return fake(*args)
+        return await real(*args)
+    return sleep
+
+
 def test_wait_until_returns_at_once_without_sleeping(monkeypatch):
     """MUTATION: sleep before the first check - red."""
     monkeypatch.setattr(timing, "_sleep", _raises)
@@ -928,8 +958,8 @@ def test_wait_until_survives_a_patched_time_module(monkeypatch):
     not reach timing: it captured both at import. MUTATION: read time.sleep at call time -
     red."""
     calls = []
-    monkeypatch.setattr(time, "sleep", _raises)
-    monkeypatch.setattr(time, "monotonic", _raises)
+    monkeypatch.setattr(time, "sleep", only_on_thread(_raises))
+    monkeypatch.setattr(time, "monotonic", _on_this_thread(_raises, time.monotonic))
     assert timing.wait_until(lambda: calls.append(1) or len(calls) >= 3,
                              timeout=5.0, interval=0.001) is True
     assert len(calls) == 3
@@ -946,7 +976,7 @@ def test_async_wait_until_twin(monkeypatch):
     async def _patched():
         assert await timing.async_wait_until(lambda: calls.append(1) or len(calls) >= 3,
                                              timeout=5.0, interval=0.001) is True
-    monkeypatch.setattr(asyncio, "sleep", _raises)
+    monkeypatch.setattr(asyncio, "sleep", _async_on_this_thread(_raises, asyncio.sleep))
     asyncio.run(_patched())
     assert len(calls) == 3
     monkeypatch.undo()

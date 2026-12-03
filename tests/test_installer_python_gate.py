@@ -166,19 +166,19 @@ def _clean_env(**extra) -> dict:
 
 
 def _interpreters(tmp_path) -> dict:
-    """{"plain": env, "no filter": env}: the environments that start this interpreter as it
-    is and with tarfile's data filter removed."""
+    """{"plain": {}, "no filter": {...}}: the variables, beside _clean_env's, that start this
+    interpreter as it is and with tarfile's data filter removed."""
     aged = tmp_path / "aged"
     aged.mkdir()
     (aged / "sitecustomize.py").write_text(_NO_FILTER, encoding="utf-8")
-    return {"plain": _clean_env(), "no filter": _clean_env(PYTHONPATH=str(aged))}
+    return {"plain": {}, "no filter": {"PYTHONPATH": str(aged)}}
 
 
-def _has_filter(env) -> bool:
-    """Whether this interpreter started with `env` has the filter: a 3.10.11 runner's own
+def _has_filter(extra) -> bool:
+    """Whether this interpreter started with `extra` has the filter: a 3.10.11 runner's own
     Python has none, and the plain case then expects what that Python is."""
     out = subprocess.run([sys.executable, "-c", "import tarfile; print(hasattr(tarfile, 'data_filter'))"],
-                         capture_output=True, text=True, timeout=60, env=env)
+                         capture_output=True, text=True, timeout=60, env=_clean_env(**extra))
     return out.stdout.strip() == "True"
 
 
@@ -188,9 +188,9 @@ def _shell_function(path: Path, name: str) -> str:
     return "\n".join(lines[start:lines.index("}", start) + 1])
 
 
-def _exit_code(script: str, env: dict) -> int:
+def _exit_code(script: str, extra: dict) -> int:
     return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
-                          env=env).returncode
+                          env=_clean_env(**extra)).returncode
 
 
 @_needs_bash
@@ -200,8 +200,8 @@ def test_install_sh_asks_the_interpreter_for_the_data_filter(tmp_path):
               + f'\npython_unpacks_safely "{sys.executable}"\n')
     envs = _interpreters(tmp_path)
     assert not _has_filter(envs["no filter"]), "the aged interpreter still has the filter"
-    for case, env in envs.items():
-        assert (_exit_code(script, env) == 0) is _has_filter(env), case
+    for case, extra in envs.items():
+        assert (_exit_code(script, extra) == 0) is _has_filter(extra), case
 
 
 @_needs_bash
@@ -219,17 +219,17 @@ def test_install_sh_passes_an_in_range_python_without_the_filter_over_for_uv(tmp
         _shell_function(ROOT / "install.sh", "python_version_supported"),
         _shell_function(ROOT / "install.sh", "python_unpacks_safely"),
         src[start:end], 'echo "PYTHON_CMD=$PYTHON_CMD"'])
-    for case, env in _interpreters(tmp_path).items():
+    for case, extra in _interpreters(tmp_path).items():
         bin_dir = tmp_path / case.replace(" ", "_")
         bin_dir.mkdir()
         for name in ("python3", "python"):
             stub = bin_dir / name
             stub.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
             stub.chmod(0o755)
-        env = dict(env, PATH=f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+        path = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
         out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
-                             env=env).stdout
-        if _has_filter(env):
+                             env=_clean_env(**extra, PATH=path)).stdout
+        if _has_filter(extra):
             assert "PYTHON_CMD=python3" in out, (case, out)
         else:
             assert out.rstrip().endswith("PYTHON_CMD="), (case, out)
@@ -255,8 +255,8 @@ def test_setup_mac_takes_no_interpreter_without_the_filter(tmp_path):
               + _shell_function(path, "python_in_range") + f'\npython_in_range "{sys.executable}"\n')
     envs = _interpreters(tmp_path)
     assert not _has_filter(envs["no filter"]), "the aged interpreter still has the filter"
-    for case, env in envs.items():
-        assert (_exit_code(script, env) == 0) is _has_filter(env), case
+    for case, extra in envs.items():
+        assert (_exit_code(script, extra) == 0) is _has_filter(extra), case
 
 
 def _windows_archives_that_are_not_zip(names) -> list:

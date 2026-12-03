@@ -193,15 +193,32 @@ def _exit_code(script: str, extra: dict, cwd=None) -> int:
                           env=_clean_env(**extra), cwd=cwd).returncode
 
 
-def _stub(path: Path, aged=None) -> None:
-    """An executable `path` that runs this interpreter, with tarfile's filter taken away by
-    the sitecustomize in `aged` when it is given (baked in, so two stubs can differ)."""
+def _stub(path: Path, target=None) -> None:
+    """An executable `path` that runs `target` (default: this interpreter), the way a shim or
+    a launcher does."""
     if os.name == "nt":
         pytest.skip("a shell script is no program on Windows; the installers run in bash")
     path.parent.mkdir(parents=True, exist_ok=True)
-    pythonpath = f"PYTHONPATH='{aged}' " if aged else ""
-    path.write_text(f'#!/bin/sh\n{pythonpath}exec "{sys.executable}" "$@"\n', encoding="utf-8")
+    path.write_text(f'#!/bin/sh\nexec "{target or sys.executable}" "$@"\n', encoding="utf-8")
     path.chmod(0o755)
+
+
+def _aged_python(tmp_path) -> Path:
+    """A real interpreter without the filter: a venv of this Python whose site-packages holds
+    the sitecustomize that takes it away. The probe resolves a stub to the interpreter it
+    starts (sys.executable), so the aging has to live in that interpreter, not in the stub."""
+    venv = tmp_path / "aged-venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True,
+                   capture_output=True, timeout=120, env=_clean_env())
+    python = venv / "bin" / "python"
+    site = subprocess.run([str(python), "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
+                          capture_output=True, text=True, check=True, timeout=60,
+                          env=_clean_env()).stdout.strip()
+    (Path(site) / "sitecustomize.py").write_text(_NO_FILTER, encoding="utf-8")
+    probe = subprocess.run([str(python), "-I", "-c", "import tarfile; print(hasattr(tarfile, 'data_filter'))"],
+                           capture_output=True, text=True, timeout=60, env=_clean_env())
+    assert probe.stdout.strip() == "False", "the aged venv still has the filter"
+    return python
 
 
 def _needs_a_filtered_python():
@@ -222,7 +239,7 @@ def test_install_sh_asks_the_interpreter_for_the_data_filter(tmp_path):
 
 def test_both_installers_ask_with_the_same_probe():
     """setup_mac.sh carries a copy of install.sh's probe; a fix to one must reach the other.
-    MUTATION: drop the sys.path line from setup_mac.sh's copy only - red."""
+    MUTATION: drop `cd /` from setup_mac.sh's copy only - red."""
     assert _shell_function(ROOT / "install.sh", "python_unpacks_safely") == \
         _shell_function(ROOT / "scripts" / "setup_mac.sh", "python_unpacks_safely")
 
@@ -240,7 +257,9 @@ def test_the_probe_never_imports_a_module_from_the_current_folder(tmp_path, scri
     folder. `-c` puts it first on sys.path, and so do an inherited PYTHONPATH=. and an empty
     PYTHONPATH part, made absolute. The answer stays the real tarfile's, the aged one's
     included. MUTATION: run the interpreter in the current folder instead of "/" - red
-    (linecache.py runs on 3.13; with PYTHONPATH=. tarfile.py runs on every version)."""
+    (linecache.py runs on 3.13; with PYTHONPATH=. tarfile.py runs on every version); drop -I
+    from the step that resolves the interpreter in the caller's folder - red (linecache.py
+    runs on 3.13)."""
     script = (_shell_function(ROOT / script_path, "python_unpacks_safely")
               + f'\npython_unpacks_safely "{sys.executable}"\n')
     folder = tmp_path / "started-here"
@@ -258,6 +277,58 @@ def test_the_probe_never_imports_a_module_from_the_current_folder(tmp_path, scri
                  "no filter, PYTHONPATH=.": {"PYTHONPATH": f"{aged}{os.pathsep}."}})
     for case, extra in envs.items():
         assert (_exit_code(script, extra, cwd=folder) == 0) is _has_filter(extra), case
+        assert sorted(m.name for m in marks.iterdir()) == [], case
+
+
+@_needs_bash
+@pytest.mark.parametrize("script_path", ["install.sh", "scripts/setup_mac.sh"])
+def test_the_probe_judges_the_python_a_version_shim_picks_in_the_callers_folder(tmp_path,
+                                                                                 script_path):
+    """pyenv, asdf and mise put a shim on PATH that picks the interpreter by the current
+    folder (.python-version, .tool-versions). The installer uses `python3` from its own
+    folder afterwards, so the probe must judge that one, not the one the shim picks in "/".
+    The stand-in shim runs this interpreter where the marker file is and one without the
+    filter anywhere else. MUTATION: resolve the interpreter after `cd /` (or not at all) -
+    red."""
+    _needs_a_filtered_python()
+    aged = _aged_python(tmp_path)
+    shim = tmp_path / "shims" / "python3"
+    shim.parent.mkdir()
+    shim.write_text(f'#!/bin/sh\nif [ -f .python-version ]; then exec "{sys.executable}" "$@"; fi\n'
+                    f'exec "{aged}" "$@"\n', encoding="utf-8")
+    shim.chmod(0o755)
+    folder = tmp_path / "project"
+    folder.mkdir()
+    (folder / ".python-version").write_text("3.12\n", encoding="utf-8")
+    script = _shell_function(ROOT / script_path, "python_unpacks_safely") + '\npython_unpacks_safely python3\n'
+    path = f"{shim.parent}{os.pathsep}{os.environ.get('PATH', '')}"
+    assert _exit_code(script, {"PATH": path}, cwd=folder) == 0
+    assert _exit_code(script, {"PATH": path}, cwd=tmp_path) != 0     # no marker: the old one
+
+
+@_needs_bash
+@pytest.mark.parametrize("script_path", ["install.sh", "scripts/setup_mac.sh"])
+def test_a_relative_pythonpath_entry_reaches_no_module(tmp_path, script_path):
+    """The probe runs its interpreter from "/", where a relative PYTHONPATH entry such as
+    "tmp" names the world-writable /tmp and would sit before the standard library. Such an
+    entry is spelled here relative to "/" so that it reaches a folder this test owns, with a
+    planted tarfile.py and linecache.py; neither runs, and an absolute entry beside it (the
+    aging sitecustomize) still counts. MUTATION: pass PYTHONPATH on as it is - red."""
+    plants = tmp_path / "plants"
+    plants.mkdir()
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    for name in _PLANTED:
+        (plants / f"{name}.py").write_text(
+            f"import pathlib\npathlib.Path({str(marks / name)!r}).write_text('x')\n"
+            "data_filter = None\n", encoding="utf-8")
+    relative = os.path.relpath(plants, "/")
+    script = (_shell_function(ROOT / script_path, "python_unpacks_safely")
+              + f'\npython_unpacks_safely "{sys.executable}"\n')
+    aged = _interpreters(tmp_path)["no filter"]["PYTHONPATH"]
+    for case, pythonpath, filtered in (("relative", relative, _has_filter({})),
+                                       ("relative and absolute", f"{relative}{os.pathsep}{aged}", False)):
+        assert (_exit_code(script, {"PYTHONPATH": pythonpath}) == 0) is filtered, case
         assert sorted(m.name for m in marks.iterdir()) == [], case
 
 
@@ -306,15 +377,13 @@ def test_install_sh_recreates_a_venv_without_the_filter(tmp_path):
         _shell_function(ROOT / "install.sh", "python_version_supported"),
         _shell_function(ROOT / "install.sh", "python_unpacks_safely"),
         block, '[ -d venv ] && echo KEPT || echo GONE'])
-    aged = tmp_path / "aged"
-    aged.mkdir()
-    (aged / "sitecustomize.py").write_text(_NO_FILTER, encoding="utf-8")
-    for case, sitecustomize in (("good", None), ("too old", aged)):
+    aged = _aged_python(tmp_path)
+    for case, target in (("good", None), ("too old", aged)):
         folder = tmp_path / case.replace(" ", "_")
-        _stub(folder / "venv" / "bin" / "python3", sitecustomize)
+        _stub(folder / "venv" / "bin" / "python3", target)
         out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
                              env=_clean_env(), cwd=folder).stdout
-        if sitecustomize is None:
+        if target is None:
             assert out.split() == ["KEPT"], out
         else:
             assert "too old for the local AI engine - recreating it" in out, out
@@ -338,9 +407,7 @@ def test_setup_mac_names_the_reason_and_takes_no_interpreter_without_the_filter(
         _shell_function(path, "python_in_range"), _shell_function(path, "python_unpacks_safely"),
         _shell_function(path, "venv_problem"), block + "fi",    # stops before the venv is made
         'echo "STATE=$VENV_STATE CMD=$PYTHON_CMD"', '[ -d venv ] && echo KEPT || echo GONE'])
-    aged = tmp_path / "aged"
-    aged.mkdir()
-    (aged / "sitecustomize.py").write_text(_NO_FILTER, encoding="utf-8")
+    aged = _aged_python(tmp_path)
     tools = tmp_path / "tools"
     tools.mkdir()
     os.symlink(shutil.which("rm"), tools / "rm")

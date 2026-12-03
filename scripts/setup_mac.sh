@@ -34,10 +34,19 @@ python_in_range() {
 # install.sh (tests/test_installer_python_gate.py keeps the two equal), which says why the
 # current folder is kept off sys.path.
 python_unpacks_safely() {
-    local py
-    py=$(command -v "$1") || return 1
-    case "$py" in /*) ;; *) py="$PWD/$py" ;; esac
-    (cd / && "$py" -c 'import sys, tarfile; sys.exit(0 if hasattr(tarfile, "data_filter") else 1)') 2>/dev/null
+    local real keep="" part parts
+    real=$("$1" -I -c 'import sys; print(sys.executable)' 2>/dev/null) || return 1
+    case "$real" in /*) ;; *) return 1 ;; esac
+    [ -x "$real" ] || return 1
+    IFS=: read -r -a parts <<< "${PYTHONPATH:-}"
+    for part in "${parts[@]}"; do
+        case "$part" in /*) keep="${keep:+$keep:}$part" ;; esac
+    done
+    (
+        cd / || exit 1
+        if [ -n "$keep" ]; then export PYTHONPATH="$keep"; else unset PYTHONPATH; fi
+        exec "$real" -c 'import sys, tarfile; sys.exit(0 if hasattr(tarfile, "data_filter") else 1)'
+    ) 2>/dev/null
 }
 
 # The venv's interpreter as one line for the messages below, by the reason it is replaced.

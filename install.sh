@@ -52,20 +52,35 @@ python_version_supported() {
 # Debian 12 and Raspberry Pi OS ship 3.11.2, python.org's last macOS installer of 3.10 is
 # 3.10.11. Asked of the interpreter itself, never read from a version number.
 # The selection loop runs before the cd into the project, so the current folder can be any
-# folder, and a module planted there must not run here. The interpreter therefore runs in
-# "/", a folder only root can write to: the "" that -c puts first on sys.path, an inherited
-# PYTHONPATH=. or an empty PYTHONPATH part all name "/" then, on every Python and for what
-# Python imports before the code runs as well (3.13 imports linecache for -c first, from the
-# folder; measured). Stripping sys.path inside the code came too late for that, and -I would
-# drop PYTHONPATH, -P needs 3.11. Named boundary: a sitecustomize or other module on an
-# absolute PYTHONPATH entry comes from the person's own environment, not from this probe.
+# folder, and a module planted there must not run here. Two steps:
+#   1. The interpreter is resolved in the caller's folder, since a pyenv, asdf or mise shim
+#      picks its Python by that folder (.python-version, .tool-versions), and the installer
+#      uses the same command from there. -I keeps that call from loading anything from the
+#      folder or PYTHONPATH (3.13 imports linecache for -c before any code runs; measured).
+#   2. The resolved absolute interpreter is asked from "/", a folder only root can write to,
+#      so the "" that -c puts first on sys.path names "/". Only the absolute PYTHONPATH
+#      entries are passed on, for this one call: a relative or empty one would resolve under
+#      "/" too (relative "tmp" is the world-writable /tmp) and sit before the standard
+#      library. Absolute entries stay, because a sitecustomize there is how a test, or the
+#      person, shapes this interpreter.
+# Named boundary: a module on an absolute PYTHONPATH entry, or in the interpreter's own
+# site-packages, comes from the person's own environment, not from this probe.
 # install.ps1 needs no such check: every Windows asset is a zip (vaf/core/backend.py,
 # vaf/core/speech.py), and zipfile has no filter to lack.
 python_unpacks_safely() {
-    local py
-    py=$(command -v "$1") || return 1
-    case "$py" in /*) ;; *) py="$PWD/$py" ;; esac
-    (cd / && "$py" -c 'import sys, tarfile; sys.exit(0 if hasattr(tarfile, "data_filter") else 1)') 2>/dev/null
+    local real keep="" part parts
+    real=$("$1" -I -c 'import sys; print(sys.executable)' 2>/dev/null) || return 1
+    case "$real" in /*) ;; *) return 1 ;; esac
+    [ -x "$real" ] || return 1
+    IFS=: read -r -a parts <<< "${PYTHONPATH:-}"
+    for part in "${parts[@]}"; do
+        case "$part" in /*) keep="${keep:+$keep:}$part" ;; esac
+    done
+    (
+        cd / || exit 1
+        if [ -n "$keep" ]; then export PYTHONPATH="$keep"; else unset PYTHONPATH; fi
+        exec "$real" -c 'import sys, tarfile; sys.exit(0 if hasattr(tarfile, "data_filter") else 1)'
+    ) 2>/dev/null
 }
 
 # The system packages of a Linux install, one line per install call: the line is that call's

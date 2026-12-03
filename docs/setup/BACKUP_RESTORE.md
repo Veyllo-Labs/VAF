@@ -278,9 +278,9 @@ after the one before succeeded:
    the backup folder, THIS machine's key and the lock files in the app folder
    (`secure_store.kek.lock`, `config.json.lock`, `inference_profile.lock`, which
    another process may hold) stay. A backup never puts a copy over the key or
-   these lock files, whichever root of the archive carries one. VAF's own files are placed
-   owner-only; the working folders keep the modes they had, without write bits
-   for anyone but the owner.
+   these lock files, whichever root of the archive carries one. VAF's own files
+   are placed owner-only; the working folders keep the modes they had, without
+   write bits for anyone but the owner.
 5. **Keys.** This machine's key is never replaced: every store the backup's
    machine key sealed is re-wrapped under it (`rewrap_from_kek`), which is why a
    backup carries that key (`keys/machine_key`). The keyring on disk is now the

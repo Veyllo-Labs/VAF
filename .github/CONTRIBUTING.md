@@ -151,15 +151,16 @@ install the release the red job's summary names into a folder of its own and put
 first on `PYTHONPATH`, so it shadows the locked release for that one run (`--no-deps` keeps
 every other package at its locked version). Use a venv of the red job's Python: each job of
 the daily run resolves its own versions, and a newer release may not install on an older
-Python (filelock 4.3.2 needs 3.11). Start from a fresh folder every time, because
-`pip install --target` does not replace a package already in it, so an older copy left
-there would be the one tested; delete the folder afterwards:
+Python (filelock 4.3.2 needs 3.11). Install into a new temporary folder every time, because
+`pip install --target` does not replace a package already in its folder, so an older copy
+there would be the one tested. The tests run only when the install succeeded (otherwise they
+would test the locked release), and the last line removes that temporary folder either way:
 
 ```bash
-rm -rf ../newest
-venv/bin/python -m pip install --no-deps --target ../newest <package>==<version>
-PYTHONPATH=../newest venv/bin/python -m pytest -q <the red test files>
-rm -rf ../newest
+newest="$(mktemp -d)"
+venv/bin/python -m pip install --no-deps --target "$newest" <package>==<version> &&
+  PYTHONPATH="$newest" venv/bin/python -m pytest -q <the red test files>
+rm -rf "$newest"
 ```
 
 Running the whole suite against the newest set locally would need a second venv (about

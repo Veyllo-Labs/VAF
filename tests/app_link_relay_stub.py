@@ -4,7 +4,9 @@
 """A relay of the tests' own, nothing on the network: a scripted HTTP API, an in-memory
 WebSocket, and a hostile relay that tampers with, replays, reorders, truncates or
 re-addresses the frames between an app and VAF's relay link."""
+import ast
 import asyncio
+import inspect
 import json
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -188,3 +190,71 @@ class RelayPipe:
             self.link.on_binary(pr.wrap_relay(target, data[:-4]))
         else:
             self.link.on_binary(pr.wrap_relay(target, data))
+
+
+# ── the keepalive's one timer, gated by the test ─────────────────────────────
+
+KEEPALIVE_INTERVAL = 1
+
+
+def relay_sleeps(module) -> List[Any]:
+    """The first argument of every ``asyncio.sleep(...)`` call in ``module``'s source."""
+    found = []
+    for node in ast.walk(ast.parse(inspect.getsource(module))):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                and node.func.attr == "sleep" and isinstance(node.func.value, ast.Name) \
+                and node.func.value.id == "asyncio":
+            found.append(node.args[0].value if node.args and isinstance(node.args[0], ast.Constant)
+                         else None)
+    return found
+
+
+class KeepaliveGate:
+    """The relay's `asyncio`, with its keepalive timer handed out by the test.
+
+    `vaf/core/app_link/relay.py` holds exactly one ``asyncio.sleep``: the keepalive's
+    ``await asyncio.sleep(1)``, after which it prunes closed sessions, pings and renews the
+    token. A test that samples the session table while that real one-second timer also prunes
+    it races the timer, and a slow runner loses the race (the frame phase took over a second).
+    Installed as relay's module attribute, the gate delegates every name to `asyncio` except
+    ``sleep``: a sleep of the keepalive's interval waits until the test calls `release()`,
+    one round per call; any other delay is the real ``asyncio.sleep``.
+
+    Not a product seam: the test's model of the relay's one timer. `install` refuses a relay
+    whose source holds any other ``asyncio.sleep``, since the gate would hold that one too.
+    """
+
+    def __init__(self):
+        self.released = 0
+        self.taken = 0
+        self._waiters: List[asyncio.Future] = []
+
+    @classmethod
+    def install(cls, monkeypatch, relay_module) -> "KeepaliveGate":
+        sleeps = relay_sleeps(relay_module)
+        assert sleeps == [KEEPALIVE_INTERVAL], \
+            f"the gate models one keepalive sleep of {KEEPALIVE_INTERVAL} s, relay.py has {sleeps}"
+        gate = cls()
+        monkeypatch.setattr(relay_module, "asyncio", gate)
+        return gate
+
+    def __getattr__(self, name):
+        return getattr(asyncio, name)
+
+    def release(self, rounds: int = 1) -> None:
+        """Let ``rounds`` more keepalive rounds run (from the test's coroutine)."""
+        self.released += rounds
+        waiters, self._waiters = self._waiters, []
+        for waiter in waiters:
+            if not waiter.done():
+                waiter.set_result(None)
+
+    async def sleep(self, delay, result=None):
+        if delay != KEEPALIVE_INTERVAL:
+            return await asyncio.sleep(delay, result)
+        while self.released <= self.taken:
+            waiter = asyncio.get_running_loop().create_future()
+            self._waiters.append(waiter)
+            await waiter
+        self.taken += 1
+        return result

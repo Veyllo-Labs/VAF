@@ -11,7 +11,8 @@ import pytest
 
 from app_link_client import paired_device
 from app_link_env import SCOPE_A, app_link_home  # noqa: F401  (fixture)
-from app_link_relay_stub import FakeConnect, FakeHttp, FakeResponse
+from app_link_relay_stub import FakeConnect, FakeHttp, FakeResponse, KeepaliveGate
+from timing import async_wait_until
 from vaf.core import channel_pairing
 from vaf.core.app_link import bridge, devices, pairing, relay
 from vaf.core.channel_secrets import channel_secret, set_channel_secret
@@ -59,6 +60,18 @@ def _run(coro_fn):
         await asyncio.sleep(0)
         return out
     return asyncio.run(_go())
+
+
+async def _until_connected(c):
+    """The connection is up and its link exists (both are set with no await between)."""
+    assert await async_wait_until(lambda: c.state == "connected" and c._link is not None), \
+        f"never connected: state {c.state!r}, last error {c.last_error!r}"
+
+
+async def _until_done(task):
+    """The connection task ended (closed, refused or failed)."""
+    assert task is not None
+    assert await async_wait_until(task.done), "the connection task never ended"
 
 
 def _relay_qr(scope=SCOPE_A):
@@ -177,11 +190,10 @@ def test_token_only_in_the_upgrade_header(app_link_home):
 
     async def _go():
         await c.tick()
-        for _ in range(20):
-            await asyncio.sleep(0)
-        assert c.state == "connected"
+        task = c._ws_task
+        await _until_connected(c)
         connect.last.close_from_relay(1000)
-        await asyncio.sleep(0.05)
+        await _until_done(task)
     asyncio.run(_go())
     url, headers = connect.upgrades[0]
     assert headers == {"Authorization": "Bearer tok-1"} and "tok-1" not in url
@@ -198,26 +210,34 @@ def test_a_token_url_must_be_wss_without_userinfo(app_link_home):
 
         async def _go():
             await c.tick()
-            for _ in range(10):
-                await asyncio.sleep(0)
+            await _until_done(c._ws_task)
         asyncio.run(_go())
         assert connect.upgrades == [] and c.state == "backoff", url
 
 
-def test_in_band_renewal_before_expiry(app_link_home):
+def test_in_band_renewal_before_expiry(app_link_home, monkeypatch):
+    """A token 59 s from expiry is renewed in band by the next keepalive round, which the test
+    hands out itself instead of racing the real one-second timer. MUTATION: drop the renewal
+    branch from `_keepalive` - red (no second token call, no `auth` frame)."""
+    gate = KeepaliveGate.install(monkeypatch, relay)
     http, connect = _connected(app_link_home, expires_in=59)
     c = _connector(http, connect)
 
+    def _token_calls():
+        return len([call for call in http.calls if call["path"] == "/v1/relay/token"])
+
     async def _go():
         await c.tick()
-        for _ in range(30):
-            await asyncio.sleep(0.05)
+        task = c._ws_task
+        await _until_connected(c)
+        assert _token_calls() == 1 and gate.taken == 0
+        gate.release()
+        assert await async_wait_until(
+            lambda: _token_calls() == 2 and {"t": "auth", "token": "tok-1"} in connect.last.texts()), \
+            (_token_calls(), connect.last.texts())
         connect.last.close_from_relay(1000)
-        await asyncio.sleep(0.05)
+        await _until_done(task)
     asyncio.run(_go())
-    sent = connect.sockets[0].texts()
-    assert {"t": "auth", "token": "tok-1"} in sent
-    assert len([c for c in http.calls if c["path"] == "/v1/relay/token"]) >= 2
 
 
 def test_frames_reach_link_sessions_and_never_the_broadcast_cid(app_link_home):
@@ -226,21 +246,21 @@ def test_frames_reach_link_sessions_and_never_the_broadcast_cid(app_link_home):
 
     async def _go():
         await c.tick()
-        for _ in range(10):
-            await asyncio.sleep(0)
+        task = c._ws_task
+        await _until_connected(c)
+        link = c._link
         connect.last.push(b"\x01" + bytes.fromhex(CID) + b"\x16\x03\x01\x02\x00" + b"\x01" * 3)
         connect.last.push(json.dumps({"t": "apps", "cids": [CID]}))
-        for _ in range(10):
-            await asyncio.sleep(0)
-        link = c._link
-        assert link is not None and bytes.fromhex(CID) in link.sessions
-        assert link.online == {CID}
+        assert await async_wait_until(lambda: link.online == {CID})
+        assert bytes.fromhex(CID) in link.sessions
+        # The writer sends in queue order: once the second frame is out, the first one had
+        # its turn.
         link._send_frame(b"\x01" + bytes(16) + b"x")
         link._send_frame(b"\x01" + bytes.fromhex(CID) + b"y")
-        for _ in range(10):
-            await asyncio.sleep(0)
+        assert await async_wait_until(
+            lambda: b"\x01" + bytes.fromhex(CID) + b"y" in connect.last.binaries())
         connect.last.close_from_relay(1000)
-        await asyncio.sleep(0.05)
+        await _until_done(task)
     asyncio.run(_go())
     sent = connect.sockets[0].binaries()
     assert b"\x01" + bytes.fromhex(CID) + b"y" in sent
@@ -271,20 +291,23 @@ def test_4002_reconnects_with_a_new_token_and_others_back_off(app_link_home):
 
 
 def test_replaced_is_not_reconnected_at_once(app_link_home):
+    """A second tick right after a 4001 starts no connection: `tick` would set a new
+    `_ws_task` before it returns, so the old task still in place is the witness, not a wait.
+    MUTATION: let `after_close(4001)` hold until `now` - red."""
     http, connect = _connected(app_link_home)
     c = _connector(http, connect)
+    seen = {}
 
     async def _go():
         await c.tick()
-        for _ in range(10):
-            await asyncio.sleep(0)
+        old = c._ws_task
+        await _until_connected(c)
         connect.last.close_from_relay(4001)
-        for _ in range(10):
-            await asyncio.sleep(0)
+        await _until_done(old)
         await c.tick()
-        for _ in range(10):
-            await asyncio.sleep(0)
+        seen["same task"] = c._ws_task is old
     asyncio.run(_go())
+    assert seen["same task"]
     assert c.state == "replaced" and len(connect.upgrades) == 1
 
 
@@ -299,14 +322,14 @@ def test_off_closes_and_stops_claims_and_notify_but_keeps_s(app_link_home):
 
     async def _go():
         await c.tick()
-        for _ in range(10):
-            await asyncio.sleep(0)
-        assert c.state == "connected"
+        task = c._ws_task
+        await _until_connected(c)
         relay.set_relay_enabled(False)
         c.clock.now += 120
         await c.tick()
         await c.notify_tick(c.clock())
-        await asyncio.sleep(0.05)
+        assert await async_wait_until(lambda: connect.sockets[0].close_code == 1000)
+        await _until_done(task)
     asyncio.run(_go())
     assert connect.sockets[0].close_code == 1000
     assert c.status()["state"] == "off"
@@ -450,10 +473,10 @@ def test_no_relay_secret_or_token_in_logs_or_events(app_link_home, caplog):
     async def _go():
         await c.claim_tick(c.clock())
         await c.tick()
-        for _ in range(10):
-            await asyncio.sleep(0)
+        task = c._ws_task
+        await _until_connected(c)
         connect.last.close_from_relay(4003)
-        await asyncio.sleep(0.05)
+        await _until_done(task)
     asyncio.run(_go())
     assert connect.upgrades, "the flow never connected"
     text = caplog.text + repr(app_link_home.events) + json.dumps(c.status())
@@ -486,8 +509,7 @@ def test_a_token_answer_pointing_at_this_machine_is_never_dialled(app_link_home)
 
     async def _go():
         await c.tick()
-        for _ in range(10):
-            await asyncio.sleep(0)
+        await _until_done(c._ws_task)
     asyncio.run(_go())
     assert connect.upgrades == [] and c.last_error == "bad_url"
 
@@ -535,13 +557,12 @@ def test_relay_bytes_are_fed_off_the_connection_loop(app_link_home, monkeypatch)
 
     async def _go():
         await c.tick()
-        for _ in range(10):
-            await asyncio.sleep(0)
+        task = c._ws_task
+        await _until_connected(c)
         connect.last.push(b"\x01" + bytes.fromhex(CID) + b"\x16\x03\x01\x02\x00" + b"\x01" * 3)
-        for _ in range(20):
-            await asyncio.sleep(0.01)
+        assert await async_wait_until(lambda: seen)
         connect.last.close_from_relay(1000)
-        await asyncio.sleep(0.05)
+        await _until_done(task)
     asyncio.run(_go())
     assert seen and threading.main_thread().name not in seen
 
@@ -571,10 +592,10 @@ def test_the_connection_goes_to_the_checked_address(app_link_home, monkeypatch):
 
     async def _go():
         await c.tick()
-        for _ in range(20):
-            await asyncio.sleep(0.01)
+        task = c._ws_task
+        await _until_connected(c)
         connect.last.close_from_relay(1000)
-        await asyncio.sleep(0.05)
+        await _until_done(task)
     asyncio.run(_go())
     assert connect.addresses == ["93.184.216.34"]
     # The real dialler pins it: TCP to that address, TLS checked against the name.
@@ -597,36 +618,45 @@ def test_the_name_is_resolved_off_the_loop(app_link_home, monkeypatch):
 
     async def _go():
         await c.tick()
-        for _ in range(20):
-            await asyncio.sleep(0.01)
+        task = c._ws_task
+        await _until_connected(c)
         connect.last.close_from_relay(1000)
-        await asyncio.sleep(0.05)
+        await _until_done(task)
     asyncio.run(_go())
     assert threads and threading.main_thread().name not in threads
 
 
-def test_workers_of_gone_sessions_end(app_link_home):
+def test_workers_of_gone_sessions_end(app_link_home, monkeypatch):
+    """(a) A frame for a new cid prunes the closed sessions before it, so their workers end:
+    after each frame the worker table holds that cid alone, sampled while the keepalive has
+    provably not run (its timer is held by the gate). (b) One keepalive round prunes the last
+    closed session, which gets no further frame. MUTATION: drop `self._prune()` in
+    `RelayLink.on_binary` - red (several cids); drop `link._prune()` in `_keepalive` - red
+    (the table never empties); drop `self._gone(cid)` in `_drop` - red (workers stay)."""
+    gate = KeepaliveGate.install(monkeypatch, relay)
     http, connect = _connected(app_link_home)
     c = _connector(http, connect)
+    cids = [bytes([i + 1]) * 16 for i in range(5)]
+    record = []
 
     async def _go():
         await c.tick()
-        for _ in range(10):
-            await asyncio.sleep(0)
-        for i in range(5):
-            cid = bytes([i + 1]) * 16
+        task = c._ws_task
+        await _until_connected(c)
+        link = c._link
+        for cid in cids:
             # A garbage handshake: the session closes at once, in the executor.
             connect.last.push(b"\x01" + cid + b"\x16\x03\x01\x00\x05hello")
-            for _ in range(5):
-                await asyncio.sleep(0.01)
-        sizes.append(len(c._feeders))       # each new frame pruned the ones before
-        await asyncio.sleep(1.2)            # one keepalive round prunes the last
-        sizes.append(len(c._feeders))
+            assert await async_wait_until(lambda: cid in link.sessions)
+            record.append(sorted(c._feeders))
+            assert await async_wait_until(lambda: link.sessions[cid].closed)
+        assert gate.taken == 0, "the keepalive ran during the frame phase"
+        gate.release()
+        assert await async_wait_until(lambda: not c._feeders), sorted(c._feeders)
         connect.last.close_from_relay(1000)
-        await asyncio.sleep(0.05)
-    sizes = []
+        await _until_done(task)
     asyncio.run(_go())
-    assert sizes == [1, 0]
+    assert record == [[cid] for cid in cids]
 
 
 def test_a_relay_refusal_names_the_next_step():
@@ -733,8 +763,7 @@ def test_token_429_holds(app_link_home):
 
     async def _go():
         await c.tick()
-        for _ in range(10):
-            await asyncio.sleep(0)
+        await _until_done(c._ws_task)
     asyncio.run(_go())
     assert c.state == "unavailable" and c.last_error == "rate_limited"
     assert c._hold_until == c.clock.now + 90 and connect.upgrades == []

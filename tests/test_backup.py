@@ -466,25 +466,36 @@ def test_a_restore_puts_back_exactly_the_backup_and_keeps_this_machines_key(targ
     assert result.files >= 5
 
 
-def test_a_restore_neither_clears_nor_replaces_the_lock_files_of_the_app_folder(target, tmp_path):
+@pytest.mark.parametrize("root", ["app", "vaf"])
+def test_a_restore_neither_clears_nor_replaces_the_key_and_lock_files_of_the_app_folder(
+        target, tmp_path, root):
     """config.json.lock and inference_profile.lock are RUNTIME rows, and a restore clears
     RUNTIME entries; another process may hold either one, so the restore leaves both as they
-    are, and a backup that carries one (a hand-made archive; a real backup never takes them)
-    does not put its copy over the live one. MUTATION: drop either name from
-    _KEEP_ON_TARGET - red."""
+    are, and this machine's key with them. A backup that carries one (a hand-made archive; a
+    real backup never takes them) does not put its copy over the live one, whichever root
+    the member names: "vaf" is the same folder as "app" on a default install, and in this
+    fixture. The same names one folder deeper, or in another root, are ordinary files and
+    are placed. MUTATION: drop either lock name from _KEEP_ON_TARGET, or decide the skip in
+    _place_files by the root's name ("app") instead of the destination folder - red."""
     home = target["roots"]["app"]
-    names = ("config.json.lock", "inference_profile.lock")
+    assert data_stores._same(target["roots"]["vaf"], home)
+    names = ("config.json.lock", "inference_profile.lock", "secure_store.kek",
+             "secure_store.kek.where", "secure_store.kek.lock")
     for name in names:
         (home / name).write_bytes(b"held here")
     archive = _encrypt_tar(tmp_path / "locks.tar.age", {
         "files/app/config.json": b"{}",
-        **{f"files/app/{name}": b"from the backup" for name in names},
+        **{f"files/{root}/{name}": b"from the backup" for name in names},
+        f"files/{root}/sub/inference_profile.lock": b"deeper",
+        "files/data/config.json.lock": b"another root",
         "postgres/database.dump": b"PGDMP",
         "postgres/globals.sql": b"",
     })
     backup.restore_backup(archive, pre_restore=False)
     for name in names:
         assert (home / name).read_bytes() == b"held here", name
+    assert (home / "sub" / "inference_profile.lock").read_bytes() == b"deeper"
+    assert (target["roots"]["data"] / "config.json.lock").read_bytes() == b"another root"
 
 
 def test_a_backup_from_another_machine_opens_under_this_machines_key(target, tmp_path):

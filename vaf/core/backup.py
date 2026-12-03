@@ -1298,9 +1298,12 @@ def _place_files(staging: Path) -> int:
             if not src.is_file():
                 continue
             rel = src.relative_to(base)
-            if root_name == "app" and rel.as_posix() in _KEEP_ON_TARGET:
-                continue
             target = roots[root_name] / rel
+            # By the folder the file would land in, not by the root's name: "vaf" is the
+            # same folder as "app" on a default install, so a member under files/vaf/ would
+            # otherwise land on this machine's key or a held lock.
+            if target.name in _KEEP_ON_TARGET and data_stores._same(target.parent, roots["app"]):
+                continue
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(src), str(target))
             if root_name != "projects":       # the working folders keep their modes

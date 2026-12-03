@@ -156,9 +156,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - After converting a ZIP install into a git checkout, `vaf update` now reinstalls the web
   interface's packages. It used to keep the packages the ZIP came with whenever
   `web/node_modules` existed, and still reported a successful update.
-- Backups no longer list VAF's own `config.json.lock` and `inference_profile.lock` as "not
-  one of VAF's stores": newer releases of the filelock library keep these empty lock files
-  after use.
+- On Linux and macOS, a backup's report no longer lists VAF's own `config.json.lock` and
+  `inference_profile.lock` as "not one of VAF's stores". These two empty files can stay in
+  the VAF folder after VAF changes its settings; they are now known, never backed up, and a
+  restore leaves them in place.
 
 ### Security
 

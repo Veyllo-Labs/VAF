@@ -986,9 +986,14 @@ def prune_backups(dest: Optional[Path] = None, *, daily: int, weekly: int, month
 # archive, and the whole restore is refused before one byte lands.
 _ROOT_NAMES = ("app", "vaf", "data", "config", "projects")
 _VOLUME_NAME = __import__("re").compile(r"^vaf-(env-vol|browser-profile)-[A-Za-z0-9_.-]+$")
-# Never placed from a backup: the TARGET machine's key stays, and the stores are re-wrapped
-# under it (`rewrap_from_kek`). Overwriting it would orphan every store this machine sealed.
-_KEEP_ON_TARGET = frozenset({"secure_store.kek", "secure_store.kek.where", "secure_store.kek.lock"})
+# Never cleared and never placed from a backup: the TARGET machine's key stays, and the
+# stores are re-wrapped under it (`rewrap_from_kek`). Overwriting it would orphan every store
+# this machine sealed. The lock files stay because another process may hold one (a profile
+# switch in a second terminal holds inference_profile.lock for the whole stack start):
+# unlinking a held lock lets a second process lock a fresh inode while the first still holds
+# the old one, and on Windows the unlink of an open file fails and stops the restore.
+_KEEP_ON_TARGET = frozenset({"secure_store.kek", "secure_store.kek.where", "secure_store.kek.lock",
+                             "config.json.lock", "inference_profile.lock"})
 
 
 @dataclass
@@ -1252,7 +1257,8 @@ def _clear_target(manifest: Dict) -> None:
     """Remove what the backup replaces: every entry of the roots that is backed up, derived
     or runtime state (a cache or queue of the old state would only confuse the restored
     one). Logs, unknown entries, the installation's own files (the portable Node), the backup
-    folder and this machine's key stay."""
+    folder, this machine's key and the lock files another process may hold
+    (`_KEEP_ON_TARGET`) stay."""
     from vaf.core import data_stores
     replaced = {data_stores.DATA, data_stores.KEY, data_stores.RECREATABLE, data_stores.AUDIT,
                 data_stores.DERIVED, data_stores.RUNTIME}

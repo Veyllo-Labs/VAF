@@ -11,6 +11,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ## [Unreleased]
 
+## [0.1.0a38] - 2026-12-03
+
 ### Added
 
 - `vaf.read_workbook` and `vaf.workbook_text` take `calculate="on"` (or `"cached"`):
@@ -101,6 +103,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   without their formats and its formulas not shown. `.xlsm` files are read as workbooks,
   also when sent through Telegram or Discord. Embedders get the same text from
   `vaf.workbook_text`.
+- **Excel files need openpyxl 3.1.3 or a later 3.1 release**: VAF now checks every part of
+  a workbook before opening it, the way openpyxl 3.1.3 and newer read it; with 3.1.2 or
+  older that check fails for some workbooks. A source install asks for
+  `openpyxl>=3.1.3,<3.2` and `vaf update` installs it; the pip package's `docs` extra asks
+  for the same range (`pip install --pre 'vaf[docs]'`).
 
 ### Fixed
 
@@ -165,6 +172,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `inference_profile.lock` as "not one of VAF's stores". These two empty files can stay in
   the VAF folder after VAF changes its settings; they are now known, never backed up, and a
   restore leaves them in place.
+- **The agent no longer saves text as an Excel file**: asked for a workbook, `write_file`
+  could write CSV text under an `.xlsx` name, a file Excel cannot open, and report it
+  written. `write_file` now refuses text for an `.xlsx` or `.xlsm` file (a workbook's own
+  bytes can still be written with `content_base64`), `document_writer` refuses such a
+  file, and both send the agent to `edit_spreadsheet`.
 
 ### Security
 

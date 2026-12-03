@@ -50,14 +50,22 @@ python_version_supported() {
 # VAF unpacks the local engine (llama.cpp) and Piper from tar.gz archives only through that
 # filter and refuses to on a Python without it, which an in-range version can still be:
 # Debian 12 and Raspberry Pi OS ship 3.11.2, python.org's last macOS installer of 3.10 is
-# 3.10.11. Asked of the interpreter itself, never read from a version number. The current
-# folder (the "" that -c puts first on sys.path) is dropped before the import: the selection
-# loop runs before the cd into the project, and a tarfile.py, or a module tarfile imports,
-# in whatever folder the installer was started from would otherwise run here (-I would also
-# drop PYTHONPATH, and -P needs 3.11). install.ps1 needs no such check: every Windows asset
-# is a zip (vaf/core/backend.py, vaf/core/speech.py), and zipfile has no filter to lack.
+# 3.10.11. Asked of the interpreter itself, never read from a version number.
+# The selection loop runs before the cd into the project, so the current folder can be any
+# folder, and a module planted there must not run here. The interpreter therefore runs in
+# "/", a folder only root can write to: the "" that -c puts first on sys.path, an inherited
+# PYTHONPATH=. or an empty PYTHONPATH part all name "/" then, on every Python and for what
+# Python imports before the code runs as well (3.13 imports linecache for -c first, from the
+# folder; measured). Stripping sys.path inside the code came too late for that, and -I would
+# drop PYTHONPATH, -P needs 3.11. Named boundary: a sitecustomize or other module on an
+# absolute PYTHONPATH entry comes from the person's own environment, not from this probe.
+# install.ps1 needs no such check: every Windows asset is a zip (vaf/core/backend.py,
+# vaf/core/speech.py), and zipfile has no filter to lack.
 python_unpacks_safely() {
-    "$1" -c 'import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]; import tarfile; sys.exit(0 if hasattr(tarfile, "data_filter") else 1)' 2>/dev/null
+    local py
+    py=$(command -v "$1") || return 1
+    case "$py" in /*) ;; *) py="$PWD/$py" ;; esac
+    (cd / && "$py" -c 'import sys, tarfile; sys.exit(0 if hasattr(tarfile, "data_filter") else 1)') 2>/dev/null
 }
 
 # The system packages of a Linux install, one line per install call: the line is that call's

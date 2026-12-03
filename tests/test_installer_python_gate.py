@@ -227,25 +227,38 @@ def test_both_installers_ask_with_the_same_probe():
         _shell_function(ROOT / "scripts" / "setup_mac.sh", "python_unpacks_safely")
 
 
-# A tarfile.py in the folder the installer is started from. It claims the filter, so a probe
-# that imported it would also answer "safe", and it leaves a mark that it ran.
-_PLANTED = "import pathlib\npathlib.Path('planted-ran').write_text('x')\ndata_filter = None\n"
+# Modules in the folder the installer is started from: tarfile.py, which claims the filter,
+# so a probe that imported it would also answer "safe", and linecache.py, which Python 3.13
+# imports for -c before the code runs. Each leaves a mark (an absolute path) when it runs.
+_PLANTED = ("tarfile", "linecache")
 
 
 @_needs_bash
 @pytest.mark.parametrize("script_path", ["install.sh", "scripts/setup_mac.sh"])
 def test_the_probe_never_imports_a_module_from_the_current_folder(tmp_path, script_path):
     """install.sh probes before it changes into the project, so the current folder can be any
-    folder; `-c` puts it first on sys.path. MUTATION: drop the sys.path line from the probe -
-    red (the planted module runs, and answers "safe" for an interpreter without the filter)."""
+    folder. `-c` puts it first on sys.path, and so do an inherited PYTHONPATH=. and an empty
+    PYTHONPATH part, made absolute. The answer stays the real tarfile's, the aged one's
+    included. MUTATION: run the interpreter in the current folder instead of "/" - red
+    (linecache.py runs on 3.13; with PYTHONPATH=. tarfile.py runs on every version)."""
     script = (_shell_function(ROOT / script_path, "python_unpacks_safely")
               + f'\npython_unpacks_safely "{sys.executable}"\n')
     folder = tmp_path / "started-here"
     folder.mkdir()
-    (folder / "tarfile.py").write_text(_PLANTED, encoding="utf-8")
-    for case, extra in _interpreters(tmp_path).items():
+    marks = tmp_path / "marks"
+    marks.mkdir()
+    for name in _PLANTED:
+        (folder / f"{name}.py").write_text(
+            f"import pathlib\npathlib.Path({str(marks / name)!r}).write_text('x')\n"
+            "data_filter = None\n", encoding="utf-8")
+    envs = _interpreters(tmp_path)
+    aged = envs["no filter"]["PYTHONPATH"]
+    envs.update({"PYTHONPATH=.": {"PYTHONPATH": "."},
+                 "empty part": {"PYTHONPATH": os.pathsep},
+                 "no filter, PYTHONPATH=.": {"PYTHONPATH": f"{aged}{os.pathsep}."}})
+    for case, extra in envs.items():
         assert (_exit_code(script, extra, cwd=folder) == 0) is _has_filter(extra), case
-        assert not (folder / "planted-ran").exists(), case
+        assert sorted(m.name for m in marks.iterdir()) == [], case
 
 
 @_needs_bash

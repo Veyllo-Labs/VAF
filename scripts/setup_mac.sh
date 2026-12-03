@@ -31,10 +31,13 @@ python_in_range() {
 # Exit 0 when interpreter "$1" has tarfile's data filter (3.10.12, 3.11.4, 3.12 and up). VAF
 # unpacks llama.cpp and Piper from tar.gz archives only through it, and python.org's last
 # macOS installer of 3.10 (3.10.11) and 3.11.0 to 3.11.3 lack it. The same function as in
-# install.sh (tests/test_installer_python_gate.py keeps the two equal), current folder
-# dropped from sys.path before the import for the same reason.
+# install.sh (tests/test_installer_python_gate.py keeps the two equal), which says why the
+# current folder is kept off sys.path.
 python_unpacks_safely() {
-    "$1" -c 'import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]; import tarfile; sys.exit(0 if hasattr(tarfile, "data_filter") else 1)' 2>/dev/null
+    local py
+    py=$(command -v "$1") || return 1
+    case "$py" in /*) ;; *) py="$PWD/$py" ;; esac
+    (cd / && "$py" -c 'import sys, tarfile; sys.exit(0 if hasattr(tarfile, "data_filter") else 1)') 2>/dev/null
 }
 
 # The venv's interpreter as one line for the messages below, by the reason it is replaced.

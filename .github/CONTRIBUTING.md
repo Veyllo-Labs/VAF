@@ -147,13 +147,19 @@ the code or cap the range (in `requirements*.txt`, `pyproject.toml` and
 `docs/legal/THIRD_PARTY.md` alike), and refresh the lock as above. Every local gate installs
 the lock too, so a test that depends on how the LOCKED release of a library behaves (rather
 than on what the range allows) is visible only in that daily run. To reproduce it locally,
-install the newer release into a folder of its own and put that folder first on `PYTHONPATH`,
-so it shadows the locked release for that one run (`--no-deps` keeps every other package at
-its locked version; filelock and one of its tests as the example):
+install the release the red job's summary names into a folder of its own and put that folder
+first on `PYTHONPATH`, so it shadows the locked release for that one run (`--no-deps` keeps
+every other package at its locked version). Use a venv of the red job's Python: each job of
+the daily run resolves its own versions, and a newer release may not install on an older
+Python (filelock 4.3.2 needs 3.11). Start from a fresh folder every time, because
+`pip install --target` does not replace a package already in it, so an older copy left
+there would be the one tested; delete the folder afterwards:
 
 ```bash
-venv/bin/python -m pip install --no-deps --target ../newest filelock==4.3.2
-PYTHONPATH=../newest venv/bin/python -m pytest -q tests/test_llama_server_pin.py
+rm -rf ../newest
+venv/bin/python -m pip install --no-deps --target ../newest <package>==<version>
+PYTHONPATH=../newest venv/bin/python -m pytest -q <the red test files>
+rm -rf ../newest
 ```
 
 Running the whole suite against the newest set locally would need a second venv (about

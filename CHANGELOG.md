@@ -15,9 +15,6 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Added
 
-- `vaf.read_workbook` and `vaf.workbook_text` take `calculate="on"` (or `"cached"`):
-  formulas without a saved value are calculated for the read, cached per file revision
-  and account, and `WorkbookModel.calculation` says what happened.
 - **Excel workbooks as a framework primitive**: `vaf.read_workbook(path, locale=...)`
   returns a workbook's sheets with values, formulas, the text Excel shows (number formats
   such as `1,798.25 €`, dates, percentages), fonts, fills, borders, column widths, merged
@@ -26,6 +23,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   the language you pass as `locale=` (`1.798,25 €` in German) for VAF's seven interface
   languages, and in English without it; a locale named in the format itself wins. A
   workbook that cannot be opened says why with a stable `reason` code.
+- **Workbook reads can calculate formulas**: `vaf.read_workbook` and `vaf.workbook_text`
+  take `calculate="on"` (or `"cached"`): formulas without a saved value are calculated
+  for the read, cached per file revision and account, and `WorkbookModel.calculation`
+  says what happened.
 - **Excel viewer**: workbooks open in an Excel-like viewer next to the chat, with fills,
   bold and italic text, number formats such as `1,798.25 €` (in your interface language:
   `1.798,25 €` in German), column widths, merged cells, frozen header rows, row and column
@@ -86,8 +87,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   creates a copy in the chat that you can download, and the attachment stays as it was.
 - **A Word preview without the document service is safer**: when the document service is
   down, a DOCX preview converts with a contained LibreOffice that never uses your own
-  LibreOffice settings; a document too large or too slow for it shows in the simpler
-  layout instead.
+  LibreOffice settings and is ended, with every process it started, when the preview is
+  done; a document too large or too slow for it shows in the simpler layout instead.
 
 ### Changed
 
@@ -116,17 +117,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   archives safely, so the install always failed there. The installer now sets up
   Python 3.12 for VAF on such a machine, and an existing install says to run the
   installer again.
-- **On macOS, the memory limit for Excel files is now checked on a timer it asks the
-  system not to delay**: the check ran about every 120 ms instead of every 20 ms when the
-  system delayed its timer, so a file that explodes could pass the limit by more before it
-  was stopped.
-- **No LibreOffice process is left behind on macOS**: with Python 3.12, the
-  installer's default on macOS, a LibreOffice process left behind after a document
-  preview or a recalculation is now ended, as on Linux.
-- **Less memory when opening an Excel file**: opening an Excel file, recalculating one and
-  previewing a Word document each set aside memory for the largest allowed file (100 MB)
-  before reading it. The read now takes only what the file holds. On the Windows test
-  machine the server used 60 to 99 MB more per open, which this most likely explains.
+- **Less memory when opening a Word or PowerPoint file**: opening or reading one set aside
+  memory for the largest allowed file (100 MB) before reading it. It now takes only what
+  the file holds. This matters most on Windows, which counts memory set aside against VAF
+  even when it is never used.
 - **Excel amounts calculated by a formula show in the viewer and to the agent**: a
   workbook saved by a program that does not calculate (a script, another tool) showed its
   formula cells empty. VAF now calculates them with LibreOffice when the workbook is opened

@@ -38,14 +38,14 @@ export const CHANGELOG: ChangelogEntry[] = [
         kind: 'new',
         items: [
           'Excel workbooks open in an Excel-like viewer next to the chat, with formats, frozen rows, sheet tabs and a formula bar. Numbers and dates show in your language.',
-          'Edit a workbook cell by cell: open it from its chat chip and choose Edit. Saving keeps every format and formula and calculates the formulas again.',
-          'The agent creates and changes Excel workbooks in the chat, with values, formulas and formats, and the totals show in the viewer and the downloaded file.',
+          'Edit a workbook cell by cell: open it from its chat chip and choose Edit. Saving keeps every format and formula. With LibreOffice (it comes with VAF\'s Docker services) the formulas are calculated again, except in very large workbooks.',
+          'The agent creates and changes Excel workbooks in the chat, with values, formulas and formats. With LibreOffice the totals show in the viewer and the downloaded file.',
         ],
       },
       {
         kind: 'improved',
         items: [
-          'The agent reads every visible sheet of a workbook as Excel shows it, with formats and formulas, and pages through large sheets.',
+          'The agent reads a workbook as Excel shows it, up to 20 sheets at once, with formats and formulas, and pages through large sheets. Of a very large workbook it reads the values only.',
           'Excel files are opened by a separate program with a memory and time limit, so a file that is too large is refused and VAF keeps running.',
         ],
       },
@@ -54,7 +54,8 @@ export const CHANGELOG: ChangelogEntry[] = [
         items: [
           'The local engine and Piper install on Debian 12, Raspberry Pi OS and a Mac with python.org\'s Python 3.10: the installer sets up Python 3.12 for VAF there.',
           'When the agent opens a document, unsaved text in the code viewer is no longer lost.',
-          'The development tools of the web interface use cross-spawn 7.1.2 for a security advisory that did not reach a running VAF.',
+          'Asked for an Excel file, the agent no longer saves plain text under an .xlsx name; it creates a real workbook.',
+          'A security advisory in a tool used only to build VAF\'s web interface is fixed; a running VAF was never affected.',
         ],
       },
     ],

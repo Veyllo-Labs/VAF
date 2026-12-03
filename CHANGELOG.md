@@ -24,9 +24,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   languages, and in English without it; a locale named in the format itself wins. A
   workbook that cannot be opened says why with a stable `reason` code.
 - **Workbook reads can calculate formulas**: `vaf.read_workbook` and `vaf.workbook_text`
-  take `calculate="on"` (or `"cached"`): formulas without a saved value are calculated
-  for the read, cached per file revision and account, and `WorkbookModel.calculation`
-  says what happened.
+  take `calculate="on"`: formulas without a saved value are calculated for the read when
+  LibreOffice is available and `workbook_recalc` is not `off`, kept in memory per file
+  revision and account, never written to the file. `calculate="cached"` uses such a
+  calculation without starting one. `WorkbookModel.calculation` (in the text, a line of
+  it) says what happened or why not: `calculated`, `pending`, `failed`, `unavailable` or
+  `off`, with a reason code; in every state but `calculated` the file's own values stay.
 - **Excel viewer**: workbooks open in an Excel-like viewer next to the chat, with fills,
   bold and italic text, number formats such as `1,798.25 €` (in your interface language:
   `1.798,25 €` in German), column widths, merged cells, frozen header rows, row and column

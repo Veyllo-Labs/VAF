@@ -75,6 +75,12 @@ class DownloadIntegrityError(RuntimeError):
     """The downloaded bytes do not hash to the digest that was pinned for them."""
 
 
+class NoDataFilterError(RuntimeError):
+    """This Python's tarfile has no data filter, so a tar archive is not unpacked at all.
+    The text names the running Python and what to do, so a caller can show it as the
+    headline rather than as a detail."""
+
+
 def _pinned_size(size) -> int:
     """The pinned size as a positive int, or ValueError: without it the download would have
     no cap, and a missing or zero size is a broken pin, not a reason to download anyway."""
@@ -446,8 +452,8 @@ def extract_archive(archive_path: str, into: str, *, program: str, what: str = "
     Tarballs go through tarfile's "data" filter, which refuses an absolute link and one
     that climbs out of `into`. A Python without that filter (3.10 before 3.10.12, 3.11
     before 3.11.4; Debian 12 ships 3.11.2 without it) gets no unfiltered fallback: the
-    install fails instead, and the message names the installer, which sets up Python 3.12
-    for VAF where the one it found lacks the filter. The filter judges a link where it
+    install fails instead with NoDataFilterError, whose message names the installer, which
+    sets up Python 3.12 for VAF where the one it found lacks the filter. The filter judges a link where it
     is unpacked, though, and the lift then moves build/bin/ two levels up without
     rewriting links, so `build/bin/d -> ../x` passes the filter and points out of the
     folder afterwards. Every link is therefore checked again after the lift, on its
@@ -473,11 +479,11 @@ def extract_archive(archive_path: str, into: str, *, program: str, what: str = "
             try:
                 tar_ref.extractall(into, filter="data")
             except TypeError as e:     # a Python without the filter argument
-                raise RuntimeError(
-                    f"Python {platform.python_version()} cannot unpack the {what} safely: its "
-                    "tarfile has no data filter (added in 3.10.12, 3.11.4 and 3.12). Run the "
-                    "installer again; it sets up Python 3.12 for VAF. Or use Python 3.12 or "
-                    "newer.") from e
+                raise NoDataFilterError(
+                    f"Python {platform.python_version()} cannot safely unpack the {what} "
+                    "archive: its tarfile has no data filter (added in 3.10.12, 3.11.4 and "
+                    "3.12). Run the installer again; it sets up Python 3.12 for VAF. Or use "
+                    "Python 3.12 or newer.") from e
             except OSError as e:
                 # The filter resolves link targets strictly on newer Pythons: a target that
                 # runs through a regular file raises NotADirectoryError there. Refused as

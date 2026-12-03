@@ -1029,8 +1029,10 @@ def test_too_many_links_are_refused_before_unpacking(speech, monkeypatch, tmp_pa
 
 def test_no_data_filter_no_unpack(speech, monkeypatch, tmp_path):
     """A Python without tarfile's data filter gets an error, not an unfiltered unpack, and
-    the details name the running Python and the installer as the way out. MUTATION: fall back
-    to extractall without the filter and Piper installs; drop the remedy - red."""
+    the headline itself (not only the dim details line) names the running Python and the
+    installer as the way out. MUTATION: fall back to extractall without the filter and Piper
+    installs; drop the remedy - red; drop download_problem's NoDataFilterError branch - red
+    (the headline is the bare "could not be installed")."""
     program = b"pinned piper"
     archive = _piper_archive(speech, program)
     _write_pin(monkeypatch, tmp_path, archive=archive, program=program)
@@ -1046,8 +1048,9 @@ def test_no_data_filter_no_unpack(speech, monkeypatch, tmp_path):
     _get_by_url(monkeypatch, {ASSET: archive})
     assert speech._check_piper() is False
     assert _bin_snapshot(speech.bin_dir.parent) == before
-    assert any("data filter" in e and f"Python {platform.python_version()} " in e
-               and "Run the installer again" in e for e in speech.said["event"]), speech.said["event"]
+    assert any(e.startswith("Piper could not be installed. ") and "data filter" in e
+               and f"Python {platform.python_version()} cannot safely unpack the Piper archive" in e
+               and "Run the installer again" in e for e in speech.said["error"]), speech.said["error"]
 
 
 def test_a_pinned_program_downloads_nothing(speech, monkeypatch, tmp_path):

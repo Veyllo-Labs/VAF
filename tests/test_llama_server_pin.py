@@ -690,7 +690,8 @@ def test_extraction_without_the_data_filter_is_refused(linux_install, monkeypatc
     _fake_get(monkeypatch, payload)
     assert m.ensure_server_exists() is False
     assert not Path(m.bin_dir).exists() and not Path(m.bin_dir + ".staging").exists(), "nothing is installed"
-    assert any("data filter" in e and "3.11.4" in e and f"Python {platform.python_version()} " in e
+    assert any("data filter" in e and "3.11.4" in e
+               and f"Python {platform.python_version()} cannot safely unpack the backend archive" in e
                and "Run the installer again" in e and "Python 3.12 or newer" in e for e in errors), errors
 
 

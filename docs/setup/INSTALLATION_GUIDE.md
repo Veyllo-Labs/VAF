@@ -108,6 +108,7 @@ Then start VAF - two ways:
 - **`vaf: command not found`** - open a new terminal (the installer adds `vaf` to your shell's startup file, and a fresh terminal loads it). Or run `./run_vaf.sh` from inside the VAF folder.
 - **Tray icon doesn't appear** - non-fatal (the window and web UI still work). Install the WebKitGTK typelib if you want it: `gir1.2-webkit2-4.1` on Ubuntu 24.04 (the `-4.0` variant on 22.04).
 - **You ran `./install.sh` with `sudo` by mistake** - fix ownership with `sudo chown -R $USER:$USER ~/VAF ~/.vaf` and re-run `./install.sh` as your normal user.
+- **"Python 3.11.2 cannot safely unpack the backend archive"** (or "the Piper archive") - VAF was installed with a Python too old to unpack the local AI engine safely (Debian 12 and Raspberry Pi OS ship 3.11.2). Run `./install.sh` again: it rebuilds VAF's environment on Python 3.12.
 
 ---
 
@@ -164,6 +165,7 @@ Start VAF - two ways:
 - **You ran it with `sudo`** - don't; run `./install.sh` as your normal user (re-run without sudo to fix).
 - **`vaf: command not found`** - run `source ~/.zshrc` or reopen Terminal; or run `./run_vaf.sh` from the folder.
 - **"Container engine not ready" / Docker features unavailable** - Colima's VM may still be starting. Run `colima start` (or open Docker Desktop), then `vaf start` again. Check with `docker ps`.
+- **"Python 3.10.11 cannot safely unpack the backend archive"** (or "the Piper archive") - VAF was installed with python.org's Python 3.10, too old to unpack the local AI engine safely. Run `./install.sh` again: it rebuilds VAF's environment on Python 3.12.
 - **Microphone / voice doesn't work in the desktop window** - a known limitation of the desktop window. Allow the app under System Settings -> Privacy & Security -> Microphone, or open `http://localhost:3000` in a normal browser.
 
 ---

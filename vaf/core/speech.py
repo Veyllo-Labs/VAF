@@ -36,9 +36,12 @@ def download_problem(subject: str, object_: str, error: Exception, then: str = "
     Piper is unchanged."). The report link always ends the line, so nothing runs into it.
     The raw error is for a dim detail line, not this one."""
     import requests
-    from vaf.core.verified_download import DownloadIntegrityError
+    from vaf.core.verified_download import DownloadIntegrityError, NoDataFilterError
 
     after = f" {then}" if then else ""
+    if isinstance(error, NoDataFilterError):
+        # The cause and the way out are the person's next step, not a detail.
+        return f"{subject} could not be installed. {error}{after}"
     if isinstance(error, DownloadIntegrityError):
         return (f"The download of {object_} did not match its expected checksum, so it was not used.{after} "
                 f"If this keeps happening, report it at {REPORT_URL}")

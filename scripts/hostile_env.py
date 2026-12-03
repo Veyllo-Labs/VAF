@@ -77,8 +77,11 @@ locally, in the time the suite already takes:
                   empty diff against the job's list), 42 after two more install
                   tests landed; marked with tests/platform_gaps.py's
                   NEEDS_TAR_DATA_FILTER they skip, and the two refusal tests
-                  still pass. Named boundary: only tarfile is aged, not
-                  shutil.unpack_archive, which VAF does not call.
+                  still pass. Named boundary: only tarfile is aged, and
+                  shutil.unpack_archive of a tar archive breaks under this axis
+                  (TypeError), where 3.10.11's unpacks: 3.12's shutil always
+                  hands extractall a filter keyword. VAF does not call it, so a
+                  test that does is red here only.
   FOREIGN OS      platform.system() reports Darwin and platform.machine() arm64,
                   on a Linux host only; a real macOS or Windows host has nothing
                   to add here. Code that detects its host reads these two, and a

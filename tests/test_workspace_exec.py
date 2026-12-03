@@ -58,7 +58,7 @@ def test_docker_is_always_refused(tmp_path, monkeypatch):
     assert _invokes_docker("docker build .")
     assert _invokes_docker("cd x && docker run --privileged -v /:/h alpine ls")
     assert not _invokes_docker("ls docker-compose.yml")  # substring, not an invocation
-    namespace_lane_on(monkeypatch)
+    namespace_lane_on(monkeypatch, starts=False)      # refused before the lane starts anything
     ran = {"x": False}
     monkeypatch.setattr(wx, "_run", lambda *a, **k: ran.__setitem__("x", True) or (0, "", ""))
     for cmd in (

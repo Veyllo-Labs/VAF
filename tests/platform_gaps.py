@@ -35,14 +35,16 @@ NEEDS_TAR_DATA_FILTER = pytest.mark.skipif(
            "the refusal tests pin that refusal")
 
 
-def namespace_lane_on(monkeypatch, *, shell=True, git=False):
+def namespace_lane_on(monkeypatch, *, shell=True, git=False, starts=True):
     """Make the Linux-only namespace lane available on any host: ``shell`` for the coder's
     jailed shell (workspace_exec._bwrap_available), ``git`` for the git runner
     (folder_mount.namespace_available). The ONE place a test turns the lane on, so the skip
     below cannot be forgotten: folder_mount.run_guarded calls os.set_blocking, which Windows
     has only from Python 3.12, and in the product its only entry is namespace_available(),
-    which is false off Linux."""
-    if not hasattr(os, "set_blocking"):
+    which is false off Linux. ``starts=False`` is for a test that asserts the lane refuses
+    before anything starts: it never reaches run_guarded, so it runs on every Python (and
+    goes red there, not silently, if it ever does reach it)."""
+    if starts and not hasattr(os, "set_blocking"):
         pytest.skip("os.set_blocking is missing (Windows before Python 3.12): "
                     "folder_mount.run_guarded needs it, and its lane runs on Linux only")
     if shell:

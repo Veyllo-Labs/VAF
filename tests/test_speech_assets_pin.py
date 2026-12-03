@@ -1032,7 +1032,8 @@ def test_no_data_filter_no_unpack(speech, monkeypatch, tmp_path):
     the headline itself (not only the dim details line) names the running Python and the
     installer as the way out. MUTATION: fall back to extractall without the filter and Piper
     installs; drop the remedy - red; drop download_problem's NoDataFilterError branch - red
-    (the headline is the bare "could not be installed")."""
+    (the headline is the bare "could not be installed"); print the details line for it too -
+    red (it would repeat the headline)."""
     program = b"pinned piper"
     archive = _piper_archive(speech, program)
     _write_pin(monkeypatch, tmp_path, archive=archive, program=program)
@@ -1051,6 +1052,7 @@ def test_no_data_filter_no_unpack(speech, monkeypatch, tmp_path):
     assert any(e.startswith("Piper could not be installed. ") and "data filter" in e
                and f"Python {platform.python_version()} cannot safely unpack the Piper archive" in e
                and "Run the installer again" in e for e in speech.said["error"]), speech.said["error"]
+    assert not any("data filter" in e for e in speech.said["event"]), speech.said["event"]
 
 
 def test_a_pinned_program_downloads_nothing(speech, monkeypatch, tmp_path):

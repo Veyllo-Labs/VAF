@@ -553,7 +553,9 @@ class SpeechManager:
                 verified_download.remove_quietly(staging)
                 UI.error(download_problem("Piper", "Piper", e,
                                           "Your current Piper is unchanged." if had_piper else ""))
-                UI.event("System", f"Details: {e}", style="dim")
+                if not isinstance(e, verified_download.NoDataFilterError):
+                    # That headline already carries the whole text; a details line would repeat it.
+                    UI.event("System", f"Details: {e}", style="dim")
                 return False
             try:
                 verified_download.remove_tree_or_link(str(previous))

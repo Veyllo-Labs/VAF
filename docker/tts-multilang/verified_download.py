@@ -453,10 +453,10 @@ def extract_archive(archive_path: str, into: str, *, program: str, what: str = "
     that climbs out of `into`. A Python without that filter (3.10 before 3.10.12, 3.11
     before 3.11.4; Debian 12 ships 3.11.2 without it) gets no unfiltered fallback: the
     install fails instead with NoDataFilterError, whose message names the installer, which
-    sets up Python 3.12 for VAF where the one it found lacks the filter. The filter judges a link where it
-    is unpacked, though, and the lift then moves build/bin/ two levels up without
-    rewriting links, so `build/bin/d -> ../x` passes the filter and points out of the
-    folder afterwards. Every link is therefore checked again after the lift, on its
+    sets up Python 3.12 for VAF where the one it found lacks the filter. The filter judges
+    a link where it is unpacked, though, and the lift then moves build/bin/ two levels up
+    without rewriting links, so `build/bin/d -> ../x` passes the filter and points out of
+    the folder afterwards. Every link is therefore checked again after the lift, on its
     path on disk (refuse_escaping_links): one whose target is absolute or climbs above
     the folder, that the kernel will not follow, or that resolves outside `into` fails
     the install. The relative library links of a release (libllama.so ->

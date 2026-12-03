@@ -46,6 +46,17 @@ python_version_supported() {
     return 0
 }
 
+# Returns 0 when interpreter "$1" has tarfile's data filter (3.10.12, 3.11.4, 3.12 and up).
+# VAF unpacks the local engine (llama.cpp) and Piper from tar.gz archives only through that
+# filter and refuses to on a Python without it, which an in-range version can still be:
+# Debian 12 and Raspberry Pi OS ship 3.11.2, python.org's last macOS installer of 3.10 is
+# 3.10.11. Asked of the interpreter itself, never read from a version number. install.ps1
+# needs no such check: every Windows asset is a zip (vaf/core/backend.py, vaf/core/speech.py),
+# and zipfile has no filter to lack.
+python_unpacks_safely() {
+    "$1" -c 'import sys, tarfile; sys.exit(0 if hasattr(tarfile, "data_filter") else 1)' 2>/dev/null
+}
+
 # The system packages of a Linux install, one line per install call: the line is that call's
 # argument list. "$1" is the package manager, "$2" the installation mode. A server leaves out
 # what only a desktop session uses: the PortAudio headers (the terminal microphone), the
@@ -418,20 +429,30 @@ USE_UV=false
 # e.g. pyaudio's portaudio.h on 3.14). An out-of-range find falls through to the uv path,
 # which provisions a supported interpreter. Comparison is integer major.minor, never float
 # ("3.9 >= 3.10" would be wrongly true as a float) - see python_version_supported().
+# An in-range Python whose tarfile has no data filter (python_unpacks_safely) is passed over
+# the same way: VAF would install, but never unpack the local engine or Piper.
 UNSUPPORTED_PYTHON=""
+UNSAFE_TAR_PYTHON=""
 for cmd in python3 python; do
     if command -v $cmd &> /dev/null; then
         version=$($cmd --version 2>&1 | grep -oE '[0-9]+\.[0-9]+' | head -1)
         if python_version_supported "$version"; then
-            PYTHON_CMD=$cmd
-            PYTHON_VERSION=$version
-            break
+            if python_unpacks_safely "$cmd"; then
+                PYTHON_CMD=$cmd
+                PYTHON_VERSION=$version
+                break
+            elif [ -z "$UNSAFE_TAR_PYTHON" ]; then
+                UNSAFE_TAR_PYTHON=$($cmd --version 2>&1 | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -1)
+            fi
         elif [ -n "$version" ] && [ -z "$UNSUPPORTED_PYTHON" ]; then
             UNSUPPORTED_PYTHON=$version
         fi
     fi
 done
-if [[ -n "$UNSUPPORTED_PYTHON" && -z "$PYTHON_CMD" ]]; then
+if [[ -n "$UNSAFE_TAR_PYTHON" && -z "$PYTHON_CMD" ]]; then
+    print_warning "Python $UNSAFE_TAR_PYTHON found, but its tarfile cannot unpack the local engine and Piper safely (no data filter before 3.10.12 and 3.11.4)."
+    print_info "Provisioning a supported Python via uv instead."
+elif [[ -n "$UNSUPPORTED_PYTHON" && -z "$PYTHON_CMD" ]]; then
     print_warning "Python $UNSUPPORTED_PYTHON found, but VAF supports $MIN_PYTHON_VERSION-$MAX_PYTHON_VERSION (the CI-tested range)."
     print_info "Out-of-range interpreters are not covered by CI or prebuilt wheels - provisioning a supported Python via uv instead."
 fi
@@ -451,6 +472,9 @@ elif [[ -n "$PYTHON_CMD" ]]; then
     print_success "Python $PYTHON_VERSION found ($PYTHON_CMD)"
 else
     print_error "No supported Python ($MIN_PYTHON_VERSION-$MAX_PYTHON_VERSION) found and uv could not be installed!"
+    if [[ -n "$UNSAFE_TAR_PYTHON" ]]; then
+        print_info "Python $UNSAFE_TAR_PYTHON is in range, but its tarfile has no data filter (added in 3.10.12, 3.11.4 and 3.12), so VAF could not unpack the local engine and Piper with it."
+    fi
     echo ""
     if [[ "$OS_TYPE" == "macos" ]]; then
         echo -e "  Install with: ${CYAN}brew install python@3.12${NC}  or  ${CYAN}curl -LsSf https://astral.sh/uv/install.sh | sh${NC}"
@@ -786,6 +810,9 @@ if [[ -d "venv/bin" ]]; then
         venv_version=$($venv_py --version 2>&1 | grep -oE '[0-9]+\.[0-9]+' | head -1)
         if [ -n "$venv_version" ] && ! python_version_supported "$venv_version"; then
             print_warning "Existing venv uses Python $venv_version (supported: $MIN_PYTHON_VERSION-$MAX_PYTHON_VERSION) - recreating it..."
+            rm -rf venv
+        elif [ -n "$venv_version" ] && ! python_unpacks_safely "$venv_py"; then
+            print_warning "Existing venv uses Python $venv_version, whose tarfile cannot unpack the local engine and Piper safely (no data filter) - recreating it..."
             rm -rf venv
         fi
     fi

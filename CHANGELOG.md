@@ -104,6 +104,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- **The local engine and Piper install on Debian 12, Raspberry Pi OS and a Mac with
+  python.org's Python 3.10**: their Python (3.11.2, or 3.10.11) cannot unpack those
+  archives safely, so the install always failed there. The installer now sets up
+  Python 3.12 for VAF on such a machine, and an existing install says to run the
+  installer again.
 - **On macOS, the memory limit for Excel files is now checked on a timer it asks the
   system not to delay**: the check ran about every 120 ms instead of every 20 ms when the
   system delayed its timer, so a file that explodes could pass the limit by more before it

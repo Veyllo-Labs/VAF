@@ -71,7 +71,7 @@ chmod +x install.sh && ./install.sh
 - **Do not use `sudo`.** The script calls `sudo` itself only for the parts that need it (system packages, installing/starting Docker, adding you to the `docker` group) and will prompt for your password - type it when asked.
 - **Keep the terminal open** until you see the green `[OK] INSTALLATION COMPLETE!` banner. Expect about 5-20 minutes.
 
-What it sets up for you: the distribution's Docker (with systemd + your user added to the `docker` group), Python (via `uv`), Node.js, the build/audio/desktop system packages (a server install leaves the audio and desktop ones out), a Python virtual environment, the web UI, a `vaf` command in your shell, and an application-menu entry.
+What it sets up for you: the distribution's Docker (with systemd + your user added to the `docker` group), Python (via `uv`, or an existing one that can unpack the local engine safely), Node.js, the build/audio/desktop system packages (a server install leaves the audio and desktop ones out), a Python virtual environment, the web UI, a `vaf` command in your shell, and an application-menu entry.
 
 ### 4. Choose Desktop or Server
 
@@ -147,7 +147,7 @@ chmod +x install.sh && ./install.sh
 - If **Homebrew** is missing, the installer offers to install it - press **Y**. If it then can't find `brew`, open a **new** Terminal window and run `./install.sh` again (Homebrew needs a fresh shell on PATH).
 - **Keep Terminal open** and the Mac awake until you see `INSTALLATION COMPLETE!`. Expect about 5-15 minutes.
 
-What it sets up for you: Homebrew (if missing), Python (via `uv` or an existing one), Node.js, a free container engine (Colima, or your Docker Desktop if you already have it), system libraries (portaudio, ffmpeg), a Python virtual environment, the web UI, a `vaf` command, and a **VAF.app** in your personal `~/Applications` folder.
+What it sets up for you: Homebrew (if missing), Python (via `uv`, or an existing one that can unpack the local engine safely), Node.js, a free container engine (Colima, or your Docker Desktop if you already have it), system libraries (portaudio, ffmpeg), a Python virtual environment, the web UI, a `vaf` command, and a **VAF.app** in your personal `~/Applications` folder.
 
 ### 4. Start VAF
 

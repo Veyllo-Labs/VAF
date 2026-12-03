@@ -12,7 +12,11 @@ duplicate the install steps.
   CI-tested range; newer interpreters are rejected because brand-new releases
   lack prebuilt wheels for key packages) and provisions one via
   [uv](https://docs.astral.sh/uv/) when the system Python is missing or outside
-  that range (no system Python needed). `PyGObject` is pinned to `<3.52` in the venv because 3.52+
+  that range (no system Python needed). It also passes over an in-range Python
+  whose `tarfile` has no data filter (3.10 before 3.10.12, 3.11 before 3.11.4;
+  Debian 12 and Raspberry Pi OS bookworm ship 3.11.2), because VAF unpacks the
+  local engine and Piper only through that filter, and provisions Python 3.12 via
+  uv instead; an existing `venv/` built on such a Python is recreated. `PyGObject` is pinned to `<3.52` in the venv because 3.52+
   needs `girepository-2.0`, which older distros (e.g. Ubuntu 24.04) do not ship.
 - **Desktop window / web-view backend.** The native window is **pywebview on the
   Qt / QtWebEngine (Chromium) backend** - it is a Qt window, **not** GTK.

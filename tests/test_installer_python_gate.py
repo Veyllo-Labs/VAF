@@ -18,11 +18,21 @@ These guards pin three things:
   4. pyaudio stays OUT of the core requirements.txt and the headless set it includes (it is
      the optional vaf[speech] extra); its no-wheel-for-new-Python source build is what broke
      the install in the first place.
+  5. An in-range Python whose tarfile has no data filter (3.10 before 3.10.12, 3.11 before
+     3.11.4: python.org's last macOS installer of 3.10, Debian 12's 3.11.2) is passed over
+     by install.sh and scripts/setup_mac.sh like an out-of-range one, since VAF never unpacks
+     the local engine or Piper with it. install.ps1 needs no such check, because every
+     Windows asset is a zip; that measurement is pinned here too.
 """
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -134,3 +144,147 @@ def test_pyaudio_stays_out_of_core_requirements():
             "pyaudio" in dep.lower()
             for dep in data["project"]["optional-dependencies"]["speech"]
         ), "pyaudio must live in the speech extra"
+
+
+# -- 5. the tarfile data filter --------------------------------------------------------------
+
+_needs_bash = pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None,
+                                 reason="runs installer shell functions with bash")
+
+# A sitecustomize that takes the filter away, as 3.10.11 and Debian 12's 3.11.2 lack it.
+_NO_FILTER = "import tarfile\nfor n in ('data_filter', 'tar_filter', 'fully_trusted_filter'):\n" \
+             "    if hasattr(tarfile, n):\n        delattr(tarfile, n)\n"
+
+
+def _clean_env(**extra) -> dict:
+    """The whole environment without PYTHONPATH (a surrounding run's sitecustomize, which may
+    age tarfile itself) and the scratch variables of a hostile run."""
+    env = {k: v for k, v in os.environ.items()
+           if k != "PYTHONPATH" and not k.startswith("VAF_HOSTILE_")}
+    env.update(extra)
+    return env
+
+
+def _interpreters(tmp_path) -> dict:
+    """{"plain": env, "no filter": env}: the environments that start this interpreter as it
+    is and with tarfile's data filter removed."""
+    aged = tmp_path / "aged"
+    aged.mkdir()
+    (aged / "sitecustomize.py").write_text(_NO_FILTER, encoding="utf-8")
+    return {"plain": _clean_env(), "no filter": _clean_env(PYTHONPATH=str(aged))}
+
+
+def _has_filter(env) -> bool:
+    """Whether this interpreter started with `env` has the filter: a 3.10.11 runner's own
+    Python has none, and the plain case then expects what that Python is."""
+    out = subprocess.run([sys.executable, "-c", "import tarfile; print(hasattr(tarfile, 'data_filter'))"],
+                         capture_output=True, text=True, timeout=60, env=env)
+    return out.stdout.strip() == "True"
+
+
+def _shell_function(path: Path, name: str) -> str:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    start = lines.index(f"{name}() {{")
+    return "\n".join(lines[start:lines.index("}", start) + 1])
+
+
+def _exit_code(script: str, env: dict) -> int:
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
+                          env=env).returncode
+
+
+@_needs_bash
+def test_install_sh_asks_the_interpreter_for_the_data_filter(tmp_path):
+    """MUTATION: make python_unpacks_safely `return 0` - red."""
+    script = (_shell_function(ROOT / "install.sh", "python_unpacks_safely")
+              + f'\npython_unpacks_safely "{sys.executable}"\n')
+    envs = _interpreters(tmp_path)
+    assert not _has_filter(envs["no filter"]), "the aged interpreter still has the filter"
+    for case, env in envs.items():
+        assert (_exit_code(script, env) == 0) is _has_filter(env), case
+
+
+@_needs_bash
+def test_install_sh_passes_an_in_range_python_without_the_filter_over_for_uv(tmp_path):
+    """The selection loop run as it is, with python3 and python on PATH as this interpreter:
+    with the filter it is taken; without it PYTHON_CMD stays empty (the uv path follows) and
+    the warning names the filter, with the phrase the uv fall-through test asks for.
+    MUTATION: drop the python_unpacks_safely call from the loop - red."""
+    src = (ROOT / "install.sh").read_text(encoding="utf-8")
+    start = src.index('UNSUPPORTED_PYTHON=""\n')
+    end = src.index("# Prefer uv:", start)
+    script = "\n".join([
+        'MIN_PYTHON_VERSION="3.10"', 'MAX_PYTHON_VERSION="3.13"',
+        "print_warning() { echo \"WARN $*\"; }", "print_info() { echo \"INFO $*\"; }",
+        _shell_function(ROOT / "install.sh", "python_version_supported"),
+        _shell_function(ROOT / "install.sh", "python_unpacks_safely"),
+        src[start:end], 'echo "PYTHON_CMD=$PYTHON_CMD"'])
+    for case, env in _interpreters(tmp_path).items():
+        bin_dir = tmp_path / case.replace(" ", "_")
+        bin_dir.mkdir()
+        for name in ("python3", "python"):
+            stub = bin_dir / name
+            stub.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+            stub.chmod(0o755)
+        env = dict(env, PATH=f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+        out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60,
+                             env=env).stdout
+        if _has_filter(env):
+            assert "PYTHON_CMD=python3" in out, (case, out)
+        else:
+            assert out.rstrip().endswith("PYTHON_CMD="), (case, out)
+            assert "no data filter" in out and "Provisioning a supported Python via uv" in out, out
+
+
+def test_install_sh_recreates_a_venv_without_the_filter():
+    """The existing-venv check asks the venv's own interpreter too. MUTATION: drop the call
+    from the venv check - red."""
+    src = (ROOT / "install.sh").read_text(encoding="utf-8")
+    start = src.index('if [[ -d "venv/bin" ]]; then\n    venv_py=')
+    block = src[start:src.index('if [[ -d "venv/bin" ]]; then\n    print_success', start)]
+    assert 'python_unpacks_safely "$venv_py"' in block
+    assert "recreating it" in block[block.index("python_unpacks_safely"):]
+
+
+@_needs_bash
+def test_setup_mac_takes_no_interpreter_without_the_filter(tmp_path):
+    """MUTATION: drop the tarfile clause from python_in_range - red."""
+    path = ROOT / "scripts" / "setup_mac.sh"
+    lo, hi = _sh_range(path)
+    script = (f'MIN_PYTHON_VERSION="{lo}"\nMAX_PYTHON_VERSION="{hi}"\n'
+              + _shell_function(path, "python_in_range") + f'\npython_in_range "{sys.executable}"\n')
+    envs = _interpreters(tmp_path)
+    assert not _has_filter(envs["no filter"]), "the aged interpreter still has the filter"
+    for case, env in envs.items():
+        assert (_exit_code(script, env) == 0) is _has_filter(env), case
+
+
+def _windows_archives_that_are_not_zip(names) -> list:
+    return sorted(n for n in names if "win" in n.lower() and not n.endswith(".zip"))
+
+
+def test_every_windows_archive_is_a_zip(monkeypatch):
+    """Why install.ps1 has no data filter check: Windows never unpacks a tar archive. Every
+    pinned llama.cpp asset for Windows and Piper's Windows asset end in .zip, and the
+    backend picks Windows assets by an "x64.zip" keyword. MUTATION: a `win-...tar.gz` name in
+    a copy of the pin fed to the check - red (the first assertion shows it)."""
+    assert _windows_archives_that_are_not_zip(["llama-b1-bin-win-cpu-x64.tar.gz",
+                                               "llama-b1-bin-win-cpu-x64.zip"]) == [
+        "llama-b1-bin-win-cpu-x64.tar.gz"]
+    llama = json.loads((ROOT / "vaf" / "core" / "llama_server_pin.json").read_text(encoding="utf-8"))
+    piper = json.loads((ROOT / "vaf" / "core" / "speech_assets_pin.json").read_text(encoding="utf-8"))
+    assert [n for n in llama["assets"] if "win" in n], "no Windows asset is pinned any more"
+    assert _windows_archives_that_are_not_zip(llama["assets"]) == []
+    assert _windows_archives_that_are_not_zip(piper["piper"]["assets"]) == []
+    import platform
+
+    from vaf.core.speech import SpeechManager
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setattr(platform, "machine", lambda: "AMD64")
+    asset = SpeechManager._piper_asset_name(None)
+    assert asset == "piper_windows_amd64.zip" and asset in piper["piper"]["assets"]
+    backend_src = (ROOT / "vaf" / "core" / "backend.py").read_text(encoding="utf-8")
+    windows = backend_src[backend_src.index('if self.system == "Windows":'):
+                          backend_src.index('elif self.system == "Darwin":')]
+    picks = re.findall(r"pick\(\[([^\]]*)\]", windows)
+    assert picks and all('x64.zip"' in p for p in picks), picks

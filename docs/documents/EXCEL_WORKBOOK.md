@@ -195,9 +195,14 @@ reports its own out-of-memory as an `XMLSyntaxError` of code 2 ("unknown error")
 the three is the memory refusal; so is, under the data limit, a `SystemError` "error return
 without exception set", which is how a C extension reports an allocation it could not make
 (5 of 24 deeply nested loads in `edit` ended that way); every other failure keeps the
-pre-filter's words. A worker ended by the job's CPU time on Windows is reported as "the
-reader stopped", not as the time refusal: its exit status is not documented as telling
-that end apart, and it is not guessed.
+pre-filter's words. A worker ended by the job's CPU time on Windows is the time refusal.
+Windows documents no exit status for that end (and behind a venv's launcher the status is
+the launcher's), and the completion-port message for it is documented as not guaranteed,
+so the server asks the job's accounting instead: `TotalTerminatedProcesses`, the processes
+the job's limits ended (`win_job.limit_terminations`). The time is the only limit of this
+job that ends a process (past the memory limit a commit fails instead), and the server's
+own ends (memory, protocol, closed, its own kill) are decided first and never read off the
+job.
 
 The cap (`workbook_worker_memory_mb`, 1,024 MB) is memory a load may add above the worker's
 ready state, the package bytes included. The pre-filter's own ceilings, measured with
@@ -208,6 +213,12 @@ the cap catches what beats it. The timeout (`workbook_worker_timeout_s`, 60 s) b
 request: a load, a model, or one batch of rows. The largest honest request measured took
 7.35 s at the lowest priority. A stream worker has four times the timeout of CPU in all (a
 whole sheet at the stream cap is about 31 s of CPU, served over many requests).
+Both CPU limits, `RLIMIT_CPU` and the job's per-process time, count the worker's whole
+life, its start included: 0.38 to 0.44 s of user time at ready, measured on Linux, under
+1 % of the default 60 s. So at a short timeout the CPU end can come before the deadline;
+either end is the time refusal. Excluding the start from the budget is not built (a named
+boundary): the job checks its limit periodically and the watch samples every 20 ms, so the
+two clocks would still race at the margin, and POSIX counts the start alike.
 
 | Refusal (`too_large`) | When |
 |---|---|

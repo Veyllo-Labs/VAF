@@ -45,6 +45,8 @@ REPO = Path(__file__).resolve().parent.parent
 _POSIX = os.name == "posix"
 _LINUX = sys.platform.startswith("linux")
 _MEMORY_TEXT = re.compile(r"too large to open here \(it needs more than [\d,]+ MB of memory\)")
+_TIME_TEXT = "too large to open here (it takes longer than 1 s to read)"
+_STOPPED_TEXT = "too large to open here (the reader stopped while opening it)"
 
 
 @pytest.fixture(autouse=True)
@@ -373,6 +375,23 @@ def test_a_slow_load_is_cut_at_the_timeout(monkeypatch, bombs, mode):
     assert isinstance(out.get("error"), OfficeFileUnreadable), out
     assert str(out["error"]) == "too large to open here (it takes longer than 1 s to read)"
     assert out["seconds"] < 3.0
+    _gone(workers.started[0])
+    assert _running() == 0
+
+
+@pytest.mark.parametrize("mode", ["read", "edit_op"])
+def test_the_cpu_limit_alone_gives_the_time_refusal(monkeypatch, bombs, mode):
+    """With this process's deadline switched off, a slow load at a 1 s timeout is ended by
+    the worker's CPU limit alone, and that end is the time refusal too: on Linux and macOS
+    RLIMIT_CPU (SIGXCPU), on Windows the job's per-process time, told apart by the job's
+    accounting. MUTATION: _cpu_signal answers False - red on Linux; drop the job branch from
+    _ended - red on the Windows runner."""
+    monkeypatch.setenv("VAF_WORKBOOK_WORKER_TIMEOUT_S", "1")
+    monkeypatch.setattr(workbook_pool._Worker, "_deadline_passed", lambda self: False)
+    workers = _Workers(monkeypatch)
+    out = _in_time(lambda: _open(bombs["honest"], mode), 10)
+    assert isinstance(out.get("error"), OfficeFileUnreadable), out
+    assert str(out["error"]) == _TIME_TEXT
     _gone(workers.started[0])
     assert _running() == 0
 
@@ -1669,10 +1688,12 @@ class _Kernel32:
             recorded = []
             for arg in args:
                 obj = getattr(arg, "_obj", None)
-                if isinstance(obj, ctypes.Structure):
+                if isinstance(obj, ctypes.Structure) and hasattr(obj, "BasicLimitInformation"):
                     recorded.append((ctypes.sizeof(obj), obj.BasicLimitInformation.LimitFlags,
                                      obj.ProcessMemoryLimit,
                                      obj.BasicLimitInformation.PerProcessUserTimeLimit))
+                elif isinstance(obj, ctypes.Structure):
+                    recorded.append((type(obj).__name__, ctypes.sizeof(obj)))
                 else:
                     recorded.append(arg)
             self.log.append((name, tuple(recorded)))
@@ -2039,9 +2060,10 @@ class _EndedProc:
         return self.returncode
 
 
-def _ended_worker(code, *, stream_open=False, answered_ago=None, timeout_s=60):
+def _ended_worker(code, *, stream_open=False, answered_ago=None, timeout_s=60, job=None):
     worker = workbook_pool._Worker.__new__(workbook_pool._Worker)
     worker.proc = _EndedProc(code)
+    worker.job = job
     worker.killed = None
     worker.memory_mb = 64
     worker.timeout_s = timeout_s
@@ -2067,6 +2089,78 @@ def test_exit_3_is_closed_only_for_an_idle_stream(stream_open, answered_ago, clo
     else:
         assert isinstance(error, OfficeFileUnreadable)
         assert str(error) == "too large to open here (the reader stopped while opening it)"
+
+
+class _JobAccounting:
+    """A kernel32 that answers the job's basic accounting query (class 1, its 48-byte
+    structure) with ``terminated`` in the counter of processes the limits ended, or fails it
+    (``answer`` 0); every query is recorded."""
+
+    def __init__(self, terminated, answer=1):
+        self.terminated = terminated
+        self.answer = answer
+        self.queries = []
+
+    def QueryInformationJobObject(self, job, klass, info, size, out):
+        import ctypes
+
+        from vaf.core import win_job
+        self.queries.append((job, klass, size))
+        structure = info._obj
+        if klass == 1 and size == 48 and ctypes.sizeof(structure) == 48 and isinstance(
+                structure, win_job.JOBOBJECT_BASIC_ACCOUNTING_INFORMATION):
+            structure.TotalTerminatedProcesses = self.terminated
+        return self.answer
+
+
+@pytest.mark.parametrize("code", [1, 1816, 0xC0000005])
+@pytest.mark.parametrize("terminated, answer, job, text", [
+    (1, 1, 77, _TIME_TEXT),          # the job's time limit ended the worker
+    (2, 1, 77, _TIME_TEXT),
+    (0, 1, 77, _STOPPED_TEXT),       # a limit ended nothing: a crash, an outside kill
+    (1, 0, 77, _STOPPED_TEXT),       # the job could not be asked
+    (1, 1, None, _STOPPED_TEXT),     # no job (POSIX, or the job branch off)
+])
+def test_a_job_time_end_is_the_time_refusal(monkeypatch, code, terminated, answer, job, text):
+    """Windows: the job's per-process time ends a busy worker with no documented exit
+    status, so whatever the status, the job's count of processes its limits ended decides:
+    one or more is the time refusal, none is "the reader stopped". This is the local pin of
+    the Windows class (the CI red was a job end read as a stop), through the same kernel32
+    seam the real job uses. MUTATION: drop the job branch from _ended - red; ask class 9 -
+    red."""
+    from vaf.core import win_job
+    fake = _JobAccounting(terminated, answer)
+    monkeypatch.setattr(win_job, "_kernel32", lambda: fake)
+    error = _ended_worker(code, timeout_s=1, job=job)._ended()
+    assert isinstance(error, OfficeFileUnreadable) and error.reason == "too_large"
+    assert str(error) == text
+    assert fake.queries == ([] if job is None else [(77, 1, 48)])
+
+
+@pytest.mark.parametrize("killed", ["memory", "protocol", "closed", "stopped", "done"])
+def test_our_own_kill_reason_wins_over_the_job_counter(monkeypatch, killed):
+    """A worker this process ended itself is answered by that reason, even with a job that
+    counts a limit end, and the job is not asked at all: memory, protocol and closed are
+    decided before the time branch, and a kill of this process's that has no refusal of its
+    own ("stopped" when the worker did not exit after its pipe broke, "done" from end()) is
+    the stop, never read off the job. MUTATION: drop the ``killed is None`` condition - red
+    (the stopped and done rows are read as time and the query is recorded)."""
+    from vaf.core import win_job
+    fake = _JobAccounting(1)
+    monkeypatch.setattr(win_job, "_kernel32", lambda: fake)
+    worker = _ended_worker(1, timeout_s=1, job=77)
+    worker.killed = killed
+    error = worker._ended()
+    if killed == "memory":
+        assert isinstance(error, OfficeFileUnreadable)
+        assert _MEMORY_TEXT.fullmatch(str(error)), str(error)
+    elif killed == "protocol":
+        assert isinstance(error, workbook_pool.ReaderUnavailable)
+    elif killed == "closed":
+        assert isinstance(error, ValueError) and str(error) == "the streamed workbook was closed"
+    else:
+        assert isinstance(error, OfficeFileUnreadable) and str(error) == _STOPPED_TEXT
+    assert fake.queries == []
 
 
 def test_only_the_active_deadline_ends_a_worker():

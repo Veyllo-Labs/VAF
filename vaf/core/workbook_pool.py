@@ -60,6 +60,16 @@ The limits, per platform (`_guard`):
 | macOS | the watchdog here (``setrlimit`` on data is not enforced there) | ``RLIMIT_CPU``, the deadline here | the process group |
 | Windows | a job object (vaf/core/win_job.py): ``ProcessMemoryLimit`` at its private bytes at ready plus the cap, set before the bytes go out, kill-on-close, no error-report dialog | the job's per-process time, the deadline here | ``TerminateJobObject`` |
 
+Either CPU limit (``RLIMIT_CPU``, the job's per-process time) counts the worker's whole
+life, its start included (0.38 to 0.44 s of user time at ready, measured on Linux, under
+1 % of the default 60 s), so at a short timeout the CPU end can come before the deadline
+here; either end is the time refusal. Excluding the start is not built: the job checks its
+limit periodically and the watch samples every 20 ms, so the two clocks would still race,
+and POSIX counts the start alike. A worker the job ended for its time is told apart by the
+job's accounting (`win_job.limit_terminations`): Windows documents no exit status for that
+end, and the time is the only limit of this job that ends a process (past the memory limit
+a commit fails instead).
+
 The watchdog runs on every platform: it reads the worker's resident size every 20 ms and
 ends it past its size at ready plus the cap (measured overshoot at 3 GB/s: 9 to 61 MB). On
 Linux and Windows it is the backstop, on macOS the guard. Its poll waits on a timer the
@@ -719,7 +729,7 @@ class _Worker:
             return ReaderUnavailable(_OUT_OF_PROTOCOL)
         if self.killed == "closed" or (code == IDLE_EXIT and self._idled_out()):
             return ValueError(_CLOSED)
-        if self.killed == "time" or _cpu_signal(code):
+        if self.killed == "time" or _cpu_signal(code) or self._job_time_ended():
             self._note("time")
             return OfficeFileUnreadable(
                 f"too large to open here (it takes longer than {_seconds(self.timeout_s)} s "
@@ -727,6 +737,21 @@ class _Worker:
         self._note("stopped")
         return OfficeFileUnreadable("too large to open here (the reader stopped while "
                                     "opening it)", "too_large")
+
+    def _job_time_ended(self) -> bool:
+        """Whether the job ended the worker for its CPU time: asked only when this process
+        did not end it itself. The job's per-process time is the only limit of this job that
+        terminates a process (past the memory limit a commit fails instead), and the job's
+        count of processes its limits ended is what Windows documents for that end; the exit
+        status is not, and behind a venv launcher it is the launcher's anyway."""
+        if self.job is None or self.killed is not None:
+            return False
+        try:
+            from vaf.core import win_job
+            ended = win_job.limit_terminations(self.job)
+        except Exception:
+            return False
+        return type(ended) is int and ended > 0
 
     def _idled_out(self) -> bool:
         """Whether the worker can have ended itself as idle: a stream worker that answered

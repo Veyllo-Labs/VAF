@@ -24,26 +24,34 @@ They share this module instead of three hand-written copies of the structures.
   (``PROCESS_SET_QUOTA | PROCESS_TERMINATE``).
 - `contains_pid(job, pid)`: whether the process ``pid`` is in the job (``IsProcessInJob``);
   False when it cannot be asked.
+- `limit_terminations(job)`: the processes the job's limits ended
+  (``TotalTerminatedProcesses`` of the basic accounting information, one
+  ``QueryInformationJobObject``), or None when it cannot be asked. A process ended by a
+  per-process limit has no documented exit status of its own; this counter is what Windows
+  documents for that end.
 - `terminate(job, exit_code)` ends every process of the job; `close(job)` closes the handle.
 
 Every call goes through `_kernel32()`, which the tests replace with a recording fake, so the
 structure sizes, the flags and the order of calls are pinned on every platform. The
 structures are laid out as the Windows SDK declares them: on 64-bit the basic limit
-information is 64 bytes, the I/O counters 48 and the extended limit information 144.
+information is 64 bytes, the I/O counters 48 and the extended limit information 144; the
+basic accounting information is 48 bytes on 32-bit and 64-bit alike (no pointer-sized field).
 """
 from __future__ import annotations
 
 import ctypes
 from typing import Optional
 
-__all__ = ["JOBOBJECT_BASIC_LIMIT_INFORMATION", "JOBOBJECT_EXTENDED_LIMIT_INFORMATION",
-           "IO_COUNTERS", "assign", "assign_pid", "close", "contains_pid", "create_job",
-           "set_limits", "terminate"]
+__all__ = ["JOBOBJECT_BASIC_ACCOUNTING_INFORMATION", "JOBOBJECT_BASIC_LIMIT_INFORMATION",
+           "JOBOBJECT_EXTENDED_LIMIT_INFORMATION", "IO_COUNTERS", "assign", "assign_pid",
+           "close", "contains_pid", "create_job", "limit_terminations", "set_limits",
+           "terminate"]
 
 JOB_OBJECT_LIMIT_PROCESS_TIME = 0x0002
 JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x0100
 JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION = 0x0400
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_CLASS = 1
 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
 PROCESS_TERMINATE = 0x0001
 PROCESS_SET_QUOTA = 0x0100
@@ -85,6 +93,19 @@ class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
         ("JobMemoryLimit", ctypes.c_size_t),
         ("PeakProcessMemoryUsed", ctypes.c_size_t),
         ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
+
+class JOBOBJECT_BASIC_ACCOUNTING_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("TotalUserTime", ctypes.c_int64),
+        ("TotalKernelTime", ctypes.c_int64),
+        ("ThisPeriodTotalUserTime", ctypes.c_int64),
+        ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+        ("TotalPageFaultCount", ctypes.c_uint32),
+        ("TotalProcesses", ctypes.c_uint32),
+        ("ActiveProcesses", ctypes.c_uint32),
+        ("TotalTerminatedProcesses", ctypes.c_uint32),
     ]
 
 
@@ -165,6 +186,19 @@ def contains_pid(job, pid: int) -> bool:
         return bool(inside.value)
     finally:
         kernel32.CloseHandle(handle)
+
+
+def limit_terminations(job) -> Optional[int]:
+    """How many processes of the job its limits ended (``TotalTerminatedProcesses``, "the
+    total number of processes terminated because of a limit violation"); None when the
+    kernel does not answer. A `terminate` is not a limit violation; the Windows suite checks
+    both on a real job."""
+    info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION()
+    if not _kernel32().QueryInformationJobObject(
+            job, JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_CLASS, ctypes.byref(info),
+            ctypes.sizeof(info), None):
+        return None
+    return int(info.TotalTerminatedProcesses)
 
 
 def terminate(job, exit_code: int = 1) -> bool:

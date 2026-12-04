@@ -11,6 +11,8 @@ the Windows start of the server and the frontend cannot change without a red tes
 import ast
 import ctypes
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -104,6 +106,53 @@ def test_a_job_whose_limits_are_refused_is_closed(kernel32):
     kernel32.results["CreateJobObjectW"] = 0
     assert win_job.create_job(kill_on_close=True) is None
     assert [name for name, _ in kernel32.calls] == ["CreateJobObjectW"]
+
+
+def test_the_accounting_structure_has_the_sdk_size():
+    """JOBOBJECT_BASIC_ACCOUNTING_INFORMATION: four 64-bit times, then four DWORDs, 48 bytes
+    with no pointer-sized field, so the same on 32-bit and 64-bit; the counter of processes
+    the limits ended is the last one. MUTATION: declare the counter at another position -
+    red."""
+    assert ctypes.sizeof(win_job.JOBOBJECT_BASIC_ACCOUNTING_INFORMATION) == 48
+    assert win_job.JOBOBJECT_BASIC_ACCOUNTING_INFORMATION.TotalTerminatedProcesses.offset == 44
+    assert win_job.JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_CLASS == 1
+
+
+class _Accounting(_Kernel32):
+    """Answers the basic accounting query with ``terminated`` in its counter, or fails it."""
+
+    def __init__(self, terminated, answer=1):
+        super().__init__({"QueryInformationJobObject": answer})
+        self.terminated = terminated
+
+    def __getattr__(self, name):
+        call = super().__getattr__(name)
+        if name != "QueryInformationJobObject":
+            return call
+
+        def query(*args):
+            info = getattr(args[2], "_obj", None)
+            if args[1] == 1 and args[3] == 48 and isinstance(
+                    info, win_job.JOBOBJECT_BASIC_ACCOUNTING_INFORMATION):
+                info.TotalTerminatedProcesses = self.terminated
+            return call(*args)
+        return query
+
+
+def test_limit_terminations_reads_the_counter(monkeypatch):
+    """One QueryInformationJobObject with the basic accounting class and its 48-byte
+    structure; the counter comes back, None when the call fails. MUTATION: ask class 9 - red;
+    hand back the field when the call failed - red."""
+    fake = _Accounting(2)
+    monkeypatch.setattr(win_job, "_kernel32", lambda: fake)
+    assert win_job.limit_terminations(77) == 2
+    assert len(fake.calls) == 1
+    name, (job, klass, struct, size, out) = fake.calls[0]
+    assert (name, job, klass, struct[:2], size, out) == (
+        "QueryInformationJobObject", 77, 1, ("struct", 48), 48, None)
+    failed = _Accounting(2, answer=0)
+    monkeypatch.setattr(win_job, "_kernel32", lambda: failed)
+    assert win_job.limit_terminations(77) is None
 
 
 def test_terminate_assign_and_close(kernel32):
@@ -264,7 +313,8 @@ def test_a_launched_reader_is_asked_for_and_put_in_the_job(kernel32):
 
 def test_no_hand_built_job_object_outside_win_job():
     """One copy of the structures: no other module of vaf/ calls the Job Object API itself.
-    MUTATION: restore the backend's hand copy - red."""
+    MUTATION: restore the backend's hand copy - red; query the job's accounting directly in
+    workbook_pool - red."""
     offenders = []
     for path in sorted((REPO / "vaf").rglob("*.py")):
         if path.name == "win_job.py":
@@ -273,7 +323,7 @@ def test_no_hand_built_job_object_outside_win_job():
         for node in ast.walk(tree):
             if isinstance(node, ast.Attribute) and node.attr in (
                     "CreateJobObjectW", "SetInformationJobObject", "AssignProcessToJobObject",
-                    "TerminateJobObject"):
+                    "TerminateJobObject", "QueryInformationJobObject"):
                 offenders.append(f"{path.relative_to(REPO).as_posix()}:{node.lineno}")
     assert offenders == [], offenders
 
@@ -285,3 +335,39 @@ def test_a_real_job_on_windows():
                              process_memory_bytes=512 << 20, process_time_s=30)
     assert job
     win_job.close(job)
+
+
+# The child is started from the base interpreter: behind a venv launcher, ``python.exe``
+# starts the interpreter as its child, which would run outside the job until assigned.
+_BASE_PYTHON = getattr(sys, "_base_executable", None) or sys.executable
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the real kernel32 exists on Windows only")
+@pytest.mark.parametrize("ending", ["time", "terminate", "abort"])
+def test_a_real_job_counts_only_its_time_limit_end(ending):
+    """On the Windows runner, the measurement behind the documentation: a process ended by
+    the job's per-process time counts as one limit end; one ended by TerminateJobObject, and
+    one that aborts, count none. An end by an unhandled structured exception is not provoked
+    here: ctypes turns an access violation into OSError, so there is no honest way to cause
+    one from Python. MUTATION (runs on Windows only): count every ended process - red."""
+    code = {"time": "while True: pass",
+            "terminate": "import time; time.sleep(600)",
+            "abort": "import os; os.abort()"}[ending]
+    job = win_job.create_job(kill_on_close=True, die_on_unhandled_exception=True,
+                             process_time_s=0.5)
+    assert job
+    proc = None
+    try:
+        proc = subprocess.Popen([_BASE_PYTHON, "-I", "-c", code],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                creationflags=subprocess.CREATE_NO_WINDOW)
+        assert win_job.assign(job, proc)
+        if ending == "terminate":
+            assert win_job.terminate(job, 1)
+        proc.wait(timeout=60)
+        assert win_job.limit_terminations(job) == (1 if ending == "time" else 0)
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+        win_job.close(job)

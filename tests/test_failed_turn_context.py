@@ -30,6 +30,10 @@ _KEY_ERROR = ("[API Error from openai: Error code: 401 - Incorrect API key provi
               "sk-proj-****abcd]")
 _PATH_ERROR = "database is locked: /home/user/.vaf/users/alice/chats.db"
 _SPEND = "4.12"
+# The spend as the stop message writes it. A text check looks for this form, never the bare
+# number: "4.12" is also a fragment of a date (04.12.2026) or a time (14:12), and the context
+# carries today's date, so a bare check failed every 4 December.
+_SPEND_SHOWN = f"${_SPEND}"
 
 
 @pytest.fixture
@@ -388,7 +392,7 @@ def test_a_stop_that_never_streamed_leaves_the_answer_readable(engine, monkeypat
     monkeypatch.setattr(engine, "_reply_needs_user", lambda text: False)
     streamed, returned = engine.turn("Wann ist mein Termin?", answers_then_calls_a_tool)
     # Two rounds at least: the tool-only round may be asked again without streaming.
-    assert calls["n"] >= 2 and over["v"] is True and _SPEND not in streamed
+    assert calls["n"] >= 2 and over["v"] is True and _SPEND_SHOWN not in streamed
     assert returned.strip() == "Ihr Termin ist am Montag um 10 Uhr."
     assert engine.last_turn == TurnStatus()
     stored = Message(role="assistant", content=streamed,
@@ -456,12 +460,12 @@ def test_a_loop_protection_stop_is_not_in_the_next_turns_context(engine, monkeyp
 
     _, returned = engine.turn("Wie spät ist es?", calls_a_tool)
     from vaf.markers import LOOP_PROTECTION
-    assert LOOP_PROTECTION in returned and _SPEND in returned
+    assert LOOP_PROTECTION in returned and _SPEND_SHOWN in returned
     assert engine.last_turn.failed is True
     monkeypatch.setattr(cost, "budget_exceeded", lambda scope: (False, 0.0, 0.0))
     engine.turn("Was war los?", _answers)
     context = _context_of(engine.seen[2])
-    assert _SPEND not in context and "spend_budget_usd_per_day" not in context
+    assert _SPEND_SHOWN not in context and "spend_budget_usd_per_day" not in context
 
 
 def test_a_stored_failed_turn_is_not_replayed(engine):
@@ -497,7 +501,7 @@ def test_the_replay_keeps_answers_and_drops_failures(engine):
     s.add_message(role="assistant", content="<think>hm</think>\n\n" + _KEY_ERROR)
     s.add_message(role="user", content="drei")
     s.add_message(role="assistant", content="⚠️ [LOOP_PROTECTION] Daily API budget reached "
-                                            f"(~${_SPEND} of $5.00 estimated).")
+                                            f"(~{_SPEND_SHOWN} of $5.00 estimated).")
     s.add_message(role="user", content="vier")
     s.add_message(role="assistant", content="Das Log zeigt: [Error] disk full. Ich räume auf.")
     s.add_message(role="assistant", content="Ein [LOOP_PROTECTION]-Stopp heißt: die Runde war zu lang.")

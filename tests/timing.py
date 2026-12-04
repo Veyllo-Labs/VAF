@@ -22,8 +22,9 @@ The clocks and sleeps are captured at import, during collection, before any test
 ``time.sleep``, ``time.monotonic`` or ``asyncio.sleep`` process-wide (tests/fake_clock.py
 does the same): a test that fakes the shared clock does not make these helpers spin or
 return early. `async_wait_until` and `settle_async` need an event loop whose own clock
-advances: the loop times ``asyncio.sleep`` by the shared ``time.monotonic``, so in a test
-that freezes it the sleep never ends and the deadline is never checked again.
+advances. The standard asyncio loop times ``asyncio.sleep`` by the shared
+``time.monotonic``, so in a test that freezes it the sleep never ends and the deadline is
+never checked again; a loop with a clock of its own (uvloop reads libuv's) is not stalled.
 
 Named boundary: about two dozen test files keep a local ``_wait``/``_wait_until`` of the same
 shape (25 at the time this module was written). They predate it and are not converted here;

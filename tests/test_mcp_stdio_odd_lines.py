@@ -29,6 +29,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from timing import wait_until
+
 sys.modules.setdefault("llama_cpp", MagicMock())
 
 from vaf.tools.mcp_client import MCPClientTool
@@ -1369,9 +1371,10 @@ def test_an_exit_during_a_replacements_wait_stops_the_old_group(stub, monkeypatc
     The replacement's grace (`_STOP_GRACE`, 2 s, the default of `_stop_process_tree`) is
     raised to 10 s here, so the two are far apart: the group is gone 0.5 s after the exit
     (measured 0.55 s with the overhead), and an exit that missed it would leave it to the
-    replacement's 10 s. The wait for the group, at most 5 s, sits between: (5 - 0.5) /
-    0.05, about 90x the measured overhead. MUTATION: leave the stops in flight to themselves in
-    `stop_all_servers` - red."""
+    replacement's 10 s. The wait for the group, 5 s from before the exit is called, sits
+    between: (5 - 0.5) / 0.05, about 90x the measured overhead. MUTATION: leave the stops in
+    flight to themselves in `stop_all_servers` - red; block in `stop_all_servers` for 6 s
+    and leave them - red (the wait shares its deadline with the exit call)."""
     if os.name == "nt":
         pytest.skip("POSIX process groups")
     import vaf.tools.mcp_client as mcp_client
@@ -1390,9 +1393,13 @@ def test_an_exit_during_a_replacements_wait_stops_the_old_group(stub, monkeypatc
         replacing.start()
         assert _wait_until(lambda: old in client._stopping, seconds=5), (
             "the old server was in neither place during its stop")
-        _bounded(client.stop_all_servers)
         # The exit's grace is 0.5 s, the replacement's 10 s: gone by the first, not the second.
-        assert _wait_until(lambda: _gone(first_child), seconds=5.0), "the exit missed the group"
+        # One deadline from before the exit, so an exit that blocks past the 0.5 s and leaves
+        # the group to the replacement cannot use up part of the wait unseen.
+        deadline = time.monotonic() + 5.0
+        _bounded(client.stop_all_servers)
+        left = max(0.0, deadline - time.monotonic())
+        assert wait_until(lambda: _gone(first_child), timeout=left), "the exit missed the group"
     finally:
         replacing.join(10)
     assert len(stub.started) == 1, "a replacement started after the exit"

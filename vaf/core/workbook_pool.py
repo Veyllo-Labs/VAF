@@ -637,13 +637,17 @@ class _Worker:
                     pipe.close()
             except OSError:
                 pass
-        if self.job is not None:
+        # Taken out under the lock: a job query in another thread's `_ended` runs under it
+        # too, so it never asks a handle that is closed here (or reused by then), and two
+        # ends never close the same handle twice.
+        with self._lock:
+            job, self.job = self.job, None
+        if job is not None:
             try:
                 from vaf.core import win_job
-                win_job.close(self.job)
+                win_job.close(job)
             except Exception:
                 pass
-            self.job = None
         if self.proc.poll() is not None:
             self._remove_home()
 
@@ -743,14 +747,16 @@ class _Worker:
         did not end it itself. The job's per-process time is the only limit of this job that
         terminates a process (past the memory limit a commit fails instead), and the job's
         count of processes its limits ended is what Windows documents for that end; the exit
-        status is not, and behind a venv launcher it is the launcher's anyway."""
-        if self.job is None or self.killed is not None:
-            return False
-        try:
-            from vaf.core import win_job
-            ended = win_job.limit_terminations(self.job)
-        except Exception:
-            return False
+        status is not, and behind a venv launcher it is the launcher's anyway. Asked under the
+        lock `end` takes the handle out under, so the handle is still this worker's own."""
+        with self._lock:
+            if self.job is None or self.killed is not None:
+                return False
+            try:
+                from vaf.core import win_job
+                ended = win_job.limit_terminations(self.job)
+            except Exception:
+                return False
         return type(ended) is int and ended > 0
 
     def _idled_out(self) -> bool:

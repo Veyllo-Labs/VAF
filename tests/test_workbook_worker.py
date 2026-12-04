@@ -2050,6 +2050,8 @@ def test_a_failed_allocation_in_an_extension_is_memory_under_the_limit(error, li
 
 
 class _EndedProc:
+    stdin = stdout = None
+
     def __init__(self, code):
         self.returncode = code
 
@@ -2065,6 +2067,7 @@ def _ended_worker(code, *, stream_open=False, answered_ago=None, timeout_s=60, j
     worker.proc = _EndedProc(code)
     worker.job = job
     worker.killed = None
+    worker._lock = threading.Lock()
     worker.memory_mb = 64
     worker.timeout_s = timeout_s
     worker.started = time.monotonic()
@@ -2161,6 +2164,58 @@ def test_our_own_kill_reason_wins_over_the_job_counter(monkeypatch, killed):
     else:
         assert isinstance(error, OfficeFileUnreadable) and str(error) == _STOPPED_TEXT
     assert fake.queries == []
+
+
+class _RecordingLock:
+    """A worker's lock that logs, into the kernel32 log, when it is taken and released and
+    which job the worker holds at each point."""
+
+    def __init__(self, worker, log):
+        self.worker, self.log, self.held = worker, log, False
+
+    def __enter__(self):
+        self.held = True
+        self.log.append(("lock", self.worker.job))
+
+    def __exit__(self, *exc):
+        self.log.append(("unlock", self.worker.job))
+        self.held = False
+        return False
+
+
+def test_the_job_handle_is_asked_and_taken_out_under_one_lock(monkeypatch, tmp_path):
+    """A stream closed from one thread ends its worker while another thread may be inside
+    `_ended`: the job query runs under the worker's lock, and `end` takes the handle out under
+    that same lock before closing it, so the query never asks a handle that is closed, or by
+    then another job's. MUTATION: query outside the lock - red; set ``job`` to None after the
+    close, outside the lock - red."""
+    from vaf.core import win_job
+    log = []
+
+    class Kernel32:
+        def QueryInformationJobObject(self, job, klass, info, size, out):
+            log.append(("query", job, lock.held))
+            return 1
+
+        def CloseHandle(self, handle):
+            log.append(("close", handle, lock.held))
+            return 1
+
+    monkeypatch.setattr(win_job, "_kernel32", lambda: Kernel32())
+    worker = _ended_worker(1, timeout_s=1, job=77)
+    lock = worker._lock = _RecordingLock(worker, log)
+    worker._exited = threading.Event()
+    worker._exited.set()
+    worker._home = str(tmp_path / "gone")
+    assert worker._job_time_ended() is False      # the fake leaves the counter at 0
+    assert log == [("lock", 77), ("query", 77, True), ("unlock", 77)]
+    log.clear()
+    worker.end()
+    assert log == [("lock", 77), ("unlock", None), ("close", 77, False)]
+    assert worker.job is None
+    log.clear()
+    worker.end()                                  # a second end closes nothing
+    assert log == [("lock", None), ("unlock", None)]
 
 
 def test_only_the_active_deadline_ends_a_worker():

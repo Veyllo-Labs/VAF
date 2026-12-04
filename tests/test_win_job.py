@@ -341,6 +341,15 @@ def test_a_real_job_on_windows():
 # starts the interpreter as its child, which would run outside the job until assigned.
 _BASE_PYTHON = getattr(sys, "_base_executable", None) or sys.executable
 
+# What each child does once released: it first waits for one line on its input, which the
+# test writes only after the child is in the job, so no child acts (burns CPU, sleeps,
+# aborts) before the job's limit applies to it. One line each, no newline in the command
+# line: ``any(iter(int, 1))`` spins forever without allocating.
+_GATE = "import sys; sys.stdin.readline(); "
+_CHILDREN = {"time": _GATE + "any(iter(int, 1))",
+             "terminate": _GATE + "import time; time.sleep(600)",
+             "abort": _GATE + "import os; os.abort()"}
+
 
 @pytest.mark.skipif(os.name != "nt", reason="the real kernel32 exists on Windows only")
 @pytest.mark.parametrize("ending", ["time", "terminate", "abort"])
@@ -349,25 +358,31 @@ def test_a_real_job_counts_only_its_time_limit_end(ending):
     the job's per-process time counts as one limit end; one ended by TerminateJobObject, and
     one that aborts, count none. An end by an unhandled structured exception is not provoked
     here: ctypes turns an access violation into OSError, so there is no honest way to cause
-    one from Python. MUTATION (runs on Windows only): count every ended process - red."""
-    code = {"time": "while True: pass",
-            "terminate": "import time; time.sleep(600)",
-            "abort": "import os; os.abort()"}[ending]
+    one from Python. Each child waits on its input until it is in the job (`_CHILDREN`).
+    MUTATION (runs on Windows only): count every ended process - red."""
     job = win_job.create_job(kill_on_close=True, die_on_unhandled_exception=True,
                              process_time_s=0.5)
     assert job
     proc = None
     try:
-        proc = subprocess.Popen([_BASE_PYTHON, "-I", "-c", code],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        proc = subprocess.Popen([_BASE_PYTHON, "-I", "-c", _CHILDREN[ending]],
+                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
                                 creationflags=subprocess.CREATE_NO_WINDOW)
         assert win_job.assign(job, proc)
+        proc.stdin.write(b"\n")
+        proc.stdin.flush()
         if ending == "terminate":
             assert win_job.terminate(job, 1)
         proc.wait(timeout=60)
         assert win_job.limit_terminations(job) == (1 if ending == "time" else 0)
     finally:
-        if proc is not None and proc.poll() is None:
-            proc.kill()
-            proc.wait(timeout=10)
+        if proc is not None:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=10)
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
         win_job.close(job)

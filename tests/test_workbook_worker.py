@@ -380,8 +380,9 @@ def test_a_slow_load_is_cut_at_the_timeout(monkeypatch, bombs, mode):
 
 
 @pytest.mark.skipif(not _POSIX, reason="the job's per-process time is no bound to assert on: "
-                    "on the Windows runner a 1 s limit left a 4.4 to 5.4 s load whole in three "
-                    "of four runs; the job's end is pinned by test_win_job and the seam test")
+                    "on the Windows runner a 1 s limit left a read whole on 4 of 4 legs and an "
+                    "edit on 1 of 4, after 4.4 to 6.3 s; the job's end is pinned by "
+                    "test_win_job and the seam test")
 @pytest.mark.parametrize("mode", ["read", "edit_op"])
 def test_the_cpu_limit_alone_gives_the_time_refusal(monkeypatch, bombs, mode):
     """With this process's deadline switched off, a slow load at a 1 s timeout is ended by
@@ -401,9 +402,9 @@ def test_the_cpu_limit_alone_gives_the_time_refusal(monkeypatch, bombs, mode):
 
 def test_no_test_leans_on_the_cpu_limit_on_windows():
     """A test that switches the deadline off asserts what the worker's CPU limit alone does,
-    and only RLIMIT_CPU is a bound to assert on: Windows' job counts user-mode time only, and
-    on the Windows runner it left a load whole several times over its limit. Such a test is
-    POSIX only. No Linux run can show a Windows job, so the class is pinned here, statically.
+    and only RLIMIT_CPU is a bound to assert on. Windows' job counts user-mode time only, at an
+    interval Windows does not document. On the Windows runner a 1 s job limit left loads of
+    4.4 to 6.3 s whole, which is not explained. Such a test is POSIX only. No Linux run can show a Windows job, so the class is pinned here, statically.
     MUTATION: drop the POSIX skip from test_the_cpu_limit_alone_gives_the_time_refusal -
     red."""
     tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))

@@ -68,7 +68,11 @@ limit periodically and the watch samples every 20 ms, so the two clocks would st
 and POSIX counts the start alike. A worker the job ended for its time is told apart by the
 job's accounting (`win_job.limit_terminations`): Windows documents no exit status for that
 end, and the time is the only limit of this job that ends a process (past the memory limit
-a commit fails instead).
+a commit fails instead). On Windows the deadline is the bound of a request, not the job's
+time: the job counts user-mode time only, at an undocumented interval, and on the Windows
+CI runner a 1 s limit left a 4.4 to 5.4 s load whole in three of four runs (the same loads
+are 98 to 99 % user time on Linux, so the cause is not known). A load the job does not end
+is ended by the deadline, with the same refusal.
 
 The watchdog runs on every platform: it reads the worker's resident size every 20 ms and
 ends it past its size at ready plus the cap (measured overshoot at 3 GB/s: 9 to 61 MB). On

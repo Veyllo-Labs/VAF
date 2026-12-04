@@ -379,13 +379,16 @@ def test_a_slow_load_is_cut_at_the_timeout(monkeypatch, bombs, mode):
     assert _running() == 0
 
 
+@pytest.mark.skipif(not _POSIX, reason="the job's per-process time is no bound to assert on: "
+                    "on the Windows runner a 1 s limit left a 4.4 to 5.4 s load whole in three "
+                    "of four runs; the job's end is pinned by test_win_job and the seam test")
 @pytest.mark.parametrize("mode", ["read", "edit_op"])
 def test_the_cpu_limit_alone_gives_the_time_refusal(monkeypatch, bombs, mode):
     """With this process's deadline switched off, a slow load at a 1 s timeout is ended by
-    the worker's CPU limit alone, and that end is the time refusal too: on Linux and macOS
-    RLIMIT_CPU (SIGXCPU), on Windows the job's per-process time, told apart by the job's
-    accounting. MUTATION: _cpu_signal answers False - red on Linux; drop the job branch from
-    _ended - red on the Windows runner."""
+    the worker's CPU limit alone, RLIMIT_CPU (SIGXCPU), and that end is the time refusal too.
+    POSIX only: Windows' job time is checked on a real job in test_win_job and its reading
+    through the seam in test_a_job_time_end_is_the_time_refusal. MUTATION: _cpu_signal
+    answers False - red."""
     monkeypatch.setenv("VAF_WORKBOOK_WORKER_TIMEOUT_S", "1")
     monkeypatch.setattr(workbook_pool._Worker, "_deadline_passed", lambda self: False)
     workers = _Workers(monkeypatch)
@@ -394,6 +397,31 @@ def test_the_cpu_limit_alone_gives_the_time_refusal(monkeypatch, bombs, mode):
     assert str(out["error"]) == _TIME_TEXT
     _gone(workers.started[0])
     assert _running() == 0
+
+
+def test_no_test_leans_on_the_cpu_limit_on_windows():
+    """A test that switches the deadline off asserts what the worker's CPU limit alone does,
+    and only RLIMIT_CPU is a bound to assert on: Windows' job counts user-mode time only, and
+    on the Windows runner it left a load whole several times over its limit. Such a test is
+    POSIX only. No Linux run can show a Windows job, so the class is pinned here, statically.
+    MUTATION: drop the POSIX skip from test_the_cpu_limit_alone_gives_the_time_refusal -
+    red."""
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    leaning, unguarded = [], []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.FunctionDef) or not node.name.startswith("test_"):
+            continue
+        if not any(isinstance(call, ast.Call) and ast.unparse(call.func).endswith("setattr")
+                   and any(isinstance(arg, ast.Constant) and arg.value == "_deadline_passed"
+                           for arg in call.args)
+                   for call in ast.walk(node)):
+            continue
+        leaning.append(node.name)
+        if not any(ast.unparse(d).startswith("pytest.mark.skipif(not _POSIX")
+                   for d in node.decorator_list):
+            unguarded.append(node.name)
+    assert leaning, "the deadline switch moved: update this guard"
+    assert unguarded == [], unguarded
 
 
 @pytest.mark.skipif(not _POSIX, reason="stops the worker with SIGSTOP")

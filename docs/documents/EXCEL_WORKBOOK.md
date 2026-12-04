@@ -219,6 +219,15 @@ life, its start included: 0.38 to 0.44 s of user time at ready, measured on Linu
 either end is the time refusal. Excluding the start from the budget is not built (a named
 boundary): the job checks its limit periodically and the watch samples every 20 ms, so the
 two clocks would still race at the margin, and POSIX counts the start alike.
+On Windows the deadline is the bound of a request, not the job's time (a named boundary).
+`RLIMIT_CPU` counts user and system time; the job counts user-mode time only, and checks it
+"periodically", at an interval Windows does not document. Measured on the Windows CI
+runner with the deadline switched off at a 1 s timeout: a `read` and an `edit` of the
+60,000-row test sheet came back whole after 4.4 to 5.4 s in three of four runs, and the
+fourth was ended by the job. On Linux the same loads are 98 to 99 % user time (2.9 s user
+against 0.05 s system for the read), so the user-only count alone does not explain it, and
+the logs do not show the cause. A load the job does not end is ended by the deadline, with
+the same time refusal.
 
 | Refusal (`too_large`) | When |
 |---|---|

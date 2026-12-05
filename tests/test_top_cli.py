@@ -275,7 +275,10 @@ def test_top_colours_by_the_repair_map(monkeypatch):
 
 def test_state_style_covers_every_state_service_health_emits():
     """Every literal state word the framework writes has a colour, so a new word is never
-    silently drawn dim. MUTATION: delete the "warn" key from STATE_STYLE - red."""
+    silently drawn dim. The forms read: `state = ...`, `state: str = ...`, `row["state"] = ...`,
+    `{"state": ...}` and `dict(state=...)`, each a literal or both arms of a conditional.
+    MUTATION: delete the "warn" key from STATE_STYLE - red; add an unknown word to
+    service_health in any one of the five forms - red."""
     import ast
     from pathlib import Path
     import vaf.core.service_health as service_health
@@ -290,13 +293,22 @@ def test_state_style_covers_every_state_service_health_emits():
 
     tree = ast.parse(Path(service_health.__file__).read_text(encoding="utf-8"))
     words = set()
+    def is_state(target):
+        if isinstance(target, ast.Name):
+            return target.id == "state"
+        return (isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant)
+                and target.slice.value == "state")
+
     for node in ast.walk(tree):
-        if isinstance(node, ast.Assign) and any(
-                isinstance(t, ast.Name) and t.id == "state" for t in node.targets):
+        if isinstance(node, ast.Assign) and any(is_state(t) for t in node.targets):
+            words |= literals(node.value)
+        elif isinstance(node, ast.AnnAssign) and node.value is not None and is_state(node.target):
             words |= literals(node.value)
         elif isinstance(node, ast.Dict):
             for key, value in zip(node.keys, node.values):
                 if isinstance(key, ast.Constant) and key.value == "state":
                     words |= literals(value)
+        elif isinstance(node, ast.Call):
+            words |= set().union(*(literals(k.value) for k in node.keywords if k.arg == "state"))
     assert "warn" in words and len(words) >= 5, words
     assert words <= set(STATE_STYLE), words - set(STATE_STYLE)

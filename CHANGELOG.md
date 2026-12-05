@@ -21,6 +21,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `api` profile: the engine row says that the profile runs no local models.
 - `vaf top` shows a service that is still starting, or an optional service that needs
   attention, in yellow instead of red, with the same colours as `vaf repair`.
+- `vaf top` shows a service that is still starting, a service that answers while its own
+  health check reports unhealthy, or an optional service that needs attention, in yellow
+  instead of red, with the same colours as `vaf repair`.
 - When the WhatsApp bridge packages cannot be installed or swapped in, the message gives
   the reason ("No space left on device", npm's error code such as `ENOTFOUND`, or the
   timeout) instead of quoting temporary folders, npm's own paths or its cache log; the

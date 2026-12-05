@@ -24,7 +24,7 @@
     "phoneYes": "Ja, ich habe ein Handy",
     "phoneCancel": "Abbrechen",
     "veylloTitle": "Hast du eine Veyllo API?",
-    "veylloBody": "Dein Rechner kommt an seine Grenzen, oder du willst Strom, Hitze und Lüfterlärm sparen? Mit der gehosteten Veyllo-API läuft dein Agent blitzschnell in der Cloud, ganz ohne leistungsstarken PC. Füge unten einfach deinen Key ein, oder überspring es und bleib komplett lokal.",
+    "veylloBody": "Kommt dein Rechner an seine Grenzen, oder willst du Strom, Hitze und Lüfterlärm sparen? Mit der gehosteten Veyllo-API läuft dein Agent blitzschnell in der Cloud, ganz ohne leistungsstarken PC. Füge unten einfach deinen Key ein, oder überspring es und bleib komplett lokal.",
     "veylloBodyApi": "Mit der gehosteten Veyllo-API läuft dein Agent blitzschnell in der Cloud, ganz ohne leistungsstarken PC. Füge unten einfach deinen Key ein.",
     "veylloApiProfileNote": "Diese Installation läuft ohne lokale Modelle: Wenn du den Key hier überspringst, wähle nach der Anmeldung unter Einstellungen einen KI-Anbieter.",
     "veylloCreate": "Veyllo-API-Key erstellen",

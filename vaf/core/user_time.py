@@ -18,7 +18,10 @@ Design:
     never set a timezone see no change.
   * Never raises: a missing user, unreadable identity, or invalid IANA string degrades to
     server-local. There is no IANA validation on the stored string today, so ZoneInfo
-    construction is always guarded.
+    construction is always guarded. A `timezone`, `date_format` or `time_format` that is
+    not text (a number, a bool, a list, an object, null) reads as unset, and an identity
+    that is not a dict reads as {}: identity dicts reach this module from callers and from
+    the legacy account migration without being normalised, so the type is checked here.
 """
 from __future__ import annotations
 
@@ -35,14 +38,23 @@ def _load_identity(username: Optional[str], identity: Optional[Dict[str, Any]]) 
     """Return the user_identity dict; prefer a caller-supplied one (avoids re-reading on hot
     paths), else load it for `username`. Returns {} on any failure / when username is None."""
     if identity is not None:
-        return identity
+        return identity if isinstance(identity, dict) else {}
     if not username:
         return {}
     try:
         from vaf.auth.user_workspace import get_user_workspace
-        return get_user_workspace(username).get_user_identity() or {}
+        loaded = get_user_workspace(username).get_user_identity()
     except Exception:
         return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def _text_setting(ui: Dict[str, Any], key: str) -> Optional[str]:
+    """The stripped text of ``ui[key]``, or None when it is missing, blank or not a str."""
+    value = ui.get(key)
+    if not isinstance(value, str):
+        return None
+    return value.strip() or None
 
 
 def resolve_user_timezone(
@@ -54,7 +66,7 @@ def resolve_user_timezone(
     None means callers should fall back to naive server-local `datetime.now()`.
     """
     ui = _load_identity(username, identity)
-    tz_str = (ui.get("timezone") or "").strip() or None
+    tz_str = _text_setting(ui, "timezone")
     if not tz_str:
         return None
     try:
@@ -75,7 +87,7 @@ def resolve_user_timezone_name(
     event's `tz`). None -> caller should use server-local.
     """
     ui = _load_identity(username, identity)
-    tz_str = (ui.get("timezone") or "").strip() or None
+    tz_str = _text_setting(ui, "timezone")
     if not tz_str:
         return None
     try:
@@ -124,9 +136,9 @@ def user_date_time_format(
 ) -> str:
     """Combined "<date> <time>" strftime pattern for the user's date_format/time_format,
     with the same language-based fallbacks the system prompt uses (de -> dd.mm.yyyy + 24h)."""
-    ui = identity or {}
-    date_key = (ui.get("date_format") or "").strip() or None
-    time_key = (ui.get("time_format") or "").strip() or None
+    ui = identity if isinstance(identity, dict) else {}
+    date_key = _text_setting(ui, "date_format")
+    time_key = _text_setting(ui, "time_format")
     if date_key and date_key in _DATE_STRFTIME:
         date_fmt = _DATE_STRFTIME[date_key]
     elif language == "de":

@@ -5,7 +5,13 @@
 
 Network-free and user-store-free: identities are passed in as dicts, so no ~/.vaf access.
 """
+import json
+import random
 from datetime import datetime, date
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import pytest
 
 from vaf.core import user_time as ut
 
@@ -15,6 +21,9 @@ def test_resolve_timezone_set_invalid_unset():
     assert ut.resolve_user_timezone(identity={"timezone": ""}) is None       # Server default
     assert ut.resolve_user_timezone(identity={}) is None                     # missing
     assert ut.resolve_user_timezone(identity={"timezone": "Not/AZone"}) is None  # invalid -> None
+    padded = ut.resolve_user_timezone(identity={"timezone": "  Europe/Berlin  "})
+    assert padded is not None and padded.key == "Europe/Berlin"
+    assert ut.resolve_user_timezone_name(identity={"timezone": "  Europe/Berlin  "}) == "Europe/Berlin"
 
 
 def test_user_now_aware_vs_naive():
@@ -67,3 +76,98 @@ def test_parse_user_datetime_reads_every_notation_in_the_users_zone():
     assert dt6.tzinfo is None and dt6.hour == 14
     assert ut.parse_user_datetime("", identity=berlin) is None
     assert ut.parse_user_datetime("next tuesday", identity=berlin) is None
+
+
+@pytest.mark.parametrize("value", [5, 3.5, True, ["Europe/Berlin"], {"a": 1}, None])
+def test_non_text_settings_read_as_unset(value):
+    """A stored setting that is not text (a hand-edited file, the legacy migration, a caller's
+    dict) reads as unset instead of raising AttributeError on .strip(). MUTATION: put back
+    `(ui.get("timezone") or "").strip()` in either resolver, or `(ui.get("date_format") or
+    "").strip()` in user_date_time_format - red with AttributeError."""
+    identity = {"timezone": value, "date_format": value, "time_format": value}
+    assert ut.resolve_user_timezone(identity=identity) is None
+    assert ut.resolve_user_timezone_name(identity=identity) is None
+    assert ut.user_now(identity=identity).tzinfo is None
+    assert isinstance(ut.user_today(identity=identity), date)
+    assert ut.user_date_time_format(identity) == "%Y-%m-%d %H:%M:%S"
+    assert ut.user_date_time_format(identity, language="de").startswith("%d.%m.%Y")
+    dt = datetime(2026, 1, 2, 3, 4, 5)
+    assert ut.format_user_datetime(dt, identity=identity) == "2026-01-02 03:04:05"
+    assert ut.format_user_date(dt, identity=identity, language="de") == "02.01.2026"
+
+
+@pytest.mark.parametrize("identity", [["x"], "Europe/Berlin", 5])
+def test_an_identity_that_is_not_a_dict_reads_as_empty(identity):
+    """MUTATION: return a caller's identity from _load_identity without the dict check - red
+    (a list or str has no .get)."""
+    assert ut.resolve_user_timezone(identity=identity) is None
+    assert ut.resolve_user_timezone_name(identity=identity) is None
+    assert ut.user_now(identity=identity).tzinfo is None
+    assert ut.user_date_time_format(identity) == "%Y-%m-%d %H:%M:%S"
+    assert isinstance(ut.format_user_datetime(datetime(2026, 1, 2), identity=identity), str)
+
+
+@pytest.mark.parametrize("loaded", [{"timezone": 5}, ["Europe/Berlin"]])
+def test_username_lane_with_unsanitised_identity_reads_as_unset(monkeypatch, loaded):
+    """The legacy account migration hands back the old file's dict unnormalised, and the
+    automation scheduler resolves every task's zone by username: a non-text timezone there
+    took down list(), scheduler start and refresh. MUTATION: revert the timezone guard in
+    resolve_user_timezone - red with AttributeError; drop the dict check on the loaded
+    identity - red for the list."""
+    import vaf.auth.user_workspace as uw
+    monkeypatch.setattr(uw, "get_user_workspace",
+                        lambda name: SimpleNamespace(get_user_identity=lambda: loaded))
+    assert ut.resolve_user_timezone("alice") is None
+    assert ut.resolve_user_timezone_name("alice") is None
+    assert ut.user_now("alice").tzinfo is None
+    assert ut.format_user_datetime(datetime(2026, 1, 2, 3, 4, 5), username="alice") == "2026-01-02 03:04:05"
+
+
+_ZONES = ["Europe/Berlin", "Asia/Tokyo", "America/New_York", "UTC", "  Europe/Berlin  ",
+          "", "   ", "Not/AZone", "../etc/passwd", "Europe/Berlin\x00", "dd.mm.yyyy", "12h", "24h"]
+
+
+def _draw(rng, depth=0):
+    kind = rng.randrange(9 if depth < 3 else 6)
+    if kind == 0:
+        return None
+    if kind == 1:
+        return rng.choice([True, False])
+    if kind == 2:
+        return rng.randint(-10**6, 10**6)
+    if kind == 3:
+        return rng.choice([rng.uniform(-1e6, 1e6), float("inf"), float("nan")])
+    if kind in (4, 5):
+        return rng.choice(_ZONES)
+    if kind in (6, 7):
+        return [_draw(rng, depth + 1) for _ in range(rng.randrange(3))]
+    return {rng.choice(["timezone", "a", ""]): _draw(rng, depth + 1) for _ in range(rng.randrange(3))}
+
+
+def _check_identity(identity):
+    tz = ut.resolve_user_timezone(identity=identity)
+    assert tz is None or isinstance(tz, ZoneInfo)
+    name = ut.resolve_user_timezone_name(identity=identity)
+    assert name is None or isinstance(ZoneInfo(name), ZoneInfo)
+    fmt = ut.user_date_time_format(identity, language="de")
+    assert isinstance(fmt, str) and "%" in fmt
+    assert isinstance(ut.format_user_datetime(datetime(2026, 1, 2, 3, 4, 5), identity=identity), str)
+
+
+def fuzz_identities(seed, draws):
+    """Random JSON-shaped identities (and non-dict identities) for the time helpers."""
+    rng = random.Random(seed)
+    for _ in range(draws):
+        if rng.random() < 0.1:
+            yield _draw(rng)
+        else:
+            yield {key: _draw(rng) for key in ("timezone", "date_format", "time_format")
+                   if rng.random() < 0.8}
+
+
+def test_fuzz_identity_settings_never_raise():
+    """Oracle: no helper raises, a zone is None or a ZoneInfo, a zone name is None or one
+    ZoneInfo accepts, a format is a strftime pattern. Seeded, 300 draws."""
+    for identity in fuzz_identities(472, 300):
+        json.dumps(identity)  # every draw is a value a JSON file can hold
+        _check_identity(identity)

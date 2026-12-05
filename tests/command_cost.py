@@ -6,16 +6,17 @@
 A timing gate on a command check whose text holds one long word times VAF's own CPU time and
 counts shlex's work; it never times shlex. The longest token that
 tests/test_command_grammar_reading.py times whole, 40,003 characters in "a name in pieces" at
-120 K, cost that check the same 0.09 s inside shlex with and without the pinned threshold
-described below, so that row stays timed whole. `shlex.shlex.read_token` builds a token one
-character at a time (`self.token += nextchar`), so each character allocates a new string while
-the old one is still alive, and the cost of one long word depends on how much contiguous free
-room the heap has at that moment, not on VAF. With glibc's mmap threshold pinned at 32 KiB (the
-LARGE ALLOCS axis of scripts/hostile_env.py) one shlex pass over the same 60 K word measured
-0.054, 0.158 or 0.307 s CPU depending on the heap state, and repeated within 2 % in that state,
-so neither a best-of-N nor a re-measure escapes it. The whole check of a 128 K one-word text at
-the length cap measured 7.4 to 8.6 s CPU under that axis (about 1.05 s without it) and 11.8 s
-wall on a shared 4-vCPU runner, while the CPU time outside shlex was 0.133 s in every regime.
+120 K, spent 0.09 to 0.13 s of that check inside shlex with and without the pinned threshold
+described below (about 0.09 s without it), so that row stays timed whole.
+`shlex.shlex.read_token` builds a token one character at a time (`self.token += nextchar`), so
+each character allocates a new string while the old one is still alive, and the cost of one
+long word depends on how much contiguous free room the heap has at that moment, not on VAF.
+With glibc's mmap threshold pinned at 32 KiB (the LARGE ALLOCS axis of scripts/hostile_env.py)
+one shlex pass over the same 60 K word measured 0.054, 0.158 or 0.307 s CPU depending on the
+heap state, and repeated within 2 % in that state, so neither a best-of-N nor a re-measure
+escapes it. The whole check of a 128 K one-word text at the length cap measured 7.4 to 8.6 s
+CPU under that axis (about 1.05 s without it) and 11.8 s wall on a shared 4-vCPU runner, while
+the CPU time outside shlex was 0.133 s in every regime.
 
 So `measure_check` reports, for one run of the check:
 - `total`: the CPU time (`time.process_time`) of the whole check;

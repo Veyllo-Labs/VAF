@@ -1224,8 +1224,9 @@ def _expanded_args(args, cwd=None, _chain=()) -> list:
     """`args` as pytest reads them: an ``@file`` argument stands for the file's lines, one
     argument per line (argparse's ``fromfile_prefix_chars``, which pytest sets), read
     relative to `cwd` (the checkout, where pytest runs), nested files included to any
-    depth. Each file is read once, and main() hands pytest this expansion, never a read
-    ``@file`` again: a pipe or ``/dev/stdin`` cannot be read twice. A file that names itself
+    depth. Each occurrence of an ``@file`` is read once (a file named twice is read twice,
+    as argparse reads it), and main() hands pytest this expansion, never a read ``@file``
+    again: a pipe or ``/dev/stdin`` cannot be read twice. A file that names itself
     raises `ArgfileCycle` (argparse would recurse until it fails); one that is not valid in
     the file-system encoding under its error handler raises `ArgfileUndecodable`, where
     argparse of Python 3.12 and later raises too (`_read_argfile`: the same reading on every

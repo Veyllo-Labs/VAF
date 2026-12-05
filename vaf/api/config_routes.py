@@ -454,9 +454,12 @@ async def export_usage(
 
 @router.get("/provider-models")
 async def get_provider_models() -> Dict[str, Any]:
-    """Static per-provider model metadata (default + fallback list) — the single source
-    (Config.PROVIDER_MODELS) the web UI reads to populate provider/model dropdowns. Static,
-    non-sensitive: no auth required. The live /v1/models list still takes precedence in the UI."""
+    """Static per-provider model metadata (default + fallback list), the single source
+    (Config.PROVIDER_MODELS) the web UI reads to populate provider/model dropdowns. Static
+    and non-sensitive, so the route asks for no account itself; the auth middleware still
+    applies (the path is not auth-exempt): a tokenless request passes only from this machine,
+    and a client on the network, through the HTTPS door included, needs a valid token. The
+    live /v1/models list still takes precedence in the UI."""
     return Config.PROVIDER_MODELS
 
 

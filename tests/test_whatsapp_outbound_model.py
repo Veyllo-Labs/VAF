@@ -502,7 +502,8 @@ def test_failed_reinstall_is_not_retried_for_the_same_lock(bridge, monkeypatch):
 def test_swap_failure_keeps_the_old_tree(bridge, monkeypatch, which):
     """Windows refuses a rename while antivirus or a running Node holds a file (PermissionError).
     MUTATION: skip putting .deps-previous back when the second rename fails - node_modules is
-    missing, red."""
+    missing, red. The message gives the system's reason, not the OS text, which quotes both
+    paths. MUTATION: return str(e) from _swap_in - red in both cases."""
     node_dir = bridge.make(_BEHIND)
     _npm(monkeypatch)
     real_replace = os.replace
@@ -516,7 +517,8 @@ def test_swap_failure_keeps_the_old_tree(bridge, monkeypatch, which):
 
     monkeypatch.setattr(wa.os, "replace", replace)
     ok, msg = wa.ensure_bridge_deps()
-    assert ok and "could not replace node_modules" in msg and msg.isascii()
+    assert ok and f"could not replace node_modules: {os.strerror(13)}." in msg and msg.isascii()
+    assert ".deps-staging" not in msg and str(node_dir / "node_modules") not in msg
     assert {k: _disk(node_dir, k) for k in _BEHIND} == _BEHIND
     assert _leftovers(node_dir) == []
 
@@ -565,15 +567,18 @@ def test_a_staging_leftover_that_cannot_be_removed_does_not_block_the_install(br
 
 def test_a_staging_folder_that_cannot_be_made_is_named_honestly(bridge, monkeypatch):
     """mkdtemp failing (disk full, permissions) creates no folder, so the message names the
-    place it tried, not a staging path that never existed. MUTATION: name the fixed legacy
-    path - red."""
+    place it tried, not a staging path that never existed. A real mkdtemp error carries the
+    random name it tried as its filename. MUTATION: name the fixed legacy path - red;
+    format the error with {e} - the filename shows, red."""
     node_dir = bridge.make(_BEHIND)
     monkeypatch.setattr(node_runtime, "find", lambda name: "/usr/bin/npm" if name == "npm" else None)
     _no_npm(monkeypatch)
-    monkeypatch.setattr(wa.tempfile, "mkdtemp", lambda **k: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    tried = str(node_dir / ".deps-staging-ab12cd34")
+    monkeypatch.setattr(wa.tempfile, "mkdtemp",
+                        lambda **k: (_ for _ in ()).throw(OSError(28, "No space left on device", tried)))
     ok, msg = wa.ensure_bridge_deps()
-    assert ok and f"could not prepare a staging folder in {node_dir}: " in msg and "No space left" in msg
-    assert ".deps-staging" not in msg
+    assert ok and f"could not prepare a staging folder in {node_dir}: {os.strerror(28)}." in msg
+    assert ".deps-staging" not in msg and "ab12cd34" not in msg
     assert _disk(node_dir, "node_modules/follow-redirects") == "1.16.0"
 
 

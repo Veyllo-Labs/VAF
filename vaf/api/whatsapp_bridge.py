@@ -80,6 +80,7 @@ from vaf.core.messaging_connections import front_office_open
 from vaf.core.messaging_connections import (
     channel_enabled_for_scope, save_whatsapp_chat_jid, whatsapp_session_id,
 )
+from vaf.core.path_jail import describe_error
 from vaf.core.platform import Platform
 from vaf.core.task_queue import TaskQueue
 from vaf.core.whatsapp_auth import get_linked_phone, get_whatsapp_auth_dir, linked_usernames
@@ -706,7 +707,8 @@ def _swap_in(node_dir: Path, staging: Path) -> str:
                 os.replace(previous, live)
             except OSError:
                 pass  # _recover_interrupted_swap puts it back on the next call
-        return str(e) or type(e).__name__
+        # The OS text quotes both paths, one of them the staging folder removed right after.
+        return describe_error(e)
     _remove_tree(previous)
     return ""
 
@@ -814,7 +816,9 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
                 if (node_dir / name).is_file():
                     shutil.copy2(node_dir / name, staging / name)   # keeps a 0600 .npmrc 0600
         except OSError as e:
-            last_err = f"could not prepare a staging folder in {node_dir}: {e}"
+            # The OS text names the .deps-staging-* folder mkdtemp never made, or the copy's
+            # paths; the reason alone goes back, the full text to the server log.
+            last_err = f"could not prepare a staging folder in {node_dir}: {describe_error(e)}"
         installed = ""
         if not last_err:
             kwargs: dict = {"cwd": str(staging), "capture_output": True, "text": True, "timeout": timeout,

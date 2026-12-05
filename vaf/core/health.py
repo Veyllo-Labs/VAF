@@ -26,7 +26,8 @@ Checks, each ``{name, status, reason}``:
   process that runs them;
 - ``engine``: the managed vLLM (vaf/core/local_engine.py), only when it is the local engine:
   degraded when this machine cannot run it or it is not installed, ok otherwise, also when
-  its server is idle (the desktop unloads the local model when nobody uses it);
+  its server is idle (the desktop unloads the local model when nobody uses it); under the
+  ``api`` inference profile ok, with the profile's sentence (no local engine runs there);
 - ``queues``: the listed fair queues of this process (vaf/core/fair_queue.py: the speech
   lanes, the document preview's ``gotenberg`` and the shared browser's
   ``browser:vaf-browser``; a per-user browser's queue is unlisted),
@@ -191,12 +192,16 @@ def agent_check(workers: Optional[Dict[str, int]]) -> Optional[Dict[str, str]]:
 
 
 def engine_check() -> Optional[Dict[str, str]]:
-    """The vLLM engine; None (no row) while llama.cpp is the local engine. The sentence is
-    the one Update and Repair shows (``local_engine.status_row``), read from the same place."""
-    from vaf.core import local_engine
+    """The vLLM engine; None (no row) while llama.cpp is the local engine. Read from
+    ``local_engine.status_row``, the row Update and Repair shows, without asking vLLM's
+    ``/health`` (a monitor polls this). Under the ``api`` profile no local engine ever runs,
+    so the row is ok and says which profile keeps it off and how to change it."""
+    from vaf.core import inference_profile, local_engine
     if not local_engine.is_vllm():
         return None
-    row = local_engine._vllm_row(local_engine._cfg(), probe_health=False)
+    row = local_engine.status_row(probe_health=False)
+    if row["code"] == "profile_api":
+        return _check("engine", OK, inference_profile.refusal("vLLM"))
     return _check("engine", DEGRADED if row["state"] == "degraded" else OK, row["text"])
 
 

@@ -1387,11 +1387,13 @@ def _vllm_row(cfg: Dict, probe_health: bool = True) -> Dict[str, Any]:
             "text": f"vLLM {version} installed, model {repo}, {shown}."}
 
 
-def status_row(config: Optional[Dict] = None) -> Dict[str, Any]:
+def status_row(config: Optional[Dict] = None, probe_health: bool = True) -> Dict[str, Any]:
     """The local engine as one row (Update and Repair, ``vaf health``): {engine, state, code,
     params, text, version, model}. ``state``: ``ok``, ``loading``, ``idle``, ``degraded``
     (vLLM chosen but not installed, not supported here, or its start failed and is
     remembered: ``vllm_failed``) or ``off`` (the ``api`` profile).
+    ``probe_health=False`` (``vaf health``, which a monitor polls) counts a running vLLM
+    pid as running and does not ask vLLM's ``/health``.
     Never a repair target: the repair cannot install an engine."""
     from vaf.core import inference_profile
     cfg = config if config is not None else _cfg()
@@ -1399,7 +1401,7 @@ def status_row(config: Optional[Dict] = None) -> Dict[str, Any]:
         return {"engine": current(cfg), "state": "off", "code": "profile_api", "params": {},
                 "text": "Not used (no local models).", "version": "", "model": ""}
     if current(cfg) == VLLM:
-        return _vllm_row(cfg)
+        return _vllm_row(cfg, probe_health=probe_health)
     try:
         # What the server on the port holds (llama-server's /v1/models): a status read that
         # polls must not construct a ServerManager (on Windows that creates a job object).

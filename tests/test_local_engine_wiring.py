@@ -32,7 +32,11 @@ MUTATIONS, each turns the named test red:
   test_voice_local_with_an_api_main_is_refused_under_vllm;
 - "restart" an unmanaged vLLM serving another model, or stop reusing one that serves the
   configured model -> test_an_unmanaged_server_is_reused_for_the_configured_model_refused_otherwise;
-- skip the VRAM settle in the handover -> test_handover_llama_to_vllm_order.
+- skip the VRAM settle in the handover -> test_handover_llama_to_vllm_order;
+- read `_vllm_row` in `health.engine_check` instead of `status_row` (blind to the inference
+  profile) -> test_health_engine_row_names_the_api_profile;
+- `status_row` drops its `probe_health` (calls `_vllm_row(cfg)`), or `engine_check` calls
+  `status_row()` without `probe_health=False` -> test_health_engine_row_never_asks_vllm_health.
 """
 import json
 from pathlib import Path
@@ -561,6 +565,42 @@ def test_health_engine_check_states(monkeypatch, values):
                                 usage=lambda p: SimpleNamespace(free=100 * 1024 ** 3),
                                 backup_probe=lambda: {"name": "backup", "status": "ok", "reason": ""})
     assert [c["name"] for c in out["checks"]][-1] == "engine"
+
+
+def test_health_engine_row_names_the_api_profile(monkeypatch, values):
+    """The `api` profile keeps every local engine off, so `local_engine = vllm` there is no
+    fault: the row is ok and says the profile's sentence, whatever this machine could run."""
+    from vaf.core import health, inference_profile
+    values.update(inference_profile="api", local_engine="vllm")
+    expected = {"name": "engine", "status": health.OK, "reason": inference_profile.refusal("vLLM")}
+    monkeypatch.setattr(le, "support", lambda **kw: le.EngineSupport(le.LATER, "No NVIDIA GPU here."))
+    assert health.engine_check() == expected
+    monkeypatch.setattr(le, "support", lambda **kw: le.EngineSupport(le.SUPPORTED, "ok"))
+    monkeypatch.setattr(vs, "installed_version", lambda: None)
+    assert health.engine_check() == expected
+    out = health.collect_health(status_probe=lambda: {}, worker_probe=lambda: None,
+                                usage=lambda p: SimpleNamespace(free=100 * 1024 ** 3),
+                                backup_probe=lambda: {"name": "backup", "status": "ok", "reason": ""},
+                                queue_probe=lambda: [], model_probe=lambda: None,
+                                app_link_probe=lambda: None)
+    assert out["status"] == health.OK
+    assert [c for c in out["checks"] if c["name"] == "engine"] == [expected]
+
+
+def test_health_engine_row_never_asks_vllm_health(monkeypatch, values):
+    """A monitor polls `vaf health`: a running vLLM pid counts as running, its /health is
+    not asked (Update and Repair, which does ask, keeps the default)."""
+    from vaf.core import health
+    values["local_engine"] = "vllm"
+    monkeypatch.setattr(le, "support", lambda **kw: le.EngineSupport(le.SUPPORTED, "ok"))
+    monkeypatch.setattr(vs, "installed_version", lambda: "0.32.0")
+    monkeypatch.setattr(vs, "is_current", lambda: True)
+    monkeypatch.setattr(vs, "running_pid", lambda: 12)
+    asked = []
+    monkeypatch.setattr(vs, "health_status", lambda *a, **k: asked.append(a) or None)
+    row = health.engine_check()
+    assert row["status"] == health.OK and "server running" in row["reason"]
+    assert asked == []
 
 
 def test_tray_restart_keys_cover_engine_keys():

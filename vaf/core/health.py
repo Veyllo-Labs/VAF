@@ -195,13 +195,13 @@ def engine_check() -> Optional[Dict[str, str]]:
     """The vLLM engine; None (no row) while llama.cpp is the local engine. Read from
     ``local_engine.status_row``, the row Update and Repair shows, without asking vLLM's
     ``/health`` (a monitor polls this). Under the ``api`` profile no local engine ever runs,
-    so the row is ok and says which profile keeps it off and how to change it."""
+    so the row is ok and says which profile keeps it off."""
     from vaf.core import inference_profile, local_engine
     if not local_engine.is_vllm():
         return None
     row = local_engine.status_row(probe_health=False)
     if row["code"] == "profile_api":
-        return _check("engine", OK, inference_profile.refusal("vLLM"))
+        return _check("engine", OK, inference_profile.not_used())
     return _check("engine", DEGRADED if row["state"] == "degraded" else OK, row["text"])
 
 

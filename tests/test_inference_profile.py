@@ -166,6 +166,9 @@ def test_a_container_the_profile_leaves_out_is_off_not_broken(config, _no_real_e
     rows = {s["service_key"]: s for s in status["services"]}
     assert rows["stt"]["state"] == "off" and rows["stt"]["required"] is False
     assert rows["tts"]["state"] == "off"
+    # A state, not a to-do: the same short sentence as the health engine row.
+    assert rows["stt"]["reason"] == ip.not_used() == (
+        'Not used: this installation runs without local models (profile "api").')
     assert rows["postgres"]["state"] == "error", "a needed service missing is still an error"
 
 

@@ -18,8 +18,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   is confirmed. When VAF is already up to date, the dry run points to
   `vaf update --dry-run --tag v<version>` to preview a specific release.
 - `vaf health` no longer reports the local engine as degraded on an installation with the
-  `api` profile: the engine row says that the profile runs no local models and how to
-  change it.
+  `api` profile: the engine row says that the profile runs no local models.
 
 ## [0.1.0a38] - 2026-12-03
 

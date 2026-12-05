@@ -581,12 +581,11 @@ def test_engine_check_text_unchanged(config, vllm_box):
                               "vLLM is the local engine but is not installed: run `vaf engine vllm`."}
     vllm_box["supported"] = False
     assert engine_check()["reason"] == "vLLM is the local engine, but: AMD here."
-    # The api profile keeps every local engine off: no fault, the profile's own sentence.
+    # The api profile keeps every local engine off: no fault, and no instruction either.
     config["inference_profile"] = "api"
     assert engine_check() == {"name": "engine", "status": "ok", "reason":
-                              'This installation runs without local models (profile "api"), '
-                              "so vLLM is not used here. Choose an AI provider under Settings "
-                              "> AI & Model, or switch the profile with `vaf profile local`."}
+                              'Not used: this installation runs without local models '
+                              '(profile "api").'}
 
 
 def test_conflict_codes_keep_their_sentences(config, monkeypatch):

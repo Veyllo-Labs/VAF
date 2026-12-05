@@ -98,6 +98,12 @@ def refusal(what: str = "a local model") -> str:
             "the profile with `vaf profile local`.")
 
 
+def not_used() -> str:
+    """The status sentence for something the profile keeps off (a container, the local
+    engine): a state, not a fault, so it carries no instruction."""
+    return "Not used: this installation runs without local models (profile \"api\")."
+
+
 def refuse(what: str = "a local model") -> str:
     """Log the refusal once per call site and return its text."""
     text = refusal(what)

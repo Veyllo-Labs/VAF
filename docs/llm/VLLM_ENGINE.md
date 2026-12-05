@@ -712,8 +712,9 @@ engine reads. Under the `api` inference profile neither engine installs or runs.
   refused with `busy` instead of waiting.
 - `vaf engine`, `vaf health` (the `engine` row): installed version, model, server running
   or idle, a start that failed (`vllm_failed`, with its cause), and what contradicts the
-  choice. Under the `api` profile the health row is ok and says the profile runs no local
-  models.
+  choice. Under the `api` profile the health row is ok and says only that the profile runs
+  no local models (`inference_profile.not_used()`); the instructions stay with the switch's
+  refusal.
 - `vaf health` (the `queues` row, `vllm:` line): while the server runs, its own queue read
   from `http://127.0.0.1:8080/metrics` (`vllm_server.request_counts`): the gauges
   `vllm:num_requests_waiting` and `vllm:num_requests_running` summed over their label sets,

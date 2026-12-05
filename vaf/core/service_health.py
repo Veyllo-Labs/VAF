@@ -53,6 +53,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Sequence
 from urllib.parse import urlparse
 
+from vaf.core import inference_profile
 from vaf.core.service_stack import (
     SERVICES,
     ServiceSpec,
@@ -344,9 +345,9 @@ def derive_service_status(spec: ServiceSpec,
             "health": health, "host_ports": host_ports, "configured_port": cfg_port,
             "port_mismatch": False, "probe": None, "probe_ok": None,
             "starting": False, "starting_seconds_left": 0, "state": "off",
-            "reason": ("Not used: this installation runs without local models (profile "
-                       "\"api\")." + (" It still runs from before; `vaf profile api "
-                                        "--prune` stops and removes it." if running else "")),
+            "reason": inference_profile.not_used() + (
+                " It still runs from before; `vaf profile api --prune` stops and removes it."
+                if running else ""),
         }
     if pending:
         starting = True

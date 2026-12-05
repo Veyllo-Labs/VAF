@@ -32,9 +32,10 @@ visible to a reviewer reading for meaning, and none of it is visible to a
 reviewer who does not read Korean at all.
 
 The locales listed here are the ones authored against those rules. `de.json` and
-`en.json` predate them and are deliberately not included: they carry em dashes
-that a sweep has not reached yet, so adding them would assert a state that does
-not exist.
+`en.json` predate them and are deliberately not included whole: they still carry
+dashes outside the namespaces a sweep has reached, so adding them would assert a
+state that does not exist. The dash ban holds for them namespace by namespace
+instead, for every namespace already swept (`_DASH_SWEPT_NAMESPACES`).
 """
 import json
 import re
@@ -151,16 +152,34 @@ _DASHES = {"\u2014": "em dash", "\u2015": "horizontal bar", "\u2013": "en dash",
            "\u301c": "wave dash", "\uff5e": "fullwidth tilde", "\u223c": "tilde operator"}
 
 
-@pytest.mark.parametrize("locale", _STYLED_LOCALES)
-def test_no_dash_in_any_form(locale):
+# de and en are swept one namespace at a time. A namespace joins this list in
+# the same change that sweeps it, the ratchet of `_DASH_FREE_FILES` in
+# tests/test_public_repo_hygiene.py, so a swept namespace cannot regress while
+# the rest of the catalogue still waits.
+_DASH_SWEPT_NAMESPACES = [("de", "onboarding"), ("en", "onboarding")]
+
+
+def _dash_hits(flat):
     hits = []
-    for path, text in _flatten(_load(locale)).items():
+    for path, text in flat.items():
         if not isinstance(text, str):
             continue
         for char, name in _DASHES.items():
             if char in text:
                 hits.append(f"{path}: {name} (U+{ord(char):04X})")
+    return hits
+
+
+@pytest.mark.parametrize("locale", _STYLED_LOCALES)
+def test_no_dash_in_any_form(locale):
+    hits = _dash_hits(_flatten(_load(locale)))
     assert not hits, f"{locale}.json uses a banned dash:\n" + "\n".join(hits[:10])
+
+
+@pytest.mark.parametrize("locale,namespace", _DASH_SWEPT_NAMESPACES)
+def test_a_swept_namespace_stays_dash_free(locale, namespace):
+    hits = _dash_hits(_flatten(_load(locale)[namespace], namespace))
+    assert not hits, f"{locale}.json {namespace} uses a banned dash:\n" + "\n".join(hits[:10])
 
 
 # --------------------------------------------------------------------------

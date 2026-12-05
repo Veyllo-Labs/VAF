@@ -333,7 +333,13 @@ does not see an error the OS raises for real (no construction in the test), a co
 one function searched in another, a search done with `.find`, `startswith` or `re.search`, or
 a parent folder of the filename. A filename that is a string constant whose `repr()` equals
 itself is exempt, because it renders the same on every host; a `not in` search is not read,
-since it cannot go red there.
+since it cannot go red there; an f-string field written `{p!r}` or `{p!a}` renders the repr
+str(OSError) holds and is no raw needle. `str(p)` and `os.fspath(p)` are read as `p`. A search
+in a container the AST shows as one (a list, tuple, set or dict display, a comprehension, or
+a name of the function bound only to one) compares whole elements and is not reported. The
+AST cannot tell a list of raw paths from rendered text when it is reached through an
+attribute, a parameter or a fixture (`p in bridge.attempted`): such a search is reported, and
+the way out is a local list or a needle that is not the constructor's argument.
 """
 import ast
 import builtins
@@ -2939,11 +2945,25 @@ def _repr_stable(node) -> bool:
 
 
 def _unwrap_str(node):
-    """`str(x)` read as `x`: the needle `str(path)` and the filename `path` are one text."""
-    while (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "str"
+    """`str(x)` or `os.fspath(x)` read as `x`: the needle `str(path)` and the filename `path`
+    are one text."""
+    while (isinstance(node, ast.Call) and _call_name(node) in ("str", "fspath")
            and len(node.args) == 1 and not node.keywords):
         node = node.args[0]
     return node
+
+
+# A container display or comprehension: `in` against one tests its elements for equality,
+# which a repr() inside some rendered text never takes part in.
+_CONTAINER_NODES = (ast.List, ast.Tuple, ast.Set, ast.Dict,
+                    ast.ListComp, ast.SetComp, ast.DictComp)
+
+
+def _rendered_fields(joined) -> list:
+    """The values of an f-string that are written as their str(): a `{p!r}` or `{p!a}` field
+    renders the repr, which is the very text str(OSError) holds, so it is no raw needle."""
+    return [v.value for v in joined.values
+            if isinstance(v, ast.FormattedValue) and v.conversion not in (ord("r"), ord("a"))]
 
 
 def _filename_searches(tree) -> list:
@@ -2951,8 +2971,11 @@ def _filename_searches(tree) -> list:
     filename (3rd) or filename2 (5th) argument of an OSError-family construction in the same
     outermost function the Windows leg runs. The filename is followed one level through a
     plain single-target assignment either way (`tried = str(p)` makes `p` the filename too,
-    `alias = tried` makes `alias` one), and an f-string needle counts when one of its values
-    is the filename. A repr-stable constant filename, also through its name, is not a hit."""
+    `alias = tried` makes `alias` one), and an f-string needle counts when one of its str()
+    fields is the filename (`{p}`, `{p!s}`; `{p!r}` and `{p!a}` render the repr and do not).
+    A repr-stable constant filename, also through its name, is not a hit, and neither is a
+    search in a container the AST shows as one: a display, a comprehension, or a name of the
+    function bound only to one, since `in` there compares whole elements."""
     hits = []
     for fn in _functions_run_on_windows(tree):
         bound: dict = {}
@@ -2981,9 +3004,13 @@ def _filename_searches(tree) -> list:
             if not (isinstance(node, ast.Compare) and len(node.ops) == 1
                     and isinstance(node.ops[0], ast.In)):
                 continue
+            target = node.comparators[0]
+            if isinstance(target, _CONTAINER_NODES) or (
+                    isinstance(target, ast.Name) and bound.get(target.id)
+                    and all(isinstance(v, _CONTAINER_NODES) for v in bound[target.id])):
+                continue
             left = node.left
-            parts = ([v.value for v in left.values if isinstance(v, ast.FormattedValue)]
-                     if isinstance(left, ast.JoinedStr) else [left])
+            parts = _rendered_fields(left) if isinstance(left, ast.JoinedStr) else [left]
             if any(ast.dump(_unwrap_str(p)) in names for p in parts):
                 hits.append((node.lineno, fn.name, ast.unparse(left)))
     return hits
@@ -2997,7 +3024,10 @@ def test_the_oserror_filename_class_is_real():
     the `not in` row red; drop the alias step - the alias row red; drop the step from a name
     to its value - the bound str(path) row red; ignore f-string needles - the f-string row
     red; read every function, skipped or not - the skip row red; exempt only a constant
-    written in place - the constant-through-a-name row red."""
+    written in place - the constant-through-a-name row red; read !r and !a fields as raw -
+    the !r row red; unwrap str() alone - the fspath rows red; take every search as one in
+    text - the container rows red; take a name bound to text once as a container - the
+    rebound row red."""
     p = str(PureWindowsPath("C:/a/b/c"))
     e = OSError(28, "x", p)
     assert p not in str(e) and str(e) in f"could not prepare a staging folder: {e}"
@@ -3025,6 +3055,19 @@ def test_the_oserror_filename_class_is_real():
     assert hits(['npm = "/opt/node-x/bin/npm"', 'raise OSError(2, "x", npm)',
                  "assert npm in logged[0]"]) == []
     assert hits([tried, raised, 'assert tried not in logged[0]']) == []
+    assert hits([tried, raised, 'assert f"{tried!s}" in logged[0]']) == [(4, "f'{tried!s}'")]
+    assert hits([tried, raised, 'assert f"{tried!r}" in logged[0]']) == []
+    assert hits([tried, raised, 'assert f"{tried!a}" in logged[0]']) == []
+    assert hits(['p = node_dir / "x"', 'raise OSError(2, "gone", os.fspath(p))',
+                 "assert str(p) in logged[0]"]) == [(4, "str(p)")]
+    assert hits(['p = node_dir / "x"', 'raise OSError(2, "gone", p)',
+                 "assert os.fspath(p) in logged[0]"]) == [(4, "os.fspath(p)")]
+    assert hits(["attempted_paths = []", tried, raised, "assert tried in attempted_paths"]) == []
+    assert hits([tried, raised, "assert tried in {tried, 'x'}"]) == []
+    assert hits([tried, raised, "assert tried in [a.filename for a in logged]"]) == []
+    assert hits(["attempted_paths = []", "attempted_paths = logged[0]", tried, raised,
+                 "assert tried in attempted_paths"]) == [(6, "tried")]
+    assert hits([tried, raised, "assert tried in bridge.attempted"]) == [(4, "tried")]
     assert hits([tried, raised, "assert tried in logged[0]"],
                 header='import os\n\nimport pytest\n\n\n@pytest.mark.skipif(os.name == "nt", reason="r")\n') == []
 

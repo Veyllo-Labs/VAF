@@ -317,8 +317,26 @@ or a function returning a truthy constant) sits only in tests/platform_gaps.py, 
 or `hasattr(os, "lchmod")` in a test shares its boolean expression with a platform probe
 (`os.name`, `sys.platform`, `platform.system()`). Named boundary: (a) reads `setattr` calls
 only, not `mock.patch.object` with a `return_value`, which no test uses for the lane.
+
+## 26. A test never searches the text of an OSError it raised for the filename it handed in.
+`str(OSError(errno, strerror, filename))` renders the filename with `repr()`, which doubles
+every backslash of a Windows path, so the plain path is never a substring of the error's text
+or of a log line that formats the error with `{e}`. A POSIX path has no backslash, so no local
+run can fail. The Windows leg found it in the WhatsApp dependency staging test, which made
+mkdtemp raise with the folder it tried and then searched whatsapp_qr.log for that folder.
+Compare with `str(err)` of the error the test raised, or search a piece without a separator
+(`Path(p).name`, the random part). Named boundaries: the scan reads constructions of the
+builtin OSError family (taken from `builtins`) by their positional filename (3rd) and
+filename2 (5th) arguments, and compares within one outermost function the Windows leg runs,
+following one level of plain name assignment and f-string needles that carry the name. It
+does not see an error the OS raises for real (no construction in the test), a construction in
+one function searched in another, a search done with `.find`, `startswith` or `re.search`, or
+a parent folder of the filename. A filename that is a string constant whose `repr()` equals
+itself is exempt, because it renders the same on every host; a `not in` search is not read,
+since it cannot go red there.
 """
 import ast
+import builtins
 import ntpath
 import os
 import posixpath
@@ -1617,7 +1635,7 @@ def test_no_node_script_searches_a_source_it_read_for_a_newline():
         + ", ".join(hits))
 
 
-# ── 12 to 24: one runner's reading of a spelling this workstation reads another way ──────
+# ── 12 to 26: one runner's reading of a spelling this workstation reads another way ──────
 
 _SELF = "tests/test_windows_path_hygiene.py"
 
@@ -2903,3 +2921,121 @@ def test_no_fchmod_probe_stands_for_posix_alone():
     assert hits == [], ("Windows has os.fchmod and os.lchmod from Python 3.13, where they set "
                         "only the read-only flag, so hasattr is no POSIX probe; add "
                         "`os.name == \"nt\" or` to the condition: " + ", ".join(hits))
+
+
+# 26 -- an OSError a test raised, searched for the raw filename it was handed
+
+# Every builtin OSError name (OSError, IOError, FileNotFoundError, PermissionError, ...),
+# read from builtins so a subclass a later Python adds is covered without an edit here.
+_OSERROR_FAMILY = frozenset(n for n, c in vars(builtins).items()
+                            if isinstance(c, type) and issubclass(c, OSError))
+
+
+def _repr_stable(node) -> bool:
+    """A string constant whose repr() is itself between the quotes: it renders the same in
+    str(OSError) on every host, a Windows path never does."""
+    return (isinstance(node, ast.Constant) and isinstance(node.value, str)
+            and repr(node.value)[1:-1] == node.value)
+
+
+def _unwrap_str(node):
+    """`str(x)` read as `x`: the needle `str(path)` and the filename `path` are one text."""
+    while (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "str"
+           and len(node.args) == 1 and not node.keywords):
+        node = node.args[0]
+    return node
+
+
+def _filename_searches(tree) -> list:
+    """(line, outermost function, needle as written) per positive `in` search for the
+    filename (3rd) or filename2 (5th) argument of an OSError-family construction in the same
+    outermost function the Windows leg runs. The filename is followed one level through a
+    plain single-target assignment either way (`tried = str(p)` makes `p` the filename too,
+    `alias = tried` makes `alias` one), and an f-string needle counts when one of its values
+    is the filename. A repr-stable constant filename, also through its name, is not a hit."""
+    hits = []
+    for fn in _functions_run_on_windows(tree):
+        bound: dict = {}
+        for node in ast.walk(fn):
+            if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Name)):
+                bound.setdefault(node.targets[0].id, []).append(node.value)
+        names = set()
+        for call in ast.walk(fn):
+            if not (isinstance(call, ast.Call) and _call_name(call) in _OSERROR_FAMILY):
+                continue
+            for index in (2, 4):
+                if index >= len(call.args) or isinstance(call.args[index], ast.Starred):
+                    continue
+                arg = _unwrap_str(call.args[index])
+                values = bound.get(arg.id, []) if isinstance(arg, ast.Name) else []
+                if _repr_stable(arg) or (values and all(_repr_stable(v) for v in values)):
+                    continue
+                names.add(ast.dump(arg))
+                names.update(ast.dump(_unwrap_str(v)) for v in values)
+        if not names:
+            continue
+        names.update(ast.dump(ast.Name(id=n, ctx=ast.Load())) for n, values in bound.items()
+                     if any(ast.dump(_unwrap_str(v)) in names for v in values))
+        for node in ast.walk(fn):
+            if not (isinstance(node, ast.Compare) and len(node.ops) == 1
+                    and isinstance(node.ops[0], ast.In)):
+                continue
+            left = node.left
+            parts = ([v.value for v in left.values if isinstance(v, ast.FormattedValue)]
+                     if isinstance(left, ast.JoinedStr) else [left])
+            if any(ast.dump(_unwrap_str(p)) in names for p in parts):
+                hits.append((node.lineno, fn.name, ast.unparse(left)))
+    return hits
+
+
+def test_the_oserror_filename_class_is_real():
+    """Why the guard below exists, on any OS: str(OSError) renders a Windows filename with
+    its backslashes doubled, so the plain path is no substring of the logged text, while
+    str() of the error itself is. Then the scanner's reading, case by case. MUTATIONS: treat
+    every filename as repr-stable - the name and str(path) rows red; report `not in` too -
+    the `not in` row red; drop the alias step - the alias row red; drop the step from a name
+    to its value - the bound str(path) row red; ignore f-string needles - the f-string row
+    red; read every function, skipped or not - the skip row red; exempt only a constant
+    written in place - the constant-through-a-name row red."""
+    p = str(PureWindowsPath("C:/a/b/c"))
+    e = OSError(28, "x", p)
+    assert p not in str(e) and str(e) in f"could not prepare a staging folder: {e}"
+
+    def hits(body, header=""):
+        source = header + "def test_x(node_dir, logged):\n" + "".join(f"    {s}\n" for s in body)
+        return [(line, needle) for line, _, needle in _filename_searches(ast.parse(source))]
+
+    raised = 'raise OSError(28, "No space left on device", tried)'
+    tried = 'tried = str(node_dir / ".deps-staging-ab12cd34")'
+    assert hits([tried, raised, "assert any(tried in line for line in logged)"]) == [(4, "tried")]
+    assert hits(['p = node_dir / "x"', 'raise FileNotFoundError(2, "gone", str(p))',
+                 "assert str(p) in logged[0]"]) == [(4, "str(p)")]
+    assert hits([tried, raised, 'assert str(node_dir / ".deps-staging-ab12cd34") in logged[0]']) == [
+        (4, "str(node_dir / '.deps-staging-ab12cd34')")]
+    assert hits([tried, "alias = tried", raised, "assert alias in logged[0]"]) == [(5, "alias")]
+    assert hits([tried, raised, 'assert f": {tried}" in logged[0]']) == [(4, "f': {tried}'")]
+    assert hits(['raise OSError(1, "x", "a", 0, str(node_dir / "b"))',
+                 'assert str(node_dir / "b") in logged[0]']) == [(3, "str(node_dir / 'b')")]
+    assert hits([tried, 'err = PermissionError(13, "Permission denied", tried)',
+                 "assert any(str(err) in line for line in logged)"]) == []
+    assert hits([tried, raised, "assert Path(tried).name in logged[0]"]) == []
+    assert hits(['raise OSError(2, "x", "/opt/node-x/bin/npm")',
+                 'assert "/opt/node-x/bin/npm" in logged[0]']) == []
+    assert hits(['npm = "/opt/node-x/bin/npm"', 'raise OSError(2, "x", npm)',
+                 "assert npm in logged[0]"]) == []
+    assert hits([tried, raised, 'assert tried not in logged[0]']) == []
+    assert hits([tried, raised, "assert tried in logged[0]"],
+                header='import os\n\nimport pytest\n\n\n@pytest.mark.skipif(os.name == "nt", reason="r")\n') == []
+
+
+def test_no_test_searches_an_oserror_for_its_raw_filename():
+    """MUTATION: `assert any(tried in line for line in bridge.logged)` back at the end of
+    tests/test_whatsapp_outbound_model.py's staging-folder test - red, naming its line."""
+    hits = [f"{rel}:{line}: {name}: {needle}" for rel, tree, _ in _test_trees()
+            for line, name, needle in _filename_searches(tree)]
+    assert hits == [], (
+        "str(OSError) renders its filename with repr(), which doubles every backslash of a "
+        "Windows path, so the plain path is never found there. Search for str(err) of the "
+        "error the test raised, or for a piece without a separator (Path(p).name):\n  "
+        + "\n  ".join(hits))

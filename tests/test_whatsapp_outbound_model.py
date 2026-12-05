@@ -569,18 +569,20 @@ def test_a_staging_leftover_that_cannot_be_removed_does_not_block_the_install(br
 def test_a_staging_folder_that_cannot_be_made_is_named_honestly(bridge, monkeypatch):
     """mkdtemp failing (disk full, permissions) creates no folder, so the message names the
     place it tried, not a staging path that never existed. A real mkdtemp error carries the
-    random name it tried as its filename. MUTATION: name the fixed legacy path - red;
-    format the error with {e} - the filename shows, red."""
+    random name it tried as its filename. str(err) is compared, not the raw path: str(OSError)
+    renders the filename with repr(), which doubles a Windows path's backslashes. MUTATION:
+    name the fixed legacy path - red; format the error with {e} - the filename shows, red;
+    log the reason alone (describe_error) - red."""
     node_dir = bridge.make(_BEHIND)
     monkeypatch.setattr(node_runtime, "find", lambda name: "/usr/bin/npm" if name == "npm" else None)
     _no_npm(monkeypatch)
     tried = str(node_dir / ".deps-staging-ab12cd34")
-    monkeypatch.setattr(wa.tempfile, "mkdtemp",
-                        lambda **k: (_ for _ in ()).throw(OSError(28, "No space left on device", tried)))
+    err = OSError(28, "No space left on device", tried)
+    monkeypatch.setattr(wa.tempfile, "mkdtemp", lambda **k: (_ for _ in ()).throw(err))
     ok, msg = wa.ensure_bridge_deps()
     assert ok and f"could not prepare a staging folder in {node_dir}: {os.strerror(28)}." in msg
     assert ".deps-staging" not in msg and "ab12cd34" not in msg
-    assert any(tried in line for line in bridge.logged), "the full error stays in whatsapp_qr.log"
+    assert any(str(err) in line for line in bridge.logged), "the full error stays in whatsapp_qr.log"
     assert _disk(node_dir, "node_modules/follow-redirects") == "1.16.0"
 
 

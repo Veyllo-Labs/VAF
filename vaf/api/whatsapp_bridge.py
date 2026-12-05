@@ -738,19 +738,22 @@ def _log_deps(line: str) -> None:
 
 
 # npm's own error code line: "npm error code ENOTFOUND" (npm 9+), "npm ERR! code ENOTFOUND" before.
-_NPM_CODE_RE = re.compile(r"^npm (?:error|ERR!) code (E[A-Z0-9]{1,30})[ \t]*\r?$", re.MULTILINE)
+# Upper-case letters, digits and "_" only (EAI_AGAIN, ERR_SOCKET_TIMEOUT), and nothing else on
+# the line, so a path or a message on it never reaches the caller.
+_NPM_CODE_RE = re.compile(r"^npm (?:error|ERR!) code (E[A-Z0-9_]{1,30})[ \t]*\r?$", re.MULTILINE)
 
 
 def _npm_failure(returncode: int, output: str) -> str:
     """The reason an npm run failed, for the message a caller shows. npm's output quotes the
     working folder (a .deps-staging-* folder), npm's own install path and the debug log in the
     service account's npm cache, so only npm's error code is taken from it; the output itself
-    goes to the server log."""
+    goes to the server log and whatsapp_qr_<date>.log."""
     if returncode == 0:
         return "npm finished, but Baileys is not among the installed packages"
     match = _NPM_CODE_RE.search(output or "")
     code = f" ({match.group(1)})" if match else ""
-    return f"npm exited with code {returncode}{code}; its output is in the server log"
+    return (f"npm exited with code {returncode}{code}; its output is in the WhatsApp log "
+            "(whatsapp_qr_<date>.log)")
 
 
 def _kept(reason: str, digest: str, msg: str) -> Tuple[bool, str]:
@@ -841,7 +844,10 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
             detail = f"could not prepare a staging folder in {node_dir}: {e}"
         installed = ""
         if not last_err:
-            kwargs: dict = {"cwd": str(staging), "capture_output": True, "text": True, "timeout": timeout,
+            # npm writes UTF-8 and echoes registry text; strict decoding in the host's code page
+            # (Windows) would raise past this function and leave the staging folder behind.
+            kwargs: dict = {"cwd": str(staging), "capture_output": True, "text": True,
+                            "encoding": "utf-8", "errors": "replace", "timeout": timeout,
                             "env": node_runtime.child_env(npm)}
             if sys.platform == "win32":
                 kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
@@ -854,6 +860,9 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
                 except subprocess.TimeoutExpired as e:
                     # str(e) quotes the command line, npm's path included.
                     last_err, detail = f"npm did not finish within {timeout:g} seconds", str(e)
+                    continue
+                except FileNotFoundError as e:
+                    last_err, detail = "npm was not found; install Node.js 18+ with npm", str(e)
                     continue
                 except OSError as e:
                     last_err, detail = f"npm could not be run: {describe_error(e, log=False)}", str(e)

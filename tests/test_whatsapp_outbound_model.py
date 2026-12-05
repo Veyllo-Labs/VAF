@@ -603,11 +603,64 @@ def test_npm_output_is_not_quoted_back(bridge, monkeypatch, caplog):
     monkeypatch.setattr(wa.subprocess, "run", run)
     with caplog.at_level("ERROR", logger="vaf.api.whatsapp_bridge"):
         ok, msg = wa.ensure_bridge_deps()
-    assert ok and "reinstall failed: npm exited with code 1 (ECONNREFUSED); its output is in the server log." in msg
+    assert ok and ("reinstall failed: npm exited with code 1 (ECONNREFUSED); its output is in the "
+                   "WhatsApp log (whatsapp_qr_<date>.log).") in msg
     for leak in (".deps-staging", "_logs", "/home/user", "/usr/lib/node_modules"):
         assert leak not in msg, leak
     assert any(cache_log in line and ".deps-staging-" in line for line in bridge.logged)
     assert cache_log in caplog.text
+
+
+@pytest.mark.parametrize("output, shown", [
+    ("npm error code EAI_AGAIN\nnpm error syscall getaddrinfo\n", " (EAI_AGAIN)"),
+    ("npm ERR! code ERR_SOCKET_TIMEOUT\r\nnpm ERR! network\r\n", " (ERR_SOCKET_TIMEOUT)"),
+    ("npm error code E/home/user/x\n", ""),
+    ("npm error code EACCES /home/user/.npm\n", ""),
+    ("npm error code EACCES: /home/user/.npm\n", ""),
+    ("npm error errno -13 code EACCES\n", ""),
+])
+def test_only_a_bare_npm_error_code_reaches_the_message(output, shown):
+    """The code line is read strictly: letters, digits and "_" after "E", nothing else on the
+    line. MUTATION: capture (\\S+) - the path-shaped codes show, red; drop "_" from the class -
+    EAI_AGAIN and ERR_SOCKET_TIMEOUT are lost, red."""
+    msg = wa._npm_failure(1, output)
+    assert msg == f"npm exited with code 1{shown}; its output is in the WhatsApp log (whatsapp_qr_<date>.log)"
+    assert "/home" not in msg
+
+
+def test_npm_output_that_is_not_utf8_still_returns_a_message(bridge, monkeypatch):
+    """npm echoes registry text, and a Windows host decodes in its own code page: strict
+    decoding raised UnicodeDecodeError out of ensure_bridge_deps, ended the QR worker and left
+    the staging folder. MUTATION: drop encoding/errors from the run kwargs - red."""
+    node_dir = bridge.make(_BEHIND)
+    monkeypatch.setattr(node_runtime, "find", lambda name: "/usr/bin/npm" if name == "npm" else None)
+    real_run = wa.subprocess.run
+
+    def run(cmd, **kwargs):
+        script = "import sys; sys.stderr.buffer.write(b'npm error code E404\\n\\xff\\xfe body\\n'); sys.exit(1)"
+        return real_run([sys.executable, "-c", script], **kwargs)
+
+    monkeypatch.setattr(wa.subprocess, "run", run)
+    ok, msg = wa.ensure_bridge_deps()
+    assert ok and "reinstall failed: npm exited with code 1 (E404)" in msg
+    assert _leftovers(node_dir) == []
+
+
+def test_missing_npm_binary_says_to_install_node(bridge, monkeypatch):
+    """npm found once and gone at the run (or a dangling link): the reason is the missing
+    program, not "No such file or directory". MUTATION: drop the FileNotFoundError branch -
+    the generic OSError text, red."""
+    bridge.make(_BEHIND)
+    monkeypatch.setattr(node_runtime, "find", lambda name: "/opt/node-x/bin/npm" if name == "npm" else None)
+
+    def run(cmd, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory", "/opt/node-x/bin/npm")
+
+    monkeypatch.setattr(wa.subprocess, "run", run)
+    ok, msg = wa.ensure_bridge_deps()
+    assert ok and "reinstall failed: npm was not found; install Node.js 18+ with npm." in msg
+    assert "/opt/node-x" not in msg
+    assert any("/opt/node-x/bin/npm" in line for line in bridge.logged)
 
 
 def test_npm_that_finishes_without_baileys_says_so(bridge, monkeypatch):

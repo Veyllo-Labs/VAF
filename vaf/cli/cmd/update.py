@@ -409,8 +409,9 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
         if update_check.compare_versions(__version__, target_version) >= 0:
             UI.event("Update", f"Already up to date ({__version__}).")
             if dry_run:
-                UI.print("Nothing to plan. Preview a specific release with "
-                         "`vaf update --dry-run --tag v<version>`.")
+                # Two lines, so the command never wraps in an 80-column terminal.
+                UI.print("Nothing to plan.")
+                UI.print("Preview a specific release: vaf update --dry-run --tag v<version>")
             # A web-started run can land here in a race (the release was
             # replaced between check and apply). Recording it as "failed" with
             # this sentence is what lets the waiting dialog stop instead of

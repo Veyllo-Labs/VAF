@@ -111,8 +111,8 @@ def test_apply_happy_path(patched):
 
 
 def test_apply_non_git_converts_and_resets(patched, monkeypatch):
-    # A non-git (ZIP) install must be converted into a git checkout in place — git init + an origin
-    # remote pointing at the official repo — and adopt the target tag via `git reset --hard`
+    # A non-git (ZIP) install must be converted into a git checkout in place - git init + an origin
+    # remote pointing at the official repo - and adopt the target tag via `git reset --hard`
     # (not `git checkout`, since there is no prior HEAD).
     monkeypatch.setattr(upd, "is_git_repo", lambda p: False)
     upd._apply(dry_run=False, assume_yes=True, target_tag=None)
@@ -174,7 +174,8 @@ def test_apply_verify_failure_rolls_back(patched):
     assert not patched.breadcrumb.exists()
 
 
-def test_apply_dry_run_changes_nothing(patched):
+def test_apply_dry_run_changes_nothing(patched, monkeypatch):
+    msgs = _capture_ui(monkeypatch)
     with pytest.raises(typer.Exit) as ei:
         upd._apply(dry_run=True, assume_yes=True, target_tag=None)
     assert ei.value.exit_code == 0
@@ -183,6 +184,9 @@ def test_apply_dry_run_changes_nothing(patched):
     assert patched.events["stopped"] == 0
     assert not patched.breadcrumb.exists()
     assert _result(patched) is None   # a dry run records no outcome
+    # A clean tree has no churn: no (empty) restore step in the plan.
+    assert any("nothing will be changed" in m for m in msgs)
+    assert not any("restore updater-managed files" in m for m in msgs)
 
 
 # The updater's own churn (web/package-lock.json, web/next-env.d.ts) is restored
@@ -259,8 +263,10 @@ def test_an_up_to_date_dry_run_plans_nothing_and_records_nothing(patched, monkey
         upd._apply(dry_run=True, assume_yes=True, target_tag=None)
     assert ei.value.exit_code == 0
     assert any(f"Already up to date ({upd.__version__})." in m for m in msgs)
-    hint = "Preview a specific release with `vaf update --dry-run --tag v<version>`."
-    assert any(hint in m for m in msgs)
+    # Two lines that fit 80 columns, the whole command on one of them.
+    assert "Nothing to plan." in msgs
+    hint = "Preview a specific release: vaf update --dry-run --tag v<version>"
+    assert hint in msgs and len(hint) <= 80
     assert not any(c[0] == "status" for c in patched.git.calls)
     assert _result(patched) is None
 

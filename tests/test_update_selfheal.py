@@ -102,3 +102,34 @@ def test_end_to_end_real_user_edit_still_aborts(tmp_path):
     real, churn_paths = _split_self_churn(dirty)
     assert churn_paths == []
     assert len(real) == 1 and real[0].endswith("real_source.py")
+
+
+def test_a_dry_run_through_the_real_git_leaves_the_churn(tmp_path, monkeypatch):
+    """`vaf update --dry-run` on a checkout with a churned lockfile: the plan names
+    the restore, the file and `git status` stay as they were (the live symptom was
+    a dry run that reset the lockfile before printing "nothing will be changed")."""
+    import pytest
+    import typer
+
+    import vaf.cli.cmd.update as upd
+    import vaf.core.update_check as uc
+
+    root = _make_repo(tmp_path)
+    lock = root / "web" / "package-lock.json"
+    lock.write_text('{"name": "churned"}\n', encoding="utf-8")
+    monkeypatch.setattr(upd, "_repo_root", lambda: root)
+    monkeypatch.setattr(uc, "is_source_tree", lambda p: True)
+    monkeypatch.setattr(uc, "resolve_latest_release", lambda pre=None: ({
+        "tag": "v9.9.9", "version": "9.9.9", "html_url": "", "body": "", "prerelease": False
+    }, None))
+    monkeypatch.setattr(uc, "last_update_breadcrumb_path", lambda: tmp_path / "last_update.json")
+    monkeypatch.setattr(uc, "update_result_path", lambda: tmp_path / "update_result.json")
+
+    with pytest.raises(typer.Exit) as ei:
+        upd._apply(dry_run=True, assume_yes=True, target_tag=None)
+    assert ei.value.exit_code == 0
+    assert lock.read_text(encoding="utf-8") == '{"name": "churned"}\n'
+    _, dirty_after, _ = _git(root, "status", "--porcelain", "--untracked-files=no")
+    assert dirty_after.strip() == "M web/package-lock.json"
+    assert not (tmp_path / "last_update.json").exists()
+    assert not (tmp_path / "update_result.json").exists()

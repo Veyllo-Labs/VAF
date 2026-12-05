@@ -3,6 +3,7 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 import json
 import types
+from pathlib import Path
 
 import pytest
 import typer
@@ -182,6 +183,85 @@ def test_apply_dry_run_changes_nothing(patched):
     assert patched.events["stopped"] == 0
     assert not patched.breadcrumb.exists()
     assert _result(patched) is None   # a dry run records no outcome
+
+
+# The updater's own churn (web/package-lock.json, web/next-env.d.ts) is restored
+# only once a real run is confirmed and past the tree check: a dry run, an abort
+# and a declined prompt write nothing.
+
+def _churn_restores(patched):
+    return [c for c in patched.git.calls if c[:2] == ["checkout", "--"]]
+
+
+def test_a_dry_run_leaves_the_updater_churn_in_place(patched, monkeypatch):
+    msgs = _capture_ui(monkeypatch)
+    patched.git.dirty = " M web/package-lock.json"
+    with pytest.raises(typer.Exit) as ei:
+        upd._apply(dry_run=True, assume_yes=True, target_tag=None)
+    assert ei.value.exit_code == 0
+    assert not any(c[0] == "checkout" for c in patched.git.calls)
+    steps = [m for m in msgs if m.startswith("  - ")]
+    assert steps[0] == "  - restore updater-managed files: web/package-lock.json"
+    # The churn is no reason to warn about a dirty tree.
+    assert not any("local changes" in m for m in msgs)
+    assert _result(patched) is None
+
+
+def test_a_real_update_restores_the_churn_before_the_checkout(patched):
+    patched.git.dirty = " M web/package-lock.json"
+    upd._apply(dry_run=False, assume_yes=True, target_tag=None)
+    calls = patched.git.calls
+    restore = calls.index(["checkout", "--", "web/package-lock.json"])
+    first_fetch = next(i for i, c in enumerate(calls) if c[0] == "fetch")
+    assert restore < first_fetch < calls.index(["checkout", "v9.9.9"])
+    assert _result(patched)["outcome"] == "succeeded"
+
+
+def test_an_aborted_or_declined_update_leaves_the_churn(patched, monkeypatch):
+    # Real edits next to the churn: the run aborts on the tree check.
+    patched.git.dirty = " M vaf/core/agent.py\n M web/package-lock.json"
+    with pytest.raises(typer.Exit) as ei:
+        upd._apply(dry_run=False, assume_yes=True, target_tag=None)
+    assert ei.value.exit_code == 1
+    assert _churn_restores(patched) == []
+
+    # Only the churn, and the person says no at the prompt.
+    patched.git.calls.clear()
+    patched.git.dirty = " M web/package-lock.json"
+    monkeypatch.setattr(upd.UI, "prompt", lambda *a, **k: "n")
+    with pytest.raises(typer.Exit) as ei:
+        upd._apply(dry_run=False, assume_yes=False, target_tag=None)
+    assert ei.value.exit_code == 0
+    assert _churn_restores(patched) == []
+    assert patched.events["stopped"] == 0
+
+
+def test_an_up_to_date_dry_run_plans_nothing_and_records_nothing(patched, monkeypatch):
+    """No --tag and the installed version is the newest release: nothing to plan.
+    `--dry-run --tag v<version>` is the way to preview a specific release."""
+    msgs = _capture_ui(monkeypatch)
+    monkeypatch.setattr(uc, "resolve_latest_release", lambda pre=None: ({
+        "tag": f"v{upd.__version__}", "version": upd.__version__, "html_url": "u",
+        "body": "", "prerelease": False}, None))
+    with pytest.raises(typer.Exit) as ei:
+        upd._apply(dry_run=True, assume_yes=True, target_tag=None)
+    assert ei.value.exit_code == 0
+    assert any(f"Already up to date ({upd.__version__})." in m for m in msgs)
+    assert not any(c[0] == "status" for c in patched.git.calls)
+    assert _result(patched) is None
+
+    # A real run records the same sentence, so a waiting web dialog stops.
+    with pytest.raises(typer.Exit) as ei:
+        upd._apply(dry_run=False, assume_yes=True, target_tag=None)
+    assert ei.value.exit_code == 0
+    r = _result(patched)
+    assert r and r["outcome"] == "failed" and "Already up to date" in r["error"]
+
+
+def test_the_dry_run_header_has_no_em_dash():
+    source = Path(upd.__file__).read_bytes().decode("utf-8")
+    header = [line for line in source.splitlines() if "nothing will be changed" in line]
+    assert header and all("\u2014" not in line for line in header)
 
 
 def test_recover_with_breadcrumb_rolls_back(patched):

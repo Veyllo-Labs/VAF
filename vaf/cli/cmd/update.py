@@ -420,6 +420,7 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
     if non_git:
         # Nothing is tracked yet (conversion happens below); no clean-tree check, no rollback anchor.
         dirty, tree_dirty, cur_sha, cur_branch = "", False, "", ""
+        churn_paths: "list[str]" = []
     else:
         # Clean-tree pre-check (untracked files are fine — build artifacts are gitignored).
         code, dirty, _ = _git(root, "status", "--porcelain", "--untracked-files=no")
@@ -432,12 +433,11 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
         # Self-heal the updater's own churn instead of deadlocking on it:
         # npm rewrote web/package-lock.json, and this very check then
         # aborted EVERY future update before anything happened (live
-        # incident: Mac stuck on a7). Derived artifacts are restored;
-        # real user edits still abort below.
+        # incident: Mac stuck on a7). Derived artifacts do not count as
+        # dirty and are restored once the run is confirmed (below), so a
+        # dry run, an abort and a declined prompt write nothing; real user
+        # edits still abort below.
         real_changes, churn_paths = _split_self_churn(dirty)
-        if churn_paths:
-            UI.info("Restoring updater-managed files (npm lockfile churn)...")
-            _restore_self_churn(root, churn_paths)
         dirty = "\n".join(real_changes)
         tree_dirty = bool(real_changes)
 
@@ -449,7 +449,7 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
         UI.print(f"Release notes: {notes_url}")
 
     if dry_run:
-        UI.event("Update", "Dry run — nothing will be changed. Planned steps:")
+        UI.event("Update", "Dry run - nothing will be changed. Planned steps:")
         checkout_steps = (
             ["convert to a git checkout (git init + remote origin -> the official repo)",
              "git fetch origin --tags",
@@ -457,7 +457,10 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
             if non_git else
             ["git fetch origin --tags", f"git checkout {target}"]
         )
+        restore_steps = ([f"restore updater-managed files: {', '.join(churn_paths)}"]
+                         if churn_paths else [])
         for s in [
+            *restore_steps,
             "stop the VAF service",
             *checkout_steps,
             f"pip install -e .  +  pip install -r {update_check.requirements_file(root).name}",
@@ -498,6 +501,12 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
         if ans not in ("y", "yes"):
             UI.event("Update", "Cancelled.")
             raise typer.Exit(0)
+
+    # Confirmed and past the tree check: the first write of the run. Still
+    # before the fetch and the checkout, which the churn would otherwise block.
+    if churn_paths:
+        UI.info("Restoring updater-managed files (npm lockfile churn)...")
+        _restore_self_churn(root, churn_paths)
 
     update_check.write_breadcrumb({
         "recorded_head": cur_sha,

@@ -47,6 +47,7 @@ import json
 import random
 import re
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -352,12 +353,14 @@ def _npm_version(version: str) -> tuple:
 # where MINOR and PATCH may be a wildcard (x, X, *) and nothing numeric follows a wildcard.
 # Anchored at both ends, so a prerelease, a `||` alternative, a hyphen range or a second
 # comparator fails instead of being read by its prefix: each of those can admit a version below
-# the first one written (`7.1.0 || 7.0.6` admits 7.0.6). Linear: fixed tokens and digit runs
-# separated by literal dots, no nested quantifier.
+# the first one written (`7.1.0 || 7.0.6` admits 7.0.6). Linear in the input: the whitespace
+# after the operator sits inside the operator's group, so two adjacent whitespace runs never
+# compete for one stretch of blanks (`\s*(?:op)?\s*` splits a run of n blanks n ways before it
+# fails, quadratic); the rest is fixed tokens and digit runs separated by literal dots.
 _NPM_NUM = r"(?:0|[1-9][0-9]*)"
 _NPM_WILD = r"[xX*]"
 _NPM_RANGE_RE = re.compile(
-    rf"\s*(?:\^|~|>=|=)?\s*({_NPM_NUM})"
+    rf"\s*(?:(?:\^|~|>=|=)\s*)?({_NPM_NUM})"
     rf"(?:\.(?:({_NPM_NUM})(?:\.(?:({_NPM_NUM})|{_NPM_WILD}))?|{_NPM_WILD}(?:\.{_NPM_WILD})?))?\s*",
     re.ASCII,
 )
@@ -542,6 +545,18 @@ def test_every_declared_web_range_is_one_the_floor_reads():
         except AssertionError:
             unread[name] = rng
     assert not unread, f"web/package.json writes ranges the floor reader refuses: {unread}"
+
+
+def test_the_npm_floor_refuses_a_long_blank_run_in_linear_time():
+    """A refused input with a long run of blanks is answered at once: 32000 blanks take about a
+    millisecond with the operator's whitespace inside its group, and several seconds with two
+    whitespace runs side by side, which backtrack quadratically. MUTATION:
+    ``\\s*(?:op)?\\s*`` again - red (about 7 s)."""
+    for text in (" " * 32000 + "!", " " * 32000 + "^" + " " * 32000 + "!"):
+        started = time.perf_counter()
+        with pytest.raises(AssertionError, match="not an npm range the floor check reads"):
+            _npm_range_floor(text)
+        assert time.perf_counter() - started < 1.0, f"{len(text)} characters took too long"
 
 
 def _fuzz_npm_range(rnd):

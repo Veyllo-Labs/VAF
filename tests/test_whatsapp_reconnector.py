@@ -621,29 +621,37 @@ def test_a_stop_with_no_run_up_puts_no_end_marker_into_a_new_run(world, monkeypa
                 fired.append(sys._getframe(1).f_code.co_name)
                 hook()
     monkeypatch.setattr(wa, "_marks_lock", Hooked())
-    if stop_lands == "after_its_locked_step":
-        Hooked.after_release = lambda: wa.start_account("alice", ALICE_SCOPE)
-        assert _client(ADMIN).post("/api/whatsapp/stop").status_code == 200
-        assert fired == ["stop_bridge"], fired
-    else:
-        # On a plain start the first locked step is the publication's: the Stop runs right
-        # before it.
-        Hooked.before_acquire = wa.stop_bridge
-        assert wa.start_account("alice", ALICE_SCOPE)[0]
-        assert fired == ["_start_bridge"], fired
-    assert world.wait_for(lambda: world.live("alice"))
-    run_queue, sender = wa._outgoing_queue, wa._sender_thread
-    assert wa.is_bridge_running() and not wa._bridge_stop.is_set()
-    # The Stop has returned, so a marker it put is already in the queue: the probe sits behind
-    # it, and a loop that ended on the marker leaves the probe there. The loop drops the probe
-    # (no account, no chat) without a side effect.
-    run_queue.put(("", "", "", None))
-    assert world.wait_for(run_queue.empty), (
-        f"the new run's sender loop ended on an end marker ahead of the probe: {list(run_queue.queue)}")
-    assert sender.is_alive()
-    _stop_and_join()
-    sender.join(timeout=2.5)
-    assert not sender.is_alive()
+    try:
+        if stop_lands == "after_its_locked_step":
+            Hooked.after_release = lambda: wa.start_account("alice", ALICE_SCOPE)
+            assert _client(ADMIN).post("/api/whatsapp/stop").status_code == 200
+            assert fired == ["stop_bridge"], fired
+        else:
+            # On a plain start the first locked step is the publication's: the Stop runs right
+            # before it.
+            Hooked.before_acquire = wa.stop_bridge
+            assert wa.start_account("alice", ALICE_SCOPE)[0]
+            assert fired == ["_start_bridge"], fired
+        assert world.wait_for(lambda: world.live("alice"))
+        run_queue, sender = wa._outgoing_queue, wa._sender_thread
+        assert wa.is_bridge_running() and not wa._bridge_stop.is_set()
+        # The Stop has returned, so a marker it put is already in the queue: the probe sits
+        # behind it, and a loop that ended on the marker leaves the probe there. The loop drops
+        # the probe (no account, no chat) without a side effect.
+        run_queue.put(("", "", "", None))
+        assert world.wait_for(run_queue.empty), (
+            f"the new run's sender loop ended on an end marker ahead of the probe: {list(run_queue.queue)}")
+        assert sender.is_alive()
+    finally:
+        # On a failed assertion too: this is the real sender loop, not the fixture's stub, and
+        # it must not outlive the test. A hook that never fired must not fire in this Stop.
+        Hooked.before_acquire = Hooked.after_release = None
+        sender = wa._sender_thread
+        if wa._bridge_thread is not None:
+            _stop_and_join()
+        if sender is not None:
+            sender.join(timeout=2.5)
+    assert sender is not None and not sender.is_alive()
 
 
 def test_a_recovery_whose_thread_could_not_launch_is_tried_again(world, monkeypatch):

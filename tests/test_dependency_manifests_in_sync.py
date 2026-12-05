@@ -47,7 +47,6 @@ import json
 import random
 import re
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -548,15 +547,37 @@ def test_every_declared_web_range_is_one_the_floor_reads():
 
 
 def test_the_npm_floor_refuses_a_long_blank_run_in_linear_time():
-    """A refused input with a long run of blanks is answered at once: 32000 blanks take about a
-    millisecond with the operator's whitespace inside its group, and several seconds with two
-    whitespace runs side by side, which backtrack quadratically. MUTATION:
-    ``\\s*(?:op)?\\s*`` again - red (about 7 s)."""
-    for text in (" " * 32000 + "!", " " * 32000 + "^" + " " * 32000 + "!"):
-        started = time.perf_counter()
+    """A refused input with a long run of blanks costs one pass over it. Two whitespace runs
+    side by side (``\\s*(?:op)?\\s*``) split a run of n blanks n ways before they fail: 16,000
+    blanks took 1.9 s that way, 0.6 ms with the operator's whitespace inside its group.
+
+    Pinned by growth, not wall time: blank runs eight times apart (250 and 2,000), both shapes
+    refused 200 times per run, in process time, best of three each, the short run floored at
+    four steps of the process clock. Linear is 8x (measured 7.2 to 8.7x, also on one core
+    shared with three busy loops), quadratic 64x; the bound of 24 lies between them with
+    about 2.7 times room on either side. Eight apart rather than four: at four apart the
+    measured linear 3.6 to 4.3x leaves less than 2 times room under a bound of 8.
+    MUTATION: ``\\s*(?:op)?\\s*`` again - red (measured 60 to 62x)."""
+    from command_cost import best_cpu_time, cpu_clock_step
+
+    def shapes(blanks):
+        return (" " * blanks + "!", " " * blanks + "^" + " " * blanks + "!")
+
+    def refuse_all(texts):
+        def run():
+            for _ in range(200):
+                for text in texts:
+                    try:
+                        _npm_range_floor(text)
+                    except AssertionError:
+                        pass
+        return run
+    for text in shapes(2000):
         with pytest.raises(AssertionError, match="not an npm range the floor check reads"):
             _npm_range_floor(text)
-        assert time.perf_counter() - started < 1.0, f"{len(text)} characters took too long"
+    short = max(best_cpu_time(refuse_all(shapes(250))), 4 * cpu_clock_step())
+    long = best_cpu_time(refuse_all(shapes(2000)), bound=24 * short)
+    assert long <= 24 * short, f"2,000 blanks: {long:.4f} s against {short:.4f} s for 250"
 
 
 def _fuzz_npm_range(rnd):

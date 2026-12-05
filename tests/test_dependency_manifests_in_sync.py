@@ -44,6 +44,7 @@ does, so the rules above hold for the whole installed set.
 """
 import ast
 import json
+import random
 import re
 import sys
 from pathlib import Path
@@ -130,6 +131,13 @@ def _package_json_ranges(rel: str) -> dict:
     for field in ("dependencies", "devDependencies", "optionalDependencies"):
         ranges.update({_norm(k): v for k, v in data.get(field, {}).items()})
     return ranges
+
+
+def _package_json_overrides(rel: str) -> dict:
+    """Package name -> range as written in the ``overrides`` map (a ``$name`` value is a
+    reference to that dependency's own range)."""
+    data = json.loads((ROOT / rel).read_text(encoding="utf-8-sig"))
+    return dict(data.get("overrides", {}))
 
 
 def _package_json_names(rel: str) -> set:
@@ -340,6 +348,33 @@ def _npm_version(version: str) -> tuple:
     return tuple(int(part) for part in m.groups())
 
 
+# A declared range the floor checks read: an optional ^, ~, >= or =, then MAJOR[.MINOR[.PATCH]]
+# where MINOR and PATCH may be a wildcard (x, X, *) and nothing numeric follows a wildcard.
+# Anchored at both ends, so a prerelease, a `||` alternative, a hyphen range or a second
+# comparator fails instead of being read by its prefix: each of those can admit a version below
+# the first one written (`7.1.0 || 7.0.6` admits 7.0.6). Linear: fixed tokens and digit runs
+# separated by literal dots, no nested quantifier.
+_NPM_NUM = r"(?:0|[1-9][0-9]*)"
+_NPM_WILD = r"[xX*]"
+_NPM_RANGE_RE = re.compile(
+    rf"\s*(?:\^|~|>=|=)?\s*({_NPM_NUM})"
+    rf"(?:\.(?:({_NPM_NUM})(?:\.(?:({_NPM_NUM})|{_NPM_WILD}))?|{_NPM_WILD}(?:\.{_NPM_WILD})?))?\s*",
+    re.ASCII,
+)
+
+
+def _npm_range_floor(rng: str) -> tuple:
+    """The lowest version a declared npm range admits, as (major, minor, patch): a missing or
+    wildcard part reads as 0, so ``^17`` is 17.0.0, ``16.x`` 16.0.0 and ``>=16.4.5`` 16.4.5.
+    Any other shape fails closed."""
+    m = _NPM_RANGE_RE.fullmatch(rng)
+    assert m, (
+        f"not an npm range the floor check reads: {rng!r} (accepted: an optional ^, ~, >= or =, "
+        "then MAJOR[.MINOR[.PATCH]], a missing or x part read as 0)"
+    )
+    return tuple(int(part or 0) for part in m.groups())
+
+
 def test_next_companions_follow_next():
     """eslint-config-next and the @next/* packages are released together with next, and
     the SWC binaries and @next/env are loaded by the next that sits beside them. A bump of
@@ -368,13 +403,15 @@ def test_next_is_at_or_past_the_november_advisory_floor():
     """Next.js 16.4.5 fixes GHSA-7qx7-33qx-rqx2, GHSA-f3mh-rxg3-f5g2, GHSA-pc58-hwjq-p385,
     GHSA-rhh4-g77r-r9qj, GHSA-vvgp-ww4w-46vf, GHSA-vc7v-qv4w-wrv8 and GHSA-mfr8-8qww-v76h.
     Both the lock and the range a fresh resolve starts from must stay at or above it.
+    The range is read with its short forms (``^17`` is 17.0.0).
     MUTATION: the lock's next back to 16.4.2, or the package.json range back to ^16.4.2 -
-    red."""
+    red; the range read with the lock's exact-version parse again - red on ``^17``
+    (test_the_next_floor_reads_a_short_range)."""
     floor = (16, 4, 5)
     locked = _web_lock_packages()["node_modules/next"]["version"]
     assert _npm_version(locked) >= floor, f"web/package-lock.json locks next {locked}"
     declared = _package_json_ranges("web/package.json")["next"]
-    assert _npm_version(declared.lstrip("^~=")) >= floor, (
+    assert _npm_range_floor(declared) >= floor, (
         f"web/package.json declares next {declared}")
 
 
@@ -400,12 +437,13 @@ def test_cross_spawn_is_at_or_past_the_windows_batch_advisory_floor():
     web/package.json, and npm ci refuses a lock below it. Removing the override AND
     restoring an old lock passes npm ci again, which only this pin sees. Every copy in the
     lock is checked; a lock with none left keeps only the override check.
+    The override is read with its short forms (``>=7.1.0``, ``^7.1``).
     MUTATION: the override deleted or set to ^7.0.6, or the lock's cross-spawn back to
-    7.0.6 - red."""
-    data = json.loads((ROOT / "web/package.json").read_text(encoding="utf-8-sig"))
-    declared = data.get("overrides", {}).get("cross-spawn")
+    7.0.6 - red; the override read with the lock's exact-version parse again - red on
+    ``>=7.1.0`` (test_the_cross_spawn_override_floor_reads_a_short_range)."""
+    declared = _package_json_overrides("web/package.json").get("cross-spawn")
     assert declared, "web/package.json overrides no longer pin cross-spawn"
-    assert _npm_version(declared.lstrip("^~=")) >= _CROSS_SPAWN_FLOOR, (
+    assert _npm_range_floor(declared) >= _CROSS_SPAWN_FLOOR, (
         f"web/package.json overrides cross-spawn to {declared}")
     stale = _cross_spawn_below_floor(_web_lock_packages())
     assert not stale, f"web/package-lock.json holds cross-spawn below 7.1.0: {stale}"
@@ -422,6 +460,150 @@ def test_cross_spawn_floor_sees_a_nested_copy():
     }
     assert _cross_spawn_below_floor(packages) == {
         "node_modules/eslint/node_modules/cross-spawn": "7.0.6"}
+
+
+@pytest.mark.parametrize("rng, floor", [
+    ("^17", (17, 0, 0)),
+    ("16.x", (16, 0, 0)), ("16.X", (16, 0, 0)), ("16.*", (16, 0, 0)),
+    (">=16.4.5", (16, 4, 5)),
+    ("~16.4", (16, 4, 0)), ("16.4.x", (16, 4, 0)),
+    ("^16.4.5", (16, 4, 5)), ("=16.4.5", (16, 4, 5)), ("16.4.5", (16, 4, 5)),
+    (" >= 16.4.5 ", (16, 4, 5)),
+    ("^18", (18, 0, 0)), (">=18", (18, 0, 0)),
+    ("^0.x", (0, 0, 0)),
+])
+def test_the_npm_floor_reads_the_short_ranges(rng, floor):
+    """A declared range written short (``^17``, ``16.x``, ``>=16.4.5``) has a floor like the
+    long form: react and typescript are already declared that way, and a floor check that
+    calls ``^17`` "not a version" stops a plain major bump. The floor is the one npm's own
+    ``semver.minVersion`` gives. MUTATION: MINOR and PATCH mandatory again (the three-group
+    pattern); ``>=`` dropped from the operators - red."""
+    assert _npm_range_floor(rng) == floor
+
+
+@pytest.mark.parametrize("rng", [
+    "*", "x", "latest", "", "npm:foo@^7.1.0", "$dompurify", "v16.4.5", ">16.4.4", "<17",
+    "^16.4.5-canary.3", "16.4.5+build", "7.1.0 || 7.0.6", "^7.1.0 || ^6.0.0", "16.4.5 - 17",
+    ">=16.4.5 <17", "16.x.5", "^016.4.5",
+])
+def test_the_npm_floor_refuses_what_it_cannot_read(rng):
+    """A shape outside the grammar fails closed rather than being read by its prefix: a
+    prerelease sits below its release, an ``||`` alternative or a hyphen range can admit a
+    version below the first one written, and a strict ``>`` or a ``<`` has no floor that is
+    a written version. MUTATION: ``re.match`` instead of ``re.fullmatch``; a numeric part
+    allowed after a wildcard - red."""
+    with pytest.raises(AssertionError, match="not an npm range the floor check reads"):
+        _npm_range_floor(rng)
+
+
+def test_the_next_floor_reads_a_short_range(monkeypatch):
+    """The next floor check passes ``^17`` over a 17.0.0 lock and fails ``^16`` on the floor,
+    not on the parse. MUTATION: the range read with the lock's exact-version parse again
+    (``_npm_version`` on the range, its operator stripped) - red with "not a version: '17'"."""
+    monkeypatch.setitem(globals(), "_web_lock_packages",
+                        lambda: {"node_modules/next": {"version": "17.0.0"}})
+    monkeypatch.setitem(globals(), "_package_json_ranges", lambda rel: {"next": "^17"})
+    test_next_is_at_or_past_the_november_advisory_floor()
+    monkeypatch.setitem(globals(), "_package_json_ranges", lambda rel: {"next": "^16"})
+    with pytest.raises(AssertionError, match=r"web/package\.json declares next \^16"):
+        test_next_is_at_or_past_the_november_advisory_floor()
+
+
+def test_the_cross_spawn_override_floor_reads_a_short_range(monkeypatch):
+    """The override floor check passes ``>=7.1.0``, ``^7.1`` and ``7.1.x`` and fails ``^7``
+    on the floor (7.0.0 is below 7.1.0), not on the parse. MUTATION: the override read with
+    the lock's exact-version parse again (``_npm_version`` on the range, its operator
+    stripped) - red with "not a version: '>=7.1.0'"."""
+    monkeypatch.setitem(globals(), "_web_lock_packages",
+                        lambda: {"node_modules/cross-spawn": {"version": "7.1.0"}})
+    for declared in (">=7.1.0", "^7.1", "7.1.x"):
+        monkeypatch.setitem(globals(), "_package_json_overrides",
+                            lambda rel, declared=declared: {"cross-spawn": declared})
+        test_cross_spawn_is_at_or_past_the_windows_batch_advisory_floor()
+    monkeypatch.setitem(globals(), "_package_json_overrides", lambda rel: {"cross-spawn": "^7"})
+    with pytest.raises(AssertionError, match=r"web/package\.json overrides cross-spawn to \^7\n"):
+        test_cross_spawn_is_at_or_past_the_windows_batch_advisory_floor()
+
+
+def test_every_declared_web_range_is_one_the_floor_reads():
+    """Every range web/package.json writes, short forms such as ``^18`` included, is one the
+    floor reader reads, so a floor added for any of them checks instead of failing on the
+    parse. A ``$name`` override is a reference to that dependency's own range, read there.
+    MUTATION: the grammar narrowed to three parts again - red on ``^18``."""
+    declared = dict(_package_json_ranges("web/package.json"))
+    declared.update({f"overrides:{name}": rng
+                     for name, rng in _package_json_overrides("web/package.json").items()
+                     if not rng.startswith("$")})
+    assert declared, "no web ranges found"
+    unread = {}
+    for name, rng in sorted(declared.items()):
+        try:
+            _npm_range_floor(rng)
+        except AssertionError:
+            unread[name] = rng
+    assert not unread, f"web/package.json writes ranges the floor reader refuses: {unread}"
+
+
+def _fuzz_npm_range(rnd):
+    """One range from the accepted grammar: (text, the floor from its own parts, operator,
+    parts)."""
+    count = rnd.randint(1, 3)
+    numeric = rnd.randint(1, count)
+    nums = [rnd.choice((0, rnd.randint(1, 9), rnd.randint(10, 2_000_000))) for _ in range(numeric)]
+    parts = [str(v) for v in nums] + [rnd.choice("xX*") for _ in range(count - numeric)]
+    op = rnd.choice(("", "^", "~", ">=", "="))
+
+    def ws():
+        return rnd.choice(("", "", " ", "  ", "\t"))
+    text = ws() + op + (ws() if op else "") + ".".join(parts) + ws()
+    return text, tuple(nums + [0] * (3 - numeric)), op, parts
+
+
+def _fuzz_npm_corrupt(rnd):
+    """One range outside the grammar: an accepted range with one corruption applied."""
+    text, _, op, parts = _fuzz_npm_range(rnd)
+    kind = rnd.randrange(13)
+    if kind < 5:
+        return text + ("-pre.1", "+b", " || 1.0.0", " - 2", " <9")[kind]
+    if kind < 10:
+        # A leading "=" would turn the ">" prefix into the accepted ">=".
+        return ("v", ">", "<", "npm:a@", "$")[kind - 5] + text.lstrip("=")
+    if kind == 10:
+        tail = "." + rnd.choice("xX*") if rnd.random() < 0.5 else ""
+        return op + parts[0] + "." + rnd.choice("xX*") + "." + str(rnd.randint(0, 99)) + tail
+    if kind == 11:
+        numeric = [i for i, part in enumerate(parts) if part.isdigit()]
+        i = rnd.choice(numeric)
+        parts = parts[:i] + ["0" + parts[i]] + parts[i + 1:]
+        return op + ".".join(parts)
+    return ""
+
+
+def test_the_npm_floor_fuzz():
+    """Seeded: 2000 ranges from the accepted grammar each read as the floor computed from
+    their own parts, and 2000 ranges with one corruption each refused. Outside the suite the
+    same generator was compared with npm's ``semver.minVersion``. MUTATION: ``re.match``
+    instead of ``re.fullmatch``; a numeric part allowed after a wildcard; a missing or
+    wildcard part read as 1 - red."""
+    rnd = random.Random(4990)
+    misread, admitted = {}, []
+    for _ in range(2000):
+        text, floor, _, _ = _fuzz_npm_range(rnd)
+        try:
+            got = _npm_range_floor(text)
+        except AssertionError:
+            got = None
+        if got != floor:
+            misread[text] = (got, floor)
+    for _ in range(2000):
+        text = _fuzz_npm_corrupt(rnd)
+        try:
+            _npm_range_floor(text)
+        except AssertionError:
+            continue
+        admitted.append(text)
+    assert not misread, f"accepted ranges read with another floor (got, want): {dict(list(misread.items())[:10])}"
+    assert not admitted, f"ranges outside the grammar read anyway: {admitted[:10]}"
 
 
 def _upper_bounds(spec: str) -> frozenset:

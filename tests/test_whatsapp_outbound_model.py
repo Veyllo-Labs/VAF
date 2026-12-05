@@ -408,7 +408,8 @@ def _npm(monkeypatch, *, rc: int = 0, writes: dict | None = None):
             _write_packages(cwd, _IN_SYNC if writes is None else writes)
         else:
             shutil.rmtree(cwd / "node_modules", ignore_errors=True)
-        return SimpleNamespace(returncode=rc, stdout="", stderr="" if rc == 0 else "ENOTFOUND registry")
+        return SimpleNamespace(returncode=rc, stdout="",
+                               stderr="" if rc == 0 else "npm error code ENOTFOUND\nnpm error registry\n")
 
     monkeypatch.setattr(wa.subprocess, "run", run)
     return calls
@@ -579,7 +580,74 @@ def test_a_staging_folder_that_cannot_be_made_is_named_honestly(bridge, monkeypa
     ok, msg = wa.ensure_bridge_deps()
     assert ok and f"could not prepare a staging folder in {node_dir}: {os.strerror(28)}." in msg
     assert ".deps-staging" not in msg and "ab12cd34" not in msg
+    assert any(tried in line for line in bridge.logged), "the full error stays in whatsapp_qr.log"
     assert _disk(node_dir, "node_modules/follow-redirects") == "1.16.0"
+
+
+def test_npm_output_is_not_quoted_back(bridge, monkeypatch, caplog):
+    """npm's output names its working folder (the .deps-staging-* folder), its own install
+    path and the debug log in the service account's npm cache, and the message reaches every
+    signed-in account through the QR flow. Only npm's error code goes back; the output goes to
+    the server log and whatsapp_qr.log. MUTATION: return the stderr tail as before - red."""
+    node_dir = bridge.make(_BEHIND)
+    monkeypatch.setattr(node_runtime, "find", lambda name: "/usr/bin/npm" if name == "npm" else None)
+    cache_log = "/home/user/.npm/_logs/2026-01-02T03_04_05_678Z-debug-0.log"
+
+    def run(cmd, **kwargs):
+        return SimpleNamespace(returncode=1, stdout="", stderr=(
+            "npm error code ECONNREFUSED\n"
+            f"npm error path {kwargs['cwd']}{os.sep}node_modules\n"
+            "npm error     at ClientRequest (/usr/lib/node_modules/npm/lib/index.js:130:14)\n"
+            f"npm error A complete log of this run can be found in: {cache_log}\n"))
+
+    monkeypatch.setattr(wa.subprocess, "run", run)
+    with caplog.at_level("ERROR", logger="vaf.api.whatsapp_bridge"):
+        ok, msg = wa.ensure_bridge_deps()
+    assert ok and "reinstall failed: npm exited with code 1 (ECONNREFUSED); its output is in the server log." in msg
+    for leak in (".deps-staging", "_logs", "/home/user", "/usr/lib/node_modules"):
+        assert leak not in msg, leak
+    assert any(cache_log in line and ".deps-staging-" in line for line in bridge.logged)
+    assert cache_log in caplog.text
+
+
+def test_npm_that_finishes_without_baileys_says_so(bridge, monkeypatch):
+    """A zero exit without Baileys in the tree is no npm error to quote. MUTATION: treat it as
+    a failed exit - "exited with code 0", red."""
+    bridge.make({})
+    _npm(monkeypatch, writes={})
+    ok, msg = wa.ensure_bridge_deps()
+    assert not ok and "install failed: npm finished, but Baileys is not among the installed packages." in msg
+
+
+def test_npm_that_cannot_be_started_is_told_by_its_reason(bridge, monkeypatch):
+    """An OSError from starting npm quotes the binary's path. MUTATION: str(e) - red."""
+    node_dir = bridge.make(_BEHIND)
+    monkeypatch.setattr(node_runtime, "find", lambda name: "/opt/node-x/bin/npm" if name == "npm" else None)
+
+    def run(cmd, **kwargs):
+        raise PermissionError(13, "Permission denied", "/opt/node-x/bin/npm")
+
+    monkeypatch.setattr(wa.subprocess, "run", run)
+    ok, msg = wa.ensure_bridge_deps()
+    assert ok and f"reinstall failed: npm could not be run: {os.strerror(13)}." in msg
+    assert "/opt/node-x" not in msg
+    assert any("/opt/node-x/bin/npm" in line for line in bridge.logged)
+    assert _disk(node_dir, "node_modules/follow-redirects") == "1.16.0"
+
+
+def test_npm_that_times_out_names_the_seconds(bridge, monkeypatch):
+    """TimeoutExpired's text is the command line, npm's path in it. MUTATION: str(e) - red."""
+    bridge.make(_BEHIND)
+    monkeypatch.setattr(node_runtime, "find", lambda name: "/opt/node-x/bin/npm" if name == "npm" else None)
+
+    def run(cmd, **kwargs):
+        raise wa.subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    monkeypatch.setattr(wa.subprocess, "run", run)
+    ok, msg = wa.ensure_bridge_deps(timeout=600.0)
+    assert ok and "reinstall failed: npm did not finish within 600 seconds." in msg
+    assert "/opt/node-x" not in msg
+    assert any("/opt/node-x/bin/npm" in line for line in bridge.logged)
 
 
 def test_a_kept_tree_is_logged_once_per_lockfile(bridge, monkeypatch):

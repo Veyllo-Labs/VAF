@@ -65,6 +65,7 @@ import os
 import time
 import uuid
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -736,6 +737,22 @@ def _log_deps(line: str) -> None:
         pass
 
 
+# npm's own error code line: "npm error code ENOTFOUND" (npm 9+), "npm ERR! code ENOTFOUND" before.
+_NPM_CODE_RE = re.compile(r"^npm (?:error|ERR!) code (E[A-Z0-9]{1,30})[ \t]*\r?$", re.MULTILINE)
+
+
+def _npm_failure(returncode: int, output: str) -> str:
+    """The reason an npm run failed, for the message a caller shows. npm's output quotes the
+    working folder (a .deps-staging-* folder), npm's own install path and the debug log in the
+    service account's npm cache, so only npm's error code is taken from it; the output itself
+    goes to the server log."""
+    if returncode == 0:
+        return "npm finished, but Baileys is not among the installed packages"
+    match = _NPM_CODE_RE.search(output or "")
+    code = f" ({match.group(1)})" if match else ""
+    return f"npm exited with code {returncode}{code}; its output is in the server log"
+
+
 def _kept(reason: str, digest: str, msg: str) -> Tuple[bool, str]:
     """(True, msg) for a call that keeps the installed tree, with msg in whatsapp_qr.log the
     first time for this reason and lockfile."""
@@ -809,7 +826,9 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
         _log_deps(f"installing bridge dependencies (Baileys {have or 'none'}; {summary})")
         logger.info("WhatsApp: installing bridge dependencies in %s (Baileys %s; %s)", node_dir, have or "none", summary)
         staging = node_dir / _DEPS_STAGING
-        last_err = ""
+        # last_err goes back to the caller, so it names no path but node_dir; detail is the
+        # full text for the server log and whatsapp_qr.log.
+        last_err = detail = ""
         try:
             staging = Path(tempfile.mkdtemp(prefix=_DEPS_STAGING + "-", dir=node_dir))
             for name in ("package.json", "package-lock.json", ".npmrc"):
@@ -818,7 +837,8 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
         except OSError as e:
             # The OS text names the .deps-staging-* folder mkdtemp never made, or the copy's
             # paths; the reason alone goes back, the full text to the server log.
-            last_err = f"could not prepare a staging folder in {node_dir}: {describe_error(e)}"
+            last_err = f"could not prepare a staging folder in {node_dir}: {describe_error(e, log=False)}"
+            detail = f"could not prepare a staging folder in {node_dir}: {e}"
         installed = ""
         if not last_err:
             kwargs: dict = {"cwd": str(staging), "capture_output": True, "text": True, "timeout": timeout,
@@ -831,17 +851,24 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
             for cmd in cmds:
                 try:
                     r = subprocess.run(cmd, **kwargs)
-                except (OSError, subprocess.TimeoutExpired) as e:
-                    last_err = str(e)
+                except subprocess.TimeoutExpired as e:
+                    # str(e) quotes the command line, npm's path included.
+                    last_err, detail = f"npm did not finish within {timeout:g} seconds", str(e)
+                    continue
+                except OSError as e:
+                    last_err, detail = f"npm could not be run: {describe_error(e, log=False)}", str(e)
                     continue
                 installed = _installed_baileys_version(staging) if r.returncode == 0 else ""
                 if installed:
                     break
-                last_err = (r.stderr or r.stdout or "").strip()[-600:] or f"exit {r.returncode}"
+                output = r.stderr or r.stdout or ""
+                last_err = _npm_failure(r.returncode, output)
+                detail = output.strip()[-600:] or f"exit {r.returncode}"
         if installed:
             swap_err = _swap_in(node_dir, staging)
             if swap_err:
                 installed, last_err = "", f"could not replace node_modules: {swap_err}"
+                detail = last_err  # _swap_in's describe_error logged the full text
         _remove_tree(staging)
         if installed:
             _failed_reinstall_lock = ""
@@ -854,8 +881,8 @@ def ensure_bridge_deps(timeout: float = 600.0) -> Tuple[bool, str]:
                 logger.warning("WhatsApp: the bridge's packages still differ after the install: %s",
                                _drift_summary(still))
             return True, msg
-        logger.error("WhatsApp bridge dependency install failed: %s", last_err)
-        _log_deps(f"FAILED {last_err}")
+        logger.error("WhatsApp bridge dependency install failed: %s", detail or last_err)
+        _log_deps(f"FAILED {detail or last_err}")
         kept = _installed_baileys_version(node_dir)
         if kept:
             _failed_reinstall_lock = digest

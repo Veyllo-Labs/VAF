@@ -19,8 +19,6 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `vaf update --dry-run --tag v<version>` to preview a specific release.
 - `vaf health` no longer reports the local engine as degraded on an installation with the
   `api` profile: the engine row says that the profile runs no local models.
-- `vaf top` shows a service that is still starting, or an optional service that needs
-  attention, in yellow instead of red, with the same colours as `vaf repair`.
 - `vaf top` shows a service that is still starting, a service that answers while its own
   health check reports unhealthy, or an optional service that needs attention, in yellow
   instead of red, with the same colours as `vaf repair`.

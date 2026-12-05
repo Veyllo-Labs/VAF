@@ -182,12 +182,14 @@ def _build_view(snap: Dict[str, Any], services: Optional[Dict[str, Any]]):
         if not docker.get("available"):
             svc_table.add_row("docker", "[red]down[/red]", docker.get("reason") or "")
         else:
+            # The same colours as `vaf repair`. off: the inference profile leaves it out;
+            # absent: an optional service that is not installed. Neither is a fault, so
+            # neither is red; warn (still starting, or an optional service with a problem)
+            # is yellow, and only error is red.
+            from vaf.cli.cmd.repair import STATE_STYLE
             for s in services.get("services") or []:
                 state = s.get("state") or "unknown"
-                # off: the inference profile leaves it out; absent: an optional service that
-                # is not installed. Neither is a fault, so neither is red.
-                color = {"ok": "green", "starting": "yellow", "off": "dim",
-                         "absent": "dim"}.get(state, "red")
+                color = STATE_STYLE.get(state, "dim")
                 svc_table.add_row(s.get("service_key") or s.get("name") or "?",
                                   f"[{color}]{state}[/{color}]",
                                   s.get("reason") or "")
@@ -198,7 +200,7 @@ def _build_view(snap: Dict[str, Any], services: Optional[Dict[str, Any]]):
                 if not row:
                     continue
                 state = row.get("state") or "unknown"
-                color = "green" if state == "ok" else "dim"
+                color = STATE_STYLE.get(state, "dim")
                 svc_table.add_row(row.get("key") or key, f"[{color}]{state}[/{color}]",
                                   row.get("reason") or "")
         parts.append(Panel(svc_table, title="Docker services", border_style="cyan"))

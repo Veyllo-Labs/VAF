@@ -19,6 +19,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `vaf update --dry-run --tag v<version>` to preview a specific release.
 - `vaf health` no longer reports the local engine as degraded on an installation with the
   `api` profile: the engine row says that the profile runs no local models.
+- `vaf top` shows a service that is still starting, or an optional service that needs
+  attention, in yellow instead of red, with the same colours as `vaf repair`.
 - A timezone, date format or time format in a user profile that is not text no longer
   makes automations, the calendar or the prompt clock fail; it counts as unset and server
   time is used.

@@ -15,7 +15,9 @@ from vaf.cli.ui import UI
 from vaf.core.service_health import (DOWN, collect_service_status, repair_service_stack,
                                      stack_problems)
 
-_STATE_STYLE = {
+# The one state-to-colour map for the terminal views (`vaf repair`, `vaf top`): only
+# `error` is red, and a word missing here is drawn dim.
+STATE_STYLE = {
     "ok": "green",
     "warn": "yellow",
     "error": "red",
@@ -79,14 +81,14 @@ def print_status(status: Dict[str, Any]) -> None:
         UI.print("No compose file found: this install manages no containers.", style="dim")
     for svc in status.get("services", []):
         state = str(svc.get("state") or "unknown")
-        style = _STATE_STYLE.get(state, "dim")
+        style = STATE_STYLE.get(state, "dim")
         UI.print(f"  {str(svc.get('name') or ''):16} [{style}]{state:8}[/{style}] "
                  f"{svc.get('reason') or ''}")
     for key in _SIDE_ROWS:
         row = status.get(key)
         if row:
             state = str(row.get("state") or "unknown")
-            style = _STATE_STYLE.get(state, "dim")
+            style = STATE_STYLE.get(state, "dim")
             UI.print(f"  {str(row.get('name') or ''):16} [{style}]{state:8}[/{style}] "
                      f"{row.get('reason') or ''}")
 

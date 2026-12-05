@@ -219,3 +219,84 @@ def test_log_tail_drops_the_cr_of_a_crlf_log(tmp_path):
     log.write_bytes(b"fresh\n")
     tail.poll_file()
     assert tail.lines(10)[-1] == "fresh"
+
+
+def _render_services(services):
+    from io import StringIO
+    from rich.console import Console
+    out = StringIO()
+    Console(file=out, force_terminal=True, color_system="standard", width=200).print(
+        top_mod._build_view({}, services))
+    return out.getvalue().splitlines()
+
+
+def _line_of(lines, key):
+    hits = [line for line in lines if key in line]
+    assert len(hits) == 1, (key, hits)
+    return hits[0]
+
+
+def _state_rows():
+    rows = [("booting", "warn", "The container is still starting up."),
+            ("broken", "error", "Not running."),
+            ("leftout", "off", "Left out by the inference profile."),
+            ("missing", "absent", "Not installed.")]
+    return {"docker": {"available": True, "reason": "", "detail": ""},
+            "services": [{"name": f"vaf-{key}", "service_key": key, "state": state,
+                          "reason": reason} for key, state, reason in rows],
+            "starting": True, "checked_at": ""}
+
+
+def test_warn_rows_are_yellow_and_errors_red():
+    """A booting container and an optional service with a problem are `warn`; only `error`
+    is red. MUTATION: put back top's own map ({"ok", "starting", "off", "absent"}, else
+    red) - the warn line is red, red."""
+    lines = _render_services(_state_rows())
+    warn = _line_of(lines, "booting")
+    assert "\x1b[33mwarn" in warn and "\x1b[31mwarn" not in warn
+    assert "\x1b[31merror" in _line_of(lines, "broken")
+    assert "\x1b[2moff" in _line_of(lines, "leftout")
+    assert "\x1b[2mabsent" in _line_of(lines, "missing")
+
+
+def test_top_colours_by_the_repair_map(monkeypatch):
+    """`vaf top` and `vaf repair` draw a state in one colour because they read one map.
+    MUTATION: a local copy of the map in top.py - the warn row stays yellow, red."""
+    import vaf.cli.cmd.repair as repair_mod
+    monkeypatch.setitem(repair_mod.STATE_STYLE, "warn", "magenta")
+    monkeypatch.setitem(repair_mod.STATE_STYLE, "idle", "blue")
+    services = _state_rows()
+    services["sandbox"] = {"key": "sandbox", "name": "vaf-env-*", "state": "idle",
+                           "reason": "0 running, 0 stopped."}
+    lines = _render_services(services)
+    assert "\x1b[35mwarn" in _line_of(lines, "booting")
+    assert "\x1b[34midle" in _line_of(lines, "sandbox")
+
+
+def test_state_style_covers_every_state_service_health_emits():
+    """Every literal state word the framework writes has a colour, so a new word is never
+    silently drawn dim. MUTATION: delete the "warn" key from STATE_STYLE - red."""
+    import ast
+    from pathlib import Path
+    import vaf.core.service_health as service_health
+    from vaf.cli.cmd.repair import STATE_STYLE
+
+    def literals(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return {node.value}
+        if isinstance(node, ast.IfExp):
+            return literals(node.body) | literals(node.orelse)
+        return set()
+
+    tree = ast.parse(Path(service_health.__file__).read_text(encoding="utf-8"))
+    words = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "state" for t in node.targets):
+            words |= literals(node.value)
+        elif isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values):
+                if isinstance(key, ast.Constant) and key.value == "state":
+                    words |= literals(value)
+    assert "warn" in words and len(words) >= 5, words
+    assert words <= set(STATE_STYLE), words - set(STATE_STYLE)

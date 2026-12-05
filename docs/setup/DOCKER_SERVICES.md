@@ -506,6 +506,10 @@ service):
 | `needed` | false for a service the inference profile leaves out; such a row is never an issue, never started by a repair, and `vaf top` shows it grey |
 | `reason` | one sentence, the same text the dialog and the terminal print |
 
+The terminal views (`vaf repair`, `vaf top`) colour a row by its `state` from one map:
+`ok` green, `warn` yellow (a container still starting, or an optional service that needs
+attention), `error` red, the rest grey.
+
 The snapshot also carries one **host** row, `host: {ip_forward, forwarding_ok, reason}`:
 the Linux kernel's `net.ipv4.ip_forward` switch, read from `/proc` (no command, no
 privilege). With it off every container runs and none can reach the internet: the

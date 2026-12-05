@@ -15,7 +15,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 - `vaf update --dry-run` no longer resets `web/package-lock.json` or `web/next-env.d.ts`;
   it lists that restore as a planned step, and the real update restores them only once it
-  is confirmed.
+  is confirmed. When VAF is already up to date, the dry run points to
+  `vaf update --dry-run --tag v<version>` to preview a specific release.
 - `vaf health` no longer reports the local engine as degraded on an installation with the
   `api` profile: the engine row says that the profile runs no local models and how to
   change it.

@@ -74,11 +74,14 @@ waiting for a stable `X.Y.Z`.
   warns before proceeding.
 - **Preview only.** `vaf update --dry-run` prints the planned steps and the
   rollback anchor without changing anything.
-  When the installation already runs the newest release it says so and plans
-  nothing; `vaf update --dry-run --tag v<version>` previews a specific release.
+  When the installation already runs the newest release it says so, plans
+  nothing and points to `vaf update --dry-run --tag v<version>`, which previews
+  a specific release.
   Changes the updater itself made to `web/package-lock.json` or
   `web/next-env.d.ts` show as the first planned step; a real update restores
-  them only once it is confirmed.
+  them only once it is confirmed. With other local changes to tracked files the
+  plan leaves that step out and warns instead, because the real update stops
+  before it.
 
 ## Backward-compatibility rules
 

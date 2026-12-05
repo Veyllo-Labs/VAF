@@ -207,6 +207,18 @@ def test_a_dry_run_leaves_the_updater_churn_in_place(patched, monkeypatch):
     assert _result(patched) is None
 
 
+def test_a_dry_run_with_real_edits_promises_no_restore(patched, monkeypatch):
+    """Real edits abort a real run before the restore, so the plan must not list it."""
+    msgs = _capture_ui(monkeypatch)
+    patched.git.dirty = " M vaf/core/agent.py\n M web/package-lock.json"
+    with pytest.raises(typer.Exit) as ei:
+        upd._apply(dry_run=True, assume_yes=True, target_tag=None)
+    assert ei.value.exit_code == 0
+    assert not any("restore updater-managed files" in m for m in msgs)
+    assert any("would abort" in m for m in msgs)
+    assert not any(c[0] == "checkout" for c in patched.git.calls)
+
+
 def test_a_real_update_restores_the_churn_before_the_checkout(patched):
     patched.git.dirty = " M web/package-lock.json"
     upd._apply(dry_run=False, assume_yes=True, target_tag=None)
@@ -247,21 +259,26 @@ def test_an_up_to_date_dry_run_plans_nothing_and_records_nothing(patched, monkey
         upd._apply(dry_run=True, assume_yes=True, target_tag=None)
     assert ei.value.exit_code == 0
     assert any(f"Already up to date ({upd.__version__})." in m for m in msgs)
+    hint = "Preview a specific release with `vaf update --dry-run --tag v<version>`."
+    assert any(hint in m for m in msgs)
     assert not any(c[0] == "status" for c in patched.git.calls)
     assert _result(patched) is None
 
-    # A real run records the same sentence, so a waiting web dialog stops.
+    # A real run records the same sentence, so a waiting web dialog stops; no preview hint.
+    msgs.clear()
     with pytest.raises(typer.Exit) as ei:
         upd._apply(dry_run=False, assume_yes=True, target_tag=None)
     assert ei.value.exit_code == 0
     r = _result(patched)
     assert r and r["outcome"] == "failed" and "Already up to date" in r["error"]
+    assert any("Already up to date" in m for m in msgs)
+    assert not any("--dry-run --tag" in m for m in msgs)
 
 
-def test_the_dry_run_header_has_no_em_dash():
+def test_the_updater_says_nothing_with_an_em_dash():
     source = Path(upd.__file__).read_bytes().decode("utf-8")
-    header = [line for line in source.splitlines() if "nothing will be changed" in line]
-    assert header and all("\u2014" not in line for line in header)
+    assert "nothing will be changed" in source
+    assert "\u2014" not in source
 
 
 def test_recover_with_breadcrumb_rolls_back(patched):

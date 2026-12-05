@@ -238,7 +238,7 @@ def _install_bridge_deps() -> None:
 
 def _invalidate_web_build(root: Path) -> None:
     # The frontend rebuilds lazily when web/.next/BUILD_ID is missing
-    # (frontend_manager.py), so invalidating is enough — no build here.
+    # (frontend_manager.py), so invalidating is enough - no build here.
     try:
         bid = root / "web" / ".next" / "BUILD_ID"
         if bid.exists():
@@ -266,7 +266,7 @@ def _run_migrations() -> None:
 
         async def _reconcile():
             engine = await get_owner_engine()
-            async with engine.begin() as conn:   # connectivity probe — fails fast if the DB is down
+            async with engine.begin() as conn:   # connectivity probe - fails fast if the DB is down
                 await conn.execute(_text("SELECT 1"))
             await _run_schema_migrations(engine)
 
@@ -274,7 +274,7 @@ def _run_migrations() -> None:
         UI.info("Database schema reconciled.")
     except Exception as e:
         UI.warning(
-            f"Memory DB not reachable now — the schema reconcile will run on the next start. ({type(e).__name__})"
+            f"Memory DB not reachable now - the schema reconcile will run on the next start. ({type(e).__name__})"
         )
 
 
@@ -334,7 +334,7 @@ def _rollback(root: Path, anchor: str, previous=None) -> bool:
 def _convert_to_git_checkout(root: Path, assume_yes: bool) -> bool:
     """Turn a NON-git VAF install (e.g. a downloaded ZIP) into a git checkout of the official
     repo, in place, so it can self-update now and in the future. State (~/.vaf) and gitignored
-    build artifacts (venv, web/.next, node_modules) are NOT touched — only tracked source is
+    build artifacts (venv, web/.next, node_modules) are NOT touched - only tracked source is
     reset to the release (done by the caller's `git reset --hard`). Prompts unless assume_yes.
     Returns True to proceed, False if the user declined or setup failed.
     """
@@ -396,7 +396,7 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
             UI.error(f"--tag '{target_tag}' is not a valid version tag (expected like v0.1.0a1).")
             raise typer.Exit(1)
         if update_check.compare_versions(__version__, target_version) > 0:
-            UI.warning(f"--tag {target} is OLDER than the installed {__version__} — this is a DOWNGRADE.")
+            UI.warning(f"--tag {target} is OLDER than the installed {__version__} - this is a DOWNGRADE.")
     else:
         rel, why = update_check.resolve_latest_release(include_prereleases)
         if not rel or not rel.get("tag"):
@@ -408,6 +408,9 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
         target, target_version, notes_url = rel["tag"], rel["version"], rel.get("html_url", "")
         if update_check.compare_versions(__version__, target_version) >= 0:
             UI.event("Update", f"Already up to date ({__version__}).")
+            if dry_run:
+                UI.print("Nothing to plan. Preview a specific release with "
+                         "`vaf update --dry-run --tag v<version>`.")
             # A web-started run can land here in a race (the release was
             # replaced between check and apply). Recording it as "failed" with
             # this sentence is what lets the waiting dialog stop instead of
@@ -422,7 +425,7 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
         dirty, tree_dirty, cur_sha, cur_branch = "", False, "", ""
         churn_paths: "list[str]" = []
     else:
-        # Clean-tree pre-check (untracked files are fine — build artifacts are gitignored).
+        # Clean-tree pre-check (untracked files are fine - build artifacts are gitignored).
         code, dirty, _ = _git(root, "status", "--porcelain", "--untracked-files=no")
         if code != 0:
             UI.error("git status failed; cannot update safely.")
@@ -457,8 +460,9 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
             if non_git else
             ["git fetch origin --tags", f"git checkout {target}"]
         )
+        # A dirty tree aborts a real run before the restore, so it is no step of that plan.
         restore_steps = ([f"restore updater-managed files: {', '.join(churn_paths)}"]
-                         if churn_paths else [])
+                         if churn_paths and not tree_dirty else [])
         for s in [
             *restore_steps,
             "stop the VAF service",
@@ -531,7 +535,7 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
         # incident: tags a0-a7 differed on an old Mac install). Published
         # tags should be immutable, but the updater must survive it.
         if non_git:
-            # Shallow-fetch only the target tag — a full history fetch of a fresh repo would be slow.
+            # Shallow-fetch only the target tag - a full history fetch of a fresh repo would be slow.
             code, _, err = _git(root, "fetch", "--depth", "1", "--force", "origin", "tag", target)
         else:
             code, _, err = _git(root, "fetch", "origin", "--tags", "--force")
@@ -587,7 +591,7 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
             update_check.clear_breadcrumb()
             update_check.write_update_result("rolled_back", __version__, target_version, error=str(e))
         else:
-            UI.error("Automatic rollback did not complete — the update breadcrumb is kept. "
+            UI.error("Automatic rollback did not complete - the update breadcrumb is kept. "
                      "Resolve the issue, then run `vaf update --recover`.")
             update_check.write_update_result("recover_needed", __version__, target_version, error=str(e))
         raise typer.Exit(1)
@@ -615,7 +619,7 @@ def _recover() -> None:
     from_version = str(data.get("from_version") or "")
     target_tag = str(data.get("target_tag") or "")
     target_version = target_tag[1:] if target_tag.startswith("v") else target_tag
-    UI.info(f"Recovering an interrupted update — restoring {str(anchor)[:12]}...")
+    UI.info(f"Recovering an interrupted update - restoring {str(anchor)[:12]}...")
     if not _rollback(root, anchor, instance.find_running()):
         # Keep the breadcrumb so `--recover` can be retried after the user resolves the conflict.
         UI.error("Recovery did not complete; the update breadcrumb is kept. "

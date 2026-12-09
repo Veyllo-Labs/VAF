@@ -159,6 +159,15 @@ Every ordinary lookup of the owner's own agent leaves those rows out in SQL; onl
 and the Composer for that chat name the namespace, `update_memory` cannot move a row across the boundary,
 and the namespace is deleted hard, as one unit, from the Memory page.
 
+**Tidying is scope-bound and general-lane only.** `RagPipeline.find_near_duplicates`, `merge_memories`,
+`retag` and `tag_counts` (behind the `memory_tidy` tool and the background run's tidy offer) take a
+mandatory scope and raise on a missing one, filter every query on `Memory.user_scope_id`, and select only
+live general-lane rows: never a chat namespace, the Front Office knowledge, the attachment lane or learned
+document text. A merge additionally refuses a row stored on another agent's request, and every id it is
+given must be the caller's (a foreign id reads as not found, nothing is written). A retag is per scope and
+never goes through tag links, which are one global file shared by every account. The decrypted texts the
+tidy offer hands the background run's model are the account's own memories, for that account's own run.
+
 ### Graph Connections (`vaf/memory/graph.py`)
 
 Memory auto-connect (which links semantically similar memories) is scoped:

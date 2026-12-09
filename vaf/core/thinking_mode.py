@@ -2124,9 +2124,10 @@ _PROMPT_FORCE_DECISION = (
 _STEP_INBOX = 0               # tell the user which conversations have been waiting for an answer
 _STEP_GROUNDED = 1            # offer ONE suggestion, only if real memory supports it
 _STEP_AUTOMATION_REVIEW = 2   # the user already has automations: improve one instead of adding another
-_STEP_RELEVANCE = 3           # check whether something current CHANGES anything for this user
-_STEP_GETTO = 4               # fact-free get-to-know question (once per cooldown, never during back-off)
-_STEP_DONE = 5                # the ladder is finished for this run
+_STEP_MEMORY_TIDY = 3         # offer to merge near-duplicate memories and unify tag spellings
+_STEP_RELEVANCE = 4           # check whether something current CHANGES anything for this user
+_STEP_GETTO = 5               # fact-free get-to-know question (once per cooldown, never during back-off)
+_STEP_DONE = 6                # the ladder is finished for this run
 
 
 # Tools that count as DECISIVE progress in a thinking run (resolve an item, contact the user, or finish).
@@ -2717,6 +2718,135 @@ def _inbox_rows_for_run(user_scope_id: Optional[str], run_username: Optional[str
     return select_inbox_rows(rows, now, reported, _cfg_number("thinking_inbox_min_wait_minutes", 120))
 
 
+# --- Memory tidy rung -------------------------------------------------------------------------
+# What the user's memory could lose without losing anything: near-duplicate memories and tag
+# spellings that differ only in case, separators or a plural. Found in code, OFFERED in one
+# message, carried out by the main agent's `memory_tidy` on a clear yes. Never unattended: there
+# is no version history, and on an anisotropic embedding model 0.95 does not tell "likes blue"
+# from "likes green" (see "Semantic de-duplication" in Thinking-Mode.md).
+_TIDY_MAX_PAIRS = 3
+_TIDY_MAX_FOLDS = 5
+_TIDY_TEXT_CAP = 200
+
+
+def tidy_pair_token(a: Any, b: Any) -> str:
+    lo, hi = sorted((str(a), str(b)))
+    return f"{lo}+{hi}"
+
+
+def tidy_fold_token(src: str, dst: str) -> str:
+    return f"retag:{src}>{dst}"
+
+
+def memory_tidy_allowed(user_scope_id: Optional[str], now: Optional[float] = None) -> tuple:
+    """(allowed, reason) for the tidy rung. COOLDOWN: one offer per
+    `thinking_memory_tidy_cooldown_hours`. SELF-DISABLE: the two newest offers were both
+    declined - the user said what they think of it, twice, and the rung stops on its own instead of
+    waiting for someone to find a setting. An unreadable store allows it."""
+    from vaf.core.config import Config
+    if not Config.get("thinking_memory_tidy_enabled", True):
+        return False, "disabled"
+    try:
+        reqs = _treq_kinds.list_requests(user_scope_id, within_runs=200,
+                                         current_run_seq=current_run_seq(user_scope_id))
+    except Exception:
+        return True, "ok"
+    offers = [r for r in reqs if _treq_kinds.request_kind(r.get("kind")) == _treq_kinds.KIND_MEMORY_TIDY]
+    offers.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+    now = time.time() if now is None else float(now)
+    hours = _cfg_number("thinking_memory_tidy_cooldown_hours", 72)
+    if hours > 0 and offers:
+        ts = _iso_ts(offers[0].get("created_at"))
+        if ts is not None and now - ts < hours * 3600:
+            return False, "cooldown"
+    if len(offers) >= 2 and all((r.get("status") or "") == "declined" for r in offers[:2]):
+        return False, "self_disabled"
+    return True, "ok"
+
+
+def _tidy_keeper(m1: Dict[str, Any], m2: Dict[str, Any]) -> tuple:
+    """(keep, drop): the longer text stays; on a tie the newer one."""
+    def rank(m):
+        return (len(str(m.get("content") or "")), str(m.get("created_at") or ""))
+    return (m1, m2) if rank(m1) >= rank(m2) else (m2, m1)
+
+
+def _memory_tidy_findings(user_scope_id: Optional[str]) -> Dict[str, List[Dict[str, Any]]]:
+    """Up to three near-duplicate pairs and five tag folds of this scope that were not offered
+    before. Decrypted here, for the run's own model only, as the proactive digest already is.
+    Empty on any failure: a tidy offer is never worth breaking a run for."""
+    empty: Dict[str, List[Dict[str, Any]]] = {"pairs": [], "folds": []}
+    try:
+        from uuid import UUID as _UUID
+        scope = _UUID(str(user_scope_id))
+        reqs = _treq_kinds.list_requests(user_scope_id, within_runs=200,
+                                         current_run_seq=current_run_seq(user_scope_id))
+        reported = _treq_kinds.reported_tokens(reqs, _treq_kinds.KIND_MEMORY_TIDY)
+        min_sim = _cfg_number("thinking_memory_dup_similarity", 0.95)
+    except Exception as e:
+        logger.debug("Thinking: memory tidy has no scope or store: %s", e)
+        return empty
+
+    async def _collect():
+        from vaf.memory.database import get_db
+        from vaf.memory.rag import RagPipeline
+        from vaf.memory.tag_links import tag_variant_groups
+        pairs: List[Dict[str, Any]] = []
+        async with get_db(user_scope_id=scope) as db:
+            p = RagPipeline(db)
+            for hit in await p.find_near_duplicates(scope, min_sim, limit=_TIDY_MAX_PAIRS + len(reported) + 10):
+                if len(pairs) >= _TIDY_MAX_PAIRS:
+                    break
+                if tidy_pair_token(hit["a"], hit["b"]) in reported:
+                    continue
+                ma = await p.get_memory(_UUID(hit["a"]), decrypt=True, user_scope_id=scope)
+                mb = await p.get_memory(_UUID(hit["b"]), decrypt=True, user_scope_id=scope)
+                if not ma or not mb or "[Decryption failed]" in (ma.get("content"), mb.get("content")):
+                    continue
+                keep, drop = _tidy_keeper(ma, mb)
+                pairs.append({"keep": str(keep["id"]), "drop": str(drop["id"]),
+                              "similarity": hit["similarity"],
+                              "keep_text": keep.get("content") or "", "drop_text": drop.get("content") or "",
+                              "keep_tags": list((keep.get("metadata") or {}).get("tags") or []),
+                              "drop_tags": list((drop.get("metadata") or {}).get("tags") or [])})
+            counts = await p.tag_counts(scope)
+        folds = [dict(f, count_to=int(counts.get(f["to"], 0)))
+                 for f in tag_variant_groups(counts)
+                 if tidy_fold_token(f["from"], f["to"]) not in reported]
+        folds.sort(key=lambda f: (-f["count_from"] - f["count_to"], f["from"]))
+        return {"pairs": pairs, "folds": folds[:_TIDY_MAX_FOLDS]}
+
+    try:
+        from vaf.core.bounded_run import run_coroutine_on_new_loop
+        return run_coroutine_on_new_loop(_collect(), label="thinking-memory-tidy")
+    except Exception as e:
+        logger.info("Thinking: memory tidy findings failed: %s", e)
+        return empty
+
+
+def _memory_tidy_tokens(findings: Dict[str, List[Dict[str, Any]]]) -> List[str]:
+    return ([tidy_pair_token(p["keep"], p["drop"]) for p in findings.get("pairs") or []]
+            + [tidy_fold_token(f["from"], f["to"]) for f in findings.get("folds") or []])
+
+
+def _build_memory_tidy_digest(findings: Dict[str, List[Dict[str, Any]]]) -> str:
+    """One line per finding, with the ids and the exact `memory_tidy` call that would carry it
+    out, so the main agent can act on a yes from `details` alone."""
+    lines = []
+    for p in findings.get("pairs") or []:
+        lines.append(
+            f"- duplicate (similarity {p['similarity']:.2f}): memory_tidy merge keep={p['keep']} "
+            f"drop={p['drop']} | keep: \"{_one_line(p['keep_text'], _TIDY_TEXT_CAP)}\" "
+            f"[tags: {', '.join(p['keep_tags']) or '-'}] | drop: \"{_one_line(p['drop_text'], _TIDY_TEXT_CAP)}\" "
+            f"[tags: {', '.join(p['drop_tags']) or '-'}]")
+    for f in findings.get("folds") or []:
+        lines.append(
+            f"- tag spelling: memory_tidy retag from={_one_line(f['from'], 60)} to={_one_line(f['to'], 60)} "
+            f"(\"{_one_line(f['from'], 60)}\" on {f['count_from']} memories, "
+            f"\"{_one_line(f['to'], 60)}\" on {f['count_to']})")
+    return "\n".join(lines)
+
+
 def _one_line(text: Any, cap: int) -> str:
     """Third-party text for a prompt line: one line, collapsed whitespace, capped. A preview is
     somebody else's words, and a line break inside it would let it forge a line of its own."""
@@ -2818,6 +2948,26 @@ _PROMPT_INBOX = (
     "If none of them is worth the user's attention right now, call thinking_done(\"Nothing waiting.\") "
     "instead. EXACTLY ONE tool call, no prose; no other tool is available on this step.\n\n"
     "WAITING CONVERSATIONS:\n"
+)
+
+
+# Memory tidy rung. An OFFER: the findings were computed in code, the model phrases one message,
+# and nothing changes until the user says yes and the main agent runs `memory_tidy`. The node
+# accepts no tool but ask_user and thinking_done (`_THINKING_NODE_ONLY_TOOLS` in agent.py).
+_PROMPT_MEMORY_TIDY = (
+    "Below are things in the user's long-term memory that could be tidied up - computed in code, not "
+    "guessed: near-duplicate memories (two entries that say almost the same) and tag spellings that "
+    "differ only in case, separators or a plural. You cannot change anything here; you can only OFFER it.\n"
+    "First check every duplicate pair yourself: if the two texts say DIFFERENT things (another colour, "
+    "date, name, number or place), it is not a duplicate - leave it out.\n"
+    "Then write ONE short, friendly offer in the user's language: how many duplicates and tag spellings "
+    "you found, one example in a few words, and whether you should tidy them up:\n"
+    "  ask_user(message=\"<the offer>\", proposed_action=\"<the memory_tidy calls of the findings you "
+    "offer, separated by ; - e.g. memory_tidy merge keep=<id> drop=<id>; memory_tidy retag from=<a> "
+    "to=<b>>\", details=\"<the finding lines you offer, copied verbatim>\")\n"
+    "If nothing is worth offering, call thinking_done(\"Nothing to tidy.\"). EXACTLY ONE tool call, no "
+    "prose; no other tool is available on this step.\n\n"
+    "FINDINGS:\n"
 )
 
 
@@ -3474,6 +3624,22 @@ def _thinking_pass(
                     add_run_evidence(user_scope_id, _inbox_digest)
                     logger.info("Thinking: inbox rung has %d waiting conversation(s)", len(_inbox_rows))
 
+            # MEMORY TIDY: an offer, so it runs during the back-off; it needs the memory store.
+            _tidy_findings: Dict[str, List[Dict[str, Any]]] = {"pairs": [], "folds": []}
+            _tidy_digest = ""
+            if (_proactive_enabled and _memory_ok and Config.get("memory_enabled", True)
+                    and Config.get("thinking_memory_tidy_enabled", True)):
+                _tidy_ok, _tidy_why = memory_tidy_allowed(user_scope_id)
+                if _tidy_ok:
+                    _tidy_findings = _memory_tidy_findings(user_scope_id)
+                    _tidy_digest = _build_memory_tidy_digest(_tidy_findings)
+                    if _tidy_digest:
+                        add_run_evidence(user_scope_id, _tidy_digest)
+                        logger.info("Thinking: memory tidy has %d duplicate pair(s) and %d tag fold(s)",
+                                    len(_tidy_findings["pairs"]), len(_tidy_findings["folds"]))
+                else:
+                    logger.info("Thinking: memory tidy skipped (%s)", _tidy_why)
+
             _review_findings: List[Dict[str, Any]] = []
             _watchlist = ""
             if _proactive_enabled and _memory_ok and Config.get("thinking_relevance_enabled", True):
@@ -3586,6 +3752,19 @@ def _thinking_pass(
                     prompt = _PROMPT_AUTOMATION_REVIEW + _build_automation_review_digest(_review_findings)
                     _node = "automation_review"
                     set_proactive_mode(user_scope_id, "grounded")
+                    _proactive_step = _STEP_MEMORY_TIDY
+                elif _proactive_step <= _STEP_MEMORY_TIDY and _tidy_digest:
+                    # MEMORY TIDY: an OFFER to merge duplicates and unify tag spellings, found in
+                    # code. Runs during the back-off (it is the productive thing to do instead of
+                    # asking). Nothing changes until the user says yes and the main agent runs
+                    # memory_tidy behind the proactive-reply gate. The tokens of what it offers are
+                    # written on the request by the run, so nothing is offered twice.
+                    prompt = _PROMPT_MEMORY_TIDY + _tidy_digest
+                    _node = "memory_tidy"
+                    set_proactive_mode(user_scope_id, "grounded")
+                    set_dedup_enforce(user_scope_id, False)
+                    set_message_kind(user_scope_id, _treq_kinds.KIND_MEMORY_TIDY)
+                    set_message_reported(user_scope_id, _memory_tidy_tokens(_tidy_findings))
                     _proactive_step = _STEP_RELEVANCE
                 elif _proactive_step <= _STEP_RELEVANCE and _watchlist:
                     # RELEVANCE WATCH: does anything current change something the user has planned?

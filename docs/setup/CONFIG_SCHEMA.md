@@ -2,7 +2,7 @@
 
 Authoritative reference for VAF's configuration keys. The single source of truth is the
 `DEFAULTS` dict in [vaf/core/config.py](../../vaf/core/config.py); this page organizes those
-keys by area. Defaults shown here match `Config.DEFAULTS` (395 keys).
+keys by area. Defaults shown here match `Config.DEFAULTS` (398 keys).
 
 Who may write a key through a settings save (`PATCH /api/config`, the WebSocket
 `save_config`) is decided by its name, `Config.is_global_config_key`, and the rule is an
@@ -507,6 +507,9 @@ highlights:
 | `thinking_inbox_enabled` | `true` | Ladder rung, the first one: tell the user which chats and mails have been waiting a while for an answer. The inbox's own rules decide who waits (no groups, nothing done, no bulk mail, nothing read-only; mail passes the phishing filter), read as the run's own account. A notice, so it runs during the ask back-off and while memory is unavailable. Each conversation is named once per newest message. Also needs `thinking_proactive_enabled`. |
 | `thinking_inbox_cooldown_hours` | `6` | Minimum gap between two inbox notices. `0` means no cooldown. |
 | `thinking_inbox_min_wait_minutes` | `120` | A conversation is named only once its newest message has waited this long, and never once it is older than seven days. |
+| `thinking_memory_tidy_enabled` | `true` | Ladder rung: OFFER to merge near-duplicate memories and unify tag spellings of the user's general lane, found in code (`RagPipeline.find_near_duplicates`, `tag_variant_groups`). Never done unattended: the main agent runs `memory_tidy` on the user's clear yes. An offer, so it runs during the ask back-off; it needs the memory store. Disables itself after two declined offers in a row. |
+| `thinking_memory_tidy_cooldown_hours` | `72` | Minimum gap between two tidy offers. `0` means no cooldown. |
+| `thinking_memory_dup_similarity` | `0.95` | Memory-level cosine from which two memories of one scope are offered as near-duplicates. On an anisotropic embedding model a high cosine cannot tell a duplicate from a contradiction, which is why the model is told to drop contradicting pairs and the user decides. |
 | `thinking_reply_wait_ttl_hours` | `12` | How long a background question stays understandable: a waiting-for-reply latch older than this is expired at read time, so a stale question can never claim the user's next message as its "reply" long after the fact. This is the record's real lifetime - `thinking_wait_skip_minutes` only ends the CHASING (nudges/escalation), because the main agent still needs to know what a late answer is answering. `0` disables. |
 
 (~16 more `thinking_*` tuning keys exist - see config.py.)

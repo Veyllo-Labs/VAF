@@ -11,6 +11,14 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ## [Unreleased]
 
+### Changed
+
+- The background thinker asks less: after a no or an unanswered question it stops asking
+  for a day (longer after repeated no's), asks a get-to-know question at most once a day and
+  follows a proposal up only once. Instead it tells you which chats and mails have been
+  waiting for an answer for a while, and offers to merge duplicate memories and unify tag
+  spellings (new `memory_tidy` tool).
+
 ### Fixed
 
 - `vaf update --dry-run` no longer resets `web/package-lock.json` or `web/next-env.d.ts`;

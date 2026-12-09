@@ -2,7 +2,7 @@
 
 The tools the **main agent** loads by default, grouped by area. Generated from the live
 tool registry (`Agent.tools`, populated by `_load_tools()` in
-[vaf/core/agent.py](../../vaf/core/agent.py)); 138 tools, counted from a freshly
+[vaf/core/agent.py](../../vaf/core/agent.py)); 141 tools, counted from a freshly
 constructed chat agent rather than from this list's own history. The **Coder sub-agent**
 additionally loads `coder_only` file/shell tools (e.g. `bash`, `move_file`,
 `codesearch`) that are not in this list. Some tools only do anything once their
@@ -66,6 +66,7 @@ list, enumerate `Agent.tools` after constructing a `CoreAgent`.
 |------|------|--------------|
 | `memory_save` | write | Save information to long-term RAG memory. Refuses a near-duplicate once, naming the existing memory: the model then updates it via `memory_update` or insists with `confirm_new=true`. |
 | `memory_update` | write | Update an existing long-term memory in place (full new text, re-embedded); the id comes from `memory_search` or `memory_save`'s duplicate notice. |
+| `memory_tidy` | write | On the user's clear yes (typically to the background run's tidy offer): `merge` folds near-duplicate memories into one (the kept one gets the union of the tags and optionally a new text, the others are soft-deleted and marked `merged_into`), `retag` replaces one tag spelling with another on this user's memories. General lane only: documents, chat namespaces, Front Office knowledge and rows stored on another agent's request are refused. Absent in background runs, refused on another agent's request, gated by the proactive-reply mutation gate. |
 | `memory_search` | read | Search long-term RAG memory, and the caller's other chats for where a topic was discussed (two labelled sections; the chat half needs no database and still answers during an outage). Each memory snippet names its `memory_id` for `memory_update`. |
 | `add_memory` | write | Add a note to short-term session memory, in a project folder you may work in (`base_dir`). |
 | `learn_document` | write | Learn a document into long-term memory. |

@@ -1,0 +1,254 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""The memory tidy rung: the background run OFFERS to merge duplicates and unify tag spellings.
+
+Measured on a real store (read-only): among 288 personal memories, 30 pairs with a memory-level
+cosine of 0.95 or more, and 14 groups of tag spellings. The run finds them in code and offers them
+in one message; nothing changes until the user says yes and the main agent runs `memory_tidy`.
+Pinned here:
+
+1. the brakes: one offer per cooldown, nothing offered twice, silence after two declined offers;
+2. the rung runs during the ask back-off (it is the productive alternative to asking);
+3. the offer is unchased, carries the reported tokens, and a yes reaches the main agent with the
+   exact `memory_tidy` calls to carry out;
+4. the node accepts no tool but ask_user and thinking_done.
+
+Every test names the mutation that turns it red."""
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
+from uuid import UUID
+
+import pytest
+
+import vaf.core.thinking_mode as tm
+import vaf.core.thinking_requests as tr
+from vaf.core.agent import Agent
+from vaf.core.platform import Platform
+from _thinking_run_harness import SCOPE, ScriptedModel, stored, thinking_run
+
+A, B, C, D = ("11111111-0000-4000-8000-00000000000a", "22222222-0000-4000-8000-00000000000b",
+              "33333333-0000-4000-8000-00000000000c", "44444444-0000-4000-8000-00000000000d")
+
+
+@pytest.fixture
+def store(monkeypatch, tmp_path):
+    monkeypatch.setattr(Platform, "vaf_dir", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path))
+
+
+def _cfg(monkeypatch, **over):
+    from vaf.core.config import Config
+    real_get = Config.get.__func__
+    monkeypatch.setattr(Config, "get", classmethod(
+        lambda cls, k, d=None: over[k] if k in over else real_get(cls, k, d)))
+
+
+def _offer(status="asked", hours_ago=100, rid="t1", reported=None):
+    return stored(kind="memory_tidy", status=status, minutes_ago=hours_ago * 60, rid=rid,
+                  reported=reported, action="memory_tidy merge keep=x drop=y")
+
+
+# ── 1. the brakes ─────────────────────────────────────────────────────────────────────────
+
+def test_one_offer_per_cooldown(store, monkeypatch):
+    """MUTATION: delete the cooldown check -> a second offer two days later is allowed."""
+    _cfg(monkeypatch, thinking_memory_tidy_enabled=True, thinking_memory_tidy_cooldown_hours=72)
+    tr._save(tr._path("u-cool"), [_offer(hours_ago=48)])
+    assert tm.memory_tidy_allowed("u-cool") == (False, "cooldown")
+    tr._save(tr._path("u-cool"), [_offer(hours_ago=80)])
+    assert tm.memory_tidy_allowed("u-cool") == (True, "ok")
+
+
+def test_two_declined_offers_switch_it_off(store, monkeypatch):
+    """MUTATION: delete the self-disable -> the rung keeps offering what was refused twice."""
+    _cfg(monkeypatch, thinking_memory_tidy_enabled=True, thinking_memory_tidy_cooldown_hours=0)
+    tr._save(tr._path("u-off"), [_offer("declined", 200, "t1"), _offer("declined", 100, "t2")])
+    assert tm.memory_tidy_allowed("u-off") == (False, "self_disabled")
+    tr._save(tr._path("u-off"), [_offer("declined", 200, "t1"), _offer("done", 100, "t2")])
+    assert tm.memory_tidy_allowed("u-off") == (True, "ok")
+    tr._save(tr._path("u-off"), [_offer("declined", 100, "t1")])
+    assert tm.memory_tidy_allowed("u-off") == (True, "ok")
+
+
+def test_switched_off_by_config(store, monkeypatch):
+    _cfg(monkeypatch, thinking_memory_tidy_enabled=False)
+    assert tm.memory_tidy_allowed("u-cfg") == (False, "disabled")
+
+
+@pytest.fixture
+def memory(monkeypatch):
+    """A scope's memory as the primitives return it; the database itself is not reached."""
+    import vaf.memory.database as database
+    import vaf.memory.rag as rag
+    texts = {A: ("Alice trinkt morgens gern schwarzen Tee", ["food"], "2026-11-01T08:00:00"),
+             B: ("Alice mag schwarzen Tee", ["drinks"], "2026-11-02T08:00:00"),
+             C: ("Bob faehrt Rad", ["sport"], "2026-11-03T08:00:00"),
+             D: ("Bob faehrt gern Rad", ["sports"], "2026-11-04T08:00:00")}
+    world = {"pairs": [{"a": A, "b": B, "similarity": 0.97}, {"a": C, "b": D, "similarity": 0.96}],
+             "counts": {"project-x": 3, "projectx": 1, "travel": 2}, "scopes": []}
+
+    @asynccontextmanager
+    async def _db(user_scope_id=None):
+        world["scopes"].append(user_scope_id)
+        yield object()
+
+    class _P:
+        def __init__(self, db):
+            pass
+
+        async def find_near_duplicates(self, scope, min_sim, limit=10, candidate_cap=1000):
+            world["min_sim"] = min_sim
+            return list(world["pairs"])[:limit]
+
+        async def get_memory(self, mid, decrypt=True, user_scope_id=None):
+            text, tags, created = texts[str(mid)]
+            return {"id": str(mid), "content": text, "metadata": {"tags": tags}, "created_at": created}
+
+        async def tag_counts(self, scope):
+            return dict(world["counts"])
+
+    monkeypatch.setattr(database, "get_db", _db)
+    monkeypatch.setattr(rag, "RagPipeline", _P)
+    return world
+
+
+def test_findings_name_the_longer_text_as_the_keeper(store, memory):
+    f = tm._memory_tidy_findings(SCOPE)
+    assert [(p["keep"], p["drop"]) for p in f["pairs"]] == [(A, B), (D, C)]
+    assert f["folds"] == [{"from": "projectx", "to": "project-x", "count_from": 1, "count_to": 3}]
+    assert memory["scopes"] == [UUID(SCOPE)]
+
+
+def test_an_offered_pair_or_fold_is_not_offered_again(store, memory):
+    """MUTATION: drop the reported-token check on pairs -> the A/B pair comes back."""
+    tr._save(tr._path(SCOPE), [_offer(reported=[tm.tidy_pair_token(B, A), "retag:projectx>project-x"])])
+    f = tm._memory_tidy_findings(SCOPE)
+    assert [(p["keep"], p["drop"]) for p in f["pairs"]] == [(D, C)]
+    assert f["folds"] == []
+
+
+def test_the_digest_carries_the_exact_calls_and_capped_texts(store, memory):
+    memory["pairs"] = [{"a": A, "b": B, "similarity": 0.97}]
+    f = tm._memory_tidy_findings(SCOPE)
+    digest = tm._build_memory_tidy_digest(f)
+    lines = digest.split("\n")
+    assert lines[0].startswith(f"- duplicate (similarity 0.97): memory_tidy merge keep={A} drop={B}")
+    assert '"Alice trinkt morgens gern schwarzen Tee" [tags: food]' in lines[0]
+    assert lines[1].startswith("- tag spelling: memory_tidy retag from=projectx to=project-x")
+    assert tm._memory_tidy_tokens(f) == [tm.tidy_pair_token(A, B), "retag:projectx>project-x"]
+
+
+def test_a_failing_store_yields_no_findings(store, monkeypatch):
+    import vaf.memory.database as database
+
+    @asynccontextmanager
+    async def _down(user_scope_id=None):
+        raise ConnectionError("database down")
+        yield  # pragma: no cover
+    monkeypatch.setattr(database, "get_db", _down)
+    assert tm._memory_tidy_findings(SCOPE) == {"pairs": [], "folds": []}
+
+
+# ── 2-3. the rung in a real run ───────────────────────────────────────────────────────────
+
+@pytest.fixture
+def run(monkeypatch, tmp_path, memory):
+    go = thinking_run(monkeypatch, tmp_path)
+    import vaf.memory.rag as rag
+    monkeypatch.setattr(rag, "turn_memory_context", lambda *a, **kw: "")
+    monkeypatch.setattr(tm, "_build_memory_digest", lambda *a, **kw: "")
+    monkeypatch.setattr(tm, "_memory_status", lambda scope: "empty")
+    return go
+
+
+def test_the_offer_goes_out_during_the_back_off(run):
+    """MUTATION: gate the tidy branch on `not _questions_suppressed` -> the offer is lost."""
+    prompts, lines, new = run([stored(status="declined", minutes_ago=90, updated_minutes_ago=60)],
+                              memory_enabled=True, thinking_memory_tidy_enabled=True)
+    assert any(ln.startswith("[THINKING] ask back-off active") for ln in lines)
+    assert any(p.startswith(tm._PROMPT_MEMORY_TIDY) for p in prompts)
+    assert [r["kind"] for r in new] == ["memory_tidy"]
+    offer = new[0]
+    assert offer["reported"] == [tm.tidy_pair_token(A, B), tm.tidy_pair_token(C, D),
+                                 "retag:projectx>project-x"]
+    assert f"memory_tidy merge keep={A} drop={B}" in offer["details"]
+
+
+def test_the_offer_is_not_chased_and_not_followed_up(run):
+    """No back-off: the grounded rung comes first and grounds nothing, the offer follows."""
+    ScriptedModel.grounded_asks = False
+    _, _, new = run(memory_enabled=True, thinking_memory_tidy_enabled=True)
+    assert [r["kind"] for r in new] == ["memory_tidy"]
+    w = tm.get_waiting_for_reply(SCOPE)
+    assert w and tm.chase_is_active(w) is False
+    assert tr.get_open_proactive_request(SCOPE, current_run_seq=tm.current_run_seq(SCOPE)) is None
+
+
+def test_no_offer_when_switched_off_or_memory_is_down(run, monkeypatch):
+    prompts, _, new = run(memory_enabled=True, thinking_memory_tidy_enabled=False)
+    assert not any(p.startswith(tm._PROMPT_MEMORY_TIDY) for p in prompts)
+    monkeypatch.setattr(tm, "_memory_status", lambda scope: "unavailable")
+    prompts, _, new = run(memory_enabled=True, thinking_memory_tidy_enabled=True)
+    assert not any(p.startswith(tm._PROMPT_MEMORY_TIDY) for p in prompts)
+
+
+def test_a_yes_reaches_the_main_agent_with_the_calls_to_carry_out():
+    """The pickup is the ordinary question note with the proposal to carry out on a clear yes."""
+    carry = f" If they CLEARLY confirm, carry out this proposal now: memory_tidy merge keep={A} drop={B}."
+    note = Agent._build_reply_pickup_note("Soll ich die doppelten Erinnerungen zusammenfuehren?", carry,
+                                          "", False, " The concrete information ...", "", "memory_tidy")
+    assert f"memory_tidy merge keep={A} drop={B}" in note
+    assert "not a question" not in note
+
+
+def test_the_yes_turn_can_call_the_tool():
+    """MUTATION: return () from `_pickup_tools` (or drop its call in the pickup) -> the router,
+    which only sees "ja", leaves memory_tidy out of the turn."""
+    assert Agent._pickup_tools("memory_tidy", "memory_tidy merge keep=a drop=b") == ("memory_tidy",)
+    assert Agent._pickup_tools("memory_tidy", "") == ()
+    assert Agent._pickup_tools("", "create automation: x") == ()
+    from pathlib import Path
+    import vaf.core.agent as agent_mod
+    src = Path(agent_mod.__file__).read_text(encoding="utf-8")
+    assert "self._note_tools_this_turn.update(self._pickup_tools(_req_kind, _action))" in src
+
+
+# ── 4. the node ───────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("tool", ["memory_tidy", "memory_update", "memory_search", "web_search"])
+def test_the_tidy_node_can_only_offer(tool):
+    """MUTATION: drop `memory_tidy` from `_THINKING_NODE_ONLY_TOOLS` -> red."""
+    a = Agent.__new__(Agent)
+    a._run_kind, a._thinking_node = "thinking", "memory_tidy"
+    blocked = Agent._thinking_node_mutation_block(a, tool)
+    assert blocked and blocked.startswith("[BLOCKED]") and "thinking_done" in blocked
+    assert Agent._thinking_node_mutation_block(a, "ask_user") is None
+
+
+def test_the_prompt_makes_the_model_drop_contradictions():
+    p = tm._PROMPT_MEMORY_TIDY
+    assert "say DIFFERENT things" in p and "leave it out" in p
+    assert "You cannot change anything here" in p
+    assert p.rstrip().endswith("FINDINGS:")
+
+
+def test_the_defaults():
+    from vaf.core.config import Config
+    d = Config.DEFAULTS
+    assert (d["thinking_memory_tidy_enabled"], d["thinking_memory_tidy_cooldown_hours"],
+            d["thinking_memory_dup_similarity"]) == (True, 72, 0.95)
+    assert (d["thinking_inbox_enabled"], d["thinking_inbox_cooldown_hours"],
+            d["thinking_inbox_min_wait_minutes"]) == (True, 6, 120)
+
+
+def test_every_new_key_has_a_schema_row():
+    """AC 18: the keys are documented where a reader looks for them."""
+    from pathlib import Path
+    doc = (Path(tm.__file__).resolve().parents[2] / "docs" / "setup" / "CONFIG_SCHEMA.md").read_text(
+        encoding="utf-8")
+    for key in ("thinking_followup_max", "thinking_ask_backoff_hours", "thinking_getto_cooldown_hours",
+                "thinking_inbox_enabled", "thinking_inbox_cooldown_hours", "thinking_inbox_min_wait_minutes",
+                "thinking_memory_tidy_enabled", "thinking_memory_tidy_cooldown_hours",
+                "thinking_memory_dup_similarity"):
+        assert f"| `{key}` |" in doc, key

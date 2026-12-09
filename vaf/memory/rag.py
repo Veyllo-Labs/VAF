@@ -42,7 +42,8 @@ logger = logging.getLogger(__name__)
 # import this module); the constant is re-exported here for its existing importers.
 from vaf.memory.lanes import (  # noqa: E402
     ATTACHMENT_EPHEMERAL_SOURCE, ChatNamespace, chat_source, clean_label, in_chat_lane,
-    in_front_office_lane, not_attachment_lane, not_chat_lane, not_front_office_lane, pin_namespace,
+    in_front_office_lane, is_chat_source, is_front_office_source, not_attachment_lane,
+    not_chat_lane, not_front_office_lane, pin_namespace,
 )
 
 # Memory types whose content is DOCUMENT text, not something about the person. A learned PDF
@@ -1119,6 +1120,214 @@ Always cite which source(s) you used."""
             f"from={from_section_index} soft={soft} count={count}"
         )
         return count
+
+    # --- Memory tidying: near-duplicates, merges, tag spellings --------------------------------
+    # The write half (merge, retag) is reached by a person's clear yes through the main agent's
+    # `memory_tidy` tool, never unattended: there is no version history, a soft-deleted row has no
+    # restore surface, and on an anisotropic embedding model a high cosine cannot tell "likes blue"
+    # from "likes green" (Thinking-Mode.md, "Semantic de-duplication"). So every primitive here is
+    # bound to ONE scope and to the general lane, refuses a missing scope, and keeps the trail a
+    # later restore would need (`merged_from` / `merged_into`).
+
+    @staticmethod
+    def _tidy_rows():
+        """SQL: the rows tidying may touch. Live general-lane memories that are no document text:
+        not the attachment lane, no chat namespace, not the Front Office knowledge, no document
+        type, no `doc_tag` (a learned document's section is a record of its source, and its tag is
+        what deletes the document as one unit)."""
+        return and_(
+            Memory.is_deleted == False,  # noqa: E712
+            not_attachment_lane(),
+            not_chat_lane(),
+            not_front_office_lane(),
+            _not_document_memory(),
+            or_(Memory.meta["doc_tag"].astext.is_(None), Memory.meta["doc_tag"].astext == ""),
+        )
+
+    @staticmethod
+    def tidy_refusal(meta: Optional[Dict[str, Any]], is_deleted: bool = False) -> Optional[str]:
+        """Why a memory may NOT be merged, or None. The same rows `_tidy_rows` leaves out, plus a
+        memory stored on another agent's request (`origin`): its text is that request's, and a
+        merge would fold it into one of the user's own."""
+        meta = meta or {}
+        if is_deleted:
+            return "it is already deleted"
+        if str(meta.get("doc_tag") or "").strip() or str(meta.get("type") or "") in _DOCUMENT_MEMORY_TYPES:
+            return "it is a section of a learned document"
+        source = meta.get("source")
+        if source == ATTACHMENT_EPHEMERAL_SOURCE:
+            return "it belongs to the ephemeral attachment lane"
+        if is_chat_source(source):
+            return "it was learned inside a messenger chat with a contact"
+        if is_front_office_source(source):
+            return "it is Front Office knowledge"
+        if str(meta.get("origin") or "").strip():
+            return "it was stored on another agent's request"
+        return None
+
+    async def find_near_duplicates(
+        self,
+        user_scope_id: Optional[UUID],
+        min_similarity: float,
+        limit: int = 10,
+        candidate_cap: int = 1000,
+    ) -> List[Dict[str, Any]]:
+        """Pairs of memories of ONE scope whose memory-level vectors are at least `min_similarity`
+        apart in cosine, `[{a, b, similarity}]`, most similar first, `a < b`.
+
+        A pgvector self-join over the newest `candidate_cap` tidy-able rows (`_tidy_rows`, no
+        `origin`) of the scope, comparing only vectors of the same embedding model: about
+        candidate_cap^2/2 distances, measured at 1.16 s for a 868-row table, so a run's cost stays
+        bounded however large the store grows. The graph's `connections` table is no source for
+        this: on a real store none of the 30 pairs at 0.95 or above had an edge there. Fails
+        CLOSED: a missing scope raises, it never means "every scope"."""
+        if user_scope_id is None:
+            raise ValueError("find_near_duplicates needs a user scope")
+        from sqlalchemy.orm import aliased
+        cand = (
+            select(Memory.id.label("id"), Memory.embedding.label("embedding"),
+                   Memory.embedding_model.label("model"))
+            .where(and_(
+                Memory.user_scope_id == user_scope_id,
+                Memory.embedding.isnot(None),
+                self._tidy_rows(),
+                or_(Memory.meta["origin"].astext.is_(None), Memory.meta["origin"].astext == ""),
+            ))
+            .order_by(Memory.created_at.desc())
+            .limit(max(2, int(candidate_cap)))
+        ).subquery("tidy_candidates")
+        a = aliased(cand, name="a")
+        b = aliased(cand, name="b")
+        distance = a.c.embedding.cosine_distance(b.c.embedding)
+        stmt = (
+            select(a.c.id.label("a_id"), b.c.id.label("b_id"), (1 - distance).label("similarity"))
+            .select_from(a)
+            .join(b, and_(a.c.id < b.c.id, a.c.model == b.c.model))
+            .where(distance <= 1.0 - float(min_similarity))
+            .order_by(distance)
+            .limit(max(1, int(limit)))
+        )
+        result = await self.db.execute(stmt)
+        return [{"a": str(r.a_id), "b": str(r.b_id), "similarity": float(r.similarity)}
+                for r in result.all()]
+
+    async def tag_counts(self, user_scope_id: Optional[UUID]) -> Dict[str, int]:
+        """How many tidy-able memories of ONE scope carry each tag. A missing scope raises."""
+        if user_scope_id is None:
+            raise ValueError("tag_counts needs a user scope")
+        result = await self.db.execute(
+            select(Memory.meta["tags"]).where(and_(Memory.user_scope_id == user_scope_id, self._tidy_rows())))
+        counts: Dict[str, int] = {}
+        for (tags,) in result.all():
+            for t in (tags if isinstance(tags, list) else []):
+                t = str(t or "").strip().lower()
+                if t:
+                    counts[t] = counts.get(t, 0) + 1
+        return counts
+
+    async def _reembed_memory_level(self, memory: Memory) -> None:
+        """Recompute the memory-level vector with the canonical formula (content head + tags)
+        after the tags changed. The chunk vectors embed the content alone and stay as they are."""
+        content = self.crypto.decrypt(memory.encrypted_content, memory.nonce)
+        summary = _memory_summary_text(content, (memory.meta or {}).get("tags", []))
+        memory.embedding = await self.embeddings.embed(summary, prefix="passage")
+        memory.embedding_model = self.embeddings.model_name
+
+    async def merge_memories(
+        self,
+        keep_id: UUID,
+        drop_ids: List[UUID],
+        user_scope_id: Optional[UUID],
+        content: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Fold `drop_ids` into `keep_id`. Every id must belong to the scope (a foreign id reads as
+        not found), and none may be refused by `tidy_refusal`; nothing is written unless all pass.
+
+        The keeper gets the union of the tags and `merged_from` (the dropped ids); with `content`
+        its text is rewritten as `update_memory` rewrites it, without it the text stays and only
+        the memory-level vector follows the new tags. Each dropped row gets `merged_into` and is
+        SOFT-deleted, so a restore stays possible. Raises ValueError on any refusal."""
+        if user_scope_id is None:
+            raise ValueError("merge_memories needs a user scope")
+        keep_id = UUID(str(keep_id))
+        drops = list(dict.fromkeys(UUID(str(d)) for d in (drop_ids or [])))
+        if not drops:
+            raise ValueError("nothing to merge: no memory to drop was named")
+        if keep_id in drops:
+            raise ValueError("a memory cannot be merged into itself")
+        wanted = [keep_id] + drops
+        result = await self.db.execute(
+            select(Memory).where(and_(Memory.id.in_(wanted), Memory.user_scope_id == user_scope_id)))
+        found = {m.id: m for m in result.scalars().all()}
+        for mid in wanted:
+            m = found.get(mid)
+            if m is None:
+                raise ValueError(f"Memory {mid} not found")
+            why = self.tidy_refusal(m.meta, bool(m.is_deleted))
+            if why:
+                raise ValueError(f"Memory {mid} cannot be merged: {why}")
+
+        keeper = found[keep_id]
+        tags: List[str] = []
+        for m in [keeper] + [found[d] for d in drops]:
+            for t in (m.meta or {}).get("tags") or []:
+                t = str(t or "").strip().lower()
+                if t and t not in tags:
+                    tags.append(t)
+        tags = expand_tags_with_links(tags)
+        before = dict(keeper.meta or {})
+        merged_from = [str(x) for x in (before.get("merged_from") or [])]
+        merged_from += [str(d) for d in drops if str(d) not in merged_from]
+        keeper.meta = pin_namespace(before, {**before, "tags": tags, "merged_from": merged_from})
+        rewritten = bool((content or "").strip())
+        if rewritten:
+            await self.update_memory(keep_id, content=content.strip(), user_scope_id=user_scope_id)
+        else:
+            await self._reembed_memory_level(keeper)
+            keeper.updated_at = datetime.utcnow()
+        for d in drops:
+            m = found[d]
+            m.meta = {**(m.meta or {}), "merged_into": str(keep_id)}
+            m.is_deleted = True
+            m.updated_at = datetime.utcnow()
+        await self.db.flush()
+        logger.info("Merged %d memories into %s (scope %s)", len(drops), keep_id, user_scope_id)
+        return {"kept": str(keep_id), "dropped": [str(d) for d in drops], "tags": tags,
+                "content_rewritten": rewritten}
+
+    async def retag(self, user_scope_id: Optional[UUID], from_tag: str, to_tag: str) -> int:
+        """Replace `from_tag` with `to_tag` on the tidy-able memories of ONE scope; returns how
+        many changed. Metadata only: tags are normalised as `update_memory` normalises them, and the
+        memory-level vector is recomputed because its text is content head plus tags. Per scope on
+        purpose: a tag LINK (`tag_links.py`) is one global file, so linking would retag every
+        account's memories."""
+        if user_scope_id is None:
+            raise ValueError("retag needs a user scope")
+        src = str(from_tag or "").strip().lower()
+        dst = str(to_tag or "").strip().lower()
+        if not src or not dst:
+            raise ValueError("retag needs a tag to replace and a tag to replace it with")
+        if src == dst:
+            raise ValueError("the two tags are the same")
+        result = await self.db.execute(select(Memory).where(and_(
+            Memory.user_scope_id == user_scope_id,
+            self._tidy_rows(),
+            Memory.meta.contains({"tags": [src]}),
+        )))
+        changed = 0
+        for m in result.scalars().all():
+            before = dict(m.meta or {})
+            old = [str(t or "").strip().lower() for t in before.get("tags") or []]
+            if src not in old:
+                continue
+            tags = expand_tags_with_links([dst if t == src else t for t in old if t])
+            m.meta = pin_namespace(before, {**before, "tags": tags})
+            await self._reembed_memory_level(m)
+            m.updated_at = datetime.utcnow()
+            changed += 1
+        await self.db.flush()
+        logger.info("Retagged %d memories %r -> %r (scope %s)", changed, src, dst, user_scope_id)
+        return changed
 
     async def list_memories(
         self,

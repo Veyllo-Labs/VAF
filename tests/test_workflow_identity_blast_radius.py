@@ -225,6 +225,8 @@ NEWLY_IDENTIFIED = {
     # Added 2026-08-21 with the tool itself (memory_save's update sibling): a workflow
     # step updates the WORKFLOW OWNER's memory, never an unscoped row.
     "memory_update": ('request_origin', 'user_scope_id'),
+    # Added with the tool itself: a workflow step tidies the WORKFLOW OWNER's memory only.
+    "memory_tidy": ('user_scope_id',),
     "librarian_agent": ('user_role', 'user_scope_id'),
     "list_automations": ('user_role', 'user_scope_id'),
     "list_files": ('user_role', 'user_scope_id'),

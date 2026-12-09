@@ -652,24 +652,9 @@ class MemorySaveTool(BaseTool):
                 "(e.g. tags=[\"user\"] or tags=[\"project\", \"decision\"]). "
                 "Good tags make memories retrievable later."
             )
-        user_scope_id = kwargs.get("user_scope_id")
-        if user_scope_id is not None and isinstance(user_scope_id, str):
-            try:
-                user_scope_id = UUID(user_scope_id)
-            except (ValueError, TypeError):
-                return "Error: Invalid user_scope_id."
-        # USER ISOLATION: never store an unscoped (global/NULL) memory. Resolve a concrete owner like the
-        # search path — in server/multi-user mode a missing scope is denied (the caller must be an
-        # authenticated user); in single-user/local mode fall back to the local-admin scope so the desktop
-        # still owns what it saves. This keeps every row scoped so RLS can enforce isolation (no NULL rows).
-        if user_scope_id is None:
-            try:
-                from vaf.core.config import Config as _Cfg, get_local_admin_scope_id as _admin_scope
-                if bool(_Cfg.get("local_network_enabled", False)):
-                    return "Error: cannot save a memory without an authenticated user in server mode."
-                user_scope_id = UUID(str(_admin_scope()))
-            except Exception:
-                return "Error: could not resolve a user scope for memory_save."
+        user_scope_id, err = _memory_scope(kwargs, "memory_save", "save a memory")
+        if err:
+            return err
         # Duplicate gate: unless the model explicitly confirmed a separate save,
         # look for a near-identical existing memory first and hand the DECISION
         # back instead of writing a twin - update the old one, or insist on new.
@@ -830,24 +815,11 @@ class MemoryUpdateTool(BaseTool):
                 "Error: memory_id must be the UUID shown by memory_search or memory_save "
                 "(e.g. memory_id: 1b2c...). Search first if you do not have one."
             )
-        user_scope_id = kwargs.get("user_scope_id")
-        if user_scope_id is not None and isinstance(user_scope_id, str):
-            try:
-                user_scope_id = UUID(user_scope_id)
-            except (ValueError, TypeError):
-                return "Error: Invalid user_scope_id."
-        # USER ISOLATION: same resolution as memory_save - updating is scoped writing.
-        # In server mode a missing scope is denied; single-user mode floors to the
-        # local-admin scope. update_memory() then matches BOTH id and owner, so a
-        # guessed foreign id updates nothing.
-        if user_scope_id is None:
-            try:
-                from vaf.core.config import Config as _Cfg, get_local_admin_scope_id as _admin_scope
-                if bool(_Cfg.get("local_network_enabled", False)):
-                    return "Error: cannot update a memory without an authenticated user in server mode."
-                user_scope_id = UUID(str(_admin_scope()))
-            except Exception:
-                return "Error: could not resolve a user scope for memory_update."
+        # USER ISOLATION: the same resolution as memory_save; update_memory() then matches BOTH
+        # id and owner, so a guessed foreign id updates nothing.
+        user_scope_id, err = _memory_scope(kwargs, "memory_update", "update a memory")
+        if err:
+            return err
         title = (kwargs.get("title") or "").strip() or None
         tags = kwargs.get("tags")
         metadata = {}
@@ -890,3 +862,152 @@ class MemoryUpdateTool(BaseTool):
             )
         except Exception as e:
             return f"Error updating memory: {e}"
+
+
+def _memory_scope(kwargs: dict, tool: str, what: str):
+    """(scope, error) for a memory WRITE, the one resolution `memory_save`, `memory_update` and
+    `memory_tidy` share. USER ISOLATION: never write an unscoped (global/NULL) memory. In server
+    mode a missing scope is denied (the caller must be an authenticated user); in single-user mode
+    it floors to the local-admin scope, so the desktop still owns what it writes. Every row stays
+    scoped, which is what lets RLS enforce isolation. `what` names the write in the denial."""
+    user_scope_id = kwargs.get("user_scope_id")
+    if user_scope_id is not None and isinstance(user_scope_id, str):
+        try:
+            user_scope_id = UUID(user_scope_id)
+        except (ValueError, TypeError):
+            return None, "Error: Invalid user_scope_id."
+    if user_scope_id is None:
+        try:
+            from vaf.core.config import Config as _Cfg, get_local_admin_scope_id as _admin_scope
+            if bool(_Cfg.get("local_network_enabled", False)):
+                return None, f"Error: cannot {what} without an authenticated user in server mode."
+            user_scope_id = UUID(str(_admin_scope()))
+        except Exception:
+            return None, f"Error: could not resolve a user scope for {tool}."
+    return user_scope_id, None
+
+
+class MemoryTidyTool(BaseTool):
+    """
+    Tidy the user's long-term memory on their clear yes: merge near-duplicate memories into one,
+    or unify the spelling of a tag. The background pass OFFERS this; it never runs it itself.
+    """
+    name = "memory_tidy"
+    category = "memory"
+    identity_kwargs = ("user_scope_id",)
+    # Not on another agent's request: a merge removes memories for good in practice, and a text
+    # another agent passed on is no person's yes (vaf/core/agent_origin.py). memory_save and
+    # memory_update stay allowed there because their rows come back fenced; a removal cannot.
+    agent_request = "refuse_person"
+    permission_level = "write"
+    # A merge soft-deletes the dropped memories and rewrites the keeper's tags; there is no
+    # version history and no restore surface, so it is irreversible in practice.
+    side_effect_class = "irreversible"
+    description = (
+        "TIDY the user's long-term memory, ONLY after the user clearly agreed (e.g. to a tidy-up offer). "
+        "action=merge folds near-duplicate memories into one: keep_id stays (its tags become the union, "
+        "optional content rewrites its text), every drop_id is removed (soft-deleted, marked as merged). "
+        "action=retag replaces one tag spelling with another on every memory of this user that carries it "
+        "(from_tag -> to_tag). Ids come from memory_search or from the offer's details. Never merge two "
+        "memories that say DIFFERENT things (a different colour, date or name) - that is not a duplicate."
+    )
+    parameters = {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["merge", "retag"], "description": "merge or retag."},
+            "keep_id": {"type": "string", "description": "merge: the memory that stays (a UUID)."},
+            "drop_ids": {"type": "array", "items": {"type": "string"},
+                         "description": "merge: the memories folded into keep_id and removed (UUIDs)."},
+            "content": {"type": "string",
+                        "description": "merge, optional: the complete new text of the kept memory. Without it its text stays as it is."},
+            "from_tag": {"type": "string", "description": "retag: the spelling to replace."},
+            "to_tag": {"type": "string", "description": "retag: the spelling to use instead."},
+        },
+        "required": ["action"],
+    }
+
+    def run(self, **kwargs) -> str:
+        action = str(kwargs.get("action") or "").strip().lower()
+        if action not in ("merge", "retag"):
+            return "Error: action must be merge or retag."
+        user_scope_id, err = _memory_scope(kwargs, "memory_tidy", "change memories")
+        if err:
+            return err
+        if action == "retag":
+            return self._retag(user_scope_id, kwargs)
+        return self._merge(user_scope_id, kwargs)
+
+    @staticmethod
+    def _retag(user_scope_id, kwargs) -> str:
+        src = str(kwargs.get("from_tag") or "").strip().lower()
+        dst = str(kwargs.get("to_tag") or "").strip().lower()
+        if not src or not dst or src == dst:
+            return "Error: retag needs two different tags, from_tag and to_tag."
+
+        async def _go() -> int:
+            from vaf.memory.database import get_db
+            from vaf.memory.rag import RagPipeline
+            async with get_db(user_scope_id=user_scope_id) as db:
+                return await RagPipeline(db).retag(user_scope_id, src, dst)
+
+        try:
+            n = _run_async_in_new_loop(_go())
+        except Exception as e:
+            return f"Error retagging memories: {e}"
+        _invalidate_memory_graph()
+        if not n:
+            return f"No memory of this user carries the tag '{src}'; nothing changed."
+        return f"Retagged {n} memor{'y' if n == 1 else 'ies'}: '{src}' -> '{dst}'."
+
+    @staticmethod
+    def _merge(user_scope_id, kwargs) -> str:
+        try:
+            keep_id = UUID(str(kwargs.get("keep_id") or "").strip())
+            raw = kwargs.get("drop_ids") or []
+            if isinstance(raw, str):
+                raw = [raw]
+            drop_ids = [UUID(str(d).strip()) for d in raw if str(d or "").strip()]
+        except (ValueError, TypeError):
+            return "Error: keep_id and drop_ids must be memory ids (UUIDs) from memory_search or the offer."
+        if not drop_ids:
+            return "Error: name at least one memory to fold into keep_id (drop_ids)."
+        if keep_id in drop_ids:
+            return "Error: a memory cannot be merged into itself."
+        content = (kwargs.get("content") or "").strip() or None
+
+        async def _go():
+            from vaf.memory.database import get_db
+            from vaf.memory.rag import RagPipeline
+            async with get_db(user_scope_id=user_scope_id) as db:
+                pipeline = RagPipeline(db)
+                # The document refusal first, in its own words: it names the honest lanes.
+                for mid in [keep_id] + drop_ids:
+                    existing = await pipeline.get_memory(mid, decrypt=False, user_scope_id=user_scope_id)
+                    if existing is None:
+                        raise ValueError(f"Memory {mid} not found")
+                    refusal = _memory_update_refusal(existing.get("metadata") or {})
+                    if refusal:
+                        return refusal.replace("Not updated:", "Not merged:", 1)
+                return await pipeline.merge_memories(keep_id, drop_ids, user_scope_id, content=content)
+
+        try:
+            out = _run_async_in_new_loop(_go())
+        except ValueError as e:
+            return f"Error: {e}. Nothing was merged."
+        except Exception as e:
+            return f"Error merging memories: {e}"
+        if isinstance(out, str):
+            return out
+        _invalidate_memory_graph()
+        return (f"Merged {len(out['dropped'])} memor{'y' if len(out['dropped']) == 1 else 'ies'} into "
+                f"{out['kept']} (tags now: {', '.join(out['tags']) or 'none'}"
+                f"{'; text rewritten' if out['content_rewritten'] else ''}). The merged ones are removed.")
+
+
+def _invalidate_memory_graph() -> None:
+    """The memory page's graph is cached; a merge or a retag changes what it should show."""
+    try:
+        from vaf.memory.cache import get_cache
+        _run_async_in_new_loop(get_cache().invalidate_graph())
+    except Exception:
+        pass

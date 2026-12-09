@@ -143,6 +143,9 @@ Key options (in `config.json` or via Web UI **Settings → AI & Model → Thinke
 | `thinking_inbox_enabled` | `true` | The inbox notice: tell the user which chats and mails have been waiting a while for an answer. See the ladder in [Proactive intelligence](#proactive-intelligence-level-2). |
 | `thinking_inbox_cooldown_hours` | `6` | Minimum gap between two inbox notices. `0` means no cooldown. |
 | `thinking_inbox_min_wait_minutes` | `120` | A conversation is named once its newest message has waited this long, and never after seven days. |
+| `thinking_memory_tidy_enabled` | `true` | The memory tidy offer: merge near-duplicate memories and unify tag spellings, on the user's yes. |
+| `thinking_memory_tidy_cooldown_hours` | `72` | Minimum gap between two tidy offers. `0` means no cooldown. |
+| `thinking_memory_dup_similarity` | `0.95` | Memory-level cosine from which two memories are offered as near-duplicates. |
 | `thinking_wait_skip_minutes` | `40` | If still no reply: stop CHASING after this many minutes (no more nudges/escalation). The question record itself is kept for the main agent's reply pickup until `thinking_reply_wait_ttl_hours`. |
 | `thinking_reply_wait_ttl_hours` | `12` | How long a question stays understandable: a waiting latch older than this is expired at READ time (`get_waiting_for_reply`), so a stale question can never claim the user's next message as its "reply". This is the real lifetime of the record - the skip above only ends the chasing - and it also covers a latch left behind when thinking mode is disabled/crashed/restarted. `0` disables. |
 | `thinking_nudge_activity_minutes` | `5` | Do not nudge if user was active on any channel in the last N minutes |
@@ -218,6 +221,7 @@ refuses a kind literal compared anywhere else.
 | `getto` | the get-to-know question | yes | never | yes |
 | `relevance` | a notice (relevance watch) | never | never | never |
 | `inbox` | a notice: conversations that have waited for an answer | never | never | never |
+| `memory_tidy` | an offer: merge duplicate memories, unify tag spellings | never | never | never |
 
 **A run with nothing left to send ends silently.** Once no rung has anything to say, the loop stops without
 another model call; there is no "call thinking_done" turn. This replaces the earlier guarantee that a run
@@ -245,7 +249,7 @@ the reply classification (so a "no" given since the last run already counts):
 
 While it is active, or while the open question rests (its follow-ups are used up), **no rung that asks
 runs**: the follow-up, the grounded suggestion, the automation review and the get-to-know question are
-skipped; the inbox and relevance notices still run. Each such run writes one line to `backend_<date>.log`:
+skipped; the inbox notice, the memory tidy offer and the relevance notice still run. Each such run writes one line to `backend_<date>.log`:
 `[THINKING] ask back-off active reason=<declined|unanswered> until=<time>`. An unreadable store fails open
 (no back-off), which is the behaviour before it existed.
 
@@ -265,7 +269,8 @@ skipped; the inbox and relevance notices still run. Each such run writes one lin
   is in it (0 of 8 after). Ordinary RAG is unaffected - the flag is off everywhere else. See
   [MEMORY_SYSTEM.md](../memory/MEMORY_SYSTEM.md#retrieval-document-text-vs-facts-about-the-person).
 - **The ladder, in order:** the inbox notice, the grounded suggestion, the automation review, the
-  relevance notice, the get-to-know question (`_STEP_INBOX` .. `_STEP_GETTO`, then `_STEP_DONE`). A run
+  memory tidy offer, the relevance notice, the get-to-know question (`_STEP_INBOX` .. `_STEP_GETTO`,
+  then `_STEP_DONE`). A run
   sends at most one message, so the first rung that sends ends it.
 
 0. **Inbox notice (offered, not forced):** "has anybody been waiting for an answer?". The conversations
@@ -341,6 +346,31 @@ skipped; the inbox and relevance notices still run. Each such run writes one lin
      (`append_run_log` / `load_run_log`, format `autorun-1-7c41d9`, last 50 outcomes beside the task
      file) is what closes that gap going forward: with it, "its last three recorded runs all ended
      with an error" becomes sayable. Without it the rung stays at the weaker, honest observations.
+
+   **Memory tidy offer (offered, not forced):** the "something more productive" a run does instead of
+   asking. The findings are computed in code, once per run, when `thinking_memory_tidy_enabled` is on,
+   memory is reachable and `memory_tidy_allowed` agrees: up to three near-duplicate pairs of the account's
+   general lane at or above `thinking_memory_dup_similarity` (0.95, `RagPipeline.find_near_duplicates`) and
+   up to five tag spellings that should be one (`tag_variant_groups` over `RagPipeline.tag_counts`). Each
+   pair carries both texts (200 characters each, decrypted for the run's own model, as the proactive digest
+   is), the ids, the similarity and the tags, and the proposed keeper (the longer text; on a tie the
+   newer); each line names the exact `memory_tidy` call that carries it out. The model checks the pairs
+   (two texts that say different things are left out: on this embedding model a cosine of 0.95 does not
+   tell "likes blue" from "likes green") and writes ONE offer with
+   `proposed_action="memory_tidy merge keep=<id> drop=<id>; memory_tidy retag from=<a> to=<b>"` and the
+   finding lines in `details`, or calls `thinking_done`. It is an OFFER, never an unattended merge: there
+   is no version history and soft-deleted memories have no restore surface. Enforced rather than requested:
+   - the node accepts no tool but `ask_user` and `thinking_done` (`_THINKING_NODE_ONLY_TOOLS`), and a
+     background run does not have `memory_tidy` at all;
+   - a yes is an ordinary pickup with the proposal to carry out; the pickup pins `memory_tidy` into that
+     turn's tools (`Agent._pickup_tools`), and the proactive-reply mutation gate lets it run only on a
+     clear yes;
+   - each pair (`<min_id>+<max_id>`) and fold (`retag:<from>><to>`) is offered once: the run writes the
+     tokens on the request (`reported`), in code; at most one offer per
+     `thinking_memory_tidy_cooldown_hours` (72); after two declined offers in a row the rung disables
+     itself, as the relevance rung does;
+   - it is an offer, not a question, so it runs during the [ask back-off](#ask-back-off) and is never
+     chased or followed up (`kind="memory_tidy"`).
 
 3. **Relevance watch (offered, not forced):** if there is nothing to improve either, the run asks
    whether anything *current* CHANGES something the user has actually planned. It builds a watchlist
@@ -568,6 +598,7 @@ The agent has **the same tools as the normal agent**, with these exceptions:
 | `thinking_note_add` | **Every agent** | Saves persistent notes for the next run; a chat turn can leave one too (e.g. "user confirmed X, do not ask again"). The note goes to the caller's own scope (injected, never read from the environment) |
 | `save_thinking_suggestion` | **Only in Thinking Mode** | Proposes user-profile updates for review in Settings |
 | `memory_save` | Excluded | Thinking should read memory, not write to it |
+| `memory_update` / `memory_tidy` | Excluded | The same: a background run offers a tidy-up, the main agent carries it out on the user's yes |
 | `update_user_identity` | Excluded | Do not mutate the profile in the background - propose via `save_thinking_suggestion` |
 | `update_intent` | No-op | A background run must not overwrite the main chat's `user_intent`. The tool returns a no-op inside a thinking run (asked of the call's own context, `in_thinking_run`, not the shared environment - a concurrent chat turn used to get the same no-op), so a run cannot write itself a directive that the next run would read back as a standing order |
 | `set_timer` | Excluded | Do not schedule user-facing actions directly - propose via `ask_user`; the main agent sets it on confirm |
@@ -736,7 +767,7 @@ Thinking mode output is **not shown in the Web UI chat list**. It is logged to:
 | `thinking_declined_questions.json` | Per-user list of refused questions (auto-expire 30 days) |
 | `thinking_notes.db` | Per-user SQLite DB of persistent agent notes (auto-expire 30 days) |
 | `thinking_suggestions/` | Profile suggestions from `save_thinking_suggestion`. Nothing reads the store yet, and the tool receives no scope, so it writes under `_default` |
-| `thinking_requests/<scope>/requests.json` | Per-user background requests + status (`asked`/`replied`/`done`/`declined`; `confirmed` legacy) from `ask_user` or the `thinking_done(message=)` fallback. Fields incl. `kind` (`null` for a question, `getto`, `relevance`, `inbox`; see the kinds table in [Proactive intelligence](#proactive-intelligence-level-2)), `proposed_action`, `details` (real content for the handoff), `source_note_id`/`source_todo_id`, `user_reply`/`main_reply` (the captured triple for outcome classification), `needs_reconfirm`, `original_question` (the subject a follow-up would otherwise have overwritten - see [Follow up](#proactive-intelligence-level-2)), `reported` (the tokens a notice or an offer named, written by the run in code). The ask back-off is derived from this file; there is no store of its own |
+| `thinking_requests/<scope>/requests.json` | Per-user background requests + status (`asked`/`replied`/`done`/`declined`; `confirmed` legacy) from `ask_user` or the `thinking_done(message=)` fallback. Fields incl. `kind` (`null` for a question, `getto`, `relevance`, `inbox`, `memory_tidy`; see the kinds table in [Proactive intelligence](#proactive-intelligence-level-2)), `proposed_action`, `details` (real content for the handoff), `source_note_id`/`source_todo_id`, `user_reply`/`main_reply` (the captured triple for outcome classification), `needs_reconfirm`, `original_question` (the subject a follow-up would otherwise have overwritten - see [Follow up](#proactive-intelligence-level-2)), `reported` (the tokens a notice or an offer named, written by the run in code). The ask back-off is derived from this file; there is no store of its own |
 | `thinking_run_seq.json` | Per-user monotonic run counter (drives the "recently asked" window and the gate's "this run" boundary) |
 | `automation_planner/<scope>/notes.json` · `todos.json` | Per-user notes/todos - the Level-0 ledger source; a note is cleared by delete or `handled`, a todo by delete or `done` |
 | `workspaces/<scope_key>/` | Per-user Thinking Workspace (tasks, workspace files, handoffs, archives) |
@@ -762,6 +793,7 @@ Debug log: `logs/vaf_think_YYYY-MM-DD.log` (human-readable, all users in one fil
 | Persistent notes | `vaf/core/thinking_notes.py` | `add_note()`, `get_notes()`, `build_notes_prompt()` |
 | Background requests | `vaf/core/thinking_requests.py` | `add_request()`, `record_reply()`, `reopen_for_reconfirm()`, `update_request_status()`, `list_requests()`, `recent_requests_prompt()`, `get_open_proactive_request()`; the kind registry (`KIND_*`, `FYI_KINDS`, `UNCHASED_KINDS`, `ASK_KINDS`, `is_fyi()`, `is_unchased()`, `is_ask()`) |
 | Ask back-off | `vaf/core/thinking_mode.py` | `ask_backoff()` -> `_backoff_from()` (pure), `getto_allowed()` -> `_getto_cooling()` (pure) |
+| Memory tidy rung | `vaf/core/thinking_mode.py` · `vaf/memory/rag.py` · `vaf/memory/tag_links.py` · `vaf/tools/context_tools.py` | `memory_tidy_allowed()`, `_memory_tidy_findings()`, `_build_memory_tidy_digest()`, `_PROMPT_MEMORY_TIDY`; `RagPipeline.find_near_duplicates()`, `merge_memories()`, `retag()`, `tag_counts()`; `tag_variant_groups()`; `MemoryTidyTool`; `Agent._pickup_tools()` |
 | Inbox rung | `vaf/core/thinking_mode.py` · `vaf/tools/inbox.py` · `vaf/core/agent.py` | `_inbox_rows_for_run()`, `select_inbox_rows()` (pure), `inbox_token()`, `inbox_allowed()`, `_build_inbox_digest()`, `_PROMPT_INBOX`; `inbox_rows_for_agent()` (shared with the `inbox` tool); `_THINKING_NODE_ONLY_TOOLS`, `_reply_ctx_lane()`, the `inbox` branch of `_build_reply_pickup_note()` |
 | Run counter | `vaf/core/thinking_mode.py` | `next_run_seq()`, `current_run_seq()` |
 | Level-0 ledger & gate | `vaf/core/thinking_ledger.py` | `build_ledger()`, `item_resolved()`, `unresolved_items()`, `build_gate_nudge()` - the completion-gate logic (pure, unit-testable) |

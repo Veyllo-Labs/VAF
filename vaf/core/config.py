@@ -574,6 +574,9 @@ class Config:
         "thinking_inbox_enabled": True,                        # Ladder rung: tell the user which chats and mails have waited a while for an answer (the inbox's own "waits" rule; no groups, no bulk mail). Runs during the ask back-off
         "thinking_inbox_cooldown_hours": 6,                    # Minimum gap between two inbox notices. 0 = no cooldown
         "thinking_inbox_min_wait_minutes": 120,                # A conversation is named only once its newest message has waited this long (and never after 7 days)
+        "thinking_memory_tidy_enabled": True,                  # Ladder rung: OFFER to merge near-duplicate memories and unify tag spellings (never done unattended; the main agent runs memory_tidy on the user's yes)
+        "thinking_memory_tidy_cooldown_hours": 72,             # Minimum gap between two tidy offers. 0 = no cooldown
+        "thinking_memory_dup_similarity": 0.95,                # Memory-level cosine from which two memories of one scope are offered as near-duplicates
         "default_language": "",                                # Fallback language for backend canned phrases (vocab book) when the user has no preferred_language; empty -> 'en'
         "thinking_wait_skip_minutes": 40,                     # If still no reply after this many minutes: stop CHASING (no more nudges/escalation). The question record is kept for the main agent until thinking_reply_wait_ttl_hours
         "thinking_reply_wait_ttl_hours": 12,                  # How long a background question stays understandable: a waiting-for-reply latch older than this is expired at read time, so a stale one cannot claim a later message as its reply; 0 disables

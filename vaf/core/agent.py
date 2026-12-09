@@ -194,6 +194,9 @@ _THINKING_NODE_MUTATION_BLOCK = {
 # call on these nodes is answered with the node's decide-nudge (`_THINKING_NODE_POLICY`) and not run.
 _THINKING_NODE_ONLY_TOOLS = {
     "inbox": ("ask_user", "thinking_done"),
+    # The tidy rung hands over the decrypted texts of the user's own memories; it offers, and a
+    # merge itself is the main agent's, on the user's yes.
+    "memory_tidy": ("ask_user", "thinking_done"),
 }
 
 # The two tools a background thinking run must ALWAYS be able to reach: the one that contacts the user
@@ -1032,6 +1035,16 @@ _INBOX_DECIDE_NUDGE = (
     "none of them is worth the user's attention. No other tool, no prose."
 )
 
+# Decision nudge for the MEMORY TIDY rung: the findings were computed in code, and this node only
+# offers them; the merge itself is the main agent's, on the user's clear yes.
+_MEMORY_TIDY_DECIDE_NUDGE = (
+    "[BLOCKED] {fn} is not available on this step - you cannot change memories here, and the "
+    "findings are already listed above. Decide now: ask_user(message=\"<one short offer to tidy them "
+    "up>\", proposed_action=\"memory_tidy merge keep=<id> drop=<id>; memory_tidy retag from=<a> "
+    "to=<b>\", details=\"<the finding lines you offer, verbatim>\") - or thinking_done(\"Nothing to "
+    "tidy.\"). No other tool, no prose."
+)
+
 # Housekeeping block for the forced-resolution node. Correct ONLY there: that node really does have
 # an open item, and the ledger prompt handed the model its id.
 _FORCED_ITEM_BLOCK = (
@@ -1052,6 +1065,7 @@ _THINKING_NODE_POLICY = {
     "automation_review": (_AUTOMATION_REVIEW_DECIDE_NUDGE, 2),
     "relevance":         (_RELEVANCE_DECIDE_NUDGE, 3),
     "inbox":             (_INBOX_DECIDE_NUDGE, 1),
+    "memory_tidy":       (_MEMORY_TIDY_DECIDE_NUDGE, 1),
 }
 _THINKING_NODE_POLICY_DEFAULT = (_FORCED_ITEM_BLOCK, 3)
 
@@ -3248,6 +3262,9 @@ class Agent:
     _PROACTIVE_REPLY_MUTATION_TOOLS = frozenset({
         "update_automation", "delete_automation", "create_automation",
         "create_agent_workflow", "execute_workflow", "create_agent_tool",
+        # The memory tidy-up a background run offers: a merge removes memories, so only a
+        # clear yes to that offer may carry it out.
+        "memory_tidy",
     })
     _DELEGATION_TOOLS = frozenset({
         "coding_agent", "librarian_agent", "research_agent", "document_agent",
@@ -5048,7 +5065,8 @@ class Agent:
                             getattr(instance, 'coder_only', False)
                         )
                         # Thinking-mode tool policy (read context + propose — do not mutate/act directly):
-                        #  - no Git (VAF is the user's project), no memory_save (read memory, don't write),
+                        #  - no Git (VAF is the user's project), no memory_save/update/tidy (read memory,
+                        #    don't write; the tidy rung OFFERS a merge, the main agent runs it on a yes),
                         #  - no update_user_identity (propose profile changes via save_thinking_suggestion),
                         #  - no set_timer / direct user-facing scheduled actions (propose via ask_user; the
                         #    main agent carries it out after the user confirms),
@@ -5064,7 +5082,7 @@ class Agent:
                         if _rk_thinking:
                             if instance.name in ("git_init", "git_add_commit", "git_status", "git_log",
                                                  "update_codex", "add_memory", "memory_save",
-                                                 "memory_update",
+                                                 "memory_update", "memory_tidy",
                                                  "update_user_identity", "set_timer", "schedule_reminder",
                                                  "write_file", "download_file",
                                                  "sandbox_manage", "sandbox_exec", "sandbox_files",
@@ -10068,6 +10086,16 @@ class Agent:
         return "\n".join(parts).strip(), bool(summary)
 
     @staticmethod
+    def _pickup_tools(kind, action) -> tuple:
+        """Tools a reply pickup pins for its turn (`_note_tools_this_turn`): `memory_tidy` for the
+        answer to a tidy offer that carries a proposal. The router routes the person's words, and
+        "ja" names no tool; without the pin the yes would cost a tool search before the merge."""
+        from vaf.core import thinking_requests as _treq_pin
+        if _treq_pin.request_kind(kind) == _treq_pin.KIND_MEMORY_TIDY and str(action or "").strip():
+            return ("memory_tidy",)
+        return ()
+
+    @staticmethod
     def _reply_ctx_lane(kind, bundle_ctx, bundle_curated) -> str:
         """The `[REPLY_CTX]` lane of a reply pickup: a notice's lane is its kind (relevance,
         inbox); a question's is its handoff state."""
@@ -10979,6 +11007,9 @@ class Agent:
                                 q_text, _carry, _bundle_ctx, _bundle_curated, _facts,
                                 _subject_text, _req_kind,
                             )
+                            # The tool a yes is carried out with must be callable: the router
+                            # classifies the person's "ja", never the offer behind it.
+                            self._note_tools_this_turn.update(self._pickup_tools(_req_kind, _action))
                             # Observability (incident lesson: the injected note is mid-list and appears in
                             # no prompt log - the next incident should be a grep, not an inference).
                             try:

@@ -359,7 +359,7 @@ Key config options (`config.json`):
 | `provider` | `local` | `local`, `veyllo`, `openai`, `anthropic`, `google`, `deepseek`, `openrouter` |
 | `n_ctx` | `32768` | Context window (minimum 32 768 for tool use) |
 | `gpu_layers` | `99` | Layers to offload to GPU (`0` = CPU only) |
-| `web_ui_enabled` | `true` | Start web UI alongside the agent |
+| `web_ui_enabled` | `true` | `false` vetoes `vaf run --web` and the tray's desktop window; plain `vaf run` never starts the web UI |
 | `persist_server` | `false` | Keep llama-server running after VAF exits |
 
 ### What VAF sends, and where

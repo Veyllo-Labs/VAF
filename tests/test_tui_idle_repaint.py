@@ -292,6 +292,45 @@ def test_topbar_chrome_reactives_repaint_without_timer() -> None:
     asyncio.run(_drive())
 
 
+class _WorkingProbe(_Probe):
+    """The agent is already working when the top bar is built."""
+
+    def compose(self) -> ComposeResult:
+        top = W.TopBar(id="topbar")
+        top.working = True
+        yield top
+        with Horizontal(id="main"):
+            yield W.Transcript(id="transcript")
+        yield W.TasksLine(id="tasksline")
+
+
+def test_topbar_working_before_mount_pulses(monkeypatch) -> None:
+    """`working` set before mount: the watcher cannot reach a timer that does
+    not exist yet, so the timer must start running, not paused."""
+    pulses = {"n": 0}
+    orig_line = W.TopBar.refresh_line
+
+    def counting_line(self):
+        pulses["n"] += 1
+        return orig_line(self)
+
+    monkeypatch.setattr(W.TopBar, "refresh_line", counting_line)
+
+    async def _drive():
+        app = _WorkingProbe()
+        async with app.run_test(size=(140, 45)) as pilot:
+            await pilot.pause()
+            assert app.query_one("#topbar", W.TopBar).working
+            pulses["n"] = 0
+            pulsed = await async_wait_until(
+                lambda: pulses["n"] >= PULSE_TICKS, timeout=DEADLINE)
+            assert pulsed, (
+                f"a top bar mounted while the agent works pulsed only "
+                f"{pulses['n']} times in {DEADLINE}s - its timer started paused")
+
+    asyncio.run(_drive())
+
+
 def test_running_tool_card_spinner_does_not_reflow(monkeypatch, arranges) -> None:
     """A spinning tool card under a long transcript turns its glyph without
     arranging the transcript (as shipped: once per frame, 11 a second)."""
@@ -383,5 +422,24 @@ def test_tasks_line_skips_identical_and_draws_without_layout(updates) -> None:
             assert "0:13" in str(drawn[1][1])
             line.set_tasks([])
             assert not line.display and len(_of(updates, line)) == 2
+
+    asyncio.run(_drive())
+
+
+def test_tasks_line_set_before_mount(updates) -> None:
+    """The board may arrive before the line is mounted; it must not raise,
+    and once mounted the same board is not drawn a second time."""
+    async def _drive():
+        app = _Probe()
+        async with app.run_test(size=(140, 45)) as pilot:
+            row = ("[>]", "coder", "ab12cd34", "0:12", "1/3")
+            line = W.TasksLine()
+            line.set_tasks([row])
+            assert line.display
+            await app.query_one("#main").mount(line)
+            await pilot.pause()
+            updates.clear()
+            line.set_tasks([row])
+            assert _of(updates, line) == [], "the same board was drawn again"
 
     asyncio.run(_drive())

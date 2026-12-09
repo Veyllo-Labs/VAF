@@ -190,10 +190,16 @@ def test_the_findings_of_a_run_are_fitted_before_they_are_offered(store, memory)
     assert sum(1 for i in items if "merge" in i["call"]) == 2
 
 
-def test_an_unsafe_tag_is_never_offered():
-    for tag in ('a"b', "a]b", "a<b", "a;b", "x" * 61, ""):
-        assert tm._tidy_tag_ok(tag) is False
-    assert tm._tidy_tag_ok("project x") is True
+@pytest.mark.parametrize("tag", ['a"b', "a]b", "a<b", "a;b", "x" * 61, "", "a\u2028b", "a\u2029b",
+                                 "a\u0085b", "a\x0bb", "a\x00b", "a\nb", "a\tb", "a  b", " a", "a ",
+                                 "a\u00a0b"])
+def test_an_unsafe_tag_is_never_offered(tag):
+    """MUTATION: drop the category check or the whitespace rule -> the separators pass."""
+    assert tm._tidy_tag_ok(tag) is False
+
+
+def test_an_ordinary_tag_is_offered():
+    assert tm._tidy_tag_ok("project x") is True and tm._tidy_tag_ok("Reise") is True
 
 
 def test_a_failing_store_yields_no_findings(store, monkeypatch):
@@ -248,6 +254,43 @@ def test_the_calls_come_from_code_and_only_the_picked_findings_are_offered(run):
     assert "99999999" not in offer["proposed_action"] + (offer["details"] or "")
     assert tm.looked_at(SCOPE, "memory_tidy", tm.tidy_pair_token(A, B)) is True
     assert tm.looked_at(SCOPE, "memory_tidy", "retag:projectx>project-x") is True
+
+
+@pytest.mark.parametrize("action", ["1 3", "#0 #99 #-1", "memory_tidy merge keep=x drop=y", "", None])
+def test_without_a_valid_number_nothing_is_offered(run, action):
+    """No valid `#n`: offering everything would include the pairs the model left out as two
+    different facts. MUTATION: fall back to every finding -> an offer is stored."""
+    ScriptedModel.grounded_asks = False
+    ScriptedModel.tidy_action = action if action is not None else ""
+    prompts, _, new = run(memory_enabled=True, thinking_memory_tidy_enabled=True)
+    assert any(p.startswith(tm._PROMPT_MEMORY_TIDY) for p in prompts)
+    assert [r for r in new if r["kind"] == "memory_tidy"] == []
+
+
+def test_a_missing_number_is_told_back_to_the_model(monkeypatch, tmp_path):
+    """The rejection asks for the numbers; a valid `#2` stays restricted to finding 2."""
+    monkeypatch.setattr(Platform, "vaf_dir", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(tm, "_main_agent_busy", lambda scope: False)
+    monkeypatch.setattr(tm, "emit_message_to_web_ui", lambda *a, **kw: "sid-web")
+    import vaf.core.messaging_connections as mc
+    monkeypatch.setattr(mc, "send_to_main_messenger", lambda *a, **kw: (False, None))
+    scope = "u-pick"
+    items = [{"token": f"t{i}", "call": f"memory_tidy retag from=\"a{i}\" to=\"b{i}\"",
+              "line": f"#{i} tag spelling"} for i in (1, 2, 3)]
+    tm.clear_run_evidence(scope)
+    tm.set_run_evidence(scope, "\n".join(i["line"] for i in items))
+    tm.set_proactive_mode(scope, "grounded")
+    tm.set_dedup_enforce(scope, False)
+    tm.set_message_kind(scope, tr.KIND_MEMORY_TIDY)
+    tm.set_message_offer(scope, items, select=True)
+    assert tm.deliver_tracked_message(scope, "Soll ich aufraeumen?", proposed_action="2") is None
+    assert tm.take_reject_reason(scope) == "pick_numbers"
+    from vaf.tools.ask_user import AskUserTool
+    src = __import__("inspect").getsource(AskUserTool)
+    assert '_reason == "pick_numbers"' in src and "proposed_action=\\\"#1 #3\\\"" in src
+    req = tm.deliver_tracked_message(scope, "Soll ich eine Schreibweise vereinheitlichen?", proposed_action="#2")
+    assert req["proposed_action"] == 'memory_tidy retag from="a2" to="b2"' and req["reported"] == ["t2"]
 
 
 def test_a_declined_finding_is_not_looked_at_again_for_a_week(run):
@@ -321,6 +364,8 @@ def test_the_prompt_makes_the_model_drop_contradictions_and_say_what_a_yes_does(
     assert "ONE memory is removed and its tags move to the one that stays" in p
     assert "a partial answer is fine" in p and "Never show ids" in p
     assert "the numbers of the findings you offer" in p
+    assert "spellings you offer" in p and "the count in your message must match the numbers you name" in p
+    assert "without a number nothing is offered" in p
     assert p.rstrip().endswith("FINDINGS:")
 
 

@@ -20,6 +20,7 @@ class ScriptedModel:
     grounded_asks = True
     inbox_sends = True
     tidy_action = "#1 #2 #3"      # what the model passes as proposed_action on the tidy rung (None: decline)
+    rung_turn_fails = False       # the inbox and tidy rung turns end in a backend failure
 
     def __init__(self, verbose=False, run_kind=None, config_overrides=None, **kw):
         self.prompts = []
@@ -47,6 +48,12 @@ class ScriptedModel:
     def chat_step(self, prompt, **kw):
         self.prompts.append(prompt)
         scope = self._current_user_scope_id
+        from types import SimpleNamespace
+        rung = prompt.startswith((tm._PROMPT_INBOX, tm._PROMPT_MEMORY_TIDY))
+        failed = bool(rung and ScriptedModel.rung_turn_fails)
+        self.last_turn = SimpleNamespace(failed=failed, failure="backend error" if failed else "")
+        if failed:
+            return
         self.dedup_seen.append((prompt[:40], tm.get_dedup_enforce(scope)))
         sent = False
         if prompt.startswith(tm._PROMPT_GET_TO_KNOW) or prompt.startswith("You earlier reached out"):
@@ -90,6 +97,7 @@ def thinking_run(monkeypatch, tmp_path, username="alice"):
     ScriptedModel.grounded_asks = True
     ScriptedModel.inbox_sends = True
     ScriptedModel.tidy_action = "#1 #2 #3"
+    ScriptedModel.rung_turn_fails = False
     monkeypatch.setattr(agent_mod, "Agent", ScriptedModel)
     monkeypatch.setattr(tm, "resolve_scope_identity",
                         lambda scope, role=None: Identity(scope=scope, username=username, role=None))

@@ -230,6 +230,13 @@ class AskUserTool(BaseTool):
                     "life, learning, or future goals - NOT work/VAF if that was your recent topic. "
                     + _tail
                 )
+            if _reason == "pick_numbers":
+                # A tidy offer names the findings it offers by number; without one nothing is offered.
+                return (
+                    "Not sent: name the findings you offer by their numbers in proposed_action, e.g. "
+                    "proposed_action=\"#1 #3\", and make the count in your message match them. Call "
+                    "ask_user again with the numbers, or thinking_done if nothing is worth offering."
+                )
             if _mode == "off":
                 # Not in a proactive step (gather / forced-resolution), or a message was already delivered
                 # this run. Retrying cannot succeed - stop now.

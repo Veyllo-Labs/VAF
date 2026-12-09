@@ -432,3 +432,39 @@ def test_rooms_and_the_front_office_do_not_list_it():
     assert "memory_tidy" not in Agent._ROOM_READ_TOOLS
     from vaf.core.front_office_tools import FRONT_OFFICE_ALLOWED_TOOLS
     assert "memory_tidy" not in FRONT_OFFICE_ALLOWED_TOOLS
+
+
+# ── the stores these rungs write are owner-only ──────────────────────────────────────────
+
+def test_the_request_store_and_the_run_logs_are_hardened():
+    """The sweep tests build their list from STORES, so a dropped flag only shrinks the list.
+    MUTATION: `harden=False` on either row -> red."""
+    from vaf.core.data_stores import hardened_dirs
+    hardened = set(hardened_dirs())
+    assert "vaf/thinking_requests" in hardened
+    assert "vaf/thinking_mode_logs" in hardened
+
+
+# ── one rule for "present": the SQL and the Python refusal agree ─────────────────────────
+
+@pytest.mark.parametrize("meta", [{"origin": "  "}, {"doc_tag": " "}, {"origin": "\t"}])
+def test_a_whitespace_only_marker_refuses_like_the_sql_excludes(meta):
+    """`_tidy_rows` counts a value as present unless it is missing or exactly empty; the merge
+    refusal must say the same. MUTATION: `.strip()` the value in `tidy_refusal` -> it passes."""
+    from vaf.memory.rag import RagPipeline
+    assert RagPipeline.tidy_refusal(meta) is not None
+    assert RagPipeline.tidy_refusal({"origin": "", "doc_tag": ""}) is None
+    sql = _sql(RagPipeline._tidy_rows())
+    assert "->> 'origin') = ''" in sql and "->> 'doc_tag') = ''" in sql
+
+
+def test_no_id_survives_any_message_form():
+    """One substitution per known form, then a generic strip. MUTATION: drop the generic strip ->
+    an unlisted form keeps its id."""
+    from vaf.tools.context_tools import _without_ids
+    i = "11111111-0000-4000-8000-00000000000a"
+    assert _without_ids(f"Memory {i} not found") == "one of these memories does not exist for this user"
+    assert _without_ids(f"Memory {i} cannot be merged: it is a section") == \
+        "A memory cannot be merged: it is a section"
+    assert i not in _without_ids(f"something else about {i} and {i.upper()}")
+    assert _without_ids("Memory a memory stays as it is") == "Memory a memory stays as it is"

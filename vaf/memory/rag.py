@@ -1157,7 +1157,9 @@ Always cite which source(s) you used."""
         meta = meta or {}
         if is_deleted:
             return "it is already deleted"
-        if str(meta.get("doc_tag") or "").strip() or str(meta.get("type") or "") in _DOCUMENT_MEMORY_TYPES:
+        # The rule `_tidy_rows` applies in SQL: a value counts as present unless it is missing or
+        # exactly empty, so a whitespace-only `doc_tag` or `origin` refuses as well (fail closed).
+        if str(meta.get("doc_tag") or "") or str(meta.get("type") or "") in _DOCUMENT_MEMORY_TYPES:
             return "it is a section of a learned document"
         source = meta.get("source")
         if source == ATTACHMENT_EPHEMERAL_SOURCE:
@@ -1166,7 +1168,7 @@ Always cite which source(s) you used."""
             return "it was learned inside a messenger chat with a contact"
         if is_front_office_source(source):
             return "it is Front Office knowledge"
-        if str(meta.get("origin") or "").strip():
+        if str(meta.get("origin") or ""):
             return "it was stored on another agent's request"
         return None
 

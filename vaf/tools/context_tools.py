@@ -1012,11 +1012,20 @@ class MemoryTidyTool(BaseTool):
 _UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 
+# One substitution per message form `merge_memories` raises, each matched whole, then a generic
+# strip of whatever id is left, so no id survives a form that is not listed here.
+_ID_MESSAGE_FORMS = (
+    (re.compile(r"Memory " + _UUID_RE.pattern + r" not found"),
+     "one of these memories does not exist for this user"),
+    (re.compile(r"Memory " + _UUID_RE.pattern + r" cannot be merged"), "A memory cannot be merged"),
+)
+
+
 def _without_ids(text: str) -> str:
-    """A tool message with every memory id replaced by "a memory"."""
-    text = re.sub(r"Memory " + _UUID_RE.pattern + r" not found",
-                  "one of these memories does not exist for this user", text)
-    return _UUID_RE.sub("a memory", text).replace("Memory a memory", "A memory")
+    """A tool message with no memory id in it."""
+    for pattern, replacement in _ID_MESSAGE_FORMS:
+        text = pattern.sub(replacement, text)
+    return _UUID_RE.sub("(id withheld)", text)
 
 
 def _invalidate_memory_graph() -> None:

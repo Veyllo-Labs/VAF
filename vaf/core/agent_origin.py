@@ -246,23 +246,96 @@ def _folded(text: str) -> Tuple[str, List[int]]:
     return "".join(out), origin
 
 
+# An HTML character reference as `html.unescape` finds one (its own pattern), so the decode below
+# reads exactly what `folded_text` reads.
+_CHARREF = re.compile(r"&(#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[^\t\n\f <&#;]{1,32};?)")
+# Rounds of entity decoding: `&amp;lowbar;` is `&lowbar;` after one, `_` after two. A model that
+# decodes once reads the first; three cover what a stranger can stack in a name or a subject.
+_DECODE_ROUNDS = 3
+
+
+def _fold_spans(text: str) -> Tuple[str, List[Tuple[int, int]]]:
+    """`_folded`, with per folded character the span of the original text it came from."""
+    out: List[str] = []
+    spans: List[Tuple[int, int]] = []
+    for index, char in enumerate(text):
+        for folded in unicodedata.normalize("NFKD", char):
+            if not _invisible(folded):
+                out.append(folded)
+                spans.append((index, index + 1))
+    return "".join(out), spans
+
+
+def _decode_spans(text: str, spans: List[Tuple[int, int]]) -> Tuple[str, List[Tuple[int, int]], bool]:
+    """One round of HTML entity decoding over folded text, keeping the spans: every character an
+    entity decodes to carries the span of the whole entity, folded again (`&#xff1c;` is a
+    full-width "<", which a model reads as "<")."""
+    out: List[str] = []
+    out_spans: List[Tuple[int, int]] = []
+    pos = 0
+    changed = False
+    for m in _CHARREF.finditer(text):
+        out.extend(text[pos:m.start()])
+        out_spans.extend(spans[pos:m.start()])
+        raw = m.group(0)
+        decoded = html.unescape(raw)
+        if decoded == raw:
+            out.extend(raw)
+            out_spans.extend(spans[m.start():m.end()])
+        else:
+            changed = True
+            whole = (spans[m.start()][0], spans[m.end() - 1][1])
+            for char in decoded:
+                for folded in unicodedata.normalize("NFKD", char):
+                    if not _invisible(folded):
+                        out.append(folded)
+                        out_spans.append(whole)
+        pos = m.end()
+    out.extend(text[pos:])
+    out_spans.extend(spans[pos:])
+    return "".join(out), out_spans, changed
+
+
+def _read_spans(text: str) -> Tuple[str, List[Tuple[int, int]]]:
+    """``text`` as a model may read it - folded (`_folded`) and with HTML entities decoded, up to
+    `_DECODE_ROUNDS` times - with, per character read, the span of the original text behind it."""
+    read, spans = _fold_spans(text)
+    for _ in range(_DECODE_ROUNDS):
+        read, spans, changed = _decode_spans(read, spans)
+        if not changed:
+            break
+    return read, spans
+
+
 def defuse_tag(text: Any, tag: str) -> str:
     """``text`` with every opening or closing ``<tag`` made harmless (the underscore becomes
     a hyphen), so the text cannot close the fence it is put in.
 
-    Matched on the folded text (`_folded`) with the HTML entities of "<" and "/", so a closer
-    split by an invisible character, written in full-width forms or as ``&lt;/tag&gt;`` is
-    caught too; each one found is replaced in the original text, which is otherwise left as
-    it was. NAMED BOUNDARY: a tag name spelled with look-alike letters of another script
+    Matched on the text as a model may read it (`_read_spans`): folded (`_folded`: full-width
+    and compatibility forms, invisible characters dropped) and with every HTML entity decoded,
+    stacked ones too. So a closer split by an invisible character, written in full-width forms,
+    as ``&lt;/tag&gt;``, with an entity INSIDE the tag name (``untrusted&#95;chat``,
+    ``&lowbar;``, a letter as ``&#117;``) or with entity whitespace (``&lt;/&Tab;tag``) is caught;
+    the HTML entities of "<" and "/" are still matched as such after the decode. Each one found is
+    replaced, entities and all, in the original text, which is otherwise left as it was.
+    Linear in the length: the whitespace after "<" is matched so that no split of it is ever
+    retried. NAMED BOUNDARY: a tag name spelled with look-alike letters of another script
     (Cyrillic "a") is no tag name to this match; the closing tag the fence itself writes is
     still the last one."""
     raw = str(text or "")
     harmless = str(tag).replace("_", "-")
-    folded, origin = _folded(raw)
-    pattern = re.compile(rf"{_LT}\s*({_SLASH}?)\s*{re.escape(str(tag))}", re.I)
-    spans = [(origin[m.start()], origin[m.end() - 1] + 1, bool(m.group(1)))
-             for m in pattern.finditer(folded)]
-    for start, end, closing in reversed(spans):
+    read, spans = _read_spans(raw)
+    pattern = re.compile(rf"{_LT}\s*(?:({_SLASH})\s*)?{re.escape(str(tag))}", re.I)
+    found = [(spans[m.start()][0], spans[m.end() - 1][1], bool(m.group(1)))
+             for m in pattern.finditer(read)]
+    # Two matches can map onto one stretch of the original (an entity both end in); keep the
+    # first of any overlap, which covers it.
+    kept: List[Tuple[int, int, bool]] = []
+    for start, end, closing in found:
+        if kept and start < kept[-1][1]:
+            continue
+        kept.append((start, end, closing))
+    for start, end, closing in reversed(kept):
         raw = raw[:start] + f"<{'/' if closing else ''}{harmless}" + raw[end:]
     return raw
 

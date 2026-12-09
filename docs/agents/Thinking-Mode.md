@@ -137,7 +137,9 @@ Key options (in `config.json` or via Web UI **Settings → AI & Model → Thinke
 | `thinking_cooldown_minutes` | `110` | Minutes to wait after a run before starting another |
 | `thinking_max_duration_minutes` | `30` | Max duration per run (then release lock) |
 | `thinking_wait_nudge_minutes` | `30` | If user does not reply: send nudge after this many minutes |
-| `thinking_followup_max` | `3` | When a proactive question is unanswered, re-ask the SAME one (pointed follow-up) up to N times, then let the topic rest (no question, no nudge) until the user reacts. |
+| `thinking_followup_max` | `1` | When a PROPOSAL (a question with a `proposed_action`) is unanswered, re-ask the SAME one (pointed follow-up) up to N times, then let the topic rest (no question, no nudge) until the user reacts. `0` means never. Get-to-know questions, notices and offers are never followed up. |
+| `thinking_ask_backoff_hours` | `24` | Ask back-off: after a declined question, or one nobody answered once its chase is over, no rung that asks runs for this long, doubled for every further one within seven days, capped at `168`. An accepted question resets it. Notices and offers still go out. `0` turns it off. See [Ask back-off](#ask-back-off). |
+| `thinking_getto_cooldown_hours` | `24` | At most one get-to-know question per this many hours. `0` means no cooldown. |
 | `thinking_wait_skip_minutes` | `40` | If still no reply: stop CHASING after this many minutes (no more nudges/escalation). The question record itself is kept for the main agent's reply pickup until `thinking_reply_wait_ttl_hours`. |
 | `thinking_reply_wait_ttl_hours` | `12` | How long a question stays understandable: a waiting latch older than this is expired at READ time (`get_waiting_for_reply`), so a stale question can never claim the user's next message as its "reply". This is the real lifetime of the record - the skip above only ends the chasing - and it also covers a latch left behind when thinking mode is disabled/crashed/restarted. `0` disables. |
 | `thinking_nudge_activity_minutes` | `5` | Do not nudge if user was active on any channel in the last N minutes |
@@ -195,13 +197,53 @@ The agent can call **`save_thinking_suggestion`** (thinking-mode only) to propos
 ## Proactive intelligence (Level 2)
 
 When the housekeeping floor is clear (no open notes/todos) and proactivity is enabled
-(`thinking_proactive_enabled`), the run ends by asking the user *something*, but the kind of message is
-constrained so it can never be fabricated. **A fact-containing suggestion may only be delivered when it is
-genuinely grounded in a real retrieved memory.** When nothing is grounded, the run does not invent: it falls
-back to a **fact-free get-to-know question** (which states no fact, so it cannot be a fabrication). So "the
-run always asks something" still holds, while invention is structurally impossible. There is no rate-limit
-that silences a run; a REPEAT is prevented by the recent/declined dedup prompts, and frequency is bounded by
-`thinking_cooldown_minutes` + `thinking_idle_minutes` + quiet hours.
+(`thinking_proactive_enabled`), the run climbs a ladder of rungs, and the kind of message each one may send
+is constrained so it can never be fabricated. **A fact-containing suggestion may only be delivered when it is
+genuinely grounded in a real retrieved memory.** When nothing is grounded, the run does not invent: it may
+fall back to a **fact-free get-to-know question** (which states no fact, so it cannot be a fabrication), at
+most once per `thinking_getto_cooldown_hours`. A REPEAT is prevented by the recent/declined dedup prompts,
+and frequency is bounded by `thinking_cooldown_minutes` + `thinking_idle_minutes` + quiet hours and by the
+[ask back-off](#ask-back-off).
+
+**Three kinds of message.** Every request records its `kind`, and the kind registry in
+`vaf/core/thinking_requests.py` is the one place that names them; `tests/test_thinking_request_kinds.py`
+refuses a kind literal compared anywhere else.
+
+| Kind | What it is | Chased (nudge, escalation) | Followed up | Counted by the back-off |
+|---|---|---|---|---|
+| `""` (and legacy entries) | a question: a grounded suggestion, an automation review | yes | only with a `proposed_action`, `thinking_followup_max` times | yes |
+| `getto` | the get-to-know question | yes | never | yes |
+| `relevance` | a notice (relevance watch) | never | never | never |
+
+**A run with nothing left to send ends silently.** Once no rung has anything to say, the loop stops without
+another model call; there is no "call thinking_done" turn. This replaces the earlier guarantee that a run
+always asks something, which is what made the background pass ask after every "no".
+
+### Ask back-off
+
+A "no" used to change nothing about how often the run asked: the ladder ended every run with a question,
+and an unanswered one was re-sent up to three times. Measured on a real store before this: eight declined
+requests in one account, four of them inside three days, and in a second account all twelve newest
+questions unanswered after four touches each.
+
+`ask_backoff(user_scope_id)` derives the back-off per account from the request store, once per run, after
+the reply classification (so a "no" given since the last run already counts):
+
+- it counts only what asks (`ASK_KINDS`: questions and get-to-know questions) and nothing sourced from a
+  note or a todo;
+- a **negative** is a declined ask (at its `updated_at`), or an ask nobody answered whose chase is over (at
+  its `created_at`): older than `thinking_wait_skip_minutes`, and no longer waiting for the one follow-up a
+  proposal is entitled to (a proposal counts once it was followed up or has left the follow-up window);
+- only negatives of the last seven days count, and only those newer than the newest accepted ask: a yes
+  resets the streak;
+- with `n` negatives the window is `thinking_ask_backoff_hours` x 2^(n-1), capped at 168 hours, counted
+  from the newest negative.
+
+While it is active, or while the open question rests (its follow-ups are used up), **no rung that asks
+runs**: the follow-up, the grounded suggestion, the automation review and the get-to-know question are
+skipped; the relevance notice still runs. Each such run writes one line to `backend_<date>.log`:
+`[THINKING] ask back-off active reason=<declined|unanswered> until=<time>`. An unreadable store fails open
+(no back-off), which is the behaviour before it existed.
 
 > **Why the proactive step is not forced.** An earlier design *forced* a fact-containing suggestion on every
 > clear floor (`tool_choice="required"` + a "silence is never the goal" mandate). When the desk is thin or
@@ -312,11 +354,13 @@ that silences a run; a REPEAT is prevented by the recent/declined dedup prompts,
      evidence gate would pass perfectly), the last chat message is not attached to a background
      search, and the result cache is keyed per user.
 
-4. **Get-to-know question (fact-free fallback):** if the proactive step grounded nothing, the run does
-   **not** finish silently - it asks ONE specific, friendly question to get to know the user better (their
-   focus/work, a routine they'd like automated, an interest), so future runs can help. A question states no
-   fact, so it can never be a fabrication; this is the safe way to honour "always ask one question". The
-   completion gate keeps the run from finishing while any rung is still pending (`_proactive_step < _STEP_DONE`).
+4. **Get-to-know question (fact-free fallback):** if nothing above had anything to send, the run may ask
+   ONE specific, friendly question to get to know the user better (their focus/work, a routine they'd like
+   automated, an interest), so future runs can help. A question states no fact, so it can never be a
+   fabrication. It is stamped `kind="getto"`, never followed up, sent at most once per
+   `thinking_getto_cooldown_hours` (24) and never while the [ask back-off](#ask-back-off) is active. When it
+   does not run, the ladder ends and the run ends without another model call. The keep-alive re-enters the
+   loop while a rung is still pending (`_proactive_step < _STEP_DONE`).
 
    - **Semantic de-duplication (topic breadth):** the text-based recent/declined prompts only block the same
      *wording*, so without a semantic check the model can re-ask the same *topic* reworded. Before a proactive
@@ -348,7 +392,7 @@ that silences a run; a REPEAT is prevented by the recent/declined dedup prompts,
        model does so **inside the same `chat_step`**. So the bound lives where the repetition is: after
        `thinking_getto_max_attempts` (3) rejections in a run, the next question is delivered as it stands.
        A budget one rung up counted once per outer loop turn and therefore never fired during the incident
-       above. This is what guarantees a run never ends in silence.
+       above. This is what keeps a get-to-know rung that runs from spinning to the turn limit.
 
 - **Memory unavailable is not the same as memory empty.** `run_memory_search_sync` returns `""` for a
   genuinely empty store AND for an unreachable pgvector container. Undistinguished, a database outage
@@ -358,9 +402,10 @@ that silences a run; a REPEAT is prevented by the recent/declined dedup prompts,
   falls through to the get-to-know question, `unavailable` skips the whole proactive ladder, logs
   `[THINKING] memory unavailable`, and ends the run.
 
-- **Follow up on the open question, then rest (anti-repetition):** before proposing a NEW topic, the run
-  checks for the most recent **unanswered** free proactive request (`thinking_requests.get_open_proactive_request` -
-  status `asked`, not note/todo-sourced, within the recency window). If one exists, the run re-asks **that**
+- **Follow up on the open proposal, then rest (anti-repetition):** before proposing a NEW topic, the run
+  checks for the most recent **unanswered** free proposal (`thinking_requests.get_open_proactive_request` -
+  status `asked`, kind question, a non-empty `proposed_action`, not note/todo-sourced, within the recency
+  window; a get-to-know question, a notice and an offer are never followed up). If one exists, the run re-asks **that**
   question as a short, pointed yes/no **follow-up** (`_build_followup_prompt`) instead of inventing a new
   topic, and the delivery **updates that request** (bumps a `followups` counter via `bump_followup`,
   `set_followup_context`) rather than logging a duplicate.
@@ -374,9 +419,11 @@ that silences a run; a REPEAT is prevented by the recent/declined dedup prompts,
     handover itself was fine (`[REPLY_CTX] lane=plain len=919`, question quoted); the payload was empty.
     So `bump_followup` preserves the subject once in `original_question` and never overwrites it, its
     `details`/`proposed_action` only ever ENRICH, the follow-up prompt requires both
-    (`_FOLLOWUP_CONTEXT_RULE`), and the pickup note names the subject rather than only the reminder. After `thinking_followup_max` (default 3) unanswered
-  follow-ups the topic **rests**: the run does not ask anything (so no new question and no nudge) until the
-  user reacts on their own. This prevents the near-duplicate suggestions and repeated nudges that a
+    (`_FOLLOWUP_CONTEXT_RULE`), and the pickup note names the subject rather than only the reminder. After `thinking_followup_max` (default 1) unanswered
+  follow-ups the topic **rests**: no rung that asks runs (so no new question and no nudge) until the
+  user reacts on their own; notices still go out. A configured `0` means a proposal is never followed up
+  (read None-safe, so the `0` survives). The follow-up is skipped while the [ask back-off](#ask-back-off)
+  is active. This prevents the near-duplicate suggestions and repeated nudges that a
   "brand-new topic every run" approach would otherwise produce.
 
 - **Message gate (3 modes, set per turn in `deliver_tracked_message`):** a FREE message (no
@@ -401,9 +448,10 @@ that silences a run; a REPEAT is prevented by the recent/declined dedup prompts,
   FREE message, `ask_user` returns **mode-aware feedback**: in `off` it tells the model to call
   `thinking_done` (do not retry); in `grounded` it tells the model to quote the real memory in
   `message`/`details`, so the small model stops churning.
-- **No spam ≠ silence:** repeats are prevented by the recent-requests + declined-questions prompts (injected
-  into the persistent system message), NOT by suppressing a whole run. `thinking_proactive_min_runs` is
-  **deprecated** (no longer silences). Frequency is bounded by cooldown + quiet hours.
+- **No spam:** repeats are prevented by the recent-requests + declined-questions prompts (injected into the
+  persistent system message); how often the run ASKS is bounded by the [ask back-off](#ask-back-off) and the
+  get-to-know cooldown; how often it runs, by cooldown + quiet hours. `thinking_proactive_min_runs` is
+  **deprecated** and read nowhere.
 - **Race protection (start + deliver gate):** a thinking run does not START while the main agent is handling
   a user turn (`_main_agent_busy` via `TaskQueue`, ALL providers), and if a user turn begins mid-run the
   proactive message is recorded (request + `waiting_for_reply`) but its live push is **deferred** (it
@@ -643,7 +691,7 @@ Thinking mode output is **not shown in the Web UI chat list**. It is logged to:
 | `thinking_declined_questions.json` | Per-user list of refused questions (auto-expire 30 days) |
 | `thinking_notes.db` | Per-user SQLite DB of persistent agent notes (auto-expire 30 days) |
 | `thinking_suggestions/` | Profile suggestions from `save_thinking_suggestion`. Nothing reads the store yet, and the tool receives no scope, so it writes under `_default` |
-| `thinking_requests/<scope>/requests.json` | Per-user background requests + status (`asked`/`replied`/`done`/`declined`; `confirmed` legacy) from `ask_user` or the `thinking_done(message=)` fallback. Fields incl. `proposed_action`, `details` (real content for the handoff), `source_note_id`/`source_todo_id`, `user_reply`/`main_reply` (the captured triple for outcome classification), `needs_reconfirm`, `original_question` (the subject a follow-up would otherwise have overwritten - see [Follow up](#proactive-intelligence-level-2)) |
+| `thinking_requests/<scope>/requests.json` | Per-user background requests + status (`asked`/`replied`/`done`/`declined`; `confirmed` legacy) from `ask_user` or the `thinking_done(message=)` fallback. Fields incl. `kind` (`null` for a question, `getto`, `relevance`; see the kinds table in [Proactive intelligence](#proactive-intelligence-level-2)), `proposed_action`, `details` (real content for the handoff), `source_note_id`/`source_todo_id`, `user_reply`/`main_reply` (the captured triple for outcome classification), `needs_reconfirm`, `original_question` (the subject a follow-up would otherwise have overwritten - see [Follow up](#proactive-intelligence-level-2)). The ask back-off is derived from this file; there is no store of its own |
 | `thinking_run_seq.json` | Per-user monotonic run counter (drives the "recently asked" window and the gate's "this run" boundary) |
 | `automation_planner/<scope>/notes.json` · `todos.json` | Per-user notes/todos - the Level-0 ledger source; a note is cleared by delete or `handled`, a todo by delete or `done` |
 | `workspaces/<scope_key>/` | Per-user Thinking Workspace (tasks, workspace files, handoffs, archives) |
@@ -667,7 +715,8 @@ Debug log: `logs/vaf_think_YYYY-MM-DD.log` (human-readable, all users in one fil
 | Reply classification | `vaf/core/thinking_mode.py` | `_classify_replied_requests()`, `_classify_reply_outcome()`; `agent._generate_for_classification()` |
 | Waiting for reply | `vaf/core/thinking_mode.py` | `set_waiting_for_reply()`, `clear_waiting_for_reply()`, `get_waiting_for_reply()`, `end_reply_chase()`, `chase_is_active()` - the last two split "stop chasing" from "forget the question" |
 | Persistent notes | `vaf/core/thinking_notes.py` | `add_note()`, `get_notes()`, `build_notes_prompt()` |
-| Background requests | `vaf/core/thinking_requests.py` | `add_request()`, `record_reply()`, `reopen_for_reconfirm()`, `update_request_status()`, `list_requests()`, `recent_requests_prompt()` |
+| Background requests | `vaf/core/thinking_requests.py` | `add_request()`, `record_reply()`, `reopen_for_reconfirm()`, `update_request_status()`, `list_requests()`, `recent_requests_prompt()`, `get_open_proactive_request()`; the kind registry (`KIND_*`, `FYI_KINDS`, `UNCHASED_KINDS`, `ASK_KINDS`, `is_fyi()`, `is_unchased()`, `is_ask()`) |
+| Ask back-off | `vaf/core/thinking_mode.py` | `ask_backoff()` -> `_backoff_from()` (pure), `getto_allowed()` -> `_getto_cooling()` (pure) |
 | Run counter | `vaf/core/thinking_mode.py` | `next_run_seq()`, `current_run_seq()` |
 | Level-0 ledger & gate | `vaf/core/thinking_ledger.py` | `build_ledger()`, `item_resolved()`, `unresolved_items()`, `build_gate_nudge()` - the completion-gate logic (pure, unit-testable) |
 | Completion gate (loop) | `vaf/core/thinking_mode.py` | `_run_thinking_for_user()` outer loop - single-shot nudge before accepting `thinking_done` |

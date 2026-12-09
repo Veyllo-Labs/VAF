@@ -2,7 +2,7 @@
 
 Authoritative reference for VAF's configuration keys. The single source of truth is the
 `DEFAULTS` dict in [vaf/core/config.py](../../vaf/core/config.py); this page organizes those
-keys by area. Defaults shown here match `Config.DEFAULTS` (390 keys).
+keys by area. Defaults shown here match `Config.DEFAULTS` (392 keys).
 
 Who may write a key through a settings save (`PATCH /api/config`, the WebSocket
 `save_config`) is decided by its name, `Config.is_global_config_key`, and the rule is an
@@ -501,6 +501,9 @@ highlights:
 | `thinking_automation_review_min_automations` | `3` | Enabled automations from which that rung takes over from "propose a new one". |
 | `thinking_relevance_enabled` | `true` | Ladder rung: build a watchlist from what memory holds about the user's plans, commitments and interests, check ONE item with `web_search`, and speak only if the finding CHANGES something concrete for them. A news summary is a failure of this rung, not an output - falling through silently is its normal case. Its message is recorded as an FYI (`kind="relevance"`), so it is never nudged and never re-asked as an unanswered question. Health is deliberately not a watchlist category. |
 | `thinking_relevance_cooldown_hours` | `6` | Minimum gap between two relevance notices - a FREQUENCY bound only. It is deliberately not what stops the same thing being reported twice: the declined-questions log (30 days), the semantic dedup gate (the rung delivers in mode `grounded`, and its comparison pool includes that log) and the self-disable below all do that already. At `72` this key was doing a job it does not have and doing it bluntly - a finding about tomorrow waits three days. The rung also disables itself once 2 of its last 10 notices were DECLINED. Declined, not merely unanswered: an FYI is never replied to, so counting silence as rejection would switch the rung off for good on exactly the behaviour it is designed for. |
+| `thinking_followup_max` | `1` | How often an unanswered PROPOSAL (a question with a `proposed_action`) is re-asked as a pointed follow-up before the topic rests. Get-to-know questions, notices and offers are never followed up. `0` means never. Measured before the default came down from `3`: in one account all twelve newest questions went unanswered after four touches each. |
+| `thinking_ask_backoff_hours` | `24` | Ask back-off, per account and derived from its request store: after a declined question, or one nobody answered once its chase is over, the run asks nothing new for this many hours, doubled for every further one within seven days (capped at `168`); an accepted question resets it. Notices and offers still go out. `0` turns the back-off off. |
+| `thinking_getto_cooldown_hours` | `24` | At most one fact-free get-to-know question per this many hours. `0` means no cooldown. |
 | `thinking_reply_wait_ttl_hours` | `12` | How long a background question stays understandable: a waiting-for-reply latch older than this is expired at read time, so a stale question can never claim the user's next message as its "reply" long after the fact. This is the record's real lifetime - `thinking_wait_skip_minutes` only ends the CHASING (nudges/escalation), because the main agent still needs to know what a late answer is answering. `0` disables. |
 
 (~16 more `thinking_*` tuning keys exist - see config.py.)

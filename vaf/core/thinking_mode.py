@@ -23,6 +23,8 @@ from vaf.core.identity_binding import (
 from vaf.core.platform import Platform
 from vaf.core.channels import ALL_SEND_TOOLS, CHAT_CHANNELS, channel_label
 from vaf.core.completion import HISTORY_PLACEHOLDERS
+# The kind registry. Imported under its own name: the run loop binds `_treq` locally.
+from vaf.core import thinking_requests as _treq_kinds
 
 logger = logging.getLogger(__name__)
 
@@ -1561,7 +1563,9 @@ def deliver_tracked_message(
             details=(details or "").strip() or None,
             kind=get_message_kind(user_scope_id) or None,
         )
-    _is_fyi = (req.get("kind") or "") == "relevance"
+    # A notice or an offer is recorded like a question but never chased (the kind registry says
+    # which kinds those are).
+    _unchased = treq.is_unchased(req.get("kind"))
     from vaf.core.config import resolve_caller_username
     uname = resolve_caller_username(username, user_scope_id, allow_lookup=True)
     # Anchor the question to ONE web session: a follow-up reuses the original request's session; a new
@@ -1591,7 +1595,7 @@ def deliver_tracked_message(
             user_scope_id, username=uname, display_name=uname,
             question_text=message, request_id=req["id"], session_id=_anchor_sid, channel=sent_channel,
         )
-        if _is_fyi:
+        if _unchased:
             _end_chase_for_fyi(user_scope_id)
         # Pin the request to the web anchor so a later escalation / follow-up can reach the Web UI.
         if _anchor_sid and req.get("session_id") != _anchor_sid:
@@ -1607,7 +1611,7 @@ def deliver_tracked_message(
         user_scope_id, username=uname, display_name=uname,
         question_text=message, request_id=req["id"], session_id=_anchor_sid, channel="web",
     )
-    if _is_fyi:
+    if _unchased:
         _end_chase_for_fyi(user_scope_id)
     # Deliver-gate: if the main agent is actively handling a user turn, do NOT push this live into the
     # middle of that turn. The request is already recorded + waiting_for_reply set (and the run loop
@@ -1629,7 +1633,7 @@ def deliver_tracked_message(
             user_scope_id, username=uname, display_name=uname,
             question_text=message, request_id=req["id"], session_id=sid, channel="web",
         )
-        if _is_fyi:
+        if _unchased:
             _end_chase_for_fyi(user_scope_id)
     req = dict(req)
     req["delivered"] = bool(sid)
@@ -2098,12 +2102,12 @@ _PROMPT_FORCE_DECISION = (
 # thinking_done and the post-step keep-alive re-enters the loop at the next one. They are constants and not
 # literals because the keep-alive compares against the LAST one: a bare number there silently stops matching
 # the moment a rung is inserted, and a run that skipped the new rungs would then spin to the turn limit
-# without ever reaching the get-to-know question - losing exactly the "a run never ends in silence"
-# guarantee the ladder exists to provide.
+# instead of reaching the rungs below and ending. A run with nothing left to send ends without a model
+# call; a rung that ASKS is skipped while the ask back-off is active (`ask_backoff`).
 _STEP_GROUNDED = 0            # offer ONE suggestion, only if real memory supports it
 _STEP_AUTOMATION_REVIEW = 1   # the user already has automations: improve one instead of adding another
 _STEP_RELEVANCE = 2           # check whether something current CHANGES anything for this user
-_STEP_GETTO = 3               # fact-free get-to-know question (the always-available fallback)
+_STEP_GETTO = 3               # fact-free get-to-know question (once per cooldown, never during back-off)
 _STEP_DONE = 4                # the ladder is finished for this run
 
 
@@ -2374,13 +2378,7 @@ def relevance_watch_allowed(user_scope_id: Optional[str]) -> tuple:
     except Exception:
         return True, "ok"          # no history readable -> do not silence the rung on a read error
     if recent:
-        # NOT `or 72`: a configured 0 means "no cooldown" and must survive, which the usual
-        # or-fallback silently turns back into the default.
-        _raw = Config.get("thinking_relevance_cooldown_hours", 72)
-        try:
-            hours = float(72 if _raw is None else _raw)
-        except (TypeError, ValueError):
-            hours = 72.0
+        hours = _cfg_number("thinking_relevance_cooldown_hours", 72)
         if hours > 0:
             from datetime import datetime as _dt
             newest = None
@@ -2403,6 +2401,166 @@ def relevance_watch_allowed(user_scope_id: Optional[str]) -> tuple:
         if declined >= 2:
             return False, "self_disabled"
     return True, "ok"
+
+
+def _cfg_number(key: str, default: float) -> float:
+    """A numeric config value in which a configured 0 survives.
+
+    NOT `Config.get(key, d) or d`: that turns a configured 0 back into the default, so "no
+    cooldown" could never be configured. A value that is not a number reads as the default."""
+    from vaf.core.config import Config
+    raw = Config.get(key, default)
+    try:
+        return float(default if raw is None else raw)
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def _iso_ts(value: Any) -> Optional[float]:
+    """A request's stored ISO time (local, naive, `datetime.now().isoformat()`) as epoch seconds."""
+    try:
+        return datetime.fromisoformat(str(value or "")).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+# --- Ask back-off ----------------------------------------------------------------------------
+# A "no" used to change nothing about how often the run asks: the ladder ended every run with a
+# question, and an unanswered one was re-sent up to three times. Measured on a real store: eight
+# declined requests in one account, four of them inside three days, and in a second account all
+# twelve newest questions unanswered after four touches each. So the run backs off after a
+# negative, and further after repeated ones. Derived from the request store each run, per
+# account: there is no second store to keep in step with it.
+_BACKOFF_LOOKBACK_DAYS = 7
+_BACKOFF_CAP_HOURS = 168.0
+
+
+def _followup_still_due(r: Dict[str, Any], followup_max: int,
+                        current_run_seq_val: Optional[int], recent_runs: int) -> bool:
+    """Is this unanswered request still waiting for the follow-up it is entitled to?
+
+    Its chase is not over until then: the one follow-up a proposal gets is part of asking it, and
+    counting the proposal as a negative before that would suppress its own follow-up. A request
+    outside the follow-up window is never followed up any more, so its chase is over."""
+    from vaf.core import thinking_requests as _treq
+    if _treq.request_kind(r.get("kind")) != _treq.KIND_QUESTION:
+        return False
+    if not (r.get("proposed_action") or "").strip():
+        return False
+    if int(r.get("followups") or 0) >= max(0, int(followup_max)):
+        return False
+    if current_run_seq_val is not None:
+        try:
+            if int(current_run_seq_val) - int(r.get("run_seq") or 0) >= int(recent_runs):
+                return False
+        except (TypeError, ValueError):
+            return False
+    return True
+
+
+def _backoff_from(
+    requests: List[Dict[str, Any]],
+    now: float,
+    base_hours: float,
+    followup_max: int,
+    wait_skip_minutes: float,
+    *,
+    current_run_seq_val: Optional[int] = None,
+    recent_runs: int = 6,
+) -> tuple:
+    """(active, reason, until_ts) of the ask back-off, from one account's requests. Pure.
+
+    Counts only what ASKS the user to decide (`thinking_requests.ASK_KINDS`) and is not sourced
+    from a note or a todo: a notice is not a question nobody answered, and a note the user saved
+    is their own request. A NEGATIVE is a declined ask (at `updated_at`), or an ask nobody
+    answered whose chase is over (at `created_at`): older than `wait_skip_minutes` and no longer
+    waiting for its follow-up. Only negatives of the last seven days count, and only those newer
+    than the newest accepted ask, so a yes resets the streak. With n negatives the window is
+    `base_hours * 2^(n-1)`, capped at a week, counted from the newest negative. `reason` names the
+    newest negative: `declined` or `unanswered`."""
+    from vaf.core import thinking_requests as _treq
+    if base_hours <= 0:
+        return False, "", 0.0
+    horizon = now - _BACKOFF_LOOKBACK_DAYS * 86400
+    newest_done = 0.0
+    negatives: List[tuple] = []
+    for r in requests or []:
+        if not isinstance(r, dict) or not _treq.is_ask(r.get("kind")):
+            continue
+        if (r.get("source_note_id") or "").strip() or (r.get("source_todo_id") or "").strip():
+            continue
+        status = (r.get("status") or "asked").strip().lower()
+        if status in ("done", "confirmed"):
+            ts = _iso_ts(r.get("updated_at")) or _iso_ts(r.get("created_at"))
+            if ts:
+                newest_done = max(newest_done, ts)
+        elif status == "declined":
+            ts = _iso_ts(r.get("updated_at")) or _iso_ts(r.get("created_at"))
+            if ts:
+                negatives.append((ts, "declined"))
+        elif status == "asked" and not (r.get("user_reply") or "").strip():
+            created = _iso_ts(r.get("created_at"))
+            if created is None or now - created < wait_skip_minutes * 60:
+                continue          # still being chased
+            if _followup_still_due(r, followup_max, current_run_seq_val, recent_runs):
+                continue
+            negatives.append((created, "unanswered"))
+    negatives = [n for n in negatives if n[0] >= horizon and n[0] > newest_done]
+    if not negatives:
+        return False, "", 0.0
+    newest_ts, reason = max(negatives)
+    hours = min(_BACKOFF_CAP_HOURS, base_hours * (2 ** (len(negatives) - 1)))
+    until = newest_ts + hours * 3600
+    return now < until, reason, until
+
+
+def ask_backoff(user_scope_id: Optional[str], now: Optional[float] = None) -> tuple:
+    """(active, reason, until_ts) for this account, read from its request store.
+
+    Fails OPEN: an unreadable store gives `(False, "error", 0)`, which is the behaviour before the
+    back-off existed. The back-off is a courtesy, and a read error must not silence the run."""
+    from vaf.core import thinking_requests as _treq
+    try:
+        seq = current_run_seq(user_scope_id)
+        reqs = _treq.list_requests(user_scope_id, within_runs=200, current_run_seq=seq)
+        return _backoff_from(
+            reqs, time.time() if now is None else float(now),
+            base_hours=_cfg_number("thinking_ask_backoff_hours", 24),
+            followup_max=int(_cfg_number("thinking_followup_max", 1)),
+            wait_skip_minutes=_cfg_number("thinking_wait_skip_minutes", 40),
+            current_run_seq_val=seq,
+            recent_runs=max(1, int(_cfg_number("thinking_recent_request_runs", 6))),
+        )
+    except Exception as e:
+        logger.warning("Thinking: ask back-off could not read the request store: %s", e)
+        return False, "error", 0.0
+
+
+def _getto_cooling(requests: List[Dict[str, Any]], now: float, hours: float) -> bool:
+    """Was a get-to-know question sent within the last `hours`? Pure."""
+    from vaf.core import thinking_requests as _treq
+    if hours <= 0:
+        return False
+    for r in requests or []:
+        if not isinstance(r, dict) or _treq.request_kind(r.get("kind")) != _treq.KIND_GETTO:
+            continue
+        ts = _iso_ts(r.get("created_at"))
+        if ts is not None and now - ts < hours * 3600:
+            return True
+    return False
+
+
+def getto_allowed(user_scope_id: Optional[str], now: Optional[float] = None) -> bool:
+    """May this run ask a get-to-know question? At most one per `thinking_getto_cooldown_hours`.
+    An unreadable store allows it, as before the cooldown existed."""
+    from vaf.core import thinking_requests as _treq
+    try:
+        reqs = _treq.list_requests(user_scope_id, within_runs=200,
+                                   current_run_seq=current_run_seq(user_scope_id))
+    except Exception:
+        return True
+    return not _getto_cooling(reqs, time.time() if now is None else float(now),
+                              _cfg_number("thinking_getto_cooldown_hours", 24))
 
 
 def _build_automation_review_digest(findings: List[Dict[str, Any]]) -> str:
@@ -3033,11 +3191,33 @@ def _thinking_pass(
                     from vaf.core import thinking_requests as _treq
                     _of = _treq.get_open_proactive_request(user_scope_id, _cur_seq, within_runs=_recent_runs)
                     if _of:
-                        _max_fu = max(0, int(Config.get("thinking_followup_max", 3) or 3))
+                        # A configured 0 means "never follow up" and must survive the read.
+                        _max_fu = max(0, int(_cfg_number("thinking_followup_max", 1)))
                         _open_followup = _of
                         _followup_action = "ask" if int(_of.get("followups") or 0) < _max_fu else "rest"
                 except Exception:
                     _open_followup = None
+            # ASK BACK-OFF, once per run and AFTER the reply classification above, so a "no" given
+            # since the last run already counts. While it is active, or while the open question
+            # rests, no rung that ASKS runs (follow-up, grounded suggestion, automation review,
+            # get-to-know); the rungs that notify or offer still do.
+            _bo_active, _bo_reason, _bo_until = (False, "", 0.0)
+            if _proactive_enabled:
+                _bo_active, _bo_reason, _bo_until = ask_backoff(user_scope_id)
+            if _bo_active:
+                _bo_line = (f"[THINKING] ask back-off active reason={_bo_reason} "
+                            f"until={datetime.fromtimestamp(_bo_until).isoformat(timespec='minutes')}")
+                logger.info("Thinking: %s", _bo_line)
+                try:
+                    from vaf.core.log_helper import append_domain_log_always
+                    append_domain_log_always("backend", _bo_line)
+                except Exception:
+                    pass
+            _questions_suppressed = bool(_bo_active or _followup_action == "rest")
+            # The get-to-know question is small talk: at most one per cooldown, never while asking
+            # is suppressed.
+            _getto_ok = bool(_proactive_enabled and not _questions_suppressed
+                             and getto_allowed(user_scope_id))
             try:
                 _seed = (memory_context or "")
                 _user_hist = [str(m.get("content") or "") for m in (getattr(agent, "history", []) or [])
@@ -3088,7 +3268,8 @@ def _thinking_pass(
                 else:
                     logger.info("Thinking: relevance watch skipped (%s)", _rel_why)
 
-            if _proactive_enabled and Config.get("thinking_automation_review_enabled", True):
+            if (_proactive_enabled and not _questions_suppressed
+                    and Config.get("thinking_automation_review_enabled", True)):
                 _n_enabled, _found = _automation_review_state(user_scope_id)
                 _min_autos = max(1, int(Config.get("thinking_automation_review_min_automations", 3) or 3))
                 if _n_enabled >= _min_autos:
@@ -3108,7 +3289,9 @@ def _thinking_pass(
                 _node = ""             # which rung this turn is: selects the read-cap's block text + budget
                 _allow_search = False   # proactive grounding turns let the model memory_search itself
                 set_proactive_mode(user_scope_id, "off")  # default: block free messages; proactive branch opens it
-                set_message_kind(user_scope_id, "")       # reset per turn: only the relevance rung sends an FYI
+                # Reset per turn: a rung that sends a notice, an offer or a get-to-know question stamps
+                # its own kind, and the stamp must not outlive that rung.
+                set_message_kind(user_scope_id, _treq_kinds.KIND_QUESTION)
                 if turn == 0:
                     # Turn 0: gather (THINKING_PROMPT) — read the notes/todos/memory before acting.
                     prompt = _get_turn_prompt(0, _ledger_clear)
@@ -3129,7 +3312,7 @@ def _thinking_pass(
                     # a run: silence is never the goal. Repeats are prevented by the recent/declined dedup
                     # prompts injected into the persistent system message; frequency by cooldown + quiet hours.)
                     prompt = _PROMPT_NOTHING_TODO
-                elif _open_followup is not None and _followup_action == "ask":
+                elif _open_followup is not None and _followup_action == "ask" and not _questions_suppressed:
                     # FOLLOW-UP: a previous proactive question is still open -> re-ask THAT one instead of a
                     # new topic. Normally a pointed yes/no; if it was re-opened for reconfirm (the user
                     # replied ambiguously and we could not tell if it got done), a SOFT retrospective recap.
@@ -3144,11 +3327,7 @@ def _thinking_pass(
                     set_proactive_mode(user_scope_id, "open")
                     set_followup_context(user_scope_id, _open_followup.get("id"))
                     _proactive_step = _STEP_DONE
-                elif _open_followup is not None and _followup_action == "rest":
-                    # Already followed up the max number of times with no reply -> let the topic rest this
-                    # run: no new question (and therefore no nudge) until the user reacts on their own.
-                    prompt = _PROMPT_NOTHING_TODO
-                elif _proactive_step <= _STEP_GROUNDED:
+                elif _proactive_step <= _STEP_GROUNDED and not _questions_suppressed:
                     # PROACTIVE grounding (ONE pass, NOT forced): offer ONE suggestion ONLY if the REAL
                     # memories genuinely support it, ELSE defer to the fact-free get-to-know question. We do
                     # NOT set force_tool_choice here: forcing a fact-containing message ("you must suggest
@@ -3164,7 +3343,8 @@ def _thinking_pass(
                     _node = "proactive"
                     set_proactive_mode(user_scope_id, "grounded")
                     _proactive_step = _STEP_AUTOMATION_REVIEW
-                elif _proactive_step <= _STEP_AUTOMATION_REVIEW and _review_findings:
+                elif (_proactive_step <= _STEP_AUTOMATION_REVIEW and _review_findings
+                      and not _questions_suppressed):
                     # AUTOMATION REVIEW: the user already has automations, so stop offering new ones
                     # and offer to improve one instead. NOT forced, for the same reason the grounded
                     # rung is not: a rung that MUST produce a message is a rung that invents one when
@@ -3181,11 +3361,12 @@ def _thinking_pass(
                     _node = "relevance"
                     _allow_search = True
                     set_proactive_mode(user_scope_id, "grounded")
-                    set_message_kind(user_scope_id, "relevance")
+                    set_message_kind(user_scope_id, _treq_kinds.KIND_RELEVANCE)
                     _proactive_step = _STEP_GETTO
-                else:
-                    # GET-TO-KNOW (FORCED): nothing grounded -> still ask ONE get-to-know question (no
-                    # evidence-gate; a question states no fact). Always ends the run with a question.
+                elif _proactive_step <= _STEP_GETTO and _getto_ok:
+                    # GET-TO-KNOW (FORCED): nothing grounded -> ask ONE get-to-know question (no
+                    # evidence-gate; a question states no fact). Stamped as its own kind: it is never
+                    # followed up, and its cooldown reads the stamp.
                     prompt = _PROMPT_GET_TO_KNOW
                     if get_ask_rejects(user_scope_id) > 0:
                         # An earlier question this run was rejected by the semantic-dedup gate (too
@@ -3195,12 +3376,19 @@ def _thinking_pass(
                     _node = "getto"
                     set_proactive_mode(user_scope_id, "open")
                     set_dedup_enforce(user_scope_id, True)
+                    set_message_kind(user_scope_id, _treq_kinds.KIND_GETTO)
                     # ONE rung, ONE turn. The retry budget is spent inside deliver_tracked_message, where
                     # the retry actually happens (the model re-calls ask_user within this single step), so
                     # a question always lands here and the rung never has to be re-entered. Counting the
                     # retries out here instead is what let a run spin: the counter advanced once per turn
                     # while the model retried a dozen times inside one.
                     _proactive_step = _STEP_DONE
+                else:
+                    # SILENT END: no rung is left that has something to say. A turn that only tells
+                    # the model to call thinking_done costs a model call and says nothing, so the run
+                    # simply ends here.
+                    logger.info("Thinking: ladder finished with nothing to send - ending without a model call")
+                    break
                 _turn_hist_start = len(getattr(agent, "history", []) or [])
                 mem_ctx = (memory_context or None) if turn == 0 else None
                 agent.chat_step(
@@ -3253,9 +3441,8 @@ def _thinking_pass(
                             len(_unresolved),
                         )
                         break
-                    # Floor clear, but silence is NEVER the end: if the proactive flow has not yet asked the
-                    # user anything (no grounded suggestion delivered, get-to-know step not done), keep going
-                    # so the run ALWAYS asks ONE question (grounded suggestion or a get-to-know question).
+                    # Floor clear and the rung found nothing: climb to the next rung while one is left.
+                    # The rung selection above ends the run itself once none has anything to send.
                     if _proactive_enabled and _proactive_step < _STEP_DONE:
                         logger.info("Thinking: floor clear but proactive rung still pending (step %d of %d) - continuing", _proactive_step, _STEP_DONE)
                         continue

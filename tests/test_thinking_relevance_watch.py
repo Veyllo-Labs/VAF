@@ -81,7 +81,7 @@ def test_a_relevance_notice_is_never_followed_up(monkeypatch, tmp_path):
     scope = "u-nofu"
     tr.add_request(scope, "Dein Zug am 14. faellt aus.", run_seq=1, kind="relevance")
     assert tr.get_open_proactive_request(scope, current_run_seq=1, within_runs=6) is None
-    tr.add_request(scope, "Soll ich dir das einrichten?", run_seq=1)
+    tr.add_request(scope, "Soll ich dir das einrichten?", run_seq=1, proposed_action="create automation: x")
     picked = tr.get_open_proactive_request(scope, current_run_seq=1, within_runs=6)
     assert picked and picked["question"].startswith("Soll ich")
 
@@ -327,7 +327,7 @@ def test_no_delivery_branch_may_skip_the_record():
     from pathlib import Path
     src = (Path(tm.__file__)).read_text(encoding="utf-8")
     body = src.split("def deliver_tracked_message", 1)[1].split("\ndef ", 1)[0]
-    assert "if not _is_fyi:\n        set_waiting_for_reply" not in body, \
+    assert "if not _unchased:\n        set_waiting_for_reply" not in body, \
         "a delivery branch skips the record again - the main agent would lose the context"
     assert body.count("set_waiting_for_reply(") >= 3, "a delivery branch lost its record entirely"
 

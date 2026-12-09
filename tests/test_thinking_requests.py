@@ -57,7 +57,7 @@ def test_replied_excluded_from_open_proactive(monkeypatch, tmp_path):
     """A 'replied' request is awaiting classification and must NOT be picked as the open follow-up."""
     _isolate(monkeypatch, tmp_path)
     scope = "u-ex"
-    e = tr.add_request(scope, "Automate tests?", run_seq=1)
+    e = tr.add_request(scope, "Automate tests?", run_seq=1, proposed_action="create automation: tests")
     assert tr.get_open_proactive_request(scope, current_run_seq=1) is not None  # 'asked' -> open
     tr.record_reply(scope, e["id"], user_reply="hm")
     assert tr.get_open_proactive_request(scope, current_run_seq=1) is None      # 'replied' -> not open

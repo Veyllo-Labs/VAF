@@ -4,14 +4,15 @@
 """The proactive ladder must always be able to reach its last rung.
 
 A thinking run walks a ladder of rungs; each one that finds nothing calls `thinking_done`, and
-the post-step keep-alive re-enters the loop at the next. The last rung is the fact-free
-get-to-know question, and reaching it is the whole "a run never ends in silence" guarantee.
+the post-step keep-alive re-enters the loop at the next. Every rung with something to say must be
+reachable within the run's turns; a run with nothing left to send ends without a model call (the
+ask back-off skips the rungs that ask, `tests/test_thinking_backoff.py`).
 
-Two ways that guarantee breaks, both cheap to pin and both invisible in a normal test run:
+Two ways reachability breaks, both cheap to pin and both invisible in a normal test run:
 
 1. The keep-alive compares `_proactive_step` against a bare number. Insert a rung and the number
    silently stops matching the end of the ladder, so a run that skipped the new rungs spins to
-   the turn limit and never asks anything.
+   the turn limit instead of reaching the rungs below.
 2. The turn budget stops covering the ladder. Every rung costs one turn on top of turn 0's
    gather, so a budget sized for a shorter ladder starves the last rung."""
 import re
@@ -51,5 +52,5 @@ def test_turn_budget_covers_the_whole_ladder():
     rungs_needing_a_turn = tm._STEP_DONE          # every step value below DONE is a rung
     assert max_turns >= 1 + rungs_needing_a_turn, (
         f"turn budget {max_turns} cannot fit turn 0 plus {rungs_needing_a_turn} rungs - "
-        "the get-to-know question would be unreachable"
+        "the last rung would be unreachable"
     )

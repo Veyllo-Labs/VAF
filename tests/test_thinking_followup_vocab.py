@@ -76,8 +76,9 @@ def test_request_starts_with_zero_followups():
 
 def test_open_proactive_request_is_free_and_recent():
     s = "u-open"
-    free = tr.add_request(s, question="automate tests?", run_seq=10)
-    tr.add_request(s, question="from a note", run_seq=10, source_note_id="n1")  # not free
+    free = tr.add_request(s, question="automate tests?", run_seq=10, proposed_action="create automation: tests")
+    tr.add_request(s, question="from a note", run_seq=10, source_note_id="n1",
+                   proposed_action="create automation: note")  # not free
     op = tr.get_open_proactive_request(s, current_run_seq=11, within_runs=6)
     assert op and op["id"] == free["id"]  # note-sourced is ignored
     # outside the recency window -> not returned

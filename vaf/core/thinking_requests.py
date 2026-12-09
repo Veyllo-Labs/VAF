@@ -35,6 +35,50 @@ from vaf.core.platform import Platform
 STATUSES = ("asked", "replied", "confirmed", "done", "declined")
 _MAX_ENTRIES = 50  # keep the newest N per user
 
+# --- What kind of message a request records ----------------------------------------------------
+# This module is the ONE place that names the kinds; every other module asks the helpers below or
+# compares against these constants. Kind literals used to be compared in five places across three
+# modules, and a new kind then had to be taught to each of them by hand: the first notice kind
+# missed one and was chased like a question (`tests/test_thinking_request_kinds.py` refuses a new
+# literal comparison anywhere else).
+#
+#   ""            a question awaiting a decision: a grounded suggestion, an automation review, a
+#                 follow-up, and every legacy entry (written before kinds existed)
+#   "getto"       the fact-free get-to-know question
+#   "relevance"   a notice: something current that changes a plan of the user's
+#   "inbox"       a notice: conversations that have been waiting for an answer
+#   "memory_tidy" an offer to merge duplicate memories or unify tag spellings
+KIND_QUESTION = ""
+KIND_GETTO = "getto"
+KIND_RELEVANCE = "relevance"
+KIND_INBOX = "inbox"
+KIND_MEMORY_TIDY = "memory_tidy"
+
+# Notices: recorded (a reply to one must still be understood), never chased, never followed up.
+FYI_KINDS = frozenset({KIND_RELEVANCE, KIND_INBOX})
+# Never nudged, never escalated, never followed up. An offer is answered or it is not; chasing it
+# turns one offer into several.
+UNCHASED_KINDS = FYI_KINDS | {KIND_MEMORY_TIDY}
+# What the ask back-off counts: the messages that ask the user to decide something.
+ASK_KINDS = frozenset({KIND_QUESTION, KIND_GETTO})
+
+
+def request_kind(kind: Any) -> str:
+    """A stored kind, normalised: a missing or blank kind is a question (legacy entries)."""
+    return str(kind or "").strip()
+
+
+def is_fyi(kind: Any) -> bool:
+    return request_kind(kind) in FYI_KINDS
+
+
+def is_unchased(kind: Any) -> bool:
+    return request_kind(kind) in UNCHASED_KINDS
+
+
+def is_ask(kind: Any) -> bool:
+    return request_kind(kind) in ASK_KINDS
+
 
 def _dir(user_scope_id: Optional[str]) -> Path:
     from vaf.core.thinking_mode import scope_data_id
@@ -90,10 +134,10 @@ def add_request(
     delivered to (the anchor), so a follow-up on a later run re-uses it instead of re-picking 'latest'.
     `bundle_id` links the request to a handoff bundle (a background automation's full working context),
     so the main agent loads that context when the user replies (None for thinking-mode requests).
-    `kind` marks a request that is NOT a question awaiting a decision - currently only "relevance",
-    an FYI. Everything downstream that chases an unanswered question (the nudge, the
-    follow-up re-asks) keys on a question being open, and an FYI that never gets a reply would
-    otherwise be nudged and re-asked up to three times: one warning, up to eight touches.
+    `kind` says what the message is (the KIND_* constants above): a question, a get-to-know
+    question, a notice or an offer. Everything downstream that chases an unanswered question (the
+    nudge, the follow-up re-asks) keys on a question being open, and a notice that never gets a
+    reply would otherwise be nudged and re-asked up to three times: one warning, up to eight touches.
     Returns the created entry (with id)."""
     path = _path(user_scope_id)
     items = _load(path)
@@ -294,13 +338,21 @@ def get_open_proactive_request(
     current_run_seq: int,
     within_runs: int = 6,
 ) -> Optional[dict]:
-    """Most recent UNANSWERED, FREE proactive request (status 'asked', not linked to an automation
-    note/todo), within the recent window. This is the open question the next run should FOLLOW UP on
-    instead of proposing a new topic. Returns the entry or None."""
+    """Most recent UNANSWERED, FREE proposal (status 'asked', kind question, a non-empty
+    `proposed_action`, not linked to an automation note/todo), within the recent window. This is the
+    open question the next run should FOLLOW UP on instead of proposing a new topic. Returns the entry
+    or None.
+
+    Only a PROPOSAL is followed up. A notice or an offer is never chased, and a get-to-know question
+    is small talk: re-sending it is exactly the pestering a user stops answering. Measured before
+    this rule: in one account all twelve newest questions sat at three unanswered follow-ups each,
+    forty-eight messages that nobody had asked for."""
     recent = list_requests(user_scope_id, status="asked", within_runs=within_runs, current_run_seq=current_run_seq)
     for e in recent:  # newest first
-        if (e.get("kind") or "") == "relevance":
-            continue   # an FYI is not an open question; chasing it turns one notice into many
+        if request_kind(e.get("kind")) != KIND_QUESTION:
+            continue
+        if not (e.get("proposed_action") or "").strip():
+            continue
         if not (e.get("source_note_id") or "").strip() and not (e.get("source_todo_id") or "").strip():
             return e
     return None

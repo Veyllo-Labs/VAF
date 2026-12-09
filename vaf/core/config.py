@@ -568,7 +568,9 @@ class Config:
         "thinking_automation_buffer_minutes": 10,              # Do not start if automation runs within this many minutes
         "thinking_max_duration_minutes": 30,                  # Max duration per thinking run (then release lock)
         "thinking_wait_nudge_minutes": 30,                     # If user does not reply to a question: send nudge after this many minutes
-        "thinking_followup_max": 3,                            # Re-ask an unanswered proactive question up to N times (pointed follow-up), then let the topic rest
+        "thinking_followup_max": 1,                            # Re-ask an unanswered PROPOSAL up to N times (pointed follow-up), then let the topic rest. 0 = never. Get-to-know questions, notices and offers are never followed up
+        "thinking_ask_backoff_hours": 24,                      # After a declined or unanswered question: no new question for this long, doubled per further one within 7 days (capped at 168). 0 = no back-off
+        "thinking_getto_cooldown_hours": 24,                   # At most one get-to-know question per this many hours. 0 = no cooldown
         "default_language": "",                                # Fallback language for backend canned phrases (vocab book) when the user has no preferred_language; empty -> 'en'
         "thinking_wait_skip_minutes": 40,                     # If still no reply after this many minutes: stop CHASING (no more nudges/escalation). The question record is kept for the main agent until thinking_reply_wait_ttl_hours
         "thinking_reply_wait_ttl_hours": 12,                  # How long a background question stays understandable: a waiting-for-reply latch older than this is expired at read time, so a stale one cannot claim a later message as its reply; 0 disables

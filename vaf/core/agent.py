@@ -10064,7 +10064,8 @@ class Agent:
         einmal :D" and the reply called it "nur interne System-Infos ... es gibt nichts zu tun".
 
         Pure function for unit-testability."""
-        if (kind or "").strip() == "relevance":
+        from vaf.core import thinking_requests as _treq_kinds
+        if _treq_kinds.request_kind(kind) == _treq_kinds.KIND_RELEVANCE:
             return (
                 f"[Context: The user's message below is a REACTION to something YOUR background pass "
                 f"SENT them - a notice, not a question: \"{q_text}\". They are not answering anything, "
@@ -10926,7 +10927,9 @@ class Agent:
                             # Observability (incident lesson: the injected note is mid-list and appears in
                             # no prompt log - the next incident should be a grep, not an inference).
                             try:
-                                _lane = ("relevance" if _req_kind == "relevance"
+                                from vaf.core import thinking_requests as _treq_lane
+                                # A notice's lane is its kind (relevance, inbox).
+                                _lane = (_treq_lane.request_kind(_req_kind) if _treq_lane.is_fyi(_req_kind)
                                          else "handoff" if (_bundle_ctx and _bundle_curated)
                                          else ("handoff_uncurated" if _bundle_ctx else "plain"))
                                 append_domain_log(

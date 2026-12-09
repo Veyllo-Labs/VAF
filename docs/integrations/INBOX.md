@@ -209,6 +209,17 @@ a bridge. A failed turn's stored text is not projected (`session.model_text`): i
 out on the channel, so it is no outgoing row, and a contact's message it failed to answer
 stands unanswered. The tool is not in the Front Office allow-list.
 
+The background thinker reads the same rows through the same helper the tool runs on
+(`vaf/tools/inbox.py: inbox_rows_for_agent`: the Telegram and Discord re-projection,
+`list_conversations`, the phishing filter), as the run's own account: view `waits`, no groups,
+nothing done, no bulk mail. Its inbox rung names a conversation once its newest message has
+waited `thinking_inbox_min_wait_minutes` (120) and at most seven days, leaves read-only
+conversations out, hands over at most five, longest waiting first, and reports each conversation
+once per newest message: the notice records `<key>@<last_ts>` for every row it named, and a newer
+message makes the conversation new again. A scope that is not the machine owner's and has no
+resolved account name is not read at all. See
+[Thinking-Mode.md](../agents/Thinking-Mode.md#proactive-intelligence-level-2).
+
 ## Command line
 
 `vaf inbox list` prints the same rows as a table (When, Channel, Name, Unread, Waits, Mode,

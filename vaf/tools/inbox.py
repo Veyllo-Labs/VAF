@@ -80,6 +80,35 @@ def _hide_suspicious_mail(rows: List[Dict[str, Any]]) -> tuple:
     return [r for r in rows if r["channel"] != "mail" or id(r) in keep], blocked
 
 
+def inbox_rows_for_agent(username: str, user_scope_id: Any, **list_kwargs) -> tuple:
+    """The inbox rows a MODEL may be shown: `(rows, counts, blocked)`.
+
+    One path for every agent-side reader, the `inbox` tool and the background run's inbox rung:
+    the derived Telegram and Discord indexes are re-projected from the session files first (the
+    core lists what is stored and never syncs), the rows come from `list_conversations` with the
+    caller's own `list_kwargs`, and mail rows pass the phishing filter the mail tools apply.
+    `blocked` counts the mail threads that filter hid."""
+    from vaf.core.inbox import CHANNELS, list_conversations
+
+    channels = list(list_kwargs.get("channels") or CHANNELS)
+    list_kwargs["channels"] = channels
+    if "telegram" in channels:
+        try:
+            from vaf.core.telegram_history import sync_telegram_history
+            sync_telegram_history()
+        except Exception:
+            pass
+    if "discord" in channels:
+        try:
+            from vaf.core.discord_history import sync_discord_history
+            sync_discord_history()
+        except Exception:
+            pass
+    result = list_conversations(username, user_scope_id, **list_kwargs)
+    rows, blocked = _hide_suspicious_mail(result["rows"])
+    return rows, result["counts"], blocked
+
+
 class InboxTool(BaseTool):
     """Every conversation of the user across every channel, newest first, with unread and
     waits-for-you. Use it to see where somebody waits or which chats exist before reading one."""
@@ -133,7 +162,7 @@ class InboxTool(BaseTool):
     }
 
     def run(self, **kwargs) -> str:
-        from vaf.core.inbox import CHANNELS, list_conversations
+        from vaf.core.inbox import CHANNELS
 
         username = (kwargs.get("username") or "admin").strip()
         user_scope_id = kwargs.get("user_scope_id")
@@ -152,21 +181,6 @@ class InboxTool(BaseTool):
         include_bulk = bool(kwargs.get("include_bulk") or False)
         query = (kwargs.get("query") or "").strip()
 
-        # The derived Telegram/Discord indexes are re-projected from the session files first,
-        # as the per-channel tools did; the core lists what is stored and never syncs.
-        if "telegram" in channels:
-            try:
-                from vaf.core.telegram_history import sync_telegram_history
-                sync_telegram_history()
-            except Exception:
-                pass
-        if "discord" in channels:
-            try:
-                from vaf.core.discord_history import sync_discord_history
-                sync_discord_history()
-            except Exception:
-                pass
-
         # The mail account and folder narrow the lane at the source (before the counts and
         # the cut to max_chats), or a narrowed listing could lose a matching thread to the limit.
         account_id = (kwargs.get("account_id") or "").strip()
@@ -178,13 +192,11 @@ class InboxTool(BaseTool):
             missing = unknown_folder(folder, user_scope_id, account_id=account_id or None)
             if missing:
                 return missing
-        result = list_conversations(username, user_scope_id, channels=channels, view=view,
-                                    include_groups=include_groups, include_done=include_done,
-                                    include_bulk=include_bulk, query=query, limit=max_chats,
-                                    mail_account_id=account_id or None, mail_folder=folder or None)
-        rows = result["rows"]
-        rows, blocked = _hide_suspicious_mail(rows)
-        counts = result["counts"]
+        rows, counts, blocked = inbox_rows_for_agent(
+            username, user_scope_id, channels=channels, view=view,
+            include_groups=include_groups, include_done=include_done,
+            include_bulk=include_bulk, query=query, limit=max_chats,
+            mail_account_id=account_id or None, mail_folder=folder or None)
 
         header = (f"Inbox: {counts['all']} conversations, {counts['waits']} wait for you, "
                   f"{counts['unread']} unread (newest first")

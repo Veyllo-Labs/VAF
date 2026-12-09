@@ -188,6 +188,14 @@ _THINKING_NODE_MUTATION_BLOCK = {
     ),
 }
 
+# Thinking nodes that may call NOTHING but the listed tools. The inbox rung hands the model message
+# previews, which are other people's words; an instruction planted in one must find nothing to call.
+# A blocklist cannot say that, because the next tool added to the registry would pass it. Every other
+# call on these nodes is answered with the node's decide-nudge (`_THINKING_NODE_POLICY`) and not run.
+_THINKING_NODE_ONLY_TOOLS = {
+    "inbox": ("ask_user", "thinking_done"),
+}
+
 # The two tools a background thinking run must ALWAYS be able to reach: the one that contacts the user
 # and the one that ends the run. They are chosen per turn by an LLM router like every other tool, and a
 # forced node additionally sets tool_choice="required" - so a turn where the router happened to omit
@@ -1014,6 +1022,16 @@ _RELEVANCE_DECIDE_NUDGE = (
     "correct outcome. No summaries, no prose."
 )
 
+# Decision nudge for the INBOX rung, and the answer to every call it refuses: the waiting
+# conversations are already listed, and nothing but the update or the decision not to send one is
+# open on this node (`_THINKING_NODE_ONLY_TOOLS`).
+_INBOX_DECIDE_NUDGE = (
+    "[BLOCKED] {fn} is not available on this step - the waiting conversations are already listed "
+    "above. Decide now: ask_user(message=\"<one short update naming each conversation and why it "
+    "waits>\", details=\"<the listed lines, verbatim>\") - or thinking_done(\"Nothing waiting.\") if "
+    "none of them is worth the user's attention. No other tool, no prose."
+)
+
 # Housekeeping block for the forced-resolution node. Correct ONLY there: that node really does have
 # an open item, and the ledger prompt handed the model its id.
 _FORCED_ITEM_BLOCK = (
@@ -1033,6 +1051,7 @@ _THINKING_NODE_POLICY = {
     "getto":             (_GETTO_DECIDE_NUDGE, 3),
     "automation_review": (_AUTOMATION_REVIEW_DECIDE_NUDGE, 2),
     "relevance":         (_RELEVANCE_DECIDE_NUDGE, 3),
+    "inbox":             (_INBOX_DECIDE_NUDGE, 1),
 }
 _THINKING_NODE_POLICY_DEFAULT = (_FORCED_ITEM_BLOCK, 3)
 
@@ -2925,11 +2944,20 @@ class Agent:
 
         Returns the replacement instruction, or None. Deterministic, because a prompt rule alone is
         not a guarantee: the automation-review rung tells the model to propose rather than edit, and
-        this is what makes that true even when it does not listen."""
+        this is what makes that true even when it does not listen. A node in
+        `_THINKING_NODE_ONLY_TOOLS` refuses every tool it does not list."""
         try:
             if not self._is_thinking_run():
                 return None
             node = (getattr(self, "_thinking_node", "") or "").strip()
+            only = _THINKING_NODE_ONLY_TOOLS.get(node)
+            if only is not None and function_name not in only:
+                try:
+                    append_domain_log("backend", f"[THINKING_NODE_BLOCK] {function_name} on node={node} (allow-only)")
+                except Exception:
+                    pass
+                text, _cap = _THINKING_NODE_POLICY.get(node, _THINKING_NODE_POLICY_DEFAULT)
+                return text.format(fn=function_name)
             blocked, message = _THINKING_NODE_MUTATION_BLOCK.get(node, (frozenset(), ""))
             if function_name in blocked:
                 try:
@@ -10040,6 +10068,17 @@ class Agent:
         return "\n".join(parts).strip(), bool(summary)
 
     @staticmethod
+    def _reply_ctx_lane(kind, bundle_ctx, bundle_curated) -> str:
+        """The `[REPLY_CTX]` lane of a reply pickup: a notice's lane is its kind (relevance,
+        inbox); a question's is its handoff state."""
+        from vaf.core import thinking_requests as _treq_lane
+        if _treq_lane.is_fyi(kind):
+            return _treq_lane.request_kind(kind)
+        if bundle_ctx and bundle_curated:
+            return "handoff"
+        return "handoff_uncurated" if bundle_ctx else "plain"
+
+    @staticmethod
     def _build_reply_pickup_note(q_text, carry, digest, curated, facts, subject="", kind="") -> str:
         """Build the system note injected when the user replies to a tracked background question.
 
@@ -10057,7 +10096,8 @@ class Agent:
         terse ("Soll ich das einrichten - ja oder nein?"), so quoting only the reminder tells the main
         agent what was ASKED and not what it was ABOUT. Live 2026-08-30: a user answered "Hey sry was ?"
         and got a question about which message they meant, because the reminder was all there was.
-        `kind` is the request's kind. "relevance" means the run sent a NOTICE, not a question - the
+        `kind` is the request's kind (`thinking_requests.KIND_*`). "inbox" means the run sent a list of
+        conversations that wait; the user may ask to read or answer one. "relevance" means the run sent a NOTICE, not a question - the
         user is commenting on it, and there is nothing to carry out. Calling that a question makes the
         agent look for an answer in a remark and, when it finds none, disown the notice: live
         2026-08-30, a researched notice about API rate limits met "Okay das waren jetzt viele Infos auf
@@ -10065,6 +10105,21 @@ class Agent:
 
         Pure function for unit-testability."""
         from vaf.core import thinking_requests as _treq_kinds
+        if _treq_kinds.request_kind(kind) == _treq_kinds.KIND_INBOX:
+            # A list of conversations that wait. The user may react to it, or ask to read or answer
+            # one of them - which is ordinary work on their own inbox, not the confirmation of a
+            # proposal.
+            return (
+                f"[Context: The user's message below is a REACTION to a NOTICE your background pass "
+                f"SENT them, listing conversations that have been waiting for an answer: \"{q_text}\". "
+                f"It is not a question, and there is nothing to confirm.{facts} If they ask to see, "
+                f"read or answer one of those conversations, do it: find it with the inbox tool and "
+                f"read it with read_whatsapp_chat, read_telegram_chat, read_discord_chat or read_mail; "
+                f"anything you send goes through the usual send tools and their rules. Never call the "
+                f"notice an internal or system message - you sent it to them on purpose. For THIS "
+                f"turn, IGNORE any earlier <user_intent> or working-memory <Plan> shown above. The "
+                f"user's reaction follows immediately after this system note.]"
+            )
         if _treq_kinds.request_kind(kind) == _treq_kinds.KIND_RELEVANCE:
             return (
                 f"[Context: The user's message below is a REACTION to something YOUR background pass "
@@ -10927,11 +10982,7 @@ class Agent:
                             # Observability (incident lesson: the injected note is mid-list and appears in
                             # no prompt log - the next incident should be a grep, not an inference).
                             try:
-                                from vaf.core import thinking_requests as _treq_lane
-                                # A notice's lane is its kind (relevance, inbox).
-                                _lane = (_treq_lane.request_kind(_req_kind) if _treq_lane.is_fyi(_req_kind)
-                                         else "handoff" if (_bundle_ctx and _bundle_curated)
-                                         else ("handoff_uncurated" if _bundle_ctx else "plain"))
+                                _lane = self._reply_ctx_lane(_req_kind, _bundle_ctx, _bundle_curated)
                                 append_domain_log(
                                     "prompt",
                                     f"[REPLY_CTX] lane={_lane} req={_req_id} "

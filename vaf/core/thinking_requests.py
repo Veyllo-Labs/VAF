@@ -34,6 +34,7 @@ from vaf.core.platform import Platform
 
 STATUSES = ("asked", "replied", "confirmed", "done", "declined")
 _MAX_ENTRIES = 50  # keep the newest N per user
+_MAX_REPORTED = 20  # tokens per request; a rung hands over at most a handful
 
 # --- What kind of message a request records ----------------------------------------------------
 # This module is the ONE place that names the kinds; every other module asks the helpers below or
@@ -78,6 +79,16 @@ def is_unchased(kind: Any) -> bool:
 
 def is_ask(kind: Any) -> bool:
     return request_kind(kind) in ASK_KINDS
+
+
+def reported_tokens(requests: List[dict], kind: str) -> set:
+    """Every token the requests of one kind already reported (the union of their `reported`)."""
+    out: set = set()
+    want = request_kind(kind)
+    for r in requests or []:
+        if isinstance(r, dict) and request_kind(r.get("kind")) == want:
+            out.update(str(t) for t in (r.get("reported") or []) if t)
+    return out
 
 
 def _dir(user_scope_id: Optional[str]) -> Path:
@@ -125,6 +136,7 @@ def add_request(
     session_id: Optional[str] = None,
     bundle_id: Optional[str] = None,
     kind: Optional[str] = None,
+    reported: Optional[List[str]] = None,
 ) -> dict:
     """Record a new 'asked' request. source_note_id / source_todo_id link the request to the
     automation note/todo it came from, so that note/todo can be marked handled once the user
@@ -138,6 +150,9 @@ def add_request(
     question, a notice or an offer. Everything downstream that chases an unanswered question (the
     nudge, the follow-up re-asks) keys on a question being open, and a notice that never gets a
     reply would otherwise be nudged and re-asked up to three times: one warning, up to eight touches.
+    `reported` lists the tokens of what a notice or an offer named (an inbox conversation at its
+    newest message, a duplicate pair, a tag fold). The run writes them in code, never the model, and
+    reads them back so the same thing is not raised twice.
     Returns the created entry (with id)."""
     path = _path(user_scope_id)
     items = _load(path)
@@ -155,6 +170,7 @@ def add_request(
         "session_id": (session_id or "").strip() or None,
         "bundle_id": (bundle_id or "").strip() or None,
         "kind": (kind or "").strip() or None,
+        "reported": [str(t)[:300] for t in (reported or []) if str(t or "").strip()][:_MAX_REPORTED] or None,
         # Set by bump_followup on the first follow-up; None while a request has never been chased.
         "original_question": None,
         "user_reply": None,

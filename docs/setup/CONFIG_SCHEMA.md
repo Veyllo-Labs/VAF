@@ -2,7 +2,7 @@
 
 Authoritative reference for VAF's configuration keys. The single source of truth is the
 `DEFAULTS` dict in [vaf/core/config.py](../../vaf/core/config.py); this page organizes those
-keys by area. Defaults shown here match `Config.DEFAULTS` (392 keys).
+keys by area. Defaults shown here match `Config.DEFAULTS` (395 keys).
 
 Who may write a key through a settings save (`PATCH /api/config`, the WebSocket
 `save_config`) is decided by its name, `Config.is_global_config_key`, and the rule is an
@@ -504,6 +504,9 @@ highlights:
 | `thinking_followup_max` | `1` | How often an unanswered PROPOSAL (a question with a `proposed_action`) is re-asked as a pointed follow-up before the topic rests. Get-to-know questions, notices and offers are never followed up. `0` means never. Measured before the default came down from `3`: in one account all twelve newest questions went unanswered after four touches each. |
 | `thinking_ask_backoff_hours` | `24` | Ask back-off, per account and derived from its request store: after a declined question, or one nobody answered once its chase is over, the run asks nothing new for this many hours, doubled for every further one within seven days (capped at `168`); an accepted question resets it. Notices and offers still go out. `0` turns the back-off off. |
 | `thinking_getto_cooldown_hours` | `24` | At most one fact-free get-to-know question per this many hours. `0` means no cooldown. |
+| `thinking_inbox_enabled` | `true` | Ladder rung, the first one: tell the user which chats and mails have been waiting a while for an answer. The inbox's own rules decide who waits (no groups, nothing done, no bulk mail, nothing read-only; mail passes the phishing filter), read as the run's own account. A notice, so it runs during the ask back-off and while memory is unavailable. Each conversation is named once per newest message. Also needs `thinking_proactive_enabled`. |
+| `thinking_inbox_cooldown_hours` | `6` | Minimum gap between two inbox notices. `0` means no cooldown. |
+| `thinking_inbox_min_wait_minutes` | `120` | A conversation is named only once its newest message has waited this long, and never once it is older than seven days. |
 | `thinking_reply_wait_ttl_hours` | `12` | How long a background question stays understandable: a waiting-for-reply latch older than this is expired at read time, so a stale question can never claim the user's next message as its "reply" long after the fact. This is the record's real lifetime - `thinking_wait_skip_minutes` only ends the CHASING (nudges/escalation), because the main agent still needs to know what a late answer is answering. `0` disables. |
 
 (~16 more `thinking_*` tuning keys exist - see config.py.)

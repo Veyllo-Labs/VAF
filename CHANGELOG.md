@@ -23,6 +23,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- An automation on a local model whose model server rejects a request is now reported as
+  failed ("Der Lauf ist fehlgeschlagen: ...", with the server's reason) instead of as
+  "Completed" with an empty result, the same way a failed request to an API provider is.
 - `vaf update --dry-run` no longer resets `web/package-lock.json` or `web/next-env.d.ts`;
   it lists that restore as a planned step, and the real update restores them only once it
   is confirmed. When VAF is already up to date, the dry run points to

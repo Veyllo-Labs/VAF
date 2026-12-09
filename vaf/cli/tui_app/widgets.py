@@ -378,10 +378,10 @@ class ToolCard(Vertical):
         yield self._body
 
     def on_mount(self) -> None:
-        self._timer = self.set_interval(0.09, self._render_header)
+        self._timer = self.set_interval(0.09, self._spin)
         self._render_header()
 
-    def _render_header(self) -> None:
+    def _header(self) -> tuple[str, str]:
         if self._status == "running":
             icon = f"[$primary]{next(self._frames)}[/]"
             tail = "[$text-disabled]running[/]"
@@ -395,11 +395,35 @@ class ToolCard(Vertical):
         # promise of hidden content that opens onto nothing is worse than none.
         fold = ("  [$text-disabled]" + ("▸" if self._collapsed else "▾") + "[/]"
                 if self._output else "")
-        self._head_left.update(
-            f"{icon} [bold $text]{_escape(self._tool)}[/]"
-            f"[$vaf-muted]({_escape(self._args)})[/]{fold}"
-        )
-        self._head_right.update(tail)
+        left = (f"{icon} [bold $text]{_escape(self._tool)}[/]"
+                f"[$vaf-muted]({_escape(self._args)})[/]{fold}")
+        return left, tail
+
+    def _render_header(self) -> None:
+        # Status, duration and fold marker change the header's shape: a full
+        # layout update, as for any content change.
+        left, right = self._header()
+        self._head_left.update(left)
+        self._head_right.update(right)
+        self._shown_right = right
+
+    def _spin(self) -> None:
+        """One spinner frame while the tool runs.
+
+        A layout update makes the screen reflow EVERY mounted widget, so at
+        11 frames a second a long transcript cost a core just to turn this
+        glyph. The left cell is `width: 1fr` in a `height: 1` header row
+        (app.py CSS), so its size never depends on its text and a repaint of
+        its own cells is enough. The right cell is `width: auto` and keeps its
+        layout update, but its text ("running") does not change per frame.
+        """
+        if self._status != "running":
+            return
+        left, right = self._header()
+        self._head_left.update(left, layout=False)
+        if right != self._shown_right:
+            self._head_right.update(right)
+            self._shown_right = right
 
     def set_output(self, text: str) -> None:
         self._output = text
@@ -459,6 +483,7 @@ class AgentAvatar(Static):
         self._oneshot_until = 0
         self._prev_state = "idle"
         self._timer = None
+        self._shown = ""
 
     def on_mount(self) -> None:
         # The timer follows visibility. Every AgentMessage carries an avatar
@@ -470,7 +495,8 @@ class AgentAvatar(Static):
         # exactly as before.
         self._timer = self.set_interval(self.TICK, self._advance,
                                         pause=not bool(self.display))
-        self.update(self._render_body())
+        self._shown = self._render_body()
+        self.update(self._shown)
 
     def set_active(self, visible: bool) -> None:
         """Run the animation only while somebody can see it."""
@@ -480,7 +506,7 @@ class AgentAvatar(Static):
             self._timer.resume()
             # An immediate frame, so unpausing never shows a stale body for
             # up to one tick.
-            self.update(self._render_body())
+            self._paint()
         else:
             self._timer.pause()
 
@@ -494,7 +520,24 @@ class AgentAvatar(Static):
         self._tick += 1
         if self._state in ("success", "error") and self._tick >= self._oneshot_until:
             self._state = self._prev_state
-        self.update(self._render_body())
+        self._paint()
+
+    def _paint(self) -> None:
+        """Draw the current frame if it differs from the one on screen.
+
+        Most idle ticks produce the same frame (the eye moves at a blink or a
+        drift step, seconds apart), and each update used to cost a screen
+        reflow over every mounted widget, so an idle session of some dozens of
+        replies kept a core busy. `_render_body` runs exactly once here: it
+        schedules the next blink as a side effect.
+        """
+        body = self._render_body()
+        if body == self._shown:
+            return
+        self._shown = body
+        # layout=False: `.agent-avatar` is `width: 5; height: 1` (app.py CSS),
+        # the cell never changes size, so repainting its own cells is enough.
+        self.update(body, layout=False)
 
     def _render_body(self) -> str:
         # The agent's BODY: a literal bracket shell around the animated eye -
@@ -582,7 +625,16 @@ class TopBar(Horizontal):
 
     def on_mount(self) -> None:
         self._pulse = itertools.cycle(DOT_PULSE)
-        self.set_interval(0.18, self.refresh_line)
+        self._left = self.query_one("#topbar-left", Static)
+        self._right = self.query_one("#topbar-right", Static)
+        self._shown_left = self._shown_right = ""
+        # The pulse runs only while the agent works, the AgentAvatar pattern.
+        # An idle bar draws the same line forever, and it used to redraw it
+        # every 0.18 s, each time with a full screen reflow. The chrome
+        # reactives below have their own watchers, so nothing waits for a
+        # pulse to reach the screen.
+        self._pulse_timer = self.set_interval(0.18, self.refresh_line,
+                                              pause=not self.working)
         self.refresh_line()
 
     def refresh_line(self) -> None:
@@ -590,14 +642,38 @@ class TopBar(Horizontal):
         state = "[$vaf-muted]working[/]" if self.working else "[$text-disabled]ready[/]"
         mic = (f"[$success]◉[/] [$vaf-muted]mic[/]  [$text-disabled]│[/]  "
                if self.mic_on else "")
-        self.query_one("#topbar-left", Static).update(
-            f" [{dot_color}]●[/] [bold $text]VAF[/]  [$text-disabled]│[/]  "
-            f"[$text]{_escape(self.session_name)}[/]  {state}"
-        )
-        self.query_one("#topbar-right", Static).update(
-            f"{mic}[$vaf-muted]{_escape(self.model_chip)}[/]")
+        left = (f" [{dot_color}]●[/] [bold $text]VAF[/]  [$text-disabled]│[/]  "
+                f"[$text]{_escape(self.session_name)}[/]  {state}")
+        right = f"{mic}[$vaf-muted]{_escape(self.model_chip)}[/]"
+        if left != self._shown_left:
+            self._shown_left = left
+            # layout=False: `#topbar-left` is `width: 1fr` in the one-row
+            # `#topbar` (app.py CSS), its size never follows its text.
+            self._left.update(left, layout=False)
+        if right != self._shown_right:
+            self._shown_right = right
+            # `#topbar-right` is `width: auto`: a new model chip changes its
+            # width, so this one keeps the layout update.
+            self._right.update(right)
 
-    def watch_working(self, _: bool) -> None:
+    def watch_working(self, working: bool) -> None:
+        if not self.is_mounted:
+            return
+        if working:
+            self._pulse_timer.resume()
+        else:
+            self._pulse_timer.pause()
+        self.refresh_line()
+
+    def watch_session_name(self, _: str) -> None:
+        if self.is_mounted:
+            self.refresh_line()
+
+    def watch_model_chip(self, _: str) -> None:
+        if self.is_mounted:
+            self.refresh_line()
+
+    def watch_mic_on(self, _: bool) -> None:
         if self.is_mounted:
             self.refresh_line()
 
@@ -608,6 +684,7 @@ class TasksLine(Static):
 
     def on_mount(self) -> None:
         self._entries = []
+        self._shown = ""
         self.display = False
 
     def set_tasks(self, entries) -> None:
@@ -631,7 +708,13 @@ class TasksLine(Static):
                 f"\\[{_escape(id8)}] {tstr}[/]{counts}")
         if len(self._entries) > 3:
             parts.append(f"[$vaf-muted]+{len(self._entries) - 3} more[/]")
-        self.update(" [$text-disabled]|[/] ".join(parts))
+        text = " [$text-disabled]|[/] ".join(parts)
+        if text == self._shown:
+            return          # the poll repeats the same board every 1.5 s
+        self._shown = text
+        # layout=False: `#tasksline` is `height: 1` (app.py CSS); showing or
+        # hiding it is a `display` change, which lays the screen out by itself.
+        self.update(text, layout=False)
 
 
 class ContextBar(Static):

@@ -109,6 +109,34 @@ second turn implementation:
   and only "allow once" and "cancel" when `offer_standing` is false (the other
   keys do nothing there). The plain terminal prompt lists the same choices.
 
+### Idle cost: only the cells that change are drawn
+
+In Textual a content update lays the screen out by default, and a layout pass
+is a reflow of the WHOLE screen: the compositor walks every mounted widget and
+builds a new map. A transcript of 50 exchanges is about 1,000 widgets, 200
+exchanges about 4,000. The idle animations therefore repaint with two rules
+(`widgets.py`):
+
+- A frame that equals the one on screen is not drawn again. The agent's dot
+  ticks ten times a second, but an idle eye only moves at a blink or a drift
+  step, seconds apart; the tasks line skips the identical board its poll
+  repeats every 1.5 s.
+- A cell whose size cannot change repaints only its own cells
+  (`update(..., layout=False)`): the dot (`width: 5; height: 1`), the top
+  bar's left cell (`1fr` in a one-row bar), a running tool card's spinner
+  cell and the tasks line (`height: 1`). The cells that are `width: auto` (the
+  top bar's model chip, a tool card's status) keep the layout update and are
+  drawn only when their text changes.
+
+The top bar's pulse runs only while the agent works, the same pause and resume
+the dot uses; session name, model chip and mic each have a watcher, so a change
+is on screen at once without a running timer. Measured headless with a fake
+agent, main-thread CPU in a 10 s idle window: 50 exchanges 53 % before, 1 %
+after (15 reflows a second before, none after); 200 exchanges 84 % before,
+0.5 % after; while the agent thinks without streaming, 50 exchanges 48 % before,
+7 % after. `tests/test_tui_idle_repaint.py` pins it by counting how often the
+transcript is arranged while the dot and the spinner tick.
+
 ### Control characters never reach the terminal
 
 Most of what the transcript and the overlays show was written by somebody else: a room
@@ -401,7 +429,13 @@ What it can change is decided by where a key is READ, not by how it looks:
 
 ## Named boundaries (this round)
 
-- The app lane does not start the web dashboard; `vaf run --web` therefore
+- While a reply streams, each 100 ms flush of the reply still lays the screen
+  out once, because a growing reply must be laid out, and that pass grows with
+  the transcript (measured about 46 ms per reflow at about 1,300 widgets). The
+  live transcript has no widget cap; only a replay is capped (`REPLAY_CAP`).
+  The idle app does not pay this cost (see "Idle cost" above).
+- The app lane does not start the web dashboard, whatever `web_ui_enabled`
+  says (that key only vetoes `--web` and the tray's desktop window); `vaf run --web` therefore
   keeps the modern lane, which owns the web-input watcher and the result
   notifier. That lane hosts backend and frontend ITSELF and no longer
   auto-starts the tray as a detached background service - the dashboard ends

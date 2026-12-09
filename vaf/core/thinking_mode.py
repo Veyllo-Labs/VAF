@@ -1211,12 +1211,24 @@ def _rung_flags(history: List[Dict[str, Any]]) -> List[bool]:
     """Per message of `history`: does it belong to a notice or offer rung turn? Decided at each
     user message (the turn's prompt, `_rung_prompt_head`) and kept for every message up to the
     next one. The one rule the run log, the run summary and the abort note read: a message is
-    judged by its OWN turn's prompt, never by whichever prompt happens to be the newest."""
+    judged by its OWN turn's prompt, never by whichever prompt happens to be the newest.
+
+    Fails CLOSED where the prompt is unknown. A compression inside the run (`manage_context`: the
+    compression keeps the newest turn's request and a recent window, the emergency purge the last
+    six messages) can drop a rung's prompt and keep its prose; such messages, before any prompt of
+    their own in the slice, count as rung messages, and so does everything after the checkpoint
+    glue (`CONTEXT_RESTORED_PREFIX`), which stands in for prompts it no longer shows. A run that
+    was not compressed is unaffected: its slice begins with the run's first prompt."""
+    from vaf.core.context import CONTEXT_RESTORED_PREFIX
     flags: List[bool] = []
-    on_rung = False
+    on_rung = True
     for msg in history or []:
         if isinstance(msg, dict) and msg.get("role") == "user":
-            on_rung = _rung_prompt_head(msg.get("content")) is not None
+            content = msg.get("content")
+            if isinstance(content, str) and content.lstrip().startswith(CONTEXT_RESTORED_PREFIX):
+                on_rung = True
+            else:
+                on_rung = _rung_prompt_head(content) is not None
         flags.append(on_rung)
     return flags
 
@@ -1227,8 +1239,11 @@ def _build_run_log_messages(agent_history: List[Dict[str, Any]], max_content_len
     On a notice or offer rung nothing that may quote a finding is logged: the prompt keeps its
     head and a line count (`_log_safe_prompt`), and the model's own text on that turn is replaced
     by its length, since comparing a duplicate pair is exactly where it quotes a memory. The tool
-    names and the tool results stay."""
+    names and the tool results stay. A system message after the first is logged by its length
+    only: the compression's "COMPRESSED CONTEXT STATE" message copies recent assistant text,
+    rung prose included, into itself."""
     messages = []
+    seen_system = False
     for msg, on_rung in zip(agent_history, _rung_flags(agent_history)):
         if not isinstance(msg, dict):
             continue
@@ -1236,6 +1251,10 @@ def _build_run_log_messages(agent_history: List[Dict[str, Any]], max_content_len
         content = msg.get("content")
         if role == "user":
             content = _log_safe_prompt(content)
+        elif role == "system":
+            if seen_system and isinstance(content, str):
+                content = f"(a system message, not logged: {len(content)} chars)"
+            seen_system = True
         elif role == "assistant" and on_rung and isinstance(content, str) and content.strip():
             content = f"(the model's text on a notice or offer rung, not logged: {len(content)} chars)"
         if isinstance(content, str) and len(content) > max_content_len:

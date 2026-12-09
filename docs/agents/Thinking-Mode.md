@@ -674,7 +674,11 @@ every open) and injected into every subsequent system prompt. They auto-expire a
 (`_abort_note`: its last tools and its last thought). A thought written on a notice or offer rung
 is never taken, whichever turn the run stopped on: each message is judged by the prompt of its own
 turn (`_rung_flags`), so a later turn that commits no text of its own (a tool-only step, a failed
-one) cannot let the rung's text through. It may quote other people's names and subjects or
+one) cannot let the rung's text through. The rule fails closed where the prompt is unknown: a
+compression inside the run (`manage_context`) can drop a rung's prompt and keep its prose, so a
+message with no prompt of its own before it in the history counts as a rung message, and so does
+everything after the checkpoint glue (`[CONTEXT RESTORED]`). An ordinary run is unaffected, its
+history begins with the run's first prompt. It may quote other people's names and subjects or
 decrypted memories, and a note is read back unfenced as the agent's own.
 
 **System prompt section:**
@@ -780,7 +784,7 @@ Thinking mode output is **not shown in the Web UI chat list**. It is logged to:
 | Location | Format | Purpose |
 |----------|--------|---------|
 | `logs/vaf_think_YYYY-MM-DD.log` | Human-readable text blocks | Debugging - readable with any text editor. Cleaned by GC after `gc_max_age_hours`. |
-| `~/.vaf/thinking_mode_logs/<scope_key>/<run_id>_<ts>.json` | JSON | Internal - used by `_get_last_thinking_summary()` for context injection. Cleaned by GC after `gc_max_age_hours`. Owner-only modes (`data_stores.py`, `harden=True`). The inbox and memory tidy prompts are logged without their findings (`_log_safe_prompt`: the head and a line count), and the model's own text on those turns only as its length (it quotes a finding while it weighs it; the tool names stay), here and in `vaf_think_*.log`; the run summary leaves out a `thinking_done` summary written there, and the note a run leaves when the user comes back (`_abort_note`, in `thinking_notes.db`) never takes a thought written on such a turn, whichever turn the run stopped on (every message is judged by its own turn's prompt, `_rung_flags`, the one rule all three read). So no decrypted memory text and no sender name or subject is written to a log or a note. |
+| `~/.vaf/thinking_mode_logs/<scope_key>/<run_id>_<ts>.json` | JSON | Internal - used by `_get_last_thinking_summary()` for context injection. Cleaned by GC after `gc_max_age_hours`. Owner-only modes (`data_stores.py`, `harden=True`). The inbox and memory tidy prompts are logged without their findings (`_log_safe_prompt`: the head and a line count), and the model's own text on those turns only as its length (it quotes a finding while it weighs it; the tool names stay), here and in `vaf_think_*.log`; the run summary leaves out a `thinking_done` summary written there, and the note a run leaves when the user comes back (`_abort_note`, in `thinking_notes.db`) never takes a thought written on such a turn, whichever turn the run stopped on (every message is judged by its own turn's prompt, `_rung_flags`, the one rule all three read; it fails closed, so a message whose prompt a compression dropped, or one after the checkpoint glue, counts as a rung message). A system message after the first (the compression's state message, which copies recent assistant text) is logged only as its length. So no decrypted memory text and no sender name or subject is written to a log or a note. |
 
 **`vaf_think_YYYY-MM-DD.log` format:**
 ```

@@ -123,7 +123,9 @@ def thinking_run(monkeypatch, tmp_path, username="alice"):
         before = {r["id"] for r in tr.list_requests(SCOPE)}
         tm._run_thinking_for_user(SCOPE, "run00001", datetime.now().timestamp())
         new = [r for r in tr.list_requests(SCOPE) if r["id"] not in before]
-        return ScriptedModel.instances[-1].prompts, lines, new
+        # A test that brings its own agent class (a real Agent) reads its prompts itself.
+        prompts = ScriptedModel.instances[-1].prompts if ScriptedModel.instances else []
+        return prompts, lines, new
 
     return go
 

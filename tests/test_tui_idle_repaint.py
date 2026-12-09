@@ -427,17 +427,22 @@ def test_tasks_line_skips_identical_and_draws_without_layout(updates) -> None:
 
 
 def test_tasks_line_set_before_mount(updates) -> None:
-    """The board may arrive before the line is mounted; it must not raise,
-    and once mounted the same board is not drawn a second time."""
+    """The board may arrive before the line is mounted: it must not raise, it
+    must still be shown once mounted, without a second `set_tasks`, and the
+    same board is then not drawn again. A new line with no board stays hidden."""
     async def _drive():
         app = _Probe()
         async with app.run_test(size=(140, 45)) as pilot:
+            assert not app.query_one("#tasksline", W.TasksLine).display
             row = ("[>]", "coder", "ab12cd34", "0:12", "1/3")
             line = W.TasksLine()
             line.set_tasks([row])
             assert line.display
             await app.query_one("#main").mount(line)
             await pilot.pause()
+            assert line.display, "mounting hid a board set before mount"
+            assert line._entries == [row], "mounting dropped the board"
+            assert "ab12cd34" in str(line.content)
             updates.clear()
             line.set_tasks([row])
             assert _of(updates, line) == [], "the same board was drawn again"

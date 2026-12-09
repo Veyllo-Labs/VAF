@@ -682,11 +682,12 @@ class TasksLine(Static):
     """Sub-agent / paused-workflow status above the prompt - the classic lane's
     status line, same markers: [>] active, [>>] workflow, [||] paused, +N more."""
 
-    # The text on screen. A class default, so `set_tasks` works before mount.
-    _shown = ""
-
-    def on_mount(self) -> None:
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        # Empty and hidden until the first board. Set here, not in on_mount:
+        # a reset there would drop a board handed over before mount.
         self._entries = []
+        self._shown = ""          # the text on screen
         self.display = False
 
     def set_tasks(self, entries) -> None:

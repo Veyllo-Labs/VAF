@@ -201,6 +201,19 @@ def test_a_configured_zero_means_no_follow_up(run):
     assert tr.get_request(SCOPE, "s1")["followups"] == 0
 
 
+def test_an_open_proposal_is_not_followed_up_during_a_back_off(run):
+    """A decline from earlier today, and a proposal still due its one follow-up: the back-off wins.
+    MUTATION: drop `and not _questions_suppressed` from the follow-up branch -> the follow-up
+    "You earlier reached out" goes out during the back-off."""
+    prompts, lines, new = run([
+        stored(status="declined", minutes_ago=300, updated_minutes_ago=240, rid="d1"),
+        stored(action="create automation: jogging", minutes_ago=20, followups=0, rid="s1"),
+    ])
+    assert any(ln.startswith("[THINKING] ask back-off active") for ln in lines)
+    assert not any(p.startswith("You earlier reached out") for p in prompts)
+    assert tr.get_request(SCOPE, "s1")["followups"] == 0 and new == []
+
+
 def test_a_rested_topic_silences_the_question_rungs_too(run):
     """The proposal used its follow-up 20 minutes ago (still inside its chase, so no back-off yet):
     the topic rests, and no OTHER question takes its place."""

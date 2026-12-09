@@ -75,7 +75,7 @@ tools, ``thinking_note_add``, ...: no card kind fits them). ``schedule_reminder`
 allowed: it delivers its own text verbatim to the user's own messenger at the time set, and
 no turn runs from it.
 
-NAMED BOUNDARIES, measured on the full registry (139 tools):
+NAMED BOUNDARIES, measured on a chat agent's full registry (141 tools):
 
 - the fence reduces confusion, it does not contain. What the app chat may do without a
   confirmation stays reachable for such a request: it is the user's own paired device, and it

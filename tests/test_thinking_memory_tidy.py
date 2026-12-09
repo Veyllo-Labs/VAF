@@ -71,6 +71,20 @@ def test_two_declined_offers_switch_it_off(store, monkeypatch):
     assert tm.memory_tidy_allowed("u-off") == (True, "ok")
 
 
+def test_two_ignored_offers_switch_it_off_too(store, monkeypatch):
+    """An offer nobody answers is never chased; without this it would come back every cooldown
+    to someone who never answers. MUTATION: count `declined` only -> red."""
+    _cfg(monkeypatch, thinking_memory_tidy_enabled=True, thinking_memory_tidy_cooldown_hours=72)
+    tr._save(tr._path("u-ign"), [_offer("asked", 200, "t1"), _offer("asked", 100, "t2")])
+    assert tm.memory_tidy_allowed("u-ign") == (False, "self_disabled")
+    tr._save(tr._path("u-ign"), [_offer("asked", 200, "t1"), _offer("declined", 100, "t2")])
+    assert tm.memory_tidy_allowed("u-ign") == (False, "self_disabled")
+    answered = _offer("replied", 100, "t2")
+    answered["user_reply"] = "ja"
+    tr._save(tr._path("u-ign"), [_offer("asked", 200, "t1"), answered])
+    assert tm.memory_tidy_allowed("u-ign") == (True, "ok")
+
+
 def test_switched_off_by_config(store, monkeypatch):
     _cfg(monkeypatch, thinking_memory_tidy_enabled=False)
     assert tm.memory_tidy_allowed("u-cfg") == (False, "disabled")
@@ -128,15 +142,58 @@ def test_an_offered_pair_or_fold_is_not_offered_again(store, memory):
     assert f["folds"] == []
 
 
-def test_the_digest_carries_the_exact_calls_and_capped_texts(store, memory):
+def test_the_model_reads_the_texts_but_the_store_keeps_ids_only(store, memory):
+    """MUTATION: put a memory text into the stored line -> red."""
     memory["pairs"] = [{"a": A, "b": B, "similarity": 0.97}]
     f = tm._memory_tidy_findings(SCOPE)
-    digest = tm._build_memory_tidy_digest(f)
+    digest, items = tm._memory_tidy_offer(f)
     lines = digest.split("\n")
-    assert lines[0].startswith(f"- duplicate (similarity 0.97): memory_tidy merge keep={A} drop={B}")
-    assert '"Alice trinkt morgens gern schwarzen Tee" [tags: food]' in lines[0]
-    assert lines[1].startswith("- tag spelling: memory_tidy retag from=projectx to=project-x")
-    assert tm._memory_tidy_tokens(f) == [tm.tidy_pair_token(A, B), "retag:projectx>project-x"]
+    assert lines[0].startswith("#1 duplicate (similarity 0.97): keep \"Alice trinkt morgens gern schwarzen Tee\"")
+    assert "remove \"Alice mag schwarzen Tee\"" in lines[0] and "they move to the kept one" in lines[0]
+    assert lines[1].startswith('#2 tag spelling: "projectx" on 1 memories, "project-x" on 3')
+    assert [i["token"] for i in items] == [tm.tidy_pair_token(A, B), "retag:projectx>project-x"]
+    assert items[0]["call"] == f"memory_tidy merge keep={A} drop={B}"
+    assert items[1]["call"] == 'memory_tidy retag from="projectx" to="project-x"'
+    stored = "\n".join(i["line"] for i in items)
+    assert "Alice" not in stored and "Tee" not in stored
+
+
+def test_an_offer_always_fits_the_action_field():
+    """Three pairs and five folds of long tags would exceed the 500 characters `add_request` keeps
+    of `proposed_action`; the fit keeps only what fits whole. MUTATION: skip `_fit_tidy_findings`
+    -> the joined calls run past the cap."""
+    ids = [f"{i:08x}-0000-4000-8000-{i:012x}" for i in range(6)]
+    pairs = [{"keep": ids[2 * i], "drop": ids[2 * i + 1], "similarity": 0.99, "keep_text": "x",
+              "drop_text": "y", "keep_tags": [], "drop_tags": []} for i in range(3)]
+    folds = [{"from": ("f" * 59) + str(i), "to": ("t" * 59) + str(i), "count_from": 1, "count_to": 2}
+             for i in range(5)]
+    fit = tm._fit_tidy_findings({"pairs": pairs, "folds": folds})
+    _, items = tm._memory_tidy_offer(fit)
+    action = "; ".join(i["call"] for i in items)
+    assert len(action) <= 500
+    assert len(fit["pairs"]) == 3 and 0 < len(fit["folds"]) < 5
+    short = tm._fit_tidy_findings({"pairs": pairs, "folds": [{"from": "a", "to": "b", "count_from": 1,
+                                                              "count_to": 1}] * 5})
+    assert len(short["folds"]) == 5
+
+
+def test_the_findings_of_a_run_are_fitted_before_they_are_offered(store, memory):
+    """Long tag spellings, two pairs: without the fit the five retag calls alone pass 500
+    characters. MUTATION: return the findings unfitted from `_memory_tidy_findings` -> red."""
+    memory["counts"] = {}
+    for i in range(5):
+        base = "q" * 50 + f"v{i}"
+        memory["counts"][base] = 3
+        memory["counts"][base[:25] + "-" + base[25:]] = 1
+    _, items = tm._memory_tidy_offer(tm._memory_tidy_findings(SCOPE))
+    assert len("; ".join(i["call"] for i in items)) <= 500
+    assert sum(1 for i in items if "merge" in i["call"]) == 2
+
+
+def test_an_unsafe_tag_is_never_offered():
+    for tag in ('a"b', "a]b", "a<b", "a;b", "x" * 61, ""):
+        assert tm._tidy_tag_ok(tag) is False
+    assert tm._tidy_tag_ok("project x") is True
 
 
 def test_a_failing_store_yields_no_findings(store, monkeypatch):
@@ -173,6 +230,37 @@ def test_the_offer_goes_out_during_the_back_off(run):
     assert offer["reported"] == [tm.tidy_pair_token(A, B), tm.tidy_pair_token(C, D),
                                  "retag:projectx>project-x"]
     assert f"memory_tidy merge keep={A} drop={B}" in offer["details"]
+    assert offer["proposed_action"] == (f"memory_tidy merge keep={A} drop={B}; "
+                                        f"memory_tidy merge keep={D} drop={C}; "
+                                        'memory_tidy retag from="projectx" to="project-x"')
+
+
+def test_the_calls_come_from_code_and_only_the_picked_findings_are_offered(run):
+    """The model offers #2 only, and plants an id of its own: the stored action is the code-built
+    call of #2, the others are kept out for a week, the planted id goes nowhere.
+    MUTATION: keep the model's `proposed_action` -> the planted id is carried out."""
+    ScriptedModel.grounded_asks = False
+    ScriptedModel.tidy_action = "#2 memory_tidy merge keep=99999999-0000-4000-8000-000000000000 drop=x"
+    _, _, new = run(memory_enabled=True, thinking_memory_tidy_enabled=True)
+    offer, = [r for r in new if r["kind"] == "memory_tidy"]
+    assert offer["proposed_action"] == f"memory_tidy merge keep={D} drop={C}"
+    assert offer["reported"] == [tm.tidy_pair_token(C, D)]
+    assert "99999999" not in offer["proposed_action"] + (offer["details"] or "")
+    assert tm.looked_at(SCOPE, "memory_tidy", tm.tidy_pair_token(A, B)) is True
+    assert tm.looked_at(SCOPE, "memory_tidy", "retag:projectx>project-x") is True
+
+
+def test_a_declined_finding_is_not_looked_at_again_for_a_week(run):
+    """MUTATION: drop the `mark_looked_at` after the rung -> the next run pays for it again."""
+    ScriptedModel.grounded_asks = False
+    ScriptedModel.tidy_action = None
+    prompts, _, new = run(memory_enabled=True, thinking_memory_tidy_enabled=True,
+                          thinking_memory_tidy_cooldown_hours=0)
+    assert any(p.startswith(tm._PROMPT_MEMORY_TIDY) for p in prompts)
+    assert [r for r in new if r["kind"] == "memory_tidy"] == []
+    prompts, _, _ = run(memory_enabled=True, thinking_memory_tidy_enabled=True,
+                        thinking_memory_tidy_cooldown_hours=0)
+    assert not any(p.startswith(tm._PROMPT_MEMORY_TIDY) for p in prompts)
 
 
 def test_the_offer_is_not_chased_and_not_followed_up(run):
@@ -226,10 +314,13 @@ def test_the_tidy_node_can_only_offer(tool):
     assert Agent._thinking_node_mutation_block(a, "ask_user") is None
 
 
-def test_the_prompt_makes_the_model_drop_contradictions():
+def test_the_prompt_makes_the_model_drop_contradictions_and_say_what_a_yes_does():
     p = tm._PROMPT_MEMORY_TIDY
     assert "say DIFFERENT things" in p and "leave it out" in p
     assert "You cannot change anything here" in p
+    assert "ONE memory is removed and its tags move to the one that stays" in p
+    assert "a partial answer is fine" in p and "Never show ids" in p
+    assert "the numbers of the findings you offer" in p
     assert p.rstrip().endswith("FINDINGS:")
 
 

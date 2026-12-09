@@ -17,7 +17,7 @@ contradiction. So:
 
 The SQL is checked as compiled for PostgreSQL (the memory suite's pattern; no live pgvector)."""
 import asyncio
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy.dialects import postgresql
@@ -63,6 +63,13 @@ class _Session:
 
     async def execute(self, stmt, params=None):
         self.sql.append(_sql(stmt))
+        cols = [d.get("name") for d in getattr(stmt, "column_descriptions", [])]
+        if len(cols) == 2 and cols[0] == "id":          # retag's first step: (id, tags)
+            return _Rows([(m.id, (m.meta or {}).get("tags")) for m in self.rows])
+        # An `id IN (...)` restriction is honoured, as the database would.
+        for v in stmt.compile(dialect=postgresql.dialect()).params.values():
+            if isinstance(v, (list, tuple)) and v and all(isinstance(x, UUID) for x in v):
+                return _Rows([m for m in self.rows if m.id in set(v)])
         return _Rows(self.rows)
 
     async def flush(self):
@@ -235,15 +242,17 @@ def test_a_merge_refuses_a_deleted_row_a_self_merge_and_a_foreign_id():
 
 def test_retag_changes_the_tag_inside_the_scope_and_the_general_lane():
     a = _mem("Reise nach Rom", tags=("travel", "projects"))
-    b = _mem("Reise nach Oslo", tags=("projects",))
-    db, p = _pipeline([a, b])
+    b = _mem("Reise nach Oslo", tags=("Projects",))         # a legacy mixed-case spelling
+    c = _mem("Reise nach Bern", tags=("travel",))
+    db, p = _pipeline([a, b, c])
     assert run(p.retag(SCOPE, "projects", "project")) == 2
     assert "project" in a.meta["tags"] and "projects" not in a.meta["tags"]
-    assert b.meta["tags"] == ["project"]
-    sql = db.sql[0]
-    assert "memories.user_scope_id = %(user_scope_id_1)s" in sql and f"UUID('{SCOPE}')" in sql
-    assert "NOT LIKE %(param_2)s" in sql and "'chat/%'" in sql
-    assert "'front_office'" in sql and "'doc_tag'" in sql and "'projects'" in sql
+    assert b.meta["tags"] == ["project"], "a mixed-case spelling must not be left behind"
+    assert c.meta["tags"] == ["travel"]
+    for sql in db.sql[:2]:                                    # both steps are scoped and laned
+        assert f"memories.user_scope_id = '{SCOPE}'" in sql
+        assert "NOT LIKE 'chat/%" in sql and "'front_office'" in sql and "'doc_tag'" in sql
+        assert "->> 'origin'" in sql, "a row stored on another agent's request is not retagged"
     assert any("Reise nach Rom" in t and "project" in t for t in p.embeddings.texts), \
         "the memory-level vector must follow the new tags"
 
@@ -264,6 +273,17 @@ def test_tag_counts_reads_the_general_lane_of_one_scope():
     db.execute = _exec
     assert run(p.tag_counts(SCOPE)) == {"food": 2, "travel": 1}
     assert f"memories.user_scope_id = '{SCOPE}'" in db.sql[0] and "NOT LIKE 'chat/%" in db.sql[0]
+    assert "->> 'origin'" in db.sql[0]
+
+
+def test_counting_and_retagging_share_one_eligibility_rule():
+    """Rule 0d: one predicate (`_tidy_rows`) decides what tidying may touch. MUTATION: give one
+    of the primitives its own filter list -> red."""
+    import inspect
+    from vaf.memory.rag import RagPipeline
+    for fn in (RagPipeline.find_near_duplicates, RagPipeline.tag_counts, RagPipeline.retag):
+        src = inspect.getsource(fn)
+        assert "self._tidy_rows()" in src and "not_chat_lane" not in src and '"origin"' not in src
 
 
 # ── the tool ──────────────────────────────────────────────────────────────────────────────
@@ -309,7 +329,7 @@ def test_the_tool_merges_and_retags_in_the_callers_scope(tool_world):
     tool, calls = tool_world
     k, d = uuid4(), uuid4()
     out = tool.run(action="merge", keep_id=str(k), drop_ids=[str(d)], user_scope_id=str(SCOPE))
-    assert "Merged 1 memory" in out
+    assert out.startswith("Merged 2 memories into one") and str(k) not in out and str(d) not in out
     assert calls["merge"] == [(k, [d], SCOPE, None)] and calls["db_scope"] == SCOPE
     out = tool.run(action="retag", from_tag="Projects", to_tag="project", user_scope_id=str(SCOPE))
     assert "Retagged 3 memories: 'projects' -> 'project'" in out
@@ -325,6 +345,21 @@ def test_the_tool_refuses_a_document_in_the_document_refusals_words(tool_world):
     out = tool.run(action="merge", keep_id=str(k), drop_ids=[str(d)], user_scope_id=str(SCOPE))
     assert out.startswith("Not merged:") and "learned document 'handbook-v2'" in out
     assert calls["merge"] == []
+
+
+def test_the_tool_result_names_no_id(tool_world, monkeypatch):
+    """A tool result is relayed to the user, and an id means nothing to them.
+    MUTATION: return the error text unchanged -> the id is in it."""
+    tool, calls = tool_world
+    import vaf.memory.rag as rag
+    k, d = uuid4(), uuid4()
+
+    async def _missing(self, keep, drops, scope, content=None):
+        raise ValueError(f"Memory {drops[0]} not found")
+    monkeypatch.setattr(rag.RagPipeline, "merge_memories", _missing)
+    out = tool.run(action="merge", keep_id=str(k), drop_ids=[str(d)], user_scope_id=str(SCOPE))
+    assert str(d) not in out and "does not exist for this user" in out
+    assert "never show or read them out" in tool.description
 
 
 def test_the_tool_refuses_bad_input_without_touching_the_store(tool_world):
@@ -359,13 +394,16 @@ def test_the_tool_contract():
 
 # ── where the tool is NOT ────────────────────────────────────────────────────────────────
 
-def test_a_background_run_does_not_get_the_tool():
-    """MUTATION: drop "memory_tidy" from the thinking exclusion list -> a background run could
-    merge memories unattended."""
+@pytest.mark.parametrize("run_kind, present", [("chat", True), ("thinking", False),
+                                               ("automation", False), (None, False)])
+def test_only_a_chat_agent_gets_the_tool(run_kind, present, monkeypatch):
+    """A person must be there to say yes. MUTATION: drop the chat-only gate in `_load_tools` ->
+    an automation (which reads other people's mail) and an agent without a run kind get it."""
     from vaf.core.agent import Agent
-    cfg = {"provider": "local"}
-    assert "memory_tidy" not in Agent(register_signals=False, run_kind="thinking", config_overrides=cfg).tools
-    assert "memory_tidy" in Agent(register_signals=False, run_kind="chat", config_overrides=cfg).tools
+    for var in ("VAF_THINKING_MODE", "VAF_IN_AUTOMATION"):
+        monkeypatch.delenv(var, raising=False)
+    tools = Agent(register_signals=False, run_kind=run_kind, config_overrides={"provider": "local"}).tools
+    assert ("memory_tidy" in tools) is present
 
 
 def test_a_pickup_turn_needs_a_clear_yes_for_it():

@@ -29,6 +29,11 @@ CoreAgent(
 )
 ```
 
+Two tools depend on the run kind: `ask_user` is loaded for `"chat"`, `"thinking"` and
+`"automation"`, and `memory_tidy` (merging memories, retagging) for `"chat"` only, because a
+merge needs a person who can say yes. An agent left at `run_kind=None` has neither; an embedded
+chat passes `run_kind="chat"`.
+
 Construction is heavy: it loads config, resolves the model, scans and
 registers all tools (in-tree, custom dir, pip entry points, MCP), and for API
 providers builds the HTTP backend (failures are swallowed; `api_backend`

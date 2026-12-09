@@ -1122,8 +1122,10 @@ Always cite which source(s) you used."""
         return count
 
     # --- Memory tidying: near-duplicates, merges, tag spellings --------------------------------
-    # The write half (merge, retag) is reached by a person's clear yes through the main agent's
-    # `memory_tidy` tool, never unattended: there is no version history, a soft-deleted row has no
+    # The write half (merge, retag) is reached only through the `memory_tidy` tool, which only a
+    # chat agent loads (a person is in front of it; never a background run, an automation or an
+    # agent without a run kind) and which the reply to a tidy offer may run only on a clear yes.
+    # Never unattended, because there is no version history, a soft-deleted row has no
     # restore surface, and on an anisotropic embedding model a high cosine cannot tell "likes blue"
     # from "likes green" (Thinking-Mode.md, "Semantic de-duplication"). So every primitive here is
     # bound to ONE scope and to the general lane, refuses a missing scope, and keeps the trail a
@@ -1131,10 +1133,12 @@ Always cite which source(s) you used."""
 
     @staticmethod
     def _tidy_rows():
-        """SQL: the rows tidying may touch. Live general-lane memories that are no document text:
-        not the attachment lane, no chat namespace, not the Front Office knowledge, no document
-        type, no `doc_tag` (a learned document's section is a record of its source, and its tag is
-        what deletes the document as one unit)."""
+        """SQL: the rows tidying may touch, the ONE eligibility rule of `find_near_duplicates`,
+        `tag_counts`, `retag` and (as `tidy_refusal`) `merge_memories`. Live general-lane memories
+        that are no document text and not another agent's: not the attachment lane, no chat
+        namespace, not the Front Office knowledge, no document type, no `doc_tag` (a learned
+        document's section is a record of its source, and its tag is what deletes the document as
+        one unit), no `origin` (stored on another agent's request; its text is that request's)."""
         return and_(
             Memory.is_deleted == False,  # noqa: E712
             not_attachment_lane(),
@@ -1142,6 +1146,7 @@ Always cite which source(s) you used."""
             not_front_office_lane(),
             _not_document_memory(),
             or_(Memory.meta["doc_tag"].astext.is_(None), Memory.meta["doc_tag"].astext == ""),
+            or_(Memory.meta["origin"].astext.is_(None), Memory.meta["origin"].astext == ""),
         )
 
     @staticmethod
@@ -1175,8 +1180,8 @@ Always cite which source(s) you used."""
         """Pairs of memories of ONE scope whose memory-level vectors are at least `min_similarity`
         apart in cosine, `[{a, b, similarity}]`, most similar first, `a < b`.
 
-        A pgvector self-join over the newest `candidate_cap` tidy-able rows (`_tidy_rows`, no
-        `origin`) of the scope, comparing only vectors of the same embedding model: about
+        A pgvector self-join over the newest `candidate_cap` tidy-able rows (`_tidy_rows`) of the
+        scope, comparing only vectors of the same embedding model: about
         candidate_cap^2/2 distances, measured at 1.16 s for a 868-row table, so a run's cost stays
         bounded however large the store grows. The graph's `connections` table is no source for
         this: on a real store none of the 30 pairs at 0.95 or above had an edge there. Fails
@@ -1191,7 +1196,6 @@ Always cite which source(s) you used."""
                 Memory.user_scope_id == user_scope_id,
                 Memory.embedding.isnot(None),
                 self._tidy_rows(),
-                or_(Memory.meta["origin"].astext.is_(None), Memory.meta["origin"].astext == ""),
             ))
             .order_by(Memory.created_at.desc())
             .limit(max(2, int(candidate_cap)))
@@ -1309,11 +1313,18 @@ Always cite which source(s) you used."""
             raise ValueError("retag needs a tag to replace and a tag to replace it with")
         if src == dst:
             raise ValueError("the two tags are the same")
+        # Matched case-insensitively, as `tag_counts` counts: stores older than the tag
+        # normalisation hold mixed-case tags ("Project-X"), and a JSONB containment test would
+        # leave those behind while the offer counted them. Two steps: the scope's tag arrays
+        # (light), then the matching rows.
+        tagged = await self.db.execute(select(Memory.id, Memory.meta["tags"]).where(and_(
+            Memory.user_scope_id == user_scope_id, self._tidy_rows())))
+        ids = [mid for mid, tags in tagged.all()
+               if isinstance(tags, list) and any(str(t or "").strip().lower() == src for t in tags)]
+        if not ids:
+            return 0
         result = await self.db.execute(select(Memory).where(and_(
-            Memory.user_scope_id == user_scope_id,
-            self._tidy_rows(),
-            Memory.meta.contains({"tags": [src]}),
-        )))
+            Memory.id.in_(ids), Memory.user_scope_id == user_scope_id, self._tidy_rows())))
         changed = 0
         for m in result.scalars().all():
             before = dict(m.meta or {})

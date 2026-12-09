@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
+import re
 from typing import Optional, List
 from uuid import UUID
 
@@ -909,7 +910,8 @@ class MemoryTidyTool(BaseTool):
         "optional content rewrites its text), every drop_id is removed (soft-deleted, marked as merged). "
         "action=retag replaces one tag spelling with another on every memory of this user that carries it "
         "(from_tag -> to_tag). Ids come from memory_search or from the offer's details. Never merge two "
-        "memories that say DIFFERENT things (a different colour, date or name) - that is not a duplicate."
+        "memories that say DIFFERENT things (a different colour, date or name) - that is not a duplicate. "
+        "Ids are internal: never show or read them out to the user, describe the memories instead."
     )
     parameters = {
         "type": "object",
@@ -993,15 +995,28 @@ class MemoryTidyTool(BaseTool):
         try:
             out = _run_async_in_new_loop(_go())
         except ValueError as e:
-            return f"Error: {e}. Nothing was merged."
+            # The reason without the id: the result is relayed to the user, and an id means
+            # nothing to them.
+            return f"Error: {_without_ids(str(e))}. Nothing was merged."
         except Exception as e:
-            return f"Error merging memories: {e}"
+            return f"Error merging memories: {_without_ids(str(e))}"
         if isinstance(out, str):
             return out
         _invalidate_memory_graph()
-        return (f"Merged {len(out['dropped'])} memor{'y' if len(out['dropped']) == 1 else 'ies'} into "
-                f"{out['kept']} (tags now: {', '.join(out['tags']) or 'none'}"
-                f"{'; text rewritten' if out['content_rewritten'] else ''}). The merged ones are removed.")
+        n = len(out["dropped"])
+        return (f"Merged {n + 1} memories into one (tags now: {', '.join(out['tags']) or 'none'}"
+                f"{'; text rewritten' if out['content_rewritten'] else ''}); "
+                f"{'the other one is' if n == 1 else f'the other {n} are'} removed.")
+
+
+_UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
+def _without_ids(text: str) -> str:
+    """A tool message with every memory id replaced by "a memory"."""
+    text = re.sub(r"Memory " + _UUID_RE.pattern + r" not found",
+                  "one of these memories does not exist for this user", text)
+    return _UUID_RE.sub("a memory", text).replace("Memory a memory", "A memory")
 
 
 def _invalidate_memory_graph() -> None:

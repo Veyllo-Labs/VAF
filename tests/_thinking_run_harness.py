@@ -15,14 +15,11 @@ from vaf.core.platform import Platform
 SCOPE = "ab12cd34-0000-4000-8000-0000000000b1"
 
 
-def _lines_after(prompt: str, marker: str) -> str:
-    return prompt.split(marker, 1)[1].strip() if marker in prompt else ""
-
-
 class ScriptedModel:
     instances = []
     grounded_asks = True
     inbox_sends = True
+    tidy_action = "#1 #2 #3"      # what the model passes as proposed_action on the tidy rung (None: decline)
 
     def __init__(self, verbose=False, run_kind=None, config_overrides=None, **kw):
         self.prompts = []
@@ -61,13 +58,11 @@ class ScriptedModel:
                 scope, "Soll ich dich jeden Morgen ans Joggen erinnern?",
                 proposed_action="create automation: jogging", details=fact))
         elif prompt.startswith(tm._PROMPT_INBOX) and ScriptedModel.inbox_sends:
-            lines = _lines_after(prompt, "WAITING CONVERSATIONS:")
-            sent = bool(tm.deliver_tracked_message(scope, "Ein paar Leute warten auf dich.", details=lines))
-        elif getattr(tm, "_PROMPT_MEMORY_TIDY", None) and prompt.startswith(tm._PROMPT_MEMORY_TIDY):
-            lines = _lines_after(prompt, "FINDINGS:")
+            sent = bool(tm.deliver_tracked_message(scope, "Ein paar Leute warten auf dich."))
+        elif prompt.startswith(tm._PROMPT_MEMORY_TIDY) and ScriptedModel.tidy_action is not None:
             sent = bool(tm.deliver_tracked_message(
                 scope, "Ich habe doppelte Erinnerungen gefunden - soll ich sie zusammenfuehren?",
-                proposed_action="memory_tidy merge", details=lines))
+                proposed_action=ScriptedModel.tidy_action))
         if not sent:
             self.history.append({"role": "assistant", "content": "",
                                  "tool_calls": [{"id": "t", "function": {"name": "thinking_done",
@@ -94,6 +89,7 @@ def thinking_run(monkeypatch, tmp_path, username="alice"):
     ScriptedModel.instances = []
     ScriptedModel.grounded_asks = True
     ScriptedModel.inbox_sends = True
+    ScriptedModel.tidy_action = "#1 #2 #3"
     monkeypatch.setattr(agent_mod, "Agent", ScriptedModel)
     monkeypatch.setattr(tm, "resolve_scope_identity",
                         lambda scope, role=None: Identity(scope=scope, username=username, role=None))

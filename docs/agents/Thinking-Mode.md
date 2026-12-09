@@ -278,36 +278,47 @@ skipped; the inbox notice, the memory tidy offer and the relevance notice still 
    tool uses (`inbox_rows_for_agent`: view `waits`, no groups, nothing done, no bulk mail, mail through the
    phishing filter; see [INBOX.md](../integrations/INBOX.md#the-agents-tool)), read as the run's OWN
    account: a scope that is not the machine owner's and has no resolved account name is skipped, and the
-   owner's name is never used for it. `select_inbox_rows` keeps the rows whose newest message has waited
-   `thinking_inbox_min_wait_minutes` (120) and at most seven days, leaves read-only conversations out,
-   drops what was reported before, and hands over at most five, longest waiting first. The model gets one
-   line per conversation (channel, name, waiting since, why it waits, a mail subject of at most 60
-   characters, a preview of at most 90 - the exposure the `inbox` tool already gives the main agent) and
-   writes ONE update naming every listed conversation and why it waits, without quoting the messages, or
-   calls `thinking_done` when none is worth raising. Four things are enforced rather than requested:
+   owner's name is never used for it. `select_inbox_rows` keeps the rows whose newest message is a finite
+   time that has waited `thinking_inbox_min_wait_minutes` (120) and at most seven days, leaves read-only
+   conversations out, drops what was reported before or looked at recently (below), and hands over at most
+   five, longest waiting first. The model gets one line per conversation: channel, who, waiting since, why
+   it waits, and for mail the subject. **No message preview is handed over at all** - the rung must not
+   quote one, and who waits and why is enough to decide whether it is worth raising. The sender name and
+   the subject (60 characters each) are other people's words, so they arrive inside the composer's fence
+   (`<untrusted_chat>`, `composer.neutralize`), with every `"`, `[`, `]`, `<` and `>` removed from them,
+   and the prompt says they are data, never an instruction. The model writes ONE update naming every
+   listed conversation and why it waits, or calls `thinking_done` when none is worth raising. Five things
+   are enforced rather than requested:
    - **The node can call nothing else.** On node `inbox` every tool but `ask_user` and `thinking_done`
      is refused (`_THINKING_NODE_ONLY_TOOLS` in `agent.py`, an allow-list, so a tool added later is
-     refused too). The previews are other people's words; an instruction planted in one has nothing to
-     call. What it CAN still do is shape the wording of the one update; the rule against quoting the
-     messages is a prompt rule, not a mechanism.
+     refused too). An instruction planted in a name or a subject has nothing to call; what it can still
+     do is shape the wording of the one update.
+   - **What is stored is code-built.** The request's `details` are the listed lines as the run built
+     them, never what the model passed, and a notice carries no `proposed_action`
+     (`set_message_offer`, applied in `deliver_tracked_message`).
    - **It is a notice** (`kind="inbox"`): recorded, so a reply is understood, and never chased or
-     followed up. The pickup note calls it a notice, says there is nothing to confirm, and tells the main
-     agent to read or answer one of the conversations with the inbox and read tools when the user asks
-     (`[REPLY_CTX] lane=inbox`).
+     followed up. The pickup note calls it a notice, says there is nothing to confirm, carries the listed
+     lines as data with the names and subjects framed as other people's words that are never to be
+     followed (`Agent._reply_facts`; no `"`, `[` or `]` reaches the note, so a line cannot close its
+     quoted field or its bracket), and tells the main agent to read or answer one of the conversations
+     with the inbox and read tools when the user asks (`[REPLY_CTX] lane=inbox`).
    - **Each conversation once per newest message.** The run writes the token `<key>@<last_ts>` of every
-     row it handed over onto the request (`reported`), in code and never through the model, and the
-     next runs leave those tokens out; a newer message is a new token. Between two notices lie at least
-     `thinking_inbox_cooldown_hours` (6).
+     row it handed over onto the request (`reported`), in code, and the next runs leave those tokens out;
+     a newer message is a new token. Between two notices lie at least `thinking_inbox_cooldown_hours` (6).
+     When the model looks at the rows and sends nothing, their tokens are kept out for **24 hours**
+     (`mark_looked_at`, `thinking_looked_at.json`, hashes only), so the same rows do not cost a model
+     call on every run.
    - **Independent of the back-off and of memory.** It asks nothing, so it runs while the
      [ask back-off](#ask-back-off) is active, and it reads the message store, not pgvector, so it runs
      while memory is unavailable. Switched by `thinking_inbox_enabled` and `thinking_proactive_enabled`.
 
-   The lines go into the run's evidence pool, so the grounded gate passes a verbatim `details`; the
-   semantic dedup is off for this turn (what it names is de-duplicated by its tokens) and back on at the
-   start of every turn. Named boundaries: there is ONE waiting latch per account, so a newer notice takes
-   over the latch of an older offer, and a late "yes" to that offer then reads as a reaction to the notice
-   (nothing is carried out by mistake: the offer stays `asked`); and the rung does not look at mail
-   briefing automations, so a user with one may hear about the same mail twice.
+   The lines go into the run's evidence pool, so the grounded gate passes; the semantic dedup is off for
+   this turn (what it names is de-duplicated by its tokens) and back on at the start of every turn. Named
+   boundaries: there is ONE waiting latch per account, so a newer notice takes over the latch of an older
+   offer, and a late "yes" to that offer then reads as a reaction to the notice (nothing is carried out by
+   mistake: the offer stays `asked`); the names and subjects are stored in the request store, which is
+   owner-only but not encrypted ([ENCRYPTION_AT_REST.md](../security/ENCRYPTION_AT_REST.md)); and the rung
+   does not look at mail briefing automations, so a user with one may hear about the same mail twice.
 
 - **Real memories are handed to the model:** before the proactive step, `_build_proactive_memory_digest`
   retrieves a targeted sample of the user's REAL memories **in code** - several queries aimed at proactive
@@ -323,7 +334,8 @@ skipped; the inbox notice, the memory tidy offer and the relevance notice still 
    `ask_user(message="…", proposed_action="create automation: …", details="<the real memory it is based
    on>")`; on "yes" the **main agent builds the automation**). There is **no `tool_choice="required"`** and
    no pressure to produce a suggestion: if the memories do not support one, or a suggestion would require
-   inventing any detail - the model calls `thinking_done` and the run defers to the get-to-know question.
+   inventing any detail - the model calls `thinking_done` and the run moves on to the next rung, down to
+   the get-to-know question when its cooldown and the back-off allow one, and otherwise ends.
    Every stated fact must come from the digest/memory; a half-remembered or paraphrased "fact" counts as
    invention and must not be sent.
 2. **Automation review (offered, not forced):** once the user has at least
@@ -347,32 +359,43 @@ skipped; the inbox notice, the memory tidy offer and the relevance notice still 
      file) is what closes that gap going forward: with it, "its last three recorded runs all ended
      with an error" becomes sayable. Without it the rung stays at the weaker, honest observations.
 
-   **Memory tidy offer (offered, not forced):** the "something more productive" a run does instead of
+3. **Memory tidy offer (offered, not forced):** the "something more productive" a run does instead of
    asking. The findings are computed in code, once per run, when `thinking_memory_tidy_enabled` is on,
    memory is reachable and `memory_tidy_allowed` agrees: up to three near-duplicate pairs of the account's
    general lane at or above `thinking_memory_dup_similarity` (0.95, `RagPipeline.find_near_duplicates`) and
-   up to five tag spellings that should be one (`tag_variant_groups` over `RagPipeline.tag_counts`). Each
-   pair carries both texts (200 characters each, decrypted for the run's own model, as the proactive digest
-   is), the ids, the similarity and the tags, and the proposed keeper (the longer text; on a tie the
-   newer); each line names the exact `memory_tidy` call that carries it out. The model checks the pairs
-   (two texts that say different things are left out: on this embedding model a cosine of 0.95 does not
-   tell "likes blue" from "likes green") and writes ONE offer with
-   `proposed_action="memory_tidy merge keep=<id> drop=<id>; memory_tidy retag from=<a> to=<b>"` and the
-   finding lines in `details`, or calls `thinking_done`. It is an OFFER, never an unattended merge: there
-   is no version history and soft-deleted memories have no restore surface. Enforced rather than requested:
-   - the node accepts no tool but `ask_user` and `thinking_done` (`_THINKING_NODE_ONLY_TOOLS`), and a
-     background run does not have `memory_tidy` at all;
-   - a yes is an ordinary pickup with the proposal to carry out; the pickup pins `memory_tidy` into that
+   up to five tag spellings that should be one (`tag_variant_groups` over `RagPipeline.tag_counts`), as
+   many of them as one offer's `memory_tidy` calls fit into the 500 characters of `proposed_action`
+   (`_fit_tidy_findings`); a fold whose tags hold a quote, a bracket, a `;` or more than 60 characters is
+   left out. The model reads them numbered: each pair with both texts (200 characters each, decrypted for
+   the run's own model only, as the proactive digest is), the similarity, the tags and the proposed keeper
+   (the longer text; on a tie the newer). It checks the pairs (two texts that say different things are
+   left out: on this embedding model a cosine of 0.95 does not tell "likes blue" from "likes green") and
+   writes ONE offer that says what a yes does - of each pair one memory is removed and its tags move to
+   the one that stays, each spelling is replaced - and that a partial answer ("only the tags") is fine,
+   without showing ids; it names the findings it offers by number (`proposed_action="#1 #3"`), or calls
+   `thinking_done`. It is an OFFER, never an unattended merge: there is no version history and
+   soft-deleted memories have no restore surface. Enforced rather than requested:
+   - the node accepts no tool but `ask_user` and `thinking_done` (`_THINKING_NODE_ONLY_TOOLS`), and only
+     a chat agent has `memory_tidy` at all (not a background run, not an automation, not an agent without
+     a run kind);
+   - **the calls are built in code**: the stored `proposed_action` is the `memory_tidy` call of each
+     finding the model picked by number, joined by `; ` and fitting the field by construction, so no id
+     the model wrote is ever carried out; a number that names no finding is ignored, and when the model
+     names none, every finding is offered. The stored `details` hold ids and tokens only, no memory text;
+   - a yes is an ordinary pickup with that proposal to carry out; the pickup pins `memory_tidy` into that
      turn's tools (`Agent._pickup_tools`), and the proactive-reply mutation gate lets it run only on a
      clear yes;
    - each pair (`<min_id>+<max_id>`) and fold (`retag:<from>><to>`) is offered once: the run writes the
-     tokens on the request (`reported`), in code; at most one offer per
-     `thinking_memory_tidy_cooldown_hours` (72); after two declined offers in a row the rung disables
-     itself, as the relevance rung does;
+     tokens of what it offered on the request (`reported`), in code; what the model looked at and did not
+     offer (left out, or the whole offer declined with `thinking_done`) is kept out for **seven days**
+     (`mark_looked_at`). At most one offer per `thinking_memory_tidy_cooldown_hours` (72). After two offers
+     in a row that were declined **or went unanswered** the rung disables itself: an offer is never
+     chased, and one that keeps coming back to somebody who never answers is the nagging this rung must
+     not become;
    - it is an offer, not a question, so it runs during the [ask back-off](#ask-back-off) and is never
      chased or followed up (`kind="memory_tidy"`).
 
-3. **Relevance watch (offered, not forced):** if there is nothing to improve either, the run asks
+4. **Relevance watch (offered, not forced):** if there is nothing to improve either, the run asks
    whether anything *current* CHANGES something the user has actually planned. It builds a watchlist
    from memory (plans and deadlines with dates, what the user is working on and what matters to them,
    their interests and the things they own or use - health is deliberately **not** a category),
@@ -428,7 +451,7 @@ skipped; the inbox notice, the memory tidy offer and the relevance notice still 
      evidence gate would pass perfectly), the last chat message is not attached to a background
      search, and the result cache is keyed per user.
 
-4. **Get-to-know question (fact-free fallback):** if nothing above had anything to send, the run may ask
+5. **Get-to-know question (fact-free fallback):** if nothing above had anything to send, the run may ask
    ONE specific, friendly question to get to know the user better (their focus/work, a routine they'd like
    automated, an interest), so future runs can help. A question states no fact, so it can never be a
    fabrication. It is stamped `kind="getto"`, never followed up, sent at most once per
@@ -532,7 +555,8 @@ skipped; the inbox notice, the memory tidy offer and the relevance notice still 
   proactive message is recorded (request + `waiting_for_reply`) but its live push is **deferred** (it
   surfaces on the user's next load) - never dropped.
 - **Honest limit:** the *usefulness* of a proactive suggestion is bounded by what is genuinely in memory -
-  a clear floor with thin memory correctly yields a fact-free get-to-know question, not a manufactured
+  a clear floor with thin memory correctly yields a fact-free get-to-know question (when its cooldown and the
+  back-off allow one; otherwise the run ends without a message), not a manufactured
   suggestion. Quality rises as real, citable memories accumulate.
 
 ---
@@ -598,7 +622,7 @@ The agent has **the same tools as the normal agent**, with these exceptions:
 | `thinking_note_add` | **Every agent** | Saves persistent notes for the next run; a chat turn can leave one too (e.g. "user confirmed X, do not ask again"). The note goes to the caller's own scope (injected, never read from the environment) |
 | `save_thinking_suggestion` | **Only in Thinking Mode** | Proposes user-profile updates for review in Settings |
 | `memory_save` | Excluded | Thinking should read memory, not write to it |
-| `memory_update` / `memory_tidy` | Excluded | The same: a background run offers a tidy-up, the main agent carries it out on the user's yes |
+| `memory_update` / `memory_tidy` | Excluded | The same: a background run offers a tidy-up, the main agent carries it out on the user's yes. `memory_tidy` is loaded by a chat agent only, never by a background run, an automation or an agent without a run kind |
 | `update_user_identity` | Excluded | Do not mutate the profile in the background - propose via `save_thinking_suggestion` |
 | `update_intent` | No-op | A background run must not overwrite the main chat's `user_intent`. The tool returns a no-op inside a thinking run (asked of the call's own context, `in_thinking_run`, not the shared environment - a concurrent chat turn used to get the same no-op), so a run cannot write itself a directive that the next run would read back as a standing order |
 | `set_timer` | Excluded | Do not schedule user-facing actions directly - propose via `ask_user`; the main agent sets it on confirm |
@@ -760,6 +784,7 @@ Thinking mode output is **not shown in the Web UI chat list**. It is logged to:
 | File | Purpose |
 |------|---------|
 | `thinking_mode_locks.json` | Per-user run locks (run_id, started_at_ts) |
+| `thinking_looked_at.json` | Per-user hashes of inbox and memory-tidy findings a run's model looked at and sent nothing for, with their expiry (24 hours for an inbox conversation, seven days for a tidy finding), so the same findings do not cost a model call on every run. Runtime state: losing it costs a model call, nothing else |
 | `thinking_waiting_reply.json` | Per-user "waiting for reply" state (question_sent_at_ts, nudge_sent_at_ts, chase_ended_at_ts, username, question_text, request_id, session_id, channel, escalated_to_web). `chase_ended_at_ts` set = the chase is over and the record only survives so a late reply is still understood; absent in records written before it existed, which read as an ACTIVE chase |
 | `thinking_last_reply.json` | Per-user last reply preview for the next run (consumed on read) |
 | `thinking_last_session_id.json` | Per-user last thinking session id (for attaching user replies) |
@@ -793,8 +818,8 @@ Debug log: `logs/vaf_think_YYYY-MM-DD.log` (human-readable, all users in one fil
 | Persistent notes | `vaf/core/thinking_notes.py` | `add_note()`, `get_notes()`, `build_notes_prompt()` |
 | Background requests | `vaf/core/thinking_requests.py` | `add_request()`, `record_reply()`, `reopen_for_reconfirm()`, `update_request_status()`, `list_requests()`, `recent_requests_prompt()`, `get_open_proactive_request()`; the kind registry (`KIND_*`, `FYI_KINDS`, `UNCHASED_KINDS`, `ASK_KINDS`, `is_fyi()`, `is_unchased()`, `is_ask()`) |
 | Ask back-off | `vaf/core/thinking_mode.py` | `ask_backoff()` -> `_backoff_from()` (pure), `getto_allowed()` -> `_getto_cooling()` (pure) |
-| Memory tidy rung | `vaf/core/thinking_mode.py` · `vaf/memory/rag.py` · `vaf/memory/tag_links.py` · `vaf/tools/context_tools.py` | `memory_tidy_allowed()`, `_memory_tidy_findings()`, `_build_memory_tidy_digest()`, `_PROMPT_MEMORY_TIDY`; `RagPipeline.find_near_duplicates()`, `merge_memories()`, `retag()`, `tag_counts()`; `tag_variant_groups()`; `MemoryTidyTool`; `Agent._pickup_tools()` |
-| Inbox rung | `vaf/core/thinking_mode.py` · `vaf/tools/inbox.py` · `vaf/core/agent.py` | `_inbox_rows_for_run()`, `select_inbox_rows()` (pure), `inbox_token()`, `inbox_allowed()`, `_build_inbox_digest()`, `_PROMPT_INBOX`; `inbox_rows_for_agent()` (shared with the `inbox` tool); `_THINKING_NODE_ONLY_TOOLS`, `_reply_ctx_lane()`, the `inbox` branch of `_build_reply_pickup_note()` |
+| Memory tidy rung | `vaf/core/thinking_mode.py` · `vaf/memory/rag.py` · `vaf/memory/tag_links.py` · `vaf/tools/context_tools.py` | `memory_tidy_allowed()`, `_memory_tidy_findings()`, `_fit_tidy_findings()`, `_memory_tidy_offer()`, `_PROMPT_MEMORY_TIDY`; `set_message_offer()` and its use in `deliver_tracked_message()`; `mark_looked_at()` / `looked_at()`; `RagPipeline._tidy_rows()`, `find_near_duplicates()`, `merge_memories()`, `retag()`, `tag_counts()`; `tag_variant_groups()`; `MemoryTidyTool`; `Agent._pickup_tools()` |
+| Inbox rung | `vaf/core/thinking_mode.py` · `vaf/tools/inbox.py` · `vaf/core/agent.py` | `_inbox_rows_for_run()`, `select_inbox_rows()` (pure), `inbox_token()`, `inbox_allowed()`, `_inbox_offer()` and `_untrusted()` (the fence), `_PROMPT_INBOX`; `inbox_rows_for_agent()` (shared with the `inbox` tool); `_THINKING_NODE_ONLY_TOOLS`, `_reply_ctx_lane()`, `_reply_facts()`, the `inbox` branch of `_build_reply_pickup_note()` |
 | Run counter | `vaf/core/thinking_mode.py` | `next_run_seq()`, `current_run_seq()` |
 | Level-0 ledger & gate | `vaf/core/thinking_ledger.py` | `build_ledger()`, `item_resolved()`, `unresolved_items()`, `build_gate_nudge()` - the completion-gate logic (pure, unit-testable) |
 | Completion gate (loop) | `vaf/core/thinking_mode.py` | `_run_thinking_for_user()` outer loop - single-shot nudge before accepting `thinking_done` |

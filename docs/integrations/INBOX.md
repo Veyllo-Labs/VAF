@@ -216,7 +216,9 @@ nothing done, no bulk mail. Its inbox rung names a conversation once its newest 
 waited `thinking_inbox_min_wait_minutes` (120) and at most seven days, leaves read-only
 conversations out, hands over at most five, longest waiting first, and reports each conversation
 once per newest message: the notice records `<key>@<last_ts>` for every row it named, and a newer
-message makes the conversation new again. A scope that is not the machine owner's and has no
+message makes the conversation new again. Its model sees who waits and why, never a message
+preview; the sender name and the subject are wrapped in the composer's `<untrusted_chat>` fence as
+other people's words, with quotes, brackets and angle brackets removed. A scope that is not the machine owner's and has no
 resolved account name is not read at all. See
 [Thinking-Mode.md](../agents/Thinking-Mode.md#proactive-intelligence-level-2).
 

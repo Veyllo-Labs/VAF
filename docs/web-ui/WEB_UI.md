@@ -1431,6 +1431,11 @@ VAF already runs it starts no second server and uses the running one.
 }
 ```
 
+The key does not start anything by itself. It is a permission: `vaf run --web` hosts the web UI
+only while it is true (the flag is still required, and plain `vaf run` never starts the web UI),
+and the tray opens its desktop window after the frontend started only while it is true. Setting
+it to `false` vetoes both.
+
 ### Tray Autostart
 
 Use `tray_autostart` to control whether the tray app starts when the OS logs in:

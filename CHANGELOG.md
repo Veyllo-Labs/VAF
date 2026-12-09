@@ -23,6 +23,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- The terminal app (`vaf run`) no longer uses a full CPU core while it waits for you: the
+  top bar and the agent's dot redrew the whole conversation up to ten times a second, so the
+  load grew with every message. They now redraw only the cells that change. The
+  `web_ui_enabled` setting is now described correctly: `vaf run` never starts the web UI by
+  itself.
 - An automation on a local model whose model server rejects a request is now reported as
   failed ("Der Lauf ist fehlgeschlagen: ...", with the server's reason) instead of as
   "Completed" with an empty result, the same way a failed request to an API provider is.

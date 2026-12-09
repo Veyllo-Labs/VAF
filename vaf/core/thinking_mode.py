@@ -1184,13 +1184,20 @@ def _get_last_thinking_summary(user_scope_id: Optional[str], max_chars: int = 20
         return ""
 
 
+# How much of a rung prompt's start identifies it. Short on purpose: the overflow prune in
+# `Agent.chat_step` keeps a copy of each recent message cut to 1000 characters, and the memory
+# tidy prompt alone is longer than that, so the whole constant is no longer in the copy.
+_RUNG_HEAD_MATCH = 120
+
+
 def _rung_prompt_head(content: Any) -> Optional[str]:
-    """The notice or offer rung prompt `content` holds, or None. Found anywhere in the message,
-    not only at its start: a prefix added in front must not hide it from the log filter."""
+    """The notice or offer rung prompt `content` holds, or None. Recognised by the first
+    `_RUNG_HEAD_MATCH` characters of its head, so a copy cut short still counts, and found
+    anywhere in the message, not only at its start: a prefix added in front must not hide it."""
     if not isinstance(content, str):
         return None
     for head in (_PROMPT_MEMORY_TIDY, _PROMPT_INBOX):
-        if content.find(head) >= 0:
+        if content.find(head[:_RUNG_HEAD_MATCH]) >= 0:
             return head
     return None
 
@@ -1198,11 +1205,13 @@ def _rung_prompt_head(content: Any) -> Optional[str]:
 def _log_safe_prompt(content: Any) -> Any:
     """A rung prompt as the run log keeps it: the inbox and memory tidy prompts without their
     findings. Those hold decrypted memory texts and other people's names and subjects, and the run
-    log is a plain JSON file and a text log; the request store already keeps what was offered."""
+    log is a plain JSON file and a text log; the request store already keeps what was offered.
+    Nothing after the head's start is copied from `content`: the head is logged from the constant,
+    so a copy cut inside the head logs no more than a whole one."""
     head = _rung_prompt_head(content)
     if head is None:
         return content
-    at = content.find(head)
+    at = content.find(head[:_RUNG_HEAD_MATCH])
     n = len([ln for ln in content[at + len(head):].splitlines() if ln.strip()])
     return f"{content[:at]}{head.rstrip()} ({n} finding line(s), not logged)"
 
@@ -1239,22 +1248,26 @@ def _build_run_log_messages(agent_history: List[Dict[str, Any]], max_content_len
     On a notice or offer rung nothing that may quote a finding is logged: the prompt keeps its
     head and a line count (`_log_safe_prompt`), and the model's own text on that turn is replaced
     by its length, since comparing a duplicate pair is exactly where it quotes a memory. The tool
-    names and the tool results stay. A system message after the first is logged by its length
-    only: the compression's "COMPRESSED CONTEXT STATE" message copies recent assistant text,
-    rung prose included, into itself."""
+    names and the tool results stay. Every system message is logged by its length only, and so is
+    the checkpoint glue (a user message starting with `CONTEXT_RESTORED_PREFIX`): the compression's
+    "COMPRESSED CONTEXT STATE" message and the glue copy recent assistant text, rung prose
+    included, into themselves. The run's own system prompt is not in the slice `_save_run_log`
+    is given (`_history_delta`), so nothing a reader needs is lost."""
+    from vaf.core.context import CONTEXT_RESTORED_PREFIX
     messages = []
-    seen_system = False
     for msg, on_rung in zip(agent_history, _rung_flags(agent_history)):
         if not isinstance(msg, dict):
             continue
         role = msg.get("role", "")
         content = msg.get("content")
         if role == "user":
-            content = _log_safe_prompt(content)
-        elif role == "system":
-            if seen_system and isinstance(content, str):
-                content = f"(a system message, not logged: {len(content)} chars)"
-            seen_system = True
+            if isinstance(content, str) and content.lstrip().startswith(CONTEXT_RESTORED_PREFIX):
+                content = f"(the checkpoint summary, not logged: {len(content)} chars)"
+            else:
+                content = _log_safe_prompt(content)
+        elif role == "system" and content is not None:
+            text = content if isinstance(content, str) else str(content)
+            content = f"(a system message, not logged: {len(text)} chars)"
         elif role == "assistant" and on_rung and isinstance(content, str) and content.strip():
             content = f"(the model's text on a notice or offer rung, not logged: {len(content)} chars)"
         if isinstance(content, str) and len(content) > max_content_len:

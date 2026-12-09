@@ -3008,12 +3008,27 @@ def _tidy_tag_ok(tag: str) -> bool:
     an angle bracket or a `;`; any control character, line or paragraph separator (Unicode Cc, Zl,
     Zp: U+2028 and U+0085 break a line as surely as a newline); any format character (Cf: a bidi
     override such as U+202E reorders how the call reads, a zero-width space hides a difference);
-    and any whitespace that is not single inner spaces."""
+    any other character a reader does not see, combining marks excepted; and any whitespace that
+    is not single inner spaces."""
     import unicodedata
     t = str(tag or "")
     if not (0 < len(t) <= _TIDY_TAG_CAP) or set(t) & _TIDY_TAG_UNSAFE:
         return False
     if any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in t):
+        return False
+    # What a reader does not see (`agent_origin._invisible`: fillers such as U+3164, unassigned
+    # default-ignorables) hides a difference as well - but not the combining marks, which ARE the
+    # visible accents of a decomposed "e" and the vowel signs of Indic scripts, unless the mark is
+    # itself default-ignorable (U+034F COMBINING GRAPHEME JOINER, the variation selectors).
+    from vaf.core.agent_origin import _IGNORABLE, _invisible
+
+    def _hidden(c):
+        if not _invisible(c):
+            return False
+        if unicodedata.category(c) not in ("Mn", "Me"):
+            return True
+        return any(low <= ord(c) <= high for low, high in _IGNORABLE)
+    if any(_hidden(c) for c in t):
         return False
     return t == " ".join(t.split())
 
@@ -3352,10 +3367,40 @@ def _get_turn_prompt(turn: int, ledger_clear: bool = True) -> str:
     return _PROMPT_PROACTIVE if ledger_clear else _PROMPT_HOUSEKEEPING
 
 
+def _abort_note(run_id: str, turn: int, run_history: List[Dict[str, Any]]) -> str:
+    """The note a run leaves when it stops because the user became active: its last tools and its
+    last thought, which the next runs read back in their system prompt for 30 days. On a notice or
+    offer rung the thought is left out: the model there weighs other people's names and subjects
+    and decrypted memory texts, and a note is no fence (the run log and the run summary leave it
+    out for the same reason). The tool names stay."""
+    last_turns = run_history[-4:] if len(run_history) >= 4 else run_history
+    last_user = next((m for m in reversed(run_history)
+                      if isinstance(m, dict) and m.get("role") == "user"), None)
+    on_rung = _rung_prompt_head((last_user or {}).get("content")) is not None
+    tools_called: List[str] = []
+    last_msg = ""
+    for m in last_turns:
+        if not isinstance(m, dict) or m.get("role") != "assistant":
+            continue
+        for tc in m.get("tool_calls") or []:
+            name = (tc.get("function") or {}).get("name") or tc.get("name") or "?"
+            if name not in ("thinking_done", "thinking_note_add"):
+                tools_called.append(name)
+        if m.get("content") and m["content"].strip() not in HISTORY_PLACEHOLDERS:
+            last_msg = m["content"].strip()[:100]
+    summary = f"Run {run_id} unterbrochen (Turn {turn + 1})."
+    if tools_called:
+        summary += f" Letzte Tools: {', '.join(list(dict.fromkeys(tools_called))[:3])}."
+    if last_msg and not on_rung:
+        summary += f" Letzter Gedanke: \"{last_msg}...\""
+    return summary
+
+
 def _extract_run_summary(agent_history: List[Dict[str, Any]]) -> str:
     """Extract a concise summary of what the thinking run actually did. A thinking_done summary
-    written on a notice or offer rung is not copied: like the model's text there, it may quote a
-    finding (`_build_run_log_messages`), and the run summary is stored and shown."""
+    written on a notice or offer rung is not copied (the Result part is left out): like the
+    model's text there, it may quote a finding (`_build_run_log_messages`), and the run summary is
+    stored and shown. The tools part still says whether a message went out (`ask_user`)."""
     summary_parts = []
     tools_used = []
     final_conclusion = ""
@@ -3382,8 +3427,8 @@ def _extract_run_summary(agent_history: List[Dict[str, Any]]) -> str:
                         except Exception: pass
                     elif isinstance(args, dict):
                         final_conclusion = args.get("summary") or ""
-                    if on_rung and final_conclusion:
-                        final_conclusion = "nothing sent on a notice or offer rung"
+                    if on_rung:
+                        final_conclusion = ""   # its words may quote a finding; the tools say what ran
 
     if tools_used:
         unique_tools = list(dict.fromkeys(tools_used))
@@ -4220,27 +4265,7 @@ def _thinking_pass(
                                     # Save current state so we don't forget what we were doing
                                     try:
                                         from vaf.core.thinking_notes import add_note
-                                        history = run_history
-                                        last_turns = history[-4:] if len(history) >= 4 else history
-                                        tools_called = []
-                                        last_msg = ""
-                                        for m in last_turns:
-                                            if m.get("role") == "assistant":
-                                                if m.get("tool_calls"):
-                                                    for tc in m["tool_calls"]:
-                                                        name = (tc.get("function") or {}).get("name") or tc.get("name") or "?"
-                                                        if name not in ("thinking_done", "thinking_note_add"):
-                                                            tools_called.append(name)
-                                                if m.get("content") and m["content"].strip() not in HISTORY_PLACEHOLDERS:
-                                                    last_msg = m["content"].strip()[:100]
-                                        
-                                        summary = f"Run {run_id} unterbrochen (Turn {turn+1})."
-                                        if tools_called:
-                                            summary += f" Letzte Tools: {', '.join(list(set(tools_called))[:3])}."
-                                        if last_msg:
-                                            summary += f" Letzter Gedanke: \"{last_msg}...\""
-                                        
-                                        add_note(scope_key, summary)
+                                        add_note(scope_key, _abort_note(run_id, turn, run_history))
                                         logger.info("Thinking: Context saved to notes before abort.")
                                     except Exception as _note_err:
                                         logger.debug("Thinking: Could not save abort note: %s", _note_err)

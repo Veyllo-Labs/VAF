@@ -370,7 +370,8 @@ def test_a_local_reasoning_only_round_then_a_failed_retry_is_not_the_result(monk
     unmarked reached the stream and the fallback reads the history. The empty retry stored that
     reasoning as `full_response`, which holds a local engine's reasoning channel WITHOUT its
     marks, so the fallback delivered it as a successful result. Stored marked, it is still sent
-    back to the model on the retry and never delivered."""
+    back to the model on the retry and never delivered; the failed retry is reported as the run's
+    failure, without the reasoning."""
     import vaf.core.agent as agent_mod
     from vaf.core import automation
     from vaf.core.lock_manager import LockManager
@@ -395,8 +396,13 @@ def test_a_local_reasoning_only_round_then_a_failed_retry_is_not_the_result(monk
     out = manager.run_task(task, new_terminal=False)
 
     assert SECRET not in out and SECRET not in str(pushed), (out, pushed)
-    assert out == ""
-    assert pushed == [("success", "Completed")]
+    # The retry's request failed, so the run failed and says so, the way a failed API request is
+    # reported (docs/platform/AUTOMATIONS.md, "Result delivery"; automation.FAILED_LEAD). It was
+    # reported as a successful, empty "Completed" while the local server's rejection returned a
+    # bare None that read as an answer.
+    assert out.startswith("Der Lauf ist fehlgeschlagen: [Error] The local model server rejected "
+                          "the request (HTTP 500)."), out
+    assert pushed == [("error", out)]
     history = [m.get("content") for m in seen["agent"].history if m.get("role") == "assistant"]
     assert SECRET not in history, "the reasoning channel is in the history without its marks"
     # The retry still shows the model its own thinking, marked as such.

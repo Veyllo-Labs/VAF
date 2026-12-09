@@ -249,7 +249,8 @@ the reply classification (so a "no" given since the last run already counts):
 
 While it is active, or while the open question rests (its follow-ups are used up), **no rung that asks
 runs**: the follow-up, the grounded suggestion, the automation review and the get-to-know question are
-skipped; the inbox notice, the memory tidy offer and the relevance notice still run. Each such run writes one line to `backend_<date>.log`:
+skipped; the inbox notice, the memory tidy offer and the relevance notice still run. Each such run
+writes one line to `backend_<date>.log`:
 `[THINKING] ask back-off active reason=<declined|unanswered> until=<time>`. An unreadable store fails open
 (no back-off), which is the behaviour before it existed.
 
@@ -287,7 +288,8 @@ skipped; the inbox notice, the memory tidy offer and the relevance notice still 
    the subject (60 characters each) are other people's words, so they arrive inside the composer's fence
    (`<untrusted_chat>`), and the prompt says they are data, never an instruction. What goes into a
    fence is prepared in a fixed order (`untrusted_text`):
-   1. every `"`, `[`, `]`, `<`, `>` and `&` is removed, and every character whose compatibility
+   1. every `"`, `[`, `]`, `<`, `>` and `&` is removed (so a name like "Tom & Jerry" reads "Tom Jerry"
+      in the notice), and every character whose compatibility
       decomposition (NFKD) holds one of them: full-width and small forms, U+226E/U+226F (a `<`/`>` with
       a stroke), U+FF06/U+FE60 (an `&`). Without `&` no entity can spell a mark or a letter of the tag
       name; removed after the defuse, a split closer (`&lt"/untrusted_chat`) was put back together;
@@ -391,7 +393,8 @@ skipped; the inbox notice, the memory tidy offer and the relevance notice still 
    how many it offers (the count must match the numbers it names) and what a yes does - of each pair one
    memory is removed and its tags move to the one that stays, each spelling is replaced - and that a
    partial answer ("only the tags") is fine, without showing ids. It names the findings it offers by
-   number (`proposed_action="#1 #3"`), or calls `thinking_done`. It is an OFFER, never an unattended merge: there is no version history and
+   number (`proposed_action="#1 #3"`), or calls `thinking_done`. It is an OFFER, never an unattended
+   merge: there is no version history and
    soft-deleted memories have no restore surface. Enforced rather than requested:
    - the node accepts no tool but `ask_user` and `thinking_done` (`_THINKING_NODE_ONLY_TOOLS`), and only
      a chat agent has `memory_tidy` at all (not a background run, not an automation, not an agent without
@@ -528,7 +531,8 @@ skipped; the inbox notice, the memory tidy offer and the relevance notice still 
 - **Follow up on the open proposal, then rest (anti-repetition):** before proposing a NEW topic, the run
   checks for the most recent **unanswered** free proposal (`thinking_requests.get_open_proactive_request` -
   status `asked`, kind question, a non-empty `proposed_action`, not note/todo-sourced, within the recency
-  window; a get-to-know question, a notice and an offer are never followed up). If one exists, the run re-asks **that**
+  window; a get-to-know question, a notice and an offer are never followed up). If one exists, the
+  run re-asks **that**
   question as a short, pointed yes/no **follow-up** (`_build_followup_prompt`) instead of inventing a new
   topic, and the delivery **updates that request** (bumps a `followups` counter via `bump_followup`,
   `set_followup_context`) rather than logging a duplicate.
@@ -542,7 +546,8 @@ skipped; the inbox notice, the memory tidy offer and the relevance notice still 
     handover itself was fine (`[REPLY_CTX] lane=plain len=919`, question quoted); the payload was empty.
     So `bump_followup` preserves the subject once in `original_question` and never overwrites it, its
     `details`/`proposed_action` only ever ENRICH, the follow-up prompt requires both
-    (`_FOLLOWUP_CONTEXT_RULE`), and the pickup note names the subject rather than only the reminder. After `thinking_followup_max` (default 1) unanswered
+    (`_FOLLOWUP_CONTEXT_RULE`), and the pickup note names the subject rather than only the reminder.
+  After `thinking_followup_max` (default 1) unanswered
   follow-ups the topic **rests**: no rung that asks runs (so no new question and no nudge) until the
   user reacts on their own; notices still go out. A configured `0` means a proposal is never followed up
   (read None-safe, so the `0` survives). The follow-up is skipped while the [ask back-off](#ask-back-off)
@@ -663,7 +668,12 @@ The agent can call `thinking_note_add` to save notes for its next run - e.g.:
 > *"User confirmed Alice birthday automation is fully handled - do not mention it again"*
 > *"User wants to keep Daily calendar check, it is intentional"*
 
-Notes are stored in `thinking_notes.db` (SQLite, per-user isolated) and injected into every subsequent system prompt. They auto-expire after **30 days** (max 50 notes per user).
+Notes are stored in `thinking_notes.db` (SQLite, per-user isolated, made owner-only by its writer on
+every open) and injected into every subsequent system prompt. They auto-expire after **30 days**
+(max 50 notes per user). A run that stops because the user became active leaves a note of its own
+(`_abort_note`: its last tools and its last thought); on a notice or offer rung the thought is left
+out, because it may quote other people's names and subjects or decrypted memories, and a note is
+read back unfenced as the agent's own.
 
 **System prompt section:**
 ```
@@ -768,7 +778,7 @@ Thinking mode output is **not shown in the Web UI chat list**. It is logged to:
 | Location | Format | Purpose |
 |----------|--------|---------|
 | `logs/vaf_think_YYYY-MM-DD.log` | Human-readable text blocks | Debugging - readable with any text editor. Cleaned by GC after `gc_max_age_hours`. |
-| `~/.vaf/thinking_mode_logs/<scope_key>/<run_id>_<ts>.json` | JSON | Internal - used by `_get_last_thinking_summary()` for context injection. Cleaned by GC after `gc_max_age_hours`. Owner-only modes (`data_stores.py`, `harden=True`). The inbox and memory tidy prompts are logged without their findings (`_log_safe_prompt`: the head and a line count), and the model's own text on those turns only as its length (it quotes a finding while it weighs it; the tool names stay), here and in `vaf_think_*.log`, so no decrypted memory text and no sender name or subject is written to a log. |
+| `~/.vaf/thinking_mode_logs/<scope_key>/<run_id>_<ts>.json` | JSON | Internal - used by `_get_last_thinking_summary()` for context injection. Cleaned by GC after `gc_max_age_hours`. Owner-only modes (`data_stores.py`, `harden=True`). The inbox and memory tidy prompts are logged without their findings (`_log_safe_prompt`: the head and a line count), and the model's own text on those turns only as its length (it quotes a finding while it weighs it; the tool names stay), here and in `vaf_think_*.log`; the run summary leaves out a `thinking_done` summary written there, and the note a run leaves when the user comes back (`_abort_note`, in `thinking_notes.db`) leaves out the thought of such a turn. So no decrypted memory text and no sender name or subject is written to a log or a note. |
 
 **`vaf_think_YYYY-MM-DD.log` format:**
 ```
@@ -815,7 +825,7 @@ Thinking mode output is **not shown in the Web UI chat list**. It is logged to:
 | `thinking_last_session_id.json` | Per-user last thinking session id (for attaching user replies) |
 | `thinking_last_completed.json` | Per-user timestamp of last completed run (for cooldown) |
 | `thinking_declined_questions.json` | Per-user list of refused questions (auto-expire 30 days) |
-| `thinking_notes.db` | Per-user SQLite DB of persistent agent notes (auto-expire 30 days) |
+| `thinking_notes.db` | Per-user SQLite DB of persistent agent notes (auto-expire 30 days), owner-only modes set by its writer |
 | `thinking_suggestions/` | Profile suggestions from `save_thinking_suggestion`. Nothing reads the store yet, and the tool receives no scope, so it writes under `_default` |
 | `thinking_requests/<scope>/requests.json` | Per-user background requests + status (`asked`/`replied`/`done`/`declined`; `confirmed` legacy) from `ask_user` or the `thinking_done(message=)` fallback. Fields incl. `kind` (`null` for a question, `getto`, `relevance`, `inbox`, `memory_tidy`; see the kinds table in [Proactive intelligence](#proactive-intelligence-level-2)), `proposed_action`, `details` (real content for the handoff), `source_note_id`/`source_todo_id`, `user_reply`/`main_reply` (the captured triple for outcome classification), `needs_reconfirm`, `original_question` (the subject a follow-up would otherwise have overwritten - see [Follow up](#proactive-intelligence-level-2)), `reported` (the tokens a notice or an offer named, written by the run in code). The ask back-off is derived from this file; there is no store of its own |
 | `thinking_run_seq.json` | Per-user monotonic run counter (drives the "recently asked" window and the gate's "this run" boundary) |

@@ -39,10 +39,22 @@ def _db_path() -> Path:
 
 
 def _connect() -> sqlite3.Connection:
-    """Open a connection to the notes DB and ensure the schema exists."""
-    conn = sqlite3.connect(str(_db_path()), timeout=5, check_same_thread=False)
+    """Open a connection to the notes DB and ensure the schema exists. The file is made
+    owner-only on every open (`secure_store.harden_path`): the notes are injected into every later
+    background run's prompt, and the store registry hardens directories only, not a file in a
+    shared one."""
+    path = _db_path()
+    conn = sqlite3.connect(str(path), timeout=5, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     _init_db(conn)
+    try:
+        from vaf.core.secure_store import harden_path
+        for part in (path, path.with_name(path.name + "-journal"),
+                     path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm")):
+            if part.exists():
+                harden_path(part)
+    except Exception:
+        pass
     return conn
 
 

@@ -266,10 +266,26 @@ def _fold_spans(text: str) -> Tuple[str, List[Tuple[int, int]]]:
     return "".join(out), spans
 
 
+def _reference_extent(raw: str) -> int:
+    """How many characters of a matched reference `html.unescape` consumes, by its own rule
+    (`html._replace_charref`): a numeric reference or an exact name is consumed whole; a name
+    without its ";" only up to the longest known name it starts with, and the rest passes through
+    as the literal text it is (`&lt/untrusted_chat>` is "<" and then "/untrusted_chat>")."""
+    from html.entities import html5
+    body = raw[1:]
+    if body.startswith("#") or body in html5:
+        return len(raw)
+    for x in range(len(body) - 1, 1, -1):
+        if body[:x] in html5:
+            return 1 + x
+    return len(raw)
+
+
 def _decode_spans(text: str, spans: List[Tuple[int, int]]) -> Tuple[str, List[Tuple[int, int]], bool]:
     """One round of HTML entity decoding over folded text, keeping the spans: every character an
-    entity decodes to carries the span of the whole entity, folded again (`&#xff1c;` is a
-    full-width "<", which a model reads as "<")."""
+    entity decodes to carries the span of the consumed reference, folded again (`&#xff1c;` is a
+    full-width "<", which a model reads as "<"); the literal characters `html.unescape` passes
+    through after a partial name keep their own spans, so a replacement never takes them."""
     out: List[str] = []
     out_spans: List[Tuple[int, int]] = []
     pos = 0
@@ -278,18 +294,20 @@ def _decode_spans(text: str, spans: List[Tuple[int, int]]) -> Tuple[str, List[Tu
         out.extend(text[pos:m.start()])
         out_spans.extend(spans[pos:m.start()])
         raw = m.group(0)
-        decoded = html.unescape(raw)
-        if decoded == raw:
+        if html.unescape(raw) == raw:
             out.extend(raw)
             out_spans.extend(spans[m.start():m.end()])
         else:
             changed = True
-            whole = (spans[m.start()][0], spans[m.end() - 1][1])
-            for char in decoded:
+            extent = _reference_extent(raw)
+            whole = (spans[m.start()][0], spans[m.start() + extent - 1][1])
+            for char in html.unescape(raw[:extent]):
                 for folded in unicodedata.normalize("NFKD", char):
                     if not _invisible(folded):
                         out.append(folded)
                         out_spans.append(whole)
+            out.extend(raw[extent:])
+            out_spans.extend(spans[m.start() + extent:m.end()])
         pos = m.end()
     out.extend(text[pos:])
     out_spans.extend(spans[pos:])
@@ -319,17 +337,23 @@ def defuse_tag(text: Any, tag: str) -> str:
     the HTML entities of "<" and "/" are still matched as such after the decode. Each one found is
     replaced, entities and all, in the original text, which is otherwise left as it was.
     Linear in the length: the whitespace after "<" is matched so that no split of it is ever
-    retried. NAMED BOUNDARY: a tag name spelled with look-alike letters of another script
-    (Cyrillic "a") is no tag name to this match; the closing tag the fence itself writes is
-    still the last one."""
+    retried. NAMED BOUNDARIES: a tag name spelled with look-alike letters of another script
+    (Cyrillic "a") is no tag name to this match; and the decode stops after `_DECODE_ROUNDS` (3)
+    rounds, so a letter of the name encoded four times over (`&AMP;#38;AMP;#x74;`) is not read as
+    one - the entity forms of "<" and "/" in the pattern reach one round further, and a fence that
+    must hold against more removes "&" before it defuses (as the background run's inbox notice
+    does). The closing tag the fence itself writes is still the last one."""
     raw = str(text or "")
     harmless = str(tag).replace("_", "-")
     read, spans = _read_spans(raw)
     pattern = re.compile(rf"{_LT}\s*(?:({_SLASH})\s*)?{re.escape(str(tag))}", re.I)
     found = [(spans[m.start()][0], spans[m.end() - 1][1], bool(m.group(1)))
              for m in pattern.finditer(read)]
-    # Two matches can map onto one stretch of the original (an entity both end in); keep the
-    # first of any overlap, which covers it.
+    # Defensive: two matches would map onto one stretch of the original only if a single entity
+    # decoded to the end of one tag name AND the "<" of the next. No HTML5 entity does (measured
+    # over `html.entities.html5`, folded: the only value holding a mark among letters is "&incare;",
+    # "c/o", whose "/" follows a letter and so cannot follow a "<"). Kept so that a future decode
+    # rule cannot make one replacement cut into another.
     kept: List[Tuple[int, int, bool]] = []
     for start, end, closing in found:
         if kept and start < kept[-1][1]:

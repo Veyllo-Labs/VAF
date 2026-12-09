@@ -204,8 +204,20 @@ def test_a_format_character_in_a_tag_is_never_offered(tag):
     assert tm._tidy_tag_ok(tag) is False
 
 
-def test_an_ordinary_tag_is_offered():
-    assert tm._tidy_tag_ok("project x") is True and tm._tidy_tag_ok("Reise") is True
+@pytest.mark.parametrize("tag", ["a\u115fb", "a\u1160b", "a\u3164b", "a\uffa0b", "a\u2065b",
+                                 "a\ufff0b", "a\U000e0001b", "a\u034fb"])
+def test_an_invisible_character_in_a_tag_is_never_offered(tag):
+    """Security r3: fillers and unassigned default-ignorables hide a difference as a zero-width
+    space does. MUTATION: drop the `_invisible` check -> red."""
+    assert tm._tidy_tag_ok(tag) is False
+
+
+@pytest.mark.parametrize("tag", ["project x", "Reise", "café", "cafe\u0301", "naïve", "हिन्दी",
+                                 "தமிழ்", "Ελληνικά"])
+def test_an_ordinary_tag_is_offered(tag):
+    """Accents (precomposed or as combining marks) and Indic vowel signs stay valid.
+    MUTATION: drop the Mn/Me exception -> the decomposed and Indic tags are refused."""
+    assert tm._tidy_tag_ok(tag) is True
 
 
 def test_a_failing_store_yields_no_findings(store, monkeypatch):

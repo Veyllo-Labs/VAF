@@ -285,16 +285,21 @@ skipped; the inbox notice, the memory tidy offer and the relevance notice still 
    it waits, and for mail the subject. **No message preview is handed over at all** - the rung must not
    quote one, and who waits and why is enough to decide whether it is worth raising. The sender name and
    the subject (60 characters each) are other people's words, so they arrive inside the composer's fence
-   (`<untrusted_chat>`), and the prompt says they are data, never an instruction. What goes into a fence
-   is prepared in a fixed order (`untrusted_text`): every `"`, `[`, `]`, `<` and `>`, in any form a model
-   reads as one (full-width, small forms), is removed FIRST; then the length is bounded; then
-   `composer.neutralize` and `agent_origin.defuse_tag` disarm any remaining tag, entity and full-width
-   forms included; then one line and the cap. Removing the marks after the defuse put a split closer back
-   together (`&lt"/untrusted_chat`); the order is pinned against `agent_origin.folded_text`, the way a
-   model reads it. The model writes ONE update naming every listed conversation and why it waits - the
-   user sees only that message, the list is kept for later reference - or calls `thinking_done` when none
-   is worth raising. Five things
-   are enforced rather than requested:
+   (`<untrusted_chat>`), and the prompt says they are data, never an instruction. What goes into a
+   fence is prepared in a fixed order (`untrusted_text`):
+   1. every `"`, `[`, `]`, `<`, `>` and `&` is removed, and every character whose compatibility
+      decomposition (NFKD) holds one of them: full-width and small forms, U+226E/U+226F (a `<`/`>` with
+      a stroke), U+FF06/U+FE60 (an `&`). Without `&` no entity can spell a mark or a letter of the tag
+      name; removed after the defuse, a split closer (`&lt"/untrusted_chat`) was put back together;
+   2. the length is bounded, so the next step's cost stays local;
+   3. `composer.neutralize` and `agent_origin.defuse_tag` disarm any remaining opener or closer, which
+      the framework matches on the text as a model reads it (folded, every entity decoded);
+   4. one line and the cap.
+
+   The order is pinned against `agent_origin.folded_text`, the way a model reads text, by tests and a
+   seeded fuzz. The model writes ONE update naming every listed conversation and why it waits - the user
+   sees only that message, the list is kept for later reference - or calls `thinking_done` when none is
+   worth raising. Five things are enforced rather than requested:
    - **The node can call nothing else.** On node `inbox` every tool but `ask_user` and `thinking_done`
      is refused (`_THINKING_NODE_ONLY_TOOLS` in `agent.py`, an allow-list, so a tool added later is
      refused too). An instruction planted in a name or a subject has nothing to call; what it can still
@@ -315,8 +320,10 @@ skipped; the inbox notice, the memory tidy offer and the relevance notice still 
      a newer message is a new token. Between two notices lie at least `thinking_inbox_cooldown_hours` (6).
      When the model looks at the rows and sends nothing, their tokens are kept out for **24 hours**
      (`mark_looked_at`, `thinking_looked_at.json`, hashes only, written owner-only), so the same rows do
-     not cost a model call on every run. Not after a turn that failed (`Agent.last_turn`: a backend error,
-     loop protection): that is no considered "no", and the rows come back on the next run.
+     not cost a model call on every run. Only an explicit decision sets that mark: a turn that called
+     `thinking_done` without sending, and did not fail (`Agent.last_turn`: a backend error, a rejected
+     request, loop protection) - a failed turn or one that ended in prose is no considered "no", and the
+     rows come back on the next run.
    - **Independent of the back-off and of memory.** It asks nothing, so it runs while the
      [ask back-off](#ask-back-off) is active, and it reads the message store, not pgvector, so it runs
      while memory is unavailable. Switched by `thinking_inbox_enabled` and `thinking_proactive_enabled`.
@@ -374,16 +381,17 @@ skipped; the inbox notice, the memory tidy offer and the relevance notice still 
    general lane at or above `thinking_memory_dup_similarity` (0.95, `RagPipeline.find_near_duplicates`) and
    up to five tag spellings that should be one (`tag_variant_groups` over `RagPipeline.tag_counts`), as
    many of them as one offer's `memory_tidy` calls fit into the 500 characters of `proposed_action`
-   (`_fit_tidy_findings`); a fold is left out when a tag holds a quote, a bracket, a `;`, a control
-   character, a line or paragraph separator, whitespace other than single inner spaces, or more than 60
-   characters (`_tidy_tag_ok`). The model reads them numbered: each pair with both texts (200 characters each, decrypted for
-   the run's own model only, as the proactive digest is), the similarity, the tags and the proposed keeper
-   (the longer text; on a tie the newer). It checks the pairs (two texts that say different things are
-   left out: on this embedding model a cosine of 0.95 does not tell "likes blue" from "likes green") and
-   writes ONE offer that says how many it offers (the count must match the numbers it names) and what a
-   yes does - of each pair one memory is removed and its tags move to the one that stays, each spelling
-   is replaced - and that a partial answer ("only the tags") is fine, without showing ids; it names the findings it offers by number (`proposed_action="#1 #3"`), or calls
-   `thinking_done`. It is an OFFER, never an unattended merge: there is no version history and
+   (`_fit_tidy_findings`); a fold is left out when a tag holds a quote, a bracket, a `;`, a control or
+   format character (a bidi override, a zero-width space), a line or paragraph separator, whitespace
+   other than single inner spaces, or more than 60 characters (`_tidy_tag_ok`). The model reads them
+   numbered: each pair with both texts (200 characters each, decrypted for the run's own model only, as
+   the proactive digest is), the similarity, the tags and the proposed keeper (the longer text; on a tie
+   the newer). It checks the pairs (two texts that say different things are left out: on this embedding
+   model a cosine of 0.95 does not tell "likes blue" from "likes green") and writes ONE offer that says
+   how many it offers (the count must match the numbers it names) and what a yes does - of each pair one
+   memory is removed and its tags move to the one that stays, each spelling is replaced - and that a
+   partial answer ("only the tags") is fine, without showing ids. It names the findings it offers by
+   number (`proposed_action="#1 #3"`), or calls `thinking_done`. It is an OFFER, never an unattended merge: there is no version history and
    soft-deleted memories have no restore surface. Enforced rather than requested:
    - the node accepts no tool but `ask_user` and `thinking_done` (`_THINKING_NODE_ONLY_TOOLS`), and only
      a chat agent has `memory_tidy` at all (not a background run, not an automation, not an agent without
@@ -392,16 +400,20 @@ skipped; the inbox notice, the memory tidy offer and the relevance notice still 
      finding the model picked by number, joined by `; ` and fitting the field by construction, so no id
      the model wrote is ever carried out; a number that names no finding is ignored, and an offer that
      names no valid number is NOT sent: `ask_user` answers that the findings must be named by number
-     (offering everything instead would include the pairs the model left out as two different facts). The
-     stored `details` hold ids and tokens only, no memory text;
+     (offering everything instead would include the pairs the model left out as two different facts).
+     That retry has no budget of its own: the tool-loop protection of the turn bounds it, a failed turn
+     sets no mark, and a model that never names a number therefore never offers. The stored `details`
+     hold ids and tokens only, no memory text;
    - a yes is an ordinary pickup with that proposal to carry out; the pickup pins `memory_tidy` into that
      turn's tools (`Agent._pickup_tools`), and the proactive-reply mutation gate lets it run only on a
      clear yes;
    - each pair (`<min_id>+<max_id>`) and fold (`retag:<from>><to>`) is offered once: the run writes the
-     tokens of what it offered on the request (`reported`), in code, so a finding that was offered and not
-     accepted (declined, ignored, or left out of a partial yes) is not offered again; what the model looked at and did not
-     offer (left out, or the whole offer declined with `thinking_done`) is kept out for **seven days**
-     (`mark_looked_at`; not after a failed turn). At most one offer per `thinking_memory_tidy_cooldown_hours` (72). After two offers
+     tokens of what it offered on the request (`reported`), in code, so a finding that was offered and
+     not accepted (declined, ignored, or left out of a partial yes) is not offered again; what the model
+     looked at and did not offer (left out of the offer, or the whole offer declined with an explicit
+     `thinking_done`) is kept out for **seven days** (`mark_looked_at`; not after a failed turn, a
+     rejected offer or a turn that ended in prose). At most one offer per
+     `thinking_memory_tidy_cooldown_hours` (72). After two offers
      in a row that were declined **or went unanswered** the rung disables itself: an offer is never
      chased, and one that keeps coming back to somebody who never answers is the nagging this rung must
      not become;
@@ -756,7 +768,7 @@ Thinking mode output is **not shown in the Web UI chat list**. It is logged to:
 | Location | Format | Purpose |
 |----------|--------|---------|
 | `logs/vaf_think_YYYY-MM-DD.log` | Human-readable text blocks | Debugging - readable with any text editor. Cleaned by GC after `gc_max_age_hours`. |
-| `~/.vaf/thinking_mode_logs/<scope_key>/<run_id>_<ts>.json` | JSON | Internal - used by `_get_last_thinking_summary()` for context injection. Cleaned by GC after `gc_max_age_hours`. Owner-only modes (`data_stores.py`, `harden=True`). The inbox and memory tidy prompts are logged without their findings (`_log_safe_prompt`: the head and a line count), here and in `vaf_think_*.log`, so no decrypted memory text and no sender name or subject is written to a log. |
+| `~/.vaf/thinking_mode_logs/<scope_key>/<run_id>_<ts>.json` | JSON | Internal - used by `_get_last_thinking_summary()` for context injection. Cleaned by GC after `gc_max_age_hours`. Owner-only modes (`data_stores.py`, `harden=True`). The inbox and memory tidy prompts are logged without their findings (`_log_safe_prompt`: the head and a line count), and the model's own text on those turns only as its length (it quotes a finding while it weighs it; the tool names stay), here and in `vaf_think_*.log`, so no decrypted memory text and no sender name or subject is written to a log. |
 
 **`vaf_think_YYYY-MM-DD.log` format:**
 ```

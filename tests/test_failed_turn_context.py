@@ -661,17 +661,22 @@ def test_every_engine_failure_exit_goes_through_the_one_closure():
                       "_end_turn_without_answer(err_msg, streamed=bool(stream_callback))",
                       '_end_turn_without_answer("[Error] Server rejected the request',
                       '_end_turn_without_answer("[Error] Server unavailable after retries.',
+                      # a non-size 400 (or any other non-200) of the local server
+                      '_end_turn_without_answer(\n                                f"[Error] The local model server rejected',
                       "_end_turn_without_answer(_sp_msg, streamed=False)",
                       "_end_turn_without_answer(_wc_msg, streamed=False)",
                       "_end_turn_without_answer(_kill_msg, streamed=False)"):
         assert f"return {exit_text}" in src, exit_text
     assert src.count("return _end_turn_without_answer(err_msg, streamed=bool(stream_callback))") == 2
     # The local server's statuses are returned, never streamed.
-    assert src.count('", streamed=False)') == 2
+    assert src.count('", streamed=False)') == 3
     assert src.count("self._turn_failed = True") == 1
     for bare in ("return err_msg", "return _sp_msg", "return _wc_msg", "return _kill_msg",
                  'return "[Error] Server'):
         assert bare not in src, bare
+    # The local server's non-200 exit returned a bare None once, which read as a turn that answered.
+    non_200 = src.split("if response.status_code != 200:", 1)[1][:600]
+    assert "return _end_turn_without_answer(" in non_200 and "\n                            return\n" not in non_200
     for stop in ("_sp_msg", "_wc_msg", "_kill_msg"):
         assert f'"content": {stop}}}' not in src, stop
 

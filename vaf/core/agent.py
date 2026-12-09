@@ -12367,7 +12367,11 @@ class Agent:
                             
                         if response.status_code != 200:
                             UI.error(f"Server returned {response.status_code}: {response.text}")
-                            return
+                            # A failure like every other backend exit: the turn is marked failed
+                            # (`last_turn`), so a host or a background run can tell it from an answer.
+                            return _end_turn_without_answer(
+                                f"[Error] The local model server rejected the request (HTTP "
+                                f"{response.status_code}).", streamed=False)
                         
                         # If successful (200), break retry loop
                         break

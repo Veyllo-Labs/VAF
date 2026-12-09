@@ -198,6 +198,12 @@ def test_an_unsafe_tag_is_never_offered(tag):
     assert tm._tidy_tag_ok(tag) is False
 
 
+@pytest.mark.parametrize("tag", ["a\u202eb", "a\u200bb", "a\u180eb", "\u202ereise", "a\u2060b"])
+def test_a_format_character_in_a_tag_is_never_offered(tag):
+    """Security r2: a bidi override reorders how the call reads. MUTATION: drop "Cf" -> red."""
+    assert tm._tidy_tag_ok(tag) is False
+
+
 def test_an_ordinary_tag_is_offered():
     assert tm._tidy_tag_ok("project x") is True and tm._tidy_tag_ok("Reise") is True
 
@@ -268,7 +274,9 @@ def test_without_a_valid_number_nothing_is_offered(run, action):
 
 
 def test_a_missing_number_is_told_back_to_the_model(monkeypatch, tmp_path):
-    """The rejection asks for the numbers; a valid `#2` stays restricted to finding 2."""
+    """The rejection asks for the numbers, through the real `ask_user`; a valid `#2` stays
+    restricted to finding 2. MUTATION: make the `pick_numbers` branch in ask_user dead -> the model
+    gets the evidence text instead, and this goes red."""
     monkeypatch.setattr(Platform, "vaf_dir", staticmethod(lambda: tmp_path))
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path))
     monkeypatch.setattr(tm, "_main_agent_busy", lambda scope: False)
@@ -284,13 +292,59 @@ def test_a_missing_number_is_told_back_to_the_model(monkeypatch, tmp_path):
     tm.set_dedup_enforce(scope, False)
     tm.set_message_kind(scope, tr.KIND_MEMORY_TIDY)
     tm.set_message_offer(scope, items, select=True)
-    assert tm.deliver_tracked_message(scope, "Soll ich aufraeumen?", proposed_action="2") is None
-    assert tm.take_reject_reason(scope) == "pick_numbers"
+    from types import SimpleNamespace
     from vaf.tools.ask_user import AskUserTool
-    src = __import__("inspect").getsource(AskUserTool)
-    assert '_reason == "pick_numbers"' in src and "proposed_action=\\\"#1 #3\\\"" in src
+    thinker = SimpleNamespace(_run_kind="thinking")
+    said = AskUserTool().run(message="Soll ich aufraeumen?", proposed_action="2",
+                             user_scope_id=scope, _agent=thinker)
+    assert said.startswith("Not sent: name the findings you offer by their numbers"), said
+    assert '"#1 #3"' in said and "count in your message match" in said
+    assert tr.list_requests(scope) == []
+    # The grounded-evidence refusal is a different text: the branch is what tells the model.
+    tm.set_message_offer(scope, None)
+    tm.set_run_evidence(scope, "nothing that the message quotes")
+    other = AskUserTool().run(message="Etwas ganz anderes, frei erfunden.", user_scope_id=scope,
+                              _agent=thinker)
+    assert other.startswith("Not sent:") and other != said and "numbers" not in other
+    tm.set_message_offer(scope, items, select=True)
+    tm.set_run_evidence(scope, "\n".join(i["line"] for i in items))
     req = tm.deliver_tracked_message(scope, "Soll ich eine Schreibweise vereinheitlichen?", proposed_action="#2")
     assert req["proposed_action"] == 'memory_tidy retag from="a2" to="b2"' and req["reported"] == ["t2"]
+
+
+def test_a_rejected_offer_sets_no_mark(run):
+    """The model offered without a valid number and then gave up with thinking_done: the offer
+    was invalid, not a decision that nothing is worth offering, so the findings stay eligible.
+    MUTATION: drop the `rejected` check before `mark_looked_at` -> they are kept out for a week."""
+    ScriptedModel.grounded_asks = False
+    ScriptedModel.tidy_action = "1 3"
+    prompts, _, new = run(memory_enabled=True, thinking_memory_tidy_enabled=True,
+                          thinking_memory_tidy_cooldown_hours=0)
+    assert any(p.startswith(tm._PROMPT_MEMORY_TIDY) for p in prompts)
+    assert [r for r in new if r["kind"] == "memory_tidy"] == []
+    assert tm.looked_at(SCOPE, "memory_tidy", tm.tidy_pair_token(A, B)) is False
+    ScriptedModel.tidy_action = "#1"
+    _, _, new = run(memory_enabled=True, thinking_memory_tidy_enabled=True,
+                    thinking_memory_tidy_cooldown_hours=0)
+    assert [r["reported"] for r in new if r["kind"] == "memory_tidy"] == [[tm.tidy_pair_token(A, B)]]
+
+
+def test_a_turn_that_ends_in_prose_sets_no_mark(run, monkeypatch):
+    """Only an explicit thinking_done is a decision. MUTATION: drop the thinking_done check ->
+    a turn that wrote prose keeps the findings out for a week."""
+    ScriptedModel.grounded_asks = False
+    ScriptedModel.tidy_action = None
+    real_step = ScriptedModel.chat_step
+
+    def prose_on_tidy(self, prompt, **kw):
+        if prompt.startswith(tm._PROMPT_MEMORY_TIDY):
+            self.prompts.append(prompt)
+            self.history.append({"role": "assistant", "content": "Ich denke noch nach."})
+            return
+        return real_step(self, prompt, **kw)
+    monkeypatch.setattr(ScriptedModel, "chat_step", prose_on_tidy)
+    run(memory_enabled=True, thinking_memory_tidy_enabled=True)
+    assert tm.looked_at(SCOPE, "memory_tidy", tm.tidy_pair_token(A, B)) is False
 
 
 def test_a_declined_finding_is_not_looked_at_again_for_a_week(run):

@@ -16,7 +16,6 @@ The oracle: `folded_text`, applied once and applied twice (a model that decodes 
 just decoded), must find no opener or closer of the tag in the defused text."""
 import random
 import re
-import time
 
 import pytest
 
@@ -112,11 +111,16 @@ def test_fuzz_defuse_tag_under_the_folded_oracle():
 
 
 def test_the_cost_stays_linear():
-    """The whitespace after "<" is matched so that no split of it is retried: a run of spaces
-    after each "<" costs its length once. Measured: 0.08 s at 50k and 0.6 s at 400k characters.
-    A generous bound, so a slow runner does not fail it, but a quadratic return would."""
-    for text in (("< " + " " * 100 + "/" + " " * 100) * 250,
-                 "<" + " " * 30000 + "x"):          # one long run: quadratic would take minutes
-        t0 = time.perf_counter()
-        defuse_tag(text, TAG)
-        assert time.perf_counter() - t0 < 3.0
+    """The whitespace after "<" is matched so that no split of it is retried: a whitespace
+    character can never start the optional slash group, so a run costs its length once. The old
+    shape, two adjacent whitespace runs around an optional slash, backtracked quadratically
+    (measured: 1.96 s at 20k characters; now 0.08 s at 50k and 0.6 s at 400k). Pinned as the
+    pattern's shape, not by a clock. MUTATION: put the old pattern back -> red."""
+    import inspect
+    from vaf.core import agent_origin
+    src = inspect.getsource(agent_origin.defuse_tag)
+    assert "\\s*(?:({_SLASH})\\s*)?" in src
+    assert "\\s*({_SLASH}?)\\s*" not in src
+    # and it still finds what the old shape found
+    assert defuse_tag("&lt;  /   untrusted_chat", TAG) == "</untrusted-chat"
+    assert defuse_tag("<   untrusted_chat", TAG) == "<untrusted-chat"

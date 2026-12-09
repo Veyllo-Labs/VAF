@@ -447,10 +447,14 @@ def test_the_request_store_and_the_run_logs_are_hardened():
 
 # ── one rule for "present": the SQL and the Python refusal agree ─────────────────────────
 
-@pytest.mark.parametrize("meta", [{"origin": "  "}, {"doc_tag": " "}, {"origin": "\t"}])
+@pytest.mark.parametrize("meta", [{"origin": "  "}, {"doc_tag": " "}, {"origin": "\t"},
+                                  {"origin": False}, {"origin": 0}, {"origin": []}, {"origin": {}},
+                                  {"doc_tag": False}, {"doc_tag": 0}, {"doc_tag": []}, {"doc_tag": {}}])
 def test_a_whitespace_only_marker_refuses_like_the_sql_excludes(meta):
     """`_tidy_rows` counts a value as present unless it is missing or exactly empty; the merge
-    refusal must say the same. MUTATION: `.strip()` the value in `tidy_refusal` -> it passes."""
+    refusal must say the same: present unless `None` or `""`, so `false`, `0`, `[]` and `{}` are
+    present too (their `->>` text is not ''). MUTATION: `.strip()` the value, or read it with
+    `or ""`, in `tidy_refusal` -> it passes."""
     from vaf.memory.rag import RagPipeline
     assert RagPipeline.tidy_refusal(meta) is not None
     assert RagPipeline.tidy_refusal({"origin": "", "doc_tag": ""}) is None

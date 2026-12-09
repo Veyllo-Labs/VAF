@@ -1184,28 +1184,48 @@ def _get_last_thinking_summary(user_scope_id: Optional[str], max_chars: int = 20
         return ""
 
 
+def _rung_prompt_head(content: Any) -> Optional[str]:
+    """The notice or offer rung prompt `content` holds, or None. Found anywhere in the message,
+    not only at its start: a prefix added in front must not hide it from the log filter."""
+    if not isinstance(content, str):
+        return None
+    for head in (_PROMPT_MEMORY_TIDY, _PROMPT_INBOX):
+        if content.find(head) >= 0:
+            return head
+    return None
+
+
 def _log_safe_prompt(content: Any) -> Any:
     """A rung prompt as the run log keeps it: the inbox and memory tidy prompts without their
     findings. Those hold decrypted memory texts and other people's names and subjects, and the run
     log is a plain JSON file and a text log; the request store already keeps what was offered."""
-    if not isinstance(content, str):
+    head = _rung_prompt_head(content)
+    if head is None:
         return content
-    for head, marker in ((_PROMPT_MEMORY_TIDY, "FINDINGS:"), (_PROMPT_INBOX, "WAITING CONVERSATIONS:")):
-        if content.startswith(head):
-            n = len([ln for ln in content[len(head):].splitlines() if ln.strip()])
-            return f"{head.rstrip()} ({n} finding line(s), not logged)"
-    return content
+    at = content.find(head)
+    n = len([ln for ln in content[at + len(head):].splitlines() if ln.strip()])
+    return f"{content[:at]}{head.rstrip()} ({n} finding line(s), not logged)"
 
 
 def _build_run_log_messages(agent_history: List[Dict[str, Any]], max_content_len: int = 4000) -> List[Dict[str, Any]]:
     """Build messages list for run log / session: role, content (truncated), tool_calls (names).
-    A notice or offer rung's findings are left out (`_log_safe_prompt`)."""
+
+    On a notice or offer rung nothing that may quote a finding is logged: the prompt keeps its
+    head and a line count (`_log_safe_prompt`), and the model's own text on that turn is replaced
+    by its length, since comparing a duplicate pair is exactly where it quotes a memory. The tool
+    names and the tool results stay."""
     messages = []
+    on_rung = False
     for msg in agent_history:
         if not isinstance(msg, dict):
             continue
         role = msg.get("role", "")
-        content = _log_safe_prompt(msg.get("content")) if role == "user" else msg.get("content")
+        content = msg.get("content")
+        if role == "user":
+            on_rung = _rung_prompt_head(content) is not None
+            content = _log_safe_prompt(content)
+        elif role == "assistant" and on_rung and isinstance(content, str) and content.strip():
+            content = f"(the model's text on a notice or offer rung, not logged: {len(content)} chars)"
         if isinstance(content, str) and len(content) > max_content_len:
             content = content[:max_content_len] + "\n... [truncated]"
         entry = {"role": role, "content": content}
@@ -1524,6 +1544,9 @@ def deliver_tracked_message(
                 # the model was told to leave out as two different facts, with no undo behind a yes.
                 logger.info("Thinking: tidy offer without a valid finding number - not sent")
                 set_reject_reason(user_scope_id, "pick_numbers")
+                # Kept apart from the reason (which ask_user consumes): a rung turn that ends after
+                # a rejected offer is no decision that nothing is worth offering.
+                _offer["rejected"] = True
                 return None
             _passed_over = [it["token"] for i, it in enumerate(chosen, 1) if i not in picked]
             chosen = [chosen[i - 1] for i in picked]
@@ -2983,13 +3006,14 @@ def _tidy_tag_ok(tag: str) -> bool:
     end the quoted value or the note around it. The user's own data, but written into the call
     the main agent carries out, so it is checked rather than trusted. Refused: a quote, a bracket,
     an angle bracket or a `;`; any control character, line or paragraph separator (Unicode Cc, Zl,
-    Zp: U+2028 and U+0085 break a line as surely as a newline); and any whitespace that is not
-    single inner spaces."""
+    Zp: U+2028 and U+0085 break a line as surely as a newline); any format character (Cf: a bidi
+    override such as U+202E reorders how the call reads, a zero-width space hides a difference);
+    and any whitespace that is not single inner spaces."""
     import unicodedata
     t = str(tag or "")
     if not (0 < len(t) <= _TIDY_TAG_CAP) or set(t) & _TIDY_TAG_UNSAFE:
         return False
-    if any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in t):
+    if any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") for c in t):
         return False
     return t == " ".join(t.split())
 
@@ -3051,21 +3075,26 @@ def _one_line(text: Any, cap: int) -> str:
     return " ".join(str(text or "").split())[:cap]
 
 
-_UNTRUSTED_MARKS = frozenset('"[]<>')
+_UNTRUSTED_MARKS = frozenset('"[]<>&')
 
 
 def _strip_marks(text: str) -> str:
-    """Drop every `"`, `[`, `]`, `<` and `>`, and every character that is one of them by
-    compatibility (full-width, small forms: NFKC), as a model would read it."""
+    """Drop every `"`, `[`, `]`, `<`, `>` and `&`, and every character whose compatibility
+    decomposition (NFKD) holds one of them, as a model reads it: full-width and small forms,
+    "\u226e"/"\u226f" (a "<"/">" with a combining stroke), "\uff06"/"\ufe60" (an "&"). The `&`
+    goes because an entity can spell any character, the letters of a tag name included
+    (`untrusted&#95;chat`), and no name or subject needs one to be read."""
     import unicodedata
     return "".join(c for c in text
-                   if c not in _UNTRUSTED_MARKS and unicodedata.normalize("NFKC", c) not in _UNTRUSTED_MARKS)
+                   if c not in _UNTRUSTED_MARKS
+                   and not (set(unicodedata.normalize("NFKD", c)) & _UNTRUSTED_MARKS))
 
 
 def untrusted_text(text: Any, cap: int) -> str:
     """Somebody else's words, made unable to close a fence or a note around them.
 
-    The order is the point. The marks go FIRST: removed after the defuse, a split closer
+    The order is the point. The marks go FIRST (`_strip_marks`, `&` included): removed after the
+    defuse, a split closer
     (`&lt"/untrusted_chat`, `＜"/untrusted_chat`, `untrusted"_chat`, `&#6"0;`, `&so"l;`) slipped
     past it and was put back together by the removal. Then a length bound, so the defuse's
     backtracking over runs of whitespace stays local; then the composer's convention (`composer.neutralize`) and
@@ -3324,13 +3353,18 @@ def _get_turn_prompt(turn: int, ledger_clear: bool = True) -> str:
 
 
 def _extract_run_summary(agent_history: List[Dict[str, Any]]) -> str:
-    """Extract a concise summary of what the thinking run actually did."""
+    """Extract a concise summary of what the thinking run actually did. A thinking_done summary
+    written on a notice or offer rung is not copied: like the model's text there, it may quote a
+    finding (`_build_run_log_messages`), and the run summary is stored and shown."""
     summary_parts = []
     tools_used = []
     final_conclusion = ""
+    on_rung = False
     
     for msg in agent_history:
         if not isinstance(msg, dict): continue
+        if msg.get("role") == "user":
+            on_rung = _rung_prompt_head(msg.get("content")) is not None
         if msg.get("role") == "assistant":
             # Track tool calls
             for tc in msg.get("tool_calls") or []:
@@ -3348,6 +3382,8 @@ def _extract_run_summary(agent_history: List[Dict[str, Any]]) -> str:
                         except Exception: pass
                     elif isinstance(args, dict):
                         final_conclusion = args.get("summary") or ""
+                    if on_rung and final_conclusion:
+                        final_conclusion = "nothing sent on a notice or offer rung"
 
     if tools_used:
         unique_tools = list(dict.fromkeys(tools_used))
@@ -4079,11 +4115,14 @@ def _thinking_pass(
                 if run_has_open_request(user_scope_id):
                     logger.info("Thinking: a question was raised this run — ending to wait for the user's reply")
                     break
-                if _rung_items and not _turn_failed(agent):
-                    # The model looked at these findings and sent nothing: keep them out of the
-                    # next runs for a while instead of paying a model call for them every run. Not
-                    # after a failed turn: a backend error or a stopped loop is no considered "no",
-                    # and the findings come back on the next run.
+                if (_rung_items and not _turn_failed(agent)
+                        and not (get_message_offer(user_scope_id) or {}).get("rejected")
+                        and _history_has_thinking_done((getattr(agent, "history", []) or [])[_turn_hist_start:])):
+                    # The model looked at these findings and decided, with thinking_done, that
+                    # nothing is worth sending: keep them out of the next runs for a while instead
+                    # of paying a model call for them every run. Only that explicit decision counts:
+                    # not a failed turn (a backend error or a stopped loop), not a turn whose offer
+                    # was rejected (no valid finding number), not a turn that ended in prose.
                     mark_looked_at(user_scope_id, _treq_kinds.KIND_INBOX if _node == "inbox"
                                    else _treq_kinds.KIND_MEMORY_TIDY, [i["token"] for i in _rung_items])
 

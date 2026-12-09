@@ -17,8 +17,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   for a day (longer after repeated no's), asks a get-to-know question at most once a day and
   follows a proposal up only once. Instead it tells you which chats and mails have been
   waiting for an answer for a while, and offers to merge duplicate memories and unify tag
-  spellings (new `memory_tidy` tool). Both can be switched off in `config.json` with
-  `thinking_inbox_enabled` and `thinking_memory_tidy_enabled`.
+  spellings; it asks you first and changes nothing without your yes (new `memory_tidy`
+  tool). Both can be switched off in `config.json` with `thinking_inbox_enabled` and
+  `thinking_memory_tidy_enabled`.
 
 ### Fixed
 

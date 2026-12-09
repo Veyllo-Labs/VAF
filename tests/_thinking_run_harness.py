@@ -53,6 +53,10 @@ class ScriptedModel:
         failed = bool(rung and ScriptedModel.rung_turn_fails)
         self.last_turn = SimpleNamespace(failed=failed, failure="backend error" if failed else "")
         if failed:
+            # The worst case: the model's thinking_done is in the history, then a later round failed.
+            self.history.append({"role": "assistant", "content": "",
+                                 "tool_calls": [{"id": "t", "function": {"name": "thinking_done",
+                                                                         "arguments": "{}"}}]})
             return
         self.dedup_seen.append((prompt[:40], tm.get_dedup_enforce(scope)))
         sent = False

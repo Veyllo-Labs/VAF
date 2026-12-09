@@ -359,9 +359,15 @@ def defuse_tag(text: Any, tag: str) -> str:
         if kept and start < kept[-1][1]:
             continue
         kept.append((start, end, closing))
-    for start, end, closing in reversed(kept):
-        raw = raw[:start] + f"<{'/' if closing else ''}{harmless}" + raw[end:]
-    return raw
+    # One pass and one join: rebuilding the string per find is quadratic in the number of finds.
+    pieces: List[str] = []
+    pos = 0
+    for start, end, closing in kept:
+        pieces.append(raw[pos:start])
+        pieces.append(f"<{'/' if closing else ''}{harmless}")
+        pos = end
+    pieces.append(raw[pos:])
+    return "".join(pieces)
 
 
 def folded_text(text: Any) -> str:

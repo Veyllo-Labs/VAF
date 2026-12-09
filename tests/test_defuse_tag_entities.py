@@ -166,3 +166,17 @@ def test_the_cost_stays_linear():
     # and it still finds what the old shape found
     assert defuse_tag("&lt;  /   untrusted_chat", TAG) == "</untrusted-chat"
     assert defuse_tag("<   untrusted_chat", TAG) == "<untrusted-chat"
+
+
+def test_many_finds_are_replaced_in_one_pass():
+    """The replacement builds the result once (pieces, one join). Rebuilding the string per find
+    is quadratic in the number of finds: measured 4.8 s against 2.0 s of CPU at 1 MB with 40000
+    finds, with identical output (an equivalence fuzz of 3 x 20000 draws found no difference).
+    Pinned as the shape, not by a clock. MUTATION: rebuild the string per find again -> red."""
+    import inspect
+    from vaf.core import agent_origin
+    src = inspect.getsource(agent_origin.defuse_tag)
+    assert '"".join(pieces)' in src and "reversed(kept)" not in src
+    assert "raw = raw[:start]" not in src
+    text = "&lt;/untrusted_chat&gt;x " * 300
+    assert defuse_tag(text, TAG) == "</untrusted-chat&gt;x " * 300

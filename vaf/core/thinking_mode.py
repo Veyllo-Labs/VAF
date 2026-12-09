@@ -1207,6 +1207,20 @@ def _log_safe_prompt(content: Any) -> Any:
     return f"{content[:at]}{head.rstrip()} ({n} finding line(s), not logged)"
 
 
+def _rung_flags(history: List[Dict[str, Any]]) -> List[bool]:
+    """Per message of `history`: does it belong to a notice or offer rung turn? Decided at each
+    user message (the turn's prompt, `_rung_prompt_head`) and kept for every message up to the
+    next one. The one rule the run log, the run summary and the abort note read: a message is
+    judged by its OWN turn's prompt, never by whichever prompt happens to be the newest."""
+    flags: List[bool] = []
+    on_rung = False
+    for msg in history or []:
+        if isinstance(msg, dict) and msg.get("role") == "user":
+            on_rung = _rung_prompt_head(msg.get("content")) is not None
+        flags.append(on_rung)
+    return flags
+
+
 def _build_run_log_messages(agent_history: List[Dict[str, Any]], max_content_len: int = 4000) -> List[Dict[str, Any]]:
     """Build messages list for run log / session: role, content (truncated), tool_calls (names).
 
@@ -1215,14 +1229,12 @@ def _build_run_log_messages(agent_history: List[Dict[str, Any]], max_content_len
     by its length, since comparing a duplicate pair is exactly where it quotes a memory. The tool
     names and the tool results stay."""
     messages = []
-    on_rung = False
-    for msg in agent_history:
+    for msg, on_rung in zip(agent_history, _rung_flags(agent_history)):
         if not isinstance(msg, dict):
             continue
         role = msg.get("role", "")
         content = msg.get("content")
         if role == "user":
-            on_rung = _rung_prompt_head(content) is not None
             content = _log_safe_prompt(content)
         elif role == "assistant" and on_rung and isinstance(content, str) and content.strip():
             content = f"(the model's text on a notice or offer rung, not logged: {len(content)} chars)"
@@ -3372,26 +3384,28 @@ def _abort_note(run_id: str, turn: int, run_history: List[Dict[str, Any]]) -> st
     last thought, which the next runs read back in their system prompt for 30 days. On a notice or
     offer rung the thought is left out: the model there weighs other people's names and subjects
     and decrypted memory texts, and a note is no fence (the run log and the run summary leave it
-    out for the same reason). The tool names stay."""
-    last_turns = run_history[-4:] if len(run_history) >= 4 else run_history
-    last_user = next((m for m in reversed(run_history)
-                      if isinstance(m, dict) and m.get("role") == "user"), None)
-    on_rung = _rung_prompt_head((last_user or {}).get("content")) is not None
+    out for the same reason). The tool names stay. Each message is judged by its own turn's prompt
+    (`_rung_flags`), so rung text stays out even when a later turn of the run (a tool-only step, a
+    failed one) committed no text of its own."""
+    flags = _rung_flags(run_history)
+    start = max(0, len(run_history) - 4)
     tools_called: List[str] = []
     last_msg = ""
-    for m in last_turns:
+    for m, on_rung in zip(run_history[start:], flags[start:]):
         if not isinstance(m, dict) or m.get("role") != "assistant":
             continue
         for tc in m.get("tool_calls") or []:
             name = (tc.get("function") or {}).get("name") or tc.get("name") or "?"
             if name not in ("thinking_done", "thinking_note_add"):
                 tools_called.append(name)
+        if on_rung:
+            continue
         if m.get("content") and m["content"].strip() not in HISTORY_PLACEHOLDERS:
             last_msg = m["content"].strip()[:100]
     summary = f"Run {run_id} unterbrochen (Turn {turn + 1})."
     if tools_called:
         summary += f" Letzte Tools: {', '.join(list(dict.fromkeys(tools_called))[:3])}."
-    if last_msg and not on_rung:
+    if last_msg:
         summary += f" Letzter Gedanke: \"{last_msg}...\""
     return summary
 
@@ -3404,12 +3418,9 @@ def _extract_run_summary(agent_history: List[Dict[str, Any]]) -> str:
     summary_parts = []
     tools_used = []
     final_conclusion = ""
-    on_rung = False
     
-    for msg in agent_history:
+    for msg, on_rung in zip(agent_history, _rung_flags(agent_history)):
         if not isinstance(msg, dict): continue
-        if msg.get("role") == "user":
-            on_rung = _rung_prompt_head(msg.get("content")) is not None
         if msg.get("role") == "assistant":
             # Track tool calls
             for tc in msg.get("tool_calls") or []:

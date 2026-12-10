@@ -24,7 +24,7 @@ from vaf.core.config import Config
 from vaf.core.security_events import log_security_event
 from vaf.api.user_routes import caller_is_admin, request_account
 from vaf.core.messaging_connections import channel_enabled_for_scope, whatsapp_inbound_to_agent, whatsapp_session_id
-from vaf.core.path_jail import describe_error
+from vaf import describe_error
 from vaf.api.whatsapp_bridge import _scope_key
 
 logger = logging.getLogger("vaf.api.whatsapp")
@@ -1072,8 +1072,8 @@ def _on_link_account_revoked(user_scope_id: str) -> None:
 
 
 def register_revocation_listener() -> None:
-    from vaf.core import revocation
-    revocation.add_revocation_listener(_on_link_account_revoked)
+    from vaf import add_revocation_listener
+    add_revocation_listener(_on_link_account_revoked)
 
 
 register_revocation_listener()

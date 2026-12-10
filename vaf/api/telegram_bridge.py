@@ -415,7 +415,7 @@ async def _transcribe_voice(bot_token: str, file_id: str,
     fair_queue.QueueBusy when the speech queue turned the note away, so the sender hears
     "busy" and not "could not understand"; `user_scope_id` is the person it waits for.
     """
-    from vaf.core.fair_queue import QueueBusy
+    from vaf import QueueBusy
     try:
         # 1. Get file path from Telegram
         # to_thread: requests is blocking, and this coroutine runs on the bridge's own
@@ -483,7 +483,7 @@ async def _voice_note_text(message: Any, bot_token: str, file_id: str,
     """A voice note's (text, language), or (None, None) after telling the sender why not:
     the recognizer was busy for too long (the vocabulary line, in their language), or the
     note could not be understood."""
-    from vaf.core.fair_queue import QueueBusy
+    from vaf import QueueBusy
     try:
         text, language = await _transcribe_voice(bot_token, file_id, user_scope_id)
     except QueueBusy as busy:

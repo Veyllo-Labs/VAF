@@ -52,7 +52,7 @@ from vaf.auth.crypto import (
     get_totp_uri,
 )
 from vaf.core.config import Config, get_local_admin_scope_id, get_local_admin_username
-from vaf.core.path_jail import describe_error
+from vaf import describe_error
 
 logger = logging.getLogger(__name__)
 

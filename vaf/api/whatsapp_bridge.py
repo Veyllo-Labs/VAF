@@ -81,7 +81,7 @@ from vaf.core.messaging_connections import front_office_open
 from vaf.core.messaging_connections import (
     channel_enabled_for_scope, save_whatsapp_chat_jid, whatsapp_session_id,
 )
-from vaf.core.path_jail import describe_error
+from vaf import describe_error
 from vaf.core.platform import Platform
 from vaf.core.task_queue import TaskQueue
 from vaf.core.whatsapp_auth import get_linked_phone, get_whatsapp_auth_dir, linked_usernames
@@ -969,7 +969,7 @@ def _synthesize_voice_for_reply(text: str, lang: str,
     """Synthesize TTS to temp file. Returns path or None (also when the TTS queue is busy:
     the reply then goes out as text; with `busy_raises` that case raises
     fair_queue.QueueBusy instead). `user_scope_id` is the person it waits for."""
-    from vaf.core.fair_queue import QueueBusy
+    from vaf import QueueBusy
     try:
         import tempfile
         from vaf.core import speech_client
@@ -1003,7 +1003,7 @@ def _transcribe_voice_file(voice_path: str,
     STT queue turned away is (None, None) too, logged as busy: the caller's media marker
     reaches the agent, which answers it. `user_scope_id` is the person it waits for.
     """
-    from vaf.core.fair_queue import QueueBusy
+    from vaf import QueueBusy
     try:
         path_obj = Path(voice_path)
         if not path_obj.is_file():
@@ -1606,7 +1606,7 @@ def _enqueue_reply(username: str, chat_jid: str, text: str, voice_path: Optional
         with _voice_reply_lock:
             lang = _voice_reply_pending.pop(f"{username}|{chat_jid}", None)
         if lang:
-            from vaf.core.fair_queue import QueueBusy
+            from vaf import QueueBusy
             try:
                 voice_path = _synthesize_voice_for_reply(text, lang, user_scope_id,
                                                          busy_raises=True)
@@ -3448,8 +3448,8 @@ def _on_account_revoked(user_scope_id: str) -> None:
 
 
 def register_revocation_listener() -> None:
-    from vaf.core import revocation
-    revocation.add_revocation_listener(_on_account_revoked)
+    from vaf import add_revocation_listener
+    add_revocation_listener(_on_account_revoked)
 
 
 def _forget_cached(names, user_scope_id: Any, *, keep_unowned: bool = False) -> None:

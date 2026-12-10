@@ -49,7 +49,7 @@ from vaf.core.update_check import (
     read_update_result,
     spawn_update_process,
 )
-from vaf.core.path_jail import describe_error
+from vaf import describe_error
 
 router = APIRouter(prefix="/api/system", tags=["system"])
 

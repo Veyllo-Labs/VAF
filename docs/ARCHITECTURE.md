@@ -173,16 +173,13 @@ The authoritative list is `vaf.__all__` plus that page; this one is a summary.
 
 - everything else under `vaf.core.*` (including `chat_step` internals,
   `_clean_reasoning`, context/compaction internals, sub-agent IPC, web server).
-  The names above that live in `vaf.core` but are re-exported on the façade
-  (`CoreAgent`, `ToolCaller`, `ToolRequest`, `VoiceTurnEngine`, `TurnOutcome`,
-  `extract_pdf_markdown`, `read_workbook`, `WorkbookModel`, `open_workbook`,
-  `OfficeFileUnreadable`, `set_account_allowlist_resolver`,
-  `account_allows_tool`, `contained_path`, `safe_entry_name`,
-  `PathEscape`, `is_remote_path`, `is_overlong_path`, `describe_error`, `is_error_reply`,
-  `TurnStatus`, `stored_turn_copy`,
-  `returned_turn_copy`, `model_text`, `terminal_text`, `own_links_as_labels`,
-  `strip_think_blocks`) are the deliberate
-  exceptions - import them from `vaf`, not from `vaf.core`.
+  Every name `vaf.__all__` re-exports from `vaf.core` (for example `CoreAgent`,
+  `ToolCaller`, `VoiceTurnEngine`, `read_workbook`, `contained_path`, `Room`,
+  `describe_error`, `terminal_text`) is a deliberate exception - import it from `vaf`,
+  not from `vaf.core`. VAF's own product layer (the web server, `vaf/api`, `vaf/cli`,
+  `vaf/main.py`, the tray and the examples) follows this rule;
+  `tests/test_facade_import_ratchet.py` fails when it reaches a public name through its
+  internal module.
 - private methods and attributes (leading underscore)
 
 **What "stable" means during the alpha.** VAF is currently a `0.1.0aN`

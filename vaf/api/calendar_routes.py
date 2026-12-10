@@ -26,7 +26,7 @@ from vaf.core.config import get_local_admin_scope_id
 
 # Use the same account-config SSOT as mail so calendar status sees the same accounts as Email
 from vaf.core.email_accounts import get_email_config as _get_email_config
-from vaf.core.path_jail import describe_error
+from vaf import describe_error
 
 logger = logging.getLogger("vaf.api.calendar")
 

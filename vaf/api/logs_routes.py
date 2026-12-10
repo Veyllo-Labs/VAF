@@ -19,7 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from vaf.api.user_routes import require_admin
 from vaf.core.log_helper import LEGACY_CHAIN_SEED, TIMELINE_CHAIN_SEED, get_app_log_dir
-from vaf.core.path_jail import describe_error
+from vaf import describe_error
 
 router = APIRouter(prefix="/api/logs", tags=["logs"])
 

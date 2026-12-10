@@ -157,7 +157,7 @@ def about_facts() -> dict:
         # it is. (The old inline line asked importlib.util without importing
         # it - a latent AttributeError this extraction removes.)
         try:
-            from vaf.version import __version__ as version
+            from vaf import __version__ as version
         except Exception:
             version = "dev"
     terms_url = "https://github.com/Veyllo-Labs/VAF/blob/main/LICENSING.md"

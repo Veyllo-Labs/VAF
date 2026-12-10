@@ -75,7 +75,7 @@ def test_the_command_and_the_agent_hand_out_the_same_thing():
     # that swept the whole file would have to be loosened the first time it fired.
     body = source.split("\ndef invite(")[1].split("\n@app.command()")[0]
 
-    assert "from vaf.core.a2a.invite import invitation" in body
+    assert "from vaf import room_invitation as invitation" in body
     for gone in ("get_local_network_ip", "ca_fingerprint", "join_remote", "wss://"):
         assert gone not in body, f"the CLI is building the invitation by hand again: {gone}"
 

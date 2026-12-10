@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from vaf.auth.user_workspace import get_user_workspace
 from vaf.auth.database import get_auth_db
 from vaf.core.config import Config, get_local_admin_username
-from vaf.core.path_jail import describe_error
+from vaf import describe_error
 
 logger = logging.getLogger(__name__)
 

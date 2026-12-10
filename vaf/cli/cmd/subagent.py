@@ -32,7 +32,7 @@ app = typer.Typer()
 # The child owns its terminal window: closes on success, holds on failure or with
 # --no-auto-close. Single implementation, shared with the workflow runner.
 from vaf.cli.autoclose import AUTO_CLOSE_DELAY, finish_terminal  # noqa: F401
-from vaf.core.terminal_text import terminal_text
+from vaf import terminal_text
 
 
 def _safe_print(*args, **kwargs):

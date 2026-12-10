@@ -16,7 +16,7 @@ from typing import Any, Dict, List
 from fastapi import APIRouter, HTTPException, Request
 
 from vaf.api.contact_routes import get_current_vaf_user
-from vaf.core.path_jail import describe_error
+from vaf import describe_error
 
 router = APIRouter(prefix="/api/sandbox", tags=["sandbox"])
 
@@ -45,7 +45,8 @@ def _row(env, *, with_owner: bool) -> Dict[str, Any]:
 
 
 def _overview(scope, everyone: bool) -> Dict[str, Any]:
-    from vaf.core.environments import EnvironmentRefused, get_environment_manager
+    from vaf.core.environments import EnvironmentRefused
+    from vaf import get_environment_manager
     from vaf.core.service_stack import is_docker_daemon_running
     if not is_docker_daemon_running():
         return {"available": False, "reason": "docker_unavailable", "environments": [],
@@ -77,8 +78,8 @@ async def sandbox_overview(request: Request, all: int = 0) -> Dict[str, Any]:
 
 
 async def _act(request: Request, env_id: str, action: str, all: int) -> Dict[str, Any]:
-    from vaf.core.environments import (EnvironmentRefused, EnvironmentsUnlisted,
-                                       get_environment_manager)
+    from vaf.core.environments import EnvironmentRefused, EnvironmentsUnlisted
+    from vaf import get_environment_manager
     user, is_admin = _caller(request)
     if all and not is_admin:
         raise HTTPException(status_code=403, detail="admin only")

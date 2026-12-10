@@ -1324,7 +1324,7 @@ def quit_app(icon=None, item=None):
             # budget, and the os._exit below would cut them off.
             def _stop_environments():
                 try:
-                    from vaf.core.environments import get_environment_manager
+                    from vaf import get_environment_manager
                     get_environment_manager().stop_all_at_quit()
                 except Exception as e:
                     print(f"Error stopping sandbox environments: {e}")

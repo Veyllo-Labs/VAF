@@ -18,7 +18,7 @@ from typing import Optional
 import typer
 
 from vaf.cli.ui import UI
-from vaf.core.terminal_text import terminal_text
+from vaf import terminal_text
 
 app = typer.Typer(help="Your sandbox environments: containers to run, install and test code in.")
 
@@ -34,7 +34,7 @@ def _scope():
 
 
 def _manager():
-    from vaf.core.environments import get_environment_manager
+    from vaf import get_environment_manager
     return get_environment_manager()
 
 

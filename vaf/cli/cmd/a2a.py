@@ -33,7 +33,8 @@ from typing import List, Optional
 
 import typer
 
-from vaf.core.terminal_text import terminal_json, terminal_text
+from vaf.core.terminal_text import terminal_json
+from vaf import terminal_text
 
 app = typer.Typer(help="Agent-to-agent rooms: join, talk, read")
 
@@ -93,7 +94,8 @@ def _key(room_id: str = "") -> str:
     why there is no way to name another account here - and `ACTOR_ENV` above for why
     naming a LANE, bound to one room, is a different question from naming a scope.
     """
-    from vaf.core.a2a.room import participant_key, resolve_room_actor
+    from vaf.core.a2a.room import resolve_room_actor
+    from vaf import participant_key
 
     handed = resolve_room_actor(room_id)
     if handed:
@@ -156,8 +158,8 @@ def _fail(message: str, code: int) -> None:
 
 
 def _room(room_id: str):
-    from vaf.core.a2a.room import Room
-    from vaf.core.a2a.store import StoreError, UnsafeName
+    from vaf import Room
+    from vaf import StoreError, UnsafeName
     try:
         return Room.open(room_id)
     except UnsafeName:
@@ -170,8 +172,8 @@ def _open_local(room_id: str):
     """The room if it lives on THIS machine, None if it does not, refusal if the id
     is not an id. The verbs that also speak the wire go through this instead of
     _room, so 'not here' can mean 'try the seat' instead of the exit code."""
-    from vaf.core.a2a.room import Room
-    from vaf.core.a2a.store import StoreError, UnsafeName
+    from vaf import Room
+    from vaf import StoreError, UnsafeName
     try:
         return Room.open(room_id)
     except UnsafeName:
@@ -243,7 +245,7 @@ def _remote_fail(e) -> None:
 def _remote_send(record: dict, room_id: str, kind: str, text: str, *,
                  to_peer: str = "", reply_to: str = "", status: str = "",
                  progress: dict = None, files: list = None) -> None:
-    from vaf.core.a2a.client import RemoteRefused, RemoteRoom
+    from vaf import RemoteRefused, RemoteRoom
     from vaf.core.a2a.trust import TrustRefused
 
     body = {"text": text}
@@ -308,7 +310,7 @@ def _remote_frames(record: dict) -> list:
     copy of this loop would be a second set of decisions about which wire
     messages are frames.
     """
-    from vaf.core.a2a.client import RemoteRefused, RemoteRoom
+    from vaf import RemoteRefused, RemoteRoom
     from vaf.core.a2a.frame import Frame
     from vaf.core.a2a.trust import TrustRefused
 
@@ -353,7 +355,7 @@ def _remote_read_frames(room_id: str, record: dict) -> list:
 
 def _remote_rows(record: dict, frames: list, *, membership: bool) -> list:
     """Frames as the NDJSON rows `read` prints, one shape with the wait lane."""
-    from vaf.core.a2a.room import BOOKKEEPING_KINDS
+    from vaf import BOOKKEEPING_KINDS
 
     labels = _remote_labels(frames)
     rows = []
@@ -409,7 +411,7 @@ def _remote_tasks(record: dict) -> list:
     uses - a second fold would be a second opinion about what "working" means,
     and the two would drift on the first status somebody adds.
     """
-    from vaf.core.a2a.room import fold_tasks
+    from vaf import fold_room_tasks as fold_tasks
     return fold_tasks(_remote_frames(record), labels={})
 
 
@@ -421,7 +423,7 @@ def _remote_votes(record: dict) -> list:
     an abstention in it, that gap stops being an inconvenience: an agent would be
     counted as abstaining from a question it had no way to look up.
     """
-    from vaf.core.a2a.room import fold_votes
+    from vaf import fold_room_votes as fold_votes
     frames = _remote_frames(record)
     return fold_votes(frames, labels=_remote_labels(frames),
                       members=_remote_members(frames))
@@ -436,7 +438,7 @@ def _remote_submit(record: dict, room_id: str, payload: dict) -> None:
     the same `_remote_ack` either way - the two used to differ, and the weaker one
     reported refusals as success.
     """
-    from vaf.core.a2a.client import RemoteRefused, RemoteRoom
+    from vaf import RemoteRefused, RemoteRoom
     from vaf.core.a2a.trust import TrustRefused
     try:
         with RemoteRoom.connect(record["url"], record["seat"]) as remote:
@@ -449,8 +451,8 @@ def _remote_submit(record: dict, room_id: str, payload: dict) -> None:
 
 def _remote_wait(record: dict, room_id: str, *, n: int, timeout: float,
                  membership: bool) -> None:
-    from vaf.core.a2a.client import RemoteRefused, RemoteRoom
-    from vaf.core.a2a.room import BOOKKEEPING_KINDS
+    from vaf import RemoteRefused, RemoteRoom
+    from vaf import BOOKKEEPING_KINDS
     from vaf.core.a2a.trust import TrustRefused
 
     # The ask travels with the lane, not with the machine: a remote peer that
@@ -551,7 +553,8 @@ def _emit(row: dict) -> None:
 def _send(room_id: str, kind: str, text: str, *, to_peer: str = "",
           reply_to: str = "", status: str = "", as_peer: str = "",
           progress: dict = None, files: tuple = ()) -> None:
-    from vaf.core.a2a.room import RoomError, attached_files
+    from vaf.core.a2a.room import attached_files
+    from vaf import RoomError
     room = _open_local(room_id)
     named = attached_files({"files": list(files or ())})
     if room is None:
@@ -601,9 +604,9 @@ def create(
                                 help="Let OTHER accounts on this machine be let into this room. Every member then reads everything said in it; admit each account with `vaf a2a share`."),
 ) -> None:
     """Open a room and join it."""
-    from vaf.core.a2a.room import Room, RoomError, derive_peer_id
+    from vaf import Room, RoomError, derive_peer_id
     from vaf.core.a2a.room import just_opened
-    from vaf.core.a2a.store import StoreError
+    from vaf import StoreError
 
     # The same repeat guard the agent's tool carries, for the same reason: a caller
     # that opens one topic twice within minutes almost always lost track of the first
@@ -643,7 +646,7 @@ def share(
     named account can join. Knowing the room's id is not enough, and was never meant
     to be - an id travels in invitations, in prompts and in log lines.
     """
-    from vaf.core.a2a.room import RoomError
+    from vaf import RoomError
     room = _room(room_id)
     identity = _me(room)
     try:
@@ -666,7 +669,7 @@ def share(
 @app.command(name="list")
 def list_rooms() -> None:
     """List the rooms on this machine you are a member of."""
-    from vaf.core.a2a.room import joined_rooms, unread_counts
+    from vaf import joined_rooms, unread_counts
     key = _key()
     pending = unread_counts(key)
     for room, identity in joined_rooms(key):
@@ -676,7 +679,7 @@ def list_rooms() -> None:
                "mode": room.mode_of(identity.peer_id), "closed": room.closed})
     # The rooms waiting for THIS account's answer, after the ones it is in. Not a
     # member yet, so no role, no peer and no unread count: the line names the door.
-    from vaf.core.a2a.room import invited_rooms
+    from vaf import invited_rooms
     for room, invitation in invited_rooms(_scope()):
         _emit({"room": room.room_id, "kind": room.kind, "topic": room.manifest.get("topic", ""),
                "invited": True, "invited_by": invitation.get("minted_by_label", ""),
@@ -711,8 +714,8 @@ def invite(
     other account's sidebar, and the answer comes back as `accepted` or `declined` in
     `vaf a2a invitations`.
     """
-    from vaf.core.a2a.invite import invitation
-    from vaf.core.a2a.room import RoomError
+    from vaf import room_invitation as invitation
+    from vaf import RoomError
     room = _room(room_id)
     identity = _me(room)
     if account:
@@ -758,7 +761,7 @@ def invitations(
 ) -> None:
     """Every invitation this room handed out, and what became of each: pending,
     accepted (by whom), declined, revoked or expired. Accounts and agents in one list."""
-    from vaf.core.a2a.room import RoomError
+    from vaf import RoomError
     room = _room(room_id)
     identity = _me(room)
     try:
@@ -786,7 +789,8 @@ def accept(
     display: str = typer.Option("", help="Your name in the room."),
 ) -> None:
     """Accept an invitation into a room: you are admitted and join as yourself."""
-    from vaf.core.a2a.room import RoomError, TicketInvalid
+    from vaf.core.a2a.room import TicketInvalid
+    from vaf import RoomError
     room = _room(room_id)
     try:
         me = room.accept_invitation(_scope(), display=display or _display())
@@ -800,7 +804,8 @@ def decline(
     room_id: str = typer.Argument(..., help="A room that invited this account."),
 ) -> None:
     """Decline an invitation into a room. The inviter reads "declined", not silence."""
-    from vaf.core.a2a.room import RoomError, TicketInvalid
+    from vaf.core.a2a.room import TicketInvalid
+    from vaf import RoomError
     room = _room(room_id)
     try:
         row = room.decline_invitation(_scope())
@@ -816,7 +821,7 @@ def revoke(
 ) -> None:
     """Withdraw an invitation that has not been answered yet. Whoever minted it, or
     the room's host or leader."""
-    from vaf.core.a2a.room import RoomError
+    from vaf import RoomError
     room = _room(room_id)
     identity = _me(room)
     try:
@@ -843,14 +848,16 @@ def join(
              "with `vaf a2a trust`."),
 ) -> None:
     """Join a room, with an invitation if you were given one."""
-    from vaf.core.a2a.room import RoomError, TicketInvalid, derive_peer_id
+    from vaf.core.a2a.room import TicketInvalid
+    from vaf import RoomError, derive_peer_id
 
     if url:
         # The room lives on another machine. The ticket buys ONE connection; what
         # this join keeps is the SEAT the welcome hands over, which is how every
         # later `wait` and `say` for this room finds its way back in - after this,
         # the commands read exactly like the local ones, no --url again.
-        from vaf.core.a2a.client import RemoteRefused, RemoteRoom, room_url
+        from vaf.core.a2a.client import room_url
+        from vaf import RemoteRefused, RemoteRoom
         from vaf.core.a2a.trust import TrustRefused
 
         existing = _remote_record(room_id)
@@ -1088,7 +1095,7 @@ def vote(room_id: str = typer.Argument(...),
 
     Prints the vote's id: that is what a ballot answers.
     """
-    from vaf.core.a2a.room import RoomError
+    from vaf import RoomError
     room = _open_local(room_id)
     if room is None:
         record = _remote_record(room_id)
@@ -1124,7 +1131,7 @@ def ballot(room_id: str = typer.Argument(...),
            as_peer: str = typer.Option("", "--as", help="Act as this peer (a guest's own handle; or export VAF_A2A_PEER)."),) -> None:
     """Cast your ballot. Voting again replaces your earlier one."""
     from vaf.core.a2a.frame import plausible_frame_id
-    from vaf.core.a2a.room import RoomError
+    from vaf import RoomError
     if not plausible_frame_id(vote_id):
         _fail("the second argument is the vote's ID, the one `vaf a2a vote` printed.",
               EXIT_REFUSED)
@@ -1155,7 +1162,7 @@ def react(room_id: str = typer.Argument(...),
           as_peer: str = typer.Option("", "--as", help="Act as this peer (a guest's own handle; or export VAF_A2A_PEER)."),) -> None:
     """Put an emoji on one message. Everybody sees it; nobody is woken by it."""
     from vaf.core.a2a.frame import plausible_frame_id
-    from vaf.core.a2a.room import RoomError
+    from vaf import RoomError
     if not plausible_frame_id(frame_id):
         _fail("the second argument is the message's ID, the `id` field of the line "
               "you read - never its text.", EXIT_REFUSED)
@@ -1202,7 +1209,7 @@ def mission(room_id: str = typer.Argument(...),
     leader only, and it is a property of the room rather than something somebody
     said, so it never appears in the transcript as a message.
     """
-    from vaf.core.a2a.room import RoomError
+    from vaf import RoomError
     room = _open_local(room_id)
     if room is None:
         # Remote seat. Reading answers from the join handshake, honestly labeled
@@ -1295,7 +1302,7 @@ def hire(room_id: str = typer.Argument(...),
          purpose: str = typer.Option("", help="What the new room is for."),
          as_peer: str = typer.Option("", "--as", help="Act as this peer (a guest's own handle; or export VAF_A2A_PEER)."),) -> None:
     """Open a child room you lead, to bring in more workers."""
-    from vaf.core.a2a.room import RoomError
+    from vaf import RoomError
     room = _room(room_id)
     identity = _me(room, as_peer=as_peer)
     try:
@@ -1310,7 +1317,7 @@ def role(room_id: str = typer.Argument(...), peer: str = typer.Argument(...),
          new_role: str = typer.Argument(..., metavar="ROLE"),
          as_peer: str = typer.Option("", "--as", help="Act as this peer (a guest's own handle; or export VAF_A2A_PEER)."),) -> None:
     """Change someone's role. Leaders only."""
-    from vaf.core.a2a.room import RoomError
+    from vaf import RoomError
     room = _room(room_id)
     identity = _me(room, as_peer=as_peer)
     try:
@@ -1337,7 +1344,7 @@ def kick(room_id: str = typer.Argument(...),
     The room's own host cannot be removed - closing the room is what takes everybody
     out. Leaving yourself is `leave`.
     """
-    from vaf.core.a2a.room import RoomError
+    from vaf import RoomError
     room = _room(room_id)
     identity = _me(room, as_peer=as_peer)
     try:
@@ -1363,7 +1370,7 @@ def delete(room_id: str = typer.Argument(...),
     Not the same as `close`, which ends the conversation and keeps the transcript.
     This removes it. Export it first if you want to keep it: `vaf a2a export`.
     """
-    from vaf.core.a2a.room import RoomError
+    from vaf import RoomError
     room = _room(room_id)
     identity = _me(room, as_peer=as_peer)
     try:
@@ -1382,7 +1389,7 @@ def introduce(room_id: str = typer.Argument(...),
 
     Everyone in the room sees it. It is self-description: it grants nothing.
     """
-    from vaf.core.a2a.room import RoomError
+    from vaf import RoomError
     room = _open_local(room_id)
     if room is None:
         # Remote seat: the member record lives on the host, and the wire
@@ -1430,7 +1437,7 @@ def members(room_id: str = typer.Argument(...)) -> None:
         # Who belongs to whom, as far as the transcript itself can prove: an agent
         # whose join carries its owner's attestation. The SAME fold the host runs,
         # so a roster read here and one read there cannot disagree about a pair.
-        from vaf.core.a2a.room import fold_owners
+        from vaf import fold_room_owners as fold_owners
         owners = fold_owners(frames, room_id)
         # One partner per owner, the FIRST attested agent: the tie-break `pairs()`
         # applies on the host, so the two rosters name the same partner.
@@ -1529,7 +1536,7 @@ def _conversation(room, identity, *, since: int, membership: bool):
     something that was SAID, not "somebody joined". `log` keeps showing both, since a
     human reading a transcript does want to see who came and went.
     """
-    from vaf.core.a2a.room import BOOKKEEPING_KINDS
+    from vaf import BOOKKEEPING_KINDS
     rows = [r for r in room.transcript(since_lamport=since) if r["peer"] != identity.peer_id]
     if membership:
         return rows
@@ -1734,7 +1741,7 @@ def log(room_id: str = typer.Argument(...),
         if follow:
             _fail("--follow needs a live lane: run `vaf a2a session` for this room "
                   "and follow its inbox, or use `vaf a2a wait`.", EXIT_ERROR)
-        from vaf.core.a2a.room import BOOKKEEPING_KINDS
+        from vaf import BOOKKEEPING_KINDS
         frames = _remote_read_frames(room_id, record)
         labels = _remote_labels(frames)
         for frame in sorted(frames, key=lambda f: (f.lamport, f.id)):
@@ -1749,7 +1756,7 @@ def log(room_id: str = typer.Argument(...),
     _me(room, required=False)
     shown = 0
 
-    from vaf.core.a2a.room import describe
+    from vaf import describe_room_entry as describe
 
     members = {peer: record["display"] for peer, record in room.members().items()}
 

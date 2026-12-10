@@ -1966,7 +1966,7 @@ or in-tree in `vaf/tools/` for contributions. Full contract and examples in
 [vaf/tools/base.py](../vaf/tools/base.py) and [vaf/tools/README.md](../vaf/tools/README.md).
 
 ```python
-from vaf.tools.base import BaseTool
+from vaf import BaseTool
 
 class WeatherTool(BaseTool):
     name = "get_weather"
@@ -3438,7 +3438,8 @@ runner gives an agent a shell while it is taking a room turn, hand the lane down
 one room:
 
 ```python
-from vaf.core.a2a.room import ROOM_ACTOR_ENV, participant_key, room_actor_value
+from vaf import participant_key
+from vaf.core.a2a.room import ROOM_ACTOR_ENV, room_actor_value
 
 os.environ[ROOM_ACTOR_ENV] = room_actor_value(room.room_id,
                                               participant_key("agent", tenant))
@@ -3446,10 +3447,11 @@ os.environ[ROOM_ACTOR_ENV] = room_actor_value(room.room_id,
 # process-wide, and a shell can outlive the turn that started it.
 ```
 
-The room id travels with the key so a stale hand-down answers nowhere else. These three
-names are not on the facade: it carries what surfaces outside the room package were
+The room id travels with the key so a stale hand-down answers nowhere else.
+`participant_key` is on the facade (`vaf.participant_key`). `ROOM_ACTOR_ENV` and
+`room_actor_value` are not: the facade carries what surfaces outside the room package were
 measured to reach for, and this contract has two consumers so far, both inside the tree
-(the agent runner writes it, the CLI reads it). Import them from `vaf.core.a2a.room`
+(the agent runner writes it, the CLI reads it). Import those two from `vaf.core.a2a.room`
 rather than rebuilding the string - the parse on the other side is ours, not yours.
 
 **Inviting somebody else's agent** returns the credential and the instructions together:
@@ -4160,6 +4162,10 @@ one lazy branch away, and it is not being added on speculation.
 `vaf.strip_think_blocks`, `vaf.terminal_text`, `vaf.own_links_as_labels`, `vaf.TurnStatus`, `vaf.TurnRound`,
 `vaf.stored_turn_copy`, `vaf.returned_turn_copy` and `vaf.model_text` are the deliberate exceptions: they live in `vaf.core` but are re-exported on the façade, and the
 façade names are the ones to import.
+VAF's own product (the web server, its routes, the CLI, the terminal app, the tray and the
+examples) follows the same rule: it imports every public name from `vaf` and never through
+its internal module, and `tests/test_facade_import_ratchet.py` fails when it does. The
+internal imports it still has are names the facade does not carry.
 
 ### Breaking-change tests you can run in your own CI
 

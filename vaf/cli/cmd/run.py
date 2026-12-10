@@ -14,16 +14,16 @@ import re
 import subprocess
 from datetime import datetime
 from rich.panel import Panel
-from vaf.core.agent import Agent
+from vaf import CoreAgent as Agent
 from vaf.core.completion import split_control_head
-from vaf.core.session import returned_turn_copy, stored_turn_copy
+from vaf import returned_turn_copy, stored_turn_copy
 from vaf.markers import ASYNC_ACK
 from vaf.core.channel_ingress_policy import CHANNEL_TASK_SOURCES, MAIL_CHANNEL
 from vaf.core.channels import channel_label
 from vaf.cli.ui import UI
 from vaf.core.log_helper import append_crash_log, get_dated_log_path
-from vaf.core.terminal_text import (TerminalConsole, escape_markup, own_links_as_labels,
-                                    terminal_json, terminal_text)
+from vaf.core.terminal_text import TerminalConsole, escape_markup, terminal_json
+from vaf import own_links_as_labels, terminal_text
 import threading
 
 
@@ -2241,8 +2241,8 @@ Tab             - Autocomplete
                     # rendered with this lane's own primitives. A room is not a
                     # session: it is shown, never switched to.
                     try:
-                        from vaf.core.a2a.room import Room, joined_rooms, unread_counts
-                        from vaf.core.a2a.store import StoreError, UnsafeName
+                        from vaf import Room, joined_rooms, unread_counts
+                        from vaf import StoreError, UnsafeName
                         from vaf.core.config import get_local_admin_scope_id
                         _key = str(get_local_admin_scope_id() or "local")
                         if not args:
@@ -2266,7 +2266,7 @@ Tab             - Autocomplete
                             if not _rows:
                                 tui.info(f"{args[0]} is empty")
                             else:
-                                from vaf.core.a2a.room import describe as _describe
+                                from vaf import describe_room_entry as _describe
                                 for _entry in _rows:
                                     _label = f"{_entry['display']} [{_entry['role']}]"
                                     if _entry["kind"] != "say":

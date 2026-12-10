@@ -20,7 +20,7 @@ router = APIRouter(prefix="/api/ftp", tags=["ftp"])
 
 
 def _caller(request: Request) -> Dict[str, Any]:
-    from vaf.core.tool_dispatch import account_allows_tool
+    from vaf import account_allows_tool
     from vaf.tools.ftp import FtpTool
     user = get_current_vaf_user(request)
     role = (getattr(request.state, "user", None) or {}).get("role")

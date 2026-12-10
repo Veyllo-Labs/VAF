@@ -39,7 +39,8 @@ from typing import Optional, Callable
 from datetime import datetime
 
 from vaf.cli.themes import ThemeManager
-from vaf.core.terminal_text import TerminalConsole, escape_markup, terminal_text
+from vaf.core.terminal_text import TerminalConsole, escape_markup
+from vaf import terminal_text
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # BOX STYLES (using built-in Rich boxes)

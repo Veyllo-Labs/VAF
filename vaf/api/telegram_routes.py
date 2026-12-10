@@ -22,7 +22,7 @@ from vaf.api.user_routes import caller_is_admin, request_account, require_admin
 from vaf.core.channel_secrets import channel_secret, has_channel_secret
 from vaf.core.messaging_connections import channel_enabled_for_scope
 from vaf.core.security_events import log_security_event
-from vaf.core.path_jail import describe_error
+from vaf import describe_error
 
 logger = logging.getLogger("vaf.api.telegram")
 

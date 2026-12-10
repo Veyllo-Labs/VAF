@@ -10,7 +10,7 @@ contract: vaf/tools/base.py and docs/EMBEDDING.md.
 """
 import random
 
-from vaf.tools.base import BaseTool
+from vaf import BaseTool
 
 
 class DiceRollTool(BaseTool):

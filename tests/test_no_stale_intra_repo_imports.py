@@ -41,7 +41,9 @@ VAF = ROOT / "vaf"
 
 # Modules that resolve names at runtime, so a static miss proves nothing about them.
 DYNAMIC_MODULES = {
-    "vaf": "PEP 562 __getattr__ serves the lazy public facade (BaseTool, user_jail, ToolCaller)",
+    "vaf": "PEP 562 __getattr__ serves the lazy public facade (BaseTool, user_jail, ToolCaller); "
+           "a `from vaf import` is checked against `vaf.__all__` by "
+           "test_every_name_imported_from_the_facade_is_on_it instead",
 }
 
 
@@ -149,4 +151,46 @@ def test_no_import_names_a_vaf_module_that_does_not_exist():
         "\nThe name check above resolves the module first and skips what it cannot find, so "
         "this form passes it silently. Inside the usual `except Exception: pass` it removes a "
         "feature with no stack trace and no failing test."
+    )
+
+
+def _facade_names() -> set:
+    """`vaf.__all__`, read from the source: the facade is lazy, so its list IS its surface."""
+    tree = ast.parse((VAF / "__init__.py").read_bytes())
+    for node in tree.body:
+        if (isinstance(node, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets)):
+            return set(ast.literal_eval(node.value))
+    raise AssertionError("vaf/__init__.py has no literal __all__")
+
+
+def test_every_name_imported_from_the_facade_is_on_it():
+    """MUTATION: change one `from vaf import terminal_text` to `terminal_textt`.
+
+    The facade serves its names through a PEP 562 `__getattr__`, so the name check above
+    exempts it - and the product imports every public name from `vaf`
+    (tests/test_facade_import_ratchet.py). A typo or a withdrawn export there raises
+    ImportError only at the call, often inside `except Exception`. A name must be in
+    `vaf.__all__` or be a submodule of `vaf` (`from vaf import markers`).
+    """
+    public = _facade_names()
+    sources = sorted(VAF.rglob("*.py")) + sorted((ROOT / "examples").rglob("*.py"))
+    stale = []
+    for source in sources:
+        try:
+            tree = ast.parse(source.read_bytes().decode())
+        except (SyntaxError, UnicodeDecodeError):    # pragma: no cover
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom) or node.level or node.module != "vaf":
+                continue
+            for alias in node.names:
+                if alias.name in public or _module_file(f"vaf.{alias.name}") is not None:
+                    continue
+                stale.append(f"{source.relative_to(ROOT).as_posix()}:{node.lineno} imports "
+                             f"{alias.name!r} from vaf, which does not export it")
+    assert not stale, (
+        "import(s) of a name the facade does not export:\n  " + "\n  ".join(stale) +
+        "\nAdd the name to vaf.__all__ (with its lazy branch), or import it from the module "
+        "that defines it."
     )

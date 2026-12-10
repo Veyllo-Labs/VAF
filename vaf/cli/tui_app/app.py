@@ -97,7 +97,7 @@ _TERMINAL_TEXT_FILTER = TerminalTextFilter()
 
 def _vaf_version() -> str:
     try:
-        from vaf.version import __version__
+        from vaf import __version__
         return str(__version__)
     except Exception:
         return ""
@@ -1132,9 +1132,8 @@ class VafApp(App):
         from vaf.cli.tui_app.widgets import PeerMessage
         try:
             from vaf.core.config import get_local_admin_scope_id
-            from vaf.core.a2a.room import (Room, describe, joined_rooms,
-                                            unread_counts)
-            from vaf.core.a2a.store import StoreError, UnsafeName
+            from vaf import Room, describe_room_entry as describe, joined_rooms, unread_counts
+            from vaf import StoreError, UnsafeName
         except Exception as exc:                      # pragma: no cover - import guard
             self.add_event_note("Rooms", f"not available: {exc}", "warning")
             return
@@ -1164,7 +1163,7 @@ class VafApp(App):
         # rule is stated here rather than relied on: an invitation answered by
         # reading is not an invitation.
         try:
-            from vaf.core.a2a.room import participant_key
+            from vaf import participant_key
             waiting = room.invitation_for(key)
             if waiting and room.identity_for(participant_key("cli", key)) is None:
                 self.add_system_note(

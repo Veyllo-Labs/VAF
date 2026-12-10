@@ -363,7 +363,7 @@ def autosuggest_file(user_scope_id: Optional[str]) -> Optional[Path]:
     from vaf.core.platform import Platform
     if scope == str(get_local_admin_scope_id()).strip():
         return Platform.vaf_dir() / "autosuggest.json"
-    from vaf.core.path_jail import PathEscape, safe_entry_name
+    from vaf import PathEscape, safe_entry_name
     try:
         return Platform.vaf_dir() / "autosuggest" / f"{safe_entry_name(scope)}.json"
     except PathEscape:

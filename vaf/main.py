@@ -287,7 +287,7 @@ bootstrap()
 # script, tray/web, subagent children (same coverage argument as the resolver
 # registration below). Embedders never reach this line; they opt in via the
 # facade export `vaf.install_thread_excepthook`.
-from vaf.core.log_helper import install_thread_excepthook
+from vaf import install_thread_excepthook
 install_thread_excepthook()
 
 # The harness's account-allowlist resolvers (tools AND saved workflows), registered on
@@ -301,13 +301,9 @@ install_thread_excepthook()
 # enforcement matters. No try/except: a failed registration must crash the process, not
 # degrade every tenant to "unrestricted". Wiring pinned by
 # tests/test_account_allowlist_wiring.py.
-from vaf.core.tool_dispatch import (
-    set_account_allowlist_resolver,
-    set_account_directory_resolver,
-    set_agent_persona_resolver,
-    set_confirmation_bypass_resolver,
-    set_workflow_allowlist_resolver,
-)
+from vaf.core.tool_dispatch import set_agent_persona_resolver, set_workflow_allowlist_resolver
+from vaf import (set_account_allowlist_resolver, set_account_directory_resolver,
+                 set_confirmation_bypass_resolver)
 from vaf.auth.permissions import (
     list_accounts as _account_directory_resolver,
     resolve_allowed_tools as _account_allowlist_resolver,
@@ -1085,8 +1081,8 @@ def trust_command(
     """
     from pathlib import Path
     from vaf.cli.ui import UI
-    from vaf.core.trust import (is_trusted_dir, list_standing_grants, mark_trusted_dir,
-                                revoke_standing_grants)
+    from vaf.core.trust import is_trusted_dir
+    from vaf import list_standing_grants, mark_trusted_dir, revoke_standing_grants
 
     if list_trusted:
         grants = list_standing_grants()

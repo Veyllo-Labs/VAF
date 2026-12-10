@@ -25,7 +25,7 @@ from fastapi import WebSocket
 from vaf.core.platform import Platform
 from vaf.core.log_helper import append_domain_log
 from vaf.core.outage import OutageMemory
-from vaf.core.terminal_text import own_links_as_labels
+from vaf import own_links_as_labels
 from pathlib import Path
 
 import queue
@@ -163,7 +163,7 @@ class WebInterfaceManager:
         # An account whose access was taken away loses its open sockets: they carry the role
         # and identity of the token they were opened with (vaf.core.revocation).
         try:
-            from vaf.core.revocation import add_revocation_listener
+            from vaf import add_revocation_listener
             add_revocation_listener(self._on_account_revoked)
         except Exception:
             pass
@@ -1025,7 +1025,7 @@ class WebInterfaceManager:
             return hit[0]
         scope: Optional[str] = None
         try:
-            from vaf.core.a2a.room import Room
+            from vaf import Room
             raw = Room.open(rid).manifest.get("owner_scope")
             if raw is None:
                 from vaf.core.config import get_local_admin_scope_id

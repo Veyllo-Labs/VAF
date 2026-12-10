@@ -688,7 +688,7 @@ def collect_guardrails_status(user_scope_id: Optional[str] = None) -> Dict[str, 
         pass
     trust: Dict[str, Any] = {}
     try:
-        from vaf.core.trust import list_standing_grants
+        from vaf import list_standing_grants
         grants = list_standing_grants(user_scope_id)
         trust = {
             "trusted_dirs": grants["dirs"],
@@ -950,7 +950,7 @@ def threats_add(payload: Dict[str, Any] = Body(default={}),
     meant to be kept off. `sha3_256` is optional but strongly preferred - without
     it the entry only matches on one hash family.
     """
-    from vaf.core.threat_db import record_threat
+    from vaf import record_threat
     sha256 = str(payload.get("sha256") or "").strip().lower()
     if not re.fullmatch(r"[0-9a-f]{64}", sha256):
         raise HTTPException(status_code=400, detail="sha256 must be 64 hex characters")
@@ -1077,7 +1077,7 @@ async def my_grants(request: Request) -> Dict[str, Any]:
     """The caller's OWN standing grants, for any signed-in account: tools set to "always" or
     allowed for a chat, and trusted folders - each skips the confirmation dialog."""
     from vaf.api.config_routes import get_current_scope_id
-    from vaf.core.trust import list_standing_grants
+    from vaf import list_standing_grants
     return await run_in_threadpool(list_standing_grants, get_current_scope_id(request))
 
 
@@ -1085,7 +1085,7 @@ async def my_grants(request: Request) -> Dict[str, Any]:
 async def revoke_my_grants(request: Request, data: GrantRevokeRequest) -> Dict[str, Any]:
     """Take the caller's own standing grants back: the next call asks again."""
     from vaf.api.config_routes import get_current_scope_id
-    from vaf.core.trust import revoke_standing_grants
+    from vaf import revoke_standing_grants
     scope = get_current_scope_id(request)
     removed = await run_in_threadpool(lambda: revoke_standing_grants(
         scope, tools=data.tools, dirs=data.dirs, everything=data.everything))

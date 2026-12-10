@@ -17,7 +17,8 @@ from typing import List, Optional
 import typer
 
 from vaf.cli.ui import UI
-from vaf.core.terminal_text import terminal_json, terminal_text
+from vaf.core.terminal_text import terminal_json
+from vaf import terminal_text
 
 app = typer.Typer(help="Review a code change: findings, proven, with a fix prompt each.")
 
@@ -72,7 +73,8 @@ def run(
                                               "because a .git file can point anywhere"),
 ) -> None:
     """Audit the change in PATH and print the findings."""
-    from vaf.core.code_audit import VERIFY_STEPS, ask_via_complete, code_audit, parallel_for
+    from vaf.core.code_audit import VERIFY_STEPS, ask_via_complete, parallel_for
+    from vaf import code_audit
 
     if fmt not in ("text", "json", "prompt"):
         UI.error("--format is text, json or prompt.")

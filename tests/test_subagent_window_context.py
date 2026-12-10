@@ -558,7 +558,7 @@ def test_the_workspace_lane_uses_the_framework_primitive(tmp_path):
     comparison next to the primitive is how the two broken copies appeared in
     the first place, so the lexical shape may not come back."""
     src = _SERVER.read_bytes().decode("utf-8")
-    assert "from vaf.core.path_jail import" in src
+    assert re.search(r"^from vaf import [^\n]*\bcontained_path\b", src, re.M)
     body = src.split("def _resolve_workspace_subdir", 1)[1].split("\n@app", 1)[0]
     assert "contained_path" in body
     assert "startswith(root_norm" not in body, "the lexical containment is back"

@@ -32,11 +32,11 @@ from vaf.core.config import Config, is_admin_identity
 from vaf.core import inference_profile as _inference_profile
 from vaf.core.channels import CHAT_SESSION_PREFIXES
 from vaf.core.channel_secrets import has_channel_secret
-from vaf.version import __version__
+from vaf import __version__
 from vaf.core.log_helper import append_domain_log, get_dated_log_path, is_debug_logging_enabled
 from pathlib import Path
-from vaf.core.path_jail import PathEscape, contained_path, describe_error, safe_entry_name
-from vaf.core.rate_window import RateWindow
+from vaf import PathEscape, contained_path, describe_error, safe_entry_name
+from vaf import RateWindow
 from vaf.network.binding import connection_client_ip
 from typing import Any, Dict, Optional, List
 import logging
@@ -328,7 +328,7 @@ def _derive_or_empty(lane: str, user_scope_id, room_id: str) -> str:
     """A derived room handle, or "" when it cannot be derived. Never raises: the
     transcript must paint even for a viewer whose scope resolves nothing."""
     try:
-        from vaf.core.a2a.room import derive_peer_id, participant_key
+        from vaf import derive_peer_id, participant_key
         return derive_peer_id(participant_key(lane, user_scope_id), room_id)
     except Exception:
         return ""
@@ -371,7 +371,8 @@ async def _room_invite_candidates(room, user_scope_id, *, is_admin: bool) -> dic
                 pass
     except Exception:
         pass
-    from vaf.core.a2a.room import PARTICIPANT_LANES, derive_peer_id, participant_key
+    from vaf.core.a2a.room import PARTICIPANT_LANES
+    from vaf import derive_peer_id, participant_key
 
     def _standing():
         # Where each account stands with the room: role and invitation reads fold the
@@ -405,7 +406,7 @@ def _room_actor(room, user_scope_id):
     """The member this viewer is in a room, by the lane the browser acts on first
     (the person's CLI lane) and their agent's lane second. None for a non-member,
     which is what an invitee is until they accept."""
-    from vaf.core.a2a.room import participant_key
+    from vaf import participant_key
     for lane in ("cli", "agent"):
         try:
             identity = room.identity_for(participant_key(lane, user_scope_id))
@@ -536,8 +537,8 @@ async def _send_room_transcript(websocket, room, user_scope_id: Optional[str],
     Built on the room lane's own threads (`_room_lane_pool`): every part of it is file work
     that grows with the room, and the loop it would otherwise run on serves every connection.
     """
-    from vaf.core.a2a.room import (CAPABILITIES, derive_peer_id, describe,
-                                   owner_tenant, participant_key)
+    from vaf.core.a2a.room import CAPABILITIES, owner_tenant
+    from vaf import derive_peer_id, describe_room_entry as describe, participant_key
     from vaf.core.session import _room_rows
 
     # Written on the loop (`room_typing`): the thread reads a copy, and what the projection
@@ -1318,7 +1319,7 @@ def _stored_reply_text(text, timestamp=None) -> str:
     if not text:
         return ""
     from vaf.core.completion import split_control_head
-    from vaf.core.terminal_text import own_links_as_labels
+    from vaf import own_links_as_labels
     text = own_links_as_labels(split_control_head(text)[1])
     if _stored_before_legacy_dim_end(timestamp):
         text = _legacy_dim_pairs(text)
@@ -2188,7 +2189,7 @@ async def _broadcast_tools_update(manager) -> None:
                         # Same account filter as the get_tools handler - a refreshed
                         # list must not quietly hand back what the allowlist removed.
                         try:
-                            from vaf.core.tool_dispatch import account_allows_tool
+                            from vaf import account_allows_tool
                             if not account_allows_tool(name, _scope, _role, tool=tool):
                                 continue
                         except Exception:
@@ -2263,7 +2264,7 @@ def _scan_tool_modules() -> List[dict]:
         import pkgutil
         import importlib
         import inspect
-        from vaf.tools.base import BaseTool
+        from vaf import BaseTool
         from vaf.core.tool_contract import tool_list_entry
         import vaf.tools
         
@@ -2379,7 +2380,7 @@ async def start_sandbox_env_housekeeping():
     # on the product path; start_reaper is idempotent, as the TLS mode's second
     # lifespan needs.
     try:
-        from vaf.core.environments import get_environment_manager
+        from vaf import get_environment_manager
         get_environment_manager().start_reaper()
     except Exception as e:
         log("WebServer", f"Sandbox environment housekeeping not started: {e}")
@@ -2782,7 +2783,7 @@ def _detect_language_simple(text: str) -> str:
     # Prefer langid for reliable detection (e.g. German text -> de)
     try:
         from vaf.vendor import langid
-        from vaf.core.completion import strip_think_blocks
+        from vaf import strip_think_blocks
         # Strip the marked reasoning so we classify on actual spoken content
         clean = strip_think_blocks(text) or ""
         if not clean:
@@ -3455,7 +3456,7 @@ def _resolve_room_workspace(room_id: str, request: Request, create: bool = False
     """
     try:
         from vaf.api.config_routes import get_current_user_or_local_admin
-        from vaf.core.a2a.room import Room
+        from vaf import Room
         from vaf.core.session import member_room_ids
         user = get_current_user_or_local_admin(request) or {}
         user_scope_id = user.get("user_scope_id")
@@ -3495,7 +3496,7 @@ def _inspect_attachment(data: bytes, filename: str, origin: str,
     refused anything.
     """
     try:
-        from vaf.core.threat_db import inspect_upload
+        from vaf import inspect_upload
         return inspect_upload(data, filename=filename, origin=origin,
                               username=username, ip=ip)
     except Exception as e:
@@ -3574,7 +3575,7 @@ def _resolve_session_workspace(session_id: str, request: Request, create: bool =
     # account half), so the chat falls through to its own folder, or to none.
     # Nothing is rewritten: this stays a read.
     import re as _re_ws
-    from vaf.core.workspace_guard import project_dir_refusal
+    from vaf import project_dir_refusal
     _sid_folder = _re_ws.sub(r'[^a-zA-Z0-9_-]', '', str(session_id))[:32]
 
     def _usable(candidate: str) -> bool:
@@ -4372,9 +4373,9 @@ def _allowed_file_path(path_str: str, request: Request, *, mode: str = "read",
        cost time that grows with the square of its length, on the event loop of an inline
        route, and an admin never reaches ``jail_allows``, which asks the same question."""
     from vaf.api.user_routes import caller_is_admin
-    from vaf.core.path_jail import is_overlong_path, is_remote_path
+    from vaf import is_overlong_path, is_remote_path
     from vaf.core.platform import Platform
-    from vaf.tools.filesystem import jail_allows
+    from vaf import jail_allows
     if is_overlong_path(path_str):
         raise HTTPException(status_code=400, detail="Invalid path")
     if is_remote_path(path_str):
@@ -4438,7 +4439,7 @@ def _preview_still_waiting(state: dict) -> bool:
 
 def _gotenberg_queue():
     """The ONE registration of the preview queue: every call passes the same numbers."""
-    from vaf.core.fair_queue import resource_queue
+    from vaf import resource_queue
     return resource_queue("gotenberg", slots=GOTENBERG_SLOTS,
                           max_waiting=GOTENBERG_MAX_WAITING,
                           max_waiting_per_key=GOTENBERG_MAX_WAITING_PER_KEY)
@@ -4553,7 +4554,7 @@ PPTX_MAX_SLIDES = 50
 def _xlsx_to_html(target, queue_key=None) -> str:
     """The workbook's values as HTML tables. Blocking (the worker reads the file): call it
     in a worker thread. ``queue_key`` is the person the load waits for."""
-    from vaf.core.office_package import open_workbook
+    from vaf import open_workbook
     wb = open_workbook(target, mode="stream", queue_key=queue_key)
     parts = []
     try:
@@ -4592,8 +4593,8 @@ def _reader_unavailable() -> tuple:
     """The two failures that say nothing about a file: a busy workbook queue and a worker
     that cannot start (or answered out of protocol). Imported on use: both modules load
     nothing heavy, and a route that never opens a workbook need not import them."""
-    from vaf.core.fair_queue import QueueBusy
-    from vaf.core.workbook_pool import ReaderUnavailable
+    from vaf import QueueBusy
+    from vaf import ReaderUnavailable
     return (QueueBusy, ReaderUnavailable)
 
 
@@ -4608,7 +4609,7 @@ READER_UNAVAILABLE_DETAIL = ("The document reader could not start here; restart 
 def _reader_unavailable_detail(error) -> dict:
     """The 503 detail for a busy queue (``reader_busy``) or a reader that cannot start or
     answered out of protocol (``reader_unavailable``)."""
-    from vaf.core.fair_queue import QueueBusy
+    from vaf import QueueBusy
     if isinstance(error, QueueBusy):
         return {"code": "reader_busy", "message": READER_BUSY_DETAIL}
     return {"code": "reader_unavailable", "message": READER_UNAVAILABLE_DETAIL}
@@ -4792,8 +4793,8 @@ async def get_file_xlsx_model(
     key = _request_scope(request)
     from fastapi.responses import JSONResponse
 
-    from vaf.core.office_package import OfficeFileUnreadable
-    from vaf.core.workbook_model import read_workbook
+    from vaf import OfficeFileUnreadable
+    from vaf import read_workbook
 
     def _load():
         # Revision first, content after (`_editor_headers`): the grid editor's save names it,
@@ -5083,8 +5084,8 @@ async def save_file_as_xlsx(request: Request):
         finally:
             _release()
 
-    from vaf.core.office_package import OfficeFileUnreadable
-    from vaf.core.workbook_edit import WorkbookOperationError
+    from vaf import OfficeFileUnreadable
+    from vaf import WorkbookOperationError
     try:
         return await asyncio.to_thread(_save)
     except HTTPException:
@@ -5116,7 +5117,7 @@ def _grid_save(request: Request, raw: bytes, scope) -> dict:
     from vaf.core.file_revision import revision_of, workspace_copy_path
     from vaf.core.session import (chat_attachment_workspace, is_chat_attachment,
                                   session_access_allowed)
-    from vaf.core.workbook_edit import edit_workbook
+    from vaf import edit_workbook
     try:
         body = FileSaveXlsxRequest.model_validate_json(raw)
     except ValidationError:
@@ -5867,7 +5868,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
 
                 def _oc_allows(_name: str, _tool=None) -> bool:
                     try:
-                        from vaf.core.tool_dispatch import account_allows_tool
+                        from vaf import account_allows_tool
                         return account_allows_tool(_name, _oc_scope, _oc_role, tool=_tool)
                     except Exception:
                         return False
@@ -5969,7 +5970,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     user_scope_id = manager.get_connection_user(websocket)
                     wanted = str(cmd.get("room_id") or "")
                     try:
-                        from vaf.core.a2a.room import Room
+                        from vaf import Room
                         from vaf.core.session import member_room_ids
 
                         def _history():
@@ -6006,7 +6007,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     user_scope_id = manager.get_connection_user(websocket)
                     wanted = str(cmd.get("room_id") or "")
                     try:
-                        from vaf.core.a2a.room import Room, describe
+                        from vaf import Room, describe_room_entry as describe
                         from vaf.core.session import _room_rows
 
                         # Membership is decided by the SAME function that decided the
@@ -6081,7 +6082,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     try:
                         user_scope_id = manager.get_connection_user(websocket)
                         wanted = str(cmd.get("room_id") or "")
-                        from vaf.core.a2a.room import derive_peer_id, participant_key
+                        from vaf import derive_peer_id, participant_key
                         from vaf.core.session import member_room_ids
                         if wanted and wanted in await asyncio.get_running_loop().run_in_executor(
                                 _room_lane_pool(), member_room_ids, user_scope_id):
@@ -6104,8 +6105,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     user_scope_id = manager.get_connection_user(websocket)
                     wanted = str(cmd.get("room_id") or "")
                     try:
-                        from vaf.core.a2a.room import (Room, RoomError, derive_peer_id,
-                                                       participant_key)
+                        from vaf import Room, RoomError, derive_peer_id, participant_key
                         from vaf.core.session import member_room_ids
 
                         # The page names each write it sends (a UUID, `client_id`): the answer
@@ -6300,7 +6300,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     user_scope_id = manager.get_connection_user(websocket)
                     wanted = str(cmd.get("room_id") or "")
                     try:
-                        from vaf.core.a2a.room import Room, RoomError, TicketInvalid
+                        from vaf.core.a2a.room import TicketInvalid
+                        from vaf import Room, RoomError
                         from vaf.core.session import _room_rows
 
                         # The invitation check, the answer and the account lookup are
@@ -6376,7 +6377,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     user_scope_id = manager.get_connection_user(websocket)
                     wanted = str(cmd.get("room_id") or "")
                     try:
-                        from vaf.core.a2a.room import Room, RoomError
+                        from vaf import Room, RoomError
                         from vaf.core.session import member_room_ids
 
                         # Every store read and write of this branch runs on the room
@@ -6457,7 +6458,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 _room_lane_pool(), room.revoke_invitation, identity,
                                 str(cmd.get("invitation_id") or ""))
                         elif type == "room_invite_agent":
-                            from vaf.core.a2a.invite import invitation
+                            from vaf import room_invitation as invitation
                             display = str(cmd.get("display") or "guest").strip() or "guest"
                             try:
                                 ttl = int(float(cmd.get("ttl") or 3600))
@@ -8175,7 +8176,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             an unrestricted list. One tool vanishing from a menu is a far
                             smaller harm than one that should not be there at all."""
                             try:
-                                from vaf.core.tool_dispatch import account_allows_tool
+                                from vaf import account_allows_tool
                                 return account_allows_tool(_name, _gt_scope, _gt_role, tool=_tool)
                             except Exception:
                                 return False
@@ -9638,7 +9639,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
 
                         from vaf.core import speech_api as _speech_api
                         from vaf.core import speech_client
-                        from vaf.core.fair_queue import QueueBusy
+                        from vaf import QueueBusy
                         loop = asyncio.get_running_loop()
                         # Per-speaker language hint keyed on the user's scope (the
                         # language is a trait of the speaker, and the key is
@@ -9799,7 +9800,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             from vaf.core import speech_api as _sa
                             _TTS_SYNTH_TIMEOUT = 130.0 if _sa.select_tts_backend()[0] else 35.0
                             from vaf.core import speech_client as _sc_speak
-                            from vaf.core.fair_queue import QueueBusy as _SpeakBusy
+                            from vaf import QueueBusy as _SpeakBusy
                             _speak_user = manager.get_connection_user(websocket) if manager else None
                             try:
                                 configured_engine = Config.get("speech_tts_engine", "docker")
@@ -9939,7 +9940,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         # exact dict shape and id(websocket) key, which the tray's
                         # model-keepalive probe and the teardown pops depend on.
                         try:
-                            from vaf.core.voice_turn import VoiceTurnEngine
+                            from vaf import VoiceTurnEngine
                             _VOICE_CALLS[_conn_key]["engine"] = VoiceTurnEngine(
                                 _VOICE_CALLS[_conn_key],
                                 log=lambda msg: log("WebServer", msg))
@@ -10202,7 +10203,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         # here is the wire (decode above, send_json below), TTS with its
                         # per-variant timeouts, and the TaskQueue enqueue - the one external
                         # write, kept visible in the handler on purpose.
-                        from vaf.core.voice_turn import VoiceTurnEngine, timings_report
+                        from vaf.core.voice_turn import timings_report
+                        from vaf import VoiceTurnEngine
                         _eng = _call.get("engine")
                         if _eng is None:   # engine init failed at start: build it late
                             _eng = VoiceTurnEngine(_call, log=lambda msg: log("WebServer", msg))
@@ -10541,7 +10543,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         # The Stop button as a framework function (vaf.core.revocation): the
                         # generation, queued follow-ups, a waiting confirmation and - with the
                         # explicit scope "all" or no sub-agent running - the sub-agents.
-                        from vaf.core.revocation import stop_session
+                        from vaf import stop_session
                         stopped = stop_session(str(session_id), include_subagents=(stop_scope == "all"))
                         # Cancel any in-flight attachment indexing for this session — the kill
                         # switch must stop the background RAG indexing too, not just generation.
@@ -10948,8 +10950,8 @@ def _a2a_workspace_for_seat(room_id: str, seat: str, request: Request):
     authenticated API. Refusals mirror the socket door: one neutral message,
     no room-existence oracle, one security event.
     """
-    from vaf.core.a2a.room import Room
-    from vaf.core.a2a.store import StoreError, UnsafeName
+    from vaf import Room
+    from vaf import StoreError, UnsafeName
 
     ip = connection_client_ip(request)
 
@@ -11609,7 +11611,7 @@ async def process_files_to_sidebar_list(files: list, session_id: str = None,
                     # Prefer Gotenberg (LibreOffice in Docker): full design fidelity, DOCX/XLSX/PPTX → PDF.
                     # It waits its turn in the preview queue; the event fields are built
                     # here, per file, and handed over as arguments.
-                    from vaf.core.fair_queue import QueueBusy
+                    from vaf import QueueBusy
                     _event = {"name": filename}
                     if session_id:
                         _event["sessionId"] = session_id

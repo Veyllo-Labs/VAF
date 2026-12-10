@@ -17,7 +17,7 @@ import logging
 import secrets
 import uuid as uuid_module
 from datetime import datetime, timezone
-from vaf.core.path_jail import describe_error
+from vaf import describe_error
 
 def _utc_now_naive():
     """Return naive UTC datetime for DB columns that use DateTime without timezone."""
@@ -436,13 +436,13 @@ async def _apply_access_change(scope: str, *, revoke: bool = False, restore: boo
         pass
     try:
         import asyncio
-        from vaf.core import revocation
+        from vaf import restore_account, revoke_account, stop_account_work
         if revoke:
-            await asyncio.to_thread(revocation.revoke_account, scope)
+            await asyncio.to_thread(revoke_account, scope)
         elif restore:
-            revocation.restore_account(scope)
+            restore_account(scope)
         elif stop:
-            await asyncio.to_thread(revocation.stop_account_work, scope)
+            await asyncio.to_thread(stop_account_work, scope)
     except Exception as e:
         logger.warning(f"Applying an access change to running work failed: {e}")
 
@@ -649,7 +649,7 @@ async def user_grants(user_id: str, _: Dict[str, Any] = Depends(require_admin)):
     """What this account allowed beyond a single call (admin only): tools set to "always" or
     allowed for a chat, and trusted folders. Each skips the confirmation dialog for them."""
     import asyncio
-    from vaf.core.trust import list_standing_grants
+    from vaf import list_standing_grants
     scope = await _scope_of_user(user_id)
     return await asyncio.to_thread(list_standing_grants, scope)
 
@@ -659,7 +659,7 @@ async def revoke_user_grants(user_id: str, data: GrantRevokeRequest,
                              _: Dict[str, Any] = Depends(require_admin)):
     """Take an account's standing grants back (admin only): the next call asks again."""
     import asyncio
-    from vaf.core.trust import revoke_standing_grants
+    from vaf import revoke_standing_grants
     scope = await _scope_of_user(user_id)
     removed = await asyncio.to_thread(lambda: revoke_standing_grants(
         scope, tools=data.tools, dirs=data.dirs, everything=data.everything))

@@ -47,7 +47,7 @@ from vaf.api.oauth_session_binding import (
     enforce_callback_actor_binding,
     require_oauth_actor_in_network_mode,
 )
-from vaf.core.path_jail import describe_error
+from vaf import describe_error
 
 logger = logging.getLogger("vaf.api.cloud")
 
@@ -314,7 +314,8 @@ async def connect_webdav(
     # In a worker thread: the check resolves a name the person typed, and a slow or
     # black-holed resolver would otherwise hold the event loop - every other request - until
     # the lookup times out.
-    from vaf.network.egress import EgressRefused, check_destination
+    from vaf.network.egress import check_destination
+    from vaf import EgressRefused
     try:
         await asyncio.to_thread(check_destination, url, username=_username or "")
     except EgressRefused as exc:

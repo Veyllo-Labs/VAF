@@ -12,7 +12,7 @@ import datetime
 
 import vaf
 from vaf import Agent
-from vaf.tools.base import BaseTool
+from vaf import BaseTool
 
 
 class UtcTimeTool(BaseTool):

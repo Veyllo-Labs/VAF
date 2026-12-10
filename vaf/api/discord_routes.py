@@ -15,7 +15,7 @@ from pydantic import BaseModel
 
 from vaf.api.user_routes import caller_is_admin, require_admin
 from vaf.core.channel_secrets import has_channel_secret
-from vaf.core.path_jail import describe_error
+from vaf import describe_error
 
 logger = logging.getLogger("vaf.api.discord")
 

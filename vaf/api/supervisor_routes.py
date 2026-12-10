@@ -19,7 +19,7 @@ from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel
 
 from vaf.core.config import is_admin_identity
-from vaf.core.path_jail import describe_error
+from vaf import describe_error
 
 router = APIRouter(prefix="/api/supervisor", tags=["supervisor"])
 

@@ -8,7 +8,7 @@ control. Design map of the turn loop: [AGENT_LOOP.md](agents/AGENT_LOOP.md).
 
 Stability: `CoreAgent` is part of the declared stable surface at the level
 documented HERE (constructor, lifecycle, `chat_step`, `complete`, `execute_tool`,
-`set_tool_authorizer`, `set_allowed_tools`, `set_event_sink`, `add_event_listener`, `remove_event_listener`, `set_compaction_hook`, `last_turn`, the accessors below). Underscore-prefixed attributes are
+`set_tool_authorizer`, `set_confirmation_responder`, `set_allowed_tools`, `set_event_sink`, `add_event_listener`, `remove_event_listener`, `set_compaction_hook`, `last_turn`, the accessors below). Underscore-prefixed attributes are
 internal; the ones listed at the end are known extension points that may
 change with a changelog note.
 
@@ -300,6 +300,25 @@ refusal - the opposite polarity from the event sink, deliberately: a broken
 observer must not fail a run, a broken guard must not become no guard. In-process
 only; it does not cross into the coder sub-agent. Semantics and the full request
 shape: [EMBEDDING.md](EMBEDDING.md).
+
+## Who answers a confirmation
+
+```python
+set_confirmation_responder(responder: Callable[..., str] | None) -> None
+```
+
+The function that answers "allow this tool?" for this agent, called as
+`responder(tool_name, reason, **keywords)` with the optional keywords it declares
+(`preview`, `choices`, `gate_id`, `args`, `question`, `session_id`, `user_scope_id`,
+`event`), returning `"allow_once"`, `"allow_chat"`, `"allow_always"` or `"cancel"`;
+anything else, and an exception, cancels the call. A registered responder is asked even
+under `VAF_NONINTERACTIVE=1`. Without one, an agent bound to a chat and not
+non-interactive puts the question on the store of open questions
+(`vaf.wait_for_confirmation`, answered through `vaf.answer_confirmation`); any other agent
+refuses at once and never prompts a terminal. A background run (`run_kind` "thinking" or
+"automation", `_background_run`) and a turn another agent asked for are never asked. A
+non-callable raises `TypeError`; `None` detaches. Contract: [EMBEDDING.md](EMBEDDING.md),
+"Asking your users".
 
 ## Fixing which tools the agent uses
 

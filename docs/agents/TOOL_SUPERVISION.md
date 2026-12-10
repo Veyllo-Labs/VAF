@@ -223,7 +223,7 @@ The Stop button is one framework function, `vaf.core.revocation.stop_session(ses
    engine's subprocess wait both poll, so in-flight work aborts within roughly the poll interval.
 2. `TaskQueue.drop_queued_tasks_for_session` - queued (not yet running) follow-ups are dropped.
 3. A confirmation dialog the session is waiting on is answered "cancel"
-   (`WebInterfaceManager.cancel_gate`). The wait itself runs in half-second slices and checks
+   (`vaf.core.confirmation_store.cancel_gate`). The wait itself runs in half-second slices and checks
    the stop flag and a revoked account too, so it never holds a stopped turn for its five
    minutes.
 4. `Platform.stop_webui_subagent_processes(session_id)` - kill-tree of that session's child

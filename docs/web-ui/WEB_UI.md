@@ -640,7 +640,9 @@ Each dialog answers ONE question: its buttons send the question's `gate_id` and 
 open - a second tab's old dialog cannot approve a later command. When one tab answers, every
 other tab of the chat closes the same dialog (`gate_decision`), a stale click closes its own
 (`gate_expired`), Stop answers an open dialog "cancel", and a tab that opens the chat while a
-question waits shows it.
+question waits shows it. The dialog reaches only the tabs of the chat whose turn asks. A run
+nobody can answer (an automation, background thinking, another agent's request) shows no
+dialog anywhere, and its gated call is refused at once.
 
 A tool call that was stopped or ran out of time is not shown as finished: its bubble says
 **Outcome unknown** in amber instead of a green check, live and after a reload - a send may have

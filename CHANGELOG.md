@@ -51,6 +51,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   now recorded in the repository and checked by the tests. From now on every change to it is
   listed here, so an app that talks to VAF's server can see when it changed
   (wire contract `72558ccb0b2b`).
+- Your own app can now answer "allow this tool?": `Agent.set_confirmation_responder` on the
+  library, plus `vaf.wait_for_confirmation`, `vaf.add_confirmation_listener`,
+  `vaf.answer_confirmation` and `vaf.pending_confirmation` for a UI that answers later. VAF's
+  web UI and terminal app now use the same functions.
 
 ### Changed
 
@@ -62,6 +66,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   reply does.
 - The document editor tool now says the file can open in the web interface while the chat is
   open there and the web interface may read the file, instead of saying it opens.
+- Library: with `VAF_NONINTERACTIVE=0` and no confirmation responder, a gated tool outside a
+  saved conversation is refused instead of asking on the terminal; register a responder to
+  ask (`agent.set_confirmation_responder(fn)`, see EMBEDDING.md).
 - The background thinker asks less: after a no or an unanswered question it stops asking
   for a day (longer after repeated no's), asks a get-to-know question at most once a day and
   follows a proposal up only once. Instead it tells you which chats and mails have been
@@ -128,6 +135,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - A password or key passed to a tool is now hidden as `[redacted]` also when the model runs
   several tools in one step: the tool card, the event stream and the logs showed the
   arguments of those wrapped calls in clear.
+- A tool confirmation of an automation run no longer pops up in the browsers of every
+  signed-in account; a run nobody can answer (automation, background thinking, another
+  agent's request) now shows no dialog anywhere and is refused at once.
+- The terminal app can confirm tools on an install without the server extra; before, every
+  confirmation was cancelled.
 - The terminal app (`vaf run`) no longer uses a full CPU core while it waits for you: the
   top bar and the agent's dot redrew the whole conversation up to ten times a second, so the
   load grew with every message. They now redraw only the cells that change. The

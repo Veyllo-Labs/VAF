@@ -311,14 +311,20 @@ not the versioned protocol.
 - `gate_response`: the person's answer to a confirmation dialog. Payload: `{ decision, gate_id,
   sessionId }`, the decision one of `vaf.core.trust.Decision`. An answer belongs to ONE question:
   the server answers the chat's open confirmation only when `gate_id` is that question's id
-  (`WebInterfaceManager.resolve_gate`), after the same ownership gate as the session commands.
+  (`vaf.answer_confirmation`, the framework's store of open questions in
+  `vaf/core/confirmation_store.py`), after the same ownership gate as the session commands.
   An answer without the id, or for a dialog that is no longer open (another tab answered, Stop,
   a later question), changes nothing and is answered `gate_expired` (`{ gate_id, sessionId }`),
-  so a stale "always" from an old tab can never approve a different command. The question is
-  opened before the dialog is pushed (`open_gate`), so an answer faster than the agent's wait
-  is kept; every tab of the chat hears `gate_decision` (`{ gate_id, tool, decision }`) and closes
-  that dialog, and `load_session` sends a confirmation the chat is still waiting on to the tab
-  that opens it.
+  so a stale "always" from an old tab can never approve a different command. The agent's store
+  responder (`vaf.wait_for_confirmation`) opens the question before anyone is told, so an
+  answer faster than the agent's wait is kept; the web manager hears it through its
+  confirmation listener (`vaf.add_confirmation_listener`) and pushes `gate_required` to that
+  chat's tabs (`_push_session_update`, never the global lane). Every tab of the chat hears
+  `gate_decision` (`{ gate_id, tool, decision }`) and closes that dialog, and `load_session`
+  sends a confirmation the chat is still waiting on to the tab that opens it
+  (`vaf.pending_confirmation`, the very frame the live tabs got). A question nobody is asked
+  (an automation, a thinking run, another agent's request, a non-interactive agent, no chat)
+  opens nothing and sends no frame; the call is refused.
 - `get_config`, `get_models`, `get_tools`, `get_workflows`
 - `get_workflow_run_state`: "is the run my Workflow Runtime panel is showing actually
   still going?". Payload: `{ workflowId?, sessionId?, templateId? }`. Answered with

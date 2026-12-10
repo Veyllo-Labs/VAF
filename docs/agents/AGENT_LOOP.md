@@ -174,7 +174,8 @@ agent in the Veyllo App room) the card is the gate's answer instead: the chat la
 `ToolCaller(holder_present=True)`, the policy confirms such a tool on every call (section 1h,
 `ask_each_call`: no standing grant, trusted folder, chat grant or admin bypass silences it, and
 only "once" and "cancel" are offered), and `decide` is `_ask_on_device`
-(`confirmations.ask_on_device`) with no web dialog pushed (`on_gate_required=None`). Every gate
+(`confirmations.ask_on_device`), so no question is opened on the store of open questions and no
+web dialog is shown. Every gate
 of such a turn takes that way, also one the policy asks for another reason (the app chat has no
 dialog anybody sees); those still honour standing answers. The turn's device and reply id are
 bound by the runner (`confirmations.bind_turn_device`, after the reply id is minted, and
@@ -187,6 +188,19 @@ further card (`GATE_HELD`), so a turn waits at most once without a Yes (a turn w
 each answered Yes waits once per card). A refusal replaces the gate's `[CANCELLED]` text with the
 card's own sentence (`[VEYLLO APP] '<tool>' did NOT run: ...`). A wake turn (a timer, a background command) is not
 the person's and keeps the channel's rules.
+
+**Who answers a confirmation** (`_execute_tool_outcome`, the `decide` it hands the funnel), in
+this order: the card the person confirmed on the phone (a request of the app's agent), a device
+turn's card (above), the agent's registered responder (`set_confirmation_responder`; the classic
+terminal lane registers its prompt, `vaf/cli/terminal_confirm.py`), and with none of those the
+store of open questions (`vaf.wait_for_confirmation`, `vaf/core/confirmation_store.py`) when the
+call has a chat (`_dispatch_session_id`) and the agent is not `_noninteractive`. The store opens
+the question for that chat, its listeners show it (the web manager pushes the dialog to the
+chat's tabs), and the web UI and the terminal app answer through `vaf.answer_confirmation` with
+the question's id. A background run (`_run_kind` "thinking" or "automation", `_background_run`)
+and a turn another agent asked for are never asked: the call is refused at once
+(`interactive=False`), no question is opened and no dialog is pushed anywhere. No lane passes
+`on_gate_required` any more. The engine never prompts a terminal itself.
 
 NAMED BOUNDARY: `vaf run --web` serves the owner's browser chats without the runner and without
 this binding. That mode hosts the web server in the terminal's process, and its loop takes a

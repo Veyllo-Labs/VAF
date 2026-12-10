@@ -100,12 +100,20 @@ second turn implementation:
   console-sink hook (`UI.add_console_sink` + `UI.set_app_mode`) and renders as
   event lines in the transcript; with app mode on, the raw console print is
   suppressed while the Web UI log bridge keeps running.
-- **The confirmation gate** finally has a terminal responder: the agent's
-  `_ask_user_about_gate` (the decide hook its tool caller is built with) waits
-  on `web_interface.wait_gate` whenever a session id is bound, which
-  previously timed out (300 s, then cancel) unless a browser was watching. The
-  app answers through the same `web_interface.resolve_gate` contract the web
-  UI uses. The modal offers what the gate keeps: "always (tool)" instead of
+- **The confirmation gate**: an agent bound to a chat puts a question that
+  needs a person on the framework's store of open questions
+  (`vaf.wait_for_confirmation`) and waits up to 300 s. The app shows its gate
+  screen from the `gate_required` sink event and answers through
+  `vaf.answer_confirmation` with the id of the question that screen shows (a
+  word typed on a screen whose question is gone answers nothing); quitting
+  answers an open question "cancel". It is the same door the web UI and any
+  application use, and the store needs no `[server]` extra, so the app confirms
+  on a slim install too. The classic prompt lane (`vaf run --classic`) has no
+  chat: it registers its terminal prompt (`vaf/cli/terminal_confirm.py`) as the
+  agent's responder (`set_confirmation_responder`). Named boundary: the modern
+  prompt lane without `--web` binds a chat and nobody answers there, so a gated
+  call waits its 300 s and is cancelled; a terminal prompt under
+  `prompt_toolkit`'s `patch_stdout` is a change of its own. The modal offers what the gate keeps: "always (tool)" instead of
   "always (tool + this folder)" when the event's `always_trusts_folder` is false,
   and only "allow once" and "cancel" when `offer_standing` is false (the other
   keys do nothing there). The plain terminal prompt lists the same choices.

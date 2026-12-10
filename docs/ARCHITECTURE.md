@@ -78,6 +78,7 @@ stay stable while the engine underneath evolves.
 | `vaf.add_event_listener`, `vaf.announce_file`, `vaf.announce_document`, `vaf.announce_change` | [vaf/core/agent_events.py](../vaf/core/agent_events.py) | Showing a turn in your own UI: every event of an agent, stamped with its chat, account, turn and step; a tool announces the files it creates on the same stream, and tells an account's screens that a list changed |
 | config dict / schema | [vaf/core/config.py](../vaf/core/config.py) | Provider, model, keys, n_ctx |
 | `VAF_NONINTERACTIVE` + trust | [vaf/core/trust.py](../vaf/core/trust.py) | Headless-safe tool gating |
+| confirmation responder + store | [vaf/core/confirmation_store.py](../vaf/core/confirmation_store.py) | Answering "allow this tool?" in your own UI (`set_confirmation_responder`, `vaf.answer_confirmation`) |
 
 How-to: [EMBEDDING.md](EMBEDDING.md).
 
@@ -146,6 +147,12 @@ This is the contract. Treat it as a stable API.
   bounding a tool call. Their documented
   arguments are in [EMBEDDING.md](EMBEDDING.md); `ToolCaller`'s remaining
   constructor parameters are not part of the promise.
+- `set_confirmation_responder` on both `Agent` and `CoreAgent`, and
+  `vaf.wait_for_confirmation`, `vaf.answer_confirmation`, `vaf.pending_confirmation`,
+  `vaf.add_confirmation_listener`, `vaf.remove_confirmation_listener` and
+  `vaf.ConfirmationNotice` - answering "allow this tool?" in your own UI, on the agent's
+  thread or later from another one; VAF's web UI and terminal app answer through these
+  (contract in [EMBEDDING.md](EMBEDDING.md))
 - `vaf.set_account_allowlist_resolver` - the per-account tool allowlist hook,
   and `vaf.account_allows_tool` - its read side, for a surface that LISTS tools
   and must not offer what the account cannot run (contract in
@@ -227,8 +234,11 @@ entry point so you never touch VAF's source. Declare `permission_level` and
 **Building your own harness on the framework.**
 Drive the agent through `vaf.Agent` / `vaf.CoreAgent`; build your UI, transport,
 and storage as a layer *above* the framework surface, the way our product does.
-Keep `VAF_NONINTERACTIVE` set and grant tools via the trust mechanisms rather
-than disabling the gate. Do not fork the engine to add product features - that
+Ask your users through the confirmation surface (`set_confirmation_responder`, or
+`vaf.wait_for_confirmation` with `vaf.answer_confirmation` for a UI that answers later)
+and grant standing permissions through the trust mechanisms; never disable the gate.
+An agent nobody can answer for (a scheduler, a batch job) keeps `VAF_NONINTERACTIVE`
+set and registers no responder: its gated calls are refused instead of waiting. Do not fork the engine to add product features - that
 is what Layer 2 is for.
 
 **Working on the engine itself (core contributors).**

@@ -592,7 +592,9 @@ Notes:
 - **Gated tools never hang or raise.** Under the embedded default
   `VAF_NONINTERACTIVE=1`, a tool behind the confirmation gate returns an error
   *string* in its result instead of blocking on a human - the run continues and
-  the final answer explains what was refused. Grant specific tools via the trust
+  the final answer explains what was refused - unless you register a
+  confirmation responder (`agent.set_confirmation_responder`, see "Asking your
+  users" below), which asks your UI instead. Grant specific tools via the trust
   mechanisms (below) to let them run unattended.
 - **Handled failures may return a string, not raise.** After exhausting its
   internal retries (e.g. a provider returning empty responses), `run()` returns a
@@ -679,8 +681,14 @@ VAF gates its dangerous tools behind a confirmation prompt: anything declaring
 among them - `write_file` and `edit_file` are `"write"`, and what confines them
 is the per-user jail, not the gate. An embedded library must never block waiting for a human,
 so the façade sets `VAF_NONINTERACTIVE=1` by default: gated tools return an
-error instead of hanging. To opt out, set `VAF_NONINTERACTIVE=0` before
-constructing the agent.
+error instead of hanging. To ask a person instead, register a confirmation
+responder on the agent (next section): an agent with one asks it, whatever
+`VAF_NONINTERACTIVE` says. `VAF_NONINTERACTIVE=0` alone does not make an agent
+ask: it only lets an agent that is bound to a saved conversation
+(`Agent(session=...)`) put its questions on the store of open questions, where
+they wait up to five minutes for an answer through `vaf.answer_confirmation`.
+An agent with neither a responder nor a conversation refuses gated calls at once
+and never prompts a terminal.
 
 To decide per call - which tool, which user, which arguments - use
 `set_tool_authorizer` (below): `req.allow()` lets one call past the question
@@ -720,6 +728,94 @@ Two semantics worth knowing before you grant anything:
   as a `gate_bypassed` event with `why="chat_grant"`. Without a `session_id`
   there is no chat to remember and it counts as "once". "Once" (`allow_once`)
   runs the one call and remembers nothing.
+
+---
+
+## Asking your users: confirmations in your own UI
+
+A gated call asks a person "allow this tool?" and gets one of four answers:
+`"allow_once"` (this call only), `"allow_chat"` (this tool for this person in this
+chat, in memory), `"allow_always"` (the tool, and the current folder for a tool whose
+effect is in one, for this person, persisted) and `"cancel"`. Anything else, and an
+exception, is a cancel. Standing grants (previous section) are checked first and skip
+the question. VAF's own web UI and its terminal app are built on exactly the names
+below; neither reaches past them.
+
+**A responder that answers on the agent's thread.** For a UI that can block (a modal
+you wait on, a prompt):
+
+```python
+def ask(tool_name, reason, *, preview=None, choices=None, gate_id=None,
+        session_id=None, user_scope_id=None, event=None):
+    return my_modal(f"Allow {tool_name}? {reason}", choices)   # one of `choices`
+
+agent.set_confirmation_responder(ask)     # same name on Agent and CoreAgent; None detaches
+```
+
+It is called as `responder(tool_name, reason, **keywords)` and gets each optional
+keyword it declares: `preview` (the hardened argument preview), `choices` (the answers
+this question offers; a forced question offers only `"allow_once"` and `"cancel"`),
+`gate_id` (the id the `gate_required` event carries), `args` and `question` (the whole
+call, as in the `ToolCaller` table), `session_id` (the chat the call serves, `None`
+outside one), `user_scope_id` (the account) and `event` (a copy of the
+`gate_required` event; changing it changes nothing elsewhere). A two-argument
+`responder(tool_name, reason)` keeps working. It blocks the call until it answers.
+
+**A UI that answers later, from another thread.** The question waits in VAF's store of
+open questions, one per chat:
+
+```python
+agent = vaf.Agent(session=chat_id, user_scope=account)
+agent.set_confirmation_responder(vaf.wait_for_confirmation)
+
+def on_confirmation(notice):              # runs on the asking thread: hand it over, never block
+    if notice.type == "gate_required":
+        my_ui.show(notice.session_id, notice.gate_id, notice.payload)   # route by chat and account
+    else:                                 # "gate_decision": answered (by any tab, Stop, a deadline)
+        my_ui.close(notice.session_id, notice.gate_id)
+
+vaf.add_confirmation_listener(on_confirmation)
+# later, when the person clicks, on any thread:
+vaf.answer_confirmation(chat_id, "allow_once", gate_id=clicked_gate_id)
+```
+
+- `vaf.wait_for_confirmation` opens the question for the call's chat, tells the
+  listeners and waits. It ends "cancel" after `timeout` seconds (300 by default, at
+  least one), on `vaf.stop_session(chat_id)`, and when the account is revoked. Without
+  a chat it opens nothing and answers "cancel" at once.
+- `vaf.answer_confirmation(session_id, decision, *, gate_id)` answers the OPEN question
+  of that chat, by its id, and returns `True` for the first answer only. An answer
+  without the id, with the id of a question that is no longer open (another tab
+  answered, Stop, a later question), with another chat's id or with an unknown
+  decision returns `False` and changes nothing: a stale "always" from an old dialog can
+  never approve a different command.
+- `vaf.pending_confirmation(session_id)` is the question a chat waits on, as the
+  `gate_required` frame (`gate_id` and `sessionId` included), or `None`: show it again
+  to a window that opens the chat later (a reload, a reconnect).
+- Listeners (`vaf.add_confirmation_listener(fn)`, `vaf.remove_confirmation_listener(fn)`;
+  adding one twice registers it once) receive a `vaf.ConfirmationNotice` with `type`
+  (`"gate_required"` or `"gate_decision"`), `session_id`, `gate_id`, `tool`,
+  `user_scope_id` and `payload` (their own copy of the frame: the gate's event for a
+  question, `{"type", "gate_id", "tool", "decision"}` for an answer). Every listener
+  hears a question opened before it hears it answered. They run on the thread that
+  opened or answered, outside the store's lock; an exception is swallowed.
+
+**Who is asked, and who never is.** The agent's own responder first; without one, an
+agent bound to a saved conversation that is not `VAF_NONINTERACTIVE` uses the store
+(`vaf.wait_for_confirmation`); any other agent refuses at once with
+`[ERROR] Tool '<name>' requires confirmation`. Never asked, responder or not: a
+background run (`run_kind="thinking"` or `"automation"`) and a turn another agent asked
+for. A question nobody is asked opens nothing and reaches no listener.
+
+**Isolation is yours to keep.** The process is the trust boundary: the store keys a
+question on its chat alone. Route every notice by its `session_id`/`user_scope_id`,
+never to everyone, and check that the person answering owns the chat before you call
+`answer_confirmation` (VAF's web server checks the socket's owner first).
+
+Named boundary: a facade `Agent` without `session=` has no chat to key a question on,
+so the store lane needs `session=`; for an agent without one, register a responder that
+answers on the agent's thread. `examples/13_confirmations_in_your_ui.py` runs the
+second lane end to end without a model.
 
 ---
 
@@ -2446,7 +2542,7 @@ The supported arguments:
 | `tools` | Your registry, `{name: BaseTool instance}`. Positional. |
 | `user_scope_id`, `username`, `user_role` | Who is calling. Assigned into whatever the tool declares in `identity_kwargs`, overwriting anything a model put there. **Pass `username` if you serve more than one tenant.** With none, the name is resolved from the SCOPE: no scope or the owner's scope gives the configured owner (`local_admin_username`, whatever registration wrote there - never the literal `"admin"`), and any other scope gives a stable synthetic name for that tenant, so a caller whose name you did not pass never lands on the owner's name-keyed data. That synthetic name is isolated, not their account name - if a tenant must reach data stored under their real username, pass it. |
 | `source`, `session_id` | Where the call comes from. Feeds `channel_restrictions`: a `source` that names a chat channel (`"whatsapp"`, `"telegram"`, `"discord"`, `"veyllo_app"`) or a session id with that channel's prefix makes the call a chat call, which a tool's `("channel",)` refuses (on the Veyllo App with `holder_present`, it asks instead). `session_id` is also the chat a "for this chat" grant is kept for, and what a tool that declares `session_id` in `identity_kwargs` receives. Leave them out if you have no messaging channels and no chats. |
-| `interactive`, `decide` | Set `interactive=True` and pass `decide(tool_name, reason) -> "allow_once" \| "allow_chat" \| "allow_always" \| "cancel"` to plug your own confirmation UI into the gate. `allow_chat` remembers the tool for this person in this chat (`session_id`), in memory only. A decider that accepts the optional keywords gets them: `preview`, `choices`, and `gate_id` - the id `gate_required` carries; a UI that can show a dialog late or twice should send it back with the answer and accept only the open question's id, so a stale answer cannot approve a later command. Two more for a surface that promises the WHOLE call: `args`, the call's arguments as the gate received them (declared secrets masked; `preview` is cut at 300 characters), and `question`, the tool's own question for this call exactly as the tool receives it as `_call_question` (`""` for none; `reason` mixes it with the policy's text). Left out, gated tools are refused rather than run. |
+| `interactive`, `decide` | Set `interactive=True` and pass `decide(tool_name, reason) -> "allow_once" \| "allow_chat" \| "allow_always" \| "cancel"` to plug your own confirmation UI into the gate. `allow_chat` remembers the tool for this person in this chat (`session_id`), in memory only. A decider that accepts the optional keywords gets them: `preview`, `choices`, and `gate_id` - the id `gate_required` carries; a UI that can show a dialog late or twice should send it back with the answer and accept only the open question's id, so a stale answer cannot approve a later command. Two more for a surface that promises the WHOLE call: `args`, the call's arguments as the gate received them (declared secrets masked; `preview` is cut at 300 characters), and `question`, the tool's own question for this call exactly as the tool receives it as `_call_question` (`""` for none; `reason` mixes it with the policy's text). Three to route the question: `session_id` (this caller's `session_id`), `user_scope_id` and `event` (a copy of the `gate_required` event). `decide=vaf.wait_for_confirmation` puts the question on the store of open questions (see "Asking your users"). A decider that raises counts as "cancel". Left out, gated tools are refused rather than run. |
 | `trust_dir` | Which directory a standing grant applies to. Defaults to the process's current one. |
 | `timeout_for` | `f(tool_name) -> seconds`, for your own timeout policy; it replaces the tool's own budget. Accept a `default` keyword instead (`f(tool_name, default=None)`) to ADJUST it: you receive the tool's own budget for this call and return yours. Left out, the tool's declared budget applies (`timeout_seconds` / `budget_seconds`), else `tool_timeout_seconds`. |
 | `stop_check` | `f() -> bool`, polled during the run so you can cancel from outside. |
@@ -3993,7 +4089,7 @@ the details.
 
 Stable public surface (safe to build on):
 
-- `from vaf import Agent` - the façade: `Agent(config=..., system_prompt=..., user_scope=..., session=...)`, `.run(prompt, on_token=...)`, `.run_async(...)`, `.complete(prompt, ...)`, `.add_tool(tool)`, `.set_tool_authorizer(fn)`, `.set_allowed_tools(names)`, `.on_event(cb)`, `.add_event_listener(fn)`, `.remove_event_listener(fn)`, `.on_compaction(cb)`, `.save_session()`, `.last_turn`, `.core`.
+- `from vaf import Agent` - the façade: `Agent(config=..., system_prompt=..., user_scope=..., session=...)`, `.run(prompt, on_token=...)`, `.run_async(...)`, `.complete(prompt, ...)`, `.add_tool(tool)`, `.set_tool_authorizer(fn)`, `.set_confirmation_responder(fn)`, `.set_allowed_tools(names)`, `.on_event(cb)`, `.add_event_listener(fn)`, `.remove_event_listener(fn)`, `.on_compaction(cb)`, `.save_session()`, `.last_turn`, `.core`.
 - `vaf.markers` - the special-return-value constants.
 - `vaf.CoreAgent` - the engine, for advanced embedding.
 - `CoreAgent.chat_step(user_input, ..., memory_context=...)` - the documented turn
@@ -4195,6 +4291,13 @@ Stable public surface (safe to build on):
 - `vaf.mark_trusted_dir` / `vaf.set_tool_policy` / `vaf.list_standing_grants` /
   `vaf.revoke_standing_grants` - standing grants, per account, and their read and
   undo. See "Headless safety: tool confirmation" above.
+- `set_confirmation_responder(fn)` on both `Agent` and `CoreAgent`, and
+  `vaf.wait_for_confirmation` / `vaf.answer_confirmation(session_id, decision, *,
+  gate_id)` / `vaf.pending_confirmation` / `vaf.add_confirmation_listener` /
+  `vaf.remove_confirmation_listener` / `vaf.ConfirmationNotice` - answering a
+  confirmation in your own UI: the responder keywords, the four answers, one question per
+  chat answered by its id, the listener fields, who is never asked. See "Asking your users"
+  above. The 300-second default wait may be tuned.
 - `vaf.egress_session(policy=None, *, username="")` / `vaf.EgressPolicy` /
   `vaf.EgressRefused` - fetching a URL that someone else chose without reaching this
   machine, its cloud metadata service or (when switched off) the LAN. See "Security

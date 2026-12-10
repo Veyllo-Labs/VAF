@@ -238,8 +238,8 @@ Ask your users through the confirmation surface (`set_confirmation_responder`, o
 `vaf.wait_for_confirmation` with `vaf.answer_confirmation` for a UI that answers later)
 and grant standing permissions through the trust mechanisms; never disable the gate.
 An agent nobody can answer for (a scheduler, a batch job) keeps `VAF_NONINTERACTIVE`
-set and registers no responder: its gated calls are refused instead of waiting. Do not fork the engine to add product features - that
-is what Layer 2 is for.
+set and registers no responder: its gated calls are refused instead of waiting.
+Do not fork the engine to add product features - that is what Layer 2 is for.
 
 **Working on the engine itself (core contributors).**
 Prefer additive changes; keep the framework surface (Layer 2) stable. If a

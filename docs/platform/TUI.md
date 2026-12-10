@@ -113,8 +113,9 @@ second turn implementation:
   agent's responder (`set_confirmation_responder`). Named boundary: the modern
   prompt lane without `--web` binds a chat and nobody answers there, so a gated
   call waits its 300 s and is cancelled; a terminal prompt under
-  `prompt_toolkit`'s `patch_stdout` is a change of its own. The modal offers what the gate keeps: "always (tool)" instead of
-  "always (tool + this folder)" when the event's `always_trusts_folder` is false,
+  `prompt_toolkit`'s `patch_stdout` is a change of its own. The modal offers
+  what the gate keeps: "always (tool)" instead of "always (tool + this folder)"
+  when the event's `always_trusts_folder` is false,
   and only "allow once" and "cancel" when `offer_standing` is false (the other
   keys do nothing there). The plain terminal prompt lists the same choices.
 

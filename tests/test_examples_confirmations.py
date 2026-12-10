@@ -46,4 +46,5 @@ def test_a_stale_answer_is_ignored_and_the_question_then_cancelled(output):
 
 def test_nobody_to_ask_is_refused_and_nothing_is_shown(output):
     assert "3. nobody to ask: [ERROR] Tool 'empty_trash' requires confirmation" in output
+    assert "to ask a person instead: agent.set_confirmation_responder(" in output
     assert "questions the UI was shown in all: 2" in output

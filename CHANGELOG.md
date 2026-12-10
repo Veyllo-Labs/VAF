@@ -137,7 +137,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   arguments of those wrapped calls in clear.
 - A tool confirmation of an automation run no longer pops up in the browsers of every
   signed-in account; a run nobody can answer (automation, background thinking, another
-  agent's request) now shows no dialog anywhere and is refused at once.
+  agent's request) now shows no dialog in any browser and is refused at once. With
+  several chat workers, a confirmation can no longer reach the account whose room turn
+  another worker is running: it goes to its own chat only.
 - The terminal app can confirm tools on an install without the server extra; before, every
   confirmation was cancelled.
 - The terminal app (`vaf run`) no longer uses a full CPU core while it waits for you: the

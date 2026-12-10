@@ -782,23 +782,35 @@ vaf.answer_confirmation(chat_id, "allow_once", gate_id=clicked_gate_id)
 - `vaf.wait_for_confirmation` opens the question for the call's chat, tells the
   listeners and waits. It ends "cancel" after `timeout` seconds (300 by default, at
   least one), on `vaf.stop_session(chat_id)`, and when the account is revoked. Without
-  a chat it opens nothing and answers "cancel" at once.
+  a chat it opens nothing and answers "cancel" at once. A shorter wait is a partial:
+  `agent.set_confirmation_responder(functools.partial(vaf.wait_for_confirmation,
+  timeout=60))` (the gate still passes the routing keywords, it reads the signature).
+- **One open question per chat.** While a chat has an unanswered question, a second one
+  for the same chat (your application asking from two threads at once) is answered
+  "cancel" at once; it opens nothing and no listener hears of it, and the first one
+  stays open. VAF's own chat lane asks one call at a time, so it never meets this rule.
+  Each waiter holds its own question: a later question can neither take its answer nor
+  give it a second one.
 - `vaf.answer_confirmation(session_id, decision, *, gate_id)` answers the OPEN question
   of that chat, by its id, and returns `True` for the first answer only. An answer
   without the id, with the id of a question that is no longer open (another tab
   answered, Stop, a later question), with another chat's id or with an unknown
   decision returns `False` and changes nothing: a stale "always" from an old dialog can
-  never approve a different command.
+  never approve a different command. It never waits, so it is safe on an event loop.
 - `vaf.pending_confirmation(session_id)` is the question a chat waits on, as the
-  `gate_required` frame (`gate_id` and `sessionId` included), or `None`: show it again
-  to a window that opens the chat later (a reload, a reconnect).
+  `gate_required` frame (`gate_id` and `sessionId` included), or `None` (also once it is
+  answered): show it again to a window that opens the chat later (a reload, a reconnect).
+  It is a copy; changing it changes nothing.
 - Listeners (`vaf.add_confirmation_listener(fn)`, `vaf.remove_confirmation_listener(fn)`;
   adding one twice registers it once) receive a `vaf.ConfirmationNotice` with `type`
   (`"gate_required"` or `"gate_decision"`), `session_id`, `gate_id`, `tool`,
   `user_scope_id` and `payload` (their own copy of the frame: the gate's event for a
   question, `{"type", "gate_id", "tool", "decision"}` for an answer). Every listener
-  hears a question opened before it hears it answered. They run on the thread that
-  opened or answered, outside the store's lock; an exception is swallowed.
+  hears a question opened before it hears it answered, also when the answer comes while
+  the listeners are still being told (a replay answered at once, or a listener that
+  answers itself): the answer is accepted at once, and its notice follows from the asking
+  thread once every listener heard the question. They run on the thread that opened or
+  answered, outside the store's lock; an exception is swallowed.
 
 **Who is asked, and who never is.** The agent's own responder first; without one, an
 agent bound to a saved conversation that is not `VAF_NONINTERACTIVE` uses the store
@@ -4297,7 +4309,8 @@ Stable public surface (safe to build on):
   `vaf.remove_confirmation_listener` / `vaf.ConfirmationNotice` - answering a
   confirmation in your own UI: the responder keywords, the four answers, one question per
   chat answered by its id, the listener fields, who is never asked. See "Asking your users"
-  above. The 300-second default wait may be tuned.
+  above. The 300-second default wait may be tuned; a `functools.partial` with
+  `timeout=` sets your own.
 - `vaf.egress_session(policy=None, *, username="")` / `vaf.EgressPolicy` /
   `vaf.EgressRefused` - fetching a URL that someone else chose without reaching this
   machine, its cloud metadata service or (when switched off) the LAN. See "Security

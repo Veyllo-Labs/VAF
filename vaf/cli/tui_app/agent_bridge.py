@@ -1425,9 +1425,10 @@ class AgentBridge:
     def shutdown(self) -> None:
         """Ordered teardown after the app released the screen.
 
-        Order matters: (1) a turn blocked at the gate is waiting inside the
-        agent's `_ask_user_about_gate` for up to 300 s - cancel it through the
-        same resolve contract, or the finalizer below would wait its full grace
+        Order matters: (1) a turn blocked at the gate is waiting in the
+        store's `vaf.wait_for_confirmation` for up to 300 s - cancel its open
+        question (`vaf.pending_confirmation`, then `vaf.answer_confirmation`
+        with its id), or the finalizer below would wait its full grace
         period; (2) the lane gets its stop sentinel; (3) finalization (session
         save, sink off, agent shutdown) runs AFTER the lane is idle, never
         concurrently with a turn's own session save inside

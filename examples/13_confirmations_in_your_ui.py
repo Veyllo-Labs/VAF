@@ -122,6 +122,10 @@ print("   cancelled:", box["out"])
 #    chat behaves the same) is refused at once; no question is opened, nothing is shown.
 nobody = ToolCaller({"empty_trash": EmptyTrash()}, user_scope_id=ALICE, interactive=False)
 print("3. nobody to ask:", nobody.execute("empty_trash", {}))
+# The refusal is written for the model ("Re-run interactively ..."). For you, the cure is a
+# responder: an agent with one asks it, whatever VAF_NONINTERACTIVE says.
+print("   to ask a person instead: agent.set_confirmation_responder(your_function) "
+      "or vaf.wait_for_confirmation")
 print("   questions the UI was shown in all:", len(asked))
 
 vaf.remove_confirmation_listener(ui_listener)

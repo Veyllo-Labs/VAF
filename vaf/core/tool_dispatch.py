@@ -2142,6 +2142,28 @@ class ToolCaller:
             "middle are left out, the end follows. Use specific filters or read sub-parts.]"))
 
 
+# Where a wrapped call carries its arguments, in the order read_wrapped_call takes them.
+WRAPPED_CALL_ARGS_KEYS = ("parameters", "args")
+
+
+def read_wrapped_call(item: dict) -> tuple:
+    """One item of ``multi_tool_use.parallel``'s ``tool_uses`` as ``(raw_name, tool_name,
+    arguments)``.
+
+    ``raw_name`` is the first non-empty of ``recipient_name``, ``tool`` and ``name``;
+    ``tool_name`` is that name without its ``functions.`` prefix, None when there is no usable
+    string; ``arguments`` the first non-empty of ``parameters`` and ``args`` as written (an
+    object or its JSON text), ``{}`` when neither is set. The wrapper runs the tool this names
+    and the argument masking (``arg_preview.mask_secret_args``) masks by the same tool's
+    declaration: two readings of one item named two tools, and the masked one was not the one
+    that ran.
+    """
+    raw = item.get("recipient_name") or item.get("tool") or item.get("name")
+    name = normalize_tool_name(raw) if isinstance(raw, str) else None
+    arguments = next((item[k] for k in WRAPPED_CALL_ARGS_KEYS if item.get(k)), None) or {}
+    return raw, name, arguments
+
+
 def normalize_tool_name(raw_name: str | None) -> str | None:
     """Strip the ``functions.`` prefix some providers put in front of a tool name.
 

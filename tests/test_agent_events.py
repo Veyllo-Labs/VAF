@@ -257,6 +257,50 @@ def test_a_late_llm_end_keeps_the_stamp_of_the_call_that_made_it():
     assert (heard[-1].session_id, heard[-1].user_scope_id) == ("chat-b", "scope-b")
 
 
+def test_a_listener_added_during_a_call_hears_its_end_under_the_calls_stamp():
+    """The stamp is bound when the call starts whether or not anyone listens then.
+    MUTATION: bind it only when a listener exists at the start - red."""
+    heard = []
+    agent = _agent_ns(current_session_id="chat-a", _current_user_scope_id="scope-a")
+    sink = agent_events.backend_emitter(agent).for_call()
+    sink({"type": "llm_start", "provider": "p", "model": None})
+    agent_events.add_agent_listener(agent, heard.append)
+    agent.current_session_id, agent._current_user_scope_id = "chat-b", "scope-b"
+    sink({"type": "llm_end", "provider": "p", "model": None})
+    assert [(e.type, e.session_id, e.user_scope_id) for e in heard] == [
+        ("llm_end", "chat-a", "scope-a")]
+
+
+def test_a_broken_web_module_is_reported_and_a_missing_one_is_not(monkeypatch, caplog):
+    """Only a missing module is a slim install. MUTATION: catch every ImportError silently,
+    or let a broken module's ImportError escape - red."""
+    import builtins
+    import logging
+
+    import vaf.cli.cmd.run as run
+
+    class _Stub:
+        def __init__(self, **kw):
+            pass
+
+    monkeypatch.setattr(run, "Agent", _Stub)
+    real_import = builtins.__import__
+    for error, logged in ((ModuleNotFoundError("No module named 'fastapi'"), False),
+                          (ImportError("cannot import name 'x'"), True)):
+        def fake_import(name, *a, _error=error, **k):
+            if name == "vaf.core.web_interface":
+                raise _error
+            return real_import(name, *a, **k)
+
+        monkeypatch.setattr(builtins, "__import__", fake_import)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="vaf.cli"):
+            assert isinstance(run._make_cli_agent(), _Stub)
+        monkeypatch.setattr(builtins, "__import__", real_import)
+        warned = [r for r in caplog.records if "web UI listener not installed" in r.message]
+        assert bool(warned) is logged, (error, warned)
+
+
 def test_every_cli_lane_installs_the_web_listener_before_its_first_turn():
     """The CLI's one agent factory imports the web module, so the web UI's listener exists
     before the agent publishes anything, whichever lane runs. MUTATION: drop that import in

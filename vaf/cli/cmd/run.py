@@ -122,8 +122,13 @@ def _make_cli_agent(verbose: bool = False, host_audio: bool = True) -> Agent:
     # the module first. A slim install has no web UI and nothing to install.
     try:
         import vaf.core.web_interface  # noqa: F401
-    except ImportError:
+    except ModuleNotFoundError:
         pass
+    except ImportError as exc:
+        # A module that is there and breaks on import is a defect, not a slim install:
+        # said, and the CLI still starts (without the web UI's cards for this agent).
+        import logging
+        logging.getLogger("vaf.cli").warning("web UI listener not installed: %s", exc)
     return a
 
 

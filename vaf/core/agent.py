@@ -54,6 +54,7 @@ from vaf.core.tool_dispatch import (
     normalize_allowed_tools as _normalize_allowed_tools,
     normalize_tool_name,
     policy_admin_flag as _policy_admin_flag,
+    read_wrapped_call,
     repair_arguments as _repair_arguments,
     resolve_confirmation_gate as _resolve_confirmation_gate,
     session_stop_check as _session_stop_check,
@@ -15445,13 +15446,13 @@ class Agent:
                     results.append({"tool": "?", "success": False, "result": "Invalid tool entry (not a dict)."})
                     continue
 
-                raw_tool_name = item.get("recipient_name") or item.get("tool") or item.get("name")
-                tool_name = normalize_tool_name(raw_tool_name)
+                # The one reading of an item: the masking of this call's events reads it the
+                # same way, so what is shown masked is what runs.
+                raw_tool_name, tool_name, tool_args = read_wrapped_call(item)
                 if not tool_name or tool_name == "multi_tool_use.parallel":
                     results.append({"tool": raw_tool_name or "?", "success": False, "result": "Invalid tool name."})
                     continue
 
-                tool_args = item.get("parameters") or item.get("args") or {}
                 if isinstance(tool_args, str):
                     try:
                         tool_args = json.loads(tool_args)

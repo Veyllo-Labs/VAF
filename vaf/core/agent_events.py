@@ -46,7 +46,7 @@ too.
 Named boundaries, so nobody looks for them here: the room routing of VAF's web interface
 still reads the agent the server registered rather than this stamp's ``room_id``; and the
 sink and the stream-json lane keep the sink vocabulary only. Stdlib-only at import:
-``vaf.core.subagent_ipc`` is imported when a listener exists, never before.
+``vaf.core.subagent_ipc`` is imported when an event is stamped, never at import.
 """
 import copy
 import inspect
@@ -239,8 +239,10 @@ class _BackendEmitter:
 
     def for_call(self) -> Callable[[dict], None]:
         agent = self.agent
+        # Always, not only when someone listens now: a listener added while the call runs
+        # must hear its llm_end under the turn that made it, too.
         try:
-            stamp = _stamp(agent, _UNSET, _UNSET, _UNSET) if _listeners_of(agent) else None
+            stamp = _stamp(agent, _UNSET, _UNSET, _UNSET)
         except Exception:
             stamp = None
         return lambda evt: emit(agent, evt, stamp=stamp)

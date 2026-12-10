@@ -114,11 +114,6 @@ def neutralize(text: str) -> Tuple[str, int]:
 
 _SECRET_KEY = re.compile(r"^" + _SECRET_NAME + r"$", re.IGNORECASE)
 
-# A tool call inside a tool's arguments: an object naming a tool and carrying its arguments,
-# the shape `multi_tool_use.parallel` wraps calls in ({"recipient_name": "functions.x",
-# "parameters": {...}}), with every spelling `run_multi_tool_use` accepts for either half.
-_CALL_NAME_KEYS = ("recipient_name", "tool", "name")
-_CALL_ARGS_KEYS = ("parameters", "args")
 
 
 def mask_secret_args(args: Any, declared: Tuple[str, ...] | list = (), *,
@@ -128,13 +123,16 @@ def mask_secret_args(args: Any, declared: Tuple[str, ...] | list = (), *,
     it is one (password, token, api_key, FTP_PASS, ...). For everything that records or shows
     a call - the tool-use log, the timeline, the event stream, the confirmation dialog.
 
-    Lists are masked item by item, and a tool call nested in the arguments (an object naming
-    a tool in ``recipient_name``, ``tool`` or ``name`` with its arguments in ``parameters`` or
-    ``args``, as an object or as its JSON text: what ``multi_tool_use.parallel`` carries) is
-    masked by the same rule, with THAT tool's own ``secret_args`` when ``tools`` (the
-    registry, name -> tool) is given. The outer tool's declaration says nothing about the
-    calls it wraps, so the wrapper's arguments used to reach every observer in clear.
-    Anything that is neither a dict nor a list comes back unchanged."""
+    Lists are masked item by item, and a tool call nested in the arguments (an object with
+    its arguments in ``parameters`` or ``args``, as an object or as its JSON text: what
+    ``multi_tool_use.parallel`` carries) is masked by the same rule, with the own
+    ``secret_args`` of the tool it names when ``tools`` (the registry, name -> tool) is given.
+    The name is read by ``tool_dispatch.read_wrapped_call``, the reading the wrapper runs the
+    call by, so every spelling it accepts is covered; an item whose name names no known tool
+    still has its arguments decoded and masked by the name rule. The outer tool's
+    declaration says nothing about the calls it wraps, so the wrapper's arguments used to
+    reach every observer in clear. Anything that is neither a dict nor a list comes back
+    unchanged."""
     return _masked(args, frozenset(declared or ()), tools)
 
 
@@ -148,7 +146,7 @@ def _masked(value: Any, declared: frozenset, tools: Any) -> Any:
     for key, item in value.items():
         if item not in (None, "") and (key in declared or _SECRET_KEY.match(str(key))):
             out[key] = REDACTED
-        elif inner is not None and key in _CALL_ARGS_KEYS:
+        elif inner is not None and key in _wrapped_args_keys():
             out[key] = _masked_call_args(item, inner, tools)
         elif isinstance(item, (dict, list)):
             out[key] = _masked(item, frozenset(), tools)
@@ -157,15 +155,21 @@ def _masked(value: Any, declared: frozenset, tools: Any) -> Any:
     return out
 
 
+def _wrapped_args_keys() -> tuple:
+    from vaf.core.tool_dispatch import WRAPPED_CALL_ARGS_KEYS
+    return WRAPPED_CALL_ARGS_KEYS
+
+
 def _nested_call_secrets(value: dict, tools: Any) -> frozenset | None:
-    """The declared secrets of the tool a nested call names (empty when the registry does not
-    know it), or None when ``value`` is not a nested call."""
-    name = next((value[k] for k in _CALL_NAME_KEYS if isinstance(value.get(k), str)), None)
-    if not name or not any(k in value for k in _CALL_ARGS_KEYS):
+    """The declared secrets of the tool a nested call names, or None when ``value`` carries no
+    call arguments. Fails closed: an item whose name is missing, empty or names no known tool
+    is still a call, masked by the name rule (an empty set here)."""
+    if not any(k in value for k in _wrapped_args_keys()):
         return None
     try:
-        from vaf.core.tool_dispatch import normalize_tool_name
-        tool = (tools or {}).get(normalize_tool_name(name))
+        from vaf.core.tool_dispatch import read_wrapped_call
+        _raw, name, _arguments = read_wrapped_call(value)
+        tool = (tools or {}).get(name) if name else None
         return frozenset(getattr(tool, "secret_args", ()) or ())
     except Exception:
         return frozenset()
@@ -173,8 +177,13 @@ def _nested_call_secrets(value: dict, tools: Any) -> frozenset | None:
 
 def _masked_call_args(item: Any, declared: frozenset, tools: Any) -> Any:
     """A nested call's arguments, masked with its own tool's declaration. Its JSON text is
-    masked as the object it decodes to; text that does not decode to an object, or decodes
-    deeper than any call may nest, keeps only what the text patterns let through."""
+    masked as the object it decodes to. Arguments that cannot be masked as an object (text
+    that does not decode to one, or decodes deeper than any call may nest, or a value that is
+    no object) are replaced whole when the tool declares a secret, because the text patterns
+    know names like `password` and not the declared `login`; otherwise they keep only what
+    those patterns let through."""
+    if isinstance(item, dict):
+        return _masked(item, declared, tools)
     if isinstance(item, str):
         try:
             from vaf.core.nesting import nesting_depth
@@ -185,8 +194,8 @@ def _masked_call_args(item: Any, declared: frozenset, tools: Any) -> Any:
                 return _masked(parsed, declared, tools)
         except Exception:
             pass
-        return redact(item)[0]
-    return _masked(item, declared, tools)
+        return REDACTED if declared else redact(item)[0]
+    return REDACTED if declared else _masked(item, frozenset(), tools)
 
 
 def redact(text: str) -> Tuple[str, int]:

@@ -2881,7 +2881,7 @@ import vaf
 def on_event(event: vaf.AgentEvent) -> None:
     if event.type == "tool_update":
         card = event.data                      # subType, toolId, name, data (, aborted)
-        my_ui.show_card(event.session_id, card["toolId"], card["name"], card["subType"])
+        my_ui.show_card(event.user_scope_id, card["toolId"], card["name"], card["subType"])
     elif event.type == "context_status":
         my_ui.show_gauge(event.user_scope_id, event.data["stats"]["percent"])
 
@@ -2923,7 +2923,7 @@ wants, which the sink never receives:
 
 | type | `data` | when |
 |---|---|---|
-| `tool_update` | `subType` (`start` \| `end` \| `error`), `toolId`, `name`, `data`, and `aborted` (`stopped` \| `timeout`) only on an abandoned end | a card per tool call of a turn. On `start`, `data` is the arguments as a JSON string with every credential masked as `[redacted]`, those of the calls a `multi_tool_use.parallel` wraps included (each by its own tool's `secret_args`); on `end`/`error` it is the result, cut at 800 characters. Not published for the agent of a scheduled VAF automation, which has no chat to show it in: its `tool_start`/`tool_end` still arrive, stamped `background=True` |
+| `tool_update` | `subType` (`start` \| `end` \| `error`), `toolId`, `name`, `data`, and `aborted` (`stopped` \| `timeout`) only on an abandoned end | a card per tool call of a turn. On `start`, `data` is the arguments as a JSON string with every credential masked as `[redacted]`, those of the calls a `multi_tool_use.parallel` wraps included (each by the `secret_args` of the tool the wrapper runs it as, and by the name rule when it names no known tool; arguments that cannot be masked field by field are hidden whole when that tool declares a secret); on `end`/`error` it is the result, cut at 800 characters. Not published for the agent of a scheduled VAF automation, which has no chat to show it in: its `tool_start`/`tool_end` still arrive, stamped `background=True` |
 | `context_status` | `stats`: `tokens`, `max_tokens`, `percent`, `message_count`, `rag_preview`, `system_tokens`, `history_tokens`, `tools_tokens`, `user_turn_count`, `compaction_interval`, `compaction_progress` | the context figures: when a turn starts, after a compaction or a reduction, and after a session was loaded; `rag_preview` is the system prompt. Neither this nor `real_context_payload` is published during a thinking pass or while an automation runs in the same process |
 | `context_checkpoint` | `old_count`, `new_count` | the history was reset to a checkpoint; a UI that caches the transcript drops its copy |
 | `real_context_payload` | `system`, `rag_preview`, `history` | the exact prompt of each call on the local server lane: the full system prompt and the history |
@@ -2941,7 +2941,7 @@ that serves several chats routes by `session_id` too. VAF's web interface does e
 that. `context_status` (its `rag_preview`) and `real_context_payload` carry the prompt as
 it is, so they may hold what the person typed, a credential included until a tool such
 as `store_credential` declares it secret and the chat forgets it: treat both as the
-person's own content, never log or forward them.
+person's own content, never log them and never send them to anyone but that person.
 
 **Order, threads, errors.** Delivery is synchronous on the thread that published (the
 turn's thread, or the backend's worker for `llm_*`): the sink first with the original
@@ -2950,8 +2950,8 @@ listener gets its own deep copy, so editing your event changes nothing another l
 sees. A listener that raises is logged at DEBUG on `vaf.core.agent_events` and skipped;
 the next one and the turn go on. To see your listener's errors while you develop it,
 turn that logger up: `logging.getLogger("vaf.core.agent_events").setLevel(logging.DEBUG)`
-(with a handler, `logging.basicConfig()` for instance). Do not block in a listener and do not run a turn from
-it; an asyncio UI hands the event to its loop:
+(with a handler, `logging.basicConfig()` for instance). Do not block in a listener and do
+not run a turn from it; an asyncio UI hands the event to its loop:
 
 ```python
 loop = asyncio.get_running_loop()

@@ -166,6 +166,7 @@ def test_the_argument_never_reaches_a_listener(agent, monkeypatch):
 
 class _LoginTool:
     """A tool whose secret argument has an ordinary name, so only its declaration masks it."""
+    runs = 0
     name = "zz_login_probe"
     description = "logs in"
     parameters = {"type": "object", "properties": {"login": {"type": "string"}}}
@@ -176,6 +177,7 @@ class _LoginTool:
     identity_kwargs = ()
 
     def run(self, **kwargs):
+        type(self).runs += 1
         return "logged in"
 
 
@@ -198,6 +200,8 @@ class _WrapModel:
              "parameters": {"name": "FTP_PASS", "secret": VALUE}},
             {"recipient_name": "functions.zz_login_probe",
              "parameters": json.dumps({"login": VALUE})},
+            # An empty first name: the wrapper runs the next one, so the masking must too.
+            {"recipient_name": "", "name": "zz_login_probe", "parameters": {"login": VALUE}},
         ]}
         call = {"index": 0, "id": "c1", "type": "function",
                 "function": {"name": "multi_tool_use.parallel", "arguments": json.dumps(args)}}
@@ -215,6 +219,7 @@ def test_a_wrapped_call_never_reaches_a_listener_or_a_log_in_clear(agent, monkey
     from vaf.core import agent_events
     monkeypatch.setattr(agent_events, "_listeners", ())
     agent.tools["zz_login_probe"] = _LoginTool()
+    _LoginTool.runs = 0
     logged, heard, slot = [], [], []
     monkeypatch.setattr(agent_mod, "log_timeline_event",
                         lambda *a, **k: logged.append(("timeline", _blob(k))))
@@ -228,6 +233,7 @@ def test_a_wrapped_call_never_reaches_a_listener_or_a_log_in_clear(agent, monkey
     wrapper = [h for h in heard if h[1] == "multi_tool_use.parallel" and h[0] == "tool_start"]
     cards = [h for h in heard if h[0] == "tool_update"]
     assert wrapper and cards, "the setup is real: the wrapper ran and showed its card"
+    assert _LoginTool.runs == 2, "both wrapped login calls ran, the empty-name one included"
     assert "zz_login_probe" in wrapper[0][2] and "[redacted]" in wrapper[0][2]
     of_calls = [h for h in heard if h[0] in ("tool_start", "tool_end", "tool_update")]
     assert len(of_calls) >= 6, of_calls

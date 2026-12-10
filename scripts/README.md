@@ -25,6 +25,7 @@ This directory contains utility scripts for development, maintenance, and deploy
 | `update_icons.py` | Regenerates app and tray icons |
 | `build_readme_banner.py` | Rebuilds the README hero banner (`docs/assets/banner.png` and `banner.gif`) from `terminal.png` and `desktop.png`. Run it after replacing either screenshot; the banner is generated, so editing the images by hand is lost on the next run. Needs Roboto installed to reproduce the committed files byte for byte - without it the script still runs and says which typeface it substituted. Takes a few minutes: the animation renders 52 frames at 2x and maps each to the palette exactly. |
 | `generate_vocab.py` | Dev/build-time tooling that expands the backend Vocabulary Book into many languages via the configured LLM (never called at runtime) |
+| `wire_contract.py` | Regenerates the snapshot of the web server's wire in `tests/fixtures/wire_contract/` (the OpenAPI spec and the `/ws` message types) with `--write`, and prints the digest the `CHANGELOG.md` line must name; without it, checks and exits 1 on drift. The snapshot is generated on a scratch home, so your own config does not end up in it. See "When you change an HTTP route or a WebSocket message" in `.github/CONTRIBUTING.md` |
 
 ## CI / Lint Gates
 

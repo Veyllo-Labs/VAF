@@ -169,6 +169,28 @@ the gate for this class, and
 [RELEASING.md](../docs/setup/RELEASING.md) wants its last run green, or its red understood,
 before a tag.
 
+## When you change an HTTP route or a WebSocket message
+
+The web server's wire is pinned by `tests/test_wire_contract_snapshot.py`: the OpenAPI spec of
+every HTTP route (prose stripped, so a docstring edit does not count) and the message types of
+the `/ws` socket on both sides, the server's handler and the web UI's listeners. The snapshot in
+`tests/fixtures/wire_contract/` records what the code does today, known mismatches included; it
+is not the versioned protocol. When you add, remove or change a route, a request or response
+model or a message type on purpose:
+
+1. Make the change.
+2. Run `venv/bin/python scripts/wire_contract.py --write`. It rewrites both files and prints
+   what changed (`BREAKING:` first when something was removed), a 12-character digest and the
+   line to add.
+3. Add a line under `CHANGELOG.md [Unreleased]` that says what changed and contains
+   ``wire contract `<digest>` ``. A removal goes under `### Changed` and starts with
+   "Breaking:".
+
+The test fails until both files match the code and the changelog names their digest. Without
+`--write`, the script checks and exits 1 on any difference. When a newer FastAPI renders the
+spec differently (the daily newest-dependencies run shows it first), regenerate together with
+the lock bump.
+
 ## PR Guidelines
 
 ### Before Submitting

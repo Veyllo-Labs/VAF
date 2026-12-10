@@ -290,6 +290,17 @@ Key rules:
 
 ## Message Types
 
+The type names on both sides are pinned by `tests/test_wire_contract_snapshot.py` against
+`tests/fixtures/wire_contract/ws_types.json`, which records what the `/ws` handler dispatches on
+(`client_to_server`), what the web UI's three listeners handle (`page.tsx`, `VoiceCallLayer.tsx`,
+`VoiceEnrollmentCall.tsx`), and the known mismatches: types the UI handles that nothing in `vaf/`
+sends, and frames the web modules send that no listener handles. The test also requires every
+type the UI sends as a literal to be one the handler dispatches on, because the handler's
+if/elif chain has no final `else` and drops an unknown type without a word. A change is accepted
+with `scripts/wire_contract.py --write` plus a `CHANGELOG.md` line naming the digest it prints.
+The lists below are prose and may be incomplete; the snapshot is the measured truth, and it is
+not the versioned protocol.
+
 ### Client → Server
 
 - `chat`: user input (must include `sessionId`). Optional: `sidebarDocuments` (`Array<{ name, data, mimeType? }>`, same format as `set_sidebar_documents`); `editorDocument` (`{ name, content }`, plain text of Document Editor when open); `editorSelections` (`Array<{ start, end, text }>`, marked ranges in the editor for `replace_editor_selection`); `codeViewerFile` (`{ name, path, content }`, full text of the file currently open in the Code Viewer, sent automatically on every chat message while the Code Viewer is open - content is NOT stored in the message history); `files` (`Array<{ name, data (base64 data-URI), mimeType }>`, used for **vision/image input** - files with `mimeType` starting with `image/` bypass Librarian text extraction and are passed directly to the LLM as multimodal content blocks via `task.metadata["images"]`; non-image files are extracted as text as before). If present, the backend stores sidebar docs in `session.runtime_state["sidebar_documents"]`, editor doc in `session.runtime_state["editor_document"]`, refreshes the attachment index for that session/scope, prepends the editor doc to the user turn as `--- CURRENT DOCUMENT (Editor): ... ---`, stores `codeViewerFile` in `session.runtime_state["code_viewer_file"]` (the headless runner then injects it into `effective_input` as a numbered-line block per turn and clears it afterwards - keeping it out of persisted message history), and stores editor selections in `session.runtime_state["editor_selections"]` for the selection-based tool path. For native DOCX sessions, `editorDocument.content` is flattened from the native DOCX model instead of browser HTML.
@@ -958,5 +969,6 @@ per-file gate on both sides (client before base64, server after decoding).
 - `vaf/core/headless_runner.py` (WebUI agent loop)
 - `vaf/network/https_proxy.py` (integrated HTTPS reverse proxy: streaming relay, WebSocket relay that asks the backend first)
 - `web/app/page.tsx` (frontend session filtering, message ordering & render)
+- `scripts/wire_contract.py` + `tests/fixtures/wire_contract/` (the snapshot of the HTTP routes and the `/ws` message types; see Message Types)
 
-*Last updated: 2026-08-23*
+*Last updated: 2026-12-10*

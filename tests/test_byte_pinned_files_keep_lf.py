@@ -120,6 +120,8 @@ def test_the_scan_sees_the_known_case():
     # A directory joined with a name known only at run time (the vector generator's loop).
     assert "tests/fixtures/app_link/*" in found
     assert "tests/fixtures/app_link/qr_vectors.json" in _tracked_files("tests/fixtures/app_link/*")
+    # The same shape: the web server's wire snapshot (tests/test_wire_contract_snapshot.py).
+    assert "tests/fixtures/wire_contract/*" in found
 
 
 def test_a_tracked_name_with_a_space_stays_one_name(monkeypatch):

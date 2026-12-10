@@ -15,3 +15,5 @@
 vaf/auth/data/*.txt text eol=lf
 # The app link's protocol vectors, which scripts/app_link_vectors.py reproduces byte for byte.
 tests/fixtures/app_link/*.json text eol=lf
+# The web server's wire snapshot, which scripts/wire_contract.py reproduces byte for byte.
+tests/fixtures/wire_contract/*.json text eol=lf

@@ -11,6 +11,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ## [Unreleased]
 
+### Added
+
+- The web server's HTTP routes and WebSocket message types are now pinned by the test
+  suite. From now on, every change to them is listed in this changelog, so an app built
+  against VAF's server can see when the wire changed (wire contract `72558ccb0b2b`).
+
 ### Changed
 
 - The background thinker asks less: after a no or an unanswered question it stops asking

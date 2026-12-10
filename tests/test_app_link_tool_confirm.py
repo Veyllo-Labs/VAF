@@ -103,10 +103,16 @@ def world(app_link_home, agent_world, monkeypatch):
             return lambda *a, **k: web.append((name, a, k)) or "cancel"
 
     monkeypatch.setattr(web_interface, "get_web_interface", lambda: _Web())
+    def _store_asked(tool_name, reason, *, gate_id=None, session_id=None, user_scope_id=None,
+                     event=None):
+        web.append(("wait_for_confirmation", (tool_name, reason), {"session_id": session_id}))
+        return "cancel"
+
     monkeypatch.setattr(confirmation_store, "open_gate",
                         lambda *a, **k: web.append(("open_gate", a, k)) or "gid")
     monkeypatch.setattr(confirmation_store, "wait_gate",
                         lambda *a, **k: web.append(("wait_gate", a, k)) or "cancel")
+    monkeypatch.setattr(confirmation_store, "wait_for_confirmation", _store_asked)
     changed = []
     monkeypatch.setattr(room, "changed", lambda scope: changed.append(scope))
     # Only what a test grants: no account allowlist answer, nobody bypassed.
@@ -208,7 +214,7 @@ def _web_gates(world):
     """What reached the store of open questions or the web UI: a question opened, waited on,
     or a dialog pushed to a browser."""
     return [(name, args) for name, args, _kw in world.web
-            if name in ("open_gate", "wait_gate", "resolve_gate")
+            if name in ("open_gate", "wait_gate", "resolve_gate", "wait_for_confirmation")
             or any(isinstance(x, dict) and x.get("type") == "gate_required" for x in args)]
 
 

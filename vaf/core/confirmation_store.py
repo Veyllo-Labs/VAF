@@ -17,13 +17,24 @@ The rules, each one a defect it closes:
 - **One question per chat, with its own id.** An answer names the question it answers
   (``gate_id``); an answer from a dialog that is no longer open - another tab answered, Stop,
   a later question - changes nothing, so a stale "always" cannot approve a different command.
+- **A second question waits its turn by being refused.** While a chat has an unanswered
+  question, another question for the same chat (two threads asking at once) is answered
+  "cancel" at once, opens nothing and tells nobody: the person is looking at the first one,
+  and replacing it would close their dialog under them. VAF's own chat lane asks one call at
+  a time, so it never meets this; an application that asks from several threads per chat
+  does, and its later calls are cancelled rather than queued.
+- **A waiter holds its own question.** It waits on the question object it opened and never
+  looks the chat up again, so a later question in the same chat can neither take its answer
+  nor hand it a second one.
 - **Opened before anyone is told.** The question is stored BEFORE the listeners hear of it, so
   an answer faster than the agent's wait is kept, never lost.
 - **First answer wins.** A click that races the deadline or a Stop is the answer; at most one
   answer per question is accepted.
 - **Asked before answered, for every listener.** A surface may answer from the stored question
-  (a replay) while the listeners are still hearing that it was asked; the answer's notice
-  waits for that, so no listener hears a question closed before it was opened.
+  (a replay), or a listener may answer the question it is being told about, while the other
+  listeners are still hearing that it was asked. The answer is accepted at once, and its
+  notice is held back and sent by the asking thread once every listener heard the question:
+  no listener hears a question closed before it was opened, and nobody waits for anybody.
 - **The wait ends early.** It runs in half-second slices and asks whether the chat was stopped
   or the account revoked, so neither holds a turn for the whole wait.
 - **Nobody to ask, nothing opened.** ``wait_for_confirmation`` without a session answers
@@ -32,8 +43,9 @@ The rules, each one a defect it closes:
 
 Listeners (``add_confirmation_listener``) hear of every question opened and every answer, as
 a ``ConfirmationNotice``. They run on the thread that opened or answered (the agent's thread,
-the web server's loop thread, a terminal answer thread), outside this module's lock, and an
-exception in one is swallowed. They are how a surface shows the dialog and closes it again:
+the web server's loop thread, a terminal answer thread; for an answer given while the question
+was still being announced, the asking thread), outside this module's lock, and an exception in
+one is swallowed. They are how a surface shows the dialog and closes it again:
 route a notice by its ``session_id``/``user_scope_id``, never to everyone.
 
 Imports: the standard library and ``vaf.core`` only (never the web modules, the CLI or the
@@ -41,6 +53,7 @@ API package); the session-stop and revocation predicates are imported lazily.
 """
 from __future__ import annotations
 
+import copy
 import threading
 import time
 import uuid
@@ -49,9 +62,6 @@ from typing import Callable, Dict, List, Optional
 
 # How long the store responder waits for a person before the call is cancelled.
 CONFIRMATION_WAIT_SECONDS = 300.0
-# How long an answer's notice waits for the question's own notice to finish: a bound, so a
-# listener that blocks cannot hold an answering thread for longer.
-_ANNOUNCE_WAIT_SECONDS = 2.0
 
 
 @dataclass(frozen=True)
@@ -71,9 +81,11 @@ class ConfirmationNotice:
 
 
 _lock = threading.RLock()
-# session_id -> {"gate_id", "event", "decision", "payload", "answered", "user_scope_id"}.
-# The payload is the gate_required event, kept to show the dialog again to a surface that
-# opens the chat later.
+# session_id -> the open question of that chat: {"gate_id", "event", "decision", "payload",
+# "answered", "user_scope_id", "announced", "held"}. The payload is the gate_required frame,
+# kept to show the dialog again to a surface that opens the chat later. "announced" is False
+# while the listeners are being told of the question; an answer arriving meanwhile leaves
+# its notice in "held" for the asking thread to send.
 _pending: Dict[str, Dict] = {}
 _listeners: List[Callable[[ConfirmationNotice], None]] = []
 
@@ -99,50 +111,92 @@ def _notify(kind: str, session_id: str, gate_id: str, tool, user_scope_id,
         listeners = list(_listeners)
     for listener in listeners:
         try:
+            # A deep copy each: a listener that changes its notice (a nested list such as
+            # command_categories included) changes nothing another listener or a replay sees.
             listener(ConfirmationNotice(type=kind, session_id=session_id, gate_id=gate_id,
                                         tool=str(tool or ""), user_scope_id=user_scope_id,
-                                        payload=dict(payload)))
+                                        payload=copy.deepcopy(payload)))
         except Exception:
             pass
 
 
-def _open(session_id: str, payload: Optional[dict], user_scope_id) -> Dict:
-    payload = dict(payload or {})
+def _new_gate(session_id: str, payload: Optional[dict], user_scope_id, *,
+              announced: bool) -> Dict:
+    payload = copy.deepcopy(dict(payload or {}))
     gate_id = str(payload.get("gate_id") or "") or uuid.uuid4().hex
     payload.update(gate_id=gate_id, sessionId=session_id)
-    gate = {"gate_id": gate_id, "event": threading.Event(), "decision": [None],
+    return {"gate_id": gate_id, "event": threading.Event(), "decision": [None],
             "payload": payload, "answered": False, "user_scope_id": user_scope_id,
-            # Set once every listener heard the question (at once for a silent open).
-            "announced": threading.Event(), "opener": threading.get_ident()}
+            "announced": announced, "held": None}
+
+
+def _claim(session_id: str, gate: Dict) -> bool:
+    """Make ``gate`` the chat's open question, unless the chat already has an unanswered one
+    (the second-question rule in the module docstring). An answered question whose waiter
+    has not taken its answer yet is replaced; that waiter holds its own object."""
     with _lock:
+        current = _pending.get(session_id)
+        if current is not None and not current["answered"]:
+            return False
         _pending[session_id] = gate
+        return True
+
+
+def _announce(session_id: str, gate: Dict) -> None:
+    """Tell the listeners the question was asked, then send an answer that arrived meanwhile."""
+    try:
+        _notify("gate_required", session_id, gate["gate_id"], gate["payload"].get("tool"),
+                gate["user_scope_id"], gate["payload"])
+    finally:
+        with _lock:
+            gate["announced"] = True
+            held, gate["held"] = gate["held"], None
+        if held is not None:
+            _notify("gate_decision", session_id, gate["gate_id"], held.get("tool"),
+                    gate["user_scope_id"], held)
+
+
+def _open_question(session_id: str, payload: Optional[dict], user_scope_id) -> Optional[Dict]:
+    gate = _new_gate(session_id, payload, user_scope_id, announced=False)
+    if not _claim(session_id, gate):
+        return None
+    _announce(session_id, gate)
     return gate
 
 
 def open_gate(session_id: str, payload: Optional[dict] = None, *,
               user_scope_id: Optional[str] = None) -> str:
     """Open the confirmation a session is about to be asked, tell the listeners, and return
-    its id. Stored BEFORE anyone is told: an answer that arrives before the agent starts
-    waiting is kept, not lost."""
-    gate = _open(session_id, payload, user_scope_id)
-    try:
-        _notify("gate_required", session_id, gate["gate_id"], gate["payload"].get("tool"),
-                user_scope_id, gate["payload"])
-    finally:
-        gate["announced"].set()
-    return gate["gate_id"]
+    its id; ``""`` when the chat already has an unanswered question (nothing is opened then).
+    Stored BEFORE anyone is told: an answer that arrives before the agent starts waiting is
+    kept, not lost."""
+    gate = _open_question(session_id, payload, user_scope_id)
+    return gate["gate_id"] if gate is not None else ""
 
 
-def wait_gate(session_id: str, gate_id: Optional[str] = None, *,
-              should_cancel=None, timeout: float = CONFIRMATION_WAIT_SECONDS) -> str:
-    """Wait for the answer to this session's open confirmation (opened here, silently, if
-    nobody opened it). In half-second slices: ``should_cancel()`` (Stop, a revoked account)
-    and the deadline answer "cancel" at once instead of at the end of the wait."""
+def _answer(session_id: str, gate: Dict, decision: str) -> bool:
+    """Answer THIS question object. First answer wins; the waiter is woken at once and the
+    listeners hear of it now, or from the asking thread once the question is announced."""
+    tool = gate["payload"].get("tool")
+    notice = {"type": "gate_decision", "gate_id": gate["gate_id"], "tool": tool,
+              "decision": decision}
     with _lock:
-        gate = _pending.get(session_id)
-        if gate is None or (gate_id and gate["gate_id"] != gate_id):
-            gate = _open(session_id, {"gate_id": gate_id} if gate_id else None, None)
-            gate["announced"].set()
+        if gate["answered"]:
+            return False
+        # Kept until the waiter takes it: an answer faster than the wait is still there.
+        gate["answered"] = True
+        gate["decision"][0] = decision
+        send_now = gate["announced"]
+        if not send_now:
+            gate["held"] = notice
+    gate["event"].set()
+    if send_now:
+        _notify("gate_decision", session_id, gate["gate_id"], tool, gate["user_scope_id"],
+                notice)
+    return True
+
+
+def _wait(session_id: str, gate: Dict, should_cancel, timeout: float) -> str:
     deadline = time.monotonic() + max(1.0, float(timeout))
     while not gate["event"].wait(timeout=0.5):
         try:
@@ -151,7 +205,7 @@ def wait_gate(session_id: str, gate_id: Optional[str] = None, *,
             cancel = False
         if cancel or time.monotonic() >= deadline:
             # Whoever answered first wins: a click that raced the cancel is the answer.
-            resolve_gate(session_id, "cancel", gate_id=gate["gate_id"])
+            _answer(session_id, gate, "cancel")
             break
     with _lock:
         if _pending.get(session_id) is gate:
@@ -159,34 +213,37 @@ def wait_gate(session_id: str, gate_id: Optional[str] = None, *,
     return gate["decision"][0] or "cancel"
 
 
-def resolve_gate(session_id: str, decision: str, gate_id: Optional[str] = None) -> bool:
-    """Answer this session's open confirmation. True when it was open. With ``gate_id`` only
-    THAT question is answered. The listeners hear of the answer after the waiter was woken."""
+def wait_gate(session_id: str, gate_id: Optional[str] = None, *,
+              should_cancel=None, timeout: float = CONFIRMATION_WAIT_SECONDS) -> str:
+    """Wait for the answer to this session's open confirmation (opened here, silently, if the
+    chat has none). An open question with another id is never replaced: the wait answers
+    "cancel" at once. In half-second slices: ``should_cancel()`` (Stop, a revoked account)
+    and the deadline answer "cancel" at once instead of at the end of the wait."""
     with _lock:
         gate = _pending.get(session_id)
-        if (gate is None or gate["answered"]
-                or (gate_id is not None and gate["gate_id"] != gate_id)):
+        if gate is None or (gate_id and gate["gate_id"] != gate_id):
+            gate = _new_gate(session_id, {"gate_id": gate_id} if gate_id else None, None,
+                             announced=True)
+            if not _claim(session_id, gate):
+                return "cancel"
+    return _wait(session_id, gate, should_cancel, timeout)
+
+
+def resolve_gate(session_id: str, decision: str, gate_id: Optional[str] = None) -> bool:
+    """Answer this session's open confirmation. True when it was open and this was the first
+    answer. With ``gate_id`` only THAT question is answered."""
+    with _lock:
+        gate = _pending.get(session_id)
+        if gate is None or (gate_id is not None and gate["gate_id"] != gate_id):
             return False
-        # Kept until the waiter takes it: an answer faster than the wait is still there.
-        gate["answered"] = True
-        gate["decision"][0] = decision
-    gate["event"].set()
-    # The opener's own thread never waits here: a listener that answers the question it is
-    # being told about would wait on itself.
-    if gate["opener"] != threading.get_ident():
-        gate["announced"].wait(_ANNOUNCE_WAIT_SECONDS)
-    tool = gate["payload"].get("tool")
-    _notify("gate_decision", session_id, gate["gate_id"], tool, gate.get("user_scope_id"),
-            {"type": "gate_decision", "gate_id": gate["gate_id"], "tool": tool,
-             "decision": decision})
-    return True
+    return _answer(session_id, gate, decision)
 
 
 def pending_gate(session_id: str) -> Optional[dict]:
     """The open confirmation of this session as its gate_required frame, or None."""
     with _lock:
         gate = _pending.get(session_id)
-        return dict(gate["payload"]) if gate and not gate["answered"] else None
+        return copy.deepcopy(gate["payload"]) if gate and not gate["answered"] else None
 
 
 def cancel_gate(session_id: str) -> bool:
@@ -197,7 +254,9 @@ def cancel_gate(session_id: str) -> bool:
 
 def answer_confirmation(session_id: str, decision: str, *, gate_id: str) -> bool:
     """Answer the open question of this chat, by its id. True when that question was open and
-    this was the first answer; False otherwise, and nothing changes.
+    this was the first answer; False otherwise, and nothing changes. Never waits: the
+    listeners hear of the answer at once, or from the asking thread when the question is still
+    being announced.
 
     ``decision`` is one of ``"allow_once"``, ``"allow_chat"``, ``"allow_always"``,
     ``"cancel"`` (``vaf.core.trust.Decision``); anything else is refused. ``gate_id`` is
@@ -215,8 +274,9 @@ def answer_confirmation(session_id: str, decision: str, *, gate_id: str) -> bool
 
 
 def pending_confirmation(session_id: str) -> Optional[dict]:
-    """The question this chat is waiting on, as its ``gate_required`` frame, or None: for a
-    surface that opens the chat after the dialog was shown (a reload, a second window)."""
+    """The question this chat is waiting on, as its ``gate_required`` frame, or None (also once
+    it is answered): for a surface that opens the chat after the dialog was shown (a reload,
+    a second window). A copy: changing it changes nothing."""
     sid = str(session_id or "").strip()
     return pending_gate(sid) if sid else None
 
@@ -231,10 +291,12 @@ def wait_for_confirmation(tool_name: str, reason: str, *, gate_id: Optional[str]
 
     It is a decider on the published contract (``decide(tool_name, reason, **keywords)``),
     so ``CoreAgent.set_confirmation_responder(vaf.wait_for_confirmation)`` puts an agent's
-    questions on this store. Without a ``session_id`` there is no chat to route the question
-    to, so it answers "cancel" at once and opens nothing. Stop (``vaf.stop_session``) and a
-    revoked account end the wait with "cancel", and so does the deadline (``timeout``
-    seconds, at least one). Never raises: an error is a "cancel"."""
+    questions on this store; ``functools.partial(vaf.wait_for_confirmation, timeout=60)``
+    shortens the wait. Without a ``session_id`` there is no chat to route the question to,
+    so it answers "cancel" at once and opens nothing; so does a chat that already has an
+    unanswered question. Stop (``vaf.stop_session``) and a revoked account end the wait with
+    "cancel", and so does the deadline (``timeout`` seconds, at least one). Never raises: an
+    error is a "cancel"."""
     sid = str(session_id or "").strip()
     if not sid:
         return "cancel"
@@ -250,9 +312,9 @@ def wait_for_confirmation(tool_name: str, reason: str, *, gate_id: Optional[str]
             payload = {"type": "gate_required", "gate_id": gid, "tool": tool_name,
                        "reason": reason}
         stopped = session_stop_check(sid)
-        open_gate(sid, payload, user_scope_id=user_scope_id)
-        return wait_gate(sid, gid,
-                         should_cancel=lambda: stopped() or is_revoked(user_scope_id),
-                         timeout=timeout)
+        gate = _open_question(sid, payload, user_scope_id)
+        if gate is None:
+            return "cancel"
+        return _wait(sid, gate, lambda: stopped() or is_revoked(user_scope_id), timeout)
     except Exception:
         return "cancel"

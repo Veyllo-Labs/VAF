@@ -6,8 +6,10 @@
 Seeded draws of one or two chats. Per chat one thread waits on its question
 (`wait_for_confirmation`) while one to three threads answer at random moments with a mix of:
 the right id with one of the four decisions or a garbage decision, a wrong id, an empty id,
-the OTHER chat's id, and `cancel_gate`. Every draw ends with one right-id answer or a
-`cancel_gate` once the question is open, so no draw waits for a deadline.
+the OTHER chat's id, and `cancel_gate`. In about a quarter of the draws a listener
+registered before the recorder answers every question on the asking thread while it is being
+told (an auto-approver). Every draw ends with one right-id answer or a `cancel_gate` once the
+question is open, so no draw waits for a deadline.
 
 The oracle, per question: the wait returns one of the four decisions; at most one answer is
 accepted, and the wait returns exactly its decision; a wrong, empty, foreign or garbage
@@ -84,6 +86,16 @@ def _draw(seed: int, draw: int) -> list:
             out.append((kind, decision, rng.random() * 0.002))
         return out
 
+    def _approve(notice):
+        if notice.type == "gate_required" and notice.session_id in gids:
+            decision = rng_auto.choice(DECISIONS)
+            _record(notice.session_id, "auto", decision, store.answer_confirmation(
+                notice.session_id, decision, gate_id=notice.gate_id))
+
+    rng_auto = random.Random(rng.random())
+    auto = rng.random() < 0.25
+    if auto:
+        store.add_confirmation_listener(_approve)
     store.add_confirmation_listener(_listen)
     try:
         waiters, answerers = {}, []
@@ -116,6 +128,7 @@ def _draw(seed: int, draw: int) -> list:
                 waiter.join(0.005)
     finally:
         store.remove_confirmation_listener(_listen)
+        store.remove_confirmation_listener(_approve)
 
     broken = []
     for sid in sessions:

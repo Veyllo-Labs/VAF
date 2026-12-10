@@ -181,16 +181,27 @@ class WebInterfaceManager:
         """A confirmation listener (``vaf.add_confirmation_listener``): show the question in
         the tabs of ITS chat, and close it there once it is answered. Never without a
         session: the store keys every question on one, so the global lane cannot carry a
-        dialog. The answer is pushed only over a live dispatch loop, never through the HTTP
-        fallback; the tab that answered closes its own dialog once its answer went out."""
+        dialog.
+
+        Delivered to the chat's own subscribers (``session_event_coroutine``), never through
+        ``_push_session_update``: that one reroutes by the REGISTERED agent's room turn and
+        account, which is another worker's turn when several chat workers run, so a question
+        would reach that worker's account. A room turn binds no chat and is never asked, so
+        nothing is lost. The answer is pushed only over a live dispatch loop, never through
+        the HTTP fallback; the tab that answered closes its own dialog once its answer went
+        out."""
         try:
             session_id = str(notice.session_id or "")
-            if not session_id:
+            if not session_id or notice.type not in ("gate_required", "gate_decision"):
                 return
-            if notice.type == "gate_required":
-                self._push_session_update(session_id, dict(notice.payload))
-            elif notice.type == "gate_decision" and self._get_dispatch_loop() is not None:
-                self._push_session_update(session_id, dict(notice.payload))
+            data = dict(notice.payload)
+            data["sessionId"] = session_id
+            loop = self._get_dispatch_loop()
+            if loop is not None:
+                asyncio.run_coroutine_threadsafe(
+                    self.session_event_coroutine(session_id, data), loop)
+            elif notice.type == "gate_required":
+                self._http_fallback_push(data)
         except Exception:
             pass
 

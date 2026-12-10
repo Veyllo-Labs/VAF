@@ -503,11 +503,14 @@ def test_agent_ask_confirmation_refused_at_once(agent_world, monkeypatch):
     from vaf.core.config import Config
     calls = []
 
-    # The store of open questions, observed: a question opened and waited on.
-    monkeypatch.setattr(confirmation_store, "open_gate",
-                        lambda *a, **k: calls.append("open_gate") or "gid")
-    monkeypatch.setattr(confirmation_store, "wait_gate",
-                        lambda *a, **k: calls.append("wait_gate") or "cancel")
+    # The store of open questions, observed: the store responder asked to open a question
+    # and wait for it.
+    def _store_asked(tool_name, reason, *, gate_id=None, session_id=None, user_scope_id=None,
+                     event=None):
+        calls.append("wait_for_confirmation")
+        return "cancel"
+
+    monkeypatch.setattr(confirmation_store, "wait_for_confirmation", _store_asked)
     agent = agent_world.make()
     agent._noninteractive = False
     tool = _Tool("wipe_notes", level="dangerous")
@@ -530,7 +533,7 @@ def test_agent_ask_confirmation_refused_at_once(agent_world, monkeypatch):
     monkeypatch.setattr(Config, "get", staticmethod(lambda key, default=None: (
         False if key == "channel_tools_unrestricted" else real_get(key, default))))
     agent.execute_tool("wipe_notes", {})
-    assert calls == ["open_gate", "wait_gate"]
+    assert calls == ["wait_for_confirmation"]
 
 
 # ── AC 14-16: the web chat, the terminal, the phone's fence ───────────────────────────────

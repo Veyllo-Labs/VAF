@@ -85,6 +85,8 @@ def test_a_tool_caller_with_the_store_responder_waits_for_an_answer(heard):
     shown = vaf.pending_confirmation(SESSION)
     assert shown["type"] == "gate_required" and shown["tool"] == "danger_note"
     assert shown["sessionId"] == SESSION and shown["gate_id"]
+    # The question is stored before the listeners are told: wait for the notice itself.
+    assert _wait(lambda: any(n.type == "gate_required" for n in heard))
     asked = [n for n in heard if n.type == "gate_required"]
     assert len(asked) == 1 and asked[0].session_id == SESSION
     assert asked[0].user_scope_id == SCOPE and asked[0].gate_id == shown["gate_id"]
@@ -107,6 +109,33 @@ def test_stop_session_ends_the_wait(heard):
     assert vaf.stop_session(SESSION)["gate_cancelled"] is True
     t.join(timeout=5)
     assert box.get("answer") == "cancel"
+
+
+def test_the_wait_is_shortened_with_a_partial(heard):
+    """docs/EMBEDDING.md: `functools.partial(vaf.wait_for_confirmation, timeout=...)` keeps
+    the routing keywords (the gate passes them by signature) and shortens the wait."""
+    import functools
+    caller = vaf.ToolCaller({"danger_note": _Danger()}, user_scope_id=SCOPE,
+                            session_id=SESSION, interactive=True,
+                            decide=functools.partial(vaf.wait_for_confirmation, timeout=1))
+    out = caller.execute("danger_note", {})
+    assert out.startswith("[CANCELLED]")
+    asked = [n for n in heard if n.type == "gate_required"]
+    assert len(asked) == 1 and asked[0].session_id == SESSION
+    assert asked[0].user_scope_id == SCOPE
+
+
+def test_a_second_question_in_a_chat_with_an_open_one_is_cancelled(heard):
+    first = threading.Thread(target=vaf.wait_for_confirmation, daemon=True,
+                             args=("danger_note", "why"),
+                             kwargs={"gate_id": "contract-first", "session_id": SESSION})
+    first.start()
+    assert _wait(lambda: vaf.pending_confirmation(SESSION) is not None)
+    assert vaf.wait_for_confirmation("danger_note", "why", session_id=SESSION,
+                                     timeout=1) == "cancel"
+    assert vaf.pending_confirmation(SESSION)["gate_id"] == "contract-first"
+    assert vaf.answer_confirmation(SESSION, "cancel", gate_id="contract-first") is True
+    first.join(5)
 
 
 def test_without_a_chat_nothing_is_opened_and_the_answer_is_cancel(heard):

@@ -181,16 +181,19 @@ def test_a_two_argument_responder_still_works(world):
 
 
 def test_mutating_event_does_not_touch_the_sink(world):
-    """MUTATION: pass `event` without copying it - red."""
+    """The responder's `event` is its own, nested lists included. MUTATION: pass `event`
+    without copying it - red; a shallow copy - red (command_categories is shared)."""
     def responder(tool_name, reason, event=None):
         event["tool"] = "something_else"
         event["injected"] = True
+        event["command_categories"].append("injected")
         return "allow_once"
 
     agent = _agent(_confirmation_responder=responder)
-    assert _call(agent) == "RAN"
+    assert _call(agent, command="git push --force") == "RAN"
     asked = next(e for e in agent.events if e["type"] == "gate_required")
     assert asked["tool"] == "danger_probe" and "injected" not in asked
+    assert asked["command_categories"] == ["history_rewrite"]
 
 
 # ── AC 6: who answers first ────────────────────────────────────────────────────────────
@@ -294,6 +297,21 @@ def test_a_raising_responder_is_a_cancel(world):
     assert agent.tools["danger_probe"].runs == []
 
 
+def test_a_raising_responder_is_logged(world, caplog):
+    """The model reads the usual cancel; the log names the responder's failure, so whoever
+    wrote it can find it. MUTATION: drop the warning - red."""
+    import logging
+
+    def responder(tool_name, reason):
+        raise RuntimeError("the UI went away")
+
+    with caplog.at_level(logging.WARNING, logger="vaf.core.tool_dispatch"):
+        _call(_agent(_confirmation_responder=responder))
+    warned = [r for r in caplog.records if r.name == "vaf.core.tool_dispatch"
+              and r.levelno == logging.WARNING and "confirmation responder" in r.getMessage()]
+    assert len(warned) == 1 and "RuntimeError" in warned[0].getMessage()
+
+
 def test_an_unknown_answer_is_a_cancel(world):
     agent = _agent(_confirmation_responder=_Recorder(answer="yes please"))
     assert _call(agent).startswith("[CANCELLED]")
@@ -335,7 +353,15 @@ def browsers(monkeypatch):
                         lambda sid, data: pushed.append(("_push_session_update", sid, data)))
     monkeypatch.setattr(web, "broadcast",
                         lambda message: pushed.append(("broadcast", message)) or _nothing())
+    monkeypatch.setattr(web, "broadcast_to_user", lambda user, message: pushed.append(
+        ("broadcast_to_user", user, message)) or _nothing())
+    monkeypatch.setattr(web, "session_event_coroutine", lambda sid, data: pushed.append(
+        ("session_event_coroutine", sid, data)) or _nothing())
+    monkeypatch.setattr(web, "_http_fallback_push",
+                        lambda data: pushed.append(("_http_fallback_push", data)))
     yield pushed
+    # Let what was scheduled run before the loop stops (no never-awaited coroutine).
+    asyncio.run_coroutine_threadsafe(asyncio.sleep(0.05), loop).result(5)
     loop.call_soon_threadsafe(loop.stop)
     runner.join(timeout=5)
     loop.close()
@@ -387,31 +413,149 @@ def test_the_store_responder_opens_nothing_without_a_chat(world):
 
 def test_a_question_is_heard_asked_before_it_is_heard_answered(world):
     """A second surface can answer from the stored question (a replay) while the listeners
-    are still being told it was asked; no listener may hear it closed before it was opened,
-    or a dialog would open for a question that is already answered. MUTATION: drop the wait
-    for the question's notice in resolve_gate - red (the answer is heard first)."""
-    from timing import settle
-    order, answerers = [], []
+    are still being told it was asked. The answer is accepted AT ONCE (an answering thread
+    may be the web server's loop, which must never wait), and no listener hears the question
+    closed before it was opened. MUTATION: send the answer's notice at once instead of
+    holding it - red (heard first); wait for the announcement in the answer - red (the
+    answer does not return while the question is being told)."""
+    from timing import wait_until
+    order, answers = [], []
+    told, release = threading.Event(), threading.Event()
 
     def slow_ui(notice):
         if notice.type == "gate_required":
-            answer = threading.Thread(target=world.store.answer_confirmation, daemon=True,
-                                      args=(SESSION, "allow_once"),
-                                      kwargs={"gate_id": notice.gate_id})
-            answer.start()
-            answerers.append(answer)
-            settle(0.3)                    # no answer may be heard while this one is told
+            told.set()
+            release.wait(5)                # still being told while the answer comes in
             order.append("asked")
         else:
             order.append("answered")
 
     world.store.add_confirmation_listener(slow_ui)
+    opener = threading.Thread(target=world.store.open_gate, daemon=True, args=(
+        SESSION, {"type": "gate_required", "gate_id": "g-slow", "tool": "danger_probe"}))
     try:
-        world.store.open_gate(SESSION, {"type": "gate_required", "tool": "danger_probe"})
-        answerers[0].join(5)
+        opener.start()
+        assert told.wait(5)
+        answer = threading.Thread(target=lambda: answers.append(world.store.answer_confirmation(
+            SESSION, "allow_once", gate_id="g-slow")), daemon=True)
+        answer.start()
+        assert wait_until(lambda: answers == [True], timeout=5)
+        assert order == []                 # accepted, and nobody heard it yet
+        release.set()
+        opener.join(5)
     finally:
+        release.set()
         world.store.remove_confirmation_listener(slow_ui)
     assert order == ["asked", "answered"]
+
+
+def test_a_listener_that_answers_does_not_reorder_the_others(world):
+    """An auto-approver answers on the asking thread while it is being told; a listener
+    registered after it must still hear "asked" before "answered". MUTATION: send the
+    answer's notice at once - red."""
+    heard_by_later = []
+
+    def approver(notice):
+        if notice.type == "gate_required":
+            world.store.answer_confirmation(SESSION, "allow_once", gate_id=notice.gate_id)
+
+    def later(notice):
+        heard_by_later.append(notice.type)
+
+    world.store.add_confirmation_listener(approver)
+    world.store.add_confirmation_listener(later)
+    try:
+        assert world.store.wait_for_confirmation("danger_probe", "r", session_id=SESSION,
+                                                 timeout=1) == "allow_once"
+    finally:
+        world.store.remove_confirmation_listener(approver)
+        world.store.remove_confirmation_listener(later)
+    assert heard_by_later == ["gate_required", "gate_decision"]
+
+
+# ── two questions in one chat ──────────────────────────────────────────────────────────
+
+def test_a_second_question_in_a_chat_is_refused_while_the_first_is_open(world):
+    """The policy: while a chat has an unanswered question, another one for the same chat
+    is answered "cancel" at once, opens nothing and tells nobody; the first stays open and
+    answerable. MUTATION: let a new question replace an unanswered one - red."""
+    first = world.store.open_gate(SESSION, {"type": "gate_required", "gate_id": "g-first",
+                                            "tool": "danger_probe"})
+    assert first == "g-first"
+    assert world.store.wait_for_confirmation("danger_probe", "r", gate_id="g-second",
+                                             session_id=SESSION, timeout=1) == "cancel"
+    assert world.store.open_gate(SESSION, {"gate_id": "g-third"}) == ""
+    assert world.store.pending_confirmation(SESSION)["gate_id"] == "g-first"
+    assert [n.gate_id for n in world.heard] == ["g-first"]
+    assert world.store.answer_confirmation(SESSION, "allow_once", gate_id="g-first") is True
+
+
+def test_a_question_keeps_its_own_answer_when_another_opens(world):
+    """The measured double accept: question one is answered "cancel" while it is still being
+    told, question two opens in the same chat, and an "always" for question one was accepted
+    as well - the waiter got "allow_always" after the person pressed Cancel. A waiter holds
+    its own question and never looks the chat up again. MUTATION: wait by looking the chat
+    up again (re-open under the old id) - red."""
+    told, release = threading.Event(), threading.Event()
+    got = {}
+
+    def slow_ui(notice):
+        if notice.type == "gate_required" and notice.gate_id == "g1":
+            told.set()
+            release.wait(5)
+
+    world.store.add_confirmation_listener(slow_ui)
+    try:
+        first = threading.Thread(target=lambda: got.update(first=world.store.wait_for_confirmation(
+            "danger_probe", "r", gate_id="g1", session_id=SESSION, timeout=5)), daemon=True)
+        first.start()
+        assert told.wait(5)
+        assert world.store.answer_confirmation(SESSION, "cancel", gate_id="g1") is True
+        second = threading.Thread(target=lambda: got.update(second=world.store.wait_for_confirmation(
+            "danger_probe", "r", gate_id="g2", session_id=SESSION, timeout=5)), daemon=True)
+        second.start()
+        from timing import wait_until
+        assert wait_until(lambda: (world.store.pending_confirmation(SESSION) or {}).get(
+            "gate_id") == "g2", timeout=5)
+        release.set()
+        first.join(5)
+        assert world.store.answer_confirmation(SESSION, "allow_always", gate_id="g1") is False
+        assert world.store.answer_confirmation(SESSION, "allow_once", gate_id="g2") is True
+        second.join(5)
+    finally:
+        release.set()
+        world.store.remove_confirmation_listener(slow_ui)
+    assert got == {"first": "cancel", "second": "allow_once"}
+
+
+def test_an_answered_question_is_no_longer_pending(world):
+    """MUTATION: let pending_confirmation show an answered question - red."""
+    gid = world.store.open_gate(SESSION, {"type": "gate_required", "tool": "danger_probe"})
+    assert world.store.pending_confirmation(SESSION)["gate_id"] == gid
+    assert world.store.answer_confirmation(SESSION, "allow_once", gate_id=gid) is True
+    assert world.store.pending_confirmation(SESSION) is None
+
+
+def test_every_listener_and_every_replay_gets_its_own_copy(world):
+    """A listener that changes its notice, a nested list included, changes nothing another
+    listener, a later replay or the stored question sees. MUTATION: hand the stored payload
+    to the listeners - red; a shallow copy - red; a shallow replay - red."""
+    def vandal(notice):
+        notice.payload["tool"] = "something_else"
+        notice.payload["command_categories"].append("injected")
+
+    world.store._listeners.insert(0, vandal)
+    try:
+        world.store.open_gate(SESSION, {"type": "gate_required", "tool": "danger_probe",
+                                        "command_categories": ["history_rewrite"]})
+    finally:
+        world.store.remove_confirmation_listener(vandal)
+    (asked,) = world.heard
+    assert asked.payload["tool"] == "danger_probe"
+    assert asked.payload["command_categories"] == ["history_rewrite"]
+    replay = world.store.pending_confirmation(SESSION)
+    replay["command_categories"].append("injected")
+    assert world.store.pending_confirmation(SESSION)["command_categories"] == ["history_rewrite"]
 
 
 # ── AC 10: isolation ───────────────────────────────────────────────────────────────────
@@ -436,12 +580,13 @@ def test_an_answer_needs_the_open_questions_id(world):
     assert world.store.answer_confirmation(SESSION, "allow_always", gate_id=gid) is False
 
 
-def test_the_web_listens_once(world, monkeypatch):
-    """Two constructions of the web manager register one listener, and it pushes only to the
-    question's own chat. MUTATION: drop the dedupe in add_confirmation_listener - red."""
+def test_the_web_listens_once(world, browsers, monkeypatch):
+    """Two constructions of the web manager register one listener, and it delivers only to
+    the question's own chat. MUTATION: drop the dedupe in add_confirmation_listener - red."""
     from vaf.core import confirmation_store
     from vaf.core.web_interface import WebInterfaceManager, get_web_interface
     web = get_web_interface()
+    live_loop = web._server_loop
     # A fresh registration as a new process would make it, done twice.
     monkeypatch.setattr(confirmation_store, "_listeners", [])
     monkeypatch.setattr(web, "initialized", False)
@@ -451,13 +596,31 @@ def test_the_web_listens_once(world, monkeypatch):
     mine = [fn for fn in confirmation_store._listeners
             if getattr(fn, "__self__", None) is web]
     assert len(mine) == 1
-    pushed = []
-    monkeypatch.setattr(web, "_push_session_update",
-                        lambda sid, data: pushed.append((sid, data["type"])))
-    monkeypatch.setattr(web, "_get_dispatch_loop", lambda: object())
+    monkeypatch.setattr(web, "_server_loop", live_loop)     # the construction reset it
     gid = confirmation_store.open_gate(SESSION, {"type": "gate_required", "tool": "danger_probe"})
     confirmation_store.answer_confirmation(SESSION, "cancel", gate_id=gid)
-    assert pushed == [(SESSION, "gate_required"), (SESSION, "gate_decision")]
+    assert [(kind, sid, data["type"], data["sessionId"]) for kind, sid, data in browsers] == [
+        ("session_event_coroutine", SESSION, "gate_required", SESSION),
+        ("session_event_coroutine", SESSION, "gate_decision", SESSION)]
+
+
+def test_a_question_reaches_only_its_own_chat_during_another_workers_room_turn(world,
+                                                                               browsers,
+                                                                               monkeypatch):
+    """With several chat workers, the web manager's REGISTERED agent can be in a room turn of
+    another account while this chat asks. The session push reroutes by that agent's room and
+    account, so the question went to that account. MUTATION: deliver through
+    `_push_session_update` again - red."""
+    from vaf.core.web_interface import get_web_interface
+    web = get_web_interface()
+    monkeypatch.setattr(web, "agent_instance", SimpleNamespace(
+        _room_turn={"room_id": "room-of-another-worker"},
+        _current_user_scope_id="ab12cd34-0000-4000-8000-0000000000a9"))
+    gid = world.store.open_gate(SESSION, {"type": "gate_required", "tool": "danger_probe"},
+                                user_scope_id=SCOPE)
+    world.store.answer_confirmation(SESSION, "allow_once", gate_id=gid)
+    assert [entry[0] for entry in browsers] == ["session_event_coroutine"] * 2
+    assert all(entry[1] == SESSION and "roomId" not in entry[2] for entry in browsers)
 
 
 # ── AC 13: only the classic lane asks on the terminal ─────────────────────────────────

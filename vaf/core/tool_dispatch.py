@@ -701,12 +701,18 @@ def resolve_confirmation_gate(tool_name: str, *, reason: str, args: dict | None,
         if "user_scope_id" in _params:
             _extra["user_scope_id"] = user_scope_id
         if "event" in _params:
-            _extra["event"] = dict(event)
+            import copy as _copy
+            _extra["event"] = _copy.deepcopy(event)
         try:
             choice = decide(tool_name, reason, **_extra)
-        except Exception:
+        except Exception as exc:
             # A broken responder is no answer, and no answer is a refusal: the call is
-            # cancelled and the run continues, as the contract promises.
+            # cancelled and the run continues, as the contract promises. The model reads the
+            # usual cancel; the log says it was the responder, so its author can find it.
+            import logging as _logging
+            _logging.getLogger(__name__).warning(
+                "The confirmation responder raised %s for '%s'; the call counts as cancelled.",
+                type(exc).__name__, tool_name, exc_info=True)
             choice = "cancel"
     if not offer_standing and choice in ("allow_chat", "allow_always"):
         choice = "allow_once"       # never widen: this question offered no standing answer

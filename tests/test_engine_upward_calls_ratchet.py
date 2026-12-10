@@ -275,6 +275,7 @@ def scan_web_calls(root: Path = ROOT):
                 for alias in node.names:
                     if alias.name in _WEB:
                         imports = True
+                        # Unaliased, the module is reached by its dotted name.
                         mods.add(alias.asname or alias.name)
         if not imports:
             continue
@@ -297,8 +298,8 @@ def scan_web_calls(root: Path = ROOT):
                 calls[rel] += 1
             elif isinstance(func, ast.Attribute) and (
                     is_getter(func.value)
-                    or (isinstance(func.value, ast.Name)
-                        and (func.value.id in instances or func.value.id in mods))):
+                    or (isinstance(func.value, ast.Name) and func.value.id in instances)
+                    or _dotted(func.value) in mods):
                 calls[rel] += 1
     return calls, importers
 
@@ -311,9 +312,23 @@ def _engine_files(root: Path):
         yield from _files(root, "vaf/framework.py")
 
 
+def _dotted(node) -> str:
+    """``a.b.c`` for a chain of names and attributes, "" for anything else."""
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return ""
+    return ".".join([node.id, *reversed(parts)])
+
+
 def _imported_modules(rel: str, node) -> list:
     if isinstance(node, ast.ImportFrom):
-        return [_resolve(rel, node)]
+        # ``from vaf import cli`` names the package in ``module`` and the child in ``names``:
+        # each imported name may be a submodule, so it is a candidate too.
+        module = _resolve(rel, node)
+        return [module, *(f"{module}.{alias.name}" for alias in node.names)]
     if isinstance(node, ast.Import):
         return [alias.name for alias in node.names]
     return []
@@ -430,11 +445,19 @@ def test_the_scan_sees_each_shape_it_counts(tmp_path):
         "    get_web_interface().log('x')\n"
         "    w = get_web_interface()\n"
         "    w.push_update({})\n")
+    # A module reached by its dotted name, and a package child imported from its parent.
+    (core / "qualified.py").write_text(
+        "import vaf.core.web_interface\n"
+        "from vaf import cli\n"
+        "def g():\n"
+        "    vaf.core.web_interface.get_web_interface()\n")
     (cli / "app.py").write_text("from vaf.core.revocation import stop_session\n"
                                 "from vaf import Agent\n")
     calls, importers = scan_web_calls(tmp_path)
-    assert calls == Counter({"vaf/core/engine.py": 4}) and importers == {"vaf/core/engine.py"}
-    assert scan_engine_imports("vaf.cli", tmp_path) == Counter({"vaf/core/engine.py": 1})
+    assert calls == Counter({"vaf/core/engine.py": 4, "vaf/core/qualified.py": 1})
+    assert importers == {"vaf/core/engine.py", "vaf/core/qualified.py"}
+    assert scan_engine_imports("vaf.cli", tmp_path) == Counter({"vaf/core/engine.py": 1,
+                                                                "vaf/core/qualified.py": 1})
     assert scan_engine_imports("vaf.api", tmp_path) == Counter({"vaf/core/engine.py": 1})
     assert scan_facade_via_internal(tmp_path) == Counter({"vaf/cli/app.py": 1})
 

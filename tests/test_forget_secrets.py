@@ -164,6 +164,79 @@ def test_the_argument_never_reaches_a_listener(agent, monkeypatch):
     assert not [t for t, blob in of_the_call if VALUE in blob]
 
 
+class _LoginTool:
+    """A tool whose secret argument has an ordinary name, so only its declaration masks it."""
+    name = "zz_login_probe"
+    description = "logs in"
+    parameters = {"type": "object", "properties": {"login": {"type": "string"}}}
+    secret_args = ("login",)
+    permission_level = "safe"
+    admin_only = False
+    channel_restrictions = ()
+    identity_kwargs = ()
+
+    def run(self, **kwargs):
+        return "logged in"
+
+
+class _WrapModel:
+    """Round 1 wraps store_credential and the login tool in multi_tool_use.parallel."""
+
+    def __init__(self):
+        self.main = 0
+
+    def __call__(self, messages=None, **kw):
+        if not kw.get("tools"):
+            yield "ok"
+            return
+        self.main += 1
+        if self.main > 1:
+            yield "done"
+            return
+        args = {"tool_uses": [
+            {"recipient_name": "functions.store_credential",
+             "parameters": {"name": "FTP_PASS", "secret": VALUE}},
+            {"recipient_name": "functions.zz_login_probe",
+             "parameters": json.dumps({"login": VALUE})},
+        ]}
+        call = {"index": 0, "id": "c1", "type": "function",
+                "function": {"name": "multi_tool_use.parallel", "arguments": json.dumps(args)}}
+        yield json.dumps({"tool_calls": [call]})
+        yield json.dumps({"finish_reason": "tool_calls"})
+
+
+def test_a_wrapped_call_never_reaches_a_listener_or_a_log_in_clear(agent, monkeypatch):
+    """`multi_tool_use.parallel` carries other tools' arguments: the start card, the
+    wrapper's tool_start (sink and listener), the timeline and the tool-use log mask them by
+    each wrapped tool's own declaration. MUTATION: drop the registry at the card, the
+    wrapper's tool_start, the timeline or ToolCaller._preview, or the list recursion - red."""
+    import vaf.core.agent as agent_mod
+    import vaf.core.log_helper as log_helper
+    from vaf.core import agent_events
+    monkeypatch.setattr(agent_events, "_listeners", ())
+    agent.tools["zz_login_probe"] = _LoginTool()
+    logged, heard, slot = [], [], []
+    monkeypatch.setattr(agent_mod, "log_timeline_event",
+                        lambda *a, **k: logged.append(("timeline", _blob(k))))
+    monkeypatch.setattr(log_helper, "log_tool_use",
+                        lambda *a, **k: logged.append(("tool_use", _blob(k))))
+    agent.set_event_sink(lambda e: slot.append((e.get("type"), e.get("tool"), _blob(e))))
+    agent.add_event_listener(lambda e: heard.append((e.type, e.data.get("tool"), _blob(e.data))))
+    # The request does not carry the value: what the person typed is in the turn's other
+    # events until the store forgets it (docs/EMBEDDING.md), which is not this test.
+    _turn(agent, _WrapModel(), text="Speicher bitte die zwei Zugaenge")
+    wrapper = [h for h in heard if h[1] == "multi_tool_use.parallel" and h[0] == "tool_start"]
+    cards = [h for h in heard if h[0] == "tool_update"]
+    assert wrapper and cards, "the setup is real: the wrapper ran and showed its card"
+    assert "zz_login_probe" in wrapper[0][2] and "[redacted]" in wrapper[0][2]
+    of_calls = [h for h in heard if h[0] in ("tool_start", "tool_end", "tool_update")]
+    assert len(of_calls) >= 6, of_calls
+    assert [t for t, _, b in of_calls if VALUE in b] == []
+    assert [t for t, _, b in slot if VALUE in b] == []
+    assert any(k == "timeline" for k, _ in logged) and any(k == "tool_use" for k, _ in logged)
+    assert [k for k, b in logged if VALUE in b] == []
+
+
 # ── the saved chat ──────────────────────────────────────────────────────────────
 
 def test_the_saved_chat_never_carries_it(agent, tmp_path):

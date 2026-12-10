@@ -114,25 +114,79 @@ def neutralize(text: str) -> Tuple[str, int]:
 
 _SECRET_KEY = re.compile(r"^" + _SECRET_NAME + r"$", re.IGNORECASE)
 
+# A tool call inside a tool's arguments: an object naming a tool and carrying its arguments,
+# the shape `multi_tool_use.parallel` wraps calls in ({"recipient_name": "functions.x",
+# "parameters": {...}}), with every spelling `run_multi_tool_use` accepts for either half.
+_CALL_NAME_KEYS = ("recipient_name", "tool", "name")
+_CALL_ARGS_KEYS = ("parameters", "args")
 
-def mask_secret_args(args: Any, declared: Tuple[str, ...] | list = ()) -> Any:
+
+def mask_secret_args(args: Any, declared: Tuple[str, ...] | list = (), *,
+                     tools: Any = None) -> Any:
     """A copy of a tool's arguments with every credential replaced by [redacted]: the
     arguments the tool DECLARES as secret (BaseTool.secret_args) and any key whose name says
     it is one (password, token, api_key, FTP_PASS, ...). For everything that records or shows
     a call - the tool-use log, the timeline, the event stream, the confirmation dialog.
-    Anything that is not a dict comes back unchanged."""
-    if not isinstance(args, dict):
-        return args
-    declared = set(declared or ())
+
+    Lists are masked item by item, and a tool call nested in the arguments (an object naming
+    a tool in ``recipient_name``, ``tool`` or ``name`` with its arguments in ``parameters`` or
+    ``args``, as an object or as its JSON text: what ``multi_tool_use.parallel`` carries) is
+    masked by the same rule, with THAT tool's own ``secret_args`` when ``tools`` (the
+    registry, name -> tool) is given. The outer tool's declaration says nothing about the
+    calls it wraps, so the wrapper's arguments used to reach every observer in clear.
+    Anything that is neither a dict nor a list comes back unchanged."""
+    return _masked(args, frozenset(declared or ()), tools)
+
+
+def _masked(value: Any, declared: frozenset, tools: Any) -> Any:
+    if isinstance(value, list):
+        return [_masked(item, frozenset(), tools) for item in value]
+    if not isinstance(value, dict):
+        return value
+    inner = _nested_call_secrets(value, tools)
     out: Dict[str, Any] = {}
-    for key, value in args.items():
-        if value not in (None, "") and (key in declared or _SECRET_KEY.match(str(key))):
+    for key, item in value.items():
+        if item not in (None, "") and (key in declared or _SECRET_KEY.match(str(key))):
             out[key] = REDACTED
-        elif isinstance(value, dict):
-            out[key] = mask_secret_args(value)
+        elif inner is not None and key in _CALL_ARGS_KEYS:
+            out[key] = _masked_call_args(item, inner, tools)
+        elif isinstance(item, (dict, list)):
+            out[key] = _masked(item, frozenset(), tools)
         else:
-            out[key] = value
+            out[key] = item
     return out
+
+
+def _nested_call_secrets(value: dict, tools: Any) -> frozenset | None:
+    """The declared secrets of the tool a nested call names (empty when the registry does not
+    know it), or None when ``value`` is not a nested call."""
+    name = next((value[k] for k in _CALL_NAME_KEYS if isinstance(value.get(k), str)), None)
+    if not name or not any(k in value for k in _CALL_ARGS_KEYS):
+        return None
+    try:
+        from vaf.core.tool_dispatch import normalize_tool_name
+        tool = (tools or {}).get(normalize_tool_name(name))
+        return frozenset(getattr(tool, "secret_args", ()) or ())
+    except Exception:
+        return frozenset()
+
+
+def _masked_call_args(item: Any, declared: frozenset, tools: Any) -> Any:
+    """A nested call's arguments, masked with its own tool's declaration. Its JSON text is
+    masked as the object it decodes to; text that does not decode to an object, or decodes
+    deeper than any call may nest, keeps only what the text patterns let through."""
+    if isinstance(item, str):
+        try:
+            from vaf.core.nesting import nesting_depth
+            from vaf.core.tool_dispatch import MAX_ARGUMENT_DEPTH
+            parsed = json.loads(item)
+            if isinstance(parsed, dict) and nesting_depth(
+                    parsed, MAX_ARGUMENT_DEPTH) <= MAX_ARGUMENT_DEPTH:
+                return _masked(parsed, declared, tools)
+        except Exception:
+            pass
+        return redact(item)[0]
+    return _masked(item, declared, tools)
 
 
 def redact(text: str) -> Tuple[str, int]:

@@ -1364,9 +1364,11 @@ class APIBackendManager:
         # emits llm_start/llm_end around every chat completion. None = off.
         self.event_sink = None
 
-    def _emit_event(self, evt: dict) -> None:
-        """Send one event to the sink; a raising sink never breaks the call."""
-        sink = getattr(self, "event_sink", None)
+    def _emit_event(self, evt: dict, sink=None) -> None:
+        """Send one event to the sink (the one given, else the backend's); a raising sink never
+        breaks the call."""
+        if sink is None:
+            sink = getattr(self, "event_sink", None)
         if callable(sink):
             try:
                 sink(evt)
@@ -1685,11 +1687,23 @@ class APIBackendManager:
         requested one, often None) does not."""
         import time as _time
 
-        _sink = callable(getattr(self, "event_sink", None))
-        if _sink:
+        _sink = getattr(self, "event_sink", None)
+        if callable(_sink):
+            # One sink for the whole call, bound to the turn that makes it: a call abandoned
+            # by its deadline (call_with_deadline) finishes on its worker while the agent
+            # already serves the next turn, and its llm_end must not carry that turn's chat
+            # or account. A plain callable is used as it is.
+            _bind = getattr(_sink, "for_call", None)
+            if callable(_bind):
+                try:
+                    _sink = _bind()
+                except Exception:
+                    pass
             self._emit_event(
-                {"type": "llm_start", "provider": self.provider_name, "model": model}
+                {"type": "llm_start", "provider": self.provider_name, "model": model}, _sink
             )
+        else:
+            _sink = None
         # THE accounting point for the whole product. Every lane - chat, coder,
         # sub-agents, vision, voice, memory compaction, the mail composer, the
         # browser agent - reaches a model through this method, so recording here
@@ -1725,7 +1739,7 @@ class APIBackendManager:
         finally:
             self._record_call_usage(_before, model, messages=messages, out_units=_out_units,
                                     served=_served)
-            if _sink:
+            if _sink is not None:
                 self._emit_event(
                     {
                         "type": "llm_end",
@@ -1734,7 +1748,7 @@ class APIBackendManager:
                         "duration_ms": int((_time.monotonic() - _t0) * 1000),
                         "ok": _ok,
                         "usage": {**dict(self.last_request_usage or {}), **_served},
-                    }
+                    }, _sink
                 )
 
     def _record_call_usage(self, before: dict, model: Optional[str],

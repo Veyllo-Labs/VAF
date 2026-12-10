@@ -1875,7 +1875,7 @@ class ToolCaller:
             from vaf.core.arg_preview import mask_secret_args
             refusal = resolve_confirmation_gate(
                 name, reason=(ask_reason if forced_ask else decision.reason),
-                args=mask_secret_args(args, getattr(tool, "secret_args", ())),
+                args=mask_secret_args(args, getattr(tool, "secret_args", ()), tools=self.tools),
                 ignore_standing_grants=fresh,
                 offer_standing=not fresh,
                 trust_folder=bool(getattr(tool, "trusted_dir_grants", True)),
@@ -2053,10 +2053,12 @@ class ToolCaller:
 
     def _preview(self, name, args):
         """Argument preview for the event stream - heavy fields stripped, Paths stringified,
-        credentials masked (the tool's declared secret_args and any key named like one)."""
+        credentials masked (the tool's declared secret_args and any key named like one, and
+        in a nested tool call those of the tool it names)."""
         from vaf.core.arg_preview import mask_secret_args
         serializable = mask_secret_args(make_json_serializable(args) if args else {},
-                                        getattr((self.tools or {}).get(name), "secret_args", ()))
+                                        getattr((self.tools or {}).get(name), "secret_args", ()),
+                                        tools=self.tools)
         try:
             from vaf.core.subagent_debug import sanitize_args
             return sanitize_args(name, serializable)

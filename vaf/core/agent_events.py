@@ -193,10 +193,11 @@ def _deliver(listeners: tuple, event_type: str, data: dict, stamp: tuple) -> Non
             _log.debug("event listener %r failed on %s", listener, event_type, exc_info=True)
 
 
-def emit(agent, evt: dict) -> None:
+def emit(agent, evt: dict, *, stamp: Optional[tuple] = None) -> None:
     """One event of the sink vocabulary: the agent's sink first, then the listeners.
 
-    The sink gets ``evt`` itself, byte for byte what it always got. Never raises."""
+    The sink gets ``evt`` itself, byte for byte what it always got. ``stamp`` is one taken
+    earlier (``backend_emitter``), else it is read now. Never raises."""
     listeners = _listeners_of(agent)
     if not listeners:
         from vaf.core.tool_dispatch import emit_event
@@ -206,7 +207,8 @@ def emit(agent, evt: dict) -> None:
         event_type = str(evt.get("type") or "")
         # Taken BEFORE the sink runs: a sink may edit the dict it was handed.
         data = _copy({k: v for k, v in evt.items() if k != "type"})
-        stamp = _stamp(agent, _UNSET, _UNSET, _UNSET)
+        if stamp is None:
+            stamp = _stamp(agent, _UNSET, _UNSET, _UNSET)
     except Exception:
         _log.debug("event not stamped", exc_info=True)
         listeners = ()
@@ -214,6 +216,39 @@ def emit(agent, evt: dict) -> None:
     emit_event(getattr(agent, "_event_sink", None), evt)
     if listeners:
         _deliver(listeners, event_type, data, stamp)
+
+
+class _BackendEmitter:
+    """The sink an agent hands its API backend for ``llm_start`` / ``llm_end``.
+
+    Calling it emits with the stamp read at that moment. ``for_call()`` returns an emitter
+    whose stamp is read ONCE, when a model call starts, for both events of that call: a call
+    abandoned by its deadline (``bounded_run.call_with_deadline``) runs to its end on a worker
+    while the agent, one per worker in VAF's runner, already serves another chat or another
+    account, and its ``llm_end`` must still name the turn that made it. The turn and the step
+    are context variables the worker carries anyway; the chat and the account are attributes
+    of the agent and would otherwise be read after they changed."""
+
+    __slots__ = ("agent",)
+
+    def __init__(self, agent):
+        self.agent = agent
+
+    def __call__(self, evt: dict) -> None:
+        emit(self.agent, evt)
+
+    def for_call(self) -> Callable[[dict], None]:
+        agent = self.agent
+        try:
+            stamp = _stamp(agent, _UNSET, _UNSET, _UNSET) if _listeners_of(agent) else None
+        except Exception:
+            stamp = None
+        return lambda evt: emit(agent, evt, stamp=stamp)
+
+
+def backend_emitter(agent) -> _BackendEmitter:
+    """The ``event_sink`` for an agent's API backend (``CoreAgent._build_api_backend``)."""
+    return _BackendEmitter(agent)
 
 
 def publish(agent, event_type: str, data: dict, *, session_id=_UNSET, user_scope_id=_UNSET,

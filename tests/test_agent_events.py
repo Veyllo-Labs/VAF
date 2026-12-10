@@ -232,6 +232,53 @@ def test_explicit_routing_overrides_the_agents_own():
     assert (heard[1].session_id, heard[1].user_scope_id) == ("own", "other")
 
 
+def test_a_late_llm_end_keeps_the_stamp_of_the_call_that_made_it():
+    """A model call abandoned by its deadline ends on its worker after the agent moved on to
+    another chat and account: both events of the call carry the stamp read when it started.
+    Driven through the real APIBackendManager.chat_completion. MUTATION: let for_call read
+    the stamp per event, or let chat_completion emit through the backend's own sink - red."""
+    from vaf.core.api_backend import APIBackendManager
+    heard = []
+    agent = _agent_ns(current_session_id="chat-a", _current_user_scope_id="scope-a")
+    agent_events.add_agent_listener(agent, heard.append)
+    mgr = APIBackendManager("openai", config={}, caller_config={"api_key_openai": "test-key"})
+    mgr.event_sink = agent_events.backend_emitter(agent)
+
+    def impl(*a, **k):
+        yield "x"
+        agent.current_session_id, agent._current_user_scope_id = "chat-b", "scope-b"
+        yield "y"
+
+    mgr._chat_completion_impl = impl
+    assert list(mgr.chat_completion([{"role": "user", "content": "hi"}])) == ["x", "y"]
+    assert [(e.type, e.session_id, e.user_scope_id) for e in heard] == [
+        ("llm_start", "chat-a", "scope-a"), ("llm_end", "chat-a", "scope-a")]
+    mgr.event_sink({"type": "llm_start"})                 # a plain call: read now
+    assert (heard[-1].session_id, heard[-1].user_scope_id) == ("chat-b", "scope-b")
+
+
+def test_every_cli_lane_installs_the_web_listener_before_its_first_turn():
+    """The CLI's one agent factory imports the web module, so the web UI's listener exists
+    before the agent publishes anything, whichever lane runs. MUTATION: drop that import in
+    _make_cli_agent - red."""
+    code = (
+        "import sys\n"
+        "import vaf.cli.cmd.run as run\n"
+        "assert 'vaf.core.web_interface' not in sys.modules, 'imported before the factory'\n"
+        "class _Stub:\n"
+        "    def __init__(self, **kw): pass\n"
+        "run.Agent = _Stub\n"
+        "run._make_cli_agent()\n"
+        "installed = 'vaf.core.web_interface' in sys.modules\n"
+        "from vaf.core import agent_events\n"
+        "import vaf.core.web_interface as wi\n"
+        "print(installed and wi._deliver_agent_event in agent_events._listeners)\n")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         env=dict(os.environ), timeout=120, cwd=str(ROOT))
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip().splitlines()[-1] == "True"
+
+
 def test_a_room_turn_carries_its_room():
     """The PRODUCING agent's room, read from that agent. MUTATION: stamp the room from
     anywhere else (the web interface's registered agent) - red."""

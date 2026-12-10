@@ -115,6 +115,15 @@ def _make_cli_agent(verbose: bool = False, host_audio: bool = True) -> Agent:
     except Exception:
         # Identity binding must never block the CLI from starting; fall back to defaults.
         pass
+    # The web UI's tool cards and context updates reach it through the listener its module
+    # registers when it is imported (vaf.core.web_interface, vaf.add_event_listener). The
+    # engine no longer imports it on its own, so every CLI lane installs it here, before
+    # the agent's first turn, instead of relying on whichever later call happens to import
+    # the module first. A slim install has no web UI and nothing to install.
+    try:
+        import vaf.core.web_interface  # noqa: F401
+    except ImportError:
+        pass
     return a
 
 

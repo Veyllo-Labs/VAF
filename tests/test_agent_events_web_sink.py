@@ -43,8 +43,13 @@ def web(monkeypatch):
     m.initialized = False
     m.__init__()
     loop = asyncio.new_event_loop()
+    # Yielded only once the loop runs: a publish before that would find the loop not
+    # running, and the manager drops a loop that is not running.
+    running = threading.Event()
+    loop.call_soon(running.set)
     thread = threading.Thread(target=loop.run_forever, daemon=True)
     thread.start()
+    assert running.wait(5), "the dispatch loop did not start"
     m._server_loop = loop
     monkeypatch.setattr(web_interface, "get_web_interface", lambda: m)
     monkeypatch.setattr(m, "room_route_for_session", lambda sid: None)
@@ -253,14 +258,17 @@ def test_user_panels_reach_only_the_owner(web):
         assert [json.loads(x)["type"] for x in out["b"]] == [t]
 
 
-def test_no_scope_no_frame(web):
-    """MUTATION: drop the scope condition in the sink - red (the frame goes global)."""
-    monkey_push = []
-    web.push_update = lambda data: monkey_push.append(data)
+def test_no_scope_no_frame(web, monkeypatch):
+    """The listener drops an account-scoped panel without an account before it reaches the
+    manager. MUTATION: drop the scope condition in the sink - red (the manager is called;
+    its own falsy-scope return is a second line, not the one pinned here)."""
+    pushed, to_user = [], []
+    web.push_update = lambda data: pushed.append(data)
+    monkeypatch.setattr(web, "push_update_to_user", lambda uid, data: to_user.append(uid))
     for t in ("real_context_payload", "cross_chat_hints"):
         agent_events.publish(_agent(), t, {"hints": []}, user_scope_id=None)
     out = _take(web)
-    assert all(v == [] for v in out.values()) and monkey_push == []
+    assert all(v == [] for v in out.values()) and pushed == [] and to_user == []
 
 
 def test_no_session_no_gauge(web):

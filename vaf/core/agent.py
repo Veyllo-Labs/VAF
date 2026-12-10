@@ -1864,7 +1864,7 @@ class Agent:
         backend = APIBackendManager(provider, config=cfg, caller_config=ov or None)
         # Every backend this agent uses is built here, so llm_start/llm_end reach the sink
         # and the listeners from the first call on, and a provider swap keeps them.
-        backend.event_sink = functools.partial(agent_events.emit, self)
+        backend.event_sink = agent_events.backend_emitter(self)
         return backend
 
     def reload_api_backend(self, *, force: bool = False) -> bool:
@@ -13322,7 +13322,8 @@ class Agent:
                         # cleaned afterwards (BaseTool.secret_args, arg_preview).
                         from vaf.core.arg_preview import mask_secret_args
                         _args_preview = json.dumps(make_json_serializable(mask_secret_args(
-                            arguments, getattr(self.tools.get(function_name), "secret_args", ()))),
+                            arguments, getattr(self.tools.get(function_name), "secret_args", ()),
+                            tools=self.tools)),
                             ensure_ascii=False) if arguments else ""
                         log_timeline_event('tool_start', tool=function_name, call_id=_tl_call_id,
                                            session=str(_sid or ''), scope=str(_scope or ''),
@@ -13347,12 +13348,14 @@ class Agent:
                             if not _tool_session:
                                 from vaf.core.subagent_ipc import get_current_session_id
                                 _tool_session = get_current_session_id()
-                            # Credentials masked: the browser caches these arguments.
+                            # Credentials masked, those of a wrapped call included: the
+                            # browser and every listener may keep these arguments.
                             from vaf.core.arg_preview import mask_secret_args as _mask_args
                             agent_events.publish(self, "tool_update", {
                                 "subType": "start", "toolId": tc['id'], "name": function_name,
                                 "data": json.dumps(_mask_args(
-                                    arguments, getattr(self.tools.get(function_name), "secret_args", ()))),
+                                    arguments, getattr(self.tools.get(function_name), "secret_args", ()),
+                                    tools=self.tools)),
                             }, session_id=_tool_session, tool_call_id=tc.get('id'))
                         else:
                             # Proof line: a silent background run suppressed this live tool bubble (it would
@@ -15477,8 +15480,12 @@ class Agent:
 
             return "\n".join(output).strip()
 
+        # The wrapped calls' credentials masked by their own tools' declarations: each inner
+        # call's own tool_start is masked by the funnel, but this one carries all of them.
+        from vaf.core.arg_preview import mask_secret_args
         emit({"type": "tool_start", "tool": "multi_tool_use.parallel",
-              "args": make_json_serializable(args or {})})
+              "args": mask_secret_args(make_json_serializable(args or {}),
+                                       tools=getattr(self, "tools", None))})
         _mt_t0 = time.monotonic()
         result = run_multi_tool_use(args if isinstance(args, dict) else {})
         emit({

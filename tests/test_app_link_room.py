@@ -656,7 +656,7 @@ def test_unread_counts_the_other_parties_and_looking_clears_it(room_home):
 
 # ── the terminal ──────────────────────────────────────────────────────────────
 
-def test_tui_app_room_row_and_replay(monkeypatch, tmp_path):
+def test_tui_app_room_row_and_replay(monkeypatch, tmp_path, request):
     """MUTATION: post `Selected` for the app room row (treat it like a chat) - red: the
     panel would load the row id as a session instead of replaying the room. MUTATION: replay
     without the account's name - red (VAF's agent would show as "VAF", not its persona)."""
@@ -667,7 +667,11 @@ def test_tui_app_room_row_and_replay(monkeypatch, tmp_path):
     from test_tui_app_smoke import _settle, smoke_app as _smoke  # noqa: F401
     from vaf.cli.tui_app.screens import _APP_ROOM_MARK, SessionsPanel
     from vaf.cli.tui_app.widgets import PeerMessage
-    world = _smoke.__wrapped__(monkeypatch, tmp_path)
+    # The fixture is a generator (it removes its confirmation listener after the yield):
+    # take the world from it, and resume it when the test ends so that cleanup runs.
+    smoke = _smoke.__wrapped__(monkeypatch, tmp_path)
+    world = next(smoke)
+    request.addfinalizer(lambda: next(smoke, None))
     app, tui = world.app, world.bridge
     loaded = []
     tui.load_session = lambda sid: loaded.append(sid)

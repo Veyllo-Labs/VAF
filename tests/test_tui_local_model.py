@@ -70,9 +70,7 @@ def _bridge(monkeypatch, *, provider="local", reload_result=True,
         shutdown=lambda: None,
     )
     b = AgentBridge(agent, SimpleNamespace(id="green123456"), None,
-                    _Events(events),
-                    web_interface_getter=lambda: SimpleNamespace(
-                        resolve_gate=lambda *a: True))
+                    _Events(events))
     return b, events, written, reloads
 
 

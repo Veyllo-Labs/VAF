@@ -16,6 +16,10 @@ if TYPE_CHECKING:
     from .core.automation_triggers import RoomTriggerWatch
     from .core.code_audit import AuditFinding, AuditReport, code_audit
     from .core.completion import is_error_reply, strip_think_blocks
+    from .core.confirmation_store import (ConfirmationNotice, add_confirmation_listener,
+                                          answer_confirmation, pending_confirmation,
+                                          remove_confirmation_listener,
+                                          wait_for_confirmation)
     from .core.data_stores import is_vaf_state
     from .core.environments import EnvironmentManager, get_environment_manager
     from .core.fair_queue import QueueBusy, ResourceQueue, WaitInfo, queue_metrics, resource_queue
@@ -62,7 +66,7 @@ if TYPE_CHECKING:
     from .tools.filesystem import jail_allows, user_jail
 
 __all__ = ["__version__", "Agent", "AgentEvent", "AuditFinding", "AuditReport", "BOOKKEEPING_KINDS", "BaseTool",
-           "CoreAgent", "RECALC_REASON_CODES",
+           "ConfirmationNotice", "CoreAgent", "RECALC_REASON_CODES",
            "EgressPolicy", "EgressRefused", "EnvironmentManager",
            "NON_CONVERSATION_KINDS", "OfficeFileUnreadable",
            "PathEscape", "QueueBusy", "RateWindow", "ReaderUnavailable", "RemoteRefused",
@@ -76,8 +80,9 @@ __all__ = ["__version__", "Agent", "AgentEvent", "AuditFinding", "AuditReport", 
            "UploadVerdict", "VoiceTurnEngine", "WaitInfo", "WorkbookEdit", "WorkbookModel",
            "WorkbookOperationError", "WorkbookRecalc", "WorkbookStream",
            "WriteRefused",
-           "account_allows_tool", "add_event_listener", "add_revocation_listener",
-           "advise_tools", "announce_change", "announce_document", "announce_file",
+           "account_allows_tool", "add_confirmation_listener", "add_event_listener",
+           "add_revocation_listener", "advise_tools", "announce_change", "announce_document",
+           "announce_file", "answer_confirmation",
            "build_capability_addendum",
            "code_audit", "contained_path", "derive_peer_id", "describe_error",
            "describe_room_entry", "edit_workbook", "egress_session", "extract_pdf_markdown",
@@ -88,9 +93,10 @@ __all__ = ["__version__", "Agent", "AgentEvent", "AuditFinding", "AuditReport", 
            "jail_allows", "joined_rooms",
            "list_standing_grants", "mark_trusted_dir", "markers", "model_text",
            "open_for_write", "open_workbook", "own_links_as_labels",
-           "participant_key", "project_dir_refusal", "queue_metrics", "read_workbook",
-           "recalculate_workbook", "record_threat",
-           "remove_event_listener", "remove_revocation_listener",
+           "participant_key", "pending_confirmation", "project_dir_refusal", "queue_metrics",
+           "read_workbook", "recalculate_workbook", "record_threat",
+           "remove_confirmation_listener", "remove_event_listener",
+           "remove_revocation_listener",
            "resource_queue", "restore_account", "returned_turn_copy", "revoke_account",
            "revoke_standing_grants",
            "room_invitation",
@@ -98,7 +104,7 @@ __all__ = ["__version__", "Agent", "AgentEvent", "AuditFinding", "AuditReport", 
            "set_account_directory_resolver",
            "set_confirmation_bypass_resolver", "set_tool_policy", "stop_account_work",
            "stop_session", "stored_turn_copy", "strip_think_blocks", "terminal_text",
-           "unread_counts", "user_jail", "workbook_text"]
+           "unread_counts", "user_jail", "wait_for_confirmation", "workbook_text"]
 
 
 def __getattr__(name):
@@ -410,6 +416,15 @@ def __getattr__(name):
         # replaced their hand code with them. Stdlib-only underneath. See docs/EMBEDDING.md.
         from .core import revocation
         return getattr(revocation, name)
+    if name in ("ConfirmationNotice", "add_confirmation_listener", "remove_confirmation_listener",
+                "answer_confirmation", "pending_confirmation", "wait_for_confirmation"):
+        # Answering "allow this tool?" in your own UI: the store where a question waits for
+        # its answer (one per chat, by its id), the listeners that show and close a dialog,
+        # and the answer and replay doors. VAF's web UI and terminal app answer through
+        # exactly these. Stdlib-only, so they work without the [server] extra. See
+        # docs/EMBEDDING.md, "Asking your users".
+        from .core import confirmation_store
+        return getattr(confirmation_store, name)
     if name in ("mark_trusted_dir", "set_tool_policy", "list_standing_grants",
                 "revoke_standing_grants"):
         # Standing grants: what lets a gated tool run without asking, per account, and the

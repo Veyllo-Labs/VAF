@@ -378,40 +378,36 @@ def test_the_queue_finds_an_accounts_work_under_any_of_its_names(monkeypatch):
 def test_a_waiting_confirmation_is_answered_cancel_when_the_account_is_revoked():
     """The dialog held the turn for five minutes whatever was pressed meanwhile. MUTATION:
     wait for the gate in one block again."""
-    from vaf.core.agent import Agent
-    from vaf.core.web_interface import get_web_interface
+    from vaf.core import confirmation_store
 
-    # Built before the thread starts: two first calls at once both run its __init__, and the
-    # second one empties the gate table the first had just registered in.
-    web = get_web_interface()
-    me = SimpleNamespace(current_session_id="web_chat-gate", _current_user_scope_id=SCOPE)
     box = {}
     t = threading.Thread(target=lambda: box.update(
-        answer=Agent._ask_user_about_gate(me, "host_bash", "runs on the host")), daemon=True)
+        answer=confirmation_store.wait_for_confirmation(
+            "host_bash", "runs on the host", session_id="web_chat-gate",
+            user_scope_id=SCOPE)), daemon=True)
     t.start()
     try:
-        assert _wait(lambda: "web_chat-gate" in web._pending_gates, 5)
+        assert _wait(lambda: confirmation_store.pending_confirmation("web_chat-gate"), 5)
         started = time.monotonic()
         revocation.revoke_account(SCOPE)
         t.join(timeout=3)
         assert box.get("answer") == "cancel" and time.monotonic() - started < 1.5
     finally:
-        web.cancel_gate("web_chat-gate")
+        confirmation_store.cancel_gate("web_chat-gate")
         t.join(timeout=3)
 
 
 def test_stop_answers_a_waiting_confirmation_at_once():
     """The Stop button left the dialog open. MUTATION: drop cancel_gate from stop_session."""
-    from vaf.core.web_interface import get_web_interface
-    web = get_web_interface()
-    web.open_gate("web_chat-stop", {"tool": "host_bash"})
-    gate = web._pending_gates["web_chat-stop"]
+    from vaf.core import confirmation_store
+    confirmation_store.open_gate("web_chat-stop", {"tool": "host_bash"})
+    gate = confirmation_store._pending["web_chat-stop"]
     try:
         result = revocation.stop_session("web_chat-stop")
         assert result["gate_cancelled"] is True
         assert gate["event"].is_set() and gate["decision"][0] == "cancel"
     finally:
-        get_web_interface().cancel_gate("web_chat-stop")
+        confirmation_store.cancel_gate("web_chat-stop")
 
 
 # ── work that has not started yet ────────────────────────────────────────────

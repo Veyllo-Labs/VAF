@@ -514,6 +514,7 @@ def resolve_confirmation_gate(tool_name: str, *, reason: str, args: dict | None,
 
     Returns ``None`` when it may proceed, or the string to hand back to the model. Never
     raises and never returns a partial state: the caller either dispatches or returns this.
+    A decider that raises counts as "cancel".
 
     Standing grants are checked first and silently - a tool whose policy is "allow", or any
     tool under a trusted directory, produces no event at all. Only an actual gate is worth
@@ -579,6 +580,11 @@ def resolve_confirmation_gate(tool_name: str, *, reason: str, args: dict | None,
     (``interactive=False``), in place of ``reason``; None repeats ``reason``. The two differ
     when the question is written for the person and names something the model must not read:
     a tool's own ``ask_reason`` may show the address a stored credential resolves to.
+
+    Three more optional keywords route the question: ``session_id`` (the chat the call serves,
+    None outside one), ``user_scope_id`` (the account) and ``event`` (a copy of the
+    ``gate_required`` event). ``vaf.wait_for_confirmation`` takes all three: it is the store
+    responder that opens the question for that chat and waits for an answer from any thread.
 
     ``question`` is the tool's own question for this call exactly as the funnel computed it and
     hands it to the tool as ``_call_question`` (``""`` for none; ``BaseTool.ask_reason``). A
@@ -686,7 +692,22 @@ def resolve_confirmation_gate(tool_name: str, *, reason: str, args: dict | None,
             _extra["args"] = dict(args or {})
         if "question" in _params:
             _extra["question"] = str(question or "")
-        choice = decide(tool_name, reason, **_extra)
+        # Where the question belongs, for a responder that routes it (a UI per chat, per
+        # account): the chat, the account, and a copy of the gate_required event, so the
+        # responder can show the very dialog the sink announced without being able to change
+        # what the sink's consumers hold.
+        if "session_id" in _params:
+            _extra["session_id"] = session_id
+        if "user_scope_id" in _params:
+            _extra["user_scope_id"] = user_scope_id
+        if "event" in _params:
+            _extra["event"] = dict(event)
+        try:
+            choice = decide(tool_name, reason, **_extra)
+        except Exception:
+            # A broken responder is no answer, and no answer is a refusal: the call is
+            # cancelled and the run continues, as the contract promises.
+            choice = "cancel"
     if not offer_standing and choice in ("allow_chat", "allow_always"):
         choice = "allow_once"       # never widen: this question offered no standing answer
     if choice == "allow_once":

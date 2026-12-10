@@ -134,6 +134,35 @@ def test_library_facade_imports_on_base_only():
     assert "FACADE_OK" in result.stdout
 
 
+def test_a_confirmation_is_answered_without_the_server_extra():
+    """The store of open questions is the framework's: without fastapi/uvicorn a question
+    opened on one thread is answered from another through the facade, and loading the store
+    loads neither web module. The terminal app's confirmations used to be cancelled at once
+    here, because the store lived in the web module. MUTATION: import vaf.core.web_interface
+    at the top of confirmation_store.py - red."""
+    result = _run_with_blocker(
+        "import sys, threading, time\n"
+        "import vaf.core.confirmation_store\n"
+        "assert 'vaf.core.web_interface' not in sys.modules\n"
+        "assert 'vaf.core.web_server' not in sys.modules\n"
+        "import vaf\n"
+        "box = {}\n"
+        "t = threading.Thread(target=lambda: box.update(answer=vaf.wait_for_confirmation(\n"
+        "    'host_bash', 'runs on the host', session_id='slim-chat', timeout=10)))\n"
+        "t.start()\n"
+        "end = time.monotonic() + 5\n"
+        "while vaf.pending_confirmation('slim-chat') is None and time.monotonic() < end:\n"
+        "    time.sleep(0.02)\n"
+        "gid = vaf.pending_confirmation('slim-chat')['gate_id']\n"
+        "assert vaf.answer_confirmation('slim-chat', 'allow_once', gate_id=gid)\n"
+        "t.join(5)\n"
+        "assert 'vaf.core.web_interface' not in sys.modules\n"
+        "print('CONFIRM_OK', box.get('answer'))\n"
+    )
+    assert result.returncode == 0, f"stdout: {result.stdout}\nstderr: {result.stderr}"
+    assert "CONFIRM_OK allow_once" in result.stdout
+
+
 def test_cli_version_works_on_base_only():
     """`vaf --version` must exit 0 without any extras installed.
 

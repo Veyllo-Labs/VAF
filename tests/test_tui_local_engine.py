@@ -579,9 +579,7 @@ def test_settings_menus_open_on_the_first_row_that_can_be_picked(monkeypatch):
     events = TuiEvents()
     bridge = AgentBridge(SimpleNamespace(set_event_sink=lambda s: None, shutdown=lambda: None,
                                          get_token_usage=lambda: (1, 2)),
-                         SimpleNamespace(id="s", name="s", messages=[]), None, events,
-                         web_interface_getter=lambda: SimpleNamespace(
-                             resolve_gate=lambda *a: True))
+                         SimpleNamespace(id="s", name="s", messages=[]), None, events)
     app = VafApp(bridge, theme_key="vaf")
     events.bind(app)
 

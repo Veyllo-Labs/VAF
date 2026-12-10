@@ -6601,7 +6601,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             await websocket.send_json(artifact_payload)
                         # A confirmation this chat is waiting on, for a tab that opens it after
                         # the dialog was pushed (a reload, a second window).
-                        _open_gate = manager.pending_gate(sid)
+                        from vaf import pending_confirmation as _pending_confirmation
+                        _open_gate = _pending_confirmation(sid)
                         if _open_gate:
                             await websocket.send_json(_open_gate)
 
@@ -7425,13 +7426,13 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         if not _ok_gate:
                             log("API", f"Access denied: gate_response {_gate_session} not owned by caller")
                             continue
-                        from vaf.core.web_interface import get_web_interface as _gwi
+                        from vaf import answer_confirmation as _answer_confirmation
                         # An answer belongs to ONE question. Without the id of the dialog it
                         # answers, or for one that is no longer open (another tab answered,
                         # Stop, a later question), it changes nothing: a stale "always" must
                         # not approve a different command. The tab is told, so it closes.
-                        if not _gate_id or not _gwi().resolve_gate(_gate_session, decision,
-                                                                     gate_id=_gate_id):
+                        if not _gate_id or not _answer_confirmation(_gate_session, decision,
+                                                                    gate_id=_gate_id):
                             await websocket.send_json({"type": "gate_expired", "gate_id": _gate_id,
                                                        "sessionId": _gate_session})
 

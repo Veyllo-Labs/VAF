@@ -119,6 +119,9 @@ def test_execute_tool_and_the_two_setters_keep_their_documented_parameters():
     assert_params(vaf.CoreAgent.remove_event_listener, {
         "listener": (POK, REQUIRED),
     })
+    assert_params(vaf.CoreAgent.set_confirmation_responder, {
+        "responder": (POK, REQUIRED),
+    })
 
 
 def test_the_documented_lifecycle_and_reload_methods_exist_on_the_class():

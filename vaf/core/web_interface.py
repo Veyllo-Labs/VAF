@@ -9,7 +9,6 @@ import logging
 import os
 import threading
 import time
-import uuid
 from contextvars import ContextVar
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -158,11 +157,14 @@ class WebInterfaceManager:
             add_revocation_listener(self._on_account_revoked)
         except Exception:
             pass
-        # Open confirmations, one per session: session_id -> {"gate_id", "event", "decision",
-        # "payload"}. The payload is the gate_required event, kept to show the dialog again to
-        # a tab that loads the chat later.
-        self._pending_gates: Dict[str, Dict] = {}
-        self._gate_lock = threading.RLock()
+        # The confirmation dialog: the framework's store of open questions tells this
+        # manager of every question asked and answered, and it shows and closes the dialog
+        # in that chat's tabs. Registered through the public facade, like any other UI.
+        try:
+            from vaf import add_confirmation_listener
+            add_confirmation_listener(self._on_confirmation)
+        except Exception:
+            pass
         # What each chat is doing right now, for a browser that comes back to it: every
         # session-scoped event is recorded where it is delivered (vaf/core/live_view.py).
         # The record is stamped with the chat's owner when it is created, and a forgotten
@@ -175,81 +177,22 @@ class WebInterfaceManager:
         except Exception:
             pass
 
-    def open_gate(self, session_id: str, payload: Optional[dict] = None) -> str:
-        """Open the confirmation a session is about to be asked, and return its id.
-
-        Called BEFORE the dialog is pushed: an answer that arrives before the agent starts
-        waiting is kept, not lost (it used to be dropped, and the turn waited its five
-        minutes for an answer that had already been given)."""
-        payload = dict(payload or {})
-        gate_id = str(payload.get("gate_id") or "") or uuid.uuid4().hex
-        payload.update(gate_id=gate_id, sessionId=session_id)
-        with self._gate_lock:
-            self._pending_gates[session_id] = {"gate_id": gate_id, "event": threading.Event(),
-                                               "decision": [None], "payload": payload,
-                                               "answered": False}
-        return gate_id
-
-    def wait_gate(self, session_id: str, gate_id: Optional[str] = None, *,
-                  should_cancel=None, timeout: float = 300.0) -> str:
-        """Wait for the answer to this session's open confirmation (opened here if nobody
-        opened it). In half-second slices: ``should_cancel()`` (Stop, a revoked account) and
-        the deadline answer "cancel" at once instead of at the end of the wait."""
-        with self._gate_lock:
-            gate = self._pending_gates.get(session_id)
-            if gate is None or (gate_id and gate["gate_id"] != gate_id):
-                self.open_gate(session_id, {"gate_id": gate_id} if gate_id else None)
-                gate = self._pending_gates[session_id]
-        deadline = time.monotonic() + max(1.0, float(timeout))
-        while not gate["event"].wait(timeout=0.5):
-            try:
-                cancel = bool(should_cancel()) if should_cancel is not None else False
-            except Exception:
-                cancel = False
-            if cancel or time.monotonic() >= deadline:
-                # Whoever answered first wins: a click that raced the cancel is the answer.
-                self.resolve_gate(session_id, "cancel", gate_id=gate["gate_id"])
-                break
-        with self._gate_lock:
-            if self._pending_gates.get(session_id) is gate:
-                self._pending_gates.pop(session_id, None)
-        return gate["decision"][0] or "cancel"
-
-    def resolve_gate(self, session_id: str, decision: str, gate_id: Optional[str] = None) -> bool:
-        """Answer this session's open confirmation (one of ``vaf.core.trust.Decision``). True
-        when it was open. With ``gate_id`` only THAT question is answered: an answer from a
-        dialog that is no longer open - another tab answered, Stop, a later question - changes
-        nothing. Every tab of the session is told, so each closes its dialog."""
-        with self._gate_lock:
-            gate = self._pending_gates.get(session_id)
-            if (gate is None or gate["answered"]
-                    or (gate_id is not None and gate["gate_id"] != gate_id)):
-                return False
-            # Kept until the waiter takes it: an answer faster than the wait is still there.
-            gate["answered"] = True
-            gate["decision"][0] = decision
-        gate["event"].set()
-        if self._get_dispatch_loop() is not None:
-            try:
-                self._push_session_update(session_id, {"type": "gate_decision",
-                                                       "gate_id": gate["gate_id"],
-                                                       "tool": gate["payload"].get("tool"),
-                                                       "decision": decision})
-            except Exception:
-                pass
-        return True
-
-    def pending_gate(self, session_id: str) -> Optional[dict]:
-        """The open confirmation of this session as its gate_required event, or None - for a
-        tab that loads the chat after the dialog was pushed."""
-        with self._gate_lock:
-            gate = self._pending_gates.get(session_id)
-            return dict(gate["payload"]) if gate and not gate["answered"] else None
-
-    def cancel_gate(self, session_id: str) -> bool:
-        """Answer a waiting confirmation of this session with "cancel" (Stop, a revoked
-        account). True when one was waiting."""
-        return self.resolve_gate(session_id, "cancel")
+    def _on_confirmation(self, notice) -> None:
+        """A confirmation listener (``vaf.add_confirmation_listener``): show the question in
+        the tabs of ITS chat, and close it there once it is answered. Never without a
+        session: the store keys every question on one, so the global lane cannot carry a
+        dialog. The answer is pushed only over a live dispatch loop, never through the HTTP
+        fallback; the tab that answered closes its own dialog once its answer went out."""
+        try:
+            session_id = str(notice.session_id or "")
+            if not session_id:
+                return
+            if notice.type == "gate_required":
+                self._push_session_update(session_id, dict(notice.payload))
+            elif notice.type == "gate_decision" and self._get_dispatch_loop() is not None:
+                self._push_session_update(session_id, dict(notice.payload))
+        except Exception:
+            pass
 
     def register_agent(self, agent):
         """Register the active agent instance to allow control from Web UI."""

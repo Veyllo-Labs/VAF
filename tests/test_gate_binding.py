@@ -8,8 +8,10 @@ dialog in a second tab answered whatever was asked next - a different command; a
 faster than the agent's wait was dropped (the gate was registered after the dialog was
 pushed) and the turn waited five minutes for an answer already given; the other tabs kept
 their dialog open after one tab answered; and a tab that opened the chat later never saw it.
-Each test names the mutation it catches.
+The store is the framework's (`vaf.core.confirmation_store`); the web server answers and
+replays through the public facade like any other UI. Each test names the mutation it catches.
 """
+import functools
 import json
 import threading
 import time
@@ -21,12 +23,11 @@ SCOPE = "ab12cd34-0000-4000-8000-0000000000d4"
 
 
 @pytest.fixture
-def web():
-    from vaf.core.web_interface import get_web_interface
-    w = get_web_interface()
-    w._pending_gates.pop(SESSION, None)
-    yield w
-    w._pending_gates.pop(SESSION, None)
+def store():
+    from vaf.core import confirmation_store
+    confirmation_store._pending.pop(SESSION, None)
+    yield confirmation_store
+    confirmation_store._pending.pop(SESSION, None)
 
 
 @pytest.fixture
@@ -73,16 +74,16 @@ def test_a_two_argument_decider_keeps_working(trust_dir):
     assert out is None
 
 
-def test_an_answer_faster_than_the_wait_is_kept(web):
+def test_an_answer_faster_than_the_wait_is_kept(store):
     """MUTATION: open a fresh gate in wait_gate even when this one is open."""
-    gate_id = web.open_gate(SESSION, {"type": "gate_required", "tool": "host_bash"})
-    assert web.resolve_gate(SESSION, "allow_once", gate_id=gate_id)
+    gate_id = store.open_gate(SESSION, {"type": "gate_required", "tool": "host_bash"})
+    assert store.answer_confirmation(SESSION, "allow_once", gate_id=gate_id)
     started = time.monotonic()
-    assert web.wait_gate(SESSION, gate_id, timeout=5) == "allow_once"
+    assert store.wait_gate(SESSION, gate_id, timeout=5) == "allow_once"
     assert time.monotonic() - started < 1
 
 
-def test_a_stale_always_does_not_approve_a_later_command(web, trust_dir):
+def test_a_stale_always_does_not_approve_a_later_command(store, trust_dir):
     """MUTATION: let resolve_gate ignore gate_id, and the old dialog's "always" approves this
     command and stores the tool as always allowed."""
     from vaf.core.tool_dispatch import resolve_confirmation_gate
@@ -93,15 +94,15 @@ def test_a_stale_always_does_not_approve_a_later_command(web, trust_dir):
         box["out"] = resolve_confirmation_gate(
             "host_bash", reason="r", args={"command": "rm -rf build"}, trust_dir=trust_dir,
             interactive=True, session_id=SESSION, user_scope_id=SCOPE,
-            on_gate_required=lambda evt: web.open_gate(SESSION, evt),
-            decide=lambda t, r, gate_id=None: web.wait_gate(SESSION, gate_id, timeout=10))
+            decide=functools.partial(store.wait_for_confirmation, timeout=10))
 
     t = threading.Thread(target=_run, daemon=True)
     t.start()
-    assert _wait(lambda: web.pending_gate(SESSION) is not None)
-    assert web.resolve_gate(SESSION, "allow_always", gate_id="an-older-dialog") is False
-    assert web.pending_gate(SESSION) is not None, "the stale answer closed the question"
-    assert web.resolve_gate(SESSION, "allow_once", gate_id=web.pending_gate(SESSION)["gate_id"])
+    assert _wait(lambda: store.pending_confirmation(SESSION) is not None)
+    assert store.answer_confirmation(SESSION, "allow_always", gate_id="an-older-dialog") is False
+    assert store.pending_confirmation(SESSION) is not None, "the stale answer closed the question"
+    assert store.answer_confirmation(SESSION, "allow_once",
+                                     gate_id=store.pending_confirmation(SESSION)["gate_id"])
     t.join(timeout=5)
     # The fresh answer really ended the wait - not a join that gave up with an empty box.
     assert not t.is_alive() and "out" in box
@@ -109,26 +110,27 @@ def test_a_stale_always_does_not_approve_a_later_command(web, trust_dir):
     assert get_tool_policy("host_bash", SCOPE) == "ask"
 
 
-def test_stop_ends_the_wait_with_cancel(web):
+def test_stop_ends_the_wait_with_cancel(store):
     started = time.monotonic()
-    assert web.wait_gate(SESSION, None, should_cancel=lambda: True, timeout=60) == "cancel"
-    assert time.monotonic() - started < 1.5 and web.pending_gate(SESSION) is None
+    assert store.wait_gate(SESSION, None, should_cancel=lambda: True, timeout=60) == "cancel"
+    assert time.monotonic() - started < 1.5 and store.pending_confirmation(SESSION) is None
 
 
-def test_a_tab_that_opens_the_chat_later_sees_the_open_question(web):
+def test_a_tab_that_opens_the_chat_later_sees_the_open_question(store):
     """MUTATION: drop the re-send from load_session (the source pin below), or keep no
     payload in open_gate."""
     from pathlib import Path
-    web.open_gate(SESSION, {"type": "gate_required", "tool": "host_bash", "args_preview": "ls"})
-    shown = web.pending_gate(SESSION)
+    store.open_gate(SESSION, {"type": "gate_required", "tool": "host_bash", "args_preview": "ls"})
+    shown = store.pending_confirmation(SESSION)
     assert shown["type"] == "gate_required" and shown["sessionId"] == SESSION and shown["gate_id"]
     src = (Path(__file__).resolve().parents[1] / "vaf" / "core" / "web_server.py").read_text(
         encoding="utf-8")
     load = src[src.index('elif type == "load_session":'):src.index('elif type == "delete_session":')]
-    assert "manager.pending_gate(sid)" in load and "send_json(_open_gate)" in load
+    assert "from vaf import pending_confirmation as _pending_confirmation" in load
+    assert "_pending_confirmation(sid)" in load and "send_json(_open_gate)" in load
 
 
-def test_the_socket_drops_an_answer_without_its_question(web, monkeypatch):
+def test_the_socket_drops_an_answer_without_its_question(store, monkeypatch):
     """Over the real WebSocket: no id, or an id of a dialog that is not open, changes nothing
     and tells the tab; the right id answers. MUTATION: resolve without the id in the handler."""
     import jwt
@@ -146,7 +148,7 @@ def test_the_socket_drops_an_answer_without_its_question(web, monkeypatch):
     monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
     token = jwt.encode({"sub": "1", "user_scope_id": str(get_local_admin_scope_id()),
                         "username": "admin", "role": "admin"}, "s" * 32, algorithm="HS256")
-    gate_id = web.open_gate(SESSION, {"type": "gate_required", "tool": "host_bash"})
+    gate_id = store.open_gate(SESSION, {"type": "gate_required", "tool": "host_bash"})
 
     def _expired(ws):
         box = {}
@@ -170,8 +172,8 @@ def test_the_socket_drops_an_answer_without_its_question(web, monkeypatch):
         ws.send_text(json.dumps({"type": "gate_response", "decision": "allow_always",
                                  "sessionId": SESSION, "gate_id": "an-older-dialog"}))
         assert _expired(ws)["gate_id"] == "an-older-dialog"
-        assert web.pending_gate(SESSION) is not None
-        gate = web._pending_gates[SESSION]
+        assert store.pending_confirmation(SESSION) is not None
+        gate = store._pending[SESSION]
         ws.send_text(json.dumps({"type": "gate_response", "decision": "allow_once",
                                  "sessionId": SESSION, "gate_id": gate_id}))
         assert _wait(lambda: gate["event"].is_set())

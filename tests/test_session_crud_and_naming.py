@@ -173,9 +173,7 @@ def _bridge(monkeypatch, *, session=None, mgr_extra=None):
                             set_event_sink=lambda s: None,
                             shutdown=lambda: None,
                             load_session_context=lambda sid: None)
-    b = AgentBridge(agent, session, mgr, _Events(),
-                    web_interface_getter=lambda: SimpleNamespace(
-                        resolve_gate=lambda *a: True))
+    b = AgentBridge(agent, session, mgr, _Events())
     return b, events, calls, set_ids
 
 
@@ -402,9 +400,7 @@ def test_the_lane_thread_knows_its_session(monkeypatch):
         def __getattr__(self, name):
             return lambda *a, **k: None
 
-    b = AgentBridge(agent, session, SimpleNamespace(), _Ev(),
-                    web_interface_getter=lambda: SimpleNamespace(
-                        resolve_gate=lambda *a: True))
+    b = AgentBridge(agent, session, SimpleNamespace(), _Ev())
     seen = []
     b._submit(lambda: seen.append(ipc_mod.get_current_session_id()))
     assert _wait(lambda: bool(seen)), "the lane never ran the probe"
@@ -474,9 +470,7 @@ def test_shutdown_does_not_tell_the_callers_thread(monkeypatch):
             return lambda *a, **k: None
 
     before = ipc_mod.get_current_session_id()
-    b = AgentBridge(agent, session, SimpleNamespace(), _Ev(),
-                    web_interface_getter=lambda: SimpleNamespace(
-                        resolve_gate=lambda *a: True))
+    b = AgentBridge(agent, session, SimpleNamespace(), _Ev())
     b.shutdown()
     time.sleep(0.3)
     assert ipc_mod.get_current_session_id() == before, (

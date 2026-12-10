@@ -119,6 +119,7 @@ AGENT_STATE: dict = {
     "_runner_owns_subagent_delivery": _ENGINE, "_session_id": _ENGINE,
     "_shutdown_called": _ENGINE, "_system_prompt_override": _ENGINE,
     "_tokenizer_instance": _ENGINE, "_tool_authorizer": _ENGINE,
+    "_confirmation_responder": _ENGINE,
     "_tools_fs_last_check": _ENGINE, "_tools_fs_sig": _ENGINE, "_tools_schema_cache": _ENGINE,
     "_tools_schema_cache_key": _ENGINE, "_win_handler_ref": _ENGINE,
     "_ww_stale_checked": _ENGINE, "_ww_training": _ENGINE,

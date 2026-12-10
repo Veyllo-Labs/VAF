@@ -48,8 +48,7 @@ def _bridge(session=None, export_result="# md"):
         SimpleNamespace(get_token_usage=lambda: (1, 2),
                         set_event_sink=lambda s: None, shutdown=lambda: None),
         session or SimpleNamespace(id="green123456", name="probe", messages=[]),
-        None, events,
-        web_interface_getter=lambda: SimpleNamespace(resolve_gate=lambda *a: True))
+        None, events)
     b.exports = []
     b.session_mgr = SimpleNamespace(
         export=lambda s, format="markdown": (b.exports.append((s, format))

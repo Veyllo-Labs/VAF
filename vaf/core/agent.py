@@ -2164,6 +2164,8 @@ class Agent:
 
         # Optional application-supplied authorizer; see set_tool_authorizer().
         self._tool_authorizer = None
+        # Who answers "allow this tool?" for this agent; see set_confirmation_responder().
+        self._confirmation_responder = None
         # Optional ceiling on which tools this agent offers and runs; see set_allowed_tools().
         self._allowed_tools = None
         self._orchestrator_heavy_calls_this_turn = 0  # Reset each turn; used when orchestrator + small n_ctx
@@ -14622,6 +14624,21 @@ class Agent:
             # that is new now) is no question they answered.
             return "allow_once" if str(question or "") == _card_question else "cancel"
 
+        # Who answers a confirmation, in this order: the card the person tapped on their
+        # phone, a device turn's card, the application's responder
+        # (set_confirmation_responder), and with none of those the store of open questions
+        # (vaf.wait_for_confirmation), which needs the chat to key the question on and an
+        # agent that may ask. A background run (thinking, an automation) has nobody to ask
+        # whoever answers elsewhere: its gated calls are refused at once, with no question
+        # opened and no dialog shown anywhere - a dialog pushed for a run nobody watches
+        # reached every connected browser when the run had no chat.
+        _background = (getattr(self, "_run_kind", None) in Agent._BACKGROUND_RUN_KINDS
+                       or bool(getattr(self, "_background_run", False)))
+        _responder = getattr(self, "_confirmation_responder", None)
+        if _responder is None and sid and not self._noninteractive:
+            from vaf.core.confirmation_store import wait_for_confirmation as _responder
+        _person_answers = (_responder is not None) and not _asked_by_agent and not _background
+
         caller = _ToolCaller(
             self.tools,
             user_scope_id=getattr(self, "_current_user_scope_id", None),
@@ -14629,15 +14646,12 @@ class Agent:
             user_role=getattr(self, "_current_user_role", None),
             source=current_source,
             session_id=sid,
-            interactive=(_card_confirmed or _device_turn
-                         or (not self._noninteractive and not _asked_by_agent)),
+            interactive=(_card_confirmed or _device_turn or _person_answers),
             gate_enabled=not _ww,
             trust_dir=Path.cwd(),
             decide=(_card_decide if _card_confirmed
                     else _device_decide if _device_turn
-                    else self._ask_user_about_gate),
-            on_gate_required=(None if (_asked_by_agent or _device_turn)
-                              else self._push_gate_to_websocket),
+                    else _responder),
             channel_lift=not _asked_by_agent,
             holder_present=_holder_present,
             request_origin=getattr(self, "_turn_asked_by_agent", None) or None,
@@ -14975,63 +14989,6 @@ class Agent:
             scope, str(username or ""), name, (self.tools or {}).get(name), args, question, lang,
             should_cancel=lambda: bool(session and queue.should_stop(session)) or is_revoked(scope),
             session_id=str(session or ""))
-
-    def _ask_user_about_gate(self, name, reason, preview=None, choices=None, gate_id=None):
-        """How THIS lane reaches a human. Prefer the WebSocket gate when a web session is
-        live (pywebview / browser), else prompt the terminal."""
-        from vaf.cli.ui import UI
-
-        _session = getattr(self, "current_session_id", None)
-        if _session:
-            try:
-                from vaf.core.revocation import is_revoked
-                from vaf.core.task_queue import TaskQueue
-                from vaf.core.web_interface import get_web_interface as _gwi
-                # The answer to THIS question (gate_id). Stop and a revoked account end the
-                # wait at once; the dialog used to hold the turn for its five minutes,
-                # whatever the person pressed meanwhile.
-                _tq = TaskQueue()
-                _scope = getattr(self, "_current_user_scope_id", None)
-                return _gwi().wait_gate(
-                    _session, gate_id,
-                    should_cancel=lambda: _tq.should_stop(_session) or is_revoked(_scope),
-                    timeout=300)
-            except Exception:
-                return "cancel"
-        UI.event("Security", f"Tool '{name}' requires confirmation. {reason}", style="warning")
-        # The doc promises "tool + command shown"; without this the terminal
-        # asked the user to approve a tool NAME and nothing else.
-        try:
-            if isinstance(preview, dict) and preview.get("text"):
-                from vaf.core.arg_preview import preview_notes
-                UI.event("Security", f"Arguments: {preview['text']}", style="warning")
-                _notes = preview_notes(preview)
-                if _notes:
-                    UI.event("Security", f"({_notes})", style="warning")
-        except Exception:
-            pass
-        # Only the answers the gate offers (a forced question has no standing answer).
-        _offered = tuple(choices or ("allow_once", "allow_chat", "allow_always", "cancel"))
-        _labels = [label for decision, label in (("allow_once", "[o]nce"),
-                                                 ("allow_chat", "[t]his chat"),
-                                                 ("allow_always", "[a]lways"))
-                   if decision in _offered]
-        _raw = UI.prompt(f"Allow? {' / '.join(_labels + ['[c]ancel'])}: ").strip().lower()
-        _choice = {"o": "allow_once", "once": "allow_once",
-                   "t": "allow_chat", "chat": "allow_chat",
-                   "a": "allow_always", "always": "allow_always"}.get(_raw, "cancel")
-        return _choice if _choice in _offered else "cancel"
-
-    def _push_gate_to_websocket(self, evt):
-        """The web UI's dialog never arrives through `_event_sink`: the web runner installs a
-        sink only around a chat turn, and only to read `round_start` from it, so the gate
-        request is pushed to the session directly. The question is OPENED first, so an answer
-        faster than the agent's wait is kept."""
-        from vaf.core.web_interface import get_web_interface as _gwi2
-        _session = getattr(self, "current_session_id", None)
-        if _session:
-            _gwi2().open_gate(_session, evt)
-        _gwi2()._push_session_update(_session, evt)
 
     def _chat_session_plumbing(self, name, tool_args):
         """Session-scoped kwargs a chat turn owns, plus the anti-re-delegation guard.
@@ -15542,6 +15499,30 @@ class Agent:
         crossing the process boundary as data (``VAF_ALLOWED_TOOLS``).
         """
         self._tool_authorizer = authorize
+
+    def set_confirmation_responder(self, responder):
+        """Who answers "allow this tool?" for THIS agent. ``None`` detaches.
+
+        ``responder(tool_name, reason, **keywords)`` is called when a gated call needs a
+        person's confirmation and returns one of ``"allow_once"``, ``"allow_chat"``,
+        ``"allow_always"`` or ``"cancel"``; anything else, and an exception, is a cancel. It
+        gets every optional keyword it declares: ``preview``, ``choices``, ``gate_id``,
+        ``args``, ``question``, ``session_id``, ``user_scope_id`` and ``event`` (a copy of
+        the ``gate_required`` event). It runs on the agent's thread and blocks the call
+        until it answers. ``vaf.wait_for_confirmation`` is the responder for a UI that
+        answers later from another thread (``vaf.answer_confirmation``).
+
+        A registered responder makes this agent ask even under ``VAF_NONINTERACTIVE=1``
+        (the embedded default). Without one, an agent bound to a chat and not
+        non-interactive puts its questions on that store; any other agent refuses gated
+        calls at once. Never asked: a background run (``run_kind`` "thinking" or
+        "automation", ``_background_run``) and a turn another agent asked for. Standing
+        grants (trusted folders, tool policies) are still checked first and skip the
+        question. Full contract: docs/EMBEDDING.md, "Asking your users".
+        """
+        if responder is not None and not callable(responder):
+            raise TypeError("set_confirmation_responder() expects a callable or None")
+        self._confirmation_responder = responder
 
     def set_allowed_tools(self, names):
         """Fix which tools this agent offers AND runs, until lifted with ``None``.

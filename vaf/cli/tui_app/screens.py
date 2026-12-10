@@ -54,7 +54,8 @@ class GateScreen(ModalScreen[str]):
 
     Dismisses with "once" / "chat" / "always" / "cancel"; the bridge maps those
     onto the engine's allow_once/allow_chat/allow_always/cancel contract and
-    answers the waiting gate through web_interface.resolve_gate.
+    answers the waiting question through vaf.answer_confirmation, with the
+    id of the question this screen shows.
 
     "always" is labelled for what it does: it allows the tool for this user
     everywhere AND trusts the current folder for every gated tool, not only

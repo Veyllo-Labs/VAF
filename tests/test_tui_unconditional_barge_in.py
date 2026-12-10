@@ -49,8 +49,7 @@ def _bridge(monkeypatch):
     b = AgentBridge(
         SimpleNamespace(get_token_usage=lambda: (1, 2),
                         set_event_sink=lambda s: None, shutdown=lambda: None),
-        SimpleNamespace(id="green123456"), None, _Events(),
-        web_interface_getter=lambda: SimpleNamespace(resolve_gate=lambda *a: True))
+        SimpleNamespace(id="green123456"), None, _Events())
     return b, events, stops
 
 

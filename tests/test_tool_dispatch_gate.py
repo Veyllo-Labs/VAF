@@ -516,18 +516,15 @@ def test_where_nobody_is_asked_the_call_is_not_confirmed(trust):
 def test_the_terminal_prompt_offers_only_the_answers_the_gate_keeps(monkeypatch):
     """The plain terminal lane: a forced question lists "once" and "cancel", and a typed
     "a" is no answer it offered."""
-    from types import SimpleNamespace
-
+    from vaf.cli.terminal_confirm import terminal_confirmation
     from vaf.cli.ui import UI
-    from vaf.core.agent import Agent
     asked = []
     monkeypatch.setattr(UI, "prompt", staticmethod(lambda text, *a, **k: asked.append(text) or "a"))
     monkeypatch.setattr(UI, "event", staticmethod(lambda *a, **k: None))
-    fake = SimpleNamespace(current_session_id=None)
-    assert Agent._ask_user_about_gate(fake, "remote_probe", REASON,
-                                      choices=("allow_once", "cancel")) == "cancel"
+    assert terminal_confirmation("remote_probe", REASON,
+                                 choices=("allow_once", "cancel")) == "cancel"
     assert "[a]lways" not in asked[-1] and "[t]his chat" not in asked[-1]
-    assert Agent._ask_user_about_gate(fake, "remote_probe", REASON) == "allow_always"
+    assert terminal_confirmation("remote_probe", REASON) == "allow_always"
     assert "[a]lways" in asked[-1]
 
 

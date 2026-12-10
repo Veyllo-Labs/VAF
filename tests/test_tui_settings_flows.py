@@ -160,9 +160,7 @@ def test_applying_a_provider_uses_the_engines_reload_not_a_rebuild(monkeypatch):
                              context=lambda *a: None)
     agent = SimpleNamespace(get_token_usage=lambda: (1, 2), init_chat=_forbidden,
                             set_event_sink=lambda s: None, shutdown=lambda: None)
-    bridge = AgentBridge(agent, SimpleNamespace(id="s"), None, events,
-                         web_interface_getter=lambda: SimpleNamespace(
-                             resolve_gate=lambda *a: True))
+    bridge = AgentBridge(agent, SimpleNamespace(id="s"), None, events)
 
     bridge.apply_provider_change("anthropic", "claude-sonnet-4-6")
     _drain(bridge)
@@ -201,9 +199,7 @@ def test_a_provider_switch_is_refused_while_a_turn_runs(monkeypatch):
                              context=lambda *a: None)
     bridge = AgentBridge(SimpleNamespace(set_event_sink=lambda s: None,
                                          shutdown=lambda: None),
-                         SimpleNamespace(id="s"), None, events,
-                         web_interface_getter=lambda: SimpleNamespace(
-                             resolve_gate=lambda *a: True))
+                         SimpleNamespace(id="s"), None, events)
     bridge._busy = True
     bridge.apply_provider_change("anthropic")
 
@@ -236,9 +232,7 @@ def test_an_unchanged_backend_says_so_instead_of_claiming_success(monkeypatch):
     bridge = AgentBridge(SimpleNamespace(get_token_usage=lambda: (1, 2),
                                          set_event_sink=lambda s: None,
                                          shutdown=lambda: None),
-                         SimpleNamespace(id="s"), None, events,
-                         web_interface_getter=lambda: SimpleNamespace(
-                             resolve_gate=lambda *a: True))
+                         SimpleNamespace(id="s"), None, events)
     bridge.apply_provider_change("anthropic")
     _drain(bridge)
 

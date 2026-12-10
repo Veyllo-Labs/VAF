@@ -49,7 +49,7 @@ def test_facade_exports_exactly_the_documented_surface():
     assert vaf.__version__
     assert sorted(vaf.__all__) == [
         "Agent", "AgentEvent", "AuditFinding", "AuditReport", "BOOKKEEPING_KINDS", "BaseTool",
-        "CoreAgent",
+        "ConfirmationNotice", "CoreAgent",
         "EgressPolicy",
         "EgressRefused", "EnvironmentManager", "NON_CONVERSATION_KINDS",
         "OfficeFileUnreadable", "PathEscape", "QueueBusy", "RECALC_REASON_CODES", "RateWindow", "ReaderUnavailable", "RemoteRefused", "RemoteRoom",
@@ -61,8 +61,9 @@ def test_facade_exports_exactly_the_documented_surface():
         "VoiceTurnEngine", "WaitInfo", "WorkbookEdit", "WorkbookModel",
         "WorkbookOperationError", "WorkbookRecalc", "WorkbookStream", "WriteRefused",
         "__version__",
-        "account_allows_tool", "add_event_listener", "add_revocation_listener", "advise_tools",
-        "announce_change", "announce_document", "announce_file",
+        "account_allows_tool", "add_confirmation_listener", "add_event_listener",
+        "add_revocation_listener", "advise_tools",
+        "announce_change", "announce_document", "announce_file", "answer_confirmation",
         "build_capability_addendum", "code_audit", "contained_path",
         "derive_peer_id", "describe_error", "describe_room_entry", "edit_workbook",
         "egress_session",
@@ -73,17 +74,19 @@ def test_facade_exports_exactly_the_documented_surface():
         "is_overlong_path", "is_remote_path", "is_vaf_state", "jail_allows", "joined_rooms",
         "list_standing_grants", "mark_trusted_dir",
         "markers", "model_text", "open_for_write", "open_workbook", "own_links_as_labels",
-        "participant_key",
+        "participant_key", "pending_confirmation",
         "project_dir_refusal",
         "queue_metrics", "read_workbook", "recalculate_workbook", "record_threat",
-        "remove_event_listener", "remove_revocation_listener", "resource_queue",
+        "remove_confirmation_listener", "remove_event_listener", "remove_revocation_listener",
+        "resource_queue",
         "restore_account", "returned_turn_copy", "revoke_account", "revoke_standing_grants",
         "room_invitation",
         "run_project_git", "safe_entry_name", "set_account_allowlist_resolver",
         "set_account_directory_resolver", "set_confirmation_bypass_resolver",
         "set_tool_policy", "stop_account_work", "stop_session", "stored_turn_copy",
         "strip_think_blocks",
-        "terminal_text", "unread_counts", "user_jail", "workbook_text",
+        "terminal_text", "unread_counts", "user_jail", "wait_for_confirmation",
+        "workbook_text",
     ]
     assert dir(vaf) == sorted(vaf.__all__)
 
@@ -257,6 +260,52 @@ def test_removing_a_listener_reaches_a_live_engine():
     engine.add_event_listener.assert_called_once_with(listener)
     agent.remove_event_listener(listener)
     engine.remove_event_listener.assert_called_once_with(listener)
+
+
+def test_the_confirmation_responder_has_the_same_name_on_the_facade_and_the_engine():
+    """Same name, same parameter, on both: a reader who learns one has learned the other.
+    MUTATION: rename the parameter on either side - red."""
+    for cls in (Agent, CoreAgent):
+        params = list(inspect.signature(cls.set_confirmation_responder).parameters)
+        assert params == ["self", "responder"], cls
+    with pytest.raises(TypeError):
+        Agent(config={"provider": "deepseek", "api_key_deepseek": "sk-test"}) \
+            .set_confirmation_responder("allow_once")
+
+
+def test_a_responder_survives_being_set_before_the_engine_exists():
+    """MUTATION: drop the replay in `Agent.core` - red."""
+    from unittest.mock import MagicMock, patch
+
+    def _respond(tool_name, reason):
+        return "cancel"
+
+    agent = Agent(config={"provider": "deepseek", "api_key_deepseek": "sk-test"})
+    agent.set_confirmation_responder(_respond)
+    with patch("vaf.framework.CoreAgent", return_value=MagicMock()) as built:
+        engine = agent.core
+    assert built.called, "the facade did not build an engine"
+    engine.set_confirmation_responder.assert_called_once_with(_respond)
+
+
+def test_detaching_a_responder_reaches_a_live_engine():
+    from unittest.mock import MagicMock, patch
+
+    agent = Agent(config={"provider": "deepseek", "api_key_deepseek": "sk-test"})
+    with patch("vaf.framework.CoreAgent", return_value=MagicMock()):
+        engine = agent.core
+    agent.set_confirmation_responder(vaf.wait_for_confirmation)
+    engine.set_confirmation_responder.assert_called_with(vaf.wait_for_confirmation)
+    agent.set_confirmation_responder(None)
+    engine.set_confirmation_responder.assert_called_with(None)
+
+
+def test_the_engine_refuses_a_responder_that_cannot_be_called():
+    engine = CoreAgent.__new__(CoreAgent)
+    with pytest.raises(TypeError):
+        CoreAgent.set_confirmation_responder(engine, 42)
+    CoreAgent.set_confirmation_responder(engine, None)
+    assert engine._confirmation_responder is None
 
 
 def test_the_allowed_set_has_the_same_name_on_the_facade_and_the_engine():

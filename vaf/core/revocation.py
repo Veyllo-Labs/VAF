@@ -124,8 +124,8 @@ def stop_session(session_id: str, *, include_subagents: bool = True,
     except Exception:
         pass
     try:
-        from vaf.core.web_interface import get_web_interface
-        result["gate_cancelled"] = get_web_interface().cancel_gate(sid)
+        from vaf.core.confirmation_store import cancel_gate
+        result["gate_cancelled"] = cancel_gate(sid)
     except Exception:
         pass
     has_subagents = False

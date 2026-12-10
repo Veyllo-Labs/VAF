@@ -33,7 +33,7 @@ MUTATIONS, each turns the named test red:
   -> test_ask_is_stored_with_kind_and_read_fenced / test_the_runner_turn_of_an_ask;
 - remove gate (e), or hide another set than the gate refuses
   -> test_agent_ask_gate_refuses_person_tools;
-- keep `interactive`, `on_gate_required` or the channel lift for a request
+- keep `interactive`, the confirmation responder or the channel lift for a request
   -> test_agent_ask_confirmation_refused_at_once;
 - delete one catalogue key or the web branch -> test_the_web_chat_labels_an_agent_request;
 - drop the TUI label -> test_tui_transcript_labels_an_agent_request;
@@ -499,22 +499,15 @@ def test_agent_ask_gate_refuses_person_tools(agent_world):
 
 def test_agent_ask_confirmation_refused_at_once(agent_world, monkeypatch):
     import vaf.core.trust as trust
-    import vaf.core.web_interface as web_interface
+    from vaf.core import confirmation_store
     from vaf.core.config import Config
     calls = []
 
-    class _GateWeb:
-        def open_gate(self, *a, **k):
-            calls.append("open_gate")
-
-        def wait_gate(self, *a, **k):
-            calls.append("wait_gate")
-            return "cancel"
-
-        def __getattr__(self, name):
-            return lambda *a, **k: None
-
-    monkeypatch.setattr(web_interface, "get_web_interface", lambda: _GateWeb())
+    # The store of open questions, observed: a question opened and waited on.
+    monkeypatch.setattr(confirmation_store, "open_gate",
+                        lambda *a, **k: calls.append("open_gate") or "gid")
+    monkeypatch.setattr(confirmation_store, "wait_gate",
+                        lambda *a, **k: calls.append("wait_gate") or "cancel")
     agent = agent_world.make()
     agent._noninteractive = False
     tool = _Tool("wipe_notes", level="dangerous")

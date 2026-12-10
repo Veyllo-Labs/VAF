@@ -116,12 +116,7 @@ class FakeAgent:
 
 
 class FakeWeb:
-    """Everything `_process_agent_message` mirrors to, as no-ops, plus the gate
-    contract the responder test drives."""
-
-    def __init__(self, resolve_after=0):
-        self.resolved = []
-        self._failures_left = resolve_after
+    """Everything `_process_agent_message` mirrors to, as no-ops."""
 
     def update_status(self, *a, **k): pass
     def log(self, *a, **k): pass
@@ -130,13 +125,6 @@ class FakeWeb:
     def emit_stats(self, *a, **k): pass
     def push_update(self, *a, **k): pass
     def register_agent(self, *a, **k): pass
-
-    def resolve_gate(self, session_id, decision):
-        if self._failures_left > 0:
-            self._failures_left -= 1
-            return False
-        self.resolved.append((session_id, decision))
-        return True
 
 
 @pytest.fixture()
@@ -412,17 +400,75 @@ def test_console_sink_events_become_event_notes(quiet_run_module):
 
 # ── the gate responder ──────────────────────────────────────────────────────────────
 
-def test_gate_answer_resolves_through_the_web_contract_with_retry(quiet_run_module):
-    """The responder must survive the race where the engine has not yet
-    registered the gate: first attempts return False, then it lands."""
-    web = FakeWeb(resolve_after=2)
-    events = Recorder()
-    bridge = AgentBridge(FakeAgent(), FakeSession(), None, events,
-                         web_interface_getter=lambda: web)
+@pytest.fixture()
+def gate_store():
+    """The framework's store of open questions, empty for the agent's chat, with every
+    answer it accepts recorded as (session, decision, gate id)."""
+    from vaf.core import confirmation_store
+    answered = []
 
+    def _heard(notice):
+        if notice.type == "gate_decision":
+            answered.append((notice.session_id, notice.payload["decision"], notice.gate_id))
+
+    confirmation_store._pending.pop("sess-tui-test", None)
+    confirmation_store.add_confirmation_listener(_heard)
+    yield SimpleNamespace(store=confirmation_store, answered=answered)
+    confirmation_store.remove_confirmation_listener(_heard)
+    confirmation_store._pending.pop("sess-tui-test", None)
+
+
+def _show(bridge, gate_id):
+    bridge.on_sink_event({"type": "gate_required", "gate_id": gate_id, "tool": "host_bash",
+                          "reason": "runs on the host"})
+
+
+def test_gate_answer_resolves_through_the_web_contract_with_retry(quiet_run_module, gate_store,
+                                                                  monkeypatch):
+    """The screen shows the question (the sink event) a moment BEFORE the engine opens it on
+    the store: the answer retries until it lands, and it answers THAT question by its id.
+    MUTATION: answer with no gate id - red (nothing is answered)."""
+    from timing import wait_until
+    attempts = []
+    real_answer = gate_store.store.answer_confirmation
+    monkeypatch.setattr(gate_store.store, "answer_confirmation",
+                        lambda *a, **k: attempts.append(k.get("gate_id")) or real_answer(*a, **k))
+    events = Recorder()
+    bridge = AgentBridge(FakeAgent(), FakeSession(), None, events)
+    _show(bridge, "g-screen")
     bridge.answer_gate("always")
-    assert _wait_for(lambda: web.resolved)
-    assert web.resolved == [("sess-tui-test", "allow_always")]
+    assert wait_until(lambda: len(attempts) >= 2)      # retried before the question opened
+    gate_store.store.open_gate("sess-tui-test", {"type": "gate_required", "gate_id": "g-screen",
+                                                 "tool": "host_bash"})
+    assert _wait_for(lambda: gate_store.answered)
+    assert gate_store.answered == [("sess-tui-test", "allow_always", "g-screen")]
+
+
+def test_a_stale_screen_answers_nothing(quiet_run_module, gate_store):
+    """A word typed on a screen whose question is no longer open (Stop, another surface
+    answered) must not answer the question asked next. MUTATION: answer whatever is open
+    (no id) - red."""
+    events = Recorder()
+    bridge = AgentBridge(FakeAgent(), FakeSession(), None, events)
+    _show(bridge, "g-old")
+    gate_store.store.open_gate("sess-tui-test", {"type": "gate_required", "gate_id": "g-new",
+                                                 "tool": "host_bash"})
+    bridge.answer_gate("always")
+    from timing import settle
+    settle(2.3)                            # the whole retry window: an absence
+    assert gate_store.answered == []
+    assert gate_store.store.pending_confirmation("sess-tui-test")["gate_id"] == "g-new"
+
+
+def test_shutdown_cancels_an_open_question(quiet_run_module, gate_store):
+    """Quitting while the agent waits on a question answers it "cancel", so the lane is not
+    held for the whole wait. MUTATION: drop the cancel from shutdown() - red."""
+    events = Recorder()
+    bridge = AgentBridge(FakeAgent(), FakeSession(), None, events)
+    gate_store.store.open_gate("sess-tui-test", {"type": "gate_required", "gate_id": "g-quit",
+                                                 "tool": "host_bash"})
+    bridge.shutdown()
+    assert gate_store.answered == [("sess-tui-test", "cancel", "g-quit")]
 
 
 def test_gate_words_map_to_the_engine_decisions(quiet_run_module):
@@ -520,7 +566,7 @@ names = ("turn_started","agent_message_start","agent_chunk","agent_think",
 ev = SimpleNamespace(**{n: (lambda *a, **k: None) for n in names})
 sess = SimpleNamespace(id="s", messages=[], add_message=lambda *a, **k: None)
 mgr = SimpleNamespace(save=lambda s, **k: None)
-b = AgentBridge(A(), sess, mgr, ev, web_interface_getter=lambda: W())
+b = AgentBridge(A(), sess, mgr, ev)
 b.submit_turn("x")
 time.sleep(0.7)                 # the turn is now blocked inside chat_step
 b.shutdown()

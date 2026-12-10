@@ -154,9 +154,7 @@ def _bridge(agent):
     events = SimpleNamespace(system_note=lambda t: notes.append(("note", t)),
                              event_note=lambda t, m, s: notes.append((t, m)),
                              presence=lambda *a, **k: None, context=lambda *a: None)
-    bridge = AgentBridge(agent, SimpleNamespace(id="s"), None, events,
-                         web_interface_getter=lambda: SimpleNamespace(
-                             resolve_gate=lambda *a: True))
+    bridge = AgentBridge(agent, SimpleNamespace(id="s"), None, events)
     return bridge, notes
 
 

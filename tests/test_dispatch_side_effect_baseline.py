@@ -231,9 +231,10 @@ def _probe(tools, call, pre_approved=True, **over):
 def _gate(answer):
     """The interactive gate, answered. The only path that writes the persistent store.
 
-    The dispatch runs INSIDE a session (the context the chat worker sets) while the agent
-    attribute stays empty, so the answer comes from the terminal prompt and a chat grant
-    still has a chat to key on."""
+    The dispatch runs INSIDE a session (the context the chat worker sets), so a chat grant
+    has a chat to key on, and the agent carries the classic lane's registered responder,
+    so the answer comes from the terminal prompt."""
+    from vaf.cli.terminal_confirm import terminal_confirmation
     from vaf.core.subagent_ipc import session_context
 
     dangerous = _tool("probe", permission_level="dangerous")
@@ -241,7 +242,8 @@ def _gate(answer):
          patch("vaf.cli.ui.UI.event", lambda *a, **k: None), \
          session_context("probe-session"):
         return _probe([dangerous], ("probe", {}), pre_approved=False,
-                      _noninteractive=False, current_session_id=None)
+                      _noninteractive=False, current_session_id=None,
+                      _confirmation_responder=terminal_confirmation)
 
 
 def _search_stub(**kw):

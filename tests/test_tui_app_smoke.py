@@ -65,15 +65,16 @@ class _FakeAgent:
 
 
 class _FakeWeb:
-    def __init__(self):
-        self.resolved = []
-
-    def resolve_gate(self, session_id, decision):
-        self.resolved.append((session_id, decision))
-        return True
-
     def __getattr__(self, name):          # every emit/log the classic path mirrors to
         return lambda *a, **k: None
+
+
+def _ask(bridge, event):
+    """A question the way the engine asks it: opened on the framework's store of open
+    questions for the agent's chat, then announced to the sink with its id."""
+    from vaf.core import confirmation_store
+    gate_id = confirmation_store.open_gate("sess-smoke-1", event)
+    bridge.on_sink_event({**event, "gate_id": gate_id})
 
 
 @pytest.fixture()
@@ -100,12 +101,22 @@ def smoke_app(monkeypatch, tmp_path):
     # No real IPC files in a test: the poll returns an empty board.
     monkeypatch.setattr(AgentBridge, "tasks_snapshot", lambda self: [])
 
+    # What the gate screen answered, as the store's listeners hear it.
+    from vaf.core import confirmation_store
+    resolved = []
+
+    def _heard(notice):
+        if notice.type == "gate_decision":
+            resolved.append((notice.session_id, notice.payload["decision"]))
+
+    confirmation_store.add_confirmation_listener(_heard)
     events = TuiEvents()
-    bridge = AgentBridge(_FakeAgent(), _FakeSession(), None, events,
-                         web_interface_getter=lambda: web)
+    bridge = AgentBridge(_FakeAgent(), _FakeSession(), None, events)
     app = VafApp(bridge, theme_key="vaf")
     events.bind(app)
-    return SimpleNamespace(app=app, bridge=bridge, web=web)
+    yield SimpleNamespace(app=app, bridge=bridge, web=web, resolved=resolved)
+    confirmation_store.remove_confirmation_listener(_heard)
+    confirmation_store.cancel_gate("sess-smoke-1")
 
 
 async def _settle(pilot, pred, timeout=6.0):
@@ -148,16 +159,16 @@ def test_app_boots_streams_and_routes(smoke_app):
 
 
 def test_gate_overlay_answers_through_the_bridge(smoke_app):
-    app, bridge, web = smoke_app.app, smoke_app.bridge, smoke_app.web
+    app, bridge, resolved = smoke_app.app, smoke_app.bridge, smoke_app.resolved
 
     async def _drive():
         async with app.run_test(size=(110, 32)) as pilot:
-            bridge.on_sink_event({"type": "gate_required", "tool": "host_bash",
-                                  "reason": "runs on the host"})
+            _ask(bridge, {"type": "gate_required", "tool": "host_bash",
+                          "reason": "runs on the host"})
             assert await _settle(pilot, lambda: isinstance(app.screen, GateScreen))
             await pilot.press("y")
-            assert await _settle(pilot, lambda: bool(web.resolved))
-            assert web.resolved[0] == ("sess-smoke-1", "allow_once")
+            assert await _settle(pilot, lambda: bool(resolved))
+            assert resolved[0] == ("sess-smoke-1", "allow_once")
 
     asyncio.run(_drive())
     bridge.shutdown()
@@ -1529,22 +1540,22 @@ def stream_all(callback, text, chunk=32):
 def test_a_forced_question_offers_only_once_and_cancel(smoke_app):
     """`offer_standing: false` (a tool's own question, an authorizer's ask()): the keys for a
     standing answer do nothing, and "once" still answers."""
-    app, bridge, web = smoke_app.app, smoke_app.bridge, smoke_app.web
+    app, bridge, resolved = smoke_app.app, smoke_app.bridge, smoke_app.resolved
 
     async def _drive():
         async with app.run_test(size=(110, 32)) as pilot:
-            bridge.on_sink_event({"type": "gate_required", "tool": "remote_probe",
-                                  "reason": "first connection", "offer_standing": False,
-                                  "always_trusts_folder": False})
+            _ask(bridge, {"type": "gate_required", "tool": "remote_probe",
+                          "reason": "first connection", "offer_standing": False,
+                          "always_trusts_folder": False})
             assert await _settle(pilot, lambda: isinstance(app.screen, GateScreen))
             assert app.screen._offer_standing is False and app.screen._trusts_folder is False
             await pilot.press("a")
             await pilot.pause()
             assert isinstance(app.screen, GateScreen), "'always' answered a forced question"
-            assert not web.resolved
+            assert not resolved
             await pilot.press("y")
-            assert await _settle(pilot, lambda: bool(web.resolved))
-            assert web.resolved[0] == ("sess-smoke-1", "allow_once")
+            assert await _settle(pilot, lambda: bool(resolved))
+            assert resolved[0] == ("sess-smoke-1", "allow_once")
 
     asyncio.run(_drive())
     bridge.shutdown()

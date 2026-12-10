@@ -13,14 +13,14 @@ turns and drains never interleave (chat_step is not reentrant, and Rule 4.3's
 exactly-once delivery forbids concurrent drains), an event-sink dispatch, and
 the gate responder.
 
-THE GATE RESPONDER, and the long-standing gap it closes: the agent's
-`_ask_user_about_gate` (the decide hook the tool caller is built with) waits on
-`web_interface.wait_gate(session_id, ...)` for up to 300 seconds whenever a
-session id is bound - which the interactive lane always has. With no browser
-watching, every confirmation silently timed out to "cancel". The TUI
-subscribes to the `gate_required` sink event, shows its gate screen, and
-answers through the SAME `resolve_gate` contract the web UI uses - no change
-in the agent, and the terminal finally has a responder.
+THE GATE RESPONDER: an agent bound to a chat puts a question that needs a
+person on the framework's store of open questions (`vaf.wait_for_confirmation`)
+and waits up to 300 seconds for an answer - which the interactive lane always
+has. The TUI subscribes to the `gate_required` sink event, shows its gate
+screen, and answers through the public `vaf.answer_confirmation` with the id
+of the question that screen shows, the same door the web UI and any
+application use. The store is stdlib-only, so this works on an install
+without the `[server]` extra.
 
 All callbacks into the UI go through the `events` object the app injects; its
 implementations marshal onto the UI thread themselves (tests pass a plain
@@ -174,13 +174,14 @@ def _bind_owner(agent) -> None:
 class AgentBridge:
     """Owns the agent lane; translates engine callbacks into UI events."""
 
-    def __init__(self, agent, session, session_mgr, events,
-                 web_interface_getter=None) -> None:
+    def __init__(self, agent, session, session_mgr, events) -> None:
         self.agent = agent
         self.session = session
         self.session_mgr = session_mgr
         self.events = events
-        self._get_web = web_interface_getter or self._default_web_getter
+        # The id of the question the gate screen shows (its gate_required event): a
+        # word typed on that screen answers THAT question and no later one.
+        self._shown_gate_id = ""
         # A hand-rolled daemon lane, deliberately NOT a ThreadPoolExecutor:
         # concurrent.futures joins its (non-daemon) workers in an atexit hook,
         # so quitting mid-turn would freeze the closed terminal until the turn
@@ -208,11 +209,6 @@ class AgentBridge:
         self._listen_stop = None
         self.farewell = ""            # printed by run_tui after the screen is free
         self.history: list = []       # (HH:MM, user text) for the history screen
-
-    @staticmethod
-    def _default_web_getter():
-        from vaf.cli.cmd.run import get_web_interface
-        return get_web_interface()
 
     # ── lane plumbing ────────────────────────────────────────────────────────────────
     def _stamp_session_ctx(self) -> None:
@@ -521,6 +517,7 @@ class AgentBridge:
                                      str(evt.get("result", "") or ""))
                 self.events.presence("thinking", "")
             elif etype == "gate_required":
+                self._shown_gate_id = str(evt.get("gate_id") or "")
                 self.events.presence("waiting", "needs your permission")
                 # The arguments were dropped here: the modal asked the user to
                 # approve a tool NAME. The preview is already neutralized and
@@ -575,19 +572,23 @@ class AgentBridge:
                  "cancel": "cancel"}
 
     def answer_gate(self, word: str) -> None:
-        """Resolve the waiting gate through the same contract the web UI uses.
+        """Answer the question the gate screen shows, through `vaf.answer_confirmation`.
 
-        Runs on its own short thread: the agent lane is the thread BLOCKED inside
-        `_ask_user_about_gate`'s event.wait, and the UI thread must not sleep in
-        the retry loop.
+        Runs on its own short thread: the agent lane is the thread BLOCKED in the
+        store's wait, and the UI thread must not sleep in the retry loop. The retry
+        covers the few microseconds between the sink event that showed the screen
+        and the store opening the question. The id is the one of the screen the
+        word was typed on: when that question is no longer open, nothing is answered.
         """
         decision = self.DECISIONS.get(word, "cancel")
+        gate_id = self._shown_gate_id
 
         def _resolve():
+            from vaf import answer_confirmation
             session_id = getattr(self.agent, "current_session_id", None)
             for _ in range(40):
                 try:
-                    if self._get_web().resolve_gate(session_id, decision):
+                    if answer_confirmation(session_id, decision, gate_id=gate_id):
                         return
                 except Exception:
                     pass
@@ -1442,8 +1443,11 @@ class AgentBridge:
         self._stopping.set()
         self._heartbeat_stop.set()
         try:
+            from vaf import answer_confirmation, pending_confirmation
             session_id = getattr(self.agent, "current_session_id", None)
-            self._get_web().resolve_gate(session_id, "cancel")
+            _open = pending_confirmation(session_id)
+            if _open:
+                answer_confirmation(session_id, "cancel", gate_id=_open["gate_id"])
         except Exception:
             pass
         # Composed BEFORE the finalizer, which may run on a daemon thread when
@@ -1631,7 +1635,8 @@ def boot_bridge(events, theme_key: str, session_id: Optional[str], verbose: bool
     agent = _make_cli_agent(verbose=verbose)
 
     try:
-        web = AgentBridge._default_web_getter()
+        from vaf.cli.cmd.run import get_web_interface
+        web = get_web_interface()
         if web is not None:
             web.register_agent(agent)
     except Exception:

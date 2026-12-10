@@ -67,7 +67,8 @@ def _require_server_extra() -> None:
         raise typer.Exit(1)
 
 
-def _make_cli_agent(verbose: bool = False, host_audio: bool = True) -> Agent:
+def _make_cli_agent(verbose: bool = False, host_audio: bool = True, *,
+                    ask_on_terminal: bool = False) -> Agent:
     """Create the interactive CLI agent and bind it to the local-admin identity.
 
     Why this exists
@@ -95,6 +96,12 @@ def _make_cli_agent(verbose: bool = False, host_audio: bool = True) -> Agent:
     ----------
     CLI-only. The Web/Channel paths keep their server-validated JWT scope and are NOT
     affected; the multi-user separation there is untouched.
+
+    ``ask_on_terminal`` registers the terminal prompt as the agent's confirmation
+    responder (``vaf.cli.terminal_confirm``). Only the classic lane asks for it: it binds no
+    chat, so nothing else could answer. The lanes that bind a chat put their questions on
+    the store of open questions instead (the TUI's gate screen and the web UI answer there),
+    and ``vaf prompt`` is non-interactive and refuses.
     """
     # host_audio: the interactive CLI is the only lane with a human at this
     # machine's speakers; run_prompt (-p) passes False (machine/script lane).
@@ -122,6 +129,9 @@ def _make_cli_agent(verbose: bool = False, host_audio: bool = True) -> Agent:
     # whichever later call happens to import the module first.
     from vaf.cli.web_listener import install_web_listener
     install_web_listener()
+    if ask_on_terminal:
+        from vaf.cli.terminal_confirm import terminal_confirmation
+        a.set_confirmation_responder(terminal_confirmation)
     return a
 
 
@@ -2973,7 +2983,7 @@ def _run_classic(message: str, verbose: bool, session_id: str = None):
         sys.exit(1)
     
     try:
-        agent = _make_cli_agent(verbose=verbose)
+        agent = _make_cli_agent(verbose=verbose, ask_on_terminal=True)
         global_agent = agent
         # Download model first (if needed) - this shows tqdm progress bar
         agent.ensure_model_exists()
@@ -3038,7 +3048,7 @@ def _run_classic(message: str, verbose: bool, session_id: str = None):
                 UI.logo()
                 UI.event("System", "Reloading Configuration...", style="dim")
                 agent.shutdown()
-                agent = _make_cli_agent(verbose=verbose) 
+                agent = _make_cli_agent(verbose=verbose, ask_on_terminal=True) 
                 global_agent = agent
                 agent.load_model()
                 agent.init_chat()
@@ -3051,7 +3061,7 @@ def _run_classic(message: str, verbose: bool, session_id: str = None):
                 UI.logo()
                 UI.event("System", "Reloading Configuration...", style="dim")
                 agent.shutdown()
-                agent = _make_cli_agent(verbose=verbose)  
+                agent = _make_cli_agent(verbose=verbose, ask_on_terminal=True)  
                 global_agent = agent
                 agent.load_model()
                 agent.init_chat()
@@ -3129,7 +3139,7 @@ def _run_classic(message: str, verbose: bool, session_id: str = None):
                 
                 UI.event("System", "Reloading...", style="dim")
                 agent.shutdown()
-                agent = _make_cli_agent(verbose=verbose)
+                agent = _make_cli_agent(verbose=verbose, ask_on_terminal=True)
                 global_agent = agent 
                 agent.load_model()
                 agent.init_chat()

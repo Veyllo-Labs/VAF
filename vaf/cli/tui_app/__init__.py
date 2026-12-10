@@ -5,9 +5,10 @@
 
 A Textual application that drives the SAME in-process engine as the classic
 interactive lane, through the same seams (`chat_step`, `set_event_sink`, the
-gate's `wait_gate`/`resolve_gate` contract, `load_session_context`) - no
-second implementation of a turn exists here. Textual is imported lazily by the
-command body only, so `import vaf` and `vaf --version` stay slim.
+public confirmation doors `vaf.answer_confirmation`/`vaf.pending_confirmation`,
+`load_session_context`) - no second implementation of a turn exists here.
+Textual is imported lazily by the command body only, so `import vaf` and
+`vaf --version` stay slim.
 
 Module map: `theme_bridge` (vaf themes -> Textual themes; the agent's white
 dot), `widgets` (transcript + chrome), `screens` (all overlays; every one is

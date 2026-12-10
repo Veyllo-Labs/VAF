@@ -86,11 +86,12 @@ def _sentence(tool, why):
 
 @pytest.fixture
 def world(app_link_home, agent_world, monkeypatch):
-    """The link's home, the real agent of the account's app chat, the web UI's gate stubbed
-    (every call to it recorded), and the room's change notices recorded."""
+    """The link's home, the real agent of the account's app chat, the web UI and the store of
+    open questions stubbed (every call to them recorded: a question opened or waited on, a
+    dialog pushed), and the room's change notices recorded."""
     import vaf.core.session as session_module
     import vaf.core.web_interface as web_interface
-    from vaf.core import tool_dispatch
+    from vaf.core import confirmation_store, tool_dispatch
     from vaf.core.app_link import room
     bridge.reset()
     pairing.reset()
@@ -102,6 +103,10 @@ def world(app_link_home, agent_world, monkeypatch):
             return lambda *a, **k: web.append((name, a, k)) or "cancel"
 
     monkeypatch.setattr(web_interface, "get_web_interface", lambda: _Web())
+    monkeypatch.setattr(confirmation_store, "open_gate",
+                        lambda *a, **k: web.append(("open_gate", a, k)) or "gid")
+    monkeypatch.setattr(confirmation_store, "wait_gate",
+                        lambda *a, **k: web.append(("wait_gate", a, k)) or "cancel")
     changed = []
     monkeypatch.setattr(room, "changed", lambda scope: changed.append(scope))
     # Only what a test grants: no account allowlist answer, nobody bypassed.
@@ -200,7 +205,8 @@ def _host_bash(agent, monkeypatch, result="Linux host 6.1"):
 
 
 def _web_gates(world):
-    """What reached the web UI's gate: a dialog opened, waited on, or pushed to a browser."""
+    """What reached the store of open questions or the web UI: a question opened, waited on,
+    or a dialog pushed to a browser."""
     return [(name, args) for name, args, _kw in world.web
             if name in ("open_gate", "wait_gate", "resolve_gate")
             or any(isinstance(x, dict) and x.get("type") == "gate_required" for x in args)]
@@ -531,10 +537,11 @@ def test_web_cannot_answer_a_device_card(world, monkeypatch):
     call = _Call(agent, "host_bash", {"command": "uname -a"}, device_id=row["device_id"],
                  reply_id=str(uuid.uuid4()))
     card = _card_out()
-    # No web dialog is open for the chat, so the web's answer reaches nothing, and the turn
-    # never waits on the web's gate.
-    from vaf.core.web_interface import WebInterfaceManager
-    assert WebInterfaceManager().resolve_gate(world.chat, "allow_once") is False
+    # No question is open for the chat in the store the web answers through, so the web's
+    # answer reaches nothing, and the turn never waits there.
+    import vaf
+    assert vaf.pending_confirmation(world.chat) is None
+    assert vaf.answer_confirmation(world.chat, "allow_once", gate_id="a-web-dialog") is False
     time.sleep(0.6)
     assert confirmations.card(card.id).state == "pending" and runs == []
     assert not _web_gates(world)

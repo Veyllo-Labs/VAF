@@ -293,8 +293,9 @@ Key rules:
 The type names on both sides are pinned by `tests/test_wire_contract_snapshot.py` against
 `tests/fixtures/wire_contract/ws_types.json`, which records what the `/ws` handler dispatches on
 (`client_to_server`), what the web UI's three listeners handle (`page.tsx`, `VoiceCallLayer.tsx`,
-`VoiceEnrollmentCall.tsx`), and the known mismatches: types the UI handles that nothing in `vaf/`
-sends, and frames the web modules send that no listener handles. The test also requires every
+`VoiceEnrollmentCall.tsx`; `server_to_client.handled_by_the_web_ui`), and the known mismatches:
+types the UI handles that nothing in `vaf/` sends (`handled_without_a_sender`), and frames the
+web modules send that no listener handles (`sent_without_a_handler`). The test also requires every
 type the UI sends as a literal to be one the handler dispatches on, because the handler's
 if/elif chain has no final `else` and drops an unknown type without a word. A change is accepted
 with `scripts/wire_contract.py --write` plus a `CHANGELOG.md` line naming the digest it prints.

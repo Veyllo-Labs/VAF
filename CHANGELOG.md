@@ -13,9 +13,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Added
 
-- The web server's HTTP routes and WebSocket message types are now pinned by the test
-  suite. From now on, every change to them is listed in this changelog, so an app built
-  against VAF's server can see when the wire changed (wire contract `72558ccb0b2b`).
+- VAF's server API (the HTTP routes and the WebSocket messages the web interface uses) is
+  now recorded in the repository and checked by the tests. From now on every change to it is
+  listed here, so an app that talks to VAF's server can see when it changed
+  (wire contract `72558ccb0b2b`).
 
 ### Changed
 

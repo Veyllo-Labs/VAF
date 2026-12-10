@@ -35,9 +35,39 @@ def _load(name: str, path: Path):
 wire = _load("wire_contract", SCRIPT)
 
 
+_FRESH_RUN = """\
+import contextlib, importlib.util, io, json, sys
+spec = importlib.util.spec_from_file_location("wire_contract", sys.argv[1])
+wire = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wire)
+built = wire.build()
+imported = "vaf.core.web_server" in sys.modules
+wire.build = lambda root=wire.ROOT: built
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    code = wire.main(["--check"])
+with open(sys.argv[2], "wb") as handle:
+    handle.write(json.dumps({"built": built, "imported": imported, "code": code,
+                            "out": out.getvalue()}).encode("ascii"))
+"""
+
+
 @pytest.fixture(scope="module")
-def built():
-    return wire.build()
+def fresh(tmp_path_factory):
+    """ONE build for the whole module, in a fresh interpreter: its result, whether that
+    interpreter imported the app (it must not: the app is imported in the generator's child
+    only), and what `--check` on the committed tree said about it."""
+    out = tmp_path_factory.mktemp("wire") / "fresh.json"
+    proc = subprocess.run([sys.executable, "-c", _FRESH_RUN, str(SCRIPT), str(out)],
+                          cwd=str(ROOT), capture_output=True, timeout=600,
+                          env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")[-2000:]
+    return json.loads(out.read_bytes())
+
+
+@pytest.fixture(scope="module")
+def built(fresh):
+    return fresh["built"]
 
 
 def _committed(name: str):
@@ -55,9 +85,7 @@ def test_the_fixtures_equal_the_generator(built, name):
     the `tts_state` branch of page.tsx's listener - red, naming the path or type."""
     obj = built[name]
     assert (FIXTURES / name).read_bytes() == wire.render(obj), (
-        wire.describe_drift(name, _committed(name), obj)
-        + "\nRun venv/bin/python scripts/wire_contract.py --write and name the digest it "
-          "prints in CHANGELOG.md.")
+        wire.describe_drift(name, _committed(name), obj) + "\n" + wire.HOW_TO_ACCEPT)
 
 
 def test_the_changelog_names_the_digest(built):
@@ -67,8 +95,7 @@ def test_the_changelog_names_the_digest(built):
     value = wire.digest(built)
     text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     assert wire.changelog_names(text, value), (
-        f"CHANGELOG.md does not contain {wire.changelog_marker(value)}: add a line that says "
-        "what changed on the wire and ends with it")
+        f"CHANGELOG.md does not contain {wire.changelog_marker(value)}. " + wire.HOW_TO_ACCEPT)
     # Cutting a release empties [Unreleased]; the line in the released section still counts.
     released = ("# Changelog\n\n## [Unreleased]\n\n## [0.1.0a99] - 2026-01-01\n\n### Added\n\n"
                 f"- A new route ({wire.changelog_marker(value)}).\n")
@@ -104,10 +131,14 @@ def test_the_snapshot_says_what_it_is(built):
 # ── generation in isolation ─────────────────────────────────────────────────
 
 def test_the_child_runs_on_a_scratch_home(tmp_path):
-    """MUTATION: let child_env inherit HOME, or keep VAF_CONFIG_DIR - red."""
+    """MUTATION: let child_env inherit HOME, keep VAF_CONFIG_DIR, or drop VAF_* by a list of
+    names instead of by the prefix - red."""
     base = {"HOME": "/home/alice", "USERPROFILE": "C:\\Users\\alice", "XDG_DATA_HOME": "/home/alice/data",
             "XDG_STATE_HOME": "/home/alice/state", "APPDATA": "C:\\Users\\alice\\AppData",
             "VAF_CONFIG_DIR": "/home/alice/config", "VAF_DOCKER_MODE": "true", "VAF_LOG_DIR": "/home/alice/logs",
+            "VAF_DEV_LOGS": "1", "VAF_EMAIL_SYNC_DB": "/home/alice/mail.db",
+            "VAF_A_REDIRECT_ADDED_LATER": "/home/alice/x", "vaf_lower_case": "/home/alice/y",
+            "VAF_SIMULATED_WINDOWS_HOME": "1",
             "PYTHONPATH": "/inherited", "VAF_HOSTILE_REFUSE_PORTS": "8001", "SYSTEMROOT": "C:\\Windows"}
     env = wire.child_env(tmp_path, ROOT, base)
     scratch = tmp_path.resolve()
@@ -115,31 +146,30 @@ def test_the_child_runs_on_a_scratch_home(tmp_path):
                 "XDG_STATE_HOME", "APPDATA", "LOCALAPPDATA"):
         assert scratch in Path(env[key]).resolve().parents, key
         assert Path(env[key]).is_dir(), key
-    for key in ("VAF_CONFIG_DIR", "VAF_DOCKER_MODE", "VAF_LOG_DIR"):
-        assert key not in env, key
+    # Every VAF_* variable is gone, a name nobody has thought of yet included (Windows keys
+    # are case-insensitive, so the prefix is too); the hostile run's own axes stay.
+    assert sorted(key for key in env if key.upper().startswith("VAF_")) == [
+        "VAF_HOSTILE_REFUSE_PORTS", "VAF_SIMULATED_WINDOWS_HOME"]
     assert env["PYTHONPATH"].split(os.pathsep) == [str(ROOT), "/inherited"]
     # The rest of the environment is carried: a hostile run stays hostile, Windows still starts.
     assert env["VAF_HOSTILE_REFUSE_PORTS"] == "8001" and env["SYSTEMROOT"] == "C:\\Windows"
     assert env["PYTHONHASHSEED"] == "0"
 
 
-def test_the_generator_never_imports_the_app_itself():
-    """`--check` on the committed tree, run as the CLI in a fresh interpreter: exit 0, and the
-    app was imported only in the child. MUTATION: import vaf.core.web_server in build() - red."""
-    probe = (
-        "import runpy, sys\n"
-        f"sys.argv = [{str(SCRIPT)!r}, '--check']\n"
-        "try:\n"
-        f"    runpy.run_path({str(SCRIPT)!r}, run_name='__main__')\n"
-        "    code = 0\n"
-        "except SystemExit as exc:\n"
-        "    code = exc.code\n"
-        "print('RESULT', code, 'vaf.core.web_server' in sys.modules)\n")
-    proc = subprocess.run([sys.executable, "-c", probe], cwd=str(ROOT), capture_output=True,
-                          timeout=600, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
-    out = proc.stdout.decode("ascii")
-    assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")[-2000:]
-    assert out.splitlines()[-1] == "RESULT 0 False", out
+def test_the_generator_never_imports_the_app_itself(fresh):
+    """The build ran in a fresh interpreter, and `--check` on the committed tree said so in
+    one line. MUTATION: import vaf.core.web_server in build() - red."""
+    assert fresh["imported"] is False
+    assert fresh["code"] == 0, fresh["out"]
+    assert fresh["out"] == f"wire contract unchanged, digest {wire.digest(fresh['built'])}\n"
+
+
+def test_unknown_arguments_are_refused(capsys):
+    """A typo must not run a check and look like a success. MUTATION: ignore unknown
+    arguments - red (the build is never reached on the refused paths)."""
+    for argv in (["--wirte"], ["--check", "extra"], ["--fixtures"], ["--check", "--write"]):
+        assert wire.main(argv) == 2, argv
+        assert "usage: scripts/wire_contract.py" in capsys.readouterr().err
 
 
 def test_check_mode_exit_codes(built, tmp_path, monkeypatch, capsys):
@@ -157,7 +187,8 @@ def test_check_mode_exit_codes(built, tmp_path, monkeypatch, capsys):
         assert original.endswith(b"\n")
         (copy / name).write_bytes(original[:-1] + b" ")
         assert wire.main(["--check", "--fixtures", str(copy)]) == 1, name
-        assert "drifted" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "drifted" in out and wire.HOW_TO_ACCEPT in out
         assert wire.main(["--write", "--fixtures", str(copy)]) == 0
         assert (copy / name).read_bytes() == original == (FIXTURES / name).read_bytes()
         out = capsys.readouterr().out
@@ -184,6 +215,24 @@ def test_the_fixtures_are_lf_pinned():
 
 # ── normalisation ───────────────────────────────────────────────────────────
 
+def test_data_named_description_is_wire():
+    """A `default`, `const`, `enum` or example is data the model declares: a key named
+    description inside it stays, and changing it changes the snapshot. MUTATION: strip
+    descriptions inside data keywords too - red."""
+    def spec(value):
+        schema = {"type": "object", "default": {"description": value},
+                  "const": {"description": value}, "enum": [{"description": value}],
+                  "example": {"description": value}, "examples": [{"description": value}]}
+        return {"info": {"version": "1"}, "components": {"schemas": {"Shape": schema}}}
+    before = wire.normalise_openapi(spec("before"))
+    after = wire.normalise_openapi(spec("after"))
+    assert before["components"]["schemas"]["Shape"] == {
+        "type": "object", "default": {"description": "before"}, "const": {"description": "before"},
+        "enum": [{"description": "before"}], "example": {"description": "before"},
+        "examples": [{"description": "before"}]}
+    assert wire.render(before) != wire.render(after)
+
+
 def test_prose_and_version_do_not_count():
     """MUTATION: stop stripping descriptions; strip every `description` key; keep
     info.version - red."""
@@ -194,7 +243,8 @@ def test_prose_and_version_do_not_count():
                                          "responses": {"200": {"description": prose}}}}},
                 "components": {"schemas": {"Note": {"description": prose, "properties": {
                     "description": {"type": "string", "description": prose,
-                                    "title": "Description"}}}}}}
+                                    "title": "Description"},
+                    "default": {"type": "integer", "description": prose}}}}}}
     one = wire.normalise_openapi(spec("Say hello.", "0.1.0a38"))
     two = wire.normalise_openapi(spec("Say goodbye, differently.", "0.1.0a39"))
     assert wire.render(one) == wire.render(two)
@@ -205,6 +255,8 @@ def test_prose_and_version_do_not_count():
     # A property NAMED description is wire: it stays, minus its own prose.
     assert one["components"]["schemas"]["Note"]["properties"]["description"] == {
         "type": "string", "title": "Description"}
+    # So is a property named default: a name, not the keyword.
+    assert one["components"]["schemas"]["Note"]["properties"]["default"] == {"type": "integer"}
     # The input is not modified in place.
     original = spec("x", "1")
     wire.normalise_openapi(original)
@@ -228,8 +280,8 @@ async def websocket_endpoint(websocket):
             await websocket.send_json({"type": "message_complete"})
         elif type in ("get_a", "get_b"):
             await websocket.send_json({"type": "ok_a" if data else "denied_a"})
-        elif type != "ignored_c":
-            pass
+            if type != "get_b":
+                pass
 
 
 @app.websocket("/ws/a2a/{room_id}")
@@ -306,7 +358,7 @@ def _edit(root: Path, rel: str, old: str, new: str) -> None:
 
 def test_the_synthetic_tree_reads_as_measured(tmp_path):
     ws = wire.build_ws_types(_tree(tmp_path))
-    assert ws["client_to_server"] == ["chat", "get_a", "get_b", "ignored_c"]
+    assert ws["client_to_server"] == ["chat", "get_a", "get_b"]
     assert ws["server_to_client"] == {
         "handled_by_the_web_ui": ["auth_state", "enrol_done", "message_complete", "ok_a",
                                   "tts_state", "voice_x"],
@@ -321,14 +373,30 @@ def test_c2s_from_the_handler(tmp_path, case):
     """MUTATION: drop ast.In from the accepted operators - the tuple case goes red."""
     root = _tree(tmp_path)
     if case == "branch":
-        _edit(root, "vaf/core/web_server.py", '        elif type != "ignored_c":',
-              '        elif type == "x_new":\n            pass\n        elif type != "ignored_c":')
+        _edit(root, "vaf/core/web_server.py", '            if type != "get_b":',
+              '            pass\n        elif type == "x_new":\n            if type != "x_new":')
         assert "x_new" in wire.extract_client_to_server(root)
     else:
         _edit(root, "vaf/core/web_server.py", '("get_a", "get_b")', '("get_a", "get_b", "get_t")')
         assert {"get_a", "get_b", "get_t"} <= set(wire.extract_client_to_server(root))
     # Another socket's comparisons are not this protocol.
     assert "not_this_socket" not in wire.extract_client_to_server(root)
+
+
+@pytest.mark.parametrize("form", ["chain", "foreign_branch", "not_in"])
+def test_a_negative_dispatch_is_refused(tmp_path, form):
+    """`elif type != "x"` handles every type but x: the extractor cannot list those, so it
+    refuses instead of counting x as handled. A negative comparison inside a branch that
+    dispatched on the same names (the real handler's `if type != "delete_room"`) is fine.
+    MUTATION: count negative comparisons as handled types again - red."""
+    root = _tree(tmp_path)
+    old = '            if type != "get_b":'
+    new = {"chain": '            pass\n        elif type != "ignored_c":',
+           "foreign_branch": '            if type != "chat":',
+           "not_in": '            pass\n        elif type not in ("ignored_c", "ignored_d"):'}[form]
+    _edit(root, "vaf/core/web_server.py", old, new)
+    with pytest.raises(wire.ExtractorError, match="compares `type` negatively with"):
+        wire.extract_client_to_server(root)
 
 
 def test_a_renamed_dispatch_variable_raises(tmp_path):
@@ -358,11 +426,31 @@ def test_s2c_consumed(tmp_path):
 
 
 def test_a_lost_producer_is_reported(tmp_path):
+    """Losing the last sender of a handled type is a break, though the type stays in
+    handled_by_the_web_ui. MUTATION: decide BREAKING only from list removals - red."""
     root = _tree(tmp_path)
+    before = wire.build_ws_types(root)
     _edit(root, "vaf/core/voice.py", '    emit("tts_state")\n', "")
-    s2c = wire.build_ws_types(root)["server_to_client"]
+    after = wire.build_ws_types(root)
     # The docstring in web_interface.py names tts_state; prose is no sender.
-    assert s2c["handled_without_a_sender"] == ["enrol_done", "tts_state"]
+    assert after["server_to_client"]["handled_without_a_sender"] == ["enrol_done", "tts_state"]
+    text = wire.describe_drift("ws_types.json", before, after)
+    assert text.startswith("BREAKING: "), text
+    assert "no longer sent by the server: tts_state" in text
+    assert wire.WS_LEGEND in text
+
+
+def test_a_still_sent_type_that_moves_lists_is_no_break(tmp_path):
+    """The UI stops handling a type the server still sends: it moves to
+    sent_without_a_handler, which is listed, not marked."""
+    root = _tree(tmp_path)
+    before = wire.build_ws_types(root)
+    _edit(root, "web/app/page.tsx", "  else if (data.type === 'ok_a') {}\n", "")
+    after = wire.build_ws_types(root)
+    assert "ok_a" in after["server_to_client"]["sent_without_a_handler"]
+    text = wire.describe_drift("ws_types.json", before, after)
+    assert not text.startswith("BREAKING"), text
+    assert "server_to_client.sent_without_a_handler: added ok_a" in text
 
 
 def test_a_move_between_modules_changes_nothing(tmp_path):
@@ -408,6 +496,21 @@ def test_window_and_worklet_messages_are_not_the_socket(tmp_path):
     extra.write_bytes(b"window.addEventListener('message', f);\nnode.port.onmessage = f;\n"
                       b"this.worklet?.port.onmessage = f;\n")
     assert wire.find_socket_consumers(root) == sorted(wire.SOCKET_CONSUMERS)
+
+
+def test_the_listener_scan_grows_linearly():
+    """A long run of identifier and dot characters (a generated file, a minified blob) must
+    not make the scan quadratic: the receiver starts at a token start. MUTATION: drop the
+    receiver's lookbehind - red (the four times longer run costs about sixteen times more)."""
+    from command_cost import best_cpu_time, cpu_clock_step
+    assert wire.listener_receivers("a.b.socket.onmessage = f;") == ["a.b.socket"]
+
+    def scan(count):
+        text = "a." * count + " x"
+        return lambda: wire.listener_receivers(text)
+    short = max(best_cpu_time(scan(1_500)), 4 * cpu_clock_step())
+    long = best_cpu_time(scan(6_000), bound=8 * short)
+    assert long <= 8 * short, (short, long)
 
 
 def test_a_crlf_checkout_reads_the_same(tmp_path):
@@ -471,3 +574,25 @@ def test_the_drift_names_what_changed():
     text = wire.describe_drift("ws_types.json", ws_old, gone)
     assert text.startswith("BREAKING: ") and "client_to_server: removed b" in text
     assert "no committed file" in wire.describe_drift("ws_types.json", None, ws_old)
+
+
+def test_a_path_level_field_does_not_break_the_drift_text():
+    """A path item may hold `parameters` (a list) beside its operations. MUTATION: treat every
+    path-item value as an operation - red (AttributeError)."""
+    old = {"paths": {"/a/{id}": {"parameters": [{"name": "id", "in": "path"}],
+                                 "get": {"operationId": "a_get"}}}}
+    new = {"paths": {"/a/{id}": {"parameters": [{"name": "id", "in": "path", "required": True}],
+                                 "get": {"operationId": "a_get"}}}}
+    text = wire.describe_drift("openapi.json", old, new)
+    assert "changed path-level fields of /a/{id}" in text and not text.startswith("BREAKING")
+    assert list(wire._operations(new)) == ["GET /a/{id}"]
+
+
+def test_the_acceptance_text_names_every_step():
+    """What a contributor reads when the snapshot drifted: review the diff, the marker the
+    line contains, the Breaking: rule and the rebase case."""
+    for needle in ("--write", "git diff tests/fixtures/wire_contract/", "contains the marker",
+                   "### Changed", "Breaking:", "After a rebase", "update the digest"):
+        assert needle in wire.HOW_TO_ACCEPT, needle
+    wire.HOW_TO_ACCEPT.encode("ascii")
+    wire.WS_LEGEND.encode("ascii")

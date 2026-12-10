@@ -7,7 +7,7 @@
                                                         # CHANGELOG line for the current digest
     venv/bin/python scripts/wire_contract.py --write    # rewrite tests/fixtures/wire_contract/,
                                                         # print what changed, the digest and the
-                                                        # line to paste into CHANGELOG.md
+                                                        # marker the CHANGELOG.md line contains
 
 tests/test_wire_contract_snapshot.py checks that the two files equal this script's output and
 that CHANGELOG.md names their digest, so a route, a request or response model or a WebSocket
@@ -17,15 +17,24 @@ version number of its own (`info.version` reads "snapshot").
 
 openapi.json is FastAPI's own spec of `vaf.core.web_server.app`, built in a child process on a
 scratch home: the routers mounted depend on the config (`memory_enabled`), so generating against
-the developer's real home would pin that developer's settings. Prose (every string
-`description`) is dropped, so a docstring edit is not a wire change.
+the developer's real home would pin that developer's settings. Prose (the string `description`
+annotation of a schema, an operation, a parameter, a response) is dropped, so a docstring edit is
+not a wire change; data (`default`, `const`, `enum`, `example`, `examples`) is kept whole, even
+when it holds a key named description.
 
 ws_types.json holds type names only, never a file path, so moving an emitter between modules
 does not churn it:
-- client_to_server: the types `websocket_endpoint` in vaf/core/web_server.py compares
-  `type = cmd.get("type")` with;
+- client_to_server: the types `websocket_endpoint` in vaf/core/web_server.py dispatches on,
+  `type == "x"` or `type in (...)` against `type = cmd.get("type")`. A negative comparison
+  (`type != "x"`) dispatches nothing new: it is accepted only inside a branch that already
+  compared `type` with the same names, and raises anywhere else, because `elif type != "x"`
+  would handle every type but one and the extractor cannot list those;
 - server_to_client.handled_by_the_web_ui: the types the three /ws message listeners in web/
-  compare `data.type` (or `ev.type`, `msg.type`) with;
+  compare `data.type` (or `ev.type`, `msg.type`) with, by `===` or `!==` against a literal.
+  Named boundary: a handler written in another form (`switch (data.type)` with `case 'x':`,
+  `[...].includes(data.type)`, a regular expression such as `/^workflow_/.test(ev.type)`) is
+  not seen. Removing or rewriting a handler that IS seen still shows as drift; a NEW handler
+  in an unseen form is silent until the /ws registry replaces these extractors;
 - server_to_client.handled_without_a_sender: of those, the ones no string constant anywhere in
   vaf/ equals. The test is deliberately form-agnostic (any constant, any module), so a sender
   that changes its call form or moves keeps the snapshot green. Its weakness, named: a generic
@@ -33,6 +42,13 @@ does not churn it:
   real sender is not caught here;
 - server_to_client.sent_without_a_handler: the `{"type": ...}` literals in the two web modules
   that no listener handles.
+
+The drift text starts with BREAKING: when something leaves the wire: an HTTP operation, a
+schema, a socket path, a dispatched client type, or a type the server sent before and sends no
+more (handled_by_the_web_ui minus handled_without_a_sender, plus sent_without_a_handler). A
+type that is still sent and only moves between the lists (the UI starts or stops handling it)
+is listed, not marked. A changed operation or schema is listed as changed and never marked:
+whether a renamed field breaks a client is not decided here.
 
 Every extractor has an anchor and raises when the anchor is gone, instead of returning an empty
 list that would pin nothing. Standard library only, ASCII output.
@@ -72,16 +88,37 @@ WEB_MODULES = ("vaf/core/web_server.py", "vaf/core/web_interface.py")
 HANDLER_FILE = "vaf/core/web_server.py"
 HANDLER_NAME = "websocket_endpoint"
 
-# Removed from the child's environment: the only variables that point VAF's state somewhere
-# other than the home directory.
-STATE_REDIRECTS = ("VAF_CONFIG_DIR", "VAF_DOCKER_MODE", "VAF_LOG_DIR")
+# Every VAF_* variable is removed from the child's environment except these. Several of them
+# point VAF's state away from the home directory (VAF_CONFIG_DIR with VAF_DOCKER_MODE,
+# VAF_LOG_DIR, VAF_DEV_LOGS, VAF_EMAIL_SYNC_DB), and the next one added would be inherited
+# silently by a denylist. Kept: scripts/hostile_env.py's own axes, so a hostile run stays
+# hostile in the child too.
+KEPT_VAF_PREFIXES = ("VAF_HOSTILE_",)
+KEPT_VAF_NAMES = frozenset({"VAF_SIMULATED_WINDOWS_HOME"})
 
+# The receiver starts at a token start: without the lookbehind every position inside a long
+# run of identifier and dot characters starts a new lazy scan, quadratic in the run's length.
 _LISTENER = re.compile(
-    r"""([\w$.?]+?)\s*\.\s*(?:onmessage\s*=(?!=)|addEventListener\(\s*['"]message['"])""")
+    r"""(?<![\w$.?])([\w$.?]+?)\s*\.\s*(?:onmessage\s*=(?!=)|addEventListener\(\s*['"]message['"])""")
 # `typeof data.type === 'string'` tests the field's JS type, not a message type.
 _CONSUMED = re.compile(
     r"""(?<!typeof )\b(?:data|ev|msg)\??\.type\s*(?:===|!==)\s*['"]([a-z_0-9]+)['"]""")
 _SENT = re.compile(r"""\.send\(\s*JSON\.stringify\(\s*\{\s*type\s*:\s*['"]([A-Za-z_0-9]+)['"]""")
+
+
+# What a contributor does when the snapshot drifted; the test and --check print the same text.
+HOW_TO_ACCEPT = (
+    "If the change is deliberate: run venv/bin/python scripts/wire_contract.py --write, review "
+    "git diff tests/fixtures/wire_contract/, and add a line to CHANGELOG.md [Unreleased] that "
+    "says what changed and contains the marker it prints (wire contract `<digest>`). A removal "
+    "(BREAKING: above) goes under ### Changed and starts with \"Breaking:\". After a rebase onto "
+    "another wire change, run --write again and update the digest in your line.")
+
+# One line per ws_types.json list, for a reader who meets the names in the drift text.
+WS_LEGEND = (
+    "  (client_to_server: types the /ws handler dispatches on; handled_by_the_web_ui: types "
+    "the web UI's listeners handle; handled_without_a_sender: of those, types nothing in vaf/ "
+    "sends; sent_without_a_handler: frames the web modules send that no listener handles)")
 
 
 class ExtractorError(RuntimeError):
@@ -173,17 +210,59 @@ def extract_client_to_server(root: Path = ROOT) -> List[str]:
         raise _lost(HANDLER_FILE, f'no module-level @app.websocket("/ws") async def {HANDLER_NAME}')
     if not any(_is_dispatch_anchor(node) for node in ast.walk(handler)):
         raise _lost(HANDLER_FILE, f'no `type = cmd.get("type")` in {HANDLER_NAME}')
+    parents = {child: node for node in ast.walk(handler) for child in ast.iter_child_nodes(node)}
     types: Set[str] = set()
+    negatives = []
     for node in ast.walk(handler):
-        if not (isinstance(node, ast.Compare) and isinstance(node.left, ast.Name)
-                and node.left.id == "type"):
-            continue
-        for op, right in zip(node.ops, node.comparators):
-            if isinstance(op, (ast.Eq, ast.NotEq, ast.In, ast.NotIn)):
-                types.update(_str_values(right))
+        positive, negative = _type_comparisons(node)
+        types.update(positive)
+        if negative:
+            negatives.append((node, negative))
     if not types:
         raise _lost(HANDLER_FILE, f"{HANDLER_NAME} compares `type` with nothing")
+    for node, names in negatives:
+        branch = _enclosing_dispatch(node, parents)
+        if not names <= branch:
+            raise ExtractorError(
+                f"{HANDLER_FILE}:{node.lineno} compares `type` negatively with "
+                f"{', '.join(sorted(names - branch))} outside a branch that dispatched on it: "
+                "such a branch handles every other type, which the extractor cannot list. "
+                "Dispatch with `==` or `in`; see scripts/wire_contract.py")
     return sorted(types)
+
+
+def _type_comparisons(node):
+    """(names compared with == or in, names compared with != or not in) when `node` is a
+    comparison of the name `type`; two empty sets otherwise."""
+    positive: Set[str] = set()
+    negative: Set[str] = set()
+    if isinstance(node, ast.Compare) and isinstance(node.left, ast.Name) and node.left.id == "type":
+        for op, right in zip(node.ops, node.comparators):
+            if isinstance(op, (ast.Eq, ast.In)):
+                positive.update(_str_values(right))
+            elif isinstance(op, (ast.NotEq, ast.NotIn)):
+                negative.update(_str_values(right))
+    return positive, negative
+
+
+def _enclosing_dispatch(node, parents) -> Set[str]:
+    """The names the nearest enclosing `if` whose BODY holds `node` dispatched on with == or
+    in; empty when no enclosing branch compares `type` that way."""
+    child, parent = node, parents.get(node)
+    while parent is not None:
+        if isinstance(parent, ast.If) and any(child is stmt for stmt in parent.body):
+            names: Set[str] = set()
+            for sub in ast.walk(parent.test):
+                names.update(_type_comparisons(sub)[0])
+            if names:
+                return names
+        child, parent = parent, parents.get(parent)
+    return set()
+
+
+def listener_receivers(text: str) -> List[str]:
+    """The receiver of every `.onmessage =` and `.addEventListener('message'` in `text`."""
+    return [match.group(1) for match in _LISTENER.finditer(text)]
 
 
 def find_socket_consumers(root: Path = ROOT) -> List[str]:
@@ -191,8 +270,8 @@ def find_socket_consumers(root: Path = ROOT) -> List[str]:
     (postMessage) and an audio worklet's `port` are not the socket."""
     found = set()
     for path in _web_files(root):
-        for match in _LISTENER.finditer(path.read_text(encoding="utf-8")):
-            last = match.group(1).replace("?", "").rstrip(".").split(".")[-1]
+        for receiver in listener_receivers(path.read_text(encoding="utf-8")):
+            last = receiver.replace("?", "").rstrip(".").split(".")[-1]
             if last not in ("window", "port"):
                 found.add(_rel(root, path))
     if found != SOCKET_CONSUMERS:
@@ -286,13 +365,32 @@ def build_ws_types(root: Path = ROOT) -> Dict[str, Any]:
 
 # ── the HTTP side ───────────────────────────────────────────────────────────
 
+# Keywords whose value is data the model or route declares, not an annotation: a key named
+# description inside them is part of the wire and stays.
+_DATA_KEYWORDS = frozenset({"default", "const", "enum", "example", "examples"})
+# Maps whose keys are names (a property, a schema), never keywords: a property NAMED default
+# or description is a schema like any other.
+_NAME_MAPS = frozenset({"properties", "patternProperties", "schemas", "$defs", "definitions"})
+
+
 def normalise_openapi(spec: Dict[str, Any]) -> Dict[str, Any]:
-    """Drop prose and the release number: a string `description` at any depth (a schema
-    property NAMED description has a dict value and stays), and `info.version`."""
-    def strip(node):
+    """Drop prose and the release number: the string `description` annotation of an object
+    of the spec (a schema, an operation, a parameter, a response), and `info.version`. Data is
+    kept whole: a `default`, `const`, `enum` or example holding a key named description is
+    part of the model, and a change of it is a change of the wire."""
+    def strip(node, names=False):
         if isinstance(node, dict):
-            return {key: strip(value) for key, value in node.items()
-                    if not (key == "description" and isinstance(value, str))}
+            if names:
+                return {key: strip(value) for key, value in node.items()}
+            out = {}
+            for key, value in node.items():
+                if key == "description" and isinstance(value, str):
+                    continue
+                if key in _DATA_KEYWORDS:
+                    out[key] = value
+                else:
+                    out[key] = strip(value, names=key in _NAME_MAPS)
+            return out
         if isinstance(node, list):
             return [strip(value) for value in node]
         return node
@@ -303,12 +401,13 @@ def normalise_openapi(spec: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def child_env(scratch: Path, root: Path = ROOT, base: Optional[Dict[str, str]] = None) -> Dict[str, str]:
-    """The child's environment: the whole inherited one (a hostile run stays hostile), every
-    home and per-user directory under `scratch`, no state redirect, and `root` first on the
-    import path so a worktree pins its own code."""
-    env = dict(os.environ if base is None else base)
-    for key in STATE_REDIRECTS:
-        env.pop(key, None)
+    """The child's environment: the inherited one (a hostile run stays hostile, Windows keeps
+    what it needs to start a process) without any VAF_* variable but the hostile run's own,
+    every home and per-user directory under `scratch`, and `root` first on the import path so
+    a worktree pins its own code."""
+    env = {key: value for key, value in (os.environ if base is None else base).items()
+           if not key.upper().startswith("VAF_") or key.upper() in KEPT_VAF_NAMES
+           or key.upper().startswith(KEPT_VAF_PREFIXES)}
     home = scratch / "home"
     dirs = {"HOME": home, "USERPROFILE": home,
             "XDG_DATA_HOME": home / "data", "XDG_CONFIG_HOME": home / "config",
@@ -381,9 +480,34 @@ def changelog_names(text: str, value: str) -> bool:
 def _operations(spec: Dict[str, Any]) -> Dict[str, Any]:
     ops = {}
     for path, item in (spec.get("paths") or {}).items():
-        for method, op in (item or {}).items():
-            ops[f"{method.upper()} {path}"] = op
+        if not isinstance(item, dict):
+            continue
+        for method, op in item.items():
+            # A path item may also carry `parameters` (a list) or `summary` (a string).
+            if isinstance(op, dict):
+                ops[f"{method.upper()} {path}"] = op
     return ops
+
+
+def _path_level(spec: Dict[str, Any]) -> Dict[str, Any]:
+    """Per path, the entries of its path item that are not operations."""
+    out = {}
+    for path, item in (spec.get("paths") or {}).items():
+        if not isinstance(item, dict):
+            out[path] = item
+        else:
+            rest = {key: value for key, value in item.items() if not isinstance(value, dict)}
+            if rest:
+                out[path] = rest
+    return out
+
+
+def _sent(lists: Dict[str, List[str]]) -> Set[str]:
+    """The types the server sends at all: those the UI handles that something in vaf/ sends,
+    and those the web modules send that no listener handles."""
+    return ((set(lists.get("server_to_client.handled_by_the_web_ui", []))
+             - set(lists.get("server_to_client.handled_without_a_sender", [])))
+            | set(lists.get("server_to_client.sent_without_a_handler", [])))
 
 
 def _ws_lists(obj: Dict[str, Any]) -> Dict[str, List[str]]:
@@ -421,6 +545,10 @@ def describe_drift(name: str, old: Optional[Dict[str, Any]], new: Dict[str, Any]
         for key in sorted(set(old_schemas) & set(new_schemas)):
             if old_schemas[key] != new_schemas[key]:
                 lines.append(f"  changed schema {key}")
+        old_level, new_level = _path_level(old), _path_level(new)
+        for key in sorted(set(old_level) | set(new_level)):
+            if old_level.get(key) != new_level.get(key):
+                lines.append(f"  changed path-level fields of {key}")
         rest_old = {k: v for k, v in old.items() if k not in ("paths", "components")}
         rest_new = {k: v for k, v in new.items() if k not in ("paths", "components")}
         if rest_old != rest_new or {k: v for k, v in (old.get("components") or {}).items() if k != "schemas"} \
@@ -428,22 +556,23 @@ def describe_drift(name: str, old: Optional[Dict[str, Any]], new: Dict[str, Any]
             lines.append("  changed outside paths and schemas")
     else:
         before, after = _ws_lists(old), _ws_lists(new)
-
-        def universe(lists):
-            # What the server sends at all: handled by the UI or not.
-            return (set(lists.get("server_to_client.handled_by_the_web_ui", []))
-                    | set(lists.get("server_to_client.sent_without_a_handler", [])))
-        gone_s2c = universe(before) - universe(after)
         for key in sorted(set(before) | set(after)):
             old_set, new_set = set(before.get(key, [])), set(after.get(key, []))
             for item in sorted(old_set - new_set):
                 lines.append(f"  {key}: removed {item}")
-                if key in ("websocket_paths", "client_to_server") or item in gone_s2c:
+                if key in ("websocket_paths", "client_to_server"):
                     breaking = True
             for item in sorted(new_set - old_set):
                 lines.append(f"  {key}: added {item}")
+        # Independent of the list moves: a type that was sent and no longer is, whichever
+        # list it ends up in (losing the last sender only moves it to handled_without_a_sender).
+        for item in sorted(_sent(before) - _sent(after)):
+            lines.append(f"  no longer sent by the server: {item}")
+            breaking = True
         if old.get("note") != new.get("note"):
             lines.append("  note changed")
+        if lines:
+            lines.append(WS_LEGEND)
     if not lines:
         lines.append("  formatting only")
     head = f"{'BREAKING: ' if breaking else ''}{name} drifted:"
@@ -457,17 +586,31 @@ def _load(path: Path) -> Optional[Dict[str, Any]]:
         return None
 
 
+USAGE = "usage: scripts/wire_contract.py [--check | --write] [--fixtures <dir>]"
+
+
 def main(argv: List[str]) -> int:
     if argv[:1] == ["--emit-openapi"] and len(argv) == 2:
         return _emit_openapi(argv[1])
-    write = "--write" in argv
+    write = check = False
     fixtures = FIXTURES
-    if "--fixtures" in argv:
-        index = argv.index("--fixtures") + 1
-        if index >= len(argv):
-            print("--fixtures needs a directory", file=sys.stderr)
+    args = list(argv)
+    while args:
+        arg = args.pop(0)
+        if arg == "--write":
+            write = True
+        elif arg == "--check":
+            check = True
+        elif arg == "--fixtures" and args:
+            fixtures = Path(args.pop(0))
+        else:
+            # A typo (--wirte) must not quietly run a check and look like a success.
+            reason = "--fixtures needs a directory" if arg == "--fixtures" else f"unknown argument {arg}"
+            print(f"{reason}\n{USAGE}", file=sys.stderr)
             return 2
-        fixtures = Path(argv[index])
+    if write and check:
+        print(f"--check and --write exclude each other\n{USAGE}", file=sys.stderr)
+        return 2
     built = build()
     value = digest(built)
     drift = []
@@ -494,20 +637,22 @@ def main(argv: List[str]) -> int:
     if write:
         print(f"digest {value}")
         if not named:
-            print("Add a line to CHANGELOG.md [Unreleased] that says what changed and ends with:")
+            print("Review git diff tests/fixtures/wire_contract/, then add a line to "
+                  "CHANGELOG.md [Unreleased] that says what changed and contains this marker:")
             print(f"  ({changelog_marker(value)})")
-            print("A removal goes under ### Changed and starts with \"Breaking:\".")
+            print("A removal (BREAKING: above) goes under ### Changed and starts with "
+                  "\"Breaking:\". If your line already names an older digest, update it.")
         elif not drift:
             print("unchanged")
         return status
     if drift:
-        print("Run venv/bin/python scripts/wire_contract.py --write and name the digest it "
-              "prints in CHANGELOG.md.")
+        print(HOW_TO_ACCEPT)
         return 1
     if not named:
-        print(f"CHANGELOG.md does not name {changelog_marker(value)}: add a line for the "
-              "wire change that ends with it.")
+        print(f"CHANGELOG.md does not contain {changelog_marker(value)}. " + HOW_TO_ACCEPT)
         return 1
+    if status == 0:
+        print(f"wire contract unchanged, digest {value}")
     return status
 
 

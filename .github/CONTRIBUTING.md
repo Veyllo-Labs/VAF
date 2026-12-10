@@ -180,14 +180,18 @@ model or a message type on purpose:
 
 1. Make the change.
 2. Run `venv/bin/python scripts/wire_contract.py --write`. It rewrites both files and prints
-   what changed (`BREAKING:` first when something was removed), a 12-character digest and the
-   line to add.
-3. Add a line under `CHANGELOG.md [Unreleased]` that says what changed and contains
-   ``wire contract `<digest>` ``. A removal goes under `### Changed` and starts with
+   what changed (`BREAKING:` first when something left the wire: a route, a schema, a message
+   type the handler dispatches on, or a message the server no longer sends), a 12-character
+   digest and the marker to add. Review `git diff tests/fixtures/wire_contract/` for the
+   details of each change.
+3. Add a line under `CHANGELOG.md [Unreleased]` that says what changed and contains the
+   marker, ``wire contract `<digest>` ``. A removal goes under `### Changed` and starts with
    "Breaking:".
 
 The test fails until both files match the code and the changelog names their digest. Without
-`--write`, the script checks and exits 1 on any difference. When a newer FastAPI renders the
+`--write`, the script checks, prints `wire contract unchanged, digest <digest>` when nothing
+changed, and exits 1 on any difference. After a rebase onto another wire change the digest
+changes again: run `--write` once more and update the digest in your line. When a newer FastAPI renders the
 spec differently (the daily newest-dependencies run shows it first), regenerate together with
 the lock bump.
 

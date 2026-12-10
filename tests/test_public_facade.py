@@ -881,3 +881,41 @@ def test_importing_vaf_still_costs_nothing():
              "'importing vaf dragged the room package in'")
     result = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_the_type_checking_block_binds_every_public_name():
+    """MUTATION: delete the `Room` line from the block, or bind `describe_room_entry` to
+    `fold_owners`.
+
+    Editors and type checkers never run `vaf.__getattr__`; they read the `TYPE_CHECKING`
+    block, so a public name missing from it is an untyped name to everyone who builds on
+    `vaf`, and a binding to the wrong object is a lie told to the type checker. The block
+    must bind every runtime name of `__all__` (all but `__version__`, bound eagerly, and
+    the `markers` submodule), nothing outside `__all__`, and each to the very object the
+    facade hands out at run time.
+    """
+    import ast
+    import importlib
+    from pathlib import Path
+
+    source = Path(vaf.__file__).read_bytes()
+    tree = ast.parse(source)
+    blocks = [node for node in tree.body
+              if isinstance(node, ast.If) and isinstance(node.test, ast.Name)
+              and node.test.id == "TYPE_CHECKING"]
+    assert len(blocks) == 1, "the facade has exactly one TYPE_CHECKING block"
+    bound = {}
+    for node in ast.walk(blocks[0]):
+        if isinstance(node, ast.ImportFrom):
+            module = importlib.import_module(("." * node.level) + (node.module or ""), "vaf")
+            for alias in node.names:
+                local = alias.asname or alias.name
+                assert local not in bound, f"{local} is bound twice in the TYPE_CHECKING block"
+                bound[local] = (module, alias.name)
+
+    runtime = set(vaf.__all__) - {"__version__", "markers"}
+    assert set(bound) - runtime == set(), "the block binds names that are not on the facade"
+    assert runtime - set(bound) == set(), "public names the type checker cannot see"
+    wrong = [local for local, (module, name) in bound.items()
+             if getattr(module, name) is not getattr(vaf, local)]
+    assert not wrong, f"bound to another object than the facade serves: {sorted(wrong)}"

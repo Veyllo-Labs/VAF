@@ -59,6 +59,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   time is used.
 - The first-run wizard's English and German texts no longer use long dashes, and the
   Thai message shown when another save of yours is still running reads naturally.
+- Editors and type checkers now know the type of every name `vaf` exports. 31 of them
+  (the room names such as `vaf.Room`, the path checks such as `vaf.contained_path`,
+  `vaf.VoiceTurnEngine`) were shown as unknown.
 
 ## [0.1.0a38] - 2026-12-03
 

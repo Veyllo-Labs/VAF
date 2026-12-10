@@ -31,6 +31,20 @@ if TYPE_CHECKING:
     from .core.threat_db import UploadVerdict, inspect_upload, record_threat
     from .core.trust import (list_standing_grants, mark_trusted_dir, revoke_standing_grants,
                              set_tool_policy)
+    from .core.a2a.client import RemoteRefused, RemoteRoom
+    from .core.a2a.invite import invitation as room_invitation
+    from .core.a2a.room import (BOOKKEEPING_KINDS, NON_CONVERSATION_KINDS, Room, RoomError,
+                                derive_peer_id, describe as describe_room_entry,
+                                fold_owners as fold_room_owners, fold_tasks as fold_room_tasks,
+                                fold_votes as fold_room_votes, invited_rooms, joined_rooms,
+                                participant_key, unread_counts)
+    from .core.a2a.store import StoreError, UnsafeName
+    from .core.path_jail import (PathEscape, WriteRefused, contained_path, describe_error,
+                                 is_overlong_path, is_remote_path, open_for_write,
+                                 safe_entry_name)
+    from .core.tool_dispatch import account_allows_tool
+    from .core.voice_turn import TurnOutcome, VoiceTurnEngine
+    from .core.workspace_guard import is_host_config, project_dir_refusal
     from .core.workbook_edit import WorkbookEdit, WorkbookOperationError, edit_workbook
     from .core.workbook_model import WorkbookModel, read_workbook, workbook_text
     from .core.workbook_pool import ReaderUnavailable, WorkbookStream

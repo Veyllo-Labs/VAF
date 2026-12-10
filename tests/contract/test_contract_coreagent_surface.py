@@ -94,7 +94,9 @@ def test_complete_keeps_prompt_required_and_all_tuning_knobs_keyword_only():
 def test_execute_tool_and_the_two_setters_keep_their_documented_parameters():
     """execute_tool(name, args) -> str is the documented single-call dispatch;
     set_event_sink(sink) and set_tool_authorizer(authorize) are the two
-    documented observation/authorization attachment points."""
+    documented observation/authorization attachment points, and
+    add_event_listener(listener) / remove_event_listener(listener) the stamped
+    event stream beside the sink."""
     assert_params(vaf.CoreAgent.execute_tool, {
         "name": (POK, REQUIRED),
         "args": (POK, REQUIRED),
@@ -110,6 +112,12 @@ def test_execute_tool_and_the_two_setters_keep_their_documented_parameters():
     })
     assert_params(vaf.CoreAgent.set_allowed_tools, {
         "names": (POK, REQUIRED),
+    })
+    assert_params(vaf.CoreAgent.add_event_listener, {
+        "listener": (POK, REQUIRED),
+    })
+    assert_params(vaf.CoreAgent.remove_event_listener, {
+        "listener": (POK, REQUIRED),
     })
 
 

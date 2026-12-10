@@ -48,7 +48,8 @@ def test_facade_exports_exactly_the_documented_surface():
     none of them. Unique N for a new engine method: zero."""
     assert vaf.__version__
     assert sorted(vaf.__all__) == [
-        "Agent", "AuditFinding", "AuditReport", "BOOKKEEPING_KINDS", "BaseTool", "CoreAgent",
+        "Agent", "AgentEvent", "AuditFinding", "AuditReport", "BOOKKEEPING_KINDS", "BaseTool",
+        "CoreAgent",
         "EgressPolicy",
         "EgressRefused", "EnvironmentManager", "NON_CONVERSATION_KINDS",
         "OfficeFileUnreadable", "PathEscape", "QueueBusy", "RECALC_REASON_CODES", "RateWindow", "ReaderUnavailable", "RemoteRefused", "RemoteRoom",
@@ -60,7 +61,7 @@ def test_facade_exports_exactly_the_documented_surface():
         "VoiceTurnEngine", "WaitInfo", "WorkbookEdit", "WorkbookModel",
         "WorkbookOperationError", "WorkbookRecalc", "WorkbookStream", "WriteRefused",
         "__version__",
-        "account_allows_tool", "add_revocation_listener", "advise_tools",
+        "account_allows_tool", "add_event_listener", "add_revocation_listener", "advise_tools",
         "build_capability_addendum", "code_audit", "contained_path",
         "derive_peer_id", "describe_error", "describe_room_entry", "edit_workbook",
         "egress_session",
@@ -74,7 +75,7 @@ def test_facade_exports_exactly_the_documented_surface():
         "participant_key",
         "project_dir_refusal",
         "queue_metrics", "read_workbook", "recalculate_workbook", "record_threat",
-        "remove_revocation_listener", "resource_queue",
+        "remove_event_listener", "remove_revocation_listener", "resource_queue",
         "restore_account", "returned_turn_copy", "revoke_account", "revoke_standing_grants",
         "room_invitation",
         "run_project_git", "safe_entry_name", "set_account_allowlist_resolver",
@@ -212,6 +213,49 @@ def test_detaching_an_authorizer_reaches_a_live_engine():
         engine = agent.core
     agent.set_tool_authorizer(None)
     engine.set_tool_authorizer.assert_called_with(None)
+
+
+def test_event_listeners_have_the_same_name_on_the_facade_and_the_engine():
+    """Same names and the same single parameter on both doors, unlike the `on_event` wart.
+    MUTATION: rename the parameter on one side - red."""
+    for cls in (Agent, CoreAgent):
+        for method in ("add_event_listener", "remove_event_listener"):
+            params = list(inspect.signature(getattr(cls, method)).parameters)
+            assert params == ["self", "listener"], (cls, method, params)
+
+
+def test_a_listener_survives_being_added_before_the_engine_exists():
+    """Added at construction time, replayed when the engine is built. Asserting the cache
+    alone would pass with the replay missing. MUTATION: drop the replay in `Agent.core` -
+    red."""
+    from unittest.mock import MagicMock, patch
+
+    def listener(event):
+        pass
+
+    agent = Agent(config={"provider": "deepseek", "api_key_deepseek": "sk-test"})
+    agent.add_event_listener(listener)
+    agent.add_event_listener(listener)
+    with patch("vaf.framework.CoreAgent", return_value=MagicMock()) as built:
+        engine = agent.core
+    assert built.called, "the facade did not build an engine"
+    engine.add_event_listener.assert_called_once_with(listener)
+
+
+def test_removing_a_listener_reaches_a_live_engine():
+    from unittest.mock import MagicMock, patch
+
+    def listener(event):
+        pass
+
+    agent = Agent(config={"provider": "deepseek", "api_key_deepseek": "sk-test"})
+    with patch("vaf.framework.CoreAgent", return_value=MagicMock()):
+        engine = agent.core
+    engine.add_event_listener.assert_not_called()
+    agent.add_event_listener(listener)
+    engine.add_event_listener.assert_called_once_with(listener)
+    agent.remove_event_listener(listener)
+    engine.remove_event_listener.assert_called_once_with(listener)
 
 
 def test_the_allowed_set_has_the_same_name_on_the_facade_and_the_engine():

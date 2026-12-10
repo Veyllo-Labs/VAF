@@ -16,6 +16,7 @@ import vaf
 
 EXPORTED = [
     "Agent",
+    "AgentEvent",
     "AuditFinding",
     "AuditReport",
     "BOOKKEEPING_KINDS",
@@ -58,6 +59,7 @@ EXPORTED = [
     "WriteRefused",
     "__version__",
     "account_allows_tool",
+    "add_event_listener",
     "add_revocation_listener",
     "advise_tools",
     "build_capability_addendum",
@@ -96,6 +98,7 @@ EXPORTED = [
     "read_workbook",
     "recalculate_workbook",
     "record_threat",
+    "remove_event_listener",
     "remove_revocation_listener",
     "resource_queue",
     "restore_account",

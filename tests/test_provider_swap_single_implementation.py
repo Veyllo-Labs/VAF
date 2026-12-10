@@ -140,15 +140,34 @@ def test_switching_to_a_cloud_provider_releases_the_local_server(live_config):
     assert ag.llm is None
 
 
-def test_the_event_sink_survives_the_swap(live_config):
-    """Structured events (the Web UI's live feed) are attached to the BACKEND, so a swap
-    that builds a fresh one silently ends them unless it reattaches."""
-    live_config["provider"] = CLOUD
-    sink = object()
-    ag = _agent(sink=sink)
+def test_the_event_sink_survives_the_swap(live_config, monkeypatch):
+    """The backend's llm_start/llm_end reach the agent's sink and its listeners through the
+    emitter every backend gets where it is BUILT (`_build_api_backend`), so a swap that builds
+    a fresh one keeps both. Driven through the real builder with only the manager class
+    replaced: a reattach in one call site, or an attach only in `set_event_sink`, is what this
+    catches."""
+    import functools
 
-    Agent.reload_api_backend(ag, force=True)
-    assert ag.api_backend.event_sink is sink
+    import vaf.core.api_backend as api_backend_mod
+    from vaf.core import agent_events
+
+    class _Manager(FakeBackend):
+        def __init__(self, provider, config=None, caller_config=None):
+            super().__init__(provider)
+
+    monkeypatch.setattr(api_backend_mod, "APIBackendManager", _Manager)
+    monkeypatch.setattr(agent_events, "_listeners", ())
+    live_config["provider"] = CLOUD
+    slot, heard = [], []
+    ag = _agent(sink=slot.append)
+    ag._build_api_backend = functools.partial(Agent._build_api_backend, ag)
+    agent_events.add_agent_listener(ag, heard.append)
+
+    assert Agent.reload_api_backend(ag, force=True) is True
+    assert isinstance(ag.api_backend, _Manager)
+    ag.api_backend.event_sink({"type": "llm_start", "provider": CLOUD, "model": None})
+    assert slot == [{"type": "llm_start", "provider": CLOUD, "model": None}]
+    assert [(e.type, e.data) for e in heard] == [("llm_start", {"provider": CLOUD, "model": None})]
 
 
 def test_the_tokenizer_and_the_displayed_model_are_refreshed(live_config):

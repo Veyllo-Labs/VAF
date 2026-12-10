@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     # No runtime import here — `import vaf` stays cheap (the real loading is in
     # __getattr__ below). Paired with the vaf/py.typed marker (PEP 561).
     from .core.log_helper import install_thread_excepthook
+    from .core.agent_events import AgentEvent, add_event_listener, remove_event_listener
     from .core.automation_triggers import RoomTriggerWatch
     from .core.code_audit import AuditFinding, AuditReport, code_audit
     from .core.completion import is_error_reply, strip_think_blocks
@@ -59,7 +60,7 @@ if TYPE_CHECKING:
     from .tools.base import BaseTool
     from .tools.filesystem import jail_allows, user_jail
 
-__all__ = ["__version__", "Agent", "AuditFinding", "AuditReport", "BOOKKEEPING_KINDS", "BaseTool",
+__all__ = ["__version__", "Agent", "AgentEvent", "AuditFinding", "AuditReport", "BOOKKEEPING_KINDS", "BaseTool",
            "CoreAgent", "RECALC_REASON_CODES",
            "EgressPolicy", "EgressRefused", "EnvironmentManager",
            "NON_CONVERSATION_KINDS", "OfficeFileUnreadable",
@@ -74,7 +75,8 @@ __all__ = ["__version__", "Agent", "AuditFinding", "AuditReport", "BOOKKEEPING_K
            "UploadVerdict", "VoiceTurnEngine", "WaitInfo", "WorkbookEdit", "WorkbookModel",
            "WorkbookOperationError", "WorkbookRecalc", "WorkbookStream",
            "WriteRefused",
-           "account_allows_tool", "add_revocation_listener", "advise_tools",
+           "account_allows_tool", "add_event_listener", "add_revocation_listener",
+           "advise_tools",
            "build_capability_addendum",
            "code_audit", "contained_path", "derive_peer_id", "describe_error",
            "describe_room_entry", "edit_workbook", "egress_session", "extract_pdf_markdown",
@@ -87,7 +89,7 @@ __all__ = ["__version__", "Agent", "AuditFinding", "AuditReport", "BOOKKEEPING_K
            "open_for_write", "open_workbook", "own_links_as_labels",
            "participant_key", "project_dir_refusal", "queue_metrics", "read_workbook",
            "recalculate_workbook", "record_threat",
-           "remove_revocation_listener",
+           "remove_event_listener", "remove_revocation_listener",
            "resource_queue", "restore_account", "returned_turn_copy", "revoke_account",
            "revoke_standing_grants",
            "room_invitation",
@@ -384,6 +386,16 @@ def __getattr__(name):
         # docs/EMBEDDING.md and docs/agents/CODE_AUDIT.md.
         from .core import code_audit as _code_audit
         return getattr(_code_audit, name)
+    if name in ("AgentEvent", "add_event_listener", "remove_event_listener"):
+        # What an agent does, as stamped events for a UI of your own: every event of every
+        # agent in this process (one listener per agent: `add_event_listener` on `Agent` or
+        # `CoreAgent`), tool cards and the context gauge included, each saying which chat,
+        # account, turn and step it belongs to. VAF's own web interface hears the engine this
+        # way and no longer is called by it. Stdlib-only underneath, so `import vaf` and the
+        # slim base stay cheap. See docs/EMBEDDING.md, "Showing what the agent does in your
+        # own UI".
+        from .core import agent_events
+        return getattr(agent_events, name)
     if name in ("revoke_account", "restore_account", "stop_account_work", "stop_session",
                 "add_revocation_listener", "remove_revocation_listener"):
         # Taking an account's access away so that it reaches work ALREADY running: its turns

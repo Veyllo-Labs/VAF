@@ -12,6 +12,7 @@ import requests
 import warnings
 import atexit
 import threading
+import functools
 import weakref
 from datetime import datetime
 import re
@@ -30,6 +31,7 @@ from vaf.core import local_engine
 from vaf.core import model_health
 from vaf.core.platform import Platform
 from vaf.core.channels import ALL_SEND_TOOLS, CHANNEL_SEND_TOOLS, OWNER_SEND_TOOLS
+from vaf.core import agent_events
 from vaf.core.log_helper import append_domain_log, get_dated_log_path, log_timeline_event
 from vaf.core.system_prompt import SystemPromptManager
 from vaf.core.last_interaction import get_last_interaction
@@ -45,7 +47,6 @@ from vaf.core.tool_dispatch import (
     advise_tools as _advise_tools,
     assign_declared_identity as _assign_declared_identity,
     decode_arguments as _decode_arguments,
-    emit_event,
     event_result,
     is_channel_session as _is_channel_session,
     is_holder_device_session as _is_holder_device_session,
@@ -1860,7 +1861,11 @@ class Agent:
         from vaf.core.api_backend import APIBackendManager
         ov = getattr(self, "_config_overrides", None) or {}
         cfg = self.config if ov else None                        # merged cfg only in embed mode
-        return APIBackendManager(provider, config=cfg, caller_config=ov or None)
+        backend = APIBackendManager(provider, config=cfg, caller_config=ov or None)
+        # Every backend this agent uses is built here, so llm_start/llm_end reach the sink
+        # and the listeners from the first call on, and a provider swap keeps them.
+        backend.event_sink = functools.partial(agent_events.emit, self)
+        return backend
 
     def reload_api_backend(self, *, force: bool = False) -> bool:
         """Re-apply provider + API key from the LIVE on-disk config to this RUNNING agent.
@@ -1913,9 +1918,6 @@ class Agent:
                     return False
                 self.provider = new_provider
                 self.api_backend = new_backend
-                # Keep the structured-event sink attached across backend swaps.
-                if getattr(self, "_event_sink", None) is not None:
-                    new_backend.event_sink = self._event_sink
                 # Tear down local backends so generation uses the API, not a GGUF.
                 self.use_server = False
                 self.llm = None
@@ -2164,6 +2166,7 @@ class Agent:
         self._autocontinue_stuck = 0        # consecutive auto-continues on that same step without progress
         self._noninteractive = os.environ.get("VAF_NONINTERACTIVE", "").strip() in ("1", "true", "yes")
         self._event_sink = None  # optional callable(dict)
+        self._event_listeners = ()  # this agent's listeners (agent_events), replaced, never edited
         
         # Initialize Context Manager
         from vaf.core.context import ContextManager
@@ -11701,7 +11704,7 @@ class Agent:
             # clear never empties the round the user is reading.
             _round_no = len(self._turn_rounds) + 1
             self._turn_rounds.append({"round": _round_no, "tool_call_ids": (), "answer": False})
-            emit_event(getattr(self, "_event_sink", None), {"type": "round_start", "round": _round_no})
+            agent_events.emit(self, {"type": "round_start", "round": _round_no})
 
             # When we're about to stream the next assistant turn after tool execution,
             # clear the Web UI stream buffer so only the final reply is shown (not the
@@ -14543,7 +14546,7 @@ class Agent:
 
         # Everything below is CHAT-TURN machinery; the pipeline itself is shared.
         current_source = str(getattr(self, "_current_chat_source", "") or "").strip().lower()
-        emit = _with_subagent_debug_mirror(self._event_sink)
+        emit = _with_subagent_debug_mirror(functools.partial(agent_events.emit, self))
 
         # Whare Wananga probes tools directly to learn their contracts, so the turn gates and
         # the confirmation gate are skipped while it drives - a [CANCELLED] would corrupt the
@@ -15376,7 +15379,7 @@ class Agent:
         ``ToolCallOutcome.advised_tools`` instead, see ``_take_tool_advice``.)"""
         from pathlib import Path
 
-        emit = _with_subagent_debug_mirror(self._event_sink)
+        emit = _with_subagent_debug_mirror(functools.partial(agent_events.emit, self))
         is_channel_session = self._is_channel_turn()
         # The agent's question to the person, recorded on the contact's chat: in Front Office
         # mode a send that names no foreign recipient went to the owner, and the inbox then
@@ -15583,15 +15586,28 @@ class Agent:
     def set_event_sink(self, sink):
         """Set an optional event sink for structured outputs (e.g. stream-json).
 
-        Carries the tool and gate events and, once per generation of a turn, a
-        ``round_start`` before that generation's first chunk. Also attaches the sink
-        to the API backend so llm_start/llm_end events flow through the same callback
-        (schema: docs/OBSERVABILITY.md).
+        Carries the tool and gate events, once per generation of a turn a
+        ``round_start`` before that generation's first chunk, and the backend's
+        llm_start/llm_end (schema: docs/OBSERVABILITY.md). One slot, plain dicts: the
+        sink is the first of this agent's subscribers, called before the listeners
+        (``add_event_listener``), and it never receives the UI-only event types.
         """
         self._event_sink = sink
-        backend = getattr(self, "api_backend", None)
-        if backend is not None:
-            backend.event_sink = sink
+
+    def add_event_listener(self, listener):
+        """``listener(event)`` hears every event of this agent as a stamped ``vaf.AgentEvent``.
+
+        The sink's events and the UI-only ones (tool cards, the context gauge), each with
+        the chat, account, turn and step it belongs to; called after the sink, in the order
+        listeners were added, on the publishing thread. Adding twice changes nothing;
+        TypeError for something that cannot be called or is a coroutine function. Contract:
+        docs/EMBEDDING.md, "Showing what the agent does in your own UI".
+        """
+        agent_events.add_agent_listener(self, listener)
+
+    def remove_event_listener(self, listener):
+        """Stop delivering this agent's events to ``listener``; an absent one is ignored."""
+        agent_events.remove_agent_listener(self, listener)
 
     # How long a compaction hook may take before its answer counts as "nothing to add".
     COMPACTION_HOOK_SECONDS = 5.0

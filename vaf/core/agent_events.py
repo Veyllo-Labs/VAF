@@ -1,0 +1,236 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""What an agent does, as a stream of stamped events any number of listeners can hear.
+
+The engine used to know one consumer per agent, the event sink (``set_event_sink``), and to
+call VAF's web interface directly for everything a browser shows. Both are replaced by the
+same thing here: every event of an agent goes to that agent's listeners and to the listeners
+of the whole process, each as an ``AgentEvent`` that says which chat, account, turn, step and
+room it belongs to. VAF's own web interface is one such listener; an application's own UI is
+another, with nothing more than ``vaf.add_event_listener``.
+
+Two vocabularies, one delivery:
+
+* ``emit(agent, evt)`` carries the sink's vocabulary (``round_start``, ``tool_start``,
+  ``tool_end``, ``gate_required``, ``gate_decision``, ``gate_bypassed``, ``llm_start``,
+  ``llm_end``; schema in docs/OBSERVABILITY.md). The agent's sink gets the original dict
+  first, exactly as before, so ``set_event_sink`` and ``vaf prompt --output-format
+  stream-json`` are unchanged; the listeners follow.
+* ``publish(agent, event_type, data)`` carries what only a UI wants: ``tool_update`` (a tool
+  card), ``context_status`` (the context gauge), ``context_checkpoint`` (the history was
+  reset), ``real_context_payload`` (the exact prompt of a local-server call) and
+  ``cross_chat_hints``. The sink never receives these: its vocabulary is a documented
+  interface, and a full prompt per model call does not belong on a script's stdout.
+
+The vocabulary rule: an event's type and its ``data`` keys ARE the web socket's message type
+and payload fields, minus what the web interface adds for routing (``sessionId``, ``roomId``,
+and on ``tool_update`` its ``timestamp`` and ``turnId``). One vocabulary, so a registry of the
+wire can be derived from this one without a rename table.
+
+Delivery, in this order and synchronously on the publishing thread (the turn's thread, or a
+backend worker for ``llm_*``): the sink, then the agent's listeners, then the process's, each
+in the order they were added. Every listener gets its own deep copy of ``data``, taken before
+the sink ran, so a listener that edits its event changes nothing another one sees. A raising
+listener is logged at DEBUG on ``vaf.core.agent_events`` and skipped; the next listener and
+the turn go on. A ``BaseException`` (a KeyboardInterrupt) is not caught. A listener must not
+block and must not publish from inside a delivery (that recurses); an asyncio UI hands the
+event to its loop with ``loop.call_soon_threadsafe``. Adding or removing a listener from
+inside a delivery applies from the next event.
+
+Isolation: a process listener hears every account's agents. It routes by ``session_id`` and
+``user_scope_id`` and never shows an event to everyone; an event with neither belongs to no
+person. A per-agent listener of an agent that serves several chats routes by ``session_id``
+too.
+
+Named boundaries, so nobody looks for them here: the room routing of VAF's web interface
+still reads the agent the server registered rather than this stamp's ``room_id``; and the
+sink and the stream-json lane keep the sink vocabulary only. Stdlib-only at import:
+``vaf.core.subagent_ipc`` is imported when a listener exists, never before.
+"""
+import copy
+import inspect
+import logging
+import threading
+from dataclasses import dataclass
+from typing import Any, Callable, Optional
+
+_log = logging.getLogger("vaf.core.agent_events")
+
+# One lock for the process list and every agent's list. Writers replace a tuple under it;
+# delivery reads the tuple without it, so a listener that adds or removes cannot deadlock
+# a publisher and a publisher never sees a half-written list.
+_lock = threading.RLock()
+_listeners: tuple = ()
+
+_UNSET = object()
+
+# The run kinds that are nobody's live chat, as the agent's own background checks read them.
+_BACKGROUND_RUN_KINDS = ("thinking", "automation")
+
+
+@dataclass(frozen=True)
+class AgentEvent:
+    """One event of an agent, stamped with where it belongs.
+
+    ``type`` and ``data`` are the event itself (``data`` without ``type``, a copy of the
+    listener's own). The stamp is read from the producing agent and the publishing thread:
+    ``session_id`` the chat, ``user_scope_id`` the account, ``turn_id`` the exchange and
+    ``tool_call_id`` the step (each None where nothing declared one), ``room_id`` the room
+    while the agent runs a room turn, ``run_kind`` what the agent was built for (``"chat"``,
+    ``"thinking"``, ``"automation"`` or None) and ``background`` True for a run nobody is
+    watching (a scheduled automation or a thinking pass)."""
+
+    type: str
+    data: dict
+    session_id: Optional[str]
+    user_scope_id: Optional[str]
+    turn_id: Optional[str]
+    tool_call_id: Optional[str]
+    room_id: Optional[str]
+    run_kind: Optional[str]
+    background: bool
+
+
+def check_listener(listener):
+    """A listener as one that can be called and answers synchronously, or TypeError."""
+    if not callable(listener):
+        raise TypeError("an event listener must be callable")
+    # A coroutine function would return a coroutine nobody awaits: the event would be lost
+    # and Python would warn about it at some unrelated moment later.
+    if inspect.iscoroutinefunction(listener) or inspect.iscoroutinefunction(
+            getattr(listener, "__call__", None)):
+        raise TypeError("an event listener must be a plain callable, not a coroutine "
+                        "function; hand the event to your loop with call_soon_threadsafe")
+    return listener
+
+
+def add_event_listener(listener: Callable[[AgentEvent], Any]) -> None:
+    """``listener(event)`` hears every event of every agent in this process.
+
+    Adding the same listener twice changes nothing. TypeError for something that cannot be
+    called or is a coroutine function. Route by ``event.session_id`` / ``user_scope_id``:
+    this hears every account."""
+    global _listeners
+    check_listener(listener)
+    with _lock:
+        if listener not in _listeners:
+            _listeners = _listeners + (listener,)
+
+
+def remove_event_listener(listener: Callable[[AgentEvent], Any]) -> None:
+    """Stop delivering to ``listener``; one that was never added is ignored."""
+    global _listeners
+    with _lock:
+        if listener in _listeners:
+            _listeners = tuple(x for x in _listeners if x != listener)
+
+
+def add_agent_listener(agent, listener: Callable[[AgentEvent], Any]) -> None:
+    """``listener(event)`` hears every event of this one agent (``CoreAgent.add_event_listener``)."""
+    check_listener(listener)
+    with _lock:
+        current = tuple(getattr(agent, "_event_listeners", None) or ())
+        if listener not in current:
+            agent._event_listeners = current + (listener,)
+
+
+def remove_agent_listener(agent, listener: Callable[[AgentEvent], Any]) -> None:
+    """Stop delivering this agent's events to ``listener``; an absent one is ignored."""
+    with _lock:
+        current = tuple(getattr(agent, "_event_listeners", None) or ())
+        if listener in current:
+            agent._event_listeners = tuple(x for x in current if x != listener)
+
+
+def _copy(data):
+    """A deep copy, or a shallow one for data that refuses to be copied deeply (an event
+    is plain JSON-shaped data; this only keeps a stray object from costing the event)."""
+    try:
+        return copy.deepcopy(data)
+    except Exception:
+        return dict(data)
+
+
+def _stamp(agent, session_id, user_scope_id, tool_call_id) -> tuple:
+    if session_id is _UNSET:
+        session_id = getattr(agent, "current_session_id", None)
+    if user_scope_id is _UNSET:
+        user_scope_id = getattr(agent, "_current_user_scope_id", None)
+    turn_id = None
+    try:
+        from vaf.core.subagent_ipc import get_current_tool_call_id, get_current_turn_id
+        turn_id = get_current_turn_id()
+        if tool_call_id is _UNSET:
+            tool_call_id = get_current_tool_call_id()
+    except Exception:
+        pass
+    if tool_call_id is _UNSET:
+        tool_call_id = None
+    room = getattr(agent, "_room_turn", None)
+    room_id = (str(room.get("room_id")) if isinstance(room, dict) and room.get("room_id")
+               else None)
+    run_kind = getattr(agent, "_run_kind", None)
+    background = (bool(getattr(agent, "_background_run", False))
+                  or run_kind in _BACKGROUND_RUN_KINDS)
+    return (session_id or None, user_scope_id or None, turn_id or None, tool_call_id or None,
+            room_id, run_kind, background)
+
+
+def _listeners_of(agent) -> tuple:
+    """The agent's listeners, then the process's: the snapshot one delivery runs on."""
+    try:
+        return tuple(getattr(agent, "_event_listeners", None) or ()) + _listeners
+    except Exception:
+        return _listeners
+
+
+def _deliver(listeners: tuple, event_type: str, data: dict, stamp: tuple) -> None:
+    for listener in listeners:
+        try:
+            listener(AgentEvent(event_type, _copy(data), *stamp))
+        except Exception:
+            _log.debug("event listener %r failed on %s", listener, event_type, exc_info=True)
+
+
+def emit(agent, evt: dict) -> None:
+    """One event of the sink vocabulary: the agent's sink first, then the listeners.
+
+    The sink gets ``evt`` itself, byte for byte what it always got. Never raises."""
+    listeners = _listeners_of(agent)
+    if not listeners:
+        from vaf.core.tool_dispatch import emit_event
+        emit_event(getattr(agent, "_event_sink", None), evt)
+        return
+    try:
+        event_type = str(evt.get("type") or "")
+        # Taken BEFORE the sink runs: a sink may edit the dict it was handed.
+        data = _copy({k: v for k, v in evt.items() if k != "type"})
+        stamp = _stamp(agent, _UNSET, _UNSET, _UNSET)
+    except Exception:
+        _log.debug("event not stamped", exc_info=True)
+        listeners = ()
+    from vaf.core.tool_dispatch import emit_event
+    emit_event(getattr(agent, "_event_sink", None), evt)
+    if listeners:
+        _deliver(listeners, event_type, data, stamp)
+
+
+def publish(agent, event_type: str, data: dict, *, session_id=_UNSET, user_scope_id=_UNSET,
+            tool_call_id=_UNSET) -> None:
+    """One event only a UI wants (``tool_update``, ``context_status``, ...) to the listeners.
+
+    The sink never hears it. ``session_id``, ``user_scope_id`` and ``tool_call_id`` default to
+    the agent's chat, its account and the step the publishing thread declares; an explicit
+    value, None included, is what the event carries. Never raises; costs nothing when nobody
+    listens."""
+    listeners = _listeners_of(agent)
+    if not listeners:
+        return
+    try:
+        snapshot = _copy(dict(data or {}))
+        stamp = _stamp(agent, session_id, user_scope_id, tool_call_id)
+    except Exception:
+        _log.debug("event %s not stamped", event_type, exc_info=True)
+        return
+    _deliver(listeners, str(event_type), snapshot, stamp)

@@ -96,6 +96,8 @@ class Agent:
         self._pending_tools: list = []
         # Structured-event callback registered before the engine exists.
         self._event_cb: Optional[Callable[[dict], None]] = None
+        # Same, for the event listeners (add_event_listener), in the order they were added.
+        self._event_listeners_cb: list = []
         # Same, for the tool authorizer.
         self._authorize_cb: Optional[Callable[[Any], None]] = None
         # Same, for the allowed tool set (None: no set).
@@ -247,6 +249,8 @@ class Agent:
                 agent.init_chat()
             if self._event_cb is not None:
                 agent.set_event_sink(self._event_cb)
+            for listener in self._event_listeners_cb:
+                agent.add_event_listener(listener)
             if self._authorize_cb is not None:
                 agent.set_tool_authorizer(self._authorize_cb)
             if self._compaction_cb is not None:
@@ -306,10 +310,36 @@ class Agent:
         snapshot on API providers). Full schema: docs/OBSERVABILITY.md.
         Shortcut for ``.core.set_event_sink(...)``; safe to call before or
         after the first run. A raising callback is swallowed by the engine.
+        For the stamped stream with the tool cards and the context gauge, and
+        for more than one consumer, use ``add_event_listener``.
         """
         self._event_cb = callback
         if self._agent is not None:
             self._agent.set_event_sink(callback)
+
+    def add_event_listener(self, listener: Callable[[Any], Any]) -> None:
+        """``listener(event)`` hears every event of this agent as a stamped ``vaf.AgentEvent``.
+
+        Everything ``on_event`` delivers plus what only a UI wants (the tool cards, the
+        context gauge), each saying which chat, account, turn and step it belongs to.
+        Safe to call before or after the first run; adding twice changes nothing; TypeError
+        for something that cannot be called or is a coroutine function. The same name as on
+        the engine. Contract: docs/EMBEDDING.md, "Showing what the agent does in your own UI".
+        """
+        from vaf.core.agent_events import check_listener
+
+        check_listener(listener)
+        if listener not in self._event_listeners_cb:
+            self._event_listeners_cb.append(listener)
+        if self._agent is not None:
+            self._agent.add_event_listener(listener)
+
+    def remove_event_listener(self, listener: Callable[[Any], Any]) -> None:
+        """Stop delivering this agent's events to ``listener``; an absent one is ignored."""
+        if listener in self._event_listeners_cb:
+            self._event_listeners_cb.remove(listener)
+        if self._agent is not None:
+            self._agent.remove_event_listener(listener)
 
     def on_compaction(self, callback: Optional[Callable[[dict], Optional[str]]]) -> None:
         """Put something back after the history was compacted (or None to detach).

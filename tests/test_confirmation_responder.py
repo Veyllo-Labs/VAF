@@ -365,8 +365,8 @@ _NOBODY = {
 
 @pytest.mark.parametrize("case", sorted(_NOBODY))
 def test_a_non_interactive_call_opens_no_question(world, browsers, case):
-    """MUTATION: let `wait_for_confirmation` open a question without a session - red for
-    the session-less case when it is registered; delete the `_background` term - red."""
+    """MUTATION: let the store default apply without a chat (drop `sid and`) - red for the
+    session-less case; delete the `_background` term - red for the background case."""
     agent = _agent(**_NOBODY[case])
     out = _call(agent)
     assert out.startswith(REFUSED), out
@@ -376,10 +376,42 @@ def test_a_non_interactive_call_opens_no_question(world, browsers, case):
 
 
 def test_the_store_responder_opens_nothing_without_a_chat(world):
-    """MUTATION: let `wait_for_confirmation` open a question without a session - red."""
-    assert world.store.wait_for_confirmation("danger_probe", "r", session_id=None) == "cancel"
-    assert world.store.wait_for_confirmation("danger_probe", "r", session_id="  ") == "cancel"
+    """MUTATION: let `wait_for_confirmation` open a question without a session - red. The
+    short timeout keeps a mutated build from holding the suite for the default wait."""
+    assert world.store.wait_for_confirmation("danger_probe", "r", session_id=None,
+                                             timeout=1) == "cancel"
+    assert world.store.wait_for_confirmation("danger_probe", "r", session_id="  ",
+                                             timeout=1) == "cancel"
     assert world.heard == [] and world.store._pending.get("") is None
+
+
+def test_a_question_is_heard_asked_before_it_is_heard_answered(world):
+    """A second surface can answer from the stored question (a replay) while the listeners
+    are still being told it was asked; no listener may hear it closed before it was opened,
+    or a dialog would open for a question that is already answered. MUTATION: drop the wait
+    for the question's notice in resolve_gate - red (the answer is heard first)."""
+    from timing import settle
+    order, answerers = [], []
+
+    def slow_ui(notice):
+        if notice.type == "gate_required":
+            answer = threading.Thread(target=world.store.answer_confirmation, daemon=True,
+                                      args=(SESSION, "allow_once"),
+                                      kwargs={"gate_id": notice.gate_id})
+            answer.start()
+            answerers.append(answer)
+            settle(0.3)                    # no answer may be heard while this one is told
+            order.append("asked")
+        else:
+            order.append("answered")
+
+    world.store.add_confirmation_listener(slow_ui)
+    try:
+        world.store.open_gate(SESSION, {"type": "gate_required", "tool": "danger_probe"})
+        answerers[0].join(5)
+    finally:
+        world.store.remove_confirmation_listener(slow_ui)
+    assert order == ["asked", "answered"]
 
 
 # ── AC 10: isolation ───────────────────────────────────────────────────────────────────

@@ -15,6 +15,7 @@ The `vaf.core` module contains the fundamental building blocks of the Veyllo Age
 - **system_prompt.py**: The dynamic prompt router that loads context modules on-demand.
 - **snapshot.py**: Handles the Git-based undo and state tracking system.
 - **trust.py**: Security and permission gating for tool execution.
+- **confirmation_store.py**: The open "allow this tool?" questions, one per chat, answered from any surface through `vaf.answer_confirmation`.
 - **subagent_ipc.py**: Sub-agent IPC and result coordination.
 - **parent_relay.py**: The link from a sub-agent child, `vaf workflow` or the terminal to the VAF server on this machine: its address (`internal_api_base`), a synchronous `post` and the fire-and-forget `relay` that carries the live views, the result wake and a created file's record.
 

@@ -172,6 +172,27 @@ def test_unknown_arguments_are_refused(capsys):
         assert "usage: scripts/wire_contract.py" in capsys.readouterr().err
 
 
+def test_a_fixtures_value_must_be_a_directory(built, tmp_path, monkeypatch, capsys):
+    """`--fixtures` followed by an option is a missing value (MUTATION: take the option as
+    the directory - red, and --write would create ./--check); a directory that does not exist
+    is refused, not read as drift that advises --write (MUTATION: drop the is_dir check -
+    red). A real directory whose name starts with dashes is reachable by its path."""
+    monkeypatch.setattr(wire, "build", lambda root=wire.ROOT: built)
+    monkeypatch.chdir(tmp_path)
+    assert wire.main(["--write", "--fixtures", "--check"]) == 2
+    assert "--fixtures needs a directory" in capsys.readouterr().err
+    assert not (tmp_path / "--check").exists()
+    assert wire.main(["--check", "--fixtures", str(tmp_path / "missing")]) == 2
+    assert "no such directory" in capsys.readouterr().err
+    assert not (tmp_path / "missing").exists()
+    shutil.copytree(FIXTURES, tmp_path / "--check")
+    # pathlib drops the "./" (str(Path(".") / "--check") is "--check"); os.path keeps it.
+    assert wire.main(["--check", "--fixtures", os.path.join(".", "--check")]) == 0
+    # An empty directory that exists is drift, which --write fills.
+    (tmp_path / "empty").mkdir()
+    assert wire.main(["--check", "--fixtures", str(tmp_path / "empty")]) == 1
+
+
 def test_check_mode_exit_codes(built, tmp_path, monkeypatch, capsys):
     """`--check` is 1 on a one-byte drift, `--write` restores the generator's exact bytes, and
     every line printed is ASCII (the hostile run prints through cp1252). MUTATION: let --check
@@ -240,7 +261,13 @@ def test_prose_and_version_do_not_count():
         return {"openapi": "3.1.0", "info": {"title": "T", "version": version,
                                              "description": prose},
                 "paths": {"/a": {"get": {"operationId": "a", "description": prose,
-                                         "responses": {"200": {"description": prose}}}}},
+                                         "responses": {
+                                             "200": {"description": prose, "headers": {
+                                                 "default": {"description": prose}}},
+                                             "default": {"description": prose, "content": {
+                                                 "application/json": {"schema": {
+                                                     "type": "integer", "default": 1,
+                                                     "description": prose}}}}}}}},
                 "components": {"schemas": {"Note": {"description": prose, "properties": {
                     "description": {"type": "string", "description": prose,
                                     "title": "Description"},
@@ -250,7 +277,11 @@ def test_prose_and_version_do_not_count():
     assert wire.render(one) == wire.render(two)
     assert one["info"]["version"] == "snapshot"
     assert "description" not in one["paths"]["/a"]["get"]
-    assert "description" not in one["paths"]["/a"]["get"]["responses"]["200"]
+    assert one["paths"]["/a"]["get"]["responses"]["200"] == {"headers": {"default": {}}}
+    # "default" in a response map is the catch-all RESPONSE, not schema data: its prose goes,
+    # while the schema's own default value inside it stays.
+    assert one["paths"]["/a"]["get"]["responses"]["default"] == {"content": {
+        "application/json": {"schema": {"type": "integer", "default": 1}}}}
     assert "description" not in one["components"]["schemas"]["Note"]
     # A property NAMED description is wire: it stays, minus its own prose.
     assert one["components"]["schemas"]["Note"]["properties"]["description"] == {
@@ -383,17 +414,23 @@ def test_c2s_from_the_handler(tmp_path, case):
     assert "not_this_socket" not in wire.extract_client_to_server(root)
 
 
-@pytest.mark.parametrize("form", ["chain", "foreign_branch", "not_in"])
+@pytest.mark.parametrize("form", ["chain", "foreign_branch", "not_in", "elif_after_branch",
+                                  "else_branch"])
 def test_a_negative_dispatch_is_refused(tmp_path, form):
     """`elif type != "x"` handles every type but x: the extractor cannot list those, so it
     refuses instead of counting x as handled. A negative comparison inside a branch that
     dispatched on the same names (the real handler's `if type != "delete_room"`) is fine.
-    MUTATION: count negative comparisons as handled types again - red."""
+    A branch counts only when its BODY holds the comparison: an `elif` or `else` after the
+    branch that dispatched on x is reached by every type but x. MUTATION: count negative
+    comparisons as handled types again - red; accept any enclosing `if`, its orelse included -
+    the elif_after_branch and else_branch forms go red."""
     root = _tree(tmp_path)
     old = '            if type != "get_b":'
     new = {"chain": '            pass\n        elif type != "ignored_c":',
            "foreign_branch": '            if type != "chat":',
-           "not_in": '            pass\n        elif type not in ("ignored_c", "ignored_d"):'}[form]
+           "not_in": '            pass\n        elif type not in ("ignored_c", "ignored_d"):',
+           "elif_after_branch": '            pass\n        elif type != "get_a":',
+           "else_branch": '            pass\n        else:\n            if type != "get_a":'}[form]
     _edit(root, "vaf/core/web_server.py", old, new)
     with pytest.raises(wire.ExtractorError, match="compares `type` negatively with"):
         wire.extract_client_to_server(root)

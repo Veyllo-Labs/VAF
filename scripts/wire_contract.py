@@ -28,7 +28,10 @@ does not churn it:
   `type == "x"` or `type in (...)` against `type = cmd.get("type")`. A negative comparison
   (`type != "x"`) dispatches nothing new: it is accepted only inside a branch that already
   compared `type` with the same names, and raises anywhere else, because `elif type != "x"`
-  would handle every type but one and the extractor cannot list those;
+  would handle every type but one and the extractor cannot list those. Named boundary: a
+  reversed comparison (`"x" == type`), a `match type:` block and a membership test against a
+  name (`type in ROOM_TYPES`) are not seen; a handler written in such a form is silent until
+  the /ws registry replaces these extractors;
 - server_to_client.handled_by_the_web_ui: the types the three /ws message listeners in web/
   compare `data.type` (or `ev.type`, `msg.type`) with, by `===` or `!==` against a literal.
   Named boundary: a handler written in another form (`switch (data.type)` with `case 'x':`,
@@ -233,7 +236,9 @@ def extract_client_to_server(root: Path = ROOT) -> List[str]:
 
 def _type_comparisons(node):
     """(names compared with == or in, names compared with != or not in) when `node` is a
-    comparison of the name `type`; two empty sets otherwise."""
+    comparison of the name `type`; two empty sets otherwise. Only `type` on the LEFT and
+    string literals (or a tuple, list or set of them) on the right count: `"x" == type`, a
+    `match type:` block and `type in SOME_NAME` are not seen (see the module docstring)."""
     positive: Set[str] = set()
     negative: Set[str] = set()
     if isinstance(node, ast.Compare) and isinstance(node.left, ast.Name) and node.left.id == "type":
@@ -368,9 +373,12 @@ def build_ws_types(root: Path = ROOT) -> Dict[str, Any]:
 # Keywords whose value is data the model or route declares, not an annotation: a key named
 # description inside them is part of the wire and stays.
 _DATA_KEYWORDS = frozenset({"default", "const", "enum", "example", "examples"})
-# Maps whose keys are names (a property, a schema), never keywords: a property NAMED default
-# or description is a schema like any other.
-_NAME_MAPS = frozenset({"properties", "patternProperties", "schemas", "$defs", "definitions"})
+# Maps whose keys are names, never keywords: a property or schema NAMED default or description
+# is a schema like any other, and the keys of a response, header, media-type, callback or link
+# map are status codes ("default" is the catch-all response), header names, media types and
+# link names, whose values are spec objects with prose of their own.
+_NAME_MAPS = frozenset({"properties", "patternProperties", "schemas", "$defs", "definitions",
+                        "responses", "headers", "content", "callbacks", "links"})
 
 
 def normalise_openapi(spec: Dict[str, Any]) -> Dict[str, Any]:
@@ -601,8 +609,13 @@ def main(argv: List[str]) -> int:
             write = True
         elif arg == "--check":
             check = True
-        elif arg == "--fixtures" and args:
+        elif arg == "--fixtures" and args and not args[0].startswith("--"):
+            # A following option is a missing value, not a directory: `--fixtures --check`
+            # would write into ./--check. A directory of that name is still ./--check.
             fixtures = Path(args.pop(0))
+            if not fixtures.is_dir():
+                print(f"--fixtures: no such directory: {fixtures}\n{USAGE}", file=sys.stderr)
+                return 2
         else:
             # A typo (--wirte) must not quietly run a check and look like a success.
             reason = "--fixtures needs a directory" if arg == "--fixtures" else f"unknown argument {arg}"

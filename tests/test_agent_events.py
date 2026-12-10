@@ -336,6 +336,22 @@ def test_a_chat_turn_is_stamped(isolated):
     assert [e.tool_call_id for e in funnel] == ["call-1", "call-1"]
 
 
+def test_a_turn_publishes_its_cards(isolated):
+    """MUTATION: publish only one of the two cards, or drop the masked arguments - red."""
+    heard = []
+    agent = _make_agent()
+    agent.add_event_listener(heard.append)
+    _turn(agent)
+    cards = [e for e in heard if e.type == "tool_update"]
+    assert [c.data["subType"] for c in cards] == ["start", "end"], cards[-1].data
+    assert [list(c.data) for c in cards] == [["subType", "toolId", "name", "data"]] * 2
+    assert all(c.data["toolId"] == "call-1" and c.data["name"] == "list_workflows"
+               for c in cards)
+    assert json.loads(cards[0].data["data"]) == {}
+    assert cards[1].data["data"], "the end card carries the result"
+    assert all(c.session_id == SESSION and c.tool_call_id == "call-1" for c in cards)
+
+
 def test_listeners_hear_the_slot_vocabulary(isolated):
     """The sink's vocabulary reaches a listener with the same fields; the sink hears none of
     the UI types; and the lines stream-json prints for a turn with a tool call are exactly
@@ -353,6 +369,96 @@ def test_listeners_hear_the_slot_vocabulary(isolated):
     assert not [e for e in slot if e["type"] in UI_TYPES]
     for evt in slot:
         assert json.loads(terminal_json(evt)) == evt
+
+
+def test_an_automation_publishes_no_card_but_is_heard_as_background(isolated, monkeypatch):
+    """MUTATION: drop the _background_run gate at either card site - red."""
+    import vaf.core.agent as agent_mod
+    lines = []
+    real_log = agent_mod.append_domain_log
+    monkeypatch.setattr(agent_mod, "append_domain_log",
+                        lambda domain, msg: (lines.append(msg), real_log(domain, msg)))
+    heard = []
+    agent = _make_agent(run_kind="automation")
+    agent._background_run = True
+    agent_events.add_event_listener(heard.append)
+    _turn(agent)
+    assert not [e for e in heard if e.type == "tool_update"]
+    starts = [e for e in heard if e.type == "tool_start"]
+    assert starts and all(e.background and e.run_kind == "automation" for e in starts)
+    silent = [m for m in lines if m.startswith("[SILENT-RUN] tool_update")]
+    assert len(silent) == 2, silent
+
+
+# ── the six sites and the guard ─────────────────────────────────────────────────
+
+AGENT_PY = ROOT / "vaf" / "core" / "agent.py"
+
+
+def _publish_sites(tree):
+    sites = []
+    parents = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[child] = node
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "publish"
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "agent_events"):
+            scope = parents.get(node)
+            while scope is not None and not isinstance(scope, (ast.Try, ast.FunctionDef)):
+                scope = parents.get(scope)
+            sites.append((node.args[1].value, scope))
+    return sites
+
+
+def test_the_six_sites_reach_no_web_module():
+    """Each UI event of the engine goes through the port, and the block around it no longer
+    calls the web interface. MUTATION: put one get_web_interface().emit_tool_update back -
+    red."""
+    tree = ast.parse(AGENT_PY.read_text(encoding="utf-8"))
+    sites = _publish_sites(tree)
+    assert sorted(t for t, _ in sites) == sorted(
+        ["tool_update", "tool_update", "context_status", "context_checkpoint",
+         "real_context_payload", "cross_chat_hints"])
+    for event_type, scope in sites:
+        names = {n.id for n in ast.walk(scope) if isinstance(n, ast.Name)}
+        names |= {n.attr for n in ast.walk(scope) if isinstance(n, ast.Attribute)}
+        assert "get_web_interface" not in names, f"{event_type}: still reaches the web module"
+        assert "emit_tool_update" not in names and "push_update_to_user" not in names
+
+
+_ENGINE_DIRS = ("vaf/core", "vaf/tools", "vaf/memory", "vaf/workflows")
+_WEB_MODULES = {"vaf/core/web_interface.py", "vaf/core/web_server.py"}
+
+
+def _engine_files():
+    files = [ROOT / "vaf" / "framework.py"]
+    for d in _ENGINE_DIRS:
+        files += sorted((ROOT / d).rglob("*.py"))
+    return [f for f in files if f.relative_to(ROOT).as_posix() not in _WEB_MODULES]
+
+
+def test_the_five_types_are_produced_only_through_the_port():
+    """No engine file builds a UI frame by hand or calls the web interface's card emitter:
+    the frame is the web listener's business. MUTATION: add {"type": "context_status"} to
+    any file under vaf/tools - red."""
+    offenders = []
+    for path in _engine_files():
+        rel = path.relative_to(ROOT).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Dict):
+                for key, value in zip(node.keys, node.values):
+                    if (isinstance(key, ast.Constant) and key.value == "type"
+                            and isinstance(value, ast.Constant) and value.value in UI_TYPES):
+                        offenders.append(f"{rel}:{node.lineno} {value.value}")
+            elif isinstance(node, ast.Call):
+                func = node.func
+                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+                if name == "emit_tool_update":
+                    offenders.append(f"{rel}:{node.lineno} emit_tool_update")
+    assert not offenders, offenders
 
 
 def test_publishing_imports_no_web_module():

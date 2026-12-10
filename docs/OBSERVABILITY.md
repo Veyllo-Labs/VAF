@@ -1,21 +1,30 @@
 # Observability: Streaming, Events, and Machine-Readable Output
 
-How to watch what an embedded or scripted VAF agent is doing. VAF exposes two
-independent channels per run, plus an NDJSON CLI mode that combines both for
+How to watch what an embedded or scripted VAF agent is doing. VAF exposes three
+channels per run, plus an NDJSON CLI mode that combines the first two for
 non-Python integrations.
 
 | Channel | Carries | How to attach |
 |---|---|---|
 | Text stream | the model's output as it is generated | `Agent.run(prompt, on_token=...)` or `chat_step(..., stream_callback=...)` |
 | Event sink | structured tool/gate events and the start of every generation round (dicts) | `CoreAgent.set_event_sink(callable)` |
+| Event listeners | the sink's events plus the UI events (tool cards, the context gauge), each a stamped `vaf.AgentEvent`; any number of them, per agent or for the whole process | `vaf.add_event_listener(fn)`, `Agent.add_event_listener(fn)` |
+
+The sink is one slot per agent and the first of that agent's subscribers: it gets
+each event's original dict before any listener, and it never receives a UI event.
+`set_event_sink`/`on_event` and `vaf prompt --output-format stream-json` therefore
+keep exactly the vocabulary of the table below. The listeners and their stamps are
+documented in [EMBEDDING.md](EMBEDDING.md), "Showing what the agent does in your
+own UI".
 
 Audience: developers embedding VAF ([EMBEDDING.md](EMBEDDING.md)) or driving it
 as a subprocess. The Web UI uses its own WebSocket channel (see
-[WEBUI_WEBSOCKET_FLOW.md](web-ui/WEBUI_WEBSOCKET_FLOW.md)); its chat lane
-installs a sink of its own for each turn and takes it off when the turn ends,
-and reads only `round_start` from it, to show each generation round as its own
-bubble. Tool cards and the confirmation dialog reach the browser on the WebSocket
-channel, not through the sink.
+[WEBUI_WEBSOCKET_FLOW.md](web-ui/WEBUI_WEBSOCKET_FLOW.md)). Its tool cards, the
+context gauge, the prompt X-ray and the cross-chat hints come from VAF's web
+interface listening to every agent of the process (`add_event_listener`); its chat
+lane also installs a sink of its own for each turn, takes it off when the turn
+ends, and reads only `round_start` from it, to show each generation round as its
+own bubble. The confirmation dialog has a lane of its own.
 
 ---
 
@@ -59,8 +68,9 @@ Contract (all verified against `vaf/core/agent.py`):
 - A raising sink is swallowed (`try/except`): a broken consumer can never
   break the run.
 - Tool execution, every generation of a turn (`round_start`) and (on API
-  providers) LLM calls emit sink events. There are currently **no** events for
-  context compression (Web UI pushes / log files only).
+  providers) LLM calls emit sink events. Context compression emits none on the
+  sink: the reset of the history (`context_checkpoint`) and the context figures
+  (`context_status`) reach event listeners only.
 
 ### Event types
 

@@ -13,6 +13,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Added
 
+- Applications built on VAF can show what the agent is doing in their own interface:
+  `vaf.add_event_listener` (or `add_event_listener` on one agent) delivers every event of a
+  turn, including the tool cards and the context gauge, each stamped with the chat, the
+  account, the turn and the step it belongs to. VAF's web interface now receives its tool
+  cards and context updates through the same listener; what it shows is unchanged.
 - VAF's server API (the HTTP routes and the WebSocket messages the web interface uses) is
   now recorded in the repository and checked by the tests. From now on every change to it is
   listed here, so an app that talks to VAF's server can see when it changed

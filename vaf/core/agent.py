@@ -8087,18 +8087,11 @@ class Agent:
             "Checkpoint: %d -> %d messages (archived full history)", old_len, len(new_history)
         )
 
-        # Notify WebUI that history was intentionally compressed so it clears its
-        # local cache and doesn't re-inject orphaned old messages on next history_update.
-        try:
-            from vaf.core.web_interface import get_web_interface
-            session_id = getattr(self, "current_session_id", None)
-            get_web_interface()._push_session_update(session_id, {
-                "type": "context_checkpoint",
-                "old_count": old_len,
-                "new_count": len(new_history),
-            })
-        except Exception:
-            pass
+        # Tell a UI the history was intentionally compressed, so it clears its local
+        # cache and does not re-inject orphaned old messages on the next history_update.
+        agent_events.publish(self, "context_checkpoint",
+                             {"old_count": old_len, "new_count": len(new_history)},
+                             session_id=getattr(self, "current_session_id", None))
 
         return f"[checkpoint] Context reset: {old_len} -> {len(new_history)} messages. Plan and working memory preserved."
 
@@ -8148,11 +8141,10 @@ class Agent:
         return True
 
     def _broadcast_context_status(self, *, include_tools: bool = True):
-        """Send precise context debug info to WebUI (X-Ray Vision).
+        """Publish the precise context figures (``context_status``) for a UI's gauge.
 
         ``include_tools=False`` before the turn's tools are routed (``_counted_tool_schemas``)."""
         try:
-            from vaf.core.web_interface import get_web_interface
             session_id = getattr(self, "current_session_id", None)
             
             # 1. Get absolute totals (Precise)
@@ -8239,10 +8231,10 @@ class Agent:
                     user_turn_count = sum(1 for m in self.history if m.get("role") == "user")
             except: pass
 
-            # 5. Broadcast to SPECIFIC SESSION (No Multi-Tab Leak!)
-            if _emit_to_web_ui() and session_id:
-                get_web_interface()._push_session_update(session_id, {
-                    "type": "context_status",
+            # 5. Published for this chat; VAF's web UI sends it only to the tabs subscribed
+            # to that session, so the gauge stays correct per tab.
+            if _emit_to_web_ui():
+                agent_events.publish(self, "context_status", {
                     "stats": {
                         "tokens": tokens,
                         "max_tokens": max_tokens,
@@ -8256,7 +8248,7 @@ class Agent:
                         "compaction_interval": compaction_interval,
                         "compaction_progress": round((user_turn_count % compaction_interval) / compaction_interval * 100)
                     }
-                })
+                }, session_id=session_id)
         except Exception as e:
             append_domain_log("backend", f"broadcast_status_error: {e}")
     
@@ -10390,9 +10382,7 @@ class Agent:
             try:
                 if not _in_room:
                     from vaf.core.cross_chat import relative_age
-                    from vaf.core.web_interface import get_web_interface
-                    get_web_interface().push_update_to_user(scope, {
-                        "type": "cross_chat_hints",
+                    agent_events.publish(self, "cross_chat_hints", {
                         "hints": [
                             {
                                 "session_id": h.session_id,
@@ -10403,7 +10393,7 @@ class Agent:
                             }
                             for h in hints
                         ],
-                    })
+                    }, user_scope_id=scope)
             except Exception:
                 pass
         except Exception as e:
@@ -12170,10 +12160,8 @@ class Agent:
                             if "tools" in payload: del payload["tools"]
                             if "tool_choice" in payload: del payload["tool_choice"]
 
-                        # X-RAY: Send EXACT payload to WebUI for inspection
+                        # X-RAY: publish the EXACT payload for inspection
                         try:
-                            from vaf.core.web_interface import get_web_interface
-                            # json is already imported globally
                             # Extract System Prompt (first system message)
                             sys_prompt = next((m["content"] for m in prepared_messages if m["role"] == "system"), "")
                             # Extract History (everything else)
@@ -12188,18 +12176,18 @@ class Agent:
 
                             # SECURITY (user isolation): this X-ray carries the FULL prepared
                             # prompt (system prompt incl. the "## Memory context" RAG block) and
-                            # the whole message history of the current turn. Route it to the turn
-                            # owner's connections only, fail-closed - never a global broadcast.
+                            # the whole message history of the current turn. Stamped with the
+                            # turn owner's account; VAF's web UI sends it to that account's
+                            # connections only and drops it without one - never a broadcast.
                             _xray_scope = getattr(self, "_current_user_scope_id", None)
-                            if _emit_to_web_ui() and _xray_scope:
-                                get_web_interface().push_update_to_user(_xray_scope, {
-                                    "type": "real_context_payload",
+                            if _emit_to_web_ui():
+                                agent_events.publish(self, "real_context_payload", {
                                     "system": sys_prompt,
                                     "rag_preview": rag_part,
                                     "history": hist_msgs,
                                     # We can't get exact tokens easily here without a tokenizer,
                                     # but we can send the raw text so the frontend can display it perfectly.
-                                })
+                                }, user_scope_id=_xray_scope)
                         except Exception:
                             pass
 
@@ -13344,7 +13332,7 @@ class Agent:
 
                     UI.event("Tool", f"{function_name}", style="highlight")
                     
-                    # Web UI Event: Tool Start
+                    # Tool card: start (the UI event `tool_update`, see agent_events)
                     # NOTE: Do NOT gate on _emit_to_web_ui() here. Its automation half reads the
                     # process-wide VAF_IN_AUTOMATION env var, which a concurrent in-process
                     # automation run sets - that would block tool_update for active WebUI
@@ -13355,16 +13343,17 @@ class Agent:
                     # The per-agent flag is race-free, unlike the process-wide env a concurrent real turn trips.
                     try:
                         if not getattr(self, '_background_run', False):
-                            from vaf.core.web_interface import get_web_interface
                             _tool_session = getattr(self, 'current_session_id', None)
                             if not _tool_session:
                                 from vaf.core.subagent_ipc import get_current_session_id
                                 _tool_session = get_current_session_id()
                             # Credentials masked: the browser caches these arguments.
                             from vaf.core.arg_preview import mask_secret_args as _mask_args
-                            get_web_interface().emit_tool_update('start', function_name, tc['id'], data=json.dumps(
-                                _mask_args(arguments, getattr(self.tools.get(function_name), "secret_args", ()))),
-                                session_id=_tool_session)
+                            agent_events.publish(self, "tool_update", {
+                                "subType": "start", "toolId": tc['id'], "name": function_name,
+                                "data": json.dumps(_mask_args(
+                                    arguments, getattr(self.tools.get(function_name), "secret_args", ()))),
+                            }, session_id=_tool_session, tool_call_id=tc.get('id'))
                         else:
                             # Proof line: a silent background run suppressed this live tool bubble (it would
                             # otherwise have broadcast into the active web user's chat). Background runs only.
@@ -13440,11 +13429,10 @@ class Agent:
                         # API Spam Prevention: Wait 2s on error
                         time.sleep(2)
                         
-                    # Web UI Event: Tool End
+                    # Tool card: end or error
                     # NOTE: Do NOT gate on _emit_to_web_ui() — same race condition as Tool Start.
                     _tool_end_emitted = False
                     try:
-                        from vaf.core.web_interface import get_web_interface
                         r_str = str(result) if result else ""
                         # Same 50-char status convention: only the prefix is the status.
                         # Single source of truth for "is this a failed tool
@@ -13467,7 +13455,13 @@ class Agent:
                         from vaf.core.tool_dispatch import abort_kind as _abort_kind
                         _aborted = _abort_kind(r_str)
                         if not getattr(self, '_background_run', False):
-                            get_web_interface().emit_tool_update('error' if is_err else 'end', function_name, tc['id'], data=_r_ui, session_id=_tool_session, aborted=_aborted)
+                            _card = {"subType": 'error' if is_err else 'end', "toolId": tc['id'],
+                                     "name": function_name, "data": _r_ui}
+                            if _aborted:
+                                _card["aborted"] = _aborted
+                            agent_events.publish(self, "tool_update", _card,
+                                                 session_id=_tool_session,
+                                                 tool_call_id=tc.get('id'))
                         else:
                             # append_domain_log is module-level imported — no local re-import (see the note
                             # on the 'start' branch above; a local import makes the name function-local and
@@ -13482,7 +13476,7 @@ class Agent:
                         if is_err and "Error executing tool" not in r_str:
                             time.sleep(2)
                     except Exception as _emit_err:
-                        UI.event("Debug", f"emit_tool_update failed: {_emit_err}", style="dim")
+                        UI.event("Debug", f"tool card end failed: {_emit_err}", style="dim")
                     if not _tool_end_emitted and result:
                         _fb = str(result)[:50].lower().strip()
                         if _fb.startswith("❌") or _fb.startswith("error") or _fb.startswith("failed"):

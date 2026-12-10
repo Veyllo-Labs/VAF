@@ -75,6 +75,7 @@ stay stable while the engine underneath evolves.
 | `vaf.CoreAgent` | re-export of `vaf.core.agent.Agent` | Advanced/full engine access |
 | `BaseTool` | [vaf/tools/base.py](../vaf/tools/base.py) | The tool contract; `parameters` is validated and weak-model shape mistakes are repaired at dispatch (see [agents/TOOL_INPUT_REPAIR.md](agents/TOOL_INPUT_REPAIR.md)) |
 | `vaf.tools` entry points | discovered in `_load_tools` | Ship tools as pip packages |
+| `vaf.add_event_listener` | [vaf/core/agent_events.py](../vaf/core/agent_events.py) | Showing a turn in your own UI: every event of an agent, stamped with its chat, account, turn and step |
 | config dict / schema | [vaf/core/config.py](../vaf/core/config.py) | Provider, model, keys, n_ctx |
 | `VAF_NONINTERACTIVE` + trust | [vaf/core/trust.py](../vaf/core/trust.py) | Headless-safe tool gating |
 
@@ -114,7 +115,7 @@ This is the contract. Treat it as a stable API.
 
 **Stable (safe to build on; changes are versioned and announced):**
 
-- `from vaf import Agent` - `Agent(config=...)`, `.run(prompt, on_token=...)`, `.run_async(...)`, `.complete(prompt, ...)`, `.add_tool(tool)`, `.on_event(cb)`, `.save_session()`, `.last_turn`, `.core`
+- `from vaf import Agent` - `Agent(config=...)`, `.run(prompt, on_token=...)`, `.run_async(...)`, `.complete(prompt, ...)`, `.add_tool(tool)`, `.on_event(cb)`, `.add_event_listener(fn)`, `.save_session()`, `.last_turn`, `.core`
 - `vaf.CoreAgent`
 - `BaseTool` and its declared attributes (`name`, `description`, `parameters`,
   `permission_level`, `side_effect_class`, `admin_only`, `channel_restrictions`,
@@ -127,6 +128,11 @@ This is the contract. Treat it as a stable API.
   out of what a model reads from a transcript kept from the stream or from the return value
   (whose leading `ASYNC_ACK`/`SYSTEM_LOG_ONLY` status comes off); `vaf.is_error_reply` asks the same of a
   text (contract in [EMBEDDING.md](EMBEDDING.md))
+- `vaf.add_event_listener`, `vaf.remove_event_listener` and `vaf.AgentEvent`, plus
+  `add_event_listener`/`remove_event_listener` on both `Agent` and `CoreAgent` - what an
+  agent does as stamped events for a UI of one's own: the sink's events and the UI events
+  (tool cards, the context gauge), each naming its chat, account, turn and step; VAF's web
+  interface is one such listener (contract in [EMBEDDING.md](EMBEDDING.md))
 - `vaf.user_jail` - turning a declared identity into a file boundary, and
   `vaf.jail_allows` - asking that same boundary from outside a tool run, for a
   route that serves or stores a file on an account's behalf
@@ -174,7 +180,7 @@ The authoritative list is `vaf.__all__` plus that page; this one is a summary.
 - everything else under `vaf.core.*` (including `chat_step` internals,
   `_clean_reasoning`, context/compaction internals, sub-agent IPC, web server).
   Every name `vaf.__all__` re-exports from `vaf.core` (for example `CoreAgent`,
-  `ToolCaller`, `VoiceTurnEngine`, `read_workbook`, `contained_path`, `Room`,
+  `ToolCaller`, `VoiceTurnEngine`, `read_workbook`, `contained_path`, `Room`, `AgentEvent`,
   `describe_error`, `terminal_text`) is a deliberate exception - import it from `vaf`,
   not from `vaf.core`. VAF's own product layer (the web server, `vaf/api`, `vaf/cli`,
   `vaf/main.py`, the tray and the examples) follows this rule;
@@ -226,7 +232,12 @@ change would alter the public boundary above, it is an API decision, not just a
 refactor. The deeper hardening of the engine seams (decoupling product concerns
 from the core, registries for providers/sub-agents, multi-agent isolation) is
 deliberately deferred until real consumers show which seam needs it, so that
-risky surgery on the engine is driven by need, not speculation.
+risky surgery on the engine is driven by need, not speculation. The event seam is
+the first one built that way: four hand-wired consumers of a turn's output (the web
+interface, the Veyllo App link, the terminal app and the stream-json lane) and one
+sink slot per agent measured the need, and `vaf/core/agent_events.py` now carries the
+tool cards and the context updates to VAF's web interface as a listener, so the engine
+no longer calls the web interface for them.
 
 ---
 

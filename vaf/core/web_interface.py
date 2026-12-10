@@ -25,7 +25,7 @@ from fastapi import WebSocket
 from vaf.core.platform import Platform
 from vaf.core.log_helper import append_domain_log
 from vaf.core.outage import OutageMemory
-from vaf import own_links_as_labels
+from vaf import add_event_listener, own_links_as_labels
 from pathlib import Path
 
 import queue
@@ -1575,3 +1575,46 @@ def notify_document_created(session_id: Optional[str], file_path, title: Optiona
             requests.post(f"http://127.0.0.1:{port}/api/workflow/update", json=payload, timeout=1)
         except Exception:
             pass
+
+
+# What the browser shows of an agent's work arrives as the agent's events, not as calls from
+# the engine: this listener hears every agent of the process (`vaf.add_event_listener`) and
+# turns the UI events into the frames this manager always sent, with the same arguments, so
+# every frame is byte for byte what it was. The type and field names are the wire's own
+# (vaf/core/agent_events.py), so the mapping adds routing and nothing else. Registered once,
+# at import: exactly the processes that import this module are the ones that delivered tool
+# cards before. A module function rather than a method, so the singleton is looked up per
+# event and a test that replaces `get_web_interface` is honoured.
+_AGENT_EVENT_FRAMES = frozenset({"tool_update", "context_status", "context_checkpoint",
+                                 "real_context_payload", "cross_chat_hints"})
+
+
+def _deliver_agent_event(event) -> None:
+    """One agent event as the frame the browser expects; every other type is not this
+    listener's (the confirmation dialog has its own lane). Never raises."""
+    event_type = getattr(event, "type", None)
+    if event_type not in _AGENT_EVENT_FRAMES:
+        return
+    try:
+        data = event.data
+        web = get_web_interface()
+        if event_type == "tool_update":
+            # No session falls to the room or global lane, as the engine's own call did.
+            web.emit_tool_update(data["subType"], data["name"], data["toolId"],
+                                 data=data.get("data"), session_id=event.session_id,
+                                 aborted=data.get("aborted"))
+        elif event_type == "context_status":
+            # The gauge belongs to one chat: without one there is no tab to show it in.
+            if event.session_id:
+                web._push_session_update(event.session_id, {"type": event_type, **data})
+        elif event_type == "context_checkpoint":
+            web._push_session_update(event.session_id, {"type": event_type, **data})
+        elif event.user_scope_id:
+            # The prompt X-ray and another chat's text: to the owner's connections only,
+            # and nowhere without an account - never a broadcast.
+            web.push_update_to_user(event.user_scope_id, {"type": event_type, **data})
+    except Exception as exc:
+        append_domain_log("webui", f"agent event {event_type} not delivered: {exc}")
+
+
+add_event_listener(_deliver_agent_event)

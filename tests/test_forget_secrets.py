@@ -145,6 +145,25 @@ def test_the_argument_never_reaches_a_log_or_the_event_stream(agent, monkeypatch
     assert not [s for s in seen if VALUE in s], [s for s in seen if VALUE in s]
 
 
+def test_the_argument_never_reaches_a_listener(agent, monkeypatch):
+    """Every event the tool call produces, on both listener scopes (the start card's masked
+    arguments, `tool_start`'s preview, the end card and `tool_end` with the result), is free
+    of the value. The turn's other events carry what the person wrote before any tool said
+    it is secret, as the chat itself does until the store forgets it. MUTATION: publish the
+    unmasked arguments on the start card - red."""
+    from vaf.core import agent_events
+    monkeypatch.setattr(agent_events, "_listeners", ())
+    heard = []
+    agent.add_event_listener(lambda e: heard.append((e.type, _blob(e.data))))
+    agent_events.add_event_listener(lambda e: heard.append((e.type, _blob(e.data))))
+    _turn(agent, _Model())
+    of_the_call = [(t, blob) for t, blob in heard if t in ("tool_start", "tool_end",
+                                                             "tool_update")]
+    assert sorted({t for t, _ in of_the_call}) == ["tool_end", "tool_start", "tool_update"]
+    assert len(of_the_call) == 8, "two cards and the funnel pair, heard on both scopes"
+    assert not [t for t, blob in of_the_call if VALUE in blob]
+
+
 # ── the saved chat ──────────────────────────────────────────────────────────────
 
 def test_the_saved_chat_never_carries_it(agent, tmp_path):

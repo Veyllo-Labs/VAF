@@ -201,12 +201,20 @@ def test_an_empty_result_still_pushes_so_the_panel_clears(monkeypatch, _no_emit)
 
 
 def test_the_emit_is_user_scoped_in_the_source():
-    """Mutation guard: a global push_update here is the leak class of the RAG panel."""
-    body = re.search(r'"type": "cross_chat_hints"', AGENT_SRC)
-    assert body, "the cross-chat push moved - re-point this guard"
+    """Mutation guard: a global push_update here is the leak class of the RAG panel. The hints
+    are published stamped with the owner's scope, and the web listener sends them to that
+    account only (tests/test_agent_events_web_sink.py)."""
+    import ast
+    calls = [node for node in ast.walk(ast.parse(AGENT_SRC))
+             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+             and node.func.attr == "publish" and len(node.args) >= 2
+             and isinstance(node.args[1], ast.Constant) and node.args[1].value == "cross_chat_hints"]
+    assert len(calls) == 1, "the cross-chat push moved - re-point this guard"
+    scope = {k.arg: k.value for k in calls[0].keywords}.get("user_scope_id")
+    assert isinstance(scope, ast.Name) and scope.id == "scope"
+    body = re.search(r'agent_events\.publish\(self, "cross_chat_hints"', AGENT_SRC)
     window = AGENT_SRC[max(0, body.start() - 600):body.start()]
-    assert "push_update_to_user(scope" in window
-    assert "get_web_interface().push_update(" not in window
+    assert "push_update(" not in window
 
 
 # ── the wiring itself ───────────────────────────────────────────────────────────

@@ -8,7 +8,7 @@ control. Design map of the turn loop: [AGENT_LOOP.md](agents/AGENT_LOOP.md).
 
 Stability: `CoreAgent` is part of the declared stable surface at the level
 documented HERE (constructor, lifecycle, `chat_step`, `complete`, `execute_tool`,
-`set_tool_authorizer`, `set_allowed_tools`, `set_event_sink`, `set_compaction_hook`, `last_turn`, the accessors below). Underscore-prefixed attributes are
+`set_tool_authorizer`, `set_allowed_tools`, `set_event_sink`, `add_event_listener`, `remove_event_listener`, `set_compaction_hook`, `last_turn`, the accessors below). Underscore-prefixed attributes are
 internal; the ones listed at the end are known extension points that may
 change with a changelog note.
 
@@ -349,7 +349,16 @@ still runs a hidden tool, but never one outside the allowed set.
 
 - `set_event_sink(callable)` - structured `round_start` (one per generation of a turn,
   before its first chunk) and `tool_start`/`tool_end`/`gate_required`/`gate_decision`
-  events; full schema in [OBSERVABILITY.md](OBSERVABILITY.md).
+  events; full schema in [OBSERVABILITY.md](OBSERVABILITY.md). One slot, plain dicts: the
+  first of the agent's subscribers, called before its listeners, and it never receives
+  the UI events below.
+- `add_event_listener(listener)` / `remove_event_listener(listener)` - every event of this
+  agent as a stamped `vaf.AgentEvent` (chat, account, turn, step, room, run kind): the
+  sink's vocabulary plus the UI events `tool_update`, `context_status`,
+  `context_checkpoint`, `real_context_payload` and `cross_chat_hints`. Synchronous on the
+  publishing thread, after the sink, in the order added; a copy per listener; a raising
+  listener is skipped. `vaf.add_event_listener` hears every agent of the process. Contract
+  in [EMBEDDING.md](EMBEDDING.md), "Showing what the agent does in your own UI".
 - `get_token_usage(*, include_tools=True) -> (used, max)` - provider-appropriate context usage;
   `include_tools=False` leaves the tool schemas out (the agent's own counts before a turn's
   tools are routed use it).

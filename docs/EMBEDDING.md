@@ -109,8 +109,9 @@ One turn can be several generations: an answer, a tool call, another answer, or 
 reply a guard sent back for a second try. `on_token` gets them as one stream. To
 show each generation in its own place (a chat UI that puts text written before a
 tool call above that call, and a second round's reasoning in a block of its own),
-watch for `round_start` with `agent.on_event(...)`: it arrives before each round's
-first token and carries the round's number. After the turn, `agent.last_turn.rounds`
+watch for `round_start` with `agent.on_event(...)` (or a listener, see "Showing what
+the agent does in your own UI"): it arrives before each round's first token and carries
+the round's number. After the turn, `agent.last_turn.rounds`
 lists the rounds as `vaf.TurnRound(round, tool_call_ids, answer)`: which tool calls
 each made and which rounds were answers. See "Generation rounds" in
 [OBSERVABILITY.md](OBSERVABILITY.md).
@@ -2868,6 +2869,96 @@ Four limits worth knowing before you rely on it:
 
 ---
 
+## Showing what the agent does in your own UI: `add_event_listener`
+
+A chat UI shows more than the text: a card per tool call that turns green or red, a
+gauge of how full the context is. VAF's own web interface gets all of it from one
+primitive, and so does yours:
+
+```python
+import vaf
+
+def on_event(event: vaf.AgentEvent) -> None:
+    if event.type == "tool_update":
+        card = event.data                      # subType, toolId, name, data (, aborted)
+        my_ui.show_card(event.session_id, card["toolId"], card["name"], card["subType"])
+    elif event.type == "context_status":
+        my_ui.show_gauge(event.session_id, event.data["stats"]["percent"])
+
+agent = vaf.Agent(config={"provider": "deepseek"}, user_scope=customer_id)
+agent.add_event_listener(on_event)             # this agent only
+# or: vaf.add_event_listener(on_event)         # every agent in this process
+agent.run("Read the report and summarise it.")
+```
+
+**Two scopes.** `agent.add_event_listener(fn)` (on `vaf.Agent` and on `vaf.CoreAgent`,
+the same name and the one parameter `listener`) hears that agent; on the facade it can
+be called before the first run and is replayed when the engine is built.
+`vaf.add_event_listener(fn)` hears every agent of the process, the ones VAF builds for
+you included. `remove_event_listener` on either takes it away; removing one that was
+never added does nothing, adding one twice delivers once. Something that cannot be
+called, or an `async def` function, raises `TypeError`: a coroutine nobody awaits would
+lose the event.
+
+**The event.** A frozen `vaf.AgentEvent(type, data, session_id, user_scope_id, turn_id,
+tool_call_id, room_id, run_kind, background)`. `type` and `data` are the event (`data`
+without `type`, a copy of your own). The rest is the stamp, read from the agent that
+produced the event and the thread that published it: the chat, the account, the
+exchange (`vaf.core.subagent_ipc.set_current_turn_id`, see "Observability" below) and
+the tool call; the room while the agent runs a room turn; what the agent was built for
+(`"chat"`, `"thinking"`, `"automation"` or None); and `background`, True for a run
+nobody is watching (a scheduled automation, a thinking pass). Any of them is None where
+nothing declared it.
+
+**What arrives.** Everything the event sink carries (`round_start`, `tool_start`,
+`tool_end`, `gate_required`, `gate_decision`, `gate_bypassed`, `llm_start`, `llm_end`,
+with the fields of [OBSERVABILITY.md](OBSERVABILITY.md)), and five events only a UI
+wants, which the sink never receives:
+
+| type | `data` | when |
+|---|---|---|
+| `tool_update` | `subType` (`start` \| `end` \| `error`), `toolId`, `name`, `data`, and `aborted` (`stopped` \| `timeout`) only on an abandoned end | a card per tool call of a turn. On `start`, `data` is the arguments as a JSON string with every credential masked as `[redacted]`; on `end`/`error` it is the result, cut at 800 characters. Not published for the agent of a scheduled VAF automation, which has no chat to show it in: its `tool_start`/`tool_end` still arrive, stamped `background=True` |
+| `context_status` | `stats`: `tokens`, `max_tokens`, `percent`, `message_count`, `rag_preview`, `system_tokens`, `history_tokens`, `tools_tokens`, `user_turn_count`, `compaction_interval`, `compaction_progress` | the context figures: when a turn starts, after a compaction or a reduction, and after a session was loaded; `rag_preview` is the system prompt. Neither this nor `real_context_payload` is published during a thinking pass or while an automation runs in the same process |
+| `context_checkpoint` | `old_count`, `new_count` | the history was reset to a checkpoint; a UI that caches the transcript drops its copy |
+| `real_context_payload` | `system`, `rag_preview`, `history` | the exact prompt of each call on the local server lane: the full system prompt and the history |
+| `cross_chat_hints` | `hints`: a list of `session_id`, `session_name`, `age`, `score`, `text` | what the person's OTHER chats say about this turn; an empty list clears the panel. Not during a room turn |
+
+The type and field names are the web socket's own: VAF's web interface adds routing
+(`sessionId`, `roomId`, and on `tool_update` a `timestamp` and a `turnId`) and nothing
+else, so the frame your browser would get is these fields under this type.
+
+**Route by the stamp, never to everyone.** A process listener hears every account's
+agents. Send an event to the people of its `session_id` (the gauge, the cards) or its
+`user_scope_id` (the X-ray and the hints carry the whole prompt and another chat's
+text), and drop one that has neither: it belongs to no person. A listener on one agent
+that serves several chats routes by `session_id` too. VAF's web interface does exactly
+that.
+
+**Order, threads, errors.** Delivery is synchronous on the thread that published (the
+turn's thread, or the backend's worker for `llm_*`): the sink first with the original
+dict, then the agent's listeners, then the process's, each in the order added. Every
+listener gets its own deep copy, so editing your event changes nothing another listener
+sees. A listener that raises is logged at DEBUG on `vaf.core.agent_events` and skipped;
+the next one and the turn go on. Do not block in a listener and do not run a turn from
+it; an asyncio UI hands the event to its loop:
+
+```python
+loop = asyncio.get_running_loop()
+vaf.add_event_listener(lambda e: loop.call_soon_threadsafe(queue.put_nowait, e))
+```
+
+**The sink and the listeners.** `set_event_sink` / `on_event` stay the single slot with
+plain dicts and the documented vocabulary, which is what `vaf prompt --output-format
+stream-json` prints. The slot cannot displace a listener and a listener cannot displace
+it. Use a listener when you need the stamps, the UI events or more than one consumer.
+
+**What does not arrive yet.** The streamed text (use `on_token`), the files a turn
+creates, the live views of sub-agents and the start and end of a turn still travel on
+VAF's own web interface (`vaf.core.web_interface`), which is not part of the facade; they
+move onto this stream one kind at a time.
+
+---
+
 ## Which tools this agent may use: `set_allowed_tools`
 
 The account allowlist below answers from WHO is calling, and so does every gate
@@ -3526,7 +3617,8 @@ Each entry point must resolve to a `BaseTool` subclass. After
 Three companion pages cover the operational side of embedding:
 
 - [OBSERVABILITY.md](OBSERVABILITY.md) - streaming vs structured events:
-  `on_token` caveats, `CoreAgent.set_event_sink()` and its event schema, and
+  `on_token` caveats, `CoreAgent.set_event_sink()` and its event schema (the event
+  listeners have their own section above), and
   the `vaf prompt --output-format stream-json` NDJSON interface for
   integrating VAF as a subprocess from any language.
 - [DEBUGGING.md](DEBUGGING.md) - where an embedded agent writes log files,
@@ -3712,7 +3804,7 @@ the details.
 
 Stable public surface (safe to build on):
 
-- `from vaf import Agent` - the façade: `Agent(config=..., system_prompt=..., user_scope=..., session=...)`, `.run(prompt, on_token=...)`, `.run_async(...)`, `.complete(prompt, ...)`, `.add_tool(tool)`, `.set_tool_authorizer(fn)`, `.set_allowed_tools(names)`, `.on_event(cb)`, `.on_compaction(cb)`, `.save_session()`, `.last_turn`, `.core`.
+- `from vaf import Agent` - the façade: `Agent(config=..., system_prompt=..., user_scope=..., session=...)`, `.run(prompt, on_token=...)`, `.run_async(...)`, `.complete(prompt, ...)`, `.add_tool(tool)`, `.set_tool_authorizer(fn)`, `.set_allowed_tools(names)`, `.on_event(cb)`, `.add_event_listener(fn)`, `.remove_event_listener(fn)`, `.on_compaction(cb)`, `.save_session()`, `.last_turn`, `.core`.
 - `vaf.markers` - the special-return-value constants.
 - `vaf.CoreAgent` - the engine, for advanced embedding.
 - `CoreAgent.chat_step(user_input, ..., memory_context=...)` - the documented turn
@@ -3883,6 +3975,15 @@ Stable public surface (safe to build on):
   path simulated, a process swapping the link in a tight loop got about one write in six
   through (3370 of 20000), so on a Windows host do not hand an untrusted writer a folder whose
   safety rests on `expect_folder` alone.
+- `vaf.add_event_listener(fn)` / `vaf.remove_event_listener(fn)` / `vaf.AgentEvent`, and
+  `add_event_listener(listener)` / `remove_event_listener(listener)` on `Agent` and
+  `CoreAgent` - the stamped event stream. The promise: the nine fields of `AgentEvent` in
+  their order, the delivery order (sink, the agent's listeners, the process's, each in the
+  order added), a copy per listener, a raising listener skipped, `TypeError` for what
+  cannot be called synchronously, the sink never receiving the five UI types, and those
+  types' names and fields as tabled in "Showing what the agent does in your own UI". The
+  sink vocabulary's fields are OBSERVABILITY.md's. When an event is published within a
+  turn may move.
 - `vaf.revoke_account(scope)` / `vaf.restore_account(scope)` /
   `vaf.stop_account_work(scope)` / `vaf.stop_session(session_id, *,
   include_subagents=True)` / `vaf.add_revocation_listener(fn)` /
@@ -4157,6 +4258,7 @@ Both are engine-internal by design: VAF exposes no session enumeration on the
 façade, and no embedder has asked for one. If you need it, say so - the export is
 one lazy branch away, and it is not being added on speculation.
 `vaf.ToolCaller`, `vaf.ToolCallOutcome`, `vaf.advise_tools`, `vaf.ToolRequest`, `vaf.set_account_allowlist_resolver`,
+`vaf.AgentEvent`, `vaf.add_event_listener`, `vaf.remove_event_listener`,
 `vaf.extract_pdf_markdown`, `vaf.read_workbook`, `vaf.workbook_text`, `vaf.WorkbookModel`, `vaf.open_workbook`,
 `vaf.OfficeFileUnreadable`, `vaf.WorkbookStream`, `vaf.ReaderUnavailable`, `vaf.install_thread_excepthook`, `vaf.is_error_reply`,
 `vaf.strip_think_blocks`, `vaf.terminal_text`, `vaf.own_links_as_labels`, `vaf.TurnStatus`, `vaf.TurnRound`,

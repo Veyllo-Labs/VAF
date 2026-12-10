@@ -40,11 +40,24 @@ def test_rag_results_push_is_user_scoped_not_global():
     assert "if web_sources and user_scope_id:" in RAG_PY
 
 
+def _publish_calls(src: str, event_type: str) -> list:
+    """Every ``agent_events.publish(self, "<event_type>", ...)`` call in ``src``."""
+    import ast
+    return [node for node in ast.walk(ast.parse(src))
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "publish" and len(node.args) >= 2
+            and isinstance(node.args[1], ast.Constant) and node.args[1].value == event_type]
+
+
 def test_real_context_payload_push_is_user_scoped_not_global():
-    # the X-ray (full prompt incl. memory context + history) must not be a global broadcast
-    assert '"type": "real_context_payload"' in AGENT_PY
-    assert _push_call_before(AGENT_PY, '"type": "real_context_payload"') == "push_update_to_user"
-    assert "_current_user_scope_id" in AGENT_PY
+    # the X-ray (full prompt incl. memory context + history) must not be a global broadcast:
+    # the engine stamps it with the turn owner's account, and the web listener sends it to
+    # that account only and drops it without one (tests/test_agent_events_web_sink.py).
+    calls = _publish_calls(AGENT_PY, "real_context_payload")
+    assert len(calls) == 1, "the X-ray publish moved - re-point this guard"
+    scope = {k.arg: k.value for k in calls[0].keywords}.get("user_scope_id")
+    assert scope is not None and getattr(scope, "id", None) == "_xray_scope"
+    assert '_xray_scope = getattr(self, "_current_user_scope_id", None)' in AGENT_PY
 
 
 def test_memory_learning_push_is_session_scoped_not_global():

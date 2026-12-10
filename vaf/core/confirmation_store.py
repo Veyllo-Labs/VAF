@@ -26,6 +26,10 @@ The rules, each one a defect it closes:
 - **A waiter holds its own question.** It waits on the question object it opened and never
   looks the chat up again, so a later question in the same chat can neither take its answer
   nor hand it a second one.
+- **No question outlives its waiter.** However the wait ends (an answer, the deadline, a
+  listener raising through the announcement, any error), a question left unanswered is
+  answered "cancel" and the chat freed; a wait that is not a finite number of seconds opens
+  nothing. Otherwise the second-question rule would refuse every later question of that chat.
 - **Opened before anyone is told.** The question is stored BEFORE the listeners hear of it, so
   an answer faster than the agent's wait is kept, never lost.
 - **First answer wins.** A click that races the deadline or a Stop is the answer; at most one
@@ -54,6 +58,7 @@ API package); the session-stop and revocation predicates are imported lazily.
 from __future__ import annotations
 
 import copy
+import math
 import threading
 import time
 import uuid
@@ -196,20 +201,43 @@ def _answer(session_id: str, gate: Dict, decision: str) -> bool:
     return True
 
 
+def _close(session_id: str, gate: Dict) -> None:
+    """The waiter is gone: a question it leaves unanswered is answered "cancel" (so every
+    dialog closes) and the chat is freed for its next question. Never leaves a question
+    open that nobody waits on: the second-question rule would refuse every later question
+    of that chat until somebody clicked a dialog nobody reads."""
+    try:
+        _answer(session_id, gate, "cancel")
+    finally:
+        with _lock:
+            if _pending.get(session_id) is gate:
+                _pending.pop(session_id, None)
+
+
+def _wait_seconds(timeout) -> Optional[float]:
+    """The wait as finite seconds, at least one; None for a value that is not one."""
+    try:
+        seconds = float(timeout)
+    except (TypeError, ValueError):
+        return None
+    return max(1.0, seconds) if math.isfinite(seconds) else None
+
+
 def _wait(session_id: str, gate: Dict, should_cancel, timeout: float) -> str:
-    deadline = time.monotonic() + max(1.0, float(timeout))
-    while not gate["event"].wait(timeout=0.5):
-        try:
-            cancel = bool(should_cancel()) if should_cancel is not None else False
-        except Exception:
-            cancel = False
-        if cancel or time.monotonic() >= deadline:
-            # Whoever answered first wins: a click that raced the cancel is the answer.
-            _answer(session_id, gate, "cancel")
-            break
-    with _lock:
-        if _pending.get(session_id) is gate:
-            _pending.pop(session_id, None)
+    """Wait on THIS question; whatever ends the wait, the question is closed (`_close`)."""
+    try:
+        deadline = time.monotonic() + max(1.0, float(timeout))
+        while not gate["event"].wait(timeout=0.5):
+            try:
+                cancel = bool(should_cancel()) if should_cancel is not None else False
+            except Exception:
+                cancel = False
+            if cancel or time.monotonic() >= deadline:
+                # Whoever answered first wins: a click that raced the cancel is the answer.
+                _answer(session_id, gate, "cancel")
+                break
+    finally:
+        _close(session_id, gate)
     return gate["decision"][0] or "cancel"
 
 
@@ -294,11 +322,12 @@ def wait_for_confirmation(tool_name: str, reason: str, *, gate_id: Optional[str]
     questions on this store; ``functools.partial(vaf.wait_for_confirmation, timeout=60)``
     shortens the wait. Without a ``session_id`` there is no chat to route the question to,
     so it answers "cancel" at once and opens nothing; so does a chat that already has an
-    unanswered question. Stop (``vaf.stop_session``) and a revoked account end the wait with
+    unanswered question, and a ``timeout`` that is not a finite number. Stop (``vaf.stop_session``) and a revoked account end the wait with
     "cancel", and so does the deadline (``timeout`` seconds, at least one). Never raises: an
     error is a "cancel"."""
     sid = str(session_id or "").strip()
-    if not sid:
+    wait_s = _wait_seconds(timeout)
+    if not sid or wait_s is None:
         return "cancel"
     try:
         from vaf.core.revocation import is_revoked
@@ -312,9 +341,15 @@ def wait_for_confirmation(tool_name: str, reason: str, *, gate_id: Optional[str]
             payload = {"type": "gate_required", "gate_id": gid, "tool": tool_name,
                        "reason": reason}
         stopped = session_stop_check(sid)
-        gate = _open_question(sid, payload, user_scope_id)
-        if gate is None:
+        gate = _new_gate(sid, payload, user_scope_id, announced=False)
+        if not _claim(sid, gate):
             return "cancel"
-        return _wait(sid, gate, lambda: stopped() or is_revoked(user_scope_id), timeout)
+        # From the claim on, every exit closes the question: a listener that raises (even a
+        # BaseException, which passes through) or a failing wait must not leave it open.
+        try:
+            _announce(sid, gate)
+            return _wait(sid, gate, lambda: stopped() or is_revoked(user_scope_id), wait_s)
+        finally:
+            _close(sid, gate)
     except Exception:
         return "cancel"

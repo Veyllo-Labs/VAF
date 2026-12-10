@@ -528,6 +528,55 @@ def test_a_question_keeps_its_own_answer_when_another_opens(world):
     assert got == {"first": "cancel", "second": "allow_once"}
 
 
+def _next_question_is_asked(world):
+    """The chat is free: a new question opens, is heard and is answered normally."""
+    tab = _answer_when_open(world.store, SESSION, decision="allow_once")
+    answer = world.store.wait_for_confirmation("danger_probe", "r", session_id=SESSION,
+                                               timeout=5)
+    tab.join(5)
+    return answer
+
+
+@pytest.mark.parametrize("bad", [None, "soon", float("nan")])
+def test_a_wait_that_is_not_a_number_opens_nothing(world, bad):
+    """`functools.partial(vaf.wait_for_confirmation, timeout=None)` failed AFTER the question
+    was opened and announced: the caller got "cancel", the question stayed open, and the
+    one-question rule refused every later question of that chat. MUTATION: drop the check
+    before opening - red (a question is opened and heard); drop the close on the way out as
+    well - red (the question stays open and the next one is refused)."""
+    assert world.store.wait_for_confirmation("danger_probe", "r", session_id=SESSION,
+                                             timeout=bad) == "cancel"
+    assert world.heard == []
+    assert world.store.pending_confirmation(SESSION) is None
+    assert _next_question_is_asked(world) == "allow_once"
+
+
+class _Interrupted(BaseException):
+    """What a listener may raise that the store does not swallow (KeyboardInterrupt-like)."""
+
+
+def test_a_listener_that_raises_through_leaves_no_question_open(world):
+    """A BaseException from a listener passes through (the store swallows only Exception),
+    and used to leave the question open with nobody waiting on it. Every exit after the
+    claim closes it: the listeners hear it answered "cancel" and the chat takes its next
+    question. MUTATION: drop the try/finally around the announcement and the wait - red."""
+    def interrupt(notice):
+        if notice.type == "gate_required":
+            raise _Interrupted()
+
+    world.store.add_confirmation_listener(interrupt)
+    try:
+        with pytest.raises(_Interrupted):
+            world.store.wait_for_confirmation("danger_probe", "r", gate_id="g-broken",
+                                              session_id=SESSION, timeout=5)
+    finally:
+        world.store.remove_confirmation_listener(interrupt)
+    assert world.store.pending_confirmation(SESSION) is None
+    assert [(n.type, n.gate_id, n.payload.get("decision")) for n in world.heard] == [
+        ("gate_required", "g-broken", None), ("gate_decision", "g-broken", "cancel")]
+    assert _next_question_is_asked(world) == "allow_once"
+
+
 def test_an_answered_question_is_no_longer_pending(world):
     """MUTATION: let pending_confirmation show an answered question - red."""
     gid = world.store.open_gate(SESSION, {"type": "gate_required", "tool": "danger_probe"})

@@ -790,7 +790,10 @@ vaf.answer_confirmation(chat_id, "allow_once", gate_id=clicked_gate_id)
   "cancel" at once; it opens nothing and no listener hears of it, and the first one
   stays open. VAF's own chat lane asks one call at a time, so it never meets this rule.
   Each waiter holds its own question: a later question can neither take its answer nor
-  give it a second one.
+  give it a second one. A question never outlives its waiter: however the wait ends (an
+  exception raised through a listener included), an unanswered question is answered
+  "cancel", so your dialog closes and the chat takes its next question. A `timeout` that
+  is not a finite number opens nothing and answers "cancel".
 - `vaf.answer_confirmation(session_id, decision, *, gate_id)` answers the OPEN question
   of that chat, by its id, and returns `True` for the first answer only. An answer
   without the id, with the id of a question that is no longer open (another tab

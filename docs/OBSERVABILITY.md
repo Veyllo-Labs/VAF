@@ -12,6 +12,10 @@ non-Python integrations.
 
 The sink is one slot per agent and the first of that agent's subscribers: it gets
 each event's original dict before any listener, and it never receives a UI event.
+The one exception to "original": while the chat holds a credential (one the person
+typed in a credential phrase, or one the agent stored), the sink and every listener get
+a copy with it hidden, `[redacted]` or `[VAF_SECRET_<NAME>]`
+([EMBEDDING.md](EMBEDDING.md), "A chat's credentials are hidden in every event").
 `set_event_sink`/`on_event` and `vaf prompt --output-format stream-json` therefore
 keep exactly the vocabulary of the table below. The listeners and their stamps are
 documented in [EMBEDDING.md](EMBEDDING.md), "Showing what the agent does in your
@@ -42,6 +46,11 @@ deltas on the thread that runs the turn. Expect more than prose:
 - A trailing `\n` follows each generation. Where one generation ends and the
   next begins is not in the text: the event sink's `round_start` marks it (see
   "Generation rounds" below).
+
+The text stream is not masked: a credential the person typed and the model repeats
+arrives here as written, while the events hide it. A value can be cut across two deltas,
+and hiding it would mean holding text back. The stream is yours: keep it with the person
+it belongs to.
 
 Treat streamed text as non-final until the call returns: the facade's `run()`
 returns the cleaned final answer (reasoning stripped) regardless of what was

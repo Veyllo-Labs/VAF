@@ -620,7 +620,14 @@ class WebInterfaceManager:
         content is then that round's text alone, and the browser keeps one bubble per round
         in the order the rounds ran. `answer`: whether that round passed the final-answer
         path, known only once the turn is over. Both are left out of the payload when not
-        given, so the lanes that stream one bubble per turn send what they always sent."""
+        given, so the lanes that stream one bubble per turn send what they always sent.
+
+        The chat's credentials are hidden in the content (`forget_secrets.hide`): a value the
+        agent stored as its name, a value the person typed in a credential phrase as
+        `[redacted]`. Both are known before the turn's first token, so nothing already shown
+        changes; a value stored mid-turn is replaced in place, as the end-of-turn reload does."""
+        from vaf.core.forget_secrets import hide
+        content = hide(content, session_id)
         payload = {
             "type": "agent_message_update",
             "role": role,

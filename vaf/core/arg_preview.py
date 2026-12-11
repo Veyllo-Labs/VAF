@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 # Bidi controls, zero-width characters and invisible separators: the set is
 # shared with the skill scanner (vaf/skills/scanner.py), which flags the same
@@ -198,15 +198,50 @@ def _masked_call_args(item: Any, declared: frozenset, tools: Any) -> Any:
     return REDACTED if declared else _masked(item, frozenset(), tools)
 
 
+def _scan(text: str, found: Optional[List[str]] = None) -> Tuple[str, int]:
+    """The one pass over `_SECRET_PATTERNS`: `text` with every value replaced, and how many.
+    With `found`, each replaced value is appended to it as the pattern saw it (the pass works
+    on the text the earlier rows already replaced, so a value may contain a placeholder)."""
+    count = 0
+    for pattern, keep in _SECRET_PATTERNS:
+        def _replace(m, k=keep):
+            kept = m.expand(k)
+            if found is not None:
+                found.append(m.group(0)[len(kept):])
+            return kept + REDACTED
+        text, n = pattern.subn(_replace, text)
+        count += n
+    return text, count
+
+
 def redact(text: str) -> Tuple[str, int]:
     """Replace credential material with a placeholder. Returns (text, count)."""
     if not text:
         return text, 0
-    count = 0
-    for pattern, keep in _SECRET_PATTERNS:
-        text, n = pattern.subn(lambda m, k=keep: m.expand(k) + REDACTED, text)
-        count += n
-    return text, count
+    return _scan(text)
+
+
+def secret_values(text: str) -> List[str]:
+    """The values `redact` would replace in `text`, read from the same table in the same order:
+    for a free text that is no tool argument (what a person typed), where the value itself has
+    to be known so it can be hidden wherever it appears later. Every value is a substring of
+    `text` at least `user_secrets.MIN_SCRUB_LENGTH` long; a value an earlier row had already
+    shortened is returned as the pieces around that row's placeholder. In order, without
+    repeats. Never raises."""
+    from vaf.core.user_secrets import MIN_SCRUB_LENGTH
+    if not isinstance(text, str) or not text:
+        return []
+    found: List[str] = []
+    try:
+        _scan(text, found)
+    except Exception:
+        return []
+    out: List[str] = []
+    for value in found:
+        for piece in value.split(REDACTED):
+            if len(piece) >= MIN_SCRUB_LENGTH and piece not in out:
+                out.append(piece)
+    return out
 
 
 def build_preview(tool_name: str, args: Dict[str, Any] | None,

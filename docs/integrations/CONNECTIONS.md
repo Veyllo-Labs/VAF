@@ -75,7 +75,15 @@ value replaced by `[VAF_SECRET_<NAME>]` so the chat stays valid. Over Telegram t
 tries to delete the person's message - an attempt: a bot may do that for 48 hours, and only for
 a message that arrived since the bridge last started. What cannot be taken back: the model
 provider received that turn, and WhatsApp and Discord keep the message on the platform. The
-Settings route never passes through the model at all. Rules and boundaries:
+Settings route never passes through the model at all.
+
+Until it is stored, a value typed after a credential word ("Passwort ist ...", "password: ...")
+or in a known token shape is never shown to an observer: your other tabs, the context panel,
+the prompt view, your other chats and an application's event listeners get `[redacted]` in its
+place, and so does the agent's live reply. The chat itself and the model keep what you wrote,
+so a reload shows your message as typed until the agent stores the value. A value typed with
+no credential word and no known shape ("FTP: bob / Zz8#qqLm2") is recognised only once the
+agent stores it. Rules and boundaries:
 `vaf/core/user_secrets.py`, `vaf/core/forget_secrets.py`; isolation:
 [USER_ISOLATION.md](../security/USER_ISOLATION.md).
 

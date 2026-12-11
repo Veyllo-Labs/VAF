@@ -2472,9 +2472,10 @@ def run_memory_search_sync(
                 # mode - e.g. a background thinking/automation run under user B's scope painted B's
                 # snippets into user A's open tab. See docs/security/USER_ISOLATION.md.
                 if web_sources and user_scope_id:
+                    # Without the query: it is the person's message, and this frame reaches
+                    # every connection of the account, other chats included.
                     get_web_interface().push_update_to_user(user_scope_id, {
                         "type": "rag_results",
-                        "query": query,
                         "sources": web_sources
                     })
             except Exception as e:

@@ -15,8 +15,8 @@ Two vocabularies, one delivery:
 * ``emit(agent, evt)`` carries the sink's vocabulary (``round_start``, ``tool_start``,
   ``tool_end``, ``gate_required``, ``gate_decision``, ``gate_bypassed``, ``llm_start``,
   ``llm_end``; schema in docs/OBSERVABILITY.md). The agent's sink gets the original dict
-  first, exactly as before, so ``set_event_sink`` and ``vaf prompt --output-format
-  stream-json`` are unchanged; the listeners follow.
+  first (a copy only to hide a credential, below), exactly as before, so ``set_event_sink``
+  and ``vaf prompt --output-format stream-json`` are unchanged; the listeners follow.
 * ``publish(agent, event_type, data)`` carries what only a UI wants: ``tool_update`` (a tool
   card), ``context_status`` (the context gauge), ``context_checkpoint`` (the history was
   reset), ``real_context_payload`` (the exact prompt of a local-server call) and
@@ -37,6 +37,12 @@ the turn go on. A ``BaseException`` (a KeyboardInterrupt) is not caught. A liste
 block and must not publish from inside a delivery (that recurses); an asyncio UI hands the
 event to its loop with ``loop.call_soon_threadsafe``. Adding or removing a listener from
 inside a delivery applies from the next event.
+
+Credentials: every delivery, the sink's included, hides the chat's credentials
+(``forget_secrets.hide``): a value the person typed in a credential phrase as ``[redacted]``
+(held at the turn's start, before its first event) and a value the agent stored as its
+``[VAF_SECRET_<NAME>]``. The chat is the stamp's, else the agent's; an agent without a chat holds
+its own. When the chat holds none, the sink gets ``evt`` itself and nothing is copied.
 
 Isolation: a process listener hears every account's agents. It routes by ``session_id`` and
 ``user_scope_id`` and never shows an event to everyone; an event with neither belongs to no
@@ -185,6 +191,22 @@ def _listeners_of(agent) -> tuple:
         return _listeners
 
 
+def _hidden(agent, data, session_id):
+    """``data`` as an observer may get it: the credentials of its chat hidden
+    (``forget_secrets.hide``: a stored value as its name, a typed one as ``[redacted]``).
+    The chat is the stamp's, else the agent's; without one, the values the agent holds itself.
+    ``data`` itself when the chat holds none; nothing (an empty dict) when the masking itself
+    cannot run, never the event unmasked."""
+    try:
+        from vaf.core.forget_secrets import hide
+        if session_id is _UNSET or not session_id:
+            session_id = getattr(agent, "current_session_id", None)
+        return hide(data, session_id, agent=agent)
+    except Exception:
+        _log.debug("event withheld: its credentials could not be hidden", exc_info=True)
+        return {}
+
+
 def _deliver(listeners: tuple, event_type: str, data: dict, stamp: tuple) -> None:
     for listener in listeners:
         try:
@@ -196,24 +218,29 @@ def _deliver(listeners: tuple, event_type: str, data: dict, stamp: tuple) -> Non
 def emit(agent, evt: dict, *, stamp: Optional[tuple] = None) -> None:
     """One event of the sink vocabulary: the agent's sink first, then the listeners.
 
-    The sink gets ``evt`` itself, byte for byte what it always got. ``stamp`` is one taken
-    earlier (``backend_emitter``), else it is read now. Never raises."""
+    The sink gets ``evt`` itself, byte for byte what it always got, unless the chat holds a
+    credential (``_hidden``): then a copy with it hidden. ``stamp`` is one taken earlier
+    (``backend_emitter``), else it is read now. Never raises."""
+    from vaf.core.tool_dispatch import emit_event
     listeners = _listeners_of(agent)
+    session_id = stamp[0] if stamp else _UNSET
     if not listeners:
-        from vaf.core.tool_dispatch import emit_event
-        emit_event(getattr(agent, "_event_sink", None), evt)
+        emit_event(getattr(agent, "_event_sink", None), _hidden(agent, evt, session_id))
         return
+    shown = evt
     try:
         event_type = str(evt.get("type") or "")
-        # Taken BEFORE the sink runs: a sink may edit the dict it was handed.
-        data = _copy({k: v for k, v in evt.items() if k != "type"})
         if stamp is None:
             stamp = _stamp(agent, _UNSET, _UNSET, _UNSET)
+            session_id = stamp[0]
+        shown = _hidden(agent, evt, session_id)
+        # Taken BEFORE the sink runs: a sink may edit the dict it was handed.
+        data = _copy({k: v for k, v in shown.items() if k != "type"})
     except Exception:
         _log.debug("event not stamped", exc_info=True)
         listeners = ()
-    from vaf.core.tool_dispatch import emit_event
-    emit_event(getattr(agent, "_event_sink", None), evt)
+        shown = _hidden(agent, evt, session_id)
+    emit_event(getattr(agent, "_event_sink", None), shown)
     if listeners:
         _deliver(listeners, event_type, data, stamp)
 
@@ -265,8 +292,8 @@ def publish(agent, event_type: str, data: dict, *, session_id=_UNSET, user_scope
     if not listeners:
         return
     try:
-        snapshot = _copy(dict(data or {}))
         stamp = _stamp(agent, session_id, user_scope_id, tool_call_id)
+        snapshot = _copy(_hidden(agent, dict(data or {}), stamp[0]))
     except Exception:
         _log.debug("event %s not stamped", event_type, exc_info=True)
         return

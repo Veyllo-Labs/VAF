@@ -42,6 +42,10 @@ NAMED BOUNDARIES:
 - The same store keeps an account's INTERNAL values under namespaces of their own
   (`account_value`): the SSH key's passphrase (vaf/core/ssh.py). They are never listed by
   `names`, never handed to a command by `env_for`, and never shown.
+- A credential typed in the chat is known before the agent stores it only where the person
+  wrote it in a credential phrase or a known token shape (`typed_values`, read at the start of
+  the turn for what observers are shown, vaf/core/forget_secrets.py `hold_typed`); the words
+  are `CREDENTIAL_WORDS`, the list the tool router forces store_credential on.
 - `scrub` recognises a value only WHOLE. Code that slices, splits or encodes a value prints it
   unrecognised; measured live: a stored FTP host printed split at its dots, and the first three
   characters of a login. No output filter can follow every transformation. What stops it is the
@@ -64,6 +68,107 @@ _EXPAND_RE = re.compile(r"\$(?:\{([A-Za-z][A-Za-z0-9_]*)\}|([A-Za-z][A-Za-z0-9_]
 #: A value shorter than this is not scrubbed from output: replacing every "abc" in a build
 #: log would wreck the log and protect nothing.
 MIN_SCRUB_LENGTH = 4
+
+#: The words that say a message hands over a credential. The tool router forces store_credential
+#: on any of them (vaf/core/agent.py), and `typed_values` reads a value after them.
+CREDENTIAL_WORDS = (
+    "passwort", "password", "kennwort", "zugangsdaten", "credential", "api key",
+    "api-key", "apikey", "access token", "zugangstoken", "logindaten", "login-daten",
+)
+#: The most values `typed_values` returns for one message.
+MAX_TYPED_VALUES = 32
+
+# The phrase rule of `typed_values`. Every quantifier is bounded, so the cost is linear in the
+# length of the text. A value word: the credential words and their short forms, whole words.
+_VALUE_WORDS = CREDENTIAL_WORDS + ("pass", "passwd", "pw", "pwd", "token", "secret")
+_WORD_RE = re.compile(r"(?<![^\W_])(?:" + "|".join(
+    re.escape(w).replace(r"\ ", r"\s{1,3}") for w in sorted(_VALUE_WORDS, key=len, reverse=True))
+    + r")(?![^\W_])", re.IGNORECASE)
+_VERB = r"(?:ist|is|lautet|wäre|waere|would\s{1,3}be)"
+_VALUE_RUN = r"""(?:"(?P<dq>[^"\n]{4,200})"|'(?P<sq>[^'\n]{4,200})'|(?P<run>[^\s"']{4,200}))"""
+# The word, at most four short filler words that are no connector themselves, a connector,
+# the value: "Passwort für den Server lautet: X", "pw: X", "token=X".
+_WITH_CONNECTOR_RE = re.compile(
+    r"(?:\s{1,8}(?!" + _VERB + r"(?![^\W_]))[^\s:=]{1,20}){0,4}"
+    r"(?:\s{0,8}(?P<sign>[:=])|\s{1,8}" + _VERB + r"(?:\s{0,3}(?P<vsign>:))?)"
+    r"\s{0,8}" + _VALUE_RUN, re.IGNORECASE)
+# The word and the value with nothing between: "password Xk9mm2pQ".
+_BARE_RE = re.compile(r"\s{1,8}" + _VALUE_RUN)
+_TRAILING = ".,;:!?)"
+
+
+def mentions_credential(text) -> bool:
+    """Does this message name a credential (`CREDENTIAL_WORDS`)?"""
+    lowered = str(text or "").lower()
+    return any(word in lowered for word in CREDENTIAL_WORDS)
+
+
+def _classes(value: str) -> int:
+    """How many character classes (lower, upper, digit, other) a value mixes. A capitalised
+    word ("Manager", "Feld") is one class: German writes every noun that way, and a noun after
+    "Passwort" is no password."""
+    if len(value) > 1 and value[0].isupper() and value[1:].isalpha() and value[1:].islower():
+        return 1
+    return sum((any(c.islower() for c in value), any(c.isupper() for c in value),
+                any(c.isdigit() for c in value), any(not c.isalnum() for c in value)))
+
+
+def _phrase_values(text: str) -> List[str]:
+    out: List[str] = []
+    for word in _WORD_RE.finditer(text):
+        for rule, connected in ((_WITH_CONNECTOR_RE, True), (_BARE_RE, False)):
+            m = rule.match(text, word.end())
+            if not m:
+                continue
+            quoted = m.group("dq") or m.group("sq")
+            value = quoted or m.group("run")
+            cut = value if quoted else value.rstrip(_TRAILING)
+            signed = connected and bool(m.group("sign") or m.group("vsign"))
+            if not (quoted or signed or _classes(cut) >= 2 or (connected and len(cut) >= 12)):
+                continue
+            for form in (cut, value):
+                if len(form) >= MIN_SCRUB_LENGTH and form not in out:
+                    out.append(form)
+            break
+    return out
+
+
+def typed_values(text) -> List[str]:
+    """The credential values a person's message hands over, so they can be hidden from what
+    observers are shown before the agent stores them (vaf/core/forget_secrets.py `hold_typed`).
+
+    Two readings: the credential syntax the approval dialog hides (`arg_preview.secret_values`:
+    `key=value`, Bearer, URL userinfo, `-u user:pass`, `sk-`/`ghp_` shapes, ...) and a phrase
+    rule for how people write it: a value word (`CREDENTIAL_WORDS`, pass, passwd, pw, pwd,
+    token, secret), at most four short filler words, a connector (`:`, `=`, ist, is, lautet,
+    wäre, would be), the value; or the word and the value with nothing between. A value counts
+    when it is quoted, follows `:` or `=`, mixes two character classes, or (after a connector)
+    is at least 12 characters long, judged without trailing punctuation; one that ends in it is
+    returned with and without, because a model repeating it drops a sentence's full stop and a
+    password may end in "!". "my token is expired" and "das passwort ist falsch" find nothing.
+
+    Every value is a substring of `text`, at least MIN_SCRUB_LENGTH long; in order, without
+    repeats, at most MAX_TYPED_VALUES. Never raises."""
+    if not isinstance(text, str) or not text:
+        return []
+    try:
+        from vaf.core.arg_preview import secret_values
+        out: List[str] = []
+        for value in secret_values(text):
+            # A quoted value is also held without its quotes: a reply repeats it bare.
+            inner = value.replace('\\"', '"')
+            inner = inner[1:-1] if len(inner) > 2 and inner[0] == inner[-1] and inner[0] in "\"'" \
+                else None
+            for form in (value, inner):
+                if form and form in text and len(form) >= MIN_SCRUB_LENGTH and form not in out:
+                    out.append(form)
+        for value in _phrase_values(text):
+            if value not in out:
+                out.append(value)
+        return out[:MAX_TYPED_VALUES]
+    except Exception:
+        return []
+
 
 _stores: Dict[str, object] = {}
 _stores_lock = threading.Lock()

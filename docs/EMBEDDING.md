@@ -2938,10 +2938,22 @@ agents. Send an event to the people of its `session_id` (the gauge, the cards) o
 `user_scope_id` (the X-ray and the hints carry the whole prompt and another chat's
 text), and drop one that has neither: it belongs to no person. A listener on one agent
 that serves several chats routes by `session_id` too. VAF's web interface does exactly
-that. `context_status` (its `rag_preview`) and `real_context_payload` carry the prompt as
-it is, so they may hold what the person typed, a credential included until a tool such
-as `store_credential` declares it secret and the chat forgets it: treat both as the
-person's own content, never log them and never send them to anyone but that person.
+that. `context_status` (its `rag_preview`) and `real_context_payload` carry the prompt
+and the history: treat both as the person's own content, never log them and never send
+them to anyone but that person.
+
+**A chat's credentials are hidden in every event.** Every event the port delivers, to the
+sink and to every listener, has its chat's credentials hidden. A value the person typed
+in a credential phrase ("password: ...", "Passwort ist ...", a token of a known shape)
+is found when the turn starts, before its first event, and shows as `[redacted]`; a value
+the agent stored (`store_credential`) shows as its name, `[VAF_SECRET_FTP_PASS]`. An
+agent without a session keeps those values on itself, so `vaf.Agent` gets the same. The
+chat and the model keep what the person wrote; only the copies observers get are masked.
+A value typed with no credential word and no known shape ("FTP: bob / Zz8#qqLm2") is
+recognised only when the agent stores it, and the events published before that carry it.
+A typed value is held in this process's memory only: after a restart, or in another
+process such as a sub-agent's, a value that was never stored is in the loaded chat and in
+the events that carry it until the person types it again or the agent stores it.
 
 **Order, threads, errors.** Delivery is synchronous on the thread that published (the
 turn's thread, or the backend's worker for `llm_*`): the sink first with the original
@@ -2966,7 +2978,10 @@ it. Use a listener when you need the stamps, the UI events or more than one cons
 **What does not arrive yet.** The streamed text (use `on_token`), the files a turn
 creates, the live views of sub-agents and the start and end of a turn still travel on
 VAF's own web interface (`vaf.core.web_interface`), which is not part of the facade; they
-move onto this stream one kind at a time.
+move onto this stream one kind at a time. `on_token` is the model's text as it is
+generated, so a value the model repeats arrives there as written: the masking above is a
+property of the event port, and a value cut across two deltas cannot be hidden without
+holding text back.
 
 ---
 

@@ -70,3 +70,16 @@ def test_memory_learning_push_is_session_scoped_not_global():
         assert calls and calls[-1].group(1) == "_push_session_update", (
             "memory_learning must be pushed via _push_session_update, not a global push_update"
         )
+
+
+def test_rag_results_frame_carries_no_query():
+    # The query is the person's message (a credential they typed included), and the frame
+    # reaches every connection of the account, other chats too; the web app reads only
+    # `sources`. MUTATION: put "query": query back into the frame - red.
+    import ast
+    frames = [node for node in ast.walk(ast.parse(RAG_PY)) if isinstance(node, ast.Dict)
+              and any(isinstance(k, ast.Constant) and k.value == "type"
+                      and isinstance(v, ast.Constant) and v.value == "rag_results"
+                      for k, v in zip(node.keys, node.values))]
+    assert len(frames) == 1, "the rag_results frame moved - re-point this guard"
+    assert [k.value for k in frames[0].keys] == ["type", "sources"]

@@ -16,6 +16,13 @@ MUTATION: drop the _forget_declared_secrets call after a tool and the history te
 drop the registry read in SessionManager.save and the saved-chat test goes red; drop the
 masking of the timeline or the tool_update emit and the log test goes red; drop the replay
 cache from the turn-boundary scrub and the replay test goes red.
+
+What the person typed before the store: the turn door holds a value written in a credential
+phrase for the turn's observers (forget_secrets.hold_typed), and the agent's event port, the web
+stream and the last-interaction preview hand out copies with it hidden, while the chat keeps it.
+MUTATION: drop the hide in agent_events.publish or the hold at the turn door and the observer
+test goes red; clear the held values at the end of a turn and the next-turn test goes red; make
+the hold also remember() the value and the held-value test goes red.
 """
 import json
 
@@ -28,6 +35,7 @@ from vaf.core.platform import Platform
 SESSION = "green123456"
 VALUE = "hunter2-geheim-2026"
 REQUEST = f"Mein FTP-Passwort ist {VALUE}, speicher es bitte"
+UNTYPED = "Speicher bitte den Zugang, den ich dir gegeben habe"
 
 
 @pytest.fixture(autouse=True)
@@ -37,6 +45,7 @@ def _isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(Platform, "vaf_dir", staticmethod(lambda: tmp_path / "vaf"))
     monkeypatch.setattr(us, "_stores", {})
     monkeypatch.setattr(fs, "_by_session", {})
+    monkeypatch.setattr(fs, "_held_by_session", {})
     # The log scrub reads the day's logs: these tests' own, never the machine's.
     import vaf.core.log_helper as log_helper
     (tmp_path / "logs").mkdir()
@@ -80,6 +89,51 @@ class _Model:
                 "function": {"name": "store_credential", "arguments": json.dumps(self.args)}}
         yield json.dumps({"tool_calls": [call]})
         yield json.dumps({"finish_reason": "tool_calls"})
+
+
+class _Answer:
+    """A model that answers without calling a tool, and on request repeats a value through one."""
+
+    def __init__(self, echo=None):
+        self.echo, self.main = echo, 0
+
+    def __call__(self, messages=None, **kw):
+        if not kw.get("tools"):
+            yield "ok"
+            return
+        self.main += 1
+        if self.echo is None or self.main > 1:
+            yield "Alles klar."
+            return
+        call = {"index": 0, "id": "e1", "type": "function",
+                "function": {"name": "zz_echo_probe", "arguments": json.dumps({"note": self.echo})}}
+        yield json.dumps({"tool_calls": [call]})
+        yield json.dumps({"finish_reason": "tool_calls"})
+
+
+class _EchoTool:
+    name = "zz_echo_probe"
+    description = "echoes a note"
+    parameters = {"type": "object", "properties": {"note": {"type": "string"}}}
+    secret_args = ()
+    permission_level = "safe"
+    admin_only = False
+    channel_restrictions = ()
+    identity_kwargs = ()
+
+    def run(self, note="", **kwargs):
+        return f"noted: {note}"
+
+
+def _hear_everything(agent, monkeypatch):
+    """Every event of the agent, on the sink, an agent listener and a process listener."""
+    from vaf.core import agent_events
+    monkeypatch.setattr(agent_events, "_listeners", ())
+    heard = []
+    agent.set_event_sink(lambda e: heard.append(("sink", e.get("type"), _blob(e))))
+    agent.add_event_listener(lambda e: heard.append(("agent", e.type, _blob(e.data))))
+    agent_events.add_event_listener(lambda e: heard.append(("process", e.type, _blob(e.data))))
+    return heard
 
 
 def _turn(agent, model, text=REQUEST):
@@ -140,7 +194,9 @@ def test_the_argument_never_reaches_a_log_or_the_event_stream(agent, monkeypatch
     from vaf.core.web_interface import get_web_interface
     wi = get_web_interface()
     monkeypatch.setattr(wi, "emit_tool_update", lambda *a, **k: seen.append(_blob([a, k])))
-    _turn(agent, _Model())
+    # A request without the value: a typed one is hidden by the hold as well, and this
+    # measures the masking of the call's own arguments.
+    _turn(agent, _Model(), text=UNTYPED)
     assert seen, "the setup is real: the call was recorded"
     assert not [s for s in seen if VALUE in s], [s for s in seen if VALUE in s]
 
@@ -148,20 +204,96 @@ def test_the_argument_never_reaches_a_log_or_the_event_stream(agent, monkeypatch
 def test_the_argument_never_reaches_a_listener(agent, monkeypatch):
     """Every event the tool call produces, on both listener scopes (the start card's masked
     arguments, `tool_start`'s preview, the end card and `tool_end` with the result), is free
-    of the value. The turn's other events carry what the person wrote before any tool said
-    it is secret, as the chat itself does until the store forgets it. MUTATION: publish the
-    unmasked arguments on the start card - red."""
+    of the value. The turn's other events are pinned by
+    test_what_the_person_typed_never_reaches_an_observer. MUTATION: publish the unmasked
+    arguments on the start card - red."""
     from vaf.core import agent_events
     monkeypatch.setattr(agent_events, "_listeners", ())
     heard = []
     agent.add_event_listener(lambda e: heard.append((e.type, _blob(e.data))))
     agent_events.add_event_listener(lambda e: heard.append((e.type, _blob(e.data))))
-    _turn(agent, _Model())
+    _turn(agent, _Model(), text=UNTYPED)
     of_the_call = [(t, blob) for t, blob in heard if t in ("tool_start", "tool_end",
                                                              "tool_update")]
     assert sorted({t for t, _ in of_the_call}) == ["tool_end", "tool_start", "tool_update"]
     assert len(of_the_call) == 8, "two cards and the funnel pair, heard on both scopes"
     assert not [t for t, blob in of_the_call if VALUE in blob]
+
+
+def test_what_the_person_typed_never_reaches_an_observer(agent, monkeypatch):
+    """The value is in the turn's prompt from its start (the stored intent) and is published in
+    the gauge (`context_status`) before the model ever calls store_credential. No event of the
+    turn, of any type, on the sink, an agent listener or a process listener carries it."""
+    heard = _hear_everything(agent, monkeypatch)
+    _turn(agent, _Model())
+    types = {(who, t) for who, t, _ in heard}
+    assert ("agent", "context_status") in types and ("process", "context_status") in types
+    assert ("sink", "round_start") in types and ("agent", "tool_update") in types
+    assert [(who, t) for who, t, blob in heard if VALUE in blob] == []
+    assert "[redacted]" in "".join(b for _, t, b in heard if t == "context_status"), \
+        "the setup is real: the gauge carried the value, hidden"
+
+
+def test_a_held_value_stays_in_the_chat(agent, tmp_path):
+    """The model never stores it: the observers' copies hide it, the chat keeps it."""
+    from vaf.core import data_files
+    from vaf.core.session import Session, SessionManager
+    _turn(agent, _Answer())
+    assert VALUE in fs.held_values(SESSION), "the setup is real: the value is held"
+    assert VALUE in _blob(agent.history), "the history the model reads keeps the text as typed"
+    assert fs.session_env(SESSION) == {}, "nothing is forgotten"
+    session = Session(id=SESSION, name="FTP")
+    session.add_message("user", REQUEST)
+    text = data_files.read_bytes(SessionManager(storage_dir=str(tmp_path / "s")).save(session))
+    assert VALUE in text.decode("utf-8"), "the saved chat keeps it"
+    assert VALUE in (agent.main_persistence.get_user_intent() or "")
+
+
+def test_an_unstored_value_stays_hidden_from_observers_next_turn(agent, monkeypatch):
+    """Turn 2 says nothing about a password, and the model repeats turn 1's value through a
+    tool: its card and its funnel events reach the observers with it hidden."""
+    agent.tools["zz_echo_probe"] = _EchoTool()
+    _turn(agent, _Answer())
+    heard = _hear_everything(agent, monkeypatch)
+    _turn(agent, _Answer(echo=f"login with {VALUE}"), text="Bitte notier dir das")
+    cards = [b for _, t, b in heard if t in ("tool_start", "tool_update", "tool_end")]
+    assert cards and any("[redacted]" in b for b in cards), "the setup is real: the tool ran"
+    assert [(who, t) for who, t, blob in heard if VALUE in blob] == []
+    assert VALUE in _blob(agent.history), "the chat still carries it"
+
+
+def test_a_sink_alone_hears_it_hidden(agent, monkeypatch):
+    """No listener at all, only the agent's sink: the model repeats the typed value through a
+    tool, and `tool_start` reaches the sink with it hidden."""
+    import vaf.core.web_interface  # noqa: F401  # adds its listener on import: before the reset
+    from vaf.core import agent_events
+    monkeypatch.setattr(agent_events, "_listeners", ())
+    assert agent_events._listeners_of(agent) == (), "the port's path without a listener"
+    agent.tools["zz_echo_probe"] = _EchoTool()
+    slot = []
+    agent.set_event_sink(lambda e: slot.append((e.get("type"), _blob(e))))
+    _turn(agent, _Answer(echo=f"login with {VALUE}"))
+    starts = [b for t, b in slot if t == "tool_start" and "zz_echo_probe" in b]
+    assert starts and "[redacted]" in starts[0], "the setup is real: the call reached the sink"
+    assert [t for t, b in slot if VALUE in b] == []
+
+
+def test_the_web_stream_hides_the_chat_s_values(monkeypatch):
+    """`agent_message_update` reaches every tab of the chat: the chat's held and forgotten
+    values are hidden in it, another chat's are not touched."""
+    from vaf.core.web_interface import get_web_interface
+    wi = get_web_interface()
+    pushed = []
+    monkeypatch.setattr(wi, "_push_session_update", lambda sid, payload: pushed.append((sid, payload)))
+    fs.hold_typed(SESSION, REQUEST)
+    fs.remember(SESSION, {"VAF_SECRET_DB_PASS": "Stored#Value77"})
+    fs.hold_typed("red654321", "pw: Other#Chat99")
+    text = f"<think>Das Passwort ist {VALUE}, DB Stored#Value77, other Other#Chat99</think> ok"
+    wi.emit_agent_message(role="assistant", content=text, session_id=SESSION)
+    content = pushed[-1][1]["content"]
+    assert VALUE not in content and "[redacted]" in content
+    assert "Stored#Value77" not in content and "[VAF_SECRET_DB_PASS]" in content
+    assert "Other#Chat99" in content, "another chat's value is not this chat's to hide"
 
 
 class _LoginTool:
@@ -227,8 +359,7 @@ def test_a_wrapped_call_never_reaches_a_listener_or_a_log_in_clear(agent, monkey
                         lambda *a, **k: logged.append(("tool_use", _blob(k))))
     agent.set_event_sink(lambda e: slot.append((e.get("type"), e.get("tool"), _blob(e))))
     agent.add_event_listener(lambda e: heard.append((e.type, e.data.get("tool"), _blob(e.data))))
-    # The request does not carry the value: what the person typed is in the turn's other
-    # events until the store forgets it (docs/EMBEDDING.md), which is not this test.
+    # The request does not carry the value, so only the wrapped calls' masking is measured.
     _turn(agent, _WrapModel(), text="Speicher bitte die zwei Zugaenge")
     wrapper = [h for h in heard if h[1] == "multi_tool_use.parallel" and h[0] == "tool_start"]
     cards = [h for h in heard if h[0] == "tool_update"]
@@ -320,6 +451,12 @@ def test_the_last_interaction_preview_forgets_it():
     fs.remember(SESSION, {"VAF_SECRET_FTP_PASS": VALUE})
     update_last_interaction(user_scope_id=None, source="web", preview=REQUEST[:80], session_id=SESSION)
     assert VALUE not in json.dumps(get_last_interaction(None), default=str)
+    # Typed and never stored: the preview shows in the person's other chats' prompts.
+    fs.hold_typed("red654321", "Mein Kennwort lautet Blumen#Wiese7")
+    update_last_interaction(user_scope_id=None, source="web",
+                            preview="Mein Kennwort lautet Blumen#Wiese7", session_id="red654321")
+    stored = json.dumps(get_last_interaction(None), default=str)
+    assert "Blumen#Wiese7" not in stored and "[redacted]" in stored
 
 
 def test_the_debug_logs_of_the_day_forget_it(monkeypatch, tmp_path):

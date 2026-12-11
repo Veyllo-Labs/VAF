@@ -9566,10 +9566,8 @@ class Agent:
         # or the model uses the value in place and it stays in the chat for good.
         # Forced, not a hint, whatever the router answers.
         always_forced: list = []
-        if "store_credential" in self.tools and any(kw in u_lower for kw in (
-            "passwort", "password", "kennwort", "zugangsdaten", "credential", "api key",
-            "api-key", "apikey", "access token", "zugangstoken", "logindaten", "login-daten",
-        )):
+        from vaf.core import user_secrets
+        if "store_credential" in self.tools and user_secrets.mentions_credential(u_lower):
             always_forced.append("store_credential")
 
         def _keyword_answer(reason: str) -> List[str]:
@@ -10813,8 +10811,9 @@ class Agent:
         # anything said after the store call. Here and not at the turn's end, because a turn
         # ends through some thirty return statements and this is the one door every next turn
         # passes; between turns only this process's memory holds them (the save and the memory
-        # compaction scrub on their own, vaf/core/forget_secrets.py).
-        self._forget_at_turn_boundary()
+        # compaction scrub on their own, vaf/core/forget_secrets.py). The same door holds what
+        # the person typed in a credential phrase for the turn's observers, before its first event.
+        self._forget_at_turn_boundary(user_input, raw_user_input, skip_input)
         # Turn-local flag: avoids cross-thread leakage from process-wide env vars.
         self._current_turn_thinking_mode = bool(thinking_mode)
         # True once a call of this turn ended it (_close_turn): the return value is then the
@@ -14764,15 +14763,28 @@ class Agent:
         except Exception as e:
             append_domain_log("backend", f"forget_secrets failed for {name}: {type(e).__name__}: {e}")
 
-    def _forget_at_turn_boundary(self) -> None:
+    def _forget_at_turn_boundary(self, user_input=None, raw_user_input=None,
+                                 skip_input: bool = False) -> None:
         """At the start of a turn, where the provider no longer replays the last turn's signed
         blocks: scrub the history with everything forgotten in this chat and drop the replay
-        blocks that still carry it (forget_secrets.forget_in_history)."""
+        blocks that still carry it (forget_secrets.forget_in_history).
+
+        Then, for a turn a person sent, hold the credential values their words hand over
+        (forget_secrets.hold_typed): before the intent lock, the prompt build and the first
+        context_status, so no observer of the turn gets them, while the chat and the model keep
+        the text as typed until a tool such as store_credential declares it secret."""
+        session_id = getattr(self, "current_session_id", None)
         try:
             from vaf.core import forget_secrets
-            forget_secrets.forget_in_history(self.history, getattr(self, "current_session_id", None))
+            forget_secrets.forget_in_history(self.history, session_id)
         except Exception as e:
             append_domain_log("backend", f"forget_secrets at turn boundary failed: {e}")
+        try:
+            if self._turn_is_from_a_person(user_input, skip_input):
+                from vaf.core import forget_secrets
+                forget_secrets.hold_typed(session_id, raw_user_input or user_input, agent=self)
+        except Exception as e:
+            append_domain_log("backend", f"typed credentials not held: {type(e).__name__}")
 
     def _chat_turn_gates(self, name, tool_instance, args):
         """The six turn gates. Each returns a RESULT string rather than prompting or

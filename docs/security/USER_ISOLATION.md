@@ -944,7 +944,13 @@ record (`vaf/core/live_view.py`), that person's channel store and word-suggestio
 (`vaf/core/forget_secrets.py`). A named limit: what already reached the Veyllo App (a line the
 person wrote in the Veyllo App room, a reply, a message) stays on the device, because VAF has no
 message that takes a delivered line back; the stored copies on VAF are scrubbed as above.
-Guarded by `tests/test_user_secrets.py`.
+Before it is stored, a value typed in a credential phrase is held for THAT chat's observers
+only (`forget_secrets.hold_typed`, keyed by the session): every event of the agent's port, the
+chat's live reply and the last-interaction preview shown in the person's other chats carry
+`[redacted]` in its place, while the chat itself keeps the text. The `rag_results` frame,
+which reaches every connection of the account, no longer carries the message it searched for.
+Guarded by `tests/test_user_secrets.py`, `tests/test_forget_secrets.py` and
+`tests/test_typed_credentials.py`.
 
 ### A person's SSH identity and servers are theirs alone
 

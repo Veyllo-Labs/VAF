@@ -35,7 +35,20 @@ The sinks, in the order a value reaches them:
   opens the chat again), which is scrubbed at once and scrubs every later event of the chat;
 - the Veyllo App room's waiting questions (vaf/core/app_link/room.py), shown from the queue until
   the turn is stored: their text is scrubbed with the chat's forgotten values whenever the room
-  is built, and a forget rebuilds the room's cached projection (the values are part of its key).
+  is built, and a forget rebuilds the room's cached projection (the values are part of its key);
+- the observers (`hide`): every event of the agent's port (vaf/core/agent_events.py), to the
+  sink and every listener, the web chat's live reply (`agent_message_update`) and the
+  last-interaction preview shown in the person's other chats.
+
+The observers also get what the person TYPED before any tool declared it secret. The value is
+in the turn's prompt from its start (the stored intent) and the context gauge publishes that
+prompt before the model is even called; measured before this existed, it was the one event of
+such a turn that carried the value to every listener and to the web chat's tabs. So the turn's
+door (`Agent._forget_at_turn_boundary`) reads the person's message (`user_secrets.typed_values`)
+and HOLDS what it finds for the chat's observers (`hold_typed`). Held values are never written
+to the registry the saves read: the chat, its saved file and the model keep the text as typed,
+and a word mistaken for a credential costs a masked word in an observer's copy, never the
+conversation. A held value shows as `[redacted]`, a forgotten one as its `[NAME]`.
 
 NAMED BOUNDARIES - where the value stays, stated so nobody promises more:
 - the model provider received the turn;
@@ -46,7 +59,15 @@ NAMED BOUNDARIES - where the value stays, stated so nobody promises more:
 - the tray log, which a logging handler holds open (it carries voice transcripts, not typed
   text), and a terminal's scrollback; the debug logs of the day and the day before ARE scrubbed
   (`scrub_recent_logs`);
-- context archives written by another agent process, which record no chat to find them by.
+- context archives written by another agent process, which record no chat to find them by;
+- a value typed with no credential word and no known token shape ("FTP: bob / Zz8#qqLm2") is
+  not held: it is recognised only when the agent stores it, and the events before that carry it;
+- held values live in this process for its lifetime: after a restart, or in a sub-agent's
+  process, a value that was never stored is shown to the chat's observers again;
+- the last-interaction preview is cut at 80 characters, so a value cut there is no longer
+  recognised (as for a forgotten value);
+- `on_token` / the stream callback of an embedder is the model's text as generated and is not
+  masked: a value cut across two deltas cannot be hidden without holding text back.
 
 A value shorter than user_secrets.MIN_SCRUB_LENGTH is not replaced: replacing every "abc" in a
 chat would wreck the chat and protect nothing.
@@ -65,7 +86,13 @@ logger = logging.getLogger(__name__)
 
 _lock = threading.Lock()
 _by_session: Dict[str, Dict[str, str]] = {}
+# Values a person typed in a credential phrase, per chat: hidden from observers, never from the
+# chat (`hold_typed`). A list, so the order they were found in is kept.
+_held_by_session: Dict[str, List[str]] = {}
 _listeners: List[Callable[..., None]] = []
+
+#: The most typed values one chat holds for its observers; further ones are not added.
+MAX_HELD_PER_CHAT = 64
 
 
 # ── the replacement ─────────────────────────────────────────────────────────────
@@ -185,6 +212,102 @@ def session_env(session_id: Optional[str]) -> Dict[str, str]:
         return {}
     with _lock:
         return dict(_by_session.get(str(session_id), {}))
+
+
+# ── the observers ───────────────────────────────────────────────────────────────
+
+def hold_typed(session_id: Optional[str], text: Any, *, agent: Any = None) -> int:
+    """Keep the credential values `text` hands over (`user_secrets.typed_values`) for this
+    chat's OBSERVERS: from now on `hide` replaces them in every copy an observer is given.
+
+    Called at the start of a person's turn, before anything of it is published. Keyed by the
+    chat; without one (an application's agent that serves no session) on the agent itself.
+    Never written to the registry the saves read: the chat, its saved file and what the model
+    is sent keep the text as typed, so a word mistaken for a credential costs a masked word in
+    an observer's copy and never the conversation. At most MAX_HELD_PER_CHAT values per chat,
+    for the lifetime of this process like the forgotten ones. Returns how many were new.
+    Never raises."""
+    try:
+        from vaf.core.user_secrets import typed_values
+        values = typed_values(text)
+        if not values:
+            return 0
+        with _lock:
+            if session_id:
+                held = _held_by_session.setdefault(str(session_id), [])
+            elif agent is not None:
+                held = getattr(agent, "_held_typed", None)
+                if not isinstance(held, list):
+                    held = []
+                    agent._held_typed = held
+            else:
+                return 0
+            new = 0
+            for value in values:
+                if len(held) >= MAX_HELD_PER_CHAT:
+                    break
+                if value not in held:
+                    held.append(value)
+                    new += 1
+            return new
+    except Exception as e:
+        logger.warning("typed credentials not held: %s", e)
+        return 0
+
+
+def held_values(session_id: Optional[str], *, agent: Any = None) -> List[str]:
+    """The typed values this chat holds for its observers (`hold_typed`); [] for none."""
+    with _lock:
+        if session_id:
+            return list(_held_by_session.get(str(session_id), ()))
+        if agent is not None:
+            held = getattr(agent, "_held_typed", None)
+            return list(held) if isinstance(held, list) else []
+    return []
+
+
+def _hide_held(obj: Any, held: List[str]) -> Any:
+    from vaf.core.arg_preview import REDACTED
+    patterns = sorted({form for value in held for form in forms(value)}, key=len, reverse=True)
+
+    def _text(text: str) -> str:
+        for form in patterns:
+            if form in text:
+                text = text.replace(form, REDACTED)
+        return text
+
+    def _walk(value: Any) -> Any:
+        if isinstance(value, str):
+            return _text(value)
+        if isinstance(value, dict):
+            return {k: _walk(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return type(value)(_walk(v) for v in value)
+        return value
+
+    return _walk(obj)
+
+
+def hide(obj: Any, session_id: Optional[str], *, agent: Any = None) -> Any:
+    """The copy of `obj` an observer of this chat may be given: every value the chat forgot
+    as its `[NAME]`, then every value it holds (`hold_typed`) as `[redacted]`, in every JSON
+    form (`forms`), inside strings, dicts, lists and tuples. `obj` itself, not a copy, when the
+    chat has neither. Fails closed: on an error a string comes back as `[redacted]` and a
+    container empty, never the input unmasked."""
+    try:
+        env = usable(session_env(session_id))
+        held = held_values(session_id, agent=agent)
+        if not env and not held:
+            return obj
+        out = scrub_obj(obj, env) if env else obj
+        return _hide_held(out, held) if held else out
+    except Exception as e:
+        logger.warning("observer copy not masked, withheld: %s", e)
+        if isinstance(obj, str):
+            return "[redacted]"
+        if isinstance(obj, (dict, list, tuple)):
+            return type(obj)()
+        return None
 
 
 def add_listener(fn: Callable[..., None]) -> None:

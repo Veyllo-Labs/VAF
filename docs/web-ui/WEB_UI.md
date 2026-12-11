@@ -1381,7 +1381,6 @@ Sent when the agent calls `replace_editor_selection` or when a text-targeted edi
 ```json
 {
   "type": "rag_results",
-  "query": "The search query used",
   "sources": [
     {
       "text": "Snippet text...",

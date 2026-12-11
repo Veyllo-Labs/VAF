@@ -137,3 +137,32 @@ def test_a_removed_listener_hears_nothing_more(agent):
     agent.remove_event_listener(listener)
     agent.core.execute_tool(ZZ_TOOL, {"note": "2"})
     assert heard == ["tool_start", "tool_end"]
+
+
+def test_a_typed_credential_never_reaches_a_listener(agent):
+    """An application's agent serves no session: what the person typed in a credential phrase
+    is hidden from the `on_event` callback and every listener all the same, from the turn's
+    first event, while the answer and the conversation keep it (docs/EMBEDDING.md, "Route by
+    the stamp")."""
+    value = "Tr0ub4dor&3x"
+    heard = []
+
+    def model(messages=None, **kw):
+        yield "Noted."
+
+    agent.on_event(lambda evt: heard.append(("sink", evt.get("type"), repr(evt))))
+    agent.add_event_listener(lambda e: heard.append(("agent", e.type, repr(e.data))))
+
+    def process(event):
+        heard.append(("process", event.type, repr(event.data)))
+
+    vaf.add_event_listener(process)
+    try:
+        agent.core.api_backend.chat_completion = model
+        assert getattr(agent.core, "current_session_id", None) is None
+        agent.run(f"my password is {value}, keep it")
+    finally:
+        vaf.remove_event_listener(process)
+    assert {"agent", "process", "sink"} <= {who for who, _, _ in heard}, heard
+    assert [(who, t) for who, t, data in heard if value in data] == []
+    assert value in repr(agent.core.history), "the conversation keeps what was typed"

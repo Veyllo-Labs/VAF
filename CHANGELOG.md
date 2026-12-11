@@ -39,6 +39,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   before a file was saved there and on a messenger chat's first message, so asking it to list
   its files should no longer show the folder of the chat you used before. A file it writes on
   that first message is saved in the same folder.
+- A password or token you type in a chat no longer shows up in the context panel, the prompt
+  view, your other open chats or an application's event listeners before the agent has stored
+  it. While the agent replies, the value is shown as `[redacted]`; your chat keeps your message
+  as you wrote it. The memory-snippets message no longer carries your message text.
 - A password or key passed to a tool is now hidden as `[redacted]` also when the model runs
   several tools in one step: the tool card, the event stream and the logs showed the
   arguments of those wrapped calls in clear.

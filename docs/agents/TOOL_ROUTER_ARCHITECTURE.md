@@ -119,7 +119,7 @@ graph TD
 | "mail", "inbox", "posteingang", "nachricht", "newsletter", "rechnung" | `inbox`, `find_mail`, `list_email_accounts` |
 | "draft", "entwurf", "gesendet", "abgeschickt", "verschickt", "rausgegangen", "went out" | `list_drafts` (the draft wake turn says "Draft", so a woken agent can look up the chat's other drafts) |
 | "search", "find", "news", "weather" | `web_search` |
-| "passwort", "password", "zugangsdaten", "api key", ... | `store_credential` (forced always, see above) |
+| "passwort", "password", "zugangsdaten", "api key", ... (`user_secrets.CREDENTIAL_WORDS`, the one list; the observer masking reads the same words) | `store_credential` (forced always, see above) |
 | "ssh", "sftp", "scp", "vps", "putty" (whole words), or an IPv4 address | `ssh` (deliberately not "server" alone: every Minecraft sentence says it) |
 | "ftp", "ftps", "webspace", "web space", "filezilla" (whole words) | `ftp` |
 

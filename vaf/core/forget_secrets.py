@@ -75,11 +75,14 @@ NAMED BOUNDARIES - where the value stays, stated so nobody promises more:
   phrase rule reads: before the word ("X ist mein Passwort"), more than four words after it, past
   a sentence break ("pw? Es ist X"), as a second value ("Zugangsdaten: admin / X") or with an
   invisible character inside, or after a further word between the verb and the value ("pw ist
-  danach X"); and anything past the first 64,000 characters of a message
-  (user_secrets.MAX_TYPED_TEXT). Such a value is recognised only when the agent stores it, and
-  the events before that carry it;
-- a growing reply holds back at most the first MAX_OPEN_TAIL (256) characters of a value, so a
-  longer one can show its first part while it is being written;
+  danach X"); and the middle of a message longer than twice 64,000 characters, of which the
+  first and the last 64,000 are read (user_secrets.MAX_TYPED_TEXT). Such a value is recognised
+  only when the agent stores it, and the events before that carry it;
+- a message holds at most user_secrets.MAX_TYPED_VALUES values, a sentence's before a pasted
+  configuration's, so the 33rd key of a configuration with no sentence around it is not held;
+- a growing reply holds back the start of a value, a long one found by its first
+  MAX_OPEN_TAIL characters; a reply that repeats those characters more than _LONG_START_TRIES
+  times in the stretch a value could still end in shows a long value's start;
 - held values live in this process for its lifetime: after a restart, or in a sub-agent's
   process, a value that was never stored is shown to the chat's observers again;
 - `on_token` / the stream callback of an embedder is the model's text as generated and is not
@@ -123,14 +126,20 @@ MAX_HELD_PER_CHAT = 64
 # replaced in these fields as everywhere.
 _STRUCTURAL_KEYS = frozenset({"type", "role", "subType"})
 
-#: The longest start of a value a growing stream holds back (`open_tail`). A value longer than
-#: this can show its first part while it is being written; checking every start of a
-#: 60,000-character value on every update would cost more than the update.
+#: How far `open_tail` checks a value's start character by character. A longer start is
+#: found by searching for the value's first MAX_OPEN_TAIL characters instead, at most
+#: _LONG_START_TRIES times: checking every start of a 60,000-character value on every update
+#: of a stream would cost more than the update.
 MAX_OPEN_TAIL = 256
+_LONG_START_TRIES = 4
 
-# What may stand right before a held word in JSON text: an escape (`\n`, `\t`, `\u00e4`)
-# ends in a letter, and a word right after one is still a word of its own.
-_ESCAPE_BEFORE = r"(?:(?<![\w])|(?<=\\[nrtbf])|(?<=\\u[0-9a-fA-F]{4}))"
+# What may stand right before a held word: anything but a letter or a digit (an underscore
+# too, as in _WORD_RE: "_X_" is markup around a word), and an escape that ends in one: a JSON
+# escape (`\n`, `\t`, `\u00e4`) or a URL escape (`%20`). A word right after one is still a
+# word of its own.
+_WORD_BEFORE = (r"(?:(?<![^\W_])|(?<=\\[nrtbf])|(?<=\\u[0-9a-fA-F]{4})"
+                r"|(?<=%[0-9A-Fa-f]{2}))")
+_WORD_AFTER = r"(?![^\W_])"
 
 
 # ── the replacement ─────────────────────────────────────────────────────────────
@@ -313,9 +322,10 @@ def _masker(env: Dict[str, str], held: List[str]) -> Callable[..., str]:
     """The text replacement `hide` applies: every form of a forgotten value as its `[NAME]`
     (longest first, as the saves do), then every form of a held one as `[redacted]`. A held
     value of letters only is replaced as a whole word: "Passwort: bitte neu setzen" holds
-    "bitte", and "bitteschön" must stay a word; a JSON escape right before it counts as a
-    word boundary. `words=False` (a dict key, a structural field) applies the forgotten values
-    and the held values that are not plain words, so a key stays a key."""
+    "bitte", and "bitteschön" must stay a word; an underscore and a JSON or URL escape right
+    before it count as a word boundary (`_WORD_BEFORE`). `words=False` (a dict key, a
+    structural field) applies the forgotten values and the held values that are not plain
+    words, so a key stays a key."""
     from vaf.core.arg_preview import REDACTED
     named = sorted(((f"[{name}]", form) for name, value in env.items() for form in forms(value)),
                    key=lambda pair: -len(pair[1]))
@@ -323,8 +333,8 @@ def _masker(env: Dict[str, str], held: List[str]) -> Callable[..., str]:
     for value in held:
         (words if value.isalpha() else plain).update(forms(value))
     plain_forms = sorted(plain, key=len, reverse=True)
-    word_re = (re.compile(_ESCAPE_BEFORE + r"(?:" + "|".join(
-        re.escape(w) for w in sorted(words, key=len, reverse=True)) + r")(?!\w)")
+    word_re = (re.compile(_WORD_BEFORE + r"(?:" + "|".join(
+        re.escape(w) for w in sorted(words, key=len, reverse=True)) + r")" + _WORD_AFTER)
         if words else None)
 
     def _text(text: str, words: bool = True) -> str:
@@ -388,11 +398,14 @@ def hide(obj: Any, session_id: Optional[str], *, agent: Any = None) -> Any:
 
 def open_tail(text: Any, session_id: Optional[str], *, agent: Any = None) -> int:
     """How many characters at the end of `text` are the start of one of this chat's
-    credentials (a form of a forgotten or held value, cut before its end, at most
-    MAX_OPEN_TAIL long): what a stream that is still growing holds back until the next chunk
-    shows whether the value follows. A held plain word that ends the text counts too, until a
-    character after it shows whether it is the word or the start of a longer one
-    ("bitte" or "bitteschön"). 0 when nothing is held or forgotten. Never raises."""
+    credentials (a form of a forgotten or held value, cut before its end): what a stream that
+    is still growing holds back until the next chunk shows whether the value follows. A held
+    plain word that ends the text counts too, until a character after it shows whether it is
+    the word or the start of a longer one ("bitte" or "bitteschön"). Linear in the text and
+    the values. A start longer than MAX_OPEN_TAIL is found by its first MAX_OPEN_TAIL
+    characters, looked for at most _LONG_START_TRIES times in the text's last part: a text
+    that repeats them more often there is the named boundary. 0 when nothing is held or
+    forgotten. Never raises."""
     try:
         if not isinstance(text, str) or not text:
             return 0
@@ -411,6 +424,8 @@ def open_tail(text: Any, session_id: Optional[str], *, agent: Any = None) -> int
                 if at + 1 > longest and text.endswith(form[:at + 1]):
                     longest = at + 1
                 at = form.find(last, at + 1, end)
+            if len(form) - 1 > MAX_OPEN_TAIL:
+                longest = max(longest, _long_start(text, form))
         for word in held:
             if word.isalpha() and len(word) > longest and text.endswith(word):
                 longest = len(word)
@@ -418,6 +433,22 @@ def open_tail(text: Any, session_id: Optional[str], *, agent: Any = None) -> int
     except Exception as e:
         logger.warning("stream tail not checked: %s", e)
         return 0
+
+
+def _long_start(text: str, form: str) -> int:
+    """The longest start of `form`, longer than MAX_OPEN_TAIL and shorter than the whole form,
+    that ends `text`; 0 for none. The earliest place where the form's head stands in the
+    text's last len(form) - 1 characters gives the longest start, so the first confirmed one
+    is the answer."""
+    head = form[:MAX_OPEN_TAIL]
+    at = text.find(head, max(0, len(text) - (len(form) - 1)))
+    tries = 0
+    while at >= 0 and tries < _LONG_START_TRIES:
+        if form.startswith(text[at:]):
+            return len(text) - at
+        at = text.find(head, at + 1)
+        tries += 1
+    return 0
 
 
 def add_listener(fn: Callable[..., None]) -> None:

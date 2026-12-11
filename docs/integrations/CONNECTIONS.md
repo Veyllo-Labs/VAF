@@ -87,8 +87,9 @@ restart, a value that was never stored is shown again until you type it again or
 stores it. Some values are recognised only once the agent stores them: one typed with no
 credential word and no known shape ("FTP: bob / Zz8#qqLm2"), a short value of one kind of
 character after "is"/"ist" ("Passwort ist letmein", "Passwort ist 12345678"), one written
-before the word or far from it ("Zz8#qqLm2 ist mein Passwort"), and one further in a message
-than its first 64,000 characters (a long paste). Rules and boundaries:
+before the word or far from it ("Zz8#qqLm2 ist mein Passwort"), and one in the middle of a
+very long message, more than 64,000 characters from both its start and its end (the open
+Editor document counts as part of the message). Rules and boundaries:
 `vaf/core/user_secrets.py`, `vaf/core/forget_secrets.py`; isolation:
 [USER_ISOLATION.md](../security/USER_ISOLATION.md).
 

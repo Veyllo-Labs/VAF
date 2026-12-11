@@ -284,7 +284,8 @@ def test_a_held_word_after_an_escape_never_reaches_a_tool_card(agent, monkeypatc
     agent.tools["zz_echo_probe"] = _EchoTool()
     _turn(agent, _Answer(), text="Mein Passwort: Sommerwiesenblume")
     heard = _hear_everything(agent, monkeypatch)
-    _turn(agent, _Answer(echo="Zugang:\nSommerwiesenblume\nbitte"), text="Notier dir den Zugang")
+    _turn(agent, _Answer(echo="Zugang:\nSommerwiesenblume\nbitte _Sommerwiesenblume_ und "
+                                  "https://h/?pw%20Sommerwiesenblume"), text="Notier dir den Zugang")
     cards = [b for _, t, b in heard if t in ("tool_start", "tool_update")]
     assert cards and any("[redacted]" in b for b in cards), "the setup is real: the tool ran"
     assert [(who, t) for who, t, blob in heard if "Sommerwiesenblume" in blob] == []
@@ -317,6 +318,17 @@ def test_the_arrival_record_runs_off_the_event_loop():
     assert direct == [], f"update_last_interaction with a message runs on the loop: {direct}"
     assert handed, "the arrival record moved - re-point this guard"
     assert "run_in_executor(None, partial(\n" in src
+    # And not awaited: between the message and its queued turn (tq.add) nothing waits, or a
+    # Stop from another tab would miss a turn that is queued after it.
+    handler = next(fn for fn in ast.walk(tree) if isinstance(fn, ast.AsyncFunctionDef)
+                   and any(getattr(n.func, "id", None) == "partial" and n.lineno in handed
+                           for n in ast.walk(fn) if isinstance(n, ast.Call)))
+    arrival = min(handed)
+    queued = min(n.lineno for n in ast.walk(handler) if isinstance(n, ast.Call)
+                 and getattr(n.func, "attr", None) == "add" and n.lineno > arrival)
+    awaits = [n.lineno for n in ast.walk(handler) if isinstance(n, ast.Await)
+              and arrival - 3 <= n.lineno < queued]
+    assert awaits == [], f"an await between the arrival record and tq.add: {awaits}"
 
 
 def test_the_web_stream_hides_the_chat_s_values(monkeypatch):

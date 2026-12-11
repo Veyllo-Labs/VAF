@@ -2956,8 +2956,10 @@ events published before that carry them: a value typed with no credential word a
 shape ("FTP: bob / Zz8#qqLm2"); a short value of one kind of character after a verb
 ("password is letmein", "Passwort ist 12345678"); a value written in another order than
 "word, up to four words, connector, value" (before the word, past a sentence break, after a
-further word behind the verb, or as a second value after the first); and anything past the
-first 64,000 characters of a message (`user_secrets.MAX_TYPED_TEXT`).
+further word behind the verb, or as a second value after the first); and the middle of a
+message longer than twice 64,000 characters, of which the first and the last 64,000 are read
+(`user_secrets.MAX_TYPED_TEXT`). Of the many values of a pasted configuration, at most 32 a
+message are held, and a value written in a sentence comes before them.
 A typed value is held in this process's memory only: after a restart, or in another
 process such as a sub-agent's, a value that was never stored is in the loaded chat and in
 the events that carry it until the person types it again or the agent stores it.

@@ -43,8 +43,8 @@ NAMED BOUNDARIES:
   (`account_value`): the SSH key's passphrase (vaf/core/ssh.py). They are never listed by
   `names`, never handed to a command by `env_for`, and never shown.
 - A credential typed in the chat is known before the agent stores it only where the person
-  wrote it in a credential phrase or a known token shape, in the first MAX_TYPED_TEXT
-  characters of the message (`typed_values`, read when the message arrives and at the start of
+  wrote it in a credential phrase or a known token shape, in the first or the last
+  MAX_TYPED_TEXT characters of the message (`typed_values`, read when the message arrives and at the start of
   the turn for what observers are shown, vaf/core/forget_secrets.py `hold_typed`); the words
   are `CREDENTIAL_WORDS`, the list the tool router forces store_credential on.
 - `scrub` recognises a value only WHOLE. Code that slices, splits or encodes a value prints it
@@ -81,10 +81,12 @@ CREDENTIAL_WORDS = (
 )
 #: The most values `typed_values` returns for one message.
 MAX_TYPED_VALUES = 32
-#: How much of a message `typed_values` reads: its start. It runs on every message a person
-#: sends, twice (when it arrives and at the turn's start), and a paste can be megabytes; a
-#: credential handed over in a chat sits in a sentence, not behind 64,000 characters of it.
-MAX_TYPED_TEXT = 65536
+#: How much of a message `typed_values` reads at each end: its first and its last 64,000
+#: characters. It runs on every message a person sends, twice (when it arrives and at the
+#: turn's start), and a paste can be megabytes; a credential handed over in a chat sits in a
+#: sentence before or after the paste, and the web chat puts the open document of its Editor
+#: in front of what the person typed, so the end is read as well as the start.
+MAX_TYPED_TEXT = 64_000
 
 # The phrase rule of `typed_values`. Every quantifier is bounded, so the cost is linear in the
 # length of the text. A value word: the credential words and their short forms, whole words.
@@ -96,7 +98,9 @@ _WORD_RE = re.compile(r"(?<![^\W_])(?:" + "|".join(
 # The verbs that join a word and its value. Written in proper German only: compile_de (see
 # vaf/core/text_match.py) also accepts "waere" and "heisst".
 _VERB = r"(?:ist|is|lautet|wäre|heißt|would\s{1,3}be)"
-_VALUE_RUN = r"""(?:"(?P<dq>[^"\n]{4,200})"|'(?P<sq>[^'\n]{4,200})'|(?P<run>[^\s"']{4,200}))"""
+# A quoted value, or a run that does not start with a quote and may hold one ("4'mm5CJx").
+_VALUE_RUN = (r"""(?:"(?P<dq>[^"\n]{4,200})"|'(?P<sq>[^'\n]{4,200})'"""
+              r"""|(?P<run>[^\s"'][^\s]{3,199}))""")
 # The dashes that join a word and its value: an arrow, a hyphen, the en and the em dash.
 _DASH = r"(?:->|\u2013|\u2014|-)"
 # The word, at most four short filler words that are no connector themselves, a connector,
@@ -144,14 +148,25 @@ def _core(value: str) -> str:
 
 
 def _phrase_values(text: str) -> List[str]:
-    """The phrase rule's values: first those after a word that stands on its own ("Passwort
-    ist X", "api_key: X"), then those after a word that is the end of a longer name
-    (`SERVICE_TOKEN=X`), which a pasted configuration has by the hundred and which must not
-    push a typed password out of the MAX_TYPED_VALUES."""
+    """The phrase rule's values: first those after a word inside a sentence ("Mein Passwort
+    ist X"), then those after a word that starts its line or ends a longer name (`password:
+    X`, `"password": "X"`, `API_KEY=X`, `SERVICE_TOKEN=X`), which a pasted configuration has
+    by the hundred and which must not push a typed password out of the MAX_TYPED_VALUES. A
+    value written inside JSON is followed by the text it stands for."""
     spoken: Dict[str, None] = {}
     keyed: Dict[str, None] = {}
+    # Whether the line so far has a letter or digit before the word, kept across the gaps
+    # between words so that each character is looked at once.
+    seen, line_has_word = 0, False
     for word in _WORD_RE.finditer(text):
-        out = keyed if word.start() and text[word.start() - 1] == "_" else spoken
+        gap = text[seen:word.start()]
+        newline = gap.rfind("\n")
+        if newline >= 0:
+            line_has_word, gap = False, gap[newline + 1:]
+        line_has_word = line_has_word or any(c.isalnum() for c in gap)
+        seen = word.start()
+        glued = word.start() > 0 and text[word.start() - 1] == "_"
+        out = spoken if line_has_word and not glued else keyed
         if len(out) >= MAX_TYPED_VALUES:
             continue
         for rule, connected in ((_WITH_CONNECTOR_RE, True), (_BARE_RE, False)):
@@ -159,13 +174,13 @@ def _phrase_values(text: str) -> List[str]:
             if not m:
                 continue
             quoted = m.group("dq") or m.group("sq")
-            value = quoted or m.group("run")
+            value = quoted or m.group("run").rstrip("\"'")
             cut = value if quoted else value.rstrip(_TRAILING)
             signed = connected and bool(m.group("sign") or m.group("vsign"))
             if not (quoted or signed or _classes(cut) >= 2 or (connected and len(cut) >= 12)):
                 continue
-            for form in (_core(value), cut, value):
-                if len(form) >= MIN_SCRUB_LENGTH:
+            for form in (_core(value), cut, value, _decoded(value)):
+                if form and len(form) >= MIN_SCRUB_LENGTH:
                     out.setdefault(form)
             break
     return list(dict.fromkeys(list(spoken) + list(keyed)))
@@ -201,15 +216,16 @@ def typed_values(text) -> List[str]:
     and neither does a short value of one kind of character after a verb ("Passwort ist
     letmein", "mein passwort ist 1234"): the price of not holding every word after "ist".
 
-    Reads the first MAX_TYPED_TEXT characters. Every value is a substring of `text` at least
-    MIN_SCRUB_LENGTH long, or the text a JSON string body among them stands for; the phrase
-    rule's values first, then in order, without repeats, at most MAX_TYPED_VALUES. Linear in
+    Reads the first and the last MAX_TYPED_TEXT characters. Every value is a substring of
+    `text` at least MIN_SCRUB_LENGTH long, or the text a JSON string body among them stands
+    for; the phrase rule's values first, then in order, without repeats, at most MAX_TYPED_VALUES. Linear in
     the text and in the number of values. Never raises."""
     if not isinstance(text, str) or not text:
         return []
     try:
         from vaf.core.arg_preview import secret_values
-        text = text[:MAX_TYPED_TEXT]
+        if len(text) > MAX_TYPED_TEXT:
+            text = text[:MAX_TYPED_TEXT] + "\n" + text[-MAX_TYPED_TEXT:]
         # The phrase rule first, and its spoken values before its keyed ones: a typed
         # "Passwort ist X" must not lose its place to the key=value lines of a configuration
         # pasted in the same message.

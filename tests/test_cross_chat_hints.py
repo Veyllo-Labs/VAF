@@ -571,3 +571,20 @@ def test_a_hints_name_and_a_long_message_are_masked_whole(store, manager, monkey
     assert [h.session_id for h in hints] == ["chat_b"]
     for shown in (hints[0].session_name, hints[0].text):
         assert "Qx7" not in shown, shown
+
+
+def test_a_first_message_of_parts_never_raises_and_is_masked(store, manager, monkeypatch):
+    """A message stored as a list of parts (text and image) names a chat with no name of its
+    own: it passes through the masking as it is, and find_hints never raises."""
+    import vaf.core.forget_secrets as fs
+    monkeypatch.setattr(fs, "_held_by_session", {})
+    monkeypatch.setattr(fs, "_by_session", {})
+    _write_session(store, "chat_b", name="Session 2026-08-03 10:00", messages=[
+        ("user", [{"type": "text", "text": "Passwort ist Qx7#tiger-Long99"},
+                  {"type": "image_url", "image_url": {"url": "x"}}]),
+        ("user", "Die Abrechnung liegt auf dem Server"),
+    ])
+    fs.hold_typed("chat_b", "Passwort ist Qx7#tiger-Long99")
+    hints = _hints(manager, "Wo liegt die Abrechnung auf dem Server?", current_session_id="chat_a")
+    assert [h.session_id for h in hints] == ["chat_b"]
+    assert "Qx7" not in hints[0].session_name, hints[0].session_name

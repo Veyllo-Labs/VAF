@@ -7786,12 +7786,15 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         # Mark user activity for thinking mode (idle detection). Off the event
                         # loop: the record reads the whole message for credentials before it
                         # keeps its preview (last_interaction), and a long paste would hold
-                        # every account's connection meanwhile.
+                        # every account's connection meanwhile. Not awaited: nothing here waits
+                        # between the message and its queued turn (tq.add below), so a Stop from
+                        # another tab, a second message or the shared session state never see a
+                        # message that is neither queued nor dropped.
                         try:
                             from functools import partial
 
                             from vaf.core.last_interaction import update_last_interaction
-                            await asyncio.get_running_loop().run_in_executor(None, partial(
+                            asyncio.get_running_loop().run_in_executor(None, partial(
                                 update_last_interaction,
                                 user_scope_id=user_scope_id,
                                 source="web",

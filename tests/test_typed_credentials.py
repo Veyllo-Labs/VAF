@@ -103,6 +103,10 @@ POSITIVES = [
     ('{"pw": "w1lmd"}', ["w1lmd"]),
     ('{"kennwort": "w1lmd"}', ["w1lmd"]),
     ("api_key: Xk9mm2pQ", ["Xk9mm2pQ"]),
+    # A quote inside a value that does not start with one.
+    ('Passwort: b4"2943Y8Z32kZJ', ['b4"2943Y8Z32kZJ']),
+    ("Mein Passwort ist 4'mm5CJxZhE", ["4'mm5CJxZhE"]),
+    ("Passwort: Xk9#mm2pQ'test", ["Xk9#mm2pQ'test"]),
 ]
 
 NEGATIVES = [
@@ -116,6 +120,7 @@ NEGATIVES = [
     "Ich nutze einen Passwort Manager",
     "Das Passwort Feld ist leer",
     "Passwort - vergessen",
+    'mein passwort ist falsch"',
     # The named boundary: a short value of one kind of character after a verb.
     "password is letmein",
 ]
@@ -148,7 +153,7 @@ def test_a_value_written_inside_json_is_also_held_as_its_text():
 
 
 def test_every_result_is_a_bounded_substring():
-    text = " ".join(f"pw: Ab1x{i:03d}" for i in range(40))
+    text = "Hier: " + " ".join(f"pw: Ab1x{i:03d}" for i in range(40))
     found = typed_values(text)
     assert len(found) == MAX_TYPED_VALUES and found[0] == "Ab1x000"
     _bounded(text, found)
@@ -222,16 +227,33 @@ def test_the_detector_grows_linearly(shape):
     assert long <= 8 * short, (short, long)
 
 
-def test_the_detector_reads_the_start_of_a_message():
-    head = "x " * (us.MAX_TYPED_TEXT // 2)
-    assert typed_values("pw: Xk9mm2pQ " + head) == ["Xk9mm2pQ"]
-    assert typed_values(head + " pw: Xk9mm2pQ") == [], "past MAX_TYPED_TEXT: the named boundary"
+def test_the_detector_reads_the_start_and_the_end_of_a_message():
+    """The web chat puts the open Editor document before what the person typed: a short
+    sentence after a long document is read. The middle of a long message is not."""
+    block = "x " * us.MAX_TYPED_TEXT
+    assert typed_values("pw: Xk9mm2pQ " + block) == ["Xk9mm2pQ"]
+    editor = "E" * 70_000 + "\nMein FTP-Passwort ist Xk9#mm2pQ-test, speicher es"
+    assert "Xk9#mm2pQ-test" in typed_values(editor)
+    assert typed_values(block + " pw: Xk9mm2pQ " + block) == [], "the middle: the named boundary"
 
 
-def test_a_typed_password_keeps_its_place_next_to_a_pasted_configuration():
-    env = "\n".join(f"SERVICE_{i}_TOKEN=v{i}abc" for i in range(40))
-    found = typed_values(env + "\nMein Passwort ist Mixed#Pass2027")
+@pytest.mark.parametrize("line", [
+    "SERVICE_{i}_TOKEN=v{i}abc", "password: v{i}abcd", "token: t{i}abcd", "API_KEY=k{i}abcd",
+    '{{"password": "j{i}abcd"}}', '  "password": "j{i}abcd",',
+])
+def test_a_typed_password_keeps_its_place_next_to_a_pasted_configuration(line):
+    """A sentence's value ranks above the values of a configuration's lines, whatever shape
+    its keys have."""
+    # A sentence with a credential word before the paste: each line is judged on its own.
+    paste = "Hier meine Zugangsdaten.\n" + "\n".join(line.format(i=i) for i in range(40))
+    found = typed_values(paste + "\nMein Passwort ist Mixed#Pass2027")
     assert len(found) == MAX_TYPED_VALUES and found[0] == "Mixed#Pass2027", found[:3]
+
+
+def test_a_decoded_value_is_held_before_the_cap_is_full():
+    text = '{"password":"ab\\ncd1234"}\n' + "\n".join(f"pw: Unique{i:03d}" for i in range(40))
+    found = typed_values(text)
+    assert "ab\ncd1234" in found and len(found) == MAX_TYPED_VALUES, found[:4]
 
 
 OLD_NAME = r"[A-Za-z0-9_]*?(?:pass|secret|token|api_?key|access_?key|private_?key)[A-Za-z0-9_]*"
@@ -335,7 +357,7 @@ def test_an_agent_without_a_chat_holds_its_own():
 def test_a_chat_holds_at_most_its_cap_and_the_newest_wins():
     """A pasted configuration fills the cap: a password typed after it is still held."""
     for i in range(3):
-        fs.hold_typed("green123456", " ".join(f"pw: Ab{i}x{j:03d}" for j in range(30)))
+        fs.hold_typed("green123456", "Liste: " + " ".join(f"pw: Ab{i}x{j:03d}" for j in range(30)))
     assert len(fs.held_values("green123456")) == fs.MAX_HELD_PER_CHAT
     assert fs.hold_typed("green123456", "Mein Passwort ist Real#Pass2026") == 1
     held = fs.held_values("green123456")
@@ -388,9 +410,11 @@ def test_a_held_word_after_a_json_escape_is_still_a_word():
     fs.hold_typed("green123456", "Mein Passwort: Sommerwiesenblume")
     args = json.dumps({"note": "Zugang:\nSommerwiesenblume\tdann\u00e4Sommerwiesenblume"})
     wrapped = json.dumps({"data": args})
-    for text in (args, wrapped):
+    for text in (args, wrapped, "_Sommerwiesenblume_", "__Sommerwiesenblume__",
+                 "https://h/?pw%20Sommerwiesenblume"):
         assert "Sommerwiesenblume" not in fs.hide(text, "green123456"), text
     assert fs.hide("Sommerwiesenblumenbeet", "green123456") == "Sommerwiesenblumenbeet"
+    assert fs.hide("xSommerwiesenblume", "green123456") == "xSommerwiesenblume"
 
 
 def test_a_structural_field_skips_only_the_word_rule():
@@ -461,8 +485,40 @@ def test_the_open_tail_of_a_long_value_costs_the_same():
 
     short = max(cost(4000), 4 * cpu_clock_step())
     assert cost(16000) <= 8 * short
-    assert fs.open_tail("x" + "a" * 1000, "yellow012345") == fs.MAX_OPEN_TAIL, \
-        "no start of a value longer than MAX_OPEN_TAIL is looked for"
+    assert fs.open_tail("x" + "a" * 1000, "yellow012345") == 1000, \
+        "a start longer than MAX_OPEN_TAIL is found by its head"
+
+
+def _streamed(chunks, session="green123456"):
+    from vaf.core import headless_runner as hr
+    sent = []
+    stream = hr._ChatTurnStream(session, emit=lambda text, n, a: sent.append(text),
+                                clock=lambda: 1000.0, throttle=0.0)
+    for chunk in chunks:
+        stream(chunk)
+    assert all(sent[i + 1].startswith(sent[i]) for i in range(len(sent) - 1)), \
+        "an update never takes back what an earlier one showed"
+    return sent
+
+
+def test_a_long_value_is_held_back_whole_while_it_is_streamed():
+    """A pasted bearer token of 764 characters, repeated by the model in chunks of seven: no
+    update shows its start."""
+    token = "eyJ" + "".join("abcdefghijKLMNOP0123456789_-"[i % 28] for i in range(761))
+    fs.hold_typed("green123456", f"Authorization: Bearer {token}")
+    reply = f"Der Token ist {token} und fertig."
+    sent = _streamed([reply[i:i + 7] for i in range(0, len(reply), 7)])
+    assert all(token[:5] not in fs.hide(text, "green123456") for text in sent)
+    assert sent[-1].startswith("Der Token ist ") and len(sent) > 100
+
+
+def test_a_long_word_never_shrinks_the_stream():
+    """A letters-only value over MAX_OPEN_TAIL: first its open start is held back, then, once
+    its last letter arrives, the whole word; the round's text never gets shorter."""
+    word = "a" * 299 + "b"
+    fs.hold_typed("green123456", f"password={word}")
+    sent = _streamed(["Reply: ", "a" * 299, "b", " ok"])
+    assert all("aaaaa" not in fs.hide(text, "green123456") for text in sent), sent
 
 
 def test_a_held_back_tail_never_takes_back_what_was_sent():

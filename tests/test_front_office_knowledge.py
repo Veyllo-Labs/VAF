@@ -306,10 +306,9 @@ def test_the_sync_search_runs_the_lanes_it_is_asked_for_and_labels_the_block(mon
             seen.append((kw.get("chat_key"), kw.get("front_office", False)))
             return [fo] if kw.get("front_office") else [owner]
 
-    import vaf.core.web_interface as wi
     pushes = []
-    monkeypatch.setattr(wi, "get_web_interface",
-                        lambda: SimpleNamespace(push_update_to_user=lambda scope, payload: pushes.append(payload)))
+    monkeypatch.setattr("vaf.core.agent_events._listeners", (
+        lambda e: pushes.append(e.data) if e.type == "rag_results" else None,))
     monkeypatch.setattr(rag, "get_db", _FakeGetDb)
     monkeypatch.setattr(rag, "RagPipeline", _Pipeline)
 

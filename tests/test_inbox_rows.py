@@ -44,8 +44,7 @@ def world(monkeypatch, tmp_path):
                         else ({"4343"} if channel == "discord" else set()))
     monkeypatch.setattr(contacts, "is_local_admin_caller", lambda username, user_scope_id: (username or "") == "admin" and not user_scope_id)
     monkeypatch.setattr(contacts, "get_contact_name_by_phone", lambda phone, username=None, user_scope_id=None: "Bob" if phone == "+491700000005" else None)
-    import vaf.core.web_interface as wi
-    monkeypatch.setattr(wi, "notify_inbox_changed", lambda scope: None)
+    monkeypatch.setattr("vaf.core.agent_events.announce_change", lambda scope, signal: None)
     store._reset_announce_state()   # cancels the timers an earlier test left behind; the dicts stay the module's own
     rooms = []
     import vaf.core.session as session_mod
@@ -759,7 +758,6 @@ def _front_office_answer_refused(monkeypatch, thread: str):
     IDNA2008 refuses): the real runner, the real MailService and store, the real refusal."""
     import vaf.core.headless_runner as hr
     import vaf.core.log_helper as log_helper
-    import vaf.core.web_interface as wi
     from vaf.mail import case_token
     from vaf.mail.service import MailService
     s = MailStore(SCOPE)
@@ -771,7 +769,8 @@ def _front_office_answer_refused(monkeypatch, thread: str):
                         lambda self, pk: {"to": "alice@ｅxample.com", "subject": "Re: Vertrag Q4", "body": ""})
     lines, signals = [], []
     monkeypatch.setattr(log_helper, "append_lane_log", lambda lane, text, **k: lines.append(text))
-    monkeypatch.setattr(wi, "notify_inbox_changed", lambda scope: signals.append(scope))
+    monkeypatch.setattr("vaf.core.agent_events.announce_change",
+                        lambda scope, signal: signals.append(scope) if signal == "inbox_changed" else None)
     hr._deliver_email_reply(None, {"email_message_pk": 1, "email_account_id": "alice@example.com",
                                    "user_scope_id": SCOPE, "username": "alice", "email_case_id": case_id,
                                    "email_thread_id": int(thread)}, "Antwort")

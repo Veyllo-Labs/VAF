@@ -86,23 +86,27 @@ def test_the_signal_fires_for_a_held_result_and_for_nothing_else(monkeypatch):
     """
     from types import SimpleNamespace
 
-    import vaf.core.web_interface as wi
+    from vaf.core import agent_events
     from vaf.core.agent import Agent
     from vaf.core.outbound_hold import HELD_PREFIX
 
     pushes, unread = [], []
-    fake = SimpleNamespace(
-        _push_session_update=lambda sid, payload: pushes.append((sid, payload)),
-        emit_session_unread=lambda sid: unread.append(sid),
-    )
-    monkeypatch.setattr(wi, "get_web_interface", lambda: fake)
-    agent = SimpleNamespace(current_session_id="green123456")
+
+    def heard(event):
+        if event.type == "outbound_held":
+            pushes.append((event.session_id, event.user_scope_id, event.data))
+        elif event.type == "session_unread":
+            unread.append((event.session_id, event.user_scope_id))
+
+    monkeypatch.setattr(agent_events, "_listeners", (heard,))
+    agent = SimpleNamespace(current_session_id="green123456", _current_user_scope_id="scope-1")
     agent._close_turn = Agent._close_turn.__get__(agent)
 
     Agent._announce_held_send(agent, f"{HELD_PREFIX} A WhatsApp message to +49...")
-    assert pushes == [("green123456", {"type": "outbound_held"})]
+    assert pushes == [("green123456", "scope-1", {})]
     assert agent._turn_closing[1] is False, "the draft ends the turn with its hidden sentence"
-    assert unread == ["green123456"], "the chat list's red dot for a person who moved on"
+    assert unread == [("green123456", "scope-1")], (
+        "the chat list's red dot for a person who moved on")
 
     pushes.clear(), unread.clear()
     Agent._announce_held_send(agent, "Message sent via WhatsApp.")
@@ -203,8 +207,7 @@ def test_the_cli_prints_and_decides(monkeypatch, tmp_path):
     monkeypatch.setattr(cfg_mod.Config, "get", classmethod(lambda cls, key, default=None: default))
     monkeypatch.setattr(store, "_local_admin", lambda: "admin")
     monkeypatch.setattr(store, "_local_admin_scope_id", lambda: "admin-scope")
-    import vaf.core.web_interface as wi
-    monkeypatch.setattr(wi, "notify_inbox_changed", lambda scope: None)
+    monkeypatch.setattr("vaf.core.agent_events.announce_change", lambda scope, signal: None)
     store._reset_announce_state()
 
     import vaf.cli.cmd.outbox as cmd
@@ -273,8 +276,7 @@ def test_the_cli_edits_through_the_same_function(monkeypatch, tmp_path):
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
     import vaf.core.config as cfg_mod
     monkeypatch.setattr(cfg_mod.Config, "get", classmethod(lambda cls, key, default=None: default))
-    import vaf.core.web_interface as wi
-    monkeypatch.setattr(wi, "notify_inbox_changed", lambda scope: None)
+    monkeypatch.setattr("vaf.core.agent_events.announce_change", lambda scope, signal: None)
     store._reset_announce_state()
     import vaf.cli.cmd.outbox as cmd
     monkeypatch.setattr(cmd, "_identity", lambda: ("alice", "scope-1"))
@@ -332,8 +334,7 @@ def test_the_seam_holds_what_it_should_and_nothing_else(tmp_path, monkeypatch):
     decision actually fires. The mail branch sets the flag and lets the tool run; the WhatsApp
     branch answers with the held marker and never dispatches; Telegram and a background source
     pass straight through."""
-    import vaf.core.web_interface as wi
-    monkeypatch.setattr(wi, "notify_inbox_changed", lambda scope: None)
+    monkeypatch.setattr("vaf.core.agent_events.announce_change", lambda scope, signal: None)
     from vaf.core import channel_message_store as store
     store._reset_announce_state()
 
@@ -380,8 +381,7 @@ def test_a_live_object_in_the_arguments_cannot_defeat_the_hold(tmp_path, monkeyp
     unserializable are dropped, which is also right: the approval is the person's own act, not
     a Front Office turn.
     """
-    import vaf.core.web_interface as wi
-    monkeypatch.setattr(wi, "notify_inbox_changed", lambda scope: None)
+    monkeypatch.setattr("vaf.core.agent_events.announce_change", lambda scope, signal: None)
     from vaf.core import channel_message_store as store
     from vaf.core.outbound_hold import park_messenger_call, storable_args
     store._reset_announce_state()
@@ -401,7 +401,7 @@ def test_a_live_object_in_the_arguments_cannot_defeat_the_hold(tmp_path, monkeyp
 
 
 def test_the_other_chat_gets_the_red_dot():
-    """MUTATION: drop the `emit_session_unread` from the announcement.
+    """MUTATION: drop the `session_unread` publish from the announcement.
 
     The card lives in the chat the draft belongs to, so a person who moved to another
     conversation would have nothing to look at. The chat list's own unread dot is the existing
@@ -409,7 +409,7 @@ def test_the_other_chat_gets_the_red_dot():
     showing, so this lights up exactly the "somewhere else" case.
     """
     region = _region(AGENT, "def _announce_held_send", "def _clear_last_assistant_ui")
-    assert "emit_session_unread" in region
+    assert '"session_unread"' in region
     assert '"outbound_held"' in region
 
 

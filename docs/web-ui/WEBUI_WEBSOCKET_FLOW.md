@@ -483,7 +483,8 @@ not the versioned protocol.
   a VAF account by user name (resolved to its scope off the loop); on a room that
   holds one account it first opens the room to other accounts (`Room.open_to_accounts`,
   which the panel warned about before the click), then `Room.invite_account` mints
-  the invitation, the invitee's bell and sidebar are told (`announce_room_invitation`)
+  the invitation, the invitee's bell and sidebar are told
+  (`user_notifications.announce_room_invitation`)
   and `room_account_invited` is logged. `room_invite_agent` mints the briefing exactly
   as `vaf a2a invite` does and answers with `room_invitation`; `room_invitation_text`
   rebuilds the briefing of an OPEN agent ticket (address and checksum looked up afresh)
@@ -512,27 +513,31 @@ not the versioned protocol.
 
 - `app_room_changed` (no payload): the user's Veyllo App room changed (a line written on VAF,
   a line of the app's agent, a delivery, a task of the VAF agent, a device paired or removed,
-  the room read). Sent to that account's
-  connections only (`push_update_to_user`, `vaf/core/app_link/room.py`). A signal, not the
-  room: the browser answers with `get_sessions` (the row's count) and, while the room is open,
+  the room read). Announced with `vaf.announce_change(scope, "app_room_changed")` in
+  `vaf/core/app_link/room.py`, and sent by the web listener to that account's connections
+  only (`push_update_to_user`). A signal, not the room: the browser answers with `get_sessions` (the row's count) and, while the room is open,
   `open_app_room`.
 
 - `rooms_changed` (no payload): the user's room list changed outside a socket command
   (the agent opened or joined a room in a tool call). A signal, not the list: the browser
-  answers with `get_sessions`. Emitted by `notify_rooms_changed` in
-  `vaf/core/web_interface.py`.
+  answers with `get_sessions`. Announced with `vaf.announce_change(scope, "rooms_changed")`
+  (an event on the port, `vaf/core/agent_events.py`); the web listener
+  (`_deliver_agent_event` in `vaf/core/web_interface.py`) sends it to that account's
+  connections only, and nothing without an account. The four signals of this kind
+  (`app_room_changed`, `rooms_changed`, `calendar_changed`, `inbox_changed`) go the same way.
 
 - `calendar_changed` (no payload): the user's calendar changed (a tool, a route, or a sync
   sweep that changed rows). The page bumps `calendarVersion`, and the open calendar window
-  and the Calendar Dashboard refetch what they show. Emitted by `notify_calendar_changed`
-  on the same primitive (`notify_user_signal`); see
+  and the Calendar Dashboard refetch what they show. Announced with
+  `vaf.announce_change(scope, "calendar_changed")`, the same primitive; see
   [CALENDAR_INTEGRATION.md](../integrations/CALENDAR_INTEGRATION.md).
 
 - `inbox_changed` (no payload): a conversation list of the user changed (a stored message,
   a read or done mark, a mail sync that saw new mail, flag updates or vanished messages, a
   read-flag change from the mail window). A signal, not the rows: the inbox window, the
-  footer badge and the channel windows refetch what they show. Emitted by
-  `notify_inbox_changed` on the same primitive, throttled per scope in the message store;
+  footer badge and the channel windows refetch what they show. Announced with
+  `vaf.announce_change(scope, "inbox_changed")`, the same primitive, throttled per scope in
+  the message store;
   see [INBOX.md](../integrations/INBOX.md).
 
 - `outbound_held` (no payload): the agent prepared an outward message on THIS session's chat
@@ -544,8 +549,9 @@ not the versioned protocol.
   (every draft of the chat, decided ones included) and cannot disagree with the store. The
   turn that parked the draft ends right after it, and a Send from the card queues a wake turn
   for the chat whose trigger arrives as `agent_message_append` with `kind="draft"`, drawn as a
-  wake row like a timer's. Pushed to the session by the agent's post-dispatch hook whenever a
-  tool result carries the held marker, so mail and messenger need one line between them. The
+  wake row like a timer's. Published as a chat event by the agent's post-dispatch hook
+  whenever a tool result carries the held marker (the web listener pushes it to the session,
+  or without one to the room or global lane), so mail and messenger need one line between them. The
   same moment also emits `session_unread` for that chat, so a person who has moved to another
   conversation sees the chat list's red dot on the one that is waiting; the browser ignores
   that dot for the chat it is showing, which makes it exactly the "somewhere else" signal.
@@ -759,7 +765,7 @@ not the versioned protocol.
 - `learn_state`: batched document learning progress for the learning banner and the per-document learn button. Payload: `docName` (str), `docTag` (str, terminal frames), `batch` (int), `batchesTotal` (int), `phase` (`learning` | `done` | `stopped` | `capped` | `failed`). Emitted session-scoped by the `learn_agent` child through the subprocess bridge; keys are ints and plain strings ONLY and deliberately none of `SubAgentStreamUpdate`'s typed field names (`progress` there is `Optional[int]` - a "3/100" string would be a silently swallowed ValidationError that kills the run's whole bridge stream). Registered in `VAF_LIVE_VIEW_TYPES` (CI-pinned against the frontend switch).
 - **`turnId` - which exchange an event belongs to.** A session says WHO is talking, a turn says WHICH exchange, and message identity in this protocol is otherwise purely positional. `agent_message_update`, `agent_message_append`, `message_complete` and `file_created` all carry it; the source is `AgentTask.turn_id`, published by the headless runner through `subagent_ipc.set_current_turn_id()` and read back by the emitters, so any tool that writes a file is addressed without being passed anything. It crosses the fork into the async coder as `VAF_TURN_ID`, and the upload lane passes it explicitly because an attached image is announced *before* its turn begins. The frontend stores it on the assistant bubble and holds a chip in a waiting room until the bubble with that id exists. **Without it the browser had to bind a file to "the newest assistant message that exists right now"** - which, for the whole duration of a tool call, is the PREVIOUS turn's answer. `null` for events that belong to no turn (proactive messages, automations); such a chip falls back to the newest answer. **`toolId` is the same idea one level finer: WHICH STEP of the turn.** The agent loop declares the tool-call id around each call (`Agent._execute_tool_and_spawns` enters `subagent_ipc.tool_call_context(tc.get('id'))`; an empty or missing id declares no step), `announce_file` reads it back with `get_current_tool_call_id()`, and the async coder inherits it as `VAF_TOOL_CALL_ID`, so a coder child's check pictures name the `coding_agent` step that started it. It is the id `tool_update` carries, so the browser matches it against the tool cards of the turn.
 - `message_complete`: the turn is over. Payload: `content` (the final answer, empty for a system-log-only reply, VAF's own file link shown as its path as in `agent_message_update`) and `turnId`. For the OPEN chat the frontend settles the loader and stop button, plays the completion sound and, when enabled, starts Auto-TTS; for any other chat it only records the per-session state and marks that chat unread in the sidebar (the pulsing red dot). Delivery is the terminal-event rule above: session subscribers plus the owner's other connections, so a chat that finishes while the user is elsewhere is what raises the dot - the sound stays with the open chat.
-- `session_unread`: marks a session as having a new unread agent message (e.g. an automation result delivered to a session that is not currently open). Broadcast to all of the user's connections; the frontend shows an unread badge on that session in the sidebar when it is not the active one.
+- `session_unread`: marks a session as having a new unread agent message (e.g. an automation result delivered to a session that is not currently open). Published as a chat event on the port, stamped with the chat's account, and sent by the web listener with `push_update`: to every connection of EVERY account, not only the chat owner's. The frontend shows an unread badge on that session in the sidebar when it is not the active one and ignores an id that is not in its own list, but the chat id and the moment reach other accounts' sockets; narrowing it to the owner's connections is an open item.
 - `clear_last_assistant`: request to remove the last assistant message (used before empty-response retries only, so only the retry response is shown; no other guard retracts a reply: the model-health re-run and result grounding keep it and append below it). With `round` (the retraction in `chat_step` sends the newest round's number) only that round's bubble of the current turn is removed, and nothing when it has none (`removeRoundBubble`): an earlier round's bubble is text the user already read. Without `round` (a stop outside the chat lane's stream) the rule below applies. **Guard:** the frontend only removes the message if its timestamp is from the current turn (≥ the user's last send time). This prevents repeated retries from eating completed assistant messages from earlier turns.
   `regenerate_last_reply` does NOT use this event, and cannot: that guard refuses any bubble older than the user's last send, which is every regenerate target. Regenerate repaints through `context_checkpoint` plus a fresh `history_update` instead. The same pair follows a save that replaced a credential the agent stored from the chat (`_refresh_after_forget` in `web_server.py`, listening to `vaf/core/forget_secrets.py`): the browser drops its cached copy of the chat, and every view of it shows the stored transcript with the value replaced. Both go with `broadcast_to_session` to the chat's subscribers only, never through `_push_session_update`, whose room reroute would hand the transcript to the room owner of whatever room turn worker 1 runs.
 - `new_log`: system/status timeline entries. When the agent gives up after API empty-response delayed retries, it sends the final message only via `new_log` (return value `[SYSTEM_LOG_ONLY]...`); the headless runner does **not** send `agent_message_update` for that response, so the UI shows a system timeline entry only. The stored chat keeps the notice as the turn's answer, without its head and marked as a failed turn (`returned_turn_copy`), so a reload shows it as a message and no model reads it back.
@@ -799,10 +805,10 @@ not the versioned protocol.
 - **Automations:** `automations_list` - response to `get_automations`. Payload: `{ automations: [] }`. Each item has `id`, `name`, `description`, `prompt`, `frequency`, `time`, `weekday?`, `day?`, `enabled`, `next_run`, `last_run`, `schedule` (the rule as a person reads it, `daily at 07:15` or `on message containing 'deploy' in room ...`) and `trigger?`. One projection serves the list and the create/update replies.
 - **Thinking workspace handoffs:** `thinking_workspace_handoffs_list` - response to `get_thinking_workspace_handoffs`. Payload: `{ handoffs: [] }` (pending items for current user). `thinking_workspace_handoff_result` - response to approve/reject actions. Payload: `{ ok, action: "approve" | "reject", task_id?, handoff_id?, automation_action_result?, error? }`. For approve, `automation_action_result` contains the optional bridge result (`{ ok, operation, task_id?, error? }`) when the handoff requested an automation create/update action.
 - **Automation planner responses:** `automation_notes_list` (`notes: []`), `automation_todos_list` (`todos: []`); `create_automation_note_result` (`ok`, `note?`), `create_automation_todo_result` (`ok`, `todo?`), `update_automation_todo_result` (`ok`, `todo?`), `delete_automation_note_result` (`ok`, `id?`), `delete_automation_todo_result` (`ok`, `id?`). The frontend updates lists optimistically using returned `note`/`todo`/`id` when present.
-- **Notifications:** `notification` - live push of a single notification (thinking run, automation result, workspace handoff decision, or channel reply). Payload: `{ notification: { id, kind, title, status, timestamp, summary?, sessionId?, channel?, task_name?, run_id?, action?, task_id?, handoff_id?, automation_action_result? } }`. For workspace handoff notifications, `action` is typically `approve`/`reject`, and `automation_action_result` may include `{ ok, operation, task_id?, error? }` when approval triggered automation create/update. `notifications_list` - response to `get_notifications`. Payload: `{ notifications: [] }`. Items are scoped to the user; the Notifications popup loads via `GET /api/notifications` or `get_notifications` and appends on `notification`.
+- **Notifications:** `notification` - live push of a single notification (thinking run, automation result, workspace handoff decision, or channel reply). Payload: `{ notification: { id, kind, title, status, timestamp, summary?, sessionId?, channel?, task_name?, run_id?, action?, task_id?, handoff_id?, automation_action_result? } }`. For workspace handoff notifications, `action` is typically `approve`/`reject`, and `automation_action_result` may include `{ ok, operation, task_id?, error? }` when approval triggered automation create/update. Published as an account event on the port (`agent_events.announce_to_account`) and sent by the web listener to that account's connections only. `notifications_list` - response to `get_notifications`. Payload: `{ notifications: [] }`. Items are scoped to the user; the Notifications popup loads via `GET /api/notifications` or `get_notifications` and appends on `notification`.
 - `contact_reply_pending`: a reply to a contact (Front Office) is waiting for approval. Payload: `{ replyId, source ("telegram"|"whatsapp"), contactName, preview, sessionId }`. The UI shows Approve/Reject; the client sends `contact_reply_decision` with the same `replyId` and `decision: "approve"` or `"reject"`.
 - `contact_reply_result`: response to `contact_reply_decision`. Payload: `{ ok, decision?, replyId, error? }`. Used to remove the pending item from the UI or show an error.
-- `speaker_confirm_pending`: a voice segment scored "unsure" and the owner should confirm (web fallback lane; the primary lane is the main messenger). Payload: `{ confirmId, question, audioPath, score }` - no `sessionId`, so it passes the session filter globally. Emitted per-user via `push_update_to_user` (never broadcast). The UI shows an audio player + yes/no buttons + an optional name field and replies with `speaker_confirm_reply`.
+- `speaker_confirm_pending`: a voice segment scored "unsure" and the owner should confirm (web fallback lane; the primary lane is the main messenger). Payload: `{ confirmId, question, audioPath, score }` - no `sessionId`, so it passes the session filter globally. Published as an account event on the port and sent per user by the web listener via `push_update_to_user` (never broadcast). The UI shows an audio player + yes/no buttons + an optional name field and replies with `speaker_confirm_reply`.
 - `speaker_confirm_result`: response to `speaker_confirm_reply`. Payload: `{ ok, outcome ("self"|"other"|"named"|"expired"), ack, confirmId, error? }`. Removes the card.
 
 ## Native DOCX Editor Endpoints

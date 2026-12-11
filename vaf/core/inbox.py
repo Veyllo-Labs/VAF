@@ -1074,8 +1074,8 @@ def mark_conversation(username: Optional[str], user_scope_id: Optional[str], cha
                 raise ValueError("unknown room") from e
             if out["seen"]:
                 try:
-                    from vaf.core.web_interface import notify_rooms_changed
-                    notify_rooms_changed(user_scope_id)
+                    from vaf.core.agent_events import announce_change
+                    announce_change(user_scope_id, "rooms_changed")
                 except Exception:
                     pass
     if done is not None:
@@ -1120,8 +1120,8 @@ def _read_rooms(user_scope_id: Optional[str]) -> int:
             continue
     if moved:
         try:
-            from vaf.core.web_interface import notify_rooms_changed
-            notify_rooms_changed(user_scope_id)
+            from vaf.core.agent_events import announce_change
+            announce_change(user_scope_id, "rooms_changed")
         except Exception:
             pass
     return moved

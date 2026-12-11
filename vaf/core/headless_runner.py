@@ -327,8 +327,8 @@ def _deliver_email_reply(task, meta: dict, final_text: str) -> None:
         except Exception:
             return
     try:
-        from vaf.core.web_interface import notify_inbox_changed
-        notify_inbox_changed(scope)
+        from vaf.core.agent_events import announce_change
+        announce_change(scope, "inbox_changed")
     except Exception:
         pass
 

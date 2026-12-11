@@ -62,7 +62,7 @@ def test_facade_exports_exactly_the_documented_surface():
         "WorkbookOperationError", "WorkbookRecalc", "WorkbookStream", "WriteRefused",
         "__version__",
         "account_allows_tool", "add_event_listener", "add_revocation_listener", "advise_tools",
-        "announce_document", "announce_file",
+        "announce_change", "announce_document", "announce_file",
         "build_capability_addendum", "code_audit", "contained_path",
         "derive_peer_id", "describe_error", "describe_room_entry", "edit_workbook",
         "egress_session",

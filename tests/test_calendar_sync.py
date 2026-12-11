@@ -462,13 +462,14 @@ def test_after_local_change_signals_the_browser_and_asks_for_the_push(monkeypatc
     assert cs.after_local_change(SCOPE, ACC["account_id"]) is True and pushes == [(SCOPE, ACC["account_id"])]
 
 
-def test_the_signal_is_the_web_interfaces_calendar_notifier(monkeypatch):
-    import vaf.core.web_interface as wi
+def test_the_signal_is_a_calendar_change_on_the_port(monkeypatch):
+    """MUTATION: announce "rooms_changed" in _signal - red."""
+    from vaf.core import agent_events
     seen = []
-    monkeypatch.setattr(wi, "notify_calendar_changed", lambda scope: seen.append(scope))
+    monkeypatch.setattr(agent_events, "_listeners", (seen.append,))
     cs._signal(SCOPE)
-    assert seen == [SCOPE]
-    assert callable(wi.notify_user_signal) and callable(wi.notify_rooms_changed)     # rooms ride the same primitive
+    assert [(e.type, e.user_scope_id, e.session_id, e.data) for e in seen] == [
+        ("calendar_changed", SCOPE, None, {})]
 
 
 def test_sync_scope_now_runs_every_account_of_the_scope_and_signals_changes(monkeypatch, data_dir):

@@ -56,8 +56,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(Config, "get", classmethod(lambda cls, key, default=None: config.get(key, default)))
     monkeypatch.setattr(Config, "load", classmethod(lambda cls: {"whatsapp_config": dict(config["whatsapp_config"])}))
     monkeypatch.setattr(Config, "save", classmethod(lambda cls, cfg: None))
-    import vaf.core.web_interface as wi
-    monkeypatch.setattr(wi, "notify_inbox_changed", lambda scope: None)
+    monkeypatch.setattr("vaf.core.agent_events.announce_change", lambda scope, signal: None)
     store._reset_announce_state()   # cancels the timers an earlier test left behind; the dicts stay the module's own
     # WhatsApp: the bridge answers nothing; the rows must come from the store alone.
     monkeypatch.setattr(routes, "caller_is_admin", lambda req: False)

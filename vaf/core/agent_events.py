@@ -58,9 +58,24 @@ the ``_producing_self`` decorator on ``CoreAgent._execute_tool_outcome``, the pa
 tool call: a chat turn's, ``execute_tool`` and a confirmed card). Its listeners hear the
 event, and the stamp carries the chat, account, room, run kind and background the agent had
 when the call started, read once: a worker abandoned after its deadline that announces later
-still names the call that made it. Outside a tool call, and on a thread started bare (``threading.Thread`` begins with an empty
-context), there is no producer and only the process's listeners hear it; a worker that copies
-the context (``bounded_run``) keeps it. An explicit agent always wins over the producer.
+still names the call that made it. Outside a tool call, and on a thread started bare
+(``threading.Thread`` begins with an empty context), there is no producer and only the
+process's listeners hear it; a worker that copies the context (``bounded_run``) keeps it. An
+explicit agent always wins over the producer.
+
+Account and chat signals: what a person's screens refresh or mark, published by VAF's stores
+and loops rather than by a turn. ``announce_change(user_scope_id, signal)`` (on the facade as
+``vaf.announce_change``) tells every screen of one account that something it shows changed;
+``signal`` is one of the closed set ``CHANGE_SIGNALS`` and the event carries no data, because
+the screen refetches what it shows. ``announce_to_account`` (internal) is the same lane with a
+payload: ``notification`` (a bell entry), ``speaker_confirm_pending`` and ``rag_results``.
+Both stamp the account the caller names and no chat, and nothing happens without an account.
+The producer rule: such an event reaches the producing agent's listeners only when that agent
+serves the SAME account. An invitation a tool of account A writes for account B is B's
+business, so it goes to the process's listeners alone, with no room, run kind or background
+of A in its stamp; its data is still masked with A's chat first, so a credential of A's chat
+cannot travel to B. The chat signals ``session_unread``, ``memory_learning`` and
+``outbound_held`` are published with ``publish`` and an explicit chat and account.
 
 Named boundaries, so nobody looks for them here: the room routing of VAF's web interface
 still reads the agent the server registered rather than this stamp's ``room_id``; the
@@ -103,6 +118,13 @@ FILE_PURPOSES = frozenset({"check"})
 # How a document opens: to edit it, or to read it (VAF's research reports). A closed set; an
 # unknown value opens it to edit, so a typo still opens the document.
 OPEN_MODES = frozenset({"editor", "viewer"})
+
+# What a person's screens refetch when they hear it, one per kind of list: a SIGNAL that
+# something changed, not the payload, so the publisher never builds a view's projection and
+# the screen asks for the current state the way it always does. A closed set, so a typo
+# publishes nothing instead of a type no screen handles.
+CHANGE_SIGNALS = frozenset({"inbox_changed", "rooms_changed", "calendar_changed",
+                            "app_room_changed"})
 
 # The agent whose tool call this context is running, with what it was serving when the call
 # started (``_agent_fields``): the agent and stamp of an event published without an agent. A
@@ -188,7 +210,8 @@ def remove_event_listener(listener: Callable[[AgentEvent], Any]) -> None:
 
 
 def add_agent_listener(agent, listener: Callable[[AgentEvent], Any]) -> None:
-    """``listener(event)`` hears every event of this one agent (``CoreAgent.add_event_listener``)."""
+    """``listener(event)`` hears every event of this one agent
+    (``CoreAgent.add_event_listener``)."""
     check_listener(listener)
     with _lock:
         current = tuple(getattr(agent, "_event_listeners", None) or ())
@@ -441,3 +464,55 @@ def announce_document(session_id, file_path, title=None, open_mode="editor") -> 
         publish(None, "document_ready", data, session_id=str(session_id))
     except Exception:
         _log.debug("document not announced", exc_info=True)
+
+
+def announce_to_account(user_scope_id, event_type: str, data: Optional[dict] = None) -> None:
+    """One event for every screen of account ``user_scope_id``: ``data`` (copied) stamped with
+    that account, stripped, and no chat. The account is always the caller's, never the
+    producer's. Inside a tool call of an agent that serves another account, only the process's
+    listeners hear it (the producer rule in the module docstring), with the data masked by the
+    producing chat first. Nothing happens without an account. Never raises."""
+    try:
+        scope = str(user_scope_id or "").strip()
+        if not scope:
+            return
+        payload = dict(data or {})
+        current = _producer.get()
+        if current is None:
+            publish(None, event_type, payload, session_id=None, user_scope_id=scope)
+            return
+        agent, fields = current
+        if str(fields[1] or "").strip() == scope:
+            publish(None, event_type, payload, session_id=None, user_scope_id=scope)
+            return
+        # Another account's event: masked by the chat that produced it, then delivered as
+        # nobody's work, so the producing agent's own UI never hears it.
+        payload = _hidden(agent, payload, fields[0])
+        with producing(None):
+            publish(None, event_type, payload, session_id=None, user_scope_id=scope)
+    except Exception:
+        _log.debug("%s not announced", event_type, exc_info=True)
+
+
+def announce_change(user_scope_id, signal) -> None:
+    """Tell every screen of account ``user_scope_id`` that something it shows changed, so it
+    refetches: one event of type ``signal`` with empty ``data``, stamped with the account
+    (stripped) and no chat. ``signal`` is one of ``CHANGE_SIGNALS``:
+
+    * ``inbox_changed``: a conversation list (a stored message, a mark, a mail sync that saw
+      new mail, a held draft sent or discarded);
+    * ``rooms_changed``: the room list (a room opened, an invitation, a cursor moved);
+    * ``calendar_changed``: the calendar (a local write, or a sync that changed rows);
+    * ``app_room_changed``: the Veyllo App room of the account.
+
+    Every listener hears it; inside a tool call the producing agent's listeners hear it only
+    when that agent serves the same account. VAF's web interface sends ``{"type": signal}`` to
+    that account's open browsers, and only from the process that serves them. Nothing happens
+    without an account or for any other signal (logged at DEBUG). Never raises."""
+    try:
+        if signal not in CHANGE_SIGNALS:
+            _log.debug("not a change signal: %r", signal)
+            return
+        announce_to_account(user_scope_id, signal, {})
+    except Exception:
+        _log.debug("change not announced", exc_info=True)

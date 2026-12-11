@@ -242,3 +242,77 @@ def test_nothing_without_a_session_and_never_raises(heard, tmp_path):
     assert [e for e in heard if e.type in ("file_created", "document_ready")] == []
     assert vaf.announce_file("chat-2", object()) is None
     assert vaf.announce_document("chat-2", object()) is None
+
+
+# ── telling an account that something changed ──────────────────────────────────
+
+def test_announce_change_is_on_the_facade(tmp_path):
+    """In a fresh interpreter: the name resolves, and announces to a listener, without the
+    engine or the web stack."""
+    code = ("import sys, vaf\n"
+            "assert 'announce_change' in vaf.__all__\n"
+            "heard = []\n"
+            "vaf.add_event_listener(heard.append)\n"
+            "vaf.announce_change('account-1', 'rooms_changed')\n"
+            "assert [(e.type, e.user_scope_id) for e in heard] == "
+            "[('rooms_changed', 'account-1')], heard\n"
+            "print(','.join(m for m in ('vaf.core.agent', 'vaf.core.web_interface', 'fastapi')\n"
+            "               if m in sys.modules))\n")
+    env = dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path))
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         env=env, timeout=120, cwd=str(Path(__file__).resolve().parents[2]))
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.strip() == ""
+
+
+def test_announce_change_signature():
+    params = list(inspect.signature(vaf.announce_change).parameters.values())
+    assert [(p.name, p.kind, p.default) for p in params] == [
+        ("user_scope_id", inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.empty),
+        ("signal", inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.empty)]
+
+
+def test_the_four_signals_and_their_stamp(heard):
+    from vaf.core.agent_events import CHANGE_SIGNALS
+    assert CHANGE_SIGNALS == frozenset({"inbox_changed", "rooms_changed", "calendar_changed",
+                                        "app_room_changed"})
+    for signal in sorted(CHANGE_SIGNALS):
+        vaf.announce_change("account-1", signal)
+    mine = [e for e in heard if e.user_scope_id == "account-1"]
+    assert [(e.type, e.data, e.session_id, e.room_id, e.run_kind, e.background)
+            for e in mine] == [(s, {}, None, None, None, False) for s in sorted(CHANGE_SIGNALS)]
+
+
+def test_nothing_without_an_account_or_for_another_signal(heard):
+    for scope, signal in ((None, "rooms_changed"), ("", "inbox_changed"),
+                          ("  ", "calendar_changed"), ("account-2", "notification"),
+                          ("account-2", "tool_update"), ("account-2", None)):
+        assert vaf.announce_change(scope, signal) is None
+    assert [e for e in heard if e.type in ("rooms_changed", "inbox_changed", "calendar_changed",
+                                           "notification", "tool_update")] == []
+
+
+def test_another_accounts_change_is_not_the_agents(agent):
+    """A tool of an agent serving one account announces a change for another: the agent's
+    own listeners never hear it; the process's do, stamped with that other account."""
+    class _Inviter(vaf.BaseTool):
+        name = "zz_contract_inviter"
+        description = "Announces a change for another account"
+        parameters = {"type": "object", "properties": {}}
+
+        def run(self, **kwargs) -> str:
+            vaf.announce_change("account-b", "rooms_changed")
+            return "done"
+
+    agent.add_tool(_Inviter())
+    agent.core._current_user_scope_id = "account-a"
+    mine, process = [], []
+    agent.add_event_listener(mine.append)
+    vaf.add_event_listener(process.append)
+    try:
+        assert agent.core.execute_tool("zz_contract_inviter", {}) == "done"
+    finally:
+        vaf.remove_event_listener(process.append)
+    assert [e for e in mine if e.type == "rooms_changed"] == []
+    assert [(e.user_scope_id, e.session_id) for e in process if e.type == "rooms_changed"] == [
+        ("account-b", None)]

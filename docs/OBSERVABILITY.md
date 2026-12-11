@@ -8,7 +8,7 @@ non-Python integrations.
 |---|---|---|
 | Text stream | the model's output as it is generated | `Agent.run(prompt, on_token=...)` or `chat_step(..., stream_callback=...)` |
 | Event sink | structured tool/gate events and the start of every generation round (dicts) | `CoreAgent.set_event_sink(callable)` |
-| Event listeners | the sink's events plus the UI events (tool cards, the context gauge, the files and documents a tool announces), each a stamped `vaf.AgentEvent`; any number of them, per agent or for the whole process | `vaf.add_event_listener(fn)`, `Agent.add_event_listener(fn)` |
+| Event listeners | the sink's events plus the UI events (tool cards, the context gauge, the files and documents a tool announces, the account and chat signals such as a changed inbox, a notification, the memory snippets or an unread mark), each a stamped `vaf.AgentEvent`; any number of them, per agent or for the whole process | `vaf.add_event_listener(fn)`, `Agent.add_event_listener(fn)` |
 
 The sink is one slot per agent and the first of that agent's subscribers: it gets
 each event's original dict before any listener, and it never receives a UI event.
@@ -24,9 +24,12 @@ own UI".
 Audience: developers embedding VAF ([EMBEDDING.md](EMBEDDING.md)) or driving it
 as a subprocess. The Web UI uses its own WebSocket channel (see
 [WEBUI_WEBSOCKET_FLOW.md](web-ui/WEBUI_WEBSOCKET_FLOW.md)). Its tool cards, the
-context gauge, the prompt X-ray, the cross-chat hints, the file chips and the documents it
-opens come from VAF's web interface listening to every agent of the process
-(`add_event_listener`; a tool announces a file with `vaf.announce_file`); its chat
+context gauge, the prompt X-ray, the cross-chat hints, the file chips, the documents it
+opens, the refetch signals of the inbox, the rooms, the calendar and the Veyllo App room,
+the notifications, the memory snippets, the learning banner, the unread marks and the held
+drafts come from VAF's web interface listening to every agent of the process
+(`add_event_listener`; a tool announces a file with `vaf.announce_file` and a changed list
+with `vaf.announce_change`); its chat
 lane also installs a sink of its own for each turn, takes it off when the turn
 ends, and reads only `round_start` from it, to show each generation round as its
 own bubble. The confirmation dialog has a lane of its own.

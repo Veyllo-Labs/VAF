@@ -366,11 +366,10 @@ def maybe_request_confirmation(
 def _emit_web_card(rec: Dict, question: str) -> None:
     """User-scoped web card event (emit-site scoped, fail-closed)."""
     try:
-        from vaf.core.web_interface import get_web_interface
+        from vaf.core.agent_events import announce_to_account
         if not rec.get("scope_id"):
             return
-        get_web_interface().push_update_to_user(rec["scope_id"], {
-            "type": "speaker_confirm_pending",
+        announce_to_account(rec["scope_id"], "speaker_confirm_pending", {
             "confirmId": rec["id"],
             "question": question,
             "audioPath": rec["audio_path"],

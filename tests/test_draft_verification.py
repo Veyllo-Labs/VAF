@@ -43,8 +43,7 @@ PHONE = "+491700000000"
 def agent(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
-    import vaf.core.web_interface as wi
-    monkeypatch.setattr(wi, "notify_inbox_changed", lambda scope: None)
+    monkeypatch.setattr("vaf.core.agent_events.announce_change", lambda scope, signal: None)
     import vaf.core.subagent_ipc as ipc
     monkeypatch.setattr(ipc, "get_current_session_id", lambda: SESSION)
     store._reset_announce_state()

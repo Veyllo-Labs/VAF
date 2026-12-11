@@ -295,8 +295,8 @@ async def patch_flags(message_pk: int, body: Dict[str, Any] = Body(...),
         raise HTTPException(status_code=404, detail="Message not found")
     if "read" in body:
         # A read mark changes the inbox's unread count; a star changes no conversation list.
-        from vaf.core.web_interface import notify_inbox_changed
-        notify_inbox_changed(scope)
+        from vaf import announce_change
+        announce_change(scope, "inbox_changed")
     return {"ok": True, "flags": flags}
 
 
@@ -873,8 +873,8 @@ async def send_draft(op_id: int, _user: Dict[str, Any] = Depends(_get_current_us
         except Exception:
             pass
     try:
-        from vaf.core.web_interface import notify_inbox_changed
-        notify_inbox_changed(scope)
+        from vaf import announce_change
+        announce_change(scope, "inbox_changed")
     except Exception:
         pass
     return {"ok": bool(outcome.get("ok")), "state": outcome.get("state") or "",
@@ -888,8 +888,8 @@ async def discard_draft(op_id: int, _user: Dict[str, Any] = Depends(_get_current
     if not await asyncio.to_thread(svc.discard_draft, int(op_id)):
         raise HTTPException(status_code=404, detail="no held draft with that id")
     try:
-        from vaf.core.web_interface import notify_inbox_changed
-        notify_inbox_changed(_scope_of(_user))
+        from vaf import announce_change
+        announce_change(_scope_of(_user), "inbox_changed")
     except Exception:
         pass
     return {"ok": True}

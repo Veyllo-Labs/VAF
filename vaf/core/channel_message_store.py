@@ -274,8 +274,8 @@ def _announce_trailing(scope: str) -> None:
 
 def _emit_inbox_changed(scope: str) -> None:
     try:
-        from vaf.core.web_interface import notify_inbox_changed
-        notify_inbox_changed(scope)
+        from vaf.core.agent_events import announce_change
+        announce_change(scope, "inbox_changed")
     except Exception:
         pass
 

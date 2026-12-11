@@ -31,8 +31,7 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(Config, "load", classmethod(lambda cls: {"whatsapp_config": dict(cfg["whatsapp_config"])}))
     monkeypatch.setattr(Config, "save", classmethod(lambda cls, c: cfg.__setitem__("whatsapp_config", c.get("whatsapp_config") or {})))
     monkeypatch.setattr(wa, "_append_chat_activity", lambda *a, **k: None)
-    import vaf.core.web_interface as wi
-    monkeypatch.setattr(wi, "notify_inbox_changed", lambda scope: None)
+    monkeypatch.setattr("vaf.core.agent_events.announce_change", lambda scope, signal: None)
     store._reset_announce_state()
     return cfg
 

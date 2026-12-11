@@ -259,8 +259,7 @@ def test_a_stored_automation_result_holds_the_path(monkeypatch):
 
     wi = types.SimpleNamespace(
         connection_sessions={"ws": "chat-1"}, connection_users={"ws": "scope-a"},
-        emit_agent_message_append=lambda content, **kw: shown_live.append(content),
-        emit_session_unread=lambda sid: None)
+        emit_agent_message_append=lambda content, **kw: shown_live.append(content))
     monkeypatch.setattr(session_mod, "SessionManager", _SM)
     monkeypatch.setattr(wifc, "get_web_interface", lambda: wi)
     monkeypatch.setattr("vaf.core.messaging_connections.send_to_main_messenger",
@@ -290,8 +289,7 @@ def test_a_stored_background_question_holds_the_path(monkeypatch):
             stored.append(content)
             return object()
 
-    wi = types.SimpleNamespace(emit_agent_message_append=lambda **kw: None,
-                               emit_session_unread=lambda sid: None)
+    wi = types.SimpleNamespace(emit_agent_message_append=lambda **kw: None)
     monkeypatch.setattr(session_mod, "SessionManager", _SM)
     monkeypatch.setattr(wifc, "get_web_interface", lambda: wi)
     assert tm.emit_message_to_web_ui("scope-a", text, session_id="chat-1") == "chat-1"

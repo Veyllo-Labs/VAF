@@ -30,8 +30,8 @@ def scratch(monkeypatch, tmp_path):
     monkeypatch.setattr(store, "_local_admin", lambda: "admin")
     monkeypatch.setattr(store, "_local_admin_scope_id", lambda: "admin-scope")
     frames = []
-    import vaf.core.web_interface as wi
-    monkeypatch.setattr(wi, "notify_inbox_changed", lambda scope: frames.append(scope))
+    monkeypatch.setattr("vaf.core.agent_events.announce_change",
+                        lambda scope, signal: frames.append(scope) if signal == "inbox_changed" else None)
     store._reset_announce_state()   # cancels the timers an earlier test left behind; the dicts stay the module's own
     return frames
 

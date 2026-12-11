@@ -11,8 +11,8 @@ if TYPE_CHECKING:
     # No runtime import here — `import vaf` stays cheap (the real loading is in
     # __getattr__ below). Paired with the vaf/py.typed marker (PEP 561).
     from .core.log_helper import install_thread_excepthook
-    from .core.agent_events import (AgentEvent, add_event_listener, announce_document,
-                                    announce_file, remove_event_listener)
+    from .core.agent_events import (AgentEvent, add_event_listener, announce_change,
+                                    announce_document, announce_file, remove_event_listener)
     from .core.automation_triggers import RoomTriggerWatch
     from .core.code_audit import AuditFinding, AuditReport, code_audit
     from .core.completion import is_error_reply, strip_think_blocks
@@ -77,7 +77,7 @@ __all__ = ["__version__", "Agent", "AgentEvent", "AuditFinding", "AuditReport", 
            "WorkbookOperationError", "WorkbookRecalc", "WorkbookStream",
            "WriteRefused",
            "account_allows_tool", "add_event_listener", "add_revocation_listener",
-           "advise_tools", "announce_document", "announce_file",
+           "advise_tools", "announce_change", "announce_document", "announce_file",
            "build_capability_addendum",
            "code_audit", "contained_path", "derive_peer_id", "describe_error",
            "describe_room_entry", "edit_workbook", "egress_session", "extract_pdf_markdown",
@@ -388,12 +388,13 @@ def __getattr__(name):
         from .core import code_audit as _code_audit
         return getattr(_code_audit, name)
     if name in ("AgentEvent", "add_event_listener", "remove_event_listener", "announce_file",
-                "announce_document"):
+                "announce_document", "announce_change"):
         # What an agent does, as stamped events for a UI of your own: every event of every
         # agent in this process (one listener per agent: `add_event_listener` on `Agent` or
         # `CoreAgent`), tool cards, the context gauge and the files a tool creates included,
         # each saying which chat, account, turn and step it belongs to. `announce_file` and
-        # `announce_document` are how a tool of your own announces a file on that stream.
+        # `announce_document` are how a tool of your own announces a file on that stream,
+        # and `announce_change` how it tells one account's screens to refetch a list.
         # VAF's own web interface hears the engine and its tools this way and no longer is
         # called by them. Stdlib-only underneath, so `import vaf` and the slim base stay
         # cheap. See docs/EMBEDDING.md, "Showing what the agent does in your own UI".

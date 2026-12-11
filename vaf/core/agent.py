@@ -15368,16 +15368,16 @@ class Agent:
             except Exception as _rep_exc:
                 append_domain_log("backend", f"[OUTBOUND_HOLD] replace skipped: {_rep_exc}")
         try:
-            from vaf.core.web_interface import get_web_interface
-            wi = get_web_interface()
-            wi._push_session_update(sid, {"type": "outbound_held"})
+            from vaf.core.agent_events import publish
+            scope = getattr(self, "_current_user_scope_id", None) or None
+            publish(self, "outbound_held", {}, session_id=sid or None, user_scope_id=scope)
             # And the chat list's own red dot, the one a background answer already uses. The
             # person can be in another conversation while this one is still being written, and
             # the card lives in the chat it belongs to, so without this the draft would wait
             # somewhere they have no reason to look. The browser ignores the dot for the chat
             # it is showing, so this is the "somewhere else" case by construction.
             if sid:
-                wi.emit_session_unread(str(sid))
+                publish(self, "session_unread", {}, session_id=str(sid), user_scope_id=scope)
         except Exception:
             pass
 

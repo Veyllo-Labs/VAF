@@ -47,8 +47,8 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(contacts, "is_local_admin_caller", lambda username, user_scope_id: False)
     monkeypatch.setattr(contacts, "get_contact_name_by_phone", lambda phone, username=None, user_scope_id=None: None)
     signals = []
-    import vaf.core.web_interface as wi
-    monkeypatch.setattr(wi, "notify_inbox_changed", lambda scope: signals.append(scope))
+    monkeypatch.setattr("vaf.core.agent_events.announce_change",
+                        lambda scope, signal: signals.append(scope) if signal == "inbox_changed" else None)
     store._reset_announce_state()   # cancels the timers an earlier test left behind; the dicts stay the module's own
     import vaf.core.session as session_mod
     monkeypatch.setattr(session_mod, "_room_rows", lambda scope: [])
@@ -211,4 +211,5 @@ def test_no_bridge_round_trip_and_the_server_wires_the_routes_and_the_signal():
     assert src.count("asyncio.to_thread(") >= 5, "every store read leaves the event loop"
     server = (Path(__file__).resolve().parent.parent / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
     assert "from vaf.api.inbox_routes import router as inbox_router" in server
-    assert "_mail_sup.on_change(lambda scope, _account_id, _stats: notify_inbox_changed(scope))" in server
+    assert ('_mail_sup.on_change(\n            lambda scope, _account_id, _stats: '
+            'announce_change(scope, "inbox_changed"))') in server

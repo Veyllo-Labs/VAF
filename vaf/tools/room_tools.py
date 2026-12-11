@@ -40,8 +40,8 @@ def _announce(user_scope_id) -> None:
     interface was reloaded by hand.
     """
     try:
-        from vaf.core.web_interface import notify_rooms_changed
-        notify_rooms_changed(user_scope_id)
+        from vaf.core.agent_events import announce_change
+        announce_change(user_scope_id, "rooms_changed")
     except Exception:
         pass
 
@@ -875,7 +875,7 @@ class RoomInviteTool(BaseTool):
         except RoomError as e:
             return f"Could not invite '{account}' into '{room.room_id}': {e}"
         try:
-            from vaf.core.web_interface import announce_room_invitation
+            from vaf.core.user_notifications import announce_room_invitation
             announce_room_invitation(
                 room, row, inviter_scope=inviter_scope, invitee_scope=scope,
                 inviter_name=resolve_caller_username(None, inviter_scope, allow_lookup=True))

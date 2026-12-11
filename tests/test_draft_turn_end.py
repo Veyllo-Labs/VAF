@@ -31,8 +31,7 @@ def agent(monkeypatch, tmp_path):
     # The loop reads and writes its working memory relative to the working directory.
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
-    import vaf.core.web_interface as wi
-    monkeypatch.setattr(wi, "notify_inbox_changed", lambda scope: None)
+    monkeypatch.setattr("vaf.core.agent_events.announce_change", lambda scope, signal: None)
     store._reset_announce_state()
     from vaf.core.agent import Agent
     # The plan gate would bounce the first state-changing call of a turn; it is its own

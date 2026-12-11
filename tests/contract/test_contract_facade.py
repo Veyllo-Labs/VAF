@@ -62,6 +62,7 @@ EXPORTED = [
     "add_event_listener",
     "add_revocation_listener",
     "advise_tools",
+    "announce_change",
     "announce_document",
     "announce_file",
     "build_capability_addendum",

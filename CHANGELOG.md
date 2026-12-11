@@ -23,6 +23,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `file_created` and `document_ready`, stamped with the chat, the turn and the step. VAF's web
   interface now receives its file chips and opened documents through the same listener; what
   it shows is unchanged.
+- Applications built on VAF hear when a person's inbox, room list, calendar or Veyllo App
+  room changes, plus their notifications, retrieved memory snippets, memory learning, unread
+  marks and held drafts, as events on the same listener as files and tool cards. A tool or
+  route of your own can tell a person's screens to refresh with `vaf.announce_change`. VAF's
+  web interface now receives all of these through that listener; what it shows is unchanged.
 - VAF's server API (the HTTP routes and the WebSocket messages the web interface uses) is
   now recorded in the repository and checked by the tests. From now on every change to it is
   listed here, so an app that talks to VAF's server can see when it changed
@@ -30,6 +35,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Changed
 
+- The document editor tool now says the file can open in the web interface while the chat is
+  open there, instead of saying it opens.
 - The background thinker asks less: after a no or an unanswered question it stops asking
   for a day (longer after repeated no's), asks a get-to-know question at most once a day and
   follows a proposal up only once. Instead it tells you which chats and mails have been

@@ -342,8 +342,8 @@ def sync_scope_now(scope: str, account_id: Optional[str] = None) -> List[Dict[st
 def _signal(scope: str) -> None:
     """Tell the user's open calendar views to refetch; a no-op outside the web process."""
     try:
-        from vaf.core.web_interface import notify_calendar_changed
-        notify_calendar_changed(scope)
+        from vaf.core.agent_events import announce_change
+        announce_change(scope, "calendar_changed")
     except Exception:
         pass
 

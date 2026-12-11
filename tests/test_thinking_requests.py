@@ -159,13 +159,15 @@ def test_emit_message_pins_anchor_and_falls_back(monkeypatch, tmp_path):
     emits = []
     class _FakeWI:
         def emit_agent_message_append(self, **k): emits.append(("append", k.get("session_id")))
-        def emit_session_unread(self, sid): emits.append(("unread", sid))
+    monkeypatch.setattr("vaf.core.agent_events._listeners", (
+        lambda e: emits.append(("unread", e.session_id, e.user_scope_id))
+        if e.type == "session_unread" else None,))
     monkeypatch.setattr("vaf.core.session.SessionManager", _FakeSM)
     monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: _FakeWI())
 
     assert tm.emit_message_to_web_ui("u", "hi", session_id="sess-A") == "sess-A"   # anchor alive
     assert tm.emit_message_to_web_ui("u", "hi", session_id="dead") == "latest"     # anchor gone -> fallback
-    assert ("append", "latest") in emits and ("unread", "latest") in emits
+    assert ("append", "latest") in emits and ("unread", "latest", "u") in emits
     # Persisted through the background primitive, tagged as a background question.
     assert ("sess-A", "thinking") in appended and ("latest", "thinking") in appended
 

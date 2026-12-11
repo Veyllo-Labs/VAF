@@ -2918,7 +2918,7 @@ already serves another turn.
 
 **What arrives.** Everything the event sink carries (`round_start`, `tool_start`,
 `tool_end`, `gate_required`, `gate_decision`, `gate_bypassed`, `llm_start`, `llm_end`,
-with the fields of [OBSERVABILITY.md](OBSERVABILITY.md)), and seven events only a UI
+with the fields of [OBSERVABILITY.md](OBSERVABILITY.md)), and seventeen events only a UI
 wants, which the sink never receives:
 
 | type | `data` | when |
@@ -2930,6 +2930,16 @@ wants, which the sink never receives:
 | `cross_chat_hints` | `hints`: a list of `session_id`, `session_name`, `age`, `score`, `text` | what the person's OTHER chats say about this turn; an empty list clears the panel. Not during a room turn |
 | `file_created` | `filePath` (resolved, forward slashes), `title`, `turnId`, `toolId`, and `purpose` only for `"check"` | a file a tool or an upload produced for the chat of `session_id`: show it with the answer of `turnId`, or, with `purpose`, inside the step `toolId` as a picture the tool took to check its own work. Announced with `vaf.announce_file` (below) |
 | `document_ready` | `filePath`, `title`, `openMode` (`editor` \| `viewer`) | a document to open for the chat of `session_id`: to edit, or to read (a research report). Announced with `vaf.announce_document` |
+| `inbox_changed` | none | a conversation list of the account of `user_scope_id` changed (a stored message, a mark, a mail sync that saw new mail, a held draft sent or discarded); `session_id` is None. Refetch what you show. Announced with `vaf.announce_change` (below) |
+| `rooms_changed` | none | the account's room list changed (a room opened or joined, an invitation, a reading position that moved); refetch it |
+| `calendar_changed` | none | the account's calendar changed (a local write, or a sync that changed rows); refetch the range you show |
+| `app_room_changed` | none | the account's Veyllo App room changed (a line, a delivery, a device paired or removed); refetch it |
+| `notification` | `notification`: `id`, `kind`, `title`, `status`, `timestamp`, `summary`, `sessionId`, `channel`, `task_name`, `run_id`, and further fields of its kind (`room_id`, `invitation_id` on a room invitation) | a new entry of the account's notification list (a thinking run, an automation result, a channel reply, a room invitation) |
+| `speaker_confirm_pending` | `confirmId`, `question`, `audioPath`, `score` | VAF's voice lane asks the account whether a voice it heard was the person's |
+| `rag_results` | `sources`: a list of `text` (cut at 200 characters), `full_text`, `score`, `metadata` | the memory snippets a turn of the account retrieved; the person's query is deliberately not in it |
+| `memory_learning` | `status` (`started` \| `completed` \| `error`), `session_id`, `memories_saved` (on `completed` and `error`), `message` | the chat of `session_id` is being learned from into the memory |
+| `session_unread` | none | the chat of `session_id` has a new message its person has not seen (an automation result, a thinking question, a held draft) |
+| `outbound_held` | none | a message of the chat of `session_id` waits for the person instead of being sent; `session_id` is None for one held during a room turn or a scheduled run |
 
 The type and field names are the web socket's own: VAF's web interface adds routing
 (`sessionId`, `roomId`, and on `tool_update` a `timestamp` and a `turnId`) and nothing
@@ -2938,9 +2948,14 @@ else, so the frame your browser would get is these fields under this type.
 **Route by the stamp, never to everyone.** A process listener hears every account's
 agents. Send an event to the people of its `session_id` (the gauge, the cards) or its
 `user_scope_id` (the X-ray and the hints carry the whole prompt and another chat's
-text), and drop one that has neither: it belongs to no person. A listener on one agent
-that serves several chats routes by `session_id` too. VAF's web interface does exactly
-that. `context_status` (its `rag_preview`) and `real_context_payload` carry the prompt
+text), and drop one that has neither: it belongs to no person. An event with a
+`user_scope_id` and no `session_id` (the four change signals, a notification, the snippets)
+is for every screen of that account. A listener on one agent that serves several chats
+routes by `session_id` too, and hears an account's event only when that agent was serving
+that account: a tool of one account that invites another account into a room never tells
+its own agent's UI about the other account's list. VAF's web interface does exactly that,
+with one exception it still has: it sends `session_unread` to every connection of every
+account, and a browser ignores a chat that is not in its list. `context_status` (its `rag_preview`) and `real_context_payload` carry the prompt
 and the history: treat both as the person's own content, never log them and never send
 them to anyone but that person.
 
@@ -3032,12 +3047,32 @@ extra installed, the engine itself loads VAF's web interface during an ordinary 
 its listener then posts each announced file and document (path, title, chat) to
 `http://127.0.0.1:8001/api/workflow/update` (8005 with `local_network_tls_enabled`), so a VAF
 server running on the same machine receives it; without that extra, nothing of an
-announcement leaves the process.
+announcement leaves the process. The same holds for `memory_learning`, which that listener
+posts to `/api/subagent/stream` when it has no browser of its own; the account events
+(`notification`, the change signals, the snippets) are sent only by the process that serves
+the browser, and never posted.
+
+**Telling an account that something changed.** A tool or a route of your own that changes
+what a person's screens list tells those screens with `vaf.announce_change(user_scope_id,
+signal)`, and they refetch:
+
+```python
+row = room.invite_account(host, "tenant-b")
+vaf.announce_change("tenant-b", "rooms_changed")    # the invitee's sidebar asks again
+```
+
+`signal` is one of the closed set `vaf.core.agent_events.CHANGE_SIGNALS`: `inbox_changed`,
+`rooms_changed`, `calendar_changed` and `app_room_changed`; any other value publishes
+nothing. The event carries no data (a signal, not the payload: your screen already knows how
+to ask), the account, stripped, and no chat. It never raises and does nothing without an
+account. VAF's web interface tells that account's open browsers, from the process that
+serves them; in any other process the signal reaches your listeners and no browser.
 
 **What does not arrive yet.** The streamed text (use `on_token`), the live views of
-sub-agents and the start and end of a turn still travel on VAF's own web interface
-(`vaf.core.web_interface`), which is not part of the facade; they move onto this stream
-one kind at a time. `on_token` is the model's text as it is
+sub-agents, the start and end of a turn, the document panel's pushes (the sidebar's
+document list, an edit applied in the editor) and the terminal's session list still travel
+on VAF's own web interface (`vaf.core.web_interface`), which is not part of the facade;
+they move onto this stream one kind at a time. `on_token` is the model's text as it is
 generated, so a value the model repeats arrives there as written: the masking above is a
 property of the event port, and a value cut across two deltas cannot be hidden without
 holding text back.
@@ -3424,7 +3459,8 @@ no provider, no key and no network.
 
 **Inviting, and being invited.** A foreign agent gets a bearer ticket and a briefing
 (`vaf.room_invitation`); an ACCOUNT on the same machine is invited by name and joins
-only when it says yes. Both are tickets in one store, so one list answers "who did I
+only when it says yes (tell the invitee's screens with `vaf.announce_change(invitee,
+"rooms_changed")`, as below). Both are tickets in one store, so one list answers "who did I
 invite and who arrived":
 
 ```python
@@ -4066,7 +4102,7 @@ Stable public surface (safe to build on):
   `CoreAgent` - the stamped event stream. The promise: the nine fields of `AgentEvent` in
   their order, the delivery order (sink, the agent's listeners, the process's, each in the
   order added), a copy per listener, a raising listener skipped, `TypeError` for what
-  cannot be called synchronously, the sink never receiving the seven UI types, and those
+  cannot be called synchronously, the sink never receiving the seventeen UI types, and those
   types' names and fields as tabled in "Showing what the agent does in your own UI". The
   sink vocabulary's fields are OBSERVABILITY.md's. When an event is published within a
   turn may move.
@@ -4076,6 +4112,12 @@ Stable public surface (safe to build on):
   there. The promise: the two signatures, nothing published without a session or a path,
   never raising, and an announcement inside an agent's tool call reaching that agent's
   listeners with the stamp the agent had when the call started.
+- `vaf.announce_change(user_scope_id, signal)` - tell one account's screens that a list
+  changed. The promise: the signature, the closed set `CHANGE_SIGNALS` (`inbox_changed`,
+  `rooms_changed`, `calendar_changed`, `app_room_changed`), one event with empty `data`,
+  the account stripped and no chat, nothing without an account or for another signal, never
+  raising, and inside a tool call of an agent serving another account, only the process's
+  listeners hearing it.
 - `vaf.revoke_account(scope)` / `vaf.restore_account(scope)` /
   `vaf.stop_account_work(scope)` / `vaf.stop_session(session_id, *,
   include_subagents=True)` / `vaf.add_revocation_listener(fn)` /
@@ -4351,7 +4393,7 @@ façade, and no embedder has asked for one. If you need it, say so - the export 
 one lazy branch away, and it is not being added on speculation.
 `vaf.ToolCaller`, `vaf.ToolCallOutcome`, `vaf.advise_tools`, `vaf.ToolRequest`, `vaf.set_account_allowlist_resolver`,
 `vaf.AgentEvent`, `vaf.add_event_listener`, `vaf.remove_event_listener`, `vaf.announce_file`,
-`vaf.announce_document`, `vaf.extract_pdf_markdown`, `vaf.read_workbook`, `vaf.workbook_text`, `vaf.WorkbookModel`, `vaf.open_workbook`,
+`vaf.announce_document`, `vaf.announce_change`, `vaf.extract_pdf_markdown`, `vaf.read_workbook`, `vaf.workbook_text`, `vaf.WorkbookModel`, `vaf.open_workbook`,
 `vaf.OfficeFileUnreadable`, `vaf.WorkbookStream`, `vaf.ReaderUnavailable`, `vaf.install_thread_excepthook`, `vaf.is_error_reply`,
 `vaf.strip_think_blocks`, `vaf.terminal_text`, `vaf.own_links_as_labels`, `vaf.TurnStatus`, `vaf.TurnRound`,
 `vaf.stored_turn_copy`, `vaf.returned_turn_copy` and `vaf.model_text` are the deliberate exceptions: they live in `vaf.core` but are re-exported on the façade, and the

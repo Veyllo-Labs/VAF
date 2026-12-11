@@ -173,8 +173,8 @@ async def inbox_marks_all(request: Request, body: Dict[str, Any] = Body(default=
     bulk = flag("bulk", False)
     moved = await asyncio.to_thread(mark_all_seen, user["username"], user["user_scope_id"],
                                     channels=wanted, include_groups=groups, include_bulk=bulk)
-    from vaf.core.web_interface import notify_inbox_changed
-    notify_inbox_changed(user["user_scope_id"])
+    from vaf import announce_change
+    announce_change(user["user_scope_id"], "inbox_changed")
     return {"ok": True, "moved": moved}
 
 
@@ -202,6 +202,6 @@ async def inbox_marks(request: Request, body: Dict[str, Any] = Body(...)) -> Dic
         raise HTTPException(status_code=400, detail=str(e))
     if seen and channel == "mail":
         # The store's mark writers announce themselves; a mail thread's seen is an IMAP flag.
-        from vaf.core.web_interface import notify_inbox_changed
-        notify_inbox_changed(user["user_scope_id"])
+        from vaf import announce_change
+        announce_change(user["user_scope_id"], "inbox_changed")
     return {"ok": True, **out}

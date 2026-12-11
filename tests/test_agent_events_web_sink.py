@@ -6,7 +6,7 @@ that every frame is byte for byte the one the engine's direct call produced befo
 
 The frames are compared against the OLD path itself, not against a written expectation: the
 same manager method the engine used to call (`emit_tool_update`, `_push_session_update`,
-`push_update_to_user`) is called with the same arguments, and the text a subscribed socket
+`push_update_to_user`, `push_update`, `broadcast_to_user`) is called with the same arguments, and the text a subscribed socket
 receives is compared key by key and in order. Driven through a real manager with a live loop
 on its own thread and sockets that keep the raw text they were sent.
 """
@@ -119,6 +119,8 @@ def _recorder(monkeypatch, loop=True):
         emit_tool_update=lambda *a, **k: calls.append(("emit_tool_update", a, k)),
         _push_session_update=lambda sid, data: calls.append(("_push_session_update", sid, data)),
         push_update_to_user=lambda uid, data: calls.append(("push_update_to_user", uid, data)),
+        push_update=lambda data: calls.append(("push_update", data)),
+        broadcast=lambda data: calls.append(("broadcast", data)),
         _server_loop=object() if loop else None,
     )
     monkeypatch.setattr(web_interface, "get_web_interface", lambda: fake)
@@ -141,11 +143,18 @@ _DOC = {"filePath": "/home/user/VAF_Projects/ab12cd34/web-chat-a/report.md",
         "title": "report.md", "openMode": "editor"}
 
 
-def test_the_sink_maps_exactly_seven_types(monkeypatch):
+def test_the_sink_maps_exactly_seventeen_types(monkeypatch):
     """MUTATION: map any other type, or send context_status with its keys reordered - red."""
     assert web_interface._AGENT_EVENT_FRAMES == frozenset({
         "tool_update", "context_status", "context_checkpoint", "real_context_payload",
-        "cross_chat_hints", "file_created", "document_ready"})
+        "cross_chat_hints", "file_created", "document_ready",
+        "inbox_changed", "rooms_changed", "calendar_changed", "app_room_changed",
+        "notification", "speaker_confirm_pending", "rag_results", "memory_learning",
+        "session_unread", "outbound_held"})
+    assert web_interface._ACCOUNT_FRAMES == frozenset({
+        "real_context_payload", "cross_chat_hints", "inbox_changed", "rooms_changed",
+        "calendar_changed", "app_room_changed", "notification", "speaker_confirm_pending",
+        "rag_results"})
     calls = _recorder(monkeypatch)
     deliver = web_interface._deliver_agent_event
     for slot_type in ("round_start", "tool_start", "tool_end", "gate_bypassed", "llm_start",
@@ -273,6 +282,8 @@ def test_the_sink_never_raises(monkeypatch):
     web_interface._deliver_agent_event(_event("tool_update", {}))   # missing keys
     web_interface._deliver_agent_event(_event("file_created", dict(_FILE)))
     web_interface._deliver_agent_event(object())
+    for t, data in _SIGNAL_DATA.items():
+        web_interface._deliver_agent_event(_event(t, dict(data)))
     # A push that fails, and a post that fails.
     import requests
     for loop in (True, False):
@@ -282,6 +293,214 @@ def test_the_sink_never_raises(monkeypatch):
         monkeypatch.setattr(requests, "post", broken)
         web_interface._deliver_agent_event(_event("file_created", dict(_FILE)))
         web_interface._deliver_agent_event(_event("document_ready", dict(_DOC)))
+        fake.push_update_to_user = fake.push_update = broken
+        for t, data in _SIGNAL_DATA.items():
+            web_interface._deliver_agent_event(_event(t, dict(data)))
+            web_interface._deliver_agent_event(_event(t, dict(data), session_id=None,
+                                                      user_scope_id=None))
+
+
+# ── account and chat signals ────────────────────────────────────────────────────
+
+_NOTE = {"id": "n1", "kind": "room_invite", "title": "Bob invited you into \"Plan\"",
+         "status": "success", "timestamp": "2026-01-01T00:00:00+00:00", "summary": "Open it.",
+         "sessionId": None, "channel": None, "task_name": None, "run_id": None,
+         "room_id": "room-7", "invitation_id": "i1"}
+_SOURCES = [{"text": "owner fact", "full_text": "owner fact", "score": 0.8,
+             "metadata": {"source": "chat"}}]
+# What each new type carries, in the order its producer builds it.
+_SIGNAL_DATA = {
+    "inbox_changed": {}, "rooms_changed": {}, "calendar_changed": {}, "app_room_changed": {},
+    "notification": {"notification": _NOTE},
+    "speaker_confirm_pending": {"confirmId": "c1", "question": "Bist du Alice?",
+                                "audioPath": "/home/user/clip.wav", "score": 0.61},
+    "rag_results": {"sources": _SOURCES},
+    "memory_learning": {"status": "completed", "session_id": CHAT_A, "memories_saved": 2,
+                        "message": "Saved 2 memories."},
+    "session_unread": {},
+    "outbound_held": {},
+}
+_ACCOUNT_TYPES = ("app_room_changed", "calendar_changed", "inbox_changed", "notification",
+                  "rag_results", "rooms_changed", "speaker_confirm_pending")
+
+
+def test_account_frames_go_only_to_the_account(monkeypatch):
+    """Every account type reaches push_update_to_user with the event's account, with or
+    without a chat on the stamp, and nothing at all without an account: never a chat's lane,
+    never a broadcast. MUTATION: route rag_results through _push_session_update, send an
+    account frame on push_update, or route account types on event.session_id - red."""
+    calls = _recorder(monkeypatch)
+    deliver = web_interface._deliver_agent_event
+    for t in _ACCOUNT_TYPES:
+        for session in (CHAT_A, None):
+            deliver(_event(t, dict(_SIGNAL_DATA[t]), session_id=session, user_scope_id=ALICE))
+            deliver(_event(t, dict(_SIGNAL_DATA[t]), session_id=session, user_scope_id=None))
+    expected = []
+    for t in _ACCOUNT_TYPES:
+        expected += [("push_update_to_user", ALICE, {"type": t, **_SIGNAL_DATA[t]})] * 2
+    assert calls == expected
+    assert all(list(c[2])[0] == "type" for c in calls), "the type leads the frame"
+
+
+def test_session_unread_needs_a_session(monkeypatch):
+    """The mark goes out exactly as before, to every connection (push_update), with the chat
+    as sessionId and nothing else; without a chat it is nothing. MUTATION: send it without a
+    session, or through push_update_to_user - red."""
+    calls = _recorder(monkeypatch)
+    deliver = web_interface._deliver_agent_event
+    deliver(_event("session_unread", {}, session_id=CHAT_A, user_scope_id=ALICE))
+    deliver(_event("session_unread", {}, session_id=CHAT_B, user_scope_id=None))
+    deliver(_event("session_unread", {}, session_id=None, user_scope_id=ALICE))
+    assert calls == [("push_update", {"type": "session_unread", "sessionId": CHAT_A}),
+                     ("push_update", {"type": "session_unread", "sessionId": CHAT_B})]
+
+
+def test_memory_learning_needs_a_session(monkeypatch):
+    """The banner belongs to its chat. MUTATION: drop the session condition, or send it
+    with push_update_to_user - red."""
+    calls = _recorder(monkeypatch)
+    deliver = web_interface._deliver_agent_event
+    data = _SIGNAL_DATA["memory_learning"]
+    deliver(_event("memory_learning", dict(data)))
+    deliver(_event("memory_learning", dict(data), session_id=None))
+    assert calls == [("_push_session_update", CHAT_A, {"type": "memory_learning", **data})]
+    assert list(calls[0][2]) == ["type", "status", "session_id", "memories_saved", "message"]
+
+
+def test_outbound_held_without_a_session_takes_the_session_path(monkeypatch):
+    """A held draft of a room turn or a scheduled run has no chat and takes the room or
+    global lane of _push_session_update, as the agent's own call did. MUTATION: require a
+    session for outbound_held - red."""
+    calls = _recorder(monkeypatch)
+    deliver = web_interface._deliver_agent_event
+    deliver(_event("outbound_held", {}))
+    deliver(_event("outbound_held", {}, session_id=None, user_scope_id=None))
+    assert calls == [("_push_session_update", CHAT_A, {"type": "outbound_held"}),
+                     ("_push_session_update", None, {"type": "outbound_held"})]
+
+
+@pytest.mark.parametrize("event_type", ["notification", "speaker_confirm_pending",
+                                        "rag_results", "memory_learning"])
+def test_a_withheld_frame_is_not_sent(monkeypatch, event_type):
+    """An event whose masking failed arrives with empty data: a bell entry without its entry,
+    a question without its id, snippets without sources, a banner without its status show
+    nothing, so nothing is sent. MUTATION: drop _REQUIRED_FIELD - red."""
+    calls = _recorder(monkeypatch)
+    web_interface._deliver_agent_event(_event(event_type, {}))
+    partial = {k: v for k, v in _SIGNAL_DATA[event_type].items()
+               if k != web_interface._REQUIRED_FIELD[event_type]}
+    web_interface._deliver_agent_event(_event(event_type, partial))
+    assert calls == []
+
+
+def _signal_cases(m):
+    """(the call the deleted path made, the publish that replaces it), per new type."""
+    def on_loop(coro):
+        return lambda: asyncio.run_coroutine_threadsafe(coro(), m._server_loop).result(5)
+
+    cases = []
+    for signal in ("inbox_changed", "rooms_changed", "calendar_changed"):
+        # notify_user_signal: broadcast_to_user on the loop with {"type": signal}.
+        cases.append((signal, on_loop(lambda s=signal: m.broadcast_to_user(ALICE, {"type": s})),
+                      lambda s=signal: agent_events.announce_change(ALICE, s)))
+    cases += [
+        ("app_room_changed", lambda: m.push_update_to_user(ALICE, {"type": "app_room_changed"}),
+         lambda: agent_events.announce_change(ALICE, "app_room_changed")),
+        ("notification", lambda: m.push_update_to_user(ALICE, {"type": "notification",
+                                                                "notification": dict(_NOTE)}),
+         lambda: agent_events.announce_to_account(ALICE, "notification",
+                                                  {"notification": dict(_NOTE)})),
+        ("speaker_confirm_pending", lambda: m.push_update_to_user(ALICE, {
+            "type": "speaker_confirm_pending", "confirmId": "c1", "question": "Bist du Alice?",
+            "audioPath": "/home/user/clip.wav", "score": 0.61}),
+         lambda: agent_events.announce_to_account(ALICE, "speaker_confirm_pending", {
+             "confirmId": "c1", "question": "Bist du Alice?",
+             "audioPath": "/home/user/clip.wav", "score": 0.61})),
+        ("rag_results", lambda: m.push_update_to_user(ALICE, {"type": "rag_results",
+                                                               "sources": list(_SOURCES)}),
+         lambda: agent_events.announce_to_account(ALICE, "rag_results",
+                                                  {"sources": list(_SOURCES)})),
+        ("session_unread", lambda: m.push_update({"type": "session_unread", "sessionId": CHAT_A}),
+         lambda: agent_events.publish(None, "session_unread", {}, session_id=CHAT_A,
+                                      user_scope_id=ALICE)),
+        ("memory_learning", lambda: m._push_session_update(CHAT_A, {
+            "type": "memory_learning", "status": "completed", "session_id": CHAT_A,
+            "memories_saved": 2, "message": "Saved 2 memories."}),
+         lambda: agent_events.publish(None, "memory_learning", {
+             "status": "completed", "session_id": CHAT_A, "memories_saved": 2,
+             "message": "Saved 2 memories."}, session_id=CHAT_A, user_scope_id=ALICE)),
+        ("memory_learning", lambda: m._push_session_update(CHAT_A, {
+            "type": "memory_learning", "status": "started", "session_id": CHAT_A,
+            "message": "Memory Learning in progress..."}),
+         lambda: agent_events.publish(None, "memory_learning", {
+             "status": "started", "session_id": CHAT_A,
+             "message": "Memory Learning in progress..."}, session_id=CHAT_A,
+             user_scope_id=ALICE)),
+        ("outbound_held", lambda: m._push_session_update(CHAT_A, {"type": "outbound_held"}),
+         lambda: agent_events.publish(_agent(), "outbound_held", {}, session_id=CHAT_A,
+                                      user_scope_id=ALICE)),
+        ("outbound_held", lambda: m._push_session_update(None, {"type": "outbound_held"}),
+         lambda: agent_events.publish(_agent(), "outbound_held", {}, session_id=None,
+                                      user_scope_id=ALICE)),
+    ]
+    return cases
+
+
+def _add_bob_elsewhere(m):
+    """A fourth socket: the other account, subscribed to a chat of its own."""
+    sock = _Sock()
+    m.active_connections.append(sock)
+    m.subscribe_to_session(sock, "web-chat-c")
+    m.set_connection_user(sock, BOB)
+    m.socks["c"] = sock
+
+
+@pytest.mark.parametrize("index", range(12))
+def test_signal_frames_are_byte_identical(web, index):
+    """For each of the ten new types (memory_learning with and without memories_saved,
+    outbound_held with and without a chat) the text every socket receives through the port
+    equals what the deleted path sent: same sockets, same keys, order and values. MUTATION:
+    build the frame as {**data, "type": t}, drop session_id from the memory_learning data,
+    or send session_unread only to its account - red."""
+    _add_bob_elsewhere(web)
+    name, old_call, new_call = _signal_cases(web)[index]
+    old_call()
+    before = _take(web)
+    new_call()
+    after = _take(web)
+    assert any(before.values()), f"{name}: the old call reached nobody, the case proves nothing"
+    assert after == before, (name, before, after)
+    if name in web_interface._ACCOUNT_FRAMES:
+        assert before["b"] == [] and before["c"] == [], f"{name} reached the other account"
+    if name == "session_unread":
+        assert all(len(v) == 1 for v in before.values()), "every connection gets the mark"
+
+
+def test_the_ten_types_are_all_covered():
+    assert {c[0] for c in _signal_cases(SimpleNamespace())} == set(_SIGNAL_DATA)
+    assert len(_signal_cases(SimpleNamespace())) == 12
+
+
+def test_an_account_frame_never_crosses_accounts(web):
+    """Even while the server's agent runs a room turn (the room lane is up), an account
+    frame for BOB reaches BOB's connections only, and one for ALICE never BOB's. MUTATION:
+    route account types through _push_session_update - red."""
+    _add_bob_elsewhere(web)
+    web.agent_instance = SimpleNamespace(_room_turn={"room_id": "room-7"},
+                                         _current_user_scope_id=ALICE)
+    try:
+        for t in _ACCOUNT_TYPES:
+            agent_events.announce_to_account(BOB, t, dict(_SIGNAL_DATA[t]))
+            out = _take(web)
+            assert out["a"] == [] and out["a2"] == [], t
+            assert [json.loads(x)["type"] for x in out["b"]] == [t]
+            assert [json.loads(x)["type"] for x in out["c"]] == [t]
+            agent_events.announce_to_account(ALICE, t, dict(_SIGNAL_DATA[t]))
+            out = _take(web)
+            assert out["b"] == [] and out["c"] == [], t
+            assert "roomId" not in out["a"][0], "an account frame is not a room's"
+    finally:
+        web.agent_instance = None
 
 
 # ── the wire, byte for byte ─────────────────────────────────────────────────────

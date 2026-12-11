@@ -172,8 +172,7 @@ def held_store(monkeypatch):
     from vaf.core import channel_message_store as store
     monkeypatch.setattr(store, "_local_admin", lambda: "admin")
     monkeypatch.setattr(store, "_local_admin_scope_id", lambda: "admin-scope")
-    import vaf.core.web_interface as wi
-    monkeypatch.setattr(wi, "notify_inbox_changed", lambda scope: None)
+    monkeypatch.setattr("vaf.core.agent_events.announce_change", lambda scope, signal: None)
     store._reset_announce_state()
 
 

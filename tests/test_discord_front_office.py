@@ -33,8 +33,7 @@ def world(monkeypatch, tmp_path):
     events = []
     import vaf.core.security_events as sec
     monkeypatch.setattr(sec, "log_security_event", lambda kind, **f: events.append((kind, f)))
-    import vaf.core.web_interface as wi
-    monkeypatch.setattr(wi, "notify_inbox_changed", lambda scope: None)
+    monkeypatch.setattr("vaf.core.agent_events.announce_change", lambda scope, signal: None)
     store._reset_announce_state()
     return SimpleNamespace(state=state, events=events, tmp=tmp_path)
 

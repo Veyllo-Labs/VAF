@@ -857,12 +857,6 @@ class WebInterfaceManager:
             "stats": stats
         })
 
-    def emit_session_unread(self, session_id: str):
-        """Notify all connected clients that a session has a new unread agent message."""
-        if not session_id:
-            return
-        self.push_update({"type": "session_unread", "sessionId": session_id})
-
     def emit_editor_apply_edit(self, session_id: str, selection_index: int, new_text: str, start: int = None, end: int = None):
         """
         Ask the Web UI to replace the text at the given marked selection in the Document Editor.
@@ -1392,107 +1386,35 @@ def _is_connect_failure(exc: BaseException) -> bool:
     return False
 
 
-def announce_room_invitation(room, invitation: dict, *, inviter_scope: Optional[str],
-                             invitee_scope: Optional[str], inviter_name: str = "") -> None:
-    """An account was invited into a room: tell the invitee, and log it.
-
-    ONE function for the two places that invite an account - the browser's room
-    panel and the agent's `room_invite` tool - so the invitee is told the same way
-    whichever of them did it: a notification in their bell, a refetch of their
-    sidebar (the row is the door they answer at), and the security event that
-    records who let whom towards a room every member reads. Each half is best
-    effort: an invitation that was written is not undone by a bell that failed.
-    """
-    room_id = str(getattr(room, "room_id", "") or "")
-    title = str((getattr(room, "manifest", None) or {}).get("topic") or room_id)
-    try:
-        from vaf.core.security_events import log_security_event
-        log_security_event("room_account_invited", username=inviter_name or "",
-                           path=room_id,
-                           detail=f"invited account {invitation.get('display') or ''} "
-                                  f"({invitation.get('tenant') or ''})")
-    except Exception:
-        pass
-    if not invitee_scope:
-        return
-    try:
-        from vaf.core.user_notifications import append_notification
-        append_notification(str(invitee_scope), "room_invite",
-                            f"{inviter_name or 'Somebody'} invited you into \"{title}\"",
-                            status="success",
-                            summary="Open the room in your sidebar to accept or decline.",
-                            room_id=room_id, invitation_id=str(invitation.get("id") or ""))
-    except Exception:
-        pass
-    notify_rooms_changed(str(invitee_scope))
-
-
-def notify_user_signal(user_scope_id: Optional[str], signal_type: str) -> None:
-    """Tell a user's browsers that something they can refetch has changed.
-
-    A SIGNAL and not the payload itself, deliberately. Building the sidebar or the
-    calendar payload here would mean this module - the engine's - importing the web
-    server's projection, and the dependency would point the wrong way round for the sake
-    of saving one round trip. The browser already knows how to ask; it only ever needed to
-    be told that the answer changed. One frame `{"type": <signal_type>}` per call.
-
-    Safe with no Web session at all (Telegram, an automation, the terminal, the scheduler
-    thread): it returns without doing anything, and it never raises into a tool result.
-    """
-    if not user_scope_id or not signal_type:
-        return
-    try:
-        wi = get_web_interface()
-        loop = wi._get_dispatch_loop()
-        if not loop:
-            return
-        asyncio.run_coroutine_threadsafe(
-            wi.broadcast_to_user(str(user_scope_id), {"type": str(signal_type)}), loop)
-    except Exception:
-        # A view that did not refresh is a nuisance; an exception raised into a tool
-        # result is a failed tool call for something the user never asked about.
-        pass
-
-
-def notify_rooms_changed(user_scope_id: Optional[str] = None) -> None:
-    """The user's ROOM list changed, so the browser refetches it (`get_sessions`).
-
-    It exists because a room appearing is the one change nothing announced. Closing,
-    renaming and deleting all happen inside a WebSocket command, which can answer on
-    the spot - but a room is OPENED by the agent, in a tool call, with no socket
-    command in flight and nothing looking at the store. The row simply was not there
-    until the whole interface was reloaded by hand.
-    """
-    notify_user_signal(user_scope_id, "rooms_changed")
-
-
-def notify_calendar_changed(user_scope_id: Optional[str] = None) -> None:
-    """The user's calendar changed (a local write, or a sweep that changed rows), so the
-    open calendar views refetch the visible range."""
-    notify_user_signal(user_scope_id, "calendar_changed")
-
-
-def notify_inbox_changed(user_scope_id: Optional[str] = None) -> None:
-    """A conversation list of this user changed (a stored message, a mark, a mail sync that
-    saw new mail), so the inbox and the channel windows refetch instead of polling."""
-    notify_user_signal(user_scope_id, "inbox_changed")
-
-
 # What the browser shows of an agent's work arrives as the agent's events, not as calls from
 # the engine: this listener hears every agent of the process (`vaf.add_event_listener`) and
 # turns the UI events into the frames this manager always sent, with the same arguments, so
 # every frame is byte for byte what it was. That covers the tool cards and the context
-# panels, and the files and documents a tool announces (`vaf.announce_file`,
-# `vaf.announce_document`). The type and field names are the wire's own
-# (vaf/core/agent_events.py), so the mapping adds routing and nothing else. Registered once,
-# at import: the server imports this module at start, and every CLI lane that runs tools
-# installs it first (vaf/cli/web_listener.py). A module function rather than a method, so
-# the singleton is looked up per event and a test that replaces `get_web_interface` is
-# honoured.
+# panels, the files and documents a tool announces (`vaf.announce_file`,
+# `vaf.announce_document`), and the account and chat signals of VAF's stores and loops: the
+# lists a screen refetches (`vaf.announce_change`), the bell, the speaker question, the
+# memory snippets, the learning banner, the unread mark and a held draft. The type and field
+# names are the wire's own (vaf/core/agent_events.py), so the mapping adds routing and
+# nothing else. Registered once, at import: the server imports this module at start, and
+# every CLI lane that runs tools installs it first (vaf/cli/web_listener.py). A module
+# function rather than a method, so the singleton is looked up per event and a test that
+# replaces `get_web_interface` is honoured.
 _AGENT_EVENT_FRAMES = frozenset({"tool_update", "context_status", "context_checkpoint",
                                  "real_context_payload", "cross_chat_hints",
-                                 "file_created", "document_ready"})
+                                 "file_created", "document_ready",
+                                 "inbox_changed", "rooms_changed", "calendar_changed",
+                                 "app_room_changed", "notification", "speaker_confirm_pending",
+                                 "rag_results", "memory_learning", "session_unread",
+                                 "outbound_held"})
 _FILE_FRAMES = ("file_created", "document_ready")
+# One account's frames: to that account's connections only, and nowhere without an account.
+_ACCOUNT_FRAMES = frozenset({"real_context_payload", "cross_chat_hints", "inbox_changed",
+                             "rooms_changed", "calendar_changed", "app_room_changed",
+                             "notification", "speaker_confirm_pending", "rag_results"})
+# The field a frame shows: without it (the masking withheld the event) there is nothing to
+# show, so nothing is sent.
+_REQUIRED_FIELD = {"notification": "notification", "speaker_confirm_pending": "confirmId",
+                   "rag_results": "sources", "memory_learning": "status"}
 
 
 def _deliver_file_frame(web, payload: dict) -> None:
@@ -1549,10 +1471,27 @@ def _deliver_agent_event(event) -> None:
             if event.session_id and data.get("filePath"):
                 _deliver_file_frame(web, {"type": event_type, "sessionId": event.session_id,
                                           **data})
-        elif event.user_scope_id:
-            # The prompt X-ray and another chat's text: to the owner's connections only,
-            # and nowhere without an account - never a broadcast.
-            web.push_update_to_user(event.user_scope_id, {"type": event_type, **data})
+        elif event_type in _REQUIRED_FIELD and _REQUIRED_FIELD[event_type] not in data:
+            return
+        elif event_type in _ACCOUNT_FRAMES:
+            # The prompt X-ray, another chat's text, the lists a screen refetches, the bell,
+            # the speaker question and the memory snippets: to the account's connections
+            # only, and nowhere without an account - never to a chat, never a broadcast.
+            if event.user_scope_id:
+                web.push_update_to_user(event.user_scope_id, {"type": event_type, **data})
+        elif event_type == "session_unread":
+            # Every connection of every account, as the mark always went; a browser ignores
+            # a chat that is not in its list. Narrowing it to the chat's account is open.
+            if event.session_id:
+                web.push_update({"type": "session_unread", "sessionId": event.session_id})
+        elif event_type == "memory_learning":
+            # The learning banner belongs to the chat that was compacted.
+            if event.session_id:
+                web._push_session_update(event.session_id, {"type": event_type, **data})
+        elif event_type == "outbound_held":
+            # No chat (a room turn, a scheduled run) falls to the room or global lane, as the
+            # agent's own call did.
+            web._push_session_update(event.session_id, {"type": event_type, **data})
     except Exception as exc:
         append_domain_log("webui", f"agent event {event_type} not delivered: {exc}")
 

@@ -628,7 +628,9 @@ def _push_result_to_web_ui(
             # have no live agent turn, so the streaming update path would overwrite
             # the previous reply instead of showing a new "done" message.
             wi.emit_agent_message_append(web_msg, session_id=sid, kind="automation")
-            wi.emit_session_unread(sid)
+            from vaf.core.agent_events import publish
+            publish(None, "session_unread", {}, session_id=sid,
+                    user_scope_id=str(task.user_scope_id or "") or None)
         web_ok = True
     except Exception as _e:
         append_domain_log("backend", f"[AUTOMATION] Web UI delivery failed: {_e}")

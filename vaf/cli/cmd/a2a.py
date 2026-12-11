@@ -738,7 +738,7 @@ def invite(
         # the invitee's row appears with their next sidebar refresh, exactly like a
         # room opened from this terminal.
         try:
-            from vaf.core.web_interface import announce_room_invitation
+            from vaf.core.user_notifications import announce_room_invitation
             announce_room_invitation(room, row, inviter_scope=_scope(), invitee_scope=scope,
                                      inviter_name=_display())
         except Exception:

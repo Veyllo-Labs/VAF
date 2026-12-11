@@ -29,11 +29,12 @@ L2 = "6f8fad5b-d9cb-469f-a165-70867728950e"
 @pytest.fixture
 def room_home(app_link_home, monkeypatch):
     """The link's home, a session store of the test's own, and the pushes to the browser
-    captured per account."""
+    captured per account: through the port and VAF's web listener, as in the server."""
     import vaf.core.session as session_module
     import vaf.core.web_interface as web_interface
-    from vaf.core import app_link
+    from vaf.core import agent_events, app_link
     monkeypatch.setattr(session_module, "_manager", None)
+    monkeypatch.setattr(agent_events, "_listeners", (web_interface._deliver_agent_event,))
     pushes = []
     monkeypatch.setattr(web_interface, "get_web_interface", lambda: SimpleNamespace(
         push_update_to_user=lambda user, data: pushes.append((user, data)),

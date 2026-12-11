@@ -648,8 +648,8 @@ def changed(user_scope_id: Any) -> None:
     if not scope:
         return
     try:
-        from vaf.core.web_interface import get_web_interface
-        get_web_interface().push_update_to_user(scope, {"type": "app_room_changed"})
+        from vaf.core.agent_events import announce_change
+        announce_change(scope, "app_room_changed")
     except Exception:
         logger.debug("app room: the change notice failed", exc_info=True)
 

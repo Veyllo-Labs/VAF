@@ -30,8 +30,8 @@ def world(monkeypatch, tmp_path):
     import vaf.core.config as cfg_mod
     monkeypatch.setattr(cfg_mod.Config, "get", classmethod(lambda cls, key, default=None: default))
     signals = []
-    import vaf.core.web_interface as wi
-    monkeypatch.setattr(wi, "notify_inbox_changed", lambda scope: signals.append(scope))
+    monkeypatch.setattr("vaf.core.agent_events.announce_change",
+                        lambda scope, signal: signals.append(scope) if signal == "inbox_changed" else None)
     store._reset_announce_state()   # cancels the timers an earlier test left behind; the dicts stay the module's own
     return signals
 

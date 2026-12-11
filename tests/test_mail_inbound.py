@@ -324,8 +324,8 @@ def test_the_runner_holds_the_answer_in_draft_mode_and_sends_it_in_send_mode(wor
     from types import SimpleNamespace
     from vaf.core import headless_runner as hr
     signals = []
-    import vaf.core.web_interface as wi
-    monkeypatch.setattr(wi, "notify_inbox_changed", lambda scope: signals.append(scope))
+    monkeypatch.setattr("vaf.core.agent_events.announce_change",
+                        lambda scope, signal: signals.append(scope) if signal == "inbox_changed" else None)
     s, apk, fpk = _store()
     pk = _ingest(s, apk, fpk, 1, _raw("<q@example.org>"))
     thread_id = s.get_message(pk)["thread_id"]
@@ -383,8 +383,7 @@ _ACCOUNT_ROW = {"account_id": ACCOUNT, "email": ACCOUNT, "provider": "imap", "en
 def _send_mode_case(world, monkeypatch):
     """A Front Office case on a fresh thread and the runner pieces to answer it in send mode."""
     from types import SimpleNamespace
-    import vaf.core.web_interface as wi
-    monkeypatch.setattr(wi, "notify_inbox_changed", lambda scope: None)
+    monkeypatch.setattr("vaf.core.agent_events.announce_change", lambda scope, signal: None)
     s, apk, fpk = _store()
     pk = _ingest(s, apk, fpk, 1, _raw("<q@example.org>"))
     thread_id = s.get_message(pk)["thread_id"]
@@ -653,8 +652,8 @@ def test_a_released_draft_the_sweep_delivers_is_not_a_failure(monkeypatch):
 def test_the_draft_routes_send_and_discard(world, monkeypatch):
     import vaf.api.mail_routes as mr
     signals = []
-    import vaf.core.web_interface as wi
-    monkeypatch.setattr(wi, "notify_inbox_changed", lambda scope: signals.append(scope))
+    monkeypatch.setattr("vaf.core.agent_events.announce_change",
+                        lambda scope, signal: signals.append(scope) if signal == "inbox_changed" else None)
     s, apk, fpk = _store()
     pk = _ingest(s, apk, fpk, 1, _raw("<q@example.org>"))
     thread_id = s.get_message(pk)["thread_id"]

@@ -11,11 +11,13 @@ with no user/session tag. A background thinking/automation run under user B's sc
 painted B's snippets into user A's open tab. The same held for the real_context_payload X-ray,
 which carries the full prompt (incl. the "## Memory context" RAG block) + history.
 
-Fix: route both pushes to the OWNER's connections only via push_update_to_user(scope, ...),
-which is fail-closed (drops the event when the scope is unknown). These text guards fail if a
-future edit reintroduces a global push_update() for either payload.
+Fix: route both pushes to the OWNER's connections only, fail-closed (dropped when the scope
+is unknown). Both are now events on the event port stamped with the account: the snippets
+through ``agent_events.announce_to_account``, the X-ray through ``publish`` with the scope, and
+VAF's web listener sends each to that account's connections only
+(tests/test_agent_events_web_sink.py drives that routing). These text guards fail if a future
+edit reintroduces a global push_update() for either payload.
 """
-import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -23,19 +25,13 @@ RAG_PY = (ROOT / "vaf" / "memory" / "rag.py").read_text(encoding="utf-8")
 AGENT_PY = (ROOT / "vaf" / "core" / "agent.py").read_text(encoding="utf-8")
 
 
-def _push_call_before(src: str, marker: str) -> str:
-    """Return the nearest get_web_interface().<call> that precedes `marker`."""
-    idx = src.index(marker)
-    calls = list(re.finditer(r"get_web_interface\(\)\.(\w+)\(", src[:idx]))
-    assert calls, f"no web_interface push call found before {marker!r}"
-    return calls[-1].group(1)
-
-
 def test_rag_results_push_is_user_scoped_not_global():
-    # the rag_results snippet payload must be pushed to the owner only, fail-closed
-    assert '"type": "rag_results"' in RAG_PY
-    assert _push_call_before(RAG_PY, '"type": "rag_results"') == "push_update_to_user"
-    assert "push_update_to_user(user_scope_id, {" in RAG_PY
+    """MUTATION: announce the snippets with publish(None, "rag_results", ...) and no account,
+    or drop the scope gate - red."""
+    # the rag_results snippet payload goes to the owner's account only, fail-closed
+    assert 'announce_to_account(user_scope_id, "rag_results", {' in RAG_PY
+    assert '"type": "rag_results"' not in RAG_PY, "the frame is the web listener's business"
+    assert "get_web_interface" not in RAG_PY, "the engine no longer calls the web module"
     # and gated on a known scope so a missing scope drops the event instead of broadcasting
     assert "if web_sources and user_scope_id:" in RAG_PY
 
@@ -60,16 +56,33 @@ def test_real_context_payload_push_is_user_scoped_not_global():
     assert '_xray_scope = getattr(self, "_current_user_scope_id", None)' in AGENT_PY
 
 
+def _calls_named(src: str, name: str, event_type: str) -> list:
+    """Every ``<name>(..., "<event_type>", ...)`` call in ``src``, by its type argument."""
+    import ast
+    out = []
+    for node in ast.walk(ast.parse(src)):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+        if called == name and any(isinstance(a, ast.Constant) and a.value == event_type
+                                  for a in node.args[:2]):
+            out.append(node)
+    return out
+
+
 def test_memory_learning_push_is_session_scoped_not_global():
     # metadata only, but a global broadcast still exposed another user's session id + "saved N
-    # memories" activity to every connected client; route it per session instead.
-    markers = list(re.finditer(r'"type": "memory_learning"', RAG_PY))
-    assert markers, "memory_learning push not found"
-    for m in markers:
-        calls = list(re.finditer(r"get_web_interface\(\)\.(\w+)\(", RAG_PY[: m.start()]))
-        assert calls and calls[-1].group(1) == "_push_session_update", (
-            "memory_learning must be pushed via _push_session_update, not a global push_update"
-        )
+    # memories" activity to every connected client; it is an event of the chat, which the web
+    # listener sends to that chat's viewers and nowhere without one. MUTATION: drop the
+    # session_id keyword from either publish - red.
+    assert '"type": "memory_learning"' not in RAG_PY, "the frame is the web listener's business"
+    calls = _calls_named(RAG_PY, "publish", "memory_learning")
+    assert len(calls) == 2, "the memory_learning publishes moved - re-point this guard"
+    for call in calls:
+        keywords = {k.arg: k.value for k in call.keywords}
+        assert getattr(keywords.get("session_id"), "id", None) == "session_id"
+        assert "user_scope_id" in keywords, "a chat event names its account explicitly"
 
 
 def test_rag_results_frame_carries_no_query():
@@ -77,9 +90,8 @@ def test_rag_results_frame_carries_no_query():
     # reaches every connection of the account, other chats too; the web app reads only
     # `sources`. MUTATION: put "query": query back into the frame - red.
     import ast
-    frames = [node for node in ast.walk(ast.parse(RAG_PY)) if isinstance(node, ast.Dict)
-              and any(isinstance(k, ast.Constant) and k.value == "type"
-                      and isinstance(v, ast.Constant) and v.value == "rag_results"
-                      for k, v in zip(node.keys, node.values))]
-    assert len(frames) == 1, "the rag_results frame moved - re-point this guard"
-    assert [k.value for k in frames[0].keys] == ["type", "sources"]
+    calls = _calls_named(RAG_PY, "announce_to_account", "rag_results")
+    assert len(calls) == 1, "the rag_results announcement moved - re-point this guard"
+    data = calls[0].args[2]
+    assert isinstance(data, ast.Dict)
+    assert [k.value for k in data.keys] == ["sources"]

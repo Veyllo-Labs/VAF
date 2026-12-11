@@ -38,8 +38,7 @@ def world(monkeypatch, tmp_path):
     import vaf.core.contacts_store as contacts
     monkeypatch.setattr(contacts, "front_office_endpoints", lambda username=None, user_scope_id=None, channel="whatsapp": {"+491700000042"})
     monkeypatch.setattr(contacts, "is_local_admin_caller", lambda username, user_scope_id: False)
-    import vaf.core.web_interface as wi
-    monkeypatch.setattr(wi, "notify_inbox_changed", lambda scope: None)
+    monkeypatch.setattr("vaf.core.agent_events.announce_change", lambda scope, signal: None)
     store._reset_announce_state()   # cancels the timers an earlier test left behind; the dicts stay the module's own
     import vaf.core.session as session_mod
     monkeypatch.setattr(session_mod, "_room_rows", lambda scope: [])

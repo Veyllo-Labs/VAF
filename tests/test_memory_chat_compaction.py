@@ -226,9 +226,8 @@ def test_the_search_carries_both_lanes_in_one_block_and_one_snippet_push(monkeyp
             seen.append(kw.get("chat_key"))
             return [chat] if kw.get("chat_key") else [owner]
     pushes = []
-    import vaf.core.web_interface as wi
-    monkeypatch.setattr(wi, "get_web_interface",
-                        lambda: SimpleNamespace(push_update_to_user=lambda scope, payload: pushes.append(payload)))
+    monkeypatch.setattr("vaf.core.agent_events._listeners", (
+        lambda e: pushes.append(e.data) if e.type == "rag_results" else None,))
     monkeypatch.setattr(rag, "get_db", _FakeGetDb)
     monkeypatch.setattr(rag, "RagPipeline", _Pipeline)
 

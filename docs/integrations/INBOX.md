@@ -181,7 +181,8 @@ a chat the store never saw has nothing to say about unread or waiting.
 ## Live refresh
 
 Every writer of the message store, and every mark, announces `inbox_changed` to the person's
-browsers (`web_interface.notify_inbox_changed`, the calendar signal's twin), throttled per
+browsers (`vaf.announce_change(scope, "inbox_changed")`, the calendar signal's twin: an
+event on the event port that VAF's web interface sends to that account's browsers), throttled per
 scope with a trailing edge so a history sync tells them once and once more at the end. The
 mail sync supervisor announces it after a sync that saw new mail, flag updates or vanished
 messages (its `on_change` observer, registered by the web server), the mail window's

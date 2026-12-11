@@ -76,10 +76,11 @@ def test_mark_all_read_moves_the_persons_cursor_like_opening_the_room(rooms):
     # The per-row seen of the inbox goes the same way, and says whether anything moved.
     rooms.say(rooms.join(display="Codex", scope_id=None, peer_id="p-codex"), "one more")
     assert _room_rows(SCOPE)[0]["unread"] == 1
-    import vaf.core.web_interface as wi
+    from vaf.core import agent_events
     frames = []
-    orig = wi.notify_rooms_changed
-    wi.notify_rooms_changed = lambda scope: frames.append(scope)
+    orig = agent_events.announce_change
+    agent_events.announce_change = (
+        lambda scope, signal: frames.append(scope) if signal == "rooms_changed" else None)
     try:
         assert mark_conversation("alice", SCOPE, "room", "room-visible", seen=True)["seen"] is True
         assert frames == [SCOPE], "the sidebar hears of the movement"
@@ -87,7 +88,7 @@ def test_mark_all_read_moves_the_persons_cursor_like_opening_the_room(rooms):
         assert mark_conversation("alice", SCOPE, "room", "room-visible", seen=True)["seen"] is False
         assert frames == [SCOPE], "nothing moved, nothing announced"
     finally:
-        wi.notify_rooms_changed = orig
+        agent_events.announce_change = orig
     with pytest.raises(ValueError, match="unknown room"):
         mark_conversation("alice", SCOPE, "room", "room-visible-not-mine", done=True)
     # The room view reads through the same primitive, not a copy of the cursor block.
@@ -842,7 +843,7 @@ def test_opening_or_joining_a_room_tells_the_browser():
     source = (ROOT / "vaf" / "tools" / "room_tools.py").read_text(encoding="utf-8")
 
     assert "def _announce(" in source
-    assert "notify_rooms_changed" in source
+    assert 'announce_change(user_scope_id, "rooms_changed")' in source
     # every path that makes a row appear or change
     assert source.count("_announce(") >= 4, (
         "a tool that changes the room list is not announcing it")
@@ -854,17 +855,23 @@ def test_the_signal_carries_no_sidebar_payload():
     That would point the dependency the wrong way round - the engine importing the web
     server's projection - to save one round trip. The browser already knows how to ask.
     """
-    source = (ROOT / "vaf" / "core" / "web_interface.py").read_text(encoding="utf-8")
-    # The frame is built once, in the generic notify_user_signal (the calendar rides the
-    # same primitive); the room signal names its type and nothing else.
-    generic = source.split("def notify_user_signal")[1].split("\ndef ")[0]
-    block = source.split("def notify_rooms_changed")[1].split("\ndef ")[0]
-
-    assert 'notify_user_signal(user_scope_id, "rooms_changed")' in block
-    assert '{"type": str(signal_type)}' in generic
-    for body in (generic, block):
-        assert "session_list_payload" not in body and "list_ui" not in body
-        assert "web_server" not in body, "the engine is importing the harness"
+    from vaf.core import agent_events
+    # The signal is one generic event (the calendar and the inbox ride the same primitive)
+    # whose data is empty: the room signal names its type and nothing else.
+    heard = []
+    real = agent_events._listeners
+    agent_events._listeners = (heard.append,)
+    try:
+        agent_events.announce_change(SCOPE, "rooms_changed")
+    finally:
+        agent_events._listeners = real
+    assert [(e.type, e.data) for e in heard] == [("rooms_changed", {})]
+    source = (ROOT / "vaf" / "core" / "agent_events.py").read_text(encoding="utf-8")
+    generic = source.split("def announce_change")[1].split("\ndef ")[0]
+    generic += source.split("def announce_to_account")[1].split("\ndef ")[0]
+    assert "session_list_payload" not in generic and "list_ui" not in generic
+    assert "web_server" not in generic and "web_interface" not in generic, (
+        "the engine is importing the harness")
 
 
 def test_the_browser_answers_the_signal_by_asking():
@@ -881,10 +888,17 @@ def test_a_signal_without_a_user_goes_nowhere():
     """The terminal, an automation and a channel run through the same tools. A notifier
     that raised, or broadcast to everybody, would turn a sidebar nicety into a failed
     tool call for something the user never asked about."""
-    from vaf.core.web_interface import notify_rooms_changed
+    from vaf.core import agent_events
 
-    notify_rooms_changed(None)
-    notify_rooms_changed("")
+    heard = []
+    real = agent_events._listeners
+    agent_events._listeners = (heard.append,)
+    try:
+        agent_events.announce_change(None, "rooms_changed")
+        agent_events.announce_change("", "rooms_changed")
+    finally:
+        agent_events._listeners = real
+    assert heard == []
 
 
 def test_an_open_room_refetches_itself_while_it_is_on_screen():

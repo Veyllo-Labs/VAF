@@ -1800,18 +1800,17 @@ def run_session_compaction_sync(
         try:
             if not session_id:
                 return
-            from vaf.core.web_interface import get_web_interface
-            # SECURITY (user isolation): scope the learning banner to the session's viewers rather
-            # than a global broadcast to every connected client (it otherwise exposed another user's
-            # session id + "saved N memories" activity). _push_session_update also adds the camelCase
-            # sessionId the frontend cross-session filter needs.
-            get_web_interface()._push_session_update(session_id, {
-                "type": "memory_learning",
+            from vaf.core.agent_events import publish
+            # SECURITY (user isolation): an event of this chat, so the learning banner reaches
+            # the chat's viewers rather than every connected client (a broadcast exposed another
+            # user's session id + "saved N memories" activity). VAF's web interface adds the
+            # camelCase sessionId the frontend cross-session filter needs.
+            publish(None, "memory_learning", {
                 "status": status,
                 "session_id": session_id,
                 "memories_saved": memories_saved,
                 "message": message,
-            })
+            }, session_id=session_id, user_scope_id=str(user_scope_id) if user_scope_id else None)
             ui_terminated[0] = True
         except Exception:
             pass
@@ -1835,13 +1834,13 @@ def run_session_compaction_sync(
         # Broadcast to WebUI: Memory Learning started
         try:
             if session_id:
-                from vaf.core.web_interface import get_web_interface
-                get_web_interface()._push_session_update(session_id, {
-                    "type": "memory_learning",
+                from vaf.core.agent_events import publish
+                publish(None, "memory_learning", {
                     "status": "started",
                     "session_id": session_id,
                     "message": "Memory Learning in progress... Analyzing conversation for important facts."
-                })
+                }, session_id=session_id,
+                    user_scope_id=str(user_scope_id) if user_scope_id else None)
         except Exception:
             pass
 
@@ -2455,7 +2454,7 @@ def run_memory_search_sync(
 
             # PUSH TO WEB UI (for Hover/Info)
             try:
-                from vaf.core.web_interface import get_web_interface
+                from vaf.core.agent_events import announce_to_account
                 web_sources = []
                 for s in list(sources) + list(front_office_sources) + list(chat_sources):
                     web_sources.append({
@@ -2474,8 +2473,7 @@ def run_memory_search_sync(
                 if web_sources and user_scope_id:
                     # Without the query: it is the person's message, and this frame reaches
                     # every connection of the account, other chats included.
-                    get_web_interface().push_update_to_user(user_scope_id, {
-                        "type": "rag_results",
+                    announce_to_account(user_scope_id, "rag_results", {
                         "sources": web_sources
                     })
             except Exception as e:

@@ -3,7 +3,10 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """
 Per-user notification store for Web UI: thinking runs, automation results, channel replies.
-Append-only list persisted to JSON; optional live push to Web UI via broadcast_to_user.
+Append-only list persisted to JSON; every new entry is announced to the account's screens as
+a ``notification`` event on the event port (``agent_events.announce_to_account``), which VAF's
+web interface sends to that account's open browsers. ``announce_room_invitation`` is the one
+way an account is told it was invited into a room.
 """
 import json
 import logging
@@ -114,9 +117,9 @@ def append_notification(
         write_json_atomic(path, items, encrypt=False, indent=0)
     except Exception as e:
         logger.warning("Could not write notifications file %s: %s", path, e)
-    # Live push to Web UI
+    # Live: one event for the account's screens.
     try:
-        from vaf.core.web_interface import get_web_interface
+        from vaf.core.agent_events import announce_to_account
         push_user_scope_id = user_scope_id
         if not push_user_scope_id or not str(push_user_scope_id).strip():
             # Thinking runs often use None/default; active localhost WebUI sockets
@@ -128,13 +131,45 @@ def append_notification(
             except Exception:
                 push_user_scope_id = None
         if push_user_scope_id:
-            get_web_interface().push_update_to_user(
-                str(push_user_scope_id).strip(),
-                {"type": "notification", "notification": item},
-            )
+            announce_to_account(push_user_scope_id, "notification", {"notification": item})
     except Exception as e:
-        logger.debug("Could not push notification to Web UI: %s", e)
+        logger.debug("Could not announce the notification: %s", e)
     return item
+
+
+def announce_room_invitation(room, invitation: dict, *, inviter_scope: Optional[str],
+                             invitee_scope: Optional[str], inviter_name: str = "") -> None:
+    """An account was invited into a room: tell the invitee, and log it.
+
+    ONE function for the places that invite an account - the browser's room panel, the
+    agent's `room_invite` tool and `vaf a2a invite` - so the invitee is told the same way
+    whichever of them did it: a notification in their bell, a refetch of their
+    sidebar (the row is the door they answer at), and the security event that
+    records who let whom towards a room every member reads. Each half is best
+    effort: an invitation that was written is not undone by a bell that failed.
+    """
+    room_id = str(getattr(room, "room_id", "") or "")
+    title = str((getattr(room, "manifest", None) or {}).get("topic") or room_id)
+    try:
+        from vaf.core.security_events import log_security_event
+        log_security_event("room_account_invited", username=inviter_name or "",
+                           path=room_id,
+                           detail=f"invited account {invitation.get('display') or ''} "
+                                  f"({invitation.get('tenant') or ''})")
+    except Exception:
+        pass
+    if not invitee_scope:
+        return
+    try:
+        append_notification(str(invitee_scope), "room_invite",
+                            f"{inviter_name or 'Somebody'} invited you into \"{title}\"",
+                            status="success",
+                            summary="Open the room in your sidebar to accept or decline.",
+                            room_id=room_id, invitation_id=str(invitation.get("id") or ""))
+    except Exception:
+        pass
+    from vaf.core.agent_events import announce_change
+    announce_change(str(invitee_scope), "rooms_changed")
 
 
 def get_notifications(user_scope_id: Optional[str], limit: int = 50) -> List[Dict[str, Any]]:

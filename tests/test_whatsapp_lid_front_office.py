@@ -36,8 +36,7 @@ def decisions(monkeypatch, tmp_path):
     monkeypatch.setattr(wa, "_wa_flush", lambda key: None)
     import vaf.core.security_events as sec
     monkeypatch.setattr(sec, "log_security_event", lambda kind, **f: None)
-    import vaf.core.web_interface as wi
-    monkeypatch.setattr(wi, "notify_inbox_changed", lambda scope: None)
+    monkeypatch.setattr("vaf.core.agent_events.announce_change", lambda scope, signal: None)
     store._reset_announce_state()
     calls = []
     real = wa.evaluate_ingress

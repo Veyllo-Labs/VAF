@@ -28,13 +28,15 @@ class _Interface:
     def emit_agent_message_append(self, **kw):
         self.emitted.append(kw)
 
-    def emit_session_unread(self, sid):
-        self.emitted.append({"unread": sid})
-
 
 @pytest.fixture()
 def wired(monkeypatch):
     interface = _Interface()
+    # The unread mark is an event on the port, not a call on the interface: heard here.
+    from vaf.core import agent_events
+    monkeypatch.setattr(agent_events, "_listeners", (
+        lambda e: interface.emitted.append({"unread": e.session_id})
+        if e.type == "session_unread" else None,))
     manager = SimpleNamespace(append_background_message=lambda *a, **k: None)
     monkeypatch.setattr(tm, "_latest_web_session_id", lambda scope: "chat-newest")
     return interface, manager

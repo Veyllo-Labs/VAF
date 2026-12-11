@@ -829,8 +829,8 @@ async def _send_room_transcript(websocket, room, user_scope_id: Optional[str],
         try:
             if acting and room.mark_read(acting):
                 try:
-                    from vaf.core.web_interface import notify_rooms_changed
-                    notify_rooms_changed(user_scope_id)
+                    from vaf import announce_change
+                    announce_change(user_scope_id, "rooms_changed")
                 except Exception:
                     pass
         except Exception:
@@ -2587,12 +2587,13 @@ async def startup_event():
     # for the second uvicorn server (8001 + 8005 in TLS mode).
     try:
         from vaf.core.sync_supervisor import start_supervisor
-        from vaf.core.web_interface import notify_inbox_changed
+        from vaf import announce_change
         from vaf.mail.supervisor import MailSyncSupervisor
         _mail_sup = MailSyncSupervisor()
         # A sync that changed a conversation list (new mail, flags, vanished rows) tells
         # the person's browsers, so the inbox and the mail window refetch instead of polling.
-        _mail_sup.on_change(lambda scope, _account_id, _stats: notify_inbox_changed(scope))
+        _mail_sup.on_change(
+            lambda scope, _account_id, _stats: announce_change(scope, "inbox_changed"))
         # The mail answering lane (FRONT_OFFICE.md, "Mail"): after a sync that ingested mail,
         # judge the new inbox rows and queue a Front Office turn for the ones to answer.
         from vaf.mail import inbound as _mail_inbound
@@ -2607,9 +2608,10 @@ async def startup_event():
     try:
         from vaf.core.calendar_sync import CalendarSyncSupervisor
         from vaf.core.sync_supervisor import start_supervisor
-        from vaf.core.web_interface import notify_calendar_changed
+        from vaf import announce_change
         _cal_sup = CalendarSyncSupervisor()
-        _cal_sup.on_change(lambda scope, _account_id, _stats: notify_calendar_changed(scope))
+        _cal_sup.on_change(
+            lambda scope, _account_id, _stats: announce_change(scope, "calendar_changed"))
         if start_supervisor(_cal_sup):
             log("WebServer", "Calendar sync supervisor task started")
         else:
@@ -6357,8 +6359,9 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         # their sidebar count of members changed too, so nudge it.
                         try:
                             from vaf.core.a2a.room import owner_tenant
-                            from vaf.core.web_interface import notify_rooms_changed
-                            notify_rooms_changed(owner_tenant(room.manifest.get("owner_scope")))
+                            from vaf import announce_change
+                            announce_change(owner_tenant(room.manifest.get("owner_scope")),
+                                            "rooms_changed")
                         except Exception:
                             pass
                     except (TicketInvalid, RoomError) as e:
@@ -6443,7 +6446,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 invitation_row = room.invite_account(
                                     identity, scope, display=account, ttl_s=float(ttl))
                                 try:
-                                    from vaf.core.web_interface import announce_room_invitation
+                                    from vaf.core.user_notifications import announce_room_invitation
                                     announce_room_invitation(
                                         room, invitation_row, inviter_scope=user_scope_id,
                                         invitee_scope=scope,

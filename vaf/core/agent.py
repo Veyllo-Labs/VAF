@@ -15078,9 +15078,14 @@ class Agent:
             try:
                 from vaf.core.platform import Platform as _PlatWF
                 from vaf.core.session import resolve_agent_output_dir as _resolve_out
+                # The caller's scope counts only while the chat has no record: a
+                # messenger chat's file is written at the end of its first turn, and
+                # without it that turn's write made the flat VAF_Projects/<sid>, which
+                # the prompt then named from the second turn on.
                 tool_args["_session_workspace"] = str(_resolve_out(
                     _PlatWF.documents_dir() / "VAF_Projects",
                     session_id=getattr(self, "current_session_id", None),
+                    unsaved_scope_id=getattr(self, "_current_user_scope_id", None),
                 ))
             except Exception:
                 pass

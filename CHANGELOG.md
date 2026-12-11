@@ -37,7 +37,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 - A new chat now tells the agent its own workspace folder from the first message, even
   before a file was saved there and on a messenger chat's first message, so asking it to list
-  its files should no longer show the folder of the chat you used before.
+  its files should no longer show the folder of the chat you used before. A file it writes on
+  that first message is saved in the same folder.
 - A password or key passed to a tool is now hidden as `[redacted]` also when the model runs
   several tools in one step: the tool card, the event stream and the logs showed the
   arguments of those wrapped calls in clear.

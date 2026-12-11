@@ -2449,13 +2449,16 @@ def _preserve_workspace_title(manager, session_id: str) -> None:
 
 
 def resolve_agent_output_dir(default: Path, session_id: Optional[str] = None, *,
-                             user_scope_id: Optional[str] = None) -> Path:
+                             user_scope_id: Optional[str] = None,
+                             unsaved_scope_id: Optional[str] = None) -> Path:
     """Output dir for file-creating sub-agents: the chat's workspace when a
     session exists (so documents/reports land next to the chat's projects and
     show up in the WebUI workspace browser), otherwise the agent's legacy
     default directory. `user_scope_id`, when the caller holds it, skips reading
-    the scope back off disk (see `get_session_workspace_dir`)."""
-    workspace = get_session_workspace_dir(session_id, create=True, user_scope_id=user_scope_id)
+    the scope back off disk; `unsaved_scope_id` counts only while the chat has
+    no record (see `get_session_workspace_dir`)."""
+    workspace = get_session_workspace_dir(session_id, create=True, user_scope_id=user_scope_id,
+                                          unsaved_scope_id=unsaved_scope_id)
     if workspace:
         return workspace
     default.mkdir(parents=True, exist_ok=True)

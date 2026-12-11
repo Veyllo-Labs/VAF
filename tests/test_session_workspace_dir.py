@@ -250,3 +250,56 @@ def test_an_unreadable_record_gets_no_callers_scope(documents, monkeypatch):
     monkeypatch.setattr(session_mod, "get_manager", lambda: _Unreadable())
     assert get_session_workspace_dir(
         UNSAVED, create=False, planned=True, unsaved_scope_id=OTHER_SCOPE) == documents / UNSAVED
+
+
+# ── the first turn's write lands where the prompt points ─────────────────────
+# The dispatcher injects write_file's `_session_workspace`. Resolved without the
+# caller's scope on an unsaved chat, it made the flat VAF_Projects/<sid>, and the
+# prompt's existing-folder-first lookup named that folder from the second turn on.
+
+@pytest.fixture
+def chat_agent(documents, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("VAF_SESSION_ID", raising=False)
+    monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
+    from vaf.core.agent import Agent
+    return Agent(register_signals=False, run_kind="chat",
+                 config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
+
+
+def _injected_workspace(agent, session_id, scope):
+    agent.current_session_id = session_id
+    agent._current_user_scope_id = scope
+    args = {"path": "notes.txt", "content": "x"}
+    assert agent._chat_session_plumbing("write_file", args) is None
+    return Path(args["_session_workspace"])
+
+
+def test_first_turn_write_lands_in_the_folder_the_prompt_names(chat_agent, documents):
+    from vaf.core.session import Session
+    from vaf.tools.filesystem import WriteFileTool
+    scope = "cafe1234-0000-0000-0000-000000000000"
+    own = documents / "cafe1234" / UNSAVED
+    before = _workspace_line_for(UNSAVED, scope)
+
+    workspace = _injected_workspace(chat_agent, UNSAVED, scope)
+    assert workspace == own
+    out = WriteFileTool().run(path="notes.txt", content="x", _session_workspace=str(workspace),
+                              user_scope_id=scope, user_role="user")
+    assert (own / "notes.txt").is_file(), out
+    assert not (documents / UNSAVED).exists(), "the flat folder was made"
+    after_write = _workspace_line_for(UNSAVED, scope)
+
+    chat = Session(id=UNSAVED, name="Telegram 123456")
+    chat.metadata["user_scope_id"] = scope
+    mgr = SessionManager()
+    mgr.save(chat, sync_state=False)
+    try:
+        assert before == after_write == _workspace_line_for(UNSAVED, scope)
+    finally:
+        mgr.delete(UNSAVED)
+
+
+def test_a_recorded_owner_wins_for_the_write_too(chat_agent, fresh_chat):
+    sess, chat_dir = fresh_chat
+    assert _injected_workspace(chat_agent, sess.id, OTHER_SCOPE) == chat_dir

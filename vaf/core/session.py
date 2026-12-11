@@ -2231,7 +2231,8 @@ def record_created_file(session_id: Optional[str], file_path, entry: Optional[di
 
 
 def get_session_workspace_dir(session_id: Optional[str] = None, create: bool = False,
-                              *, user_scope_id: Optional[str] = None) -> Optional[Path]:
+                              *, user_scope_id: Optional[str] = None,
+                              planned: bool = False) -> Optional[Path]:
     """Per-chat workspace folder: VAF_Projects/<uid[:8]>/<session_id>/.
 
     Single source for every sub-agent that creates files (coder projects,
@@ -2242,6 +2243,15 @@ def get_session_workspace_dir(session_id: Optional[str] = None, create: bool = F
     without session context. With create=False only an EXISTING folder is
     returned (browser use); with create=True the preferred candidate is
     created (agent output use).
+
+    `planned=True` (with create=False) names the folder before it exists: an
+    existing candidate first, exactly as without it, otherwise the folder
+    create=True would make, which is NOT created. A chat on a lane that opens
+    no workspace chip (the CLI, a messenger, the app, a bare /ws client) has
+    no folder until its first saved file, and its system prompt still has to
+    name it: a placeholder there sent the model into the newest folder of the
+    user's OTHER chats. Named boundary: not on the facade, because the prompt
+    line is its one caller; an embedder gets that line through `Agent`.
 
     `user_scope_id` skips the lookup that reads the scope back off disk, for
     callers that already hold the session - the same reason
@@ -2326,6 +2336,8 @@ def get_session_workspace_dir(session_id: Optional[str] = None, create: bool = F
     for candidate in candidates:
         if candidate.is_dir():
             return candidate
+    if planned:
+        return candidates[0]
     return None
 
 

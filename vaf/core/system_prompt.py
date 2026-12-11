@@ -850,15 +850,18 @@ Then use the results to answer. Do NOT guess from your training data!
                 # planned=True: a chat with no folder yet (no workspace chip opened, no
                 # file saved) is told the folder it WILL get, not "<this-chat>"; from the
                 # placeholder the model listed VAF_Projects and took the newest entry,
-                # which is the user's previous chat.
-                _ws = (get_session_workspace_dir(session_id, create=False, planned=True)
+                # which is the user's previous chat. The caller's scope counts only
+                # while the chat has no record: a messenger chat's file is written at the
+                # end of its first turn, and without it that turn named the flat folder.
+                _ws = (get_session_workspace_dir(session_id, create=False, planned=True,
+                                                 unsaved_scope_id=user_scope_id)
                        if session_id else None)
                 if _ws:
-                    # The wording does not depend on whether the folder exists yet: this
-                    # line is in the cached head, and the folder appearing mid-chat must
-                    # not change a byte of it.
-                    _proj_base = (str(_ws).rstrip("/") + "/ (created when the first file "
-                                  "is saved there; until then this chat has no files)")
+                    # The wording is true whether the folder is missing, empty or full:
+                    # this line is in the cached head, and the folder appearing mid-chat
+                    # must not change a byte of it.
+                    _proj_base = (str(_ws).rstrip("/") + "/ (this chat's files are saved "
+                                  "here; the folder appears with the first one)")
             except Exception:
                 pass
             if third_party:

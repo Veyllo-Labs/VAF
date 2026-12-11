@@ -2232,7 +2232,8 @@ def record_created_file(session_id: Optional[str], file_path, entry: Optional[di
 
 def get_session_workspace_dir(session_id: Optional[str] = None, create: bool = False,
                               *, user_scope_id: Optional[str] = None,
-                              planned: bool = False) -> Optional[Path]:
+                              planned: bool = False,
+                              unsaved_scope_id: Optional[str] = None) -> Optional[Path]:
     """Per-chat workspace folder: VAF_Projects/<uid[:8]>/<session_id>/.
 
     Single source for every sub-agent that creates files (coder projects,
@@ -2252,6 +2253,14 @@ def get_session_workspace_dir(session_id: Optional[str] = None, create: bool = F
     name it: a placeholder there sent the model into the newest folder of the
     user's OTHER chats. Named boundary: not on the facade, because the prompt
     line is its one caller; an embedder gets that line through `Agent`.
+
+    `unsaved_scope_id` is the scope for a chat that has NO record yet, and only
+    then: a messenger chat's session file is written at the end of its first
+    turn, so that turn's lookup finds no owner and would name the flat
+    ``VAF_Projects/<folder>`` while every later turn names the account's
+    folder. A recorded chat keeps its recorded owner (or none), and an
+    unreadable record falls back to nothing, so a caller's scope never moves an
+    existing chat into another account's tree.
 
     `user_scope_id` skips the lookup that reads the scope back off disk, for
     callers that already hold the session - the same reason
@@ -2310,6 +2319,8 @@ def get_session_workspace_dir(session_id: Optional[str] = None, create: bool = F
         try:
             sess = get_manager().load(sid)
             uid = str((getattr(sess, "metadata", None) or {}).get("user_scope_id") or "")
+        except FileNotFoundError:
+            uid = str(unsaved_scope_id or "").strip()
         except Exception:
             uid = ""
 

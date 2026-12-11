@@ -145,8 +145,11 @@ def test_workspace_line_is_stable_when_the_folder_appears(fresh_chat):
     sess, chat_dir = fresh_chat
     _, before = _workspace_line(sess.id)
     chat_dir.mkdir(parents=True)
+    (chat_dir / "report.txt").write_bytes(b"x")
     _, after = _workspace_line(sess.id)
     assert before == after
+    # True for a full folder too: the line is printed on every turn of every chat.
+    assert "no files" not in after
 
 
 def test_prompt_ignores_a_newer_sibling_chat_folder(fresh_chat, documents):
@@ -176,3 +179,74 @@ def test_added_prompt_text_has_no_em_dash(fresh_chat):
     text, line = _workspace_line(sess.id)
     rule = next(ln for ln in text.splitlines() if ln.startswith("Never invent or shorten"))
     assert "\u2014" not in line and "\u2014" not in rule
+
+
+# ── a chat with no record yet: the caller's scope, and only then ──────────────
+# A messenger chat's session file is written at the end of its first turn. On that
+# turn the resolver found no owner and the prompt named the flat VAF_Projects/<sid>,
+# and from the second turn on VAF_Projects/<uid8>/<sid>: the line changed mid-chat.
+
+UNSAVED = "telegram_123456"
+OTHER_SCOPE = "beef5678-0000-0000-0000-000000000000"
+
+
+def _workspace_line_for(session_id, user_scope_id):
+    from vaf.core.system_prompt import SystemPromptManager
+    text = SystemPromptManager(tools=[], agent_instance=None).build_prompt(
+        username=None, user_scope_id=user_scope_id, session_id=session_id)
+    lines = [ln for ln in text.splitlines()
+             if "this chat's workspace (agent files & projects):" in ln]
+    assert len(lines) == 1, lines
+    return lines[0]
+
+
+def test_unsaved_chat_uses_the_callers_scope_and_keeps_it_once_saved(documents, monkeypatch):
+    from vaf.core.session import Session
+    monkeypatch.delenv("VAF_SESSION_ID", raising=False)
+    scope = "cafe1234-0000-0000-0000-000000000000"
+    own = documents / "cafe1234" / UNSAVED
+    first = _workspace_line_for(UNSAVED, scope)
+    assert str(own) in first
+    assert str(documents / UNSAVED) not in first
+    assert not own.exists() and not (documents / UNSAVED).exists()
+    # The end of the first turn saves the chat with the caller's scope.
+    chat = Session(id=UNSAVED, name="Telegram 123456")
+    chat.metadata["user_scope_id"] = scope
+    mgr = SessionManager()
+    mgr.save(chat, sync_state=False)
+    try:
+        assert _workspace_line_for(UNSAVED, scope) == first
+    finally:
+        mgr.delete(UNSAVED)
+
+
+def test_a_recorded_owner_wins_over_the_callers_scope(fresh_chat):
+    sess, chat_dir = fresh_chat
+    line = _workspace_line_for(sess.id, OTHER_SCOPE)
+    assert str(chat_dir) in line
+    assert "beef5678" not in line
+
+
+def test_a_recorded_chat_without_owner_gets_no_callers_scope(documents, monkeypatch):
+    from vaf.core.session import Session
+    monkeypatch.delenv("VAF_SESSION_ID", raising=False)
+    mgr = SessionManager()
+    mgr.save(Session(id=UNSAVED, name=UNSAVED), sync_state=False)
+    try:
+        assert get_session_workspace_dir(
+            UNSAVED, create=False, planned=True, unsaved_scope_id=OTHER_SCOPE) == documents / UNSAVED
+    finally:
+        mgr.delete(UNSAVED)
+
+
+def test_an_unreadable_record_gets_no_callers_scope(documents, monkeypatch):
+    import vaf.core.session as session_mod
+
+    class _Unreadable:
+        def load(self, sid):
+            raise ValueError("the record could not be decrypted")
+
+    monkeypatch.delenv("VAF_SESSION_ID", raising=False)
+    monkeypatch.setattr(session_mod, "get_manager", lambda: _Unreadable())
+    assert get_session_workspace_dir(
+        UNSAVED, create=False, planned=True, unsaved_scope_id=OTHER_SCOPE) == documents / UNSAVED

@@ -56,12 +56,14 @@ def test_record_anchors_project_path_once(fake_home, monkeypatch):
     monkeypatch.setattr(session_mod, "get_manager", lambda: mgr)
     ws = fake_home / "Documents" / "VAF_Projects" / "u1" / "chat1"
     ws.mkdir(parents=True)
+    (ws / "a.png").write_bytes(b"png")
     record_created_file("chat1", ws / "a.png")
     assert mgr.session.runtime_state["last_project_path"] == str(ws)
     assert mgr.session.project_path == str(ws)
     # second file in a SUB-project updates last_project_path but never the anchor
     sub = ws / "Workflow"
     sub.mkdir()
+    (sub / "b.png").write_bytes(b"png")
     record_created_file("chat1", sub / "b.png")
     assert mgr.session.runtime_state["last_project_path"] == str(sub)
     assert mgr.session.project_path == str(ws), "project_path is set once, never overwritten"
@@ -84,9 +86,29 @@ def test_record_non_vaf_projects_paths_do_not_anchor(fake_home, monkeypatch):
     monkeypatch.setattr(session_mod, "get_manager", lambda: mgr)
     other = fake_home / "Documents" / "VAF_Documents" / "chat1"
     other.mkdir(parents=True)
+    (other / "doc.txt").write_text("x", encoding="utf-8")
     record_created_file("chat1", other / "doc.txt")
     assert mgr.session.runtime_state["last_project_path"] == str(other)
     assert mgr.session.project_path == "", "only VAF_Projects paths anchor the workspace"
+
+
+def test_a_path_that_is_not_on_disk_anchors_nothing(fake_home, monkeypatch):
+    """A file path an observer's copy masked: a held credential spanning two folders leaves
+    ".../VAF_Projects/[redacted]", whose parent is the root of every chat's workspace. The
+    chip is remembered; the one-time anchor is not set from it, so the next real file still
+    anchors the chat's own folder. MUTATION: drop the existence check - red."""
+    mgr = _FakeMgr()
+    monkeypatch.setattr(session_mod, "get_manager", lambda: mgr)
+    root = fake_home / "Documents" / "VAF_Projects"
+    ws = root / "u1" / "chat1"
+    ws.mkdir(parents=True)
+    record_created_file("chat1", root / "[redacted]", entry={"turnId": "t1"})
+    assert mgr.session.project_path == ""
+    assert "last_project_path" not in mgr.session.runtime_state
+    assert [f["name"] for f in mgr.session.runtime_state["created_files"]] == ["[redacted]"]
+    (ws / "a.md").write_text("x", encoding="utf-8")
+    record_created_file("chat1", ws / "a.md")
+    assert mgr.session.project_path == str(ws)
 
 
 def test_record_never_raises(monkeypatch):

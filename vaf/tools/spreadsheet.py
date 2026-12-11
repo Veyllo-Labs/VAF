@@ -412,14 +412,12 @@ class EditSpreadsheetTool(BaseTool):
         except OSError as e:
             return f"Error: {describe_error(e)}. Nothing was saved."
 
-        chip = False
-        if session_id:
-            try:
-                from vaf.core.agent_events import announce_file
-                announce_file(session_id, str(dest), title=dest.name)
-                chip = True
-            except Exception as e:
-                self.log(f"[CHIP] the file chip was not sent: {type(e).__name__}")
+        # Announced, never delivered from here: whether a chip appears is up to whoever
+        # listens (VAF's web interface does, a terminal does not). It never raises.
+        chip = bool(session_id)
+        if chip:
+            from vaf.core.agent_events import announce_file
+            announce_file(session_id, str(dest), title=dest.name)
         return self._answer(dest, real, mode, edit, redirected, (real_workspace, workspace),
                             chip)
 
@@ -454,8 +452,8 @@ class EditSpreadsheetTool(BaseTool):
         if note:
             tail.append(note)
         if chip:
-            tail.append("The file appears as a chip in this chat, where the user can open and "
-                        "download it.")
+            tail.append("If this chat is open in VAF's web interface, the file appears there "
+                        "as a chip, where the user can open and download it.")
         else:
             # The folder it is really in: a new file may lie outside the workspace.
             tail.append(f"It is in {dest.parent} on the machine VAF runs on.")
@@ -465,6 +463,9 @@ class EditSpreadsheetTool(BaseTool):
         for number, change in enumerate(edit.changes, 1):
             middle.append(f"{number}. {change}")
         middle += [f"Warning: {warning}" for warning in edit.warnings]
+        if sum(len(line) + 1 for line in middle) > room:
+            # Lines will be cut: the line that says so has to fit under the ceiling too.
+            room -= len(f"[{len(middle)} more lines not shown]") + 1
         kept, used = [], 0
         for line in middle:
             if used + len(line) + 1 > room:

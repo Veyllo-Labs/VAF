@@ -291,9 +291,10 @@ def _strip_time(pairs):
 
 
 def test_each_frame_is_byte_identical(web):
-    """For each of the five types the frame through the port equals the frame of the call
-    the engine used to make. MUTATION: build {**d, "type": t}, or drop the aborted
-    forwarding - red."""
+    """For each of the five tool and context types the frame through the port equals the
+    frame of the call the engine used to make; the file and document frames have their own
+    test, test_file_frames_are_byte_identical. MUTATION: build {**d, "type": t}, or drop the
+    aborted forwarding - red."""
     m = web
     cases = [
         (lambda: m.emit_tool_update("start", "read_file", "c1", data='{"path": "a"}',

@@ -3006,20 +3006,33 @@ class ChartTool(vaf.BaseTool):
 ```
 
 A tool gets the chat by declaring `session_id` in `identity_kwargs`. Inside an agent's tool
-call the announcement is that agent's: `agent.add_event_listener` hears it, and the stamp
-carries the agent's account, room, run kind and background flag. Outside one (a script, a
-thread you started yourself) only `vaf.add_event_listener` hears it, without an account.
+call (a chat turn, or `agent.core.execute_tool` from a loop of your own) the announcement is
+that agent's: `agent.add_event_listener` hears it, and the stamp carries the account, room,
+run kind and background flag the agent had when the tool call STARTED, read once, like the
+stamp of `llm_start`. That matters for a tool that outlives its deadline: the agent stops
+waiting for it, may go on to another person's chat, and a file the late tool announces still
+carries the account of the call that made it. Outside a tool call (a script, a thread you
+started yourself) only `vaf.add_event_listener` hears it, without an account.
 Neither function ever raises, and both do nothing without a session or a path, so a tool
-that also runs where there is no chat needs no check of its own.
+that also runs where there is no chat needs no check of its own. A relative path is
+resolved against the process's working directory, so pass an absolute one if your UI runs
+elsewhere; a path that is neither a string nor a `PathLike` publishes nothing and is logged
+at DEBUG on `vaf.core.agent_events`.
 `title` defaults to the file name, `turn_id` to the turn your host declared (pass it only
 for a file that belongs to a turn that has not started yet, an upload sent with the message),
-`open_mode` to `"editor"`. Like every event, the path and the title reach your listener with
-the chat's credentials hidden: a path that contains a value the person typed as a
-password arrives with `[redacted]` in it. VAF's web interface shows the file as a chip, or
-opens the document, and records the file on the chat (`runtime_state["created_files"]`) in
-the process that delivers it to the browser; for a file a VAF sub-agent wrote in its own
+`open_mode` to `"editor"`; any value other than `"editor"` or `"viewer"` is `"editor"`
+(`vaf.core.agent_events.OPEN_MODES`). Like every event, the path and the title reach your
+listener with the chat's credentials hidden: a path that contains a value the person typed
+as a password arrives with `[redacted]` in it. VAF's web interface shows the file as a chip,
+or opens the document, and records the file on the chat (`runtime_state["created_files"]`)
+in the process that delivers it to the browser; for a file a VAF sub-agent wrote in its own
 process, that is the server. An application without VAF's web interface gets the events and
-no record: keep your own if you show files again after a reload.
+no record: keep your own if you show files again after a reload. With the `vaf[server]`
+extra installed, the engine itself loads VAF's web interface during an ordinary turn, and
+its listener then posts each announced file and document (path, title, chat) to
+`http://127.0.0.1:8001/api/workflow/update` (8005 with `local_network_tls_enabled`), so a VAF
+server running on the same machine receives it; without that extra, nothing of an
+announcement leaves the process.
 
 **What does not arrive yet.** The streamed text (use `on_token`), the live views of
 sub-agents and the start and end of a turn still travel on VAF's own web interface
@@ -4062,7 +4075,7 @@ Stable public surface (safe to build on):
   a document on that stream, as `file_created` / `document_ready` with the fields tabled
   there. The promise: the two signatures, nothing published without a session or a path,
   never raising, and an announcement inside an agent's tool call reaching that agent's
-  listeners.
+  listeners with the stamp the agent had when the call started.
 - `vaf.revoke_account(scope)` / `vaf.restore_account(scope)` /
   `vaf.stop_account_work(scope)` / `vaf.stop_session(session_id, *,
   include_subagents=True)` / `vaf.add_revocation_listener(fn)` /

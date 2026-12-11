@@ -244,31 +244,30 @@ An Excel workbook (.xlsx, .xlsm) opens in the spreadsheet editor; to change it y
         if not path.is_file():
             return f"Error: Not a file: {path}"
 
-        try:
-            from vaf.core.subagent_ipc import get_current_session_id
-            from vaf.core.agent_events import announce_document
-        except ImportError as e:
-            return f"Error: Could not load dependencies: {e}"
+        from vaf.core.agent_events import announce_document
+        from vaf.core.subagent_ipc import get_current_session_id
 
         session_id = get_current_session_id()
         if not session_id:
             return "Error: No active session (Document Editor is only available in the Web UI with an active chat session)."
 
-        try:
-            announce_document(session_id, str(path), title=path.name)
-        except Exception as e:
-            return f"Error: Could not open document in Web UI: {e}"
+        # Never raises: the document is announced to whoever listens (VAF's web interface
+        # opens it; a terminal shows nothing).
+        announce_document(session_id, str(path), title=path.name)
 
         # Reports what this tool DID, not what came of it. The fetch can still be
-        # refused by /api/file, and claiming success for something that cannot happen
-        # is a false statement in the model's context - the same shape as a cosmetic
-        # refusal, one level up, in the conversation instead of the filesystem.
+        # refused by /api/file, nobody may have the chat open, and claiming success for
+        # something that cannot happen is a false statement in the model's context - the
+        # same shape as a cosmetic refusal, one level up, in the conversation instead of
+        # the filesystem.
         if path.suffix.lower() in (".xlsx", ".xlsm"):
             # The web UI routes a workbook to its grid editor, where the person edits cells;
             # the unsaved edits there are not shown to the agent.
-            return (f'Asked the Web UI to open "{path.name}" in the spreadsheet editor, where '
-                    'the user edits its cells.')
-        return f'Asked the Web UI to open "{path.name}" in the Document Editor.'
+            return (f'Announced "{path.name}" to this chat to open: if the chat is open in '
+                    "VAF's web interface, it opens there in the spreadsheet editor, where the "
+                    "user edits its cells.")
+        return (f'Announced "{path.name}" to this chat to open: if the chat is open in '
+                "VAF's web interface, it opens there in the Document Editor.")
 
 
 class ReplaceEditorSelectionTool(BaseTool):

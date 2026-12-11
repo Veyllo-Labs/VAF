@@ -1797,6 +1797,18 @@ def api_error_reflex_class(failure_text: str) -> str:
     return ""
 
 
+def _producing_self(method):
+    """Run ``method`` with its agent declared the producer (``agent_events.producing``): what
+    a tool announces there (``vaf.announce_file``) reaches this agent's listeners, stamped with
+    what the agent served when the call started. A decorator, so the method keeps its name and
+    source for the lanes and tests that bind or read it."""
+    @functools.wraps(method)
+    def run(self, *args, **kwargs):
+        with agent_events.producing(self):
+            return method(self, *args, **kwargs)
+    return run
+
+
 class Agent:
     """The VAF engine: one instance = one conversation over one LLM backend.
 
@@ -14514,10 +14526,15 @@ class Agent:
         """
         return self._execute_tool_outcome(name, args).result
 
+    @_producing_self
     def _execute_tool_outcome(self, name, args) -> "_ToolCallOutcome":
         """``execute_tool`` with the funnel's flag beside the answer (``ToolCallOutcome``):
         ``dispatched`` is False for a call that was refused before the tool started, here or
-        in the shared pipeline. ``chat_step`` reads it; ``execute_tool`` is its ``.result``."""
+        in the shared pipeline. ``chat_step`` reads it; ``execute_tool`` is its ``.result``.
+
+        Every lane that runs a tool on this agent comes through here (a chat turn,
+        ``execute_tool``, a confirmed card), so this is where the agent is declared the
+        producer of what the tool announces (``_producing_self``)."""
         from pathlib import Path
 
         # Thinking-only tool guard (runtime): never allow these in normal chat turns.
@@ -14678,12 +14695,9 @@ class Agent:
         (``spawn_ledger``). Only those tasks' markers are this call's delegation.
 
         ``tool_call_id`` is declared for the call (``tool_call_context``), so what the tool
-        announces (a check screenshot) names the step that produced it; and this agent is
-        declared its producer (``agent_events.producing``), so this agent's listeners hear
-        it, stamped with this agent's account."""
+        announces (a check screenshot) names the step that produced it."""
         from vaf.core.subagent_ipc import tool_call_context
-        with _spawn_ledger() as spawned, tool_call_context(tool_call_id), \
-                agent_events.producing(self):
+        with _spawn_ledger() as spawned, tool_call_context(tool_call_id):
             outcome = self._execute_tool_outcome(name, args)
         return outcome, frozenset(spawned)
 

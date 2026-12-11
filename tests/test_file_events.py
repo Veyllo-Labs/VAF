@@ -159,6 +159,33 @@ def test_a_document_is_announced_with_the_wire_fields(tmp_path):
         "open_mode"].default == "editor"
 
 
+def test_an_unknown_open_mode_opens_to_edit(tmp_path):
+    """A closed set like ``purpose``: a typo still opens the document, to edit. MUTATION: pass
+    ``open_mode`` through unchecked - red."""
+    heard = _hear()
+    for mode in ("viwer", "", None, ["viewer"], "viewer"):
+        agent_events.announce_document(SESSION, tmp_path / "a.md", open_mode=mode)
+    assert [e.data["openMode"] for e in heard] == ["editor"] * 4 + ["viewer"]
+    assert agent_events.OPEN_MODES == frozenset({"editor", "viewer"})
+
+
+def test_the_path_rules(tmp_path, monkeypatch, caplog):
+    """A relative path resolves against the working directory; a path of the wrong type
+    publishes nothing and says so at DEBUG on the port's logger."""
+    import logging
+    heard = _hear()
+    monkeypatch.chdir(tmp_path)
+    agent_events.announce_file(SESSION, "rel/x.md")
+    assert heard[0].data["filePath"] == (tmp_path / "rel" / "x.md").resolve().as_posix()
+    heard.clear()
+    with caplog.at_level(logging.DEBUG, logger="vaf.core.agent_events"):
+        agent_events.announce_file(SESSION, 12345)
+        agent_events.announce_document(SESSION, b"bytes.md")
+    assert heard == []
+    assert [r.getMessage() for r in caplog.records if r.name == "vaf.core.agent_events"] == [
+        "file not announced", "document not announced"]
+
+
 # ── the producing agent ─────────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -239,6 +266,68 @@ def test_a_tool_call_announces_to_its_agent(isolated):
         SESSION, SCOPE, "turn-1", "call-1")
     assert event.data["toolId"] == "call-1" and event.data["turnId"] == "turn-1"
     assert (event.room_id, event.run_kind, event.background) == (None, "chat", False)
+
+
+def test_execute_tool_announces_to_its_agent(isolated, monkeypatch):
+    """``execute_tool`` (an application's own loop, a confirmed card) is a tool call of the
+    agent too: its listeners hear the file. And a chat turn's call declares the producer once,
+    not once per layer. MUTATION: drop ``_producing_self`` from ``_execute_tool_outcome`` -
+    red."""
+    from vaf.core.agent import Agent
+    agent = Agent(register_signals=False, run_kind="chat",
+                  config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
+    agent.init_chat()
+    agent._active_tools = None
+    agent.tools["zz_file_probe"] = _FileTool()
+    agent._current_user_scope_id = SCOPE
+    mine = []
+    agent.add_event_listener(mine.append)
+    entered = []
+    real = agent_events.producing
+
+    def counting(who):
+        entered.append(who)
+        return real(who)
+
+    monkeypatch.setattr(agent_events, "producing", counting)
+    assert agent.execute_tool("zz_file_probe", {"path": "report.md"}) == "announced"
+    files = [e for e in mine if e.type == "file_created"]
+    assert [(e.session_id, e.user_scope_id) for e in files] == [(SESSION, SCOPE)]
+    assert entered == [agent]
+    entered.clear()
+    agent._execute_tool_and_spawns("zz_file_probe", {"path": "b.md"}, tool_call_id="call-2")
+    assert entered == [agent], "a chat turn's call entered the producer more than once"
+
+
+def test_a_late_worker_keeps_the_stamp_of_its_call():
+    """A tool worker that ``run_bounded`` abandons after its deadline announces its file after
+    the agent (shared by a runner) has moved to another account's chat: the event still
+    carries the chat, account, room and background of the call that started the work, as a
+    late ``llm_end`` does. MUTATION: read the agent at publish time (ignore the producer's
+    snapshot) - red."""
+    from vaf.core.bounded_run import run_bounded
+    agent = SimpleNamespace(current_session_id="chat-alice", _current_user_scope_id=SCOPE,
+                            _run_kind="chat", _room_turn=None, _background_run=False)
+    heard = []
+    agent_events.add_agent_listener(agent, heard.append)
+    go, done = threading.Event(), threading.Event()
+
+    def slow_tool():
+        go.wait(20)
+        agent_events.announce_file("chat-alice", "alice-report.md")
+        done.set()
+        return "late"
+
+    with agent_events.producing(agent):
+        result = run_bounded(slow_tool, timeout=1.0, label="late-probe")
+    assert result != "late", "the worker was meant to outlive its deadline"
+    agent.current_session_id, agent._current_user_scope_id = "chat-bob", OTHER_SCOPE
+    agent._room_turn, agent._background_run = {"room_id": "room-bob"}, True
+    go.set()
+    assert done.wait(20), "the abandoned worker never announced"
+    [event] = heard
+    assert (event.session_id, event.user_scope_id, event.room_id, event.run_kind,
+            event.background) == ("chat-alice", SCOPE, None, "chat", False)
 
 
 def test_the_producer_stamps_its_room_and_background():

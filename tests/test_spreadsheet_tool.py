@@ -106,7 +106,8 @@ def test_create_budget_workbook(home, chips):
     # The suite runs with workbook_recalc off (tests/conftest.py): the answer says so.
     assert ("1 formula was saved but not calculated: calculation is switched off on this "
             "installation (setting workbook_recalc).") in out
-    assert "The file appears as a chip in this chat" in out
+    assert ("If this chat is open in VAF's web interface, the file appears there as a chip"
+            in out)
 
 
 def test_tool_edit_has_values(home, chips, monkeypatch):
@@ -565,13 +566,14 @@ def test_no_chip_claim_without_a_chat(home, chips):
     assert chips == []
 
 
-def test_no_chip_claim_when_the_chip_failed(home, monkeypatch):
-    def broken(*a, **k):
-        raise RuntimeError("no web interface")
-    monkeypatch.setattr("vaf.core.agent_events.announce_file", broken)
-    out = _run(path="Chipless.xlsx", operations=[{"op": "set_values", "start": "A1",
+def test_the_answer_claims_no_delivery(home, chips):
+    """The file is announced, and nothing in this process knows whether anyone shows it (a
+    terminal does not): the answer says where the chip appears, not that it did. MUTATION:
+    say "appears as a chip in this chat" unconditionally - red."""
+    out = _run(path="Claimless.xlsx", operations=[{"op": "set_values", "start": "A1",
                                                   "values": [[1]]}])
-    assert out.startswith("Saved Chipless.xlsx") and "appears as a chip" not in out
+    assert "If this chat is open in VAF's web interface" in out
+    assert "The file appears as a chip in this chat" not in out
 
 
 def test_an_edit_that_wrote_no_formula_reports_them_all(home, chips, monkeypatch):

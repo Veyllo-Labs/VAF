@@ -98,17 +98,30 @@ _BACKGROUND_RUN_KINDS = ("thinking", "automation")
 # unknown value is dropped and its file stays an ordinary attachment, never hidden.
 FILE_PURPOSES = frozenset({"check"})
 
-# The agent whose tool call this context is running: the agent of an event published without
-# one. A context variable, so two threads (two chats, two accounts) never see each other's.
+# How a document opens: to edit it, or to read it (VAF's research reports). A closed set; an
+# unknown value opens it to edit, so a typo still opens the document.
+OPEN_MODES = frozenset({"editor", "viewer"})
+
+# The agent whose tool call this context is running, with what it was serving when the call
+# started (``_agent_fields``): the agent and stamp of an event published without an agent. A
+# context variable, so two threads (two chats, two accounts) never see each other's.
 _producer: ContextVar = ContextVar("vaf_event_producer", default=None)
 
 
 @contextlib.contextmanager
 def producing(agent):
     """Run the body as ``agent``'s work: an event published there without an agent
-    (``announce_file``) is that agent's. Restores the previous producer exactly, by token,
-    on every exit."""
-    token = _producer.set(agent)
+    (``announce_file``) is that agent's, its listeners hear it, and it carries the chat,
+    account, room, run kind and background the agent had when the body was ENTERED. Read
+    once, like ``llm_start``'s stamp: a tool worker that ``run_bounded`` abandons after its
+    deadline keeps this context and may announce minutes later, while the agent (one per
+    worker in VAF's runner) already serves another account's chat. Restores the previous
+    producer exactly, by token, on every exit."""
+    try:
+        fields = _agent_fields(agent)
+    except Exception:
+        fields = (None, None, None, None, False)
+    token = _producer.set((agent, fields))
     try:
         yield
     finally:
@@ -198,11 +211,28 @@ def _copy(data):
         return dict(data)
 
 
-def _stamp(agent, session_id, user_scope_id, tool_call_id, turn_id=_UNSET) -> tuple:
+def _agent_fields(agent) -> tuple:
+    """What the stamp reads from the agent: its chat, account, room, run kind and background."""
+    room = getattr(agent, "_room_turn", None)
+    room_id = (str(room.get("room_id")) if isinstance(room, dict) and room.get("room_id")
+               else None)
+    run_kind = getattr(agent, "_run_kind", None)
+    background = (bool(getattr(agent, "_background_run", False))
+                  or run_kind in _BACKGROUND_RUN_KINDS)
+    return (getattr(agent, "current_session_id", None),
+            getattr(agent, "_current_user_scope_id", None), room_id, run_kind, background)
+
+
+def _stamp(agent, session_id, user_scope_id, tool_call_id, turn_id=_UNSET,
+           fields=None) -> tuple:
+    """The stamp of one event. ``fields`` is ``_agent_fields`` read earlier (a producer's);
+    without it the agent is read now."""
+    agent_session, agent_scope, room_id, run_kind, background = (
+        fields if fields is not None else _agent_fields(agent))
     if session_id is _UNSET:
-        session_id = getattr(agent, "current_session_id", None)
+        session_id = agent_session
     if user_scope_id is _UNSET:
-        user_scope_id = getattr(agent, "_current_user_scope_id", None)
+        user_scope_id = agent_scope
     try:
         from vaf.core.subagent_ipc import get_current_tool_call_id, get_current_turn_id
         if turn_id is _UNSET:
@@ -215,12 +245,6 @@ def _stamp(agent, session_id, user_scope_id, tool_call_id, turn_id=_UNSET) -> tu
         turn_id = None
     if tool_call_id is _UNSET:
         tool_call_id = None
-    room = getattr(agent, "_room_turn", None)
-    room_id = (str(room.get("room_id")) if isinstance(room, dict) and room.get("room_id")
-               else None)
-    run_kind = getattr(agent, "_run_kind", None)
-    background = (bool(getattr(agent, "_background_run", False))
-                  or run_kind in _BACKGROUND_RUN_KINDS)
     return (session_id or None, user_scope_id or None, turn_id or None, tool_call_id or None,
             room_id, run_kind, background)
 
@@ -329,15 +353,16 @@ def publish(agent, event_type: str, data: dict, *, session_id=_UNSET, user_scope
     The sink never hears it. ``session_id``, ``user_scope_id``, ``tool_call_id`` and
     ``turn_id`` default to the agent's chat, its account and the step and the turn the
     publishing thread declares; an explicit value, None included, is what the event carries.
-    ``agent`` None is the producing agent (``producing``), if any. Never raises; costs nothing
-    when nobody listens."""
+    ``agent`` None is the producing agent (``producing``), if any, stamped with what it served
+    when its tool call started. Never raises; costs nothing when nobody listens."""
+    fields = None
     if agent is None:
-        agent = _producer.get()
+        agent, fields = _producer.get() or (None, None)
     listeners = _listeners_of(agent)
     if not listeners:
         return
     try:
-        stamp = _stamp(agent, session_id, user_scope_id, tool_call_id, turn_id)
+        stamp = _stamp(agent, session_id, user_scope_id, tool_call_id, turn_id, fields)
         snapshot = _copy(_hidden(agent, dict(data or {}), stamp[0]))
     except Exception:
         _log.debug("event %s not stamped", event_type, exc_info=True)
@@ -370,7 +395,9 @@ def announce_file(session_id, file_path, title=None, turn_id=None, purpose=None)
     interface shows the file as a chip and records it on the chat
     (``session.record_created_file``) in the process that delivers the frame; an application
     without that interface gets the event and no record. Nothing happens without a session
-    or a path. Never raises."""
+    or a path. A relative path is resolved against this process's working directory; a path
+    that is neither a string nor a ``PathLike`` publishes nothing, logged at DEBUG on
+    ``vaf.core.agent_events``. Never raises."""
     if not session_id or not file_path:
         return
     try:
@@ -397,15 +424,17 @@ def announce_document(session_id, file_path, title=None, open_mode="editor") -> 
     the listeners (``publish``), with ``data`` ``filePath`` (resolved, forward slashes),
     ``title`` (given, else the file name) and ``openMode``: ``"editor"`` to edit it,
     ``"viewer"`` to show it read-only (VAF's research reports, which its web interface also
-    indexes for the chat's questions). Stamped and heard like ``announce_file``; VAF's web
-    interface opens it. Nothing happens without a session or a path. Never raises."""
+    indexes for the chat's questions); any other value is ``"editor"`` (``OPEN_MODES``).
+    Stamped and heard like ``announce_file``, with the same path rules; VAF's web interface
+    opens it. Nothing happens without a session or a path. Never raises."""
     if not session_id or not file_path:
         return
     try:
         data = {
             "filePath": _resolved(file_path),
             "title": title or Path(file_path).name,
-            "openMode": open_mode,
+            "openMode": (open_mode if isinstance(open_mode, str) and open_mode in OPEN_MODES
+                         else "editor"),
         }
         publish(None, "document_ready", data, session_id=str(session_id))
     except Exception:

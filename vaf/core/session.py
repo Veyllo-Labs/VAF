@@ -2184,7 +2184,8 @@ def record_created_file(session_id: Optional[str], file_path, entry: Optional[di
     the `file_created` event (its `title`, `turnId`, `purpose`, `toolId`).
 
     Sets ``runtime_state["last_project_path"]`` and - once, never overwritten -
-    ``session.project_path`` (VAF_Projects paths only), which arms the
+    ``session.project_path`` (VAF_Projects paths only, and only for a file that exists on
+    disk), which arms the
     [SESSION WORKSPACE] context note. Historically this logic lived ONLY in the
     /api/workflow/update HTTP endpoint, which is the SUBPROCESS notification
     fallback: files written in-process (main-agent write_file, workflow engine)
@@ -2209,8 +2210,13 @@ def record_created_file(session_id: Optional[str], file_path, entry: Optional[di
         files.append(record)
         loaded.runtime_state[CREATED_FILES_KEY] = files[-CREATED_FILES_MAX:]
         # Never record unsafe dirs (e.g. /home/<user>) as the session's
-        # project - that would poison every later edit-task in this chat.
-        if is_unsafe_project_dir(project_dir):
+        # project - that would poison every later edit-task in this chat. And anchor only on
+        # a file that exists: every announcer writes before it announces, so a path that is
+        # not on disk is one an observer's copy masked (a held credential spanning folders
+        # leaves ".../VAF_Projects/[redacted]", whose parent is the root of every chat's
+        # workspace) and would set the one-time project_path to a folder that is not this
+        # chat's.
+        if is_unsafe_project_dir(project_dir) or not Path(file_path).exists():
             mgr.save(loaded, sync_state=False)
             return
         loaded.runtime_state["last_project_path"] = project_dir

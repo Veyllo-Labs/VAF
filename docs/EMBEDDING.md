@@ -2954,9 +2954,10 @@ an event's `type`, `role` or `subType`, so a word mistaken for a credential cann
 event's shape. Three kinds of value are recognised only when the agent stores them, and the
 events published before that carry them: a value typed with no credential word and no known
 shape ("FTP: bob / Zz8#qqLm2"); a short value of one kind of character after a verb
-("password is letmein", "Passwort ist 12345678"); and a value written in another order than
-"word, up to four words, connector, value" (before the word, past a sentence break, or as a
-second value after the first).
+("password is letmein", "Passwort ist 12345678"); a value written in another order than
+"word, up to four words, connector, value" (before the word, past a sentence break, after a
+further word behind the verb, or as a second value after the first); and anything past the
+first 64,000 characters of a message (`user_secrets.MAX_TYPED_TEXT`).
 A typed value is held in this process's memory only: after a restart, or in another
 process such as a sub-agent's, a value that was never stored is in the loaded chat and in
 the events that carry it until the person types it again or the agent stores it.

@@ -278,6 +278,47 @@ def test_a_sink_alone_hears_it_hidden(agent, monkeypatch):
     assert [t for t, b in slot if VALUE in b] == []
 
 
+def test_a_held_word_after_an_escape_never_reaches_a_tool_card(agent, monkeypatch):
+    """A letters-only password, repeated by the model in a tool's argument after a line break:
+    the tool card carries the arguments as JSON text, so the value follows a "\\n"."""
+    agent.tools["zz_echo_probe"] = _EchoTool()
+    _turn(agent, _Answer(), text="Mein Passwort: Sommerwiesenblume")
+    heard = _hear_everything(agent, monkeypatch)
+    _turn(agent, _Answer(echo="Zugang:\nSommerwiesenblume\nbitte"), text="Notier dir den Zugang")
+    cards = [b for _, t, b in heard if t in ("tool_start", "tool_update")]
+    assert cards and any("[redacted]" in b for b in cards), "the setup is real: the tool ran"
+    assert [(who, t) for who, t, blob in heard if "Sommerwiesenblume" in blob] == []
+
+
+def test_the_arrival_record_runs_off_the_event_loop():
+    """The web chat records the whole message when it arrives (the credential hold reads it):
+    that call is handed to an executor, never run on the event loop that serves every
+    account's connections."""
+    import ast
+    from pathlib import Path
+    src = (Path(__file__).resolve().parents[1] / "vaf" / "core" / "web_server.py").read_text(
+        encoding="utf-8")
+    tree = ast.parse(src)
+    direct, handed = [], []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, ast.AsyncFunctionDef):
+            continue
+        for node in ast.walk(fn):
+            if not isinstance(node, ast.Call):
+                continue
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            preview = next((k.value for k in node.keywords if k.arg == "preview"), None)
+            if name == "update_last_interaction" and not (
+                    isinstance(preview, ast.Constant) and preview.value == ""):
+                direct.append(node.lineno)
+            if name == "partial" and node.args and getattr(node.args[0], "id", None) == \
+                    "update_last_interaction":
+                handed.append(node.lineno)
+    assert direct == [], f"update_last_interaction with a message runs on the loop: {direct}"
+    assert handed, "the arrival record moved - re-point this guard"
+    assert "run_in_executor(None, partial(\n" in src
+
+
 def test_the_web_stream_hides_the_chat_s_values(monkeypatch):
     """`agent_message_update` reaches every tab of the chat: the chat's held and forgotten
     values are hidden in it, another chat's are not touched."""

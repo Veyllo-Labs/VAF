@@ -43,7 +43,8 @@ NAMED BOUNDARIES:
   (`account_value`): the SSH key's passphrase (vaf/core/ssh.py). They are never listed by
   `names`, never handed to a command by `env_for`, and never shown.
 - A credential typed in the chat is known before the agent stores it only where the person
-  wrote it in a credential phrase or a known token shape (`typed_values`, read at the start of
+  wrote it in a credential phrase or a known token shape, in the first MAX_TYPED_TEXT
+  characters of the message (`typed_values`, read when the message arrives and at the start of
   the turn for what observers are shown, vaf/core/forget_secrets.py `hold_typed`); the words
   are `CREDENTIAL_WORDS`, the list the tool router forces store_credential on.
 - `scrub` recognises a value only WHOLE. Code that slices, splits or encodes a value prints it
@@ -80,31 +81,40 @@ CREDENTIAL_WORDS = (
 )
 #: The most values `typed_values` returns for one message.
 MAX_TYPED_VALUES = 32
+#: How much of a message `typed_values` reads: its start. It runs on every message a person
+#: sends, twice (when it arrives and at the turn's start), and a paste can be megabytes; a
+#: credential handed over in a chat sits in a sentence, not behind 64,000 characters of it.
+MAX_TYPED_TEXT = 65536
 
 # The phrase rule of `typed_values`. Every quantifier is bounded, so the cost is linear in the
 # length of the text. A value word: the credential words and their short forms, whole words.
 _VALUE_WORDS = CREDENTIAL_WORDS + ("pass", "passwd", "pw", "pwd", "token", "secret")
+# "api key" also reads api_key and api-key: the same words written as a config or JSON key.
 _WORD_RE = re.compile(r"(?<![^\W_])(?:" + "|".join(
-    re.escape(w).replace(r"\ ", r"\s{1,3}") for w in sorted(_VALUE_WORDS, key=len, reverse=True))
-    + r")(?![^\W_])", re.IGNORECASE)
+    re.escape(w).replace(r"\ ", r"[\s_-]{1,3}")
+    for w in sorted(_VALUE_WORDS, key=len, reverse=True)) + r")(?![^\W_])", re.IGNORECASE)
 # The verbs that join a word and its value. Written in proper German only: compile_de (see
 # vaf/core/text_match.py) also accepts "waere" and "heisst".
 _VERB = r"(?:ist|is|lautet|wäre|heißt|would\s{1,3}be)"
 _VALUE_RUN = r"""(?:"(?P<dq>[^"\n]{4,200})"|'(?P<sq>[^'\n]{4,200})'|(?P<run>[^\s"']{4,200}))"""
+# The dashes that join a word and its value: an arrow, a hyphen, the en and the em dash.
+_DASH = r"(?:->|\u2013|\u2014|-)"
 # The word, at most four short filler words that are no connector themselves, a connector,
-# the value: "Passwort für den Server lautet: X", "pw: X", "token=X", "pw - X", "pw -> X".
-# ":" (also the fullwidth one) and "=" sign the value; a dash or a verb only joins it.
+# the value: "Passwort für den Server lautet: X", "pw: X", "pw:: X", "token=X", "pw - X",
+# "pw -> X", and the word as a JSON or YAML key ("pw": "X", api_key: X). ":" and "=" (also
+# their fullwidth forms) sign the value; a dash or a verb only joins it.
 _WITH_CONNECTOR_RE = compile_de(
-    r"(?:\s{1,8}(?!" + _VERB + r"(?![^\W_]))(?!(?:->|–|-)\s)[^\s:=：]{1,20}){0,4}"
-    r"(?:\s{0,8}(?P<sign>[:=：])|\s{1,8}(?:->|–|-)|\s{1,8}" + _VERB
+    r"[\"']?(?:\s{1,8}(?!" + _VERB + r"(?![^\W_]))(?!" + _DASH + r"\s)[^\s:=：＝]{1,20}){0,4}"
+    r"(?:\s{0,8}(?P<sign>[:=：＝]{1,2})|\s{1,8}" + _DASH + r"|\s{1,8}" + _VERB
     + r"(?:\s{0,3}(?P<vsign>[:：]))?)"
     r"\s{0,8}" + _VALUE_RUN, re.IGNORECASE)
 # The word and the value with nothing between: "password Xk9mm2pQ", "pw (Xk9mm2pQ)".
 _BARE_RE = re.compile(r"\s{1,8}" + _VALUE_RUN)
 _TRAILING = ".,;:!?)"
-# Quotes and markup a value is written inside: `X`, **X**, „X“, «X», (X). Taken off both
-# ends before the value is judged, together with a sentence's trailing punctuation.
-_ENCLOSING = "`*„“”«»‚‘’()\"'_[]"
+# Quotes and markup a value is written inside: `X`, **X**, „X“, «X», (X), <X>. The value is
+# also held without them, since a reply repeats it bare; it is JUDGED with them, since they
+# may be part of a password ("09673*_", "(12345)").
+_ENCLOSING = "`*„“”«»‚‘’()\"'_[]<>"
 
 
 def mentions_credential(text) -> bool:
@@ -134,23 +144,31 @@ def _core(value: str) -> str:
 
 
 def _phrase_values(text: str) -> List[str]:
-    out: List[str] = []
+    """The phrase rule's values: first those after a word that stands on its own ("Passwort
+    ist X", "api_key: X"), then those after a word that is the end of a longer name
+    (`SERVICE_TOKEN=X`), which a pasted configuration has by the hundred and which must not
+    push a typed password out of the MAX_TYPED_VALUES."""
+    spoken: Dict[str, None] = {}
+    keyed: Dict[str, None] = {}
     for word in _WORD_RE.finditer(text):
+        out = keyed if word.start() and text[word.start() - 1] == "_" else spoken
+        if len(out) >= MAX_TYPED_VALUES:
+            continue
         for rule, connected in ((_WITH_CONNECTOR_RE, True), (_BARE_RE, False)):
             m = rule.match(text, word.end())
             if not m:
                 continue
             quoted = m.group("dq") or m.group("sq")
             value = quoted or m.group("run")
-            cut = value if quoted else _core(value)
+            cut = value if quoted else value.rstrip(_TRAILING)
             signed = connected and bool(m.group("sign") or m.group("vsign"))
             if not (quoted or signed or _classes(cut) >= 2 or (connected and len(cut) >= 12)):
                 continue
-            for form in (cut, value):
-                if len(form) >= MIN_SCRUB_LENGTH and form not in out:
-                    out.append(form)
+            for form in (_core(value), cut, value):
+                if len(form) >= MIN_SCRUB_LENGTH:
+                    out.setdefault(form)
             break
-    return out
+    return list(dict.fromkeys(list(spoken) + list(keyed)))
 
 
 def _decoded(value: str) -> Optional[str]:
@@ -174,36 +192,41 @@ def typed_values(text) -> List[str]:
     rule for how people write it: a value word (`CREDENTIAL_WORDS`, pass, passwd, pw, pwd,
     token, secret), at most four short filler words, a connector (`:`, `=`, a dash, `->`, ist,
     is, lautet, wäre, heißt, would be), the value; or the word and the value with nothing
-    between. A value counts when it is quoted, follows `:` or `=`, mixes two character classes,
-    or (after a connector) is at least 12 characters long, judged without trailing punctuation
-    and without enclosing quotes or markup (`X`, „X“, **X**, (X)); one that carries them is
-    returned with and without, because a model repeating it drops a sentence's full stop and a
-    password may end in "!". "my token is expired" and "das passwort ist falsch" find nothing,
+    between; the word may be a JSON or YAML key ("pw": "X", api_key: X). A value counts when it
+    is quoted, follows `:` or `=`, mixes two character classes, or (after a connector) is at
+    least 12 characters long, judged without trailing punctuation; it is returned also without
+    that punctuation and without enclosing quotes or markup (`X`, „X“, **X**, (X), <X>), because
+    a model repeating it drops a sentence's full stop and the quotes, and a password may end in
+    "!". "my token is expired" and "das passwort ist falsch" find nothing,
     and neither does a short value of one kind of character after a verb ("Passwort ist
     letmein", "mein passwort ist 1234"): the price of not holding every word after "ist".
 
-    Every value is a substring of `text` at least MIN_SCRUB_LENGTH long, or the text a JSON
-    string body among them stands for; in order, without repeats, at most MAX_TYPED_VALUES.
-    Never raises."""
+    Reads the first MAX_TYPED_TEXT characters. Every value is a substring of `text` at least
+    MIN_SCRUB_LENGTH long, or the text a JSON string body among them stands for; the phrase
+    rule's values first, then in order, without repeats, at most MAX_TYPED_VALUES. Linear in
+    the text and in the number of values. Never raises."""
     if not isinstance(text, str) or not text:
         return []
     try:
         from vaf.core.arg_preview import secret_values
-        out: List[str] = []
+        text = text[:MAX_TYPED_TEXT]
+        # The phrase rule first, and its spoken values before its keyed ones: a typed
+        # "Passwort ist X" must not lose its place to the key=value lines of a configuration
+        # pasted in the same message.
+        out: Dict[str, None] = dict.fromkeys(_phrase_values(text))
         for value in secret_values(text):
+            if len(out) >= MAX_TYPED_VALUES:
+                break
             # A quoted value is also held without its quotes, and a value written inside JSON
             # (`"password": "a\\"b"`) also as the text it stands for: a reply repeats it so.
             inner = value.replace('\\"', '"')
             inner = inner[1:-1] if len(inner) > 2 and inner[0] == inner[-1] and inner[0] in "\"'" \
                 else None
-            for form in (value, inner, _decoded(value)):
-                if form and len(form) >= MIN_SCRUB_LENGTH and form not in out \
-                        and (form in text or form == _decoded(value)):
-                    out.append(form)
-        for value in _phrase_values(text):
-            if value not in out:
-                out.append(value)
-        return out[:MAX_TYPED_VALUES]
+            decoded = _decoded(value)
+            for form in (value, inner, decoded):
+                if form and len(form) >= MIN_SCRUB_LENGTH and (form in text or form == decoded):
+                    out.setdefault(form)
+        return list(out)[:MAX_TYPED_VALUES]
     except Exception:
         return []
 

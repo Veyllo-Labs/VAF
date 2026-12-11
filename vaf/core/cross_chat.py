@@ -219,7 +219,9 @@ def _match_contents(terms: Sequence[str], contents: Sequence[str]) -> Tuple[Set[
         if not hits:
             continue
         union |= hits
-        candidates.append((hits, content[:_CANDIDATE_CHARS]))
+        # Whole: the excerpt is masked before it is cut (find_hints), and a cut message
+        # would no longer carry a credential standing across the cut whole.
+        candidates.append((hits, content))
         if len(candidates) > _MAX_CANDIDATES_PER_CHAT:
             candidates.sort(key=lambda c: len(c[0]), reverse=True)
             del candidates[_MAX_CANDIDATES_PER_CHAT:]
@@ -337,19 +339,21 @@ def _excerpt(content: str, terms: Sequence[str]) -> str:
     return snippet
 
 
-def _display_name(data: Dict[str, Any]) -> str:
+def _display_name(data: Dict[str, Any], mask=None) -> str:
     """The chat's name, or something usable when it never got one.
 
     Chats are auto-named `Session <date> <time>` and only an explicit rename
     changes that, so on a real store a large share of them carry no meaning at
-    all. The first user message says more than the timestamp does.
+    all. The first user message says more than the timestamp does. `mask` is
+    applied to the name, and to that message before it is cut.
     """
+    mask = mask or (lambda text: text)
     name = str(data.get("name") or "").strip()
     if name and not _DEFAULT_NAME_RE.match(name):
-        return name
+        return mask(name)
     for msg in data.get("messages", []) or []:
         if isinstance(msg, dict) and msg.get("role") == "user":
-            first = " ".join(str(msg.get("content") or "").split())
+            first = " ".join(str(mask(msg.get("content") or "")).split())
             first = _INLINED_FILE_RE.sub(" ", first).strip()
             if first:
                 return (first[:60] + "...") if len(first) > 60 else first
@@ -517,18 +521,23 @@ def find_hints(
         if score < min_score:
             continue
         source_id = str(data.get("id") or "")
-        # The excerpt is shown in ANOTHER chat (the hints panel, the prompt), so it is masked
-        # with its own chat's credentials before it is cut: a value that chat holds or forgot
-        # is no word of this one's, and a cut excerpt would no longer match it whole.
+        # The excerpt and the name are shown in ANOTHER chat (the hints panel, the prompt), so
+        # they are masked with their own chat's credentials before they are cut: a value that
+        # chat holds or forgot is no word of this one's, and a cut text would no longer match
+        # it whole.
         from vaf.core.forget_secrets import hide
+
+        def _own(text, _source=source_id):
+            return hide(text, _source)
+
         hint = CrossChatHint(
             session_id=source_id,
-            session_name=(str(data.get("name") or "") if data.get("kind") == "room"
-                          else _display_name(data)),
+            session_name=(_own(str(data.get("name") or "")) if data.get("kind") == "room"
+                          else _display_name(data, mask=_own)),
             updated_at=str(data.get("updated_at") or ""),
             score=round(score, 4),
             terms=tuple(sorted(hits)),
-            text=_excerpt(hide(best[1], source_id), sorted(hits)),
+            text=_excerpt(_own(best[1])[:_CANDIDATE_CHARS], sorted(hits)),
             kind=str(data.get("kind") or "chat"),
         )
         if hint.text:

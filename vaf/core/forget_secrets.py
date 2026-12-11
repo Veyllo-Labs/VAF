@@ -74,8 +74,12 @@ NAMED BOUNDARIES - where the value stays, stated so nobody promises more:
   that "das passwort ist falsch" holds nothing; and a value written in another order than the
   phrase rule reads: before the word ("X ist mein Passwort"), more than four words after it, past
   a sentence break ("pw? Es ist X"), as a second value ("Zugangsdaten: admin / X") or with an
-  invisible character inside. Such a value is recognised only when the agent stores it, and the
-  events before that carry it;
+  invisible character inside, or after a further word between the verb and the value ("pw ist
+  danach X"); and anything past the first 64,000 characters of a message
+  (user_secrets.MAX_TYPED_TEXT). Such a value is recognised only when the agent stores it, and
+  the events before that carry it;
+- a growing reply holds back at most the first MAX_OPEN_TAIL (256) characters of a value, so a
+  longer one can show its first part while it is being written;
 - held values live in this process for its lifetime: after a restart, or in a sub-agent's
   process, a value that was never stored is shown to the chat's observers again;
 - `on_token` / the stream callback of an embedder is the model's text as generated and is not
@@ -113,10 +117,20 @@ _listeners: List[Callable[..., None]] = []
 #: being held; a value typed again counts as new.
 MAX_HELD_PER_CHAT = 64
 
-# Fields whose value is a fixed vocabulary, never text a person wrote: a held word must not
-# change an event's type or a message's role ("Passwort: user" would otherwise turn every
-# "role": "user" of the chat into "[redacted]").
+# Fields whose value is usually a fixed vocabulary: a held plain WORD is not replaced in them,
+# or "Passwort: user" would turn every "role": "user" of the chat into "[redacted]". Only the
+# word rule is skipped there; a held value that is no plain word and a stored one are
+# replaced in these fields as everywhere.
 _STRUCTURAL_KEYS = frozenset({"type", "role", "subType"})
+
+#: The longest start of a value a growing stream holds back (`open_tail`). A value longer than
+#: this can show its first part while it is being written; checking every start of a
+#: 60,000-character value on every update would cost more than the update.
+MAX_OPEN_TAIL = 256
+
+# What may stand right before a held word in JSON text: an escape (`\n`, `\t`, `\u00e4`)
+# ends in a letter, and a word right after one is still a word of its own.
+_ESCAPE_BEFORE = r"(?:(?<![\w])|(?<=\\[nrtbf])|(?<=\\u[0-9a-fA-F]{4}))"
 
 
 # ── the replacement ─────────────────────────────────────────────────────────────
@@ -299,8 +313,9 @@ def _masker(env: Dict[str, str], held: List[str]) -> Callable[..., str]:
     """The text replacement `hide` applies: every form of a forgotten value as its `[NAME]`
     (longest first, as the saves do), then every form of a held one as `[redacted]`. A held
     value of letters only is replaced as a whole word: "Passwort: bitte neu setzen" holds
-    "bitte", and "bitteschön" must stay a word. A dict key (`for_key`) gets the forgotten
-    values and the held values that are not plain words, so a key stays a key."""
+    "bitte", and "bitteschön" must stay a word; a JSON escape right before it counts as a
+    word boundary. `words=False` (a dict key, a structural field) applies the forgotten values
+    and the held values that are not plain words, so a key stays a key."""
     from vaf.core.arg_preview import REDACTED
     named = sorted(((f"[{name}]", form) for name, value in env.items() for form in forms(value)),
                    key=lambda pair: -len(pair[1]))
@@ -308,18 +323,18 @@ def _masker(env: Dict[str, str], held: List[str]) -> Callable[..., str]:
     for value in held:
         (words if value.isalpha() else plain).update(forms(value))
     plain_forms = sorted(plain, key=len, reverse=True)
-    word_re = (re.compile(r"(?<!\w)(?:" + "|".join(
+    word_re = (re.compile(_ESCAPE_BEFORE + r"(?:" + "|".join(
         re.escape(w) for w in sorted(words, key=len, reverse=True)) + r")(?!\w)")
         if words else None)
 
-    def _text(text: str, for_key: bool = False) -> str:
+    def _text(text: str, words: bool = True) -> str:
         for placeholder, form in named:
             if form in text:
                 text = text.replace(form, placeholder)
         for form in plain_forms:
             if form in text:
                 text = text.replace(form, REDACTED)
-        if word_re is not None and not for_key:
+        if word_re is not None and words:
             text = word_re.sub(REDACTED, text)
         return text
 
@@ -328,9 +343,9 @@ def _masker(env: Dict[str, str], held: List[str]) -> Callable[..., str]:
 
 def _hidden_copy(value: Any, text: Callable[..., str], key: Any = None) -> Any:
     if isinstance(value, str):
-        return value if key in _STRUCTURAL_KEYS else text(value)
+        return text(value, words=key not in _STRUCTURAL_KEYS)
     if isinstance(value, dict):
-        renamed = [(k, text(k, for_key=True) if isinstance(k, str) else k, v)
+        renamed = [(k, text(k, words=False) if isinstance(k, str) else k, v)
                    for k, v in value.items()]
         taken: Dict[Any, int] = {}
         for _k, new_key, _v in renamed:
@@ -373,9 +388,11 @@ def hide(obj: Any, session_id: Optional[str], *, agent: Any = None) -> Any:
 
 def open_tail(text: Any, session_id: Optional[str], *, agent: Any = None) -> int:
     """How many characters at the end of `text` are the start of one of this chat's
-    credentials (a form of a forgotten or held value, cut before its end): what a stream
-    that is still growing holds back until the next chunk shows whether the value follows.
-    0 when nothing is held or forgotten. Never raises."""
+    credentials (a form of a forgotten or held value, cut before its end, at most
+    MAX_OPEN_TAIL long): what a stream that is still growing holds back until the next chunk
+    shows whether the value follows. A held plain word that ends the text counts too, until a
+    character after it shows whether it is the word or the start of a longer one
+    ("bitte" or "bitteschön"). 0 when nothing is held or forgotten. Never raises."""
     try:
         if not isinstance(text, str) or not text:
             return 0
@@ -388,11 +405,15 @@ def open_tail(text: Any, session_id: Optional[str], *, agent: Any = None) -> int
         last = text[-1]
         for form in candidates:
             # Only where the form holds the text's last character can a prefix of it end there.
-            at = form.find(last, 0, len(form) - 1)
+            end = min(len(form) - 1, MAX_OPEN_TAIL)
+            at = form.find(last, 0, end)
             while at >= 0:
                 if at + 1 > longest and text.endswith(form[:at + 1]):
                     longest = at + 1
-                at = form.find(last, at + 1, len(form) - 1)
+                at = form.find(last, at + 1, end)
+        for word in held:
+            if word.isalpha() and len(word) > longest and text.endswith(word):
+                longest = len(word)
         return longest
     except Exception as e:
         logger.warning("stream tail not checked: %s", e)

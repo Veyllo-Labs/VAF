@@ -7783,15 +7783,21 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             metadata["enqueue_user_scope_id"] = str(user_scope_id)
                         metadata["task_class"] = "interactive"
                         log("WebServer", f"Chat message from user_scope_id={user_scope_id}, username={username}")
-                        # Mark user activity for thinking mode (idle detection)
+                        # Mark user activity for thinking mode (idle detection). Off the event
+                        # loop: the record reads the whole message for credentials before it
+                        # keeps its preview (last_interaction), and a long paste would hold
+                        # every account's connection meanwhile.
                         try:
+                            from functools import partial
+
                             from vaf.core.last_interaction import update_last_interaction
-                            update_last_interaction(
+                            await asyncio.get_running_loop().run_in_executor(None, partial(
+                                update_last_interaction,
                                 user_scope_id=user_scope_id,
                                 source="web",
                                 preview=content or "",
                                 session_id=str(session_id),
-                            )
+                            ))
                         except Exception:
                             pass
                         # NOTE: do NOT clear waiting_for_reply here. If the background run asked a

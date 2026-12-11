@@ -548,3 +548,26 @@ def test_an_excerpt_is_masked_with_its_own_chats_credentials(store, manager, mon
     hints = _hints(manager, "Wo liegt die Abrechnung auf dem Server?", current_session_id="chat_a")
     assert [h.session_id for h in hints] == ["chat_b"]
     assert "Qx7#tiger" not in hints[0].text and "[redacted]" in hints[0].text, hints[0].text
+
+
+def test_a_hints_name_and_a_long_message_are_masked_whole(store, manager, monkeypatch):
+    """A chat that never got a name is shown by its first message, cut at 60 characters; a
+    message is cut at 1500 before its excerpt. Both are masked whole first, so a value standing
+    across either cut is hidden too."""
+    import vaf.core.forget_secrets as fs
+    monkeypatch.setattr(fs, "_held_by_session", {})
+    monkeypatch.setattr(fs, "_by_session", {})
+    value = "Qx7#tiger-Long99"
+    # The first message names the chat and shares no word with the question, so the long
+    # one is the excerpt's only candidate.
+    first = "Datenbank Migration " + "x" * 15 + f" Passwort ist {value}"
+    long_one = "y " * 728 + f"Abrechnung Server Passwort ist {value} fertig"
+    assert first.index(value) < 60 < first.index(value) + len(value)
+    assert long_one.index(value) < 1500 < long_one.index(value) + len(value)
+    _write_session(store, "chat_b", name="Session 2026-08-03 10:00", messages=[
+        ("user", first), ("user", long_one)])
+    fs.hold_typed("chat_b", f"Passwort ist {value}")
+    hints = _hints(manager, "Wo liegt die Abrechnung auf dem Server?", current_session_id="chat_a")
+    assert [h.session_id for h in hints] == ["chat_b"]
+    for shown in (hints[0].session_name, hints[0].text):
+        assert "Qx7" not in shown, shown

@@ -49,12 +49,14 @@ HIDDEN_CHARS = frozenset({
 _VALUE = r"""(?!\[redacted\])(?!\$)(?:\\"(?:[^"\\]|\\[^"])*\\"|'[^']*'|[^\s"'\\&;]+)"""
 
 # Names that carry a secret, in an assignment (DB_PASSWORD=..., ?token=...) or as a JSON
-# key ("password": "..."). "pass" also catches FTP_PASS and passwd. Both runs are bounded:
-# unbounded, a long word of repeated "pass" or "secret" was quadratic (measured 13 s for
-# 64,000 repetitions), and this table also reads what a person types
-# (user_secrets.typed_values), which no field limit shortens first.
-_SECRET_NAME = (r"[A-Za-z0-9_]{0,64}?(?:pass|secret|token|api_?key|access_?key|private_?key)"
-                r"[A-Za-z0-9_]{0,64}")
+# key ("password": "..."). "pass" also catches FTP_PASS and passwd. The whole name is read,
+# at any length, in linear time: a lookahead finds the secret fragment inside the name, and
+# the name itself is taken whole and never given back (`(?=(?P<n>...))(?P=n)`, the atomic
+# group Python 3.10 has no syntax for). The obvious form, a lazy run, the fragment and a
+# greedy run, retried every split of a long name: measured 13 s for a word of 64,000
+# repeated "pass", and this table also reads what a person types (user_secrets.typed_values).
+_SECRET_NAME = (r"(?=[A-Za-z0-9_]*?(?:pass|secret|token|api_?key|access_?key|private_?key))"
+                r"(?=(?P<secret_name>[A-Za-z0-9_]+))(?P=secret_name)")
 
 # Shared with the access-log filter (vaf/core/log_helper.py), which masks the same
 # assignments in request lines: group 1 is kept, the value after it is the secret.
@@ -84,15 +86,60 @@ _SECRET_PATTERNS = (
     (re.compile(r"((?:^|[\s\"'])-u\s+(?:\\\"|')?[^\s:\"'\\,]+,)(?!\[redacted\])(?!\$)[^\s\"'\\]+"),
      r"\1"),
     (re.compile(r"(\bsshpass\s+-p\s*)" + _VALUE), r"\1"),
-    # mysql -psecret: the password is glued to the flag (a bare -p prompts instead). The
-    # stretch up to the flag is bounded for the same reason as _SECRET_NAME.
-    (re.compile(r"(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n\"]{0,256}?\s-p)(?!\[redacted\])"
-                r"(?!\$)(?=[^\s-])[^\s\"'\\]+"), r"\1"),
+    # mysql -psecret: the password is glued to the flag (a bare -p prompts instead). A
+    # scan, not a pattern: see _GluedMysqlPassword.
+    (None, r"\1"),
     (re.compile(r"\b(sk-|rk-|pk_live_|ghp_|gho_|ghu_|ghs_|ghr_|xox[baprs]-)"
                 r"[A-Za-z0-9_\-]{8,}"), r"\1"),
     (re.compile(r"\b(AKIA)[0-9A-Z]{12,}"), r"\1"),
     (SECRET_ASSIGNMENT, r"\1"),
 )
+
+
+class _GluedMysqlPassword:
+    r"""`mysql ... -psecret`: the value glued to `-p` after a mysql-family command on the same
+    line, with no `"` between them. It answers exactly as the pattern
+    `(\b(?:mysql|...)\b[^\n"]*?\s-p)(?!\[redacted\])(?!\$)(?=[^\s-])[^\s"'\\]+` does (the
+    leftmost command, the first flag after it that carries a value, then on after that value),
+    but in linear time: that pattern retried every command word up to the end of its line, which
+    is quadratic on a long line of them (8 s for 64,000 "mysql "). So the flags and the commands
+    are each found once, and a flag is paired with the leftmost command before it that no line
+    break or quote separates from it. `subn` is the one method `_scan` calls."""
+
+    _COMMAND = re.compile(r"\b(?:mysql|mysqldump|mysqladmin|mariadb)\b")
+    _FLAG = re.compile(r"\s-p(?!\[redacted\])(?!\$)(?=[^\s-])[^\s\"'\\]+")
+    _BREAK = re.compile(r'[\n"]')
+    # The match a replacement reads: group 1 runs from the command to the flag's "-p".
+    _SPLIT = re.compile(r"(.*\s-p).*", re.DOTALL)
+    pattern = "mysql-family command, then -p<value>"
+
+    def subn(self, repl, text: str):
+        commands = [(m.start(), m.end()) for m in self._COMMAND.finditer(text)]
+        breaks = [m.start() for m in self._BREAK.finditer(text)]
+        out, last, count, ci, bi = [], 0, 0, 0, 0
+        for flag in self._FLAG.finditer(text):
+            if flag.start() < last:
+                continue
+            # The last line break or quote before the flag's whitespace.
+            while bi < len(breaks) and breaks[bi] < flag.start():
+                bi += 1
+            barrier = breaks[bi - 1] if bi else -1
+            # The leftmost command after the previous match whose gap to the flag is clear.
+            while ci < len(commands) and (commands[ci][0] < last or commands[ci][1] <= barrier):
+                ci += 1
+            if ci >= len(commands) or commands[ci][1] > flag.start():
+                continue
+            match = self._SPLIT.fullmatch(text, commands[ci][0], flag.end())
+            out.append(text[last:commands[ci][0]])
+            out.append(repl(match))
+            last = flag.end()
+            count += 1
+        out.append(text[last:])
+        return "".join(out), count
+
+
+_SECRET_PATTERNS = tuple((_GluedMysqlPassword() if pattern is None else pattern, keep)
+                         for pattern, keep in _SECRET_PATTERNS)
 
 REDACTED = "[redacted]"
 TRUNCATION_MARK = "... [cut]"
@@ -241,12 +288,14 @@ def secret_values(text: str) -> List[str]:
         _scan(text, found)
     except Exception:
         return []
-    out: List[str] = []
+    # A dict keeps the order and finds a repeat in constant time: a list lookup per value was
+    # quadratic in the number of values (a pasted .env of a few thousand lines, seconds).
+    out: Dict[str, None] = {}
     for value in found:
         for piece in value.split(REDACTED):
-            if len(piece) >= MIN_SCRUB_LENGTH and piece not in out:
-                out.append(piece)
-    return out
+            if len(piece) >= MIN_SCRUB_LENGTH:
+                out.setdefault(piece)
+    return list(out)
 
 
 def build_preview(tool_name: str, args: Dict[str, Any] | None,

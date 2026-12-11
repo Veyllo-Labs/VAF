@@ -34,6 +34,7 @@ from types import SimpleNamespace
 import pytest
 
 import vaf.core.forget_secrets as fs
+import vaf.core.user_secrets as us
 from vaf.core.arg_preview import _SECRET_PATTERNS, REDACTED, redact, secret_values
 from vaf.core.platform import Platform
 from vaf.core.user_secrets import MAX_TYPED_VALUES, MIN_SCRUB_LENGTH, typed_values
@@ -86,6 +87,22 @@ POSITIVES = [
     ("Das pw heißt aX69m", ["aX69m"]),
     ("Das pw heisst aX69m", ["aX69m"]),
     ("Mein Passwort waere Hallo123Welt", ["Hallo123Welt"]),
+    # Characters that may be part of the password are judged with it ("09673*_" mixes two
+    # kinds), and the value is also held without them.
+    ("my secret is 09673*_", ["09673*_", "09673"]),
+    ("Mein pw ist _SJYK", ["_SJYK"]),
+    ("Passwort ist *8812", ["*8812"]),
+    ("password is (12345)", ["(12345)", "12345"]),
+    ("passwort ist 4711(", ["4711("]),
+    ("Das pwd lautet XZCGTBM_", ["XZCGTBM_"]),
+    # More pairs, connectors and the word as a JSON or YAML key.
+    ("PW: <p0Dg%>", ["p0Dg%"]),
+    ("pw \u2014 Xk9mm2pQ", ["Xk9mm2pQ"]),
+    ("pw:: Xk9mm2pQ", ["Xk9mm2pQ"]),
+    ("pw\uff1dXk9mm2pQ", ["Xk9mm2pQ"]),
+    ('{"pw": "w1lmd"}', ["w1lmd"]),
+    ('{"kennwort": "w1lmd"}', ["w1lmd"]),
+    ("api_key: Xk9mm2pQ", ["Xk9mm2pQ"]),
 ]
 
 NEGATIVES = [
@@ -187,15 +204,94 @@ def test_secret_values_cover_what_redact_hides(command):
     lambda n: "secret" * n,
     lambda n: "password " * n,
     lambda n: "pw: " + "a" * n,
+    # Many distinct values: a pasted .env, typed lines, an access log.
+    lambda n: "\n".join(f"SERVICE_{i}_TOKEN=v{i}x" for i in range(n // 4)),
+    lambda n: " ".join(f"pw: Ab1x{i}" for i in range(n // 4)),
+    lambda n: "\n".join(f"GET /x?token=t{i}abc HTTP/1.1" for i in range(n // 8)),
+    lambda n: " ".join(f"token=v{i:05d}" for i in range(n // 2)),
 ])
 def test_the_detector_grows_linearly(shape):
-    """The message is read whole and uncapped at the start of every turn, on a thread of the
-    web server: a quadratic row would freeze every account. Pinned by growth, process time,
-    best of three: four times the input costs at most eight times the time (quadratic: 16)."""
+    """The message is read at its arrival and at the start of every turn, on threads of the
+    web server: a quadratic row or a quadratic de-duplication would freeze every account.
+    Pinned by growth, process time, best of three, both sizes under MAX_TYPED_TEXT: four times
+    the input costs at most eight times the time (quadratic: 16)."""
     from command_cost import best_cpu_time, cpu_clock_step
-    short = max(best_cpu_time(lambda: typed_values(shape(2000))), 4 * cpu_clock_step())
-    long = best_cpu_time(lambda: typed_values(shape(8000)), bound=8 * short)
+    assert len(shape(6000)) <= us.MAX_TYPED_TEXT, "the long run must not be cut"
+    short = max(best_cpu_time(lambda: typed_values(shape(1500))), 4 * cpu_clock_step())
+    long = best_cpu_time(lambda: typed_values(shape(6000)), bound=8 * short)
     assert long <= 8 * short, (short, long)
+
+
+def test_the_detector_reads_the_start_of_a_message():
+    head = "x " * (us.MAX_TYPED_TEXT // 2)
+    assert typed_values("pw: Xk9mm2pQ " + head) == ["Xk9mm2pQ"]
+    assert typed_values(head + " pw: Xk9mm2pQ") == [], "past MAX_TYPED_TEXT: the named boundary"
+
+
+def test_a_typed_password_keeps_its_place_next_to_a_pasted_configuration():
+    env = "\n".join(f"SERVICE_{i}_TOKEN=v{i}abc" for i in range(40))
+    found = typed_values(env + "\nMein Passwort ist Mixed#Pass2027")
+    assert len(found) == MAX_TYPED_VALUES and found[0] == "Mixed#Pass2027", found[:3]
+
+
+OLD_NAME = r"[A-Za-z0-9_]*?(?:pass|secret|token|api_?key|access_?key|private_?key)[A-Za-z0-9_]*"
+OLD_MYSQL = (r"(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n\"]*?\s-p)(?!\[redacted\])"
+             r"(?!\$)(?=[^\s-])[^\s\"'\\]+")
+
+
+def _redact_with_the_unbounded_rows(text):
+    """`redact` with the name and mysql rows as they were before they became linear."""
+    import re
+    import vaf.core.arg_preview as ap
+    rows = []
+    for pattern, keep in _SECRET_PATTERNS:
+        if isinstance(pattern, ap._GluedMysqlPassword):
+            pattern = re.compile(OLD_MYSQL)
+        elif pattern is ap.SECRET_ASSIGNMENT:
+            pattern = re.compile(r"((?:^|[^A-Za-z0-9_])" + OLD_NAME + r"=)" + ap._VALUE, re.I)
+        elif "secret_name" in getattr(pattern, "pattern", ""):
+            pattern = re.compile(r'("' + OLD_NAME + r'"\s*:\s*")(?!\[redacted\])(?:[^"\\]|\\.)+(?=")',
+                                 re.I)
+        rows.append((pattern, keep))
+    count = 0
+    for pattern, keep in rows:
+        text, n = pattern.subn(lambda m, k=keep: m.expand(k) + REDACTED, text)
+        count += n
+    return text, count
+
+
+LINEAR_ROW_CASES = [
+    "A" * 65 + "TOKEN=Zz8qqLm2", "pass" + "a" * 65 + "=val9876",
+    "mysql --ssl-ca=/" + "a" * 260 + " -pZz8qqLm2", '{"' + "B" * 80 + 'secret": "v1x"}',
+    "mysql -p -pA1b2 -pC3d4", "x -pA1 mysql -pB2", "mysql a\n-pX9y", 'mysql "q" -pX9',
+    "mysql -p$VAR -preal9", "mysqldump db -pS3cr3t && mysql -pT0p", "mysqlx -pY1", "mysql\t-pZ1",
+    "DB_PASSWORD=abc ./run", "Pass=1", "my_token_x=abcd", "export X=1 TOKEN=2 api_key=$K",
+]
+
+
+def test_the_long_names_and_gaps_are_still_read():
+    for text in LINEAR_ROW_CASES[:4]:
+        assert redact(text)[1] == 1 and "Zz8qqLm2" not in redact(text)[0], text
+
+
+@pytest.mark.parametrize("text", LINEAR_ROW_CASES)
+def test_the_linear_rows_read_what_the_unbounded_ones_did(text):
+    """The name rows and the mysql row are linear now, at any length of name or line; they
+    must still answer exactly as the patterns they replace, long names and gaps included."""
+    for form in (text, json.dumps({"command": text})):
+        assert redact(form) == _redact_with_the_unbounded_rows(form), form
+
+
+def test_fuzz_the_linear_rows_against_the_unbounded_ones():
+    rng = random.Random(SEED + 5)
+    pieces = ["mysql ", " -p", "-pX1", "\n", '"', "token=", "PASS", "_", "a", " ", "secret", "=",
+              "-u a:b", "//u:p@h", "Bearer abcdefghij", "api_key", ":", "'", "mariadb", "$V"]
+    corpus = _dialog_corpus() + LINEAR_ROW_CASES
+    for _ in range(DRAWS):
+        text = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 30)))
+        if rng.random() < 0.3:
+            text += " " + rng.choice(corpus)
+        assert redact(text) == _redact_with_the_unbounded_rows(text), text
 
 
 # ── hide ────────────────────────────────────────────────────────────────────────
@@ -286,6 +382,27 @@ def test_a_value_with_non_ascii_letters_is_hidden_in_ascii_json_too():
     assert "00fcller" not in out and "Müller" not in out, out
 
 
+def test_a_held_word_after_a_json_escape_is_still_a_word():
+    """`tool_update.data` is the arguments as JSON text: a held word after "\\n" or "\\u00e4" ends
+    a letter that belongs to the escape, not to the word."""
+    fs.hold_typed("green123456", "Mein Passwort: Sommerwiesenblume")
+    args = json.dumps({"note": "Zugang:\nSommerwiesenblume\tdann\u00e4Sommerwiesenblume"})
+    wrapped = json.dumps({"data": args})
+    for text in (args, wrapped):
+        assert "Sommerwiesenblume" not in fs.hide(text, "green123456"), text
+    assert fs.hide("Sommerwiesenblumenbeet", "green123456") == "Sommerwiesenblumenbeet"
+
+
+def test_a_structural_field_skips_only_the_word_rule():
+    fs.hold_typed("green123456", "password: user")
+    fs.hold_typed("green123456", "pw: Xk9#mm2pQ-test")
+    fs.remember("green123456", {"VAF_SECRET_X": "Stored#Value77"})
+    out = fs.hide({"role": "user", "args": {"type": "Xk9#mm2pQ-test", "role": "Stored#Value77",
+                                             "subType": "user"}}, "green123456")
+    assert out == {"role": "user", "args": {"type": "[redacted]", "role": "[VAF_SECRET_X]",
+                                            "subType": "user"}}, out
+
+
 def test_the_open_tail_of_a_growing_text():
     fs.hold_typed("green123456", "pw: Qx7#tiger-Long99")
     fs.remember("green123456", {"VAF_SECRET_DB": "Stored#Value77"})
@@ -313,6 +430,39 @@ def test_a_growing_stream_never_shows_the_start_of_a_held_value():
     assert shown and all("Qx7" not in text and "Q" != text[-1:] for text in shown), shown
     assert all(sent[i + 1].startswith(sent[i]) for i in range(len(sent) - 1)), sent
     assert sent[-1] == f"Ich speichere {value} jetzt und fertig"
+
+
+def test_a_held_word_ending_the_text_waits_for_the_next_character():
+    """With "bitte" held, "Gern, bitte" may go on as "bitteschön": the word waits, so the
+    browser never shows "[redacted]" and then "bitteschön"."""
+    from vaf.core import headless_runner as hr
+    fs.hold_typed("green123456", "Passwort: bitte neu setzen")
+    assert fs.open_tail("Gern, bitte", "green123456") == len("bitte")
+    assert fs.open_tail("Gern, bitte ", "green123456") == 0
+    sent = []
+    stream = hr._ChatTurnStream("green123456", emit=lambda text, n, a: sent.append(text),
+                                clock=lambda: 1000.0, throttle=0.0)
+    for chunk in ("Gern, bitte", "schön, und bitte", " warte"):
+        stream(chunk)
+    shown = [fs.hide(text, "green123456") for text in sent]
+    assert shown == ["Gern, ", "Gern, bitteschön, und ", "Gern, bitteschön, und [redacted] warte"]
+
+
+def test_the_open_tail_of_a_long_value_costs_the_same():
+    """A held value can be as long as the text the detector reads; every update of a stream
+    asks for the open tail, so its cost must not grow with the value (MAX_OPEN_TAIL)."""
+    from command_cost import best_cpu_time, cpu_clock_step
+
+    def cost(n):
+        with fs._lock:
+            fs._held_by_session["yellow012345"] = ["a" * n + "b"]
+        text = "x" + "a" * n
+        return best_cpu_time(lambda: [fs.open_tail(text, "yellow012345") for _ in range(20)])
+
+    short = max(cost(4000), 4 * cpu_clock_step())
+    assert cost(16000) <= 8 * short
+    assert fs.open_tail("x" + "a" * 1000, "yellow012345") == fs.MAX_OPEN_TAIL, \
+        "no start of a value longer than MAX_OPEN_TAIL is looked for"
 
 
 def test_a_held_back_tail_never_takes_back_what_was_sent():

@@ -75,7 +75,7 @@ stay stable while the engine underneath evolves.
 | `vaf.CoreAgent` | re-export of `vaf.core.agent.Agent` | Advanced/full engine access |
 | `BaseTool` | [vaf/tools/base.py](../vaf/tools/base.py) | The tool contract; `parameters` is validated and weak-model shape mistakes are repaired at dispatch (see [agents/TOOL_INPUT_REPAIR.md](agents/TOOL_INPUT_REPAIR.md)) |
 | `vaf.tools` entry points | discovered in `_load_tools` | Ship tools as pip packages |
-| `vaf.add_event_listener` | [vaf/core/agent_events.py](../vaf/core/agent_events.py) | Showing a turn in your own UI: every event of an agent, stamped with its chat, account, turn and step |
+| `vaf.add_event_listener`, `vaf.announce_file`, `vaf.announce_document` | [vaf/core/agent_events.py](../vaf/core/agent_events.py) | Showing a turn in your own UI: every event of an agent, stamped with its chat, account, turn and step; a tool announces the files it creates on the same stream |
 | config dict / schema | [vaf/core/config.py](../vaf/core/config.py) | Provider, model, keys, n_ctx |
 | `VAF_NONINTERACTIVE` + trust | [vaf/core/trust.py](../vaf/core/trust.py) | Headless-safe tool gating |
 
@@ -131,8 +131,10 @@ This is the contract. Treat it as a stable API.
 - `vaf.add_event_listener`, `vaf.remove_event_listener` and `vaf.AgentEvent`, plus
   `add_event_listener`/`remove_event_listener` on both `Agent` and `CoreAgent` - what an
   agent does as stamped events for a UI of one's own: the sink's events and the UI events
-  (tool cards, the context gauge), each naming its chat, account, turn and step; VAF's web
-  interface is one such listener (contract in [EMBEDDING.md](EMBEDDING.md))
+  (tool cards, the context gauge, the created files and documents), each naming its chat,
+  account, turn and step; `vaf.announce_file` and `vaf.announce_document` are how a tool
+  puts a file on that stream; VAF's web interface is one such listener (contract in
+  [EMBEDDING.md](EMBEDDING.md))
 - `vaf.user_jail` - turning a declared identity into a file boundary, and
   `vaf.jail_allows` - asking that same boundary from outside a tool run, for a
   route that serves or stores a file on an account's behalf

@@ -5,7 +5,7 @@ The `vaf.core` module contains the fundamental building blocks of the Veyllo Age
 ## Key Modules
 
 - **agent.py**: The primary agent class that orchestrates tool use, planning, and response generation.
-- **agent_events.py**: The event port: every event of an agent (the sink's vocabulary and the UI events such as tool cards and the context gauge), stamped with chat, account, turn and step, delivered to per-agent and process-wide listeners (`vaf.add_event_listener`). The web interface is one listener.
+- **agent_events.py**: The event port: every event of an agent (the sink's vocabulary and the UI events such as tool cards, the context gauge and the files and documents a tool announces with `announce_file` / `announce_document`), stamped with chat, account, turn and step, delivered to per-agent and process-wide listeners (`vaf.add_event_listener`). The web interface is one listener.
 - **gateway.py**: The FastAPI-based gateway server for multi-client access (Web UI, Discord, etc.).
 - **context.py**: Implements Cursor-style context management, compression, and token tracking.
 - **backend.py**: Manages local LLM servers (e.g., llama-server) with GPU acceleration detection.

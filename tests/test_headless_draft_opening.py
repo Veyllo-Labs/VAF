@@ -16,7 +16,7 @@ def test_maybe_open_draft_in_editor_skips_when_editor_already_open(monkeypatch, 
 
     monkeypatch.setattr(headless_runner.Platform, "documents_dir", staticmethod(lambda: tmp_path))
     monkeypatch.setattr(
-        "vaf.core.web_interface.notify_document_created",
+        "vaf.core.agent_events.announce_document",
         lambda session_id, path, title="Entwurf": created.append((session_id, path, title)),
     )
 
@@ -38,7 +38,7 @@ def test_maybe_open_draft_in_editor_creates_draft_when_editor_empty(monkeypatch,
 
     monkeypatch.setattr(headless_runner.Platform, "documents_dir", staticmethod(lambda: tmp_path))
     monkeypatch.setattr(
-        "vaf.core.web_interface.notify_document_created",
+        "vaf.core.agent_events.announce_document",
         lambda session_id, path, title="Entwurf": created.append((session_id, path, title)),
     )
 

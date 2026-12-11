@@ -1772,7 +1772,7 @@ middle) and keeps its answer under 9,000 characters itself. Reading stays with `
    `write_if_revision(dest, data, base)`, atomic, with the revision that was read as `base`
    for an in-place save (a file changed meanwhile is not written: "the file changed while
    it was being edited; nothing was saved; call again") and None for a new file or a copy.
-5. `notify_file_created`: the chat chip, which opens the spreadsheet viewer and reloads a
+5. `announce_file`: the chat chip, which opens the spreadsheet viewer and reloads a
    viewer showing that path.
 
 The answer: `Saved <name>` (and for a copy, that the original is unchanged), one numbered

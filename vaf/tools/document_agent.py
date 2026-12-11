@@ -226,7 +226,7 @@ Handles documents of any size using section-by-section generation (no context ov
 
         # Notify Web UI so the Document Editor opens with the created document (same process or subprocess)
         try:
-            from vaf.core.web_interface import notify_document_created
+            from vaf.core.agent_events import announce_document
             # One resolver: context first, process boundary second.
             try:
                 from vaf.core.subagent_ipc import get_current_session_id
@@ -234,7 +234,7 @@ Handles documents of any size using section-by-section generation (no context ov
             except Exception:
                 session_id = ""
             if session_id:
-                notify_document_created(session_id, file_path, title=plan.get("title"))
+                announce_document(session_id, file_path, title=plan.get("title"))
         except Exception as e:
             UI.warning(f"Could not notify document created: {e}")
 

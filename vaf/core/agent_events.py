@@ -19,9 +19,10 @@ Two vocabularies, one delivery:
   and ``vaf prompt --output-format stream-json`` are unchanged; the listeners follow.
 * ``publish(agent, event_type, data)`` carries what only a UI wants: ``tool_update`` (a tool
   card), ``context_status`` (the context gauge), ``context_checkpoint`` (the history was
-  reset), ``real_context_payload`` (the exact prompt of a local-server call) and
-  ``cross_chat_hints``. The sink never receives these: its vocabulary is a documented
-  interface, and a full prompt per model call does not belong on a script's stdout.
+  reset), ``real_context_payload`` (the exact prompt of a local-server call),
+  ``cross_chat_hints``, ``file_created`` and ``document_ready`` (below). The sink never
+  receives these: its vocabulary is a documented interface, and a full prompt per model call
+  does not belong on a script's stdout.
 
 The vocabulary rule: an event's type and its ``data`` keys ARE the web socket's message type
 and payload fields, minus what the web interface adds for routing (``sessionId``, ``roomId``,
@@ -49,16 +50,33 @@ Isolation: a process listener hears every account's agents. It routes by ``sessi
 person. A per-agent listener of an agent that serves several chats routes by ``session_id``
 too.
 
+Files and documents: ``announce_file`` and ``announce_document`` (on the facade as
+``vaf.announce_file`` / ``vaf.announce_document``) publish ``file_created`` and
+``document_ready`` for a chat. A tool has no agent at hand, so the event's agent is the
+PRODUCING one: the agent whose tool call the thread is running (``producing``, declared by
+``CoreAgent._execute_tool_and_spawns`` beside the step's ``tool_call_context``). Its
+listeners hear the event and the stamp carries its account, room, run kind and background.
+Outside a tool call, and on a thread started bare (``threading.Thread`` begins with an empty
+context), there is no producer and only the process's listeners hear it; a worker that copies
+the context (``bounded_run``) keeps it. An explicit agent always wins over the producer.
+
 Named boundaries, so nobody looks for them here: the room routing of VAF's web interface
-still reads the agent the server registered rather than this stamp's ``room_id``; and the
-sink and the stream-json lane keep the sink vocabulary only. Stdlib-only at import:
-``vaf.core.subagent_ipc`` is imported when an event is stamped, never at import.
+still reads the agent the server registered rather than this stamp's ``room_id``; the
+sink and the stream-json lane keep the sink vocabulary only; and a created file is recorded
+on its chat (``session.record_created_file``) by the process that delivers the frame, VAF's
+web listener or the server endpoint a sub-agent posts to, never by the announcer: a sub-agent
+process would otherwise be a second, unlocked writer of its parent's session file.
+Stdlib-only at import: ``vaf.core.subagent_ipc`` is imported when an event is stamped, never
+at import.
 """
+import contextlib
 import copy
 import inspect
 import logging
 import threading
+from contextvars import ContextVar
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 _log = logging.getLogger("vaf.core.agent_events")
@@ -73,6 +91,28 @@ _UNSET = object()
 
 # The run kinds that are nobody's live chat, as the agent's own background checks read them.
 _BACKGROUND_RUN_KINDS = ("thinking", "automation")
+
+# Why a created file exists, when it is not a result for the person. One value:
+# "check", a picture a tool took to check its own work (render_check, sandbox_preview);
+# a chat shows it inside its step instead of as an attachment. A closed set, so an
+# unknown value is dropped and its file stays an ordinary attachment, never hidden.
+FILE_PURPOSES = frozenset({"check"})
+
+# The agent whose tool call this context is running: the agent of an event published without
+# one. A context variable, so two threads (two chats, two accounts) never see each other's.
+_producer: ContextVar = ContextVar("vaf_event_producer", default=None)
+
+
+@contextlib.contextmanager
+def producing(agent):
+    """Run the body as ``agent``'s work: an event published there without an agent
+    (``announce_file``) is that agent's. Restores the previous producer exactly, by token,
+    on every exit."""
+    token = _producer.set(agent)
+    try:
+        yield
+    finally:
+        _producer.reset(token)
 
 
 @dataclass(frozen=True)
@@ -158,19 +198,21 @@ def _copy(data):
         return dict(data)
 
 
-def _stamp(agent, session_id, user_scope_id, tool_call_id) -> tuple:
+def _stamp(agent, session_id, user_scope_id, tool_call_id, turn_id=_UNSET) -> tuple:
     if session_id is _UNSET:
         session_id = getattr(agent, "current_session_id", None)
     if user_scope_id is _UNSET:
         user_scope_id = getattr(agent, "_current_user_scope_id", None)
-    turn_id = None
     try:
         from vaf.core.subagent_ipc import get_current_tool_call_id, get_current_turn_id
-        turn_id = get_current_turn_id()
+        if turn_id is _UNSET:
+            turn_id = get_current_turn_id()
         if tool_call_id is _UNSET:
             tool_call_id = get_current_tool_call_id()
     except Exception:
         pass
+    if turn_id is _UNSET:
+        turn_id = None
     if tool_call_id is _UNSET:
         tool_call_id = None
     room = getattr(agent, "_room_turn", None)
@@ -281,20 +323,90 @@ def backend_emitter(agent) -> _BackendEmitter:
 
 
 def publish(agent, event_type: str, data: dict, *, session_id=_UNSET, user_scope_id=_UNSET,
-            tool_call_id=_UNSET) -> None:
+            tool_call_id=_UNSET, turn_id=_UNSET) -> None:
     """One event only a UI wants (``tool_update``, ``context_status``, ...) to the listeners.
 
-    The sink never hears it. ``session_id``, ``user_scope_id`` and ``tool_call_id`` default to
-    the agent's chat, its account and the step the publishing thread declares; an explicit
-    value, None included, is what the event carries. Never raises; costs nothing when nobody
-    listens."""
+    The sink never hears it. ``session_id``, ``user_scope_id``, ``tool_call_id`` and
+    ``turn_id`` default to the agent's chat, its account and the step and the turn the
+    publishing thread declares; an explicit value, None included, is what the event carries.
+    ``agent`` None is the producing agent (``producing``), if any. Never raises; costs nothing
+    when nobody listens."""
+    if agent is None:
+        agent = _producer.get()
     listeners = _listeners_of(agent)
     if not listeners:
         return
     try:
-        stamp = _stamp(agent, session_id, user_scope_id, tool_call_id)
+        stamp = _stamp(agent, session_id, user_scope_id, tool_call_id, turn_id)
         snapshot = _copy(_hidden(agent, dict(data or {}), stamp[0]))
     except Exception:
         _log.debug("event %s not stamped", event_type, exc_info=True)
         return
     _deliver(listeners, str(event_type), snapshot, stamp)
+
+
+def _resolved(file_path) -> str:
+    return Path(file_path).resolve().as_posix()
+
+
+def announce_file(session_id, file_path, title=None, turn_id=None, purpose=None) -> None:
+    """Announce a file a tool (or an upload) created for chat ``session_id``: one
+    ``file_created`` event to the listeners (``publish``).
+
+    ``data`` is the wire's, in this order: ``filePath`` (resolved, with forward slashes),
+    ``title`` (given, else the file name), ``turnId`` and ``toolId``, plus ``purpose`` only
+    for a value in ``FILE_PURPOSES``; an unknown one is dropped, so the file stays an ordinary
+    attachment and a typo can never hide it. The event is stamped with the chat, the turn and
+    the step; the producing agent's listeners hear it too, with its account.
+
+    ``turnId`` addresses the answer the file belongs to: by default the turn the thread
+    serves, passed explicitly only where the file is announced BEFORE that turn starts (an
+    image attached to the message being sent), which would otherwise land under the previous
+    answer. ``toolId`` names the step (tool call) that produced it, from ``tool_call_context``
+    or ``VAF_TOOL_CALL_ID`` in a sub-agent process, so a check picture can be drawn inside
+    its step.
+
+    Like every event, the listeners get it with the chat's credentials hidden. VAF's web
+    interface shows the file as a chip and records it on the chat
+    (``session.record_created_file``) in the process that delivers the frame; an application
+    without that interface gets the event and no record. Nothing happens without a session
+    or a path. Never raises."""
+    if not session_id or not file_path:
+        return
+    try:
+        if not turn_id:
+            from vaf.core.subagent_ipc import get_current_turn_id
+            turn_id = get_current_turn_id()
+        from vaf.core.subagent_ipc import get_current_tool_call_id
+        data = {
+            "filePath": _resolved(file_path),
+            "title": title or Path(file_path).name,
+            "turnId": turn_id or None,
+            "toolId": get_current_tool_call_id(),
+        }
+        if purpose in FILE_PURPOSES:
+            data["purpose"] = purpose
+        publish(None, "file_created", data, session_id=str(session_id),
+                turn_id=data["turnId"])
+    except Exception:
+        _log.debug("file not announced", exc_info=True)
+
+
+def announce_document(session_id, file_path, title=None, open_mode="editor") -> None:
+    """Announce a document to open for chat ``session_id``: one ``document_ready`` event to
+    the listeners (``publish``), with ``data`` ``filePath`` (resolved, forward slashes),
+    ``title`` (given, else the file name) and ``openMode``: ``"editor"`` to edit it,
+    ``"viewer"`` to show it read-only (VAF's research reports, which its web interface also
+    indexes for the chat's questions). Stamped and heard like ``announce_file``; VAF's web
+    interface opens it. Nothing happens without a session or a path. Never raises."""
+    if not session_id or not file_path:
+        return
+    try:
+        data = {
+            "filePath": _resolved(file_path),
+            "title": title or Path(file_path).name,
+            "openMode": open_mode,
+        }
+        publish(None, "document_ready", data, session_id=str(session_id))
+    except Exception:
+        _log.debug("document not announced", exc_info=True)

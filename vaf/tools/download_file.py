@@ -147,8 +147,8 @@ class DownloadFileTool(BaseTool):
             return f"Error downloading {url}: {e}; nothing was saved."
         if session_id:
             try:
-                from vaf.core.web_interface import notify_file_created
-                notify_file_created(session_id, str(target), title=target.name)
+                from vaf.core.agent_events import announce_file
+                announce_file(session_id, str(target), title=target.name)
             except Exception:
                 pass
         return f"Saved {written} bytes to {target}" + (f" ({kind})" if kind else "") + "."

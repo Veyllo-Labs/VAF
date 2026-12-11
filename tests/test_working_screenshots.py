@@ -14,7 +14,7 @@ Two facts make the step view possible, and both are pinned here:
   leaves the file an ordinary attachment instead of hiding it.
 
 MUTATIONS, each turns the named test red:
-- stamp no `toolId` in notify_file_created -> test_the_event_names_the_step;
+- stamp no `toolId` in announce_file -> test_the_event_names_the_step;
 - drop the VAF_TOOL_CALL_ID fallback -> test_the_event_names_the_step;
 - skip the token reset in tool_call_context -> test_the_context_restores_on_every_exit;
 - store the id without coercing "" to None -> test_an_empty_call_id_declares_no_step;
@@ -52,8 +52,12 @@ def _clean_ctx(monkeypatch):
 
 @pytest.fixture
 def sent(monkeypatch):
+    """What the browser gets for an announced file: the web listener alone on the port, in
+    the server process, with the manager's push recorded."""
+    from vaf.core import agent_events
     from vaf.core import web_interface as wi
 
+    monkeypatch.setattr(agent_events, "_listeners", (wi._deliver_agent_event,))
     out = []
     # The instance, not the class: the singleton may carry an instance attribute from a
     # neighbouring test that would shadow a class-level patch.
@@ -65,48 +69,50 @@ def sent(monkeypatch):
 
 
 def test_the_event_names_the_step(sent, monkeypatch):
-    from vaf.core import web_interface as wi
+    from vaf.core.agent_events import announce_file
 
     with ipc.tool_call_context("call-1"):
-        wi.notify_file_created("s1", "/tmp/a.png")
+        announce_file("s1", "/tmp/a.png")
     assert sent[-1]["toolId"] == "call-1"
 
-    wi.notify_file_created("s1", "/tmp/b.png")
+    announce_file("s1", "/tmp/b.png")
     assert sent[-1]["toolId"] is None, "outside any call the file names no step"
 
     # The coder child: the step crosses the fork in the environment.
     monkeypatch.setenv("VAF_TOOL_CALL_ID", " call-env ")
-    wi.notify_file_created("s1", "/tmp/c.png")
+    announce_file("s1", "/tmp/c.png")
     assert sent[-1]["toolId"] == "call-env"
 
     # A told None is a declaration and beats the environment.
     with ipc.tool_call_context(None):
-        wi.notify_file_created("s1", "/tmp/d.png")
+        announce_file("s1", "/tmp/d.png")
     assert sent[-1]["toolId"] is None
 
 
 def test_only_a_known_purpose_is_sent(sent):
-    from vaf.core import web_interface as wi
+    from vaf.core.agent_events import announce_file
 
-    wi.notify_file_created("s1", "/tmp/a.png", purpose="check")
+    announce_file("s1", "/tmp/a.png", purpose="check")
     assert sent[-1]["purpose"] == "check"
-    wi.notify_file_created("s1", "/tmp/b.png")
+    announce_file("s1", "/tmp/b.png")
     assert "purpose" not in sent[-1]
-    wi.notify_file_created("s1", "/tmp/c.png", purpose="bogus")
+    announce_file("s1", "/tmp/c.png", purpose="bogus")
     assert "purpose" not in sent[-1], "an unknown purpose must leave the file an attachment"
 
 
 def test_the_subprocess_lane_sends_the_same_fields(monkeypatch):
     """Without a server loop the event is POSTed to /api/workflow/update: same dict."""
+    from vaf.core import agent_events
     from vaf.core import web_interface as wi
 
+    monkeypatch.setattr(agent_events, "_listeners", (wi._deliver_agent_event,))
     w = wi.get_web_interface()
     monkeypatch.setattr(w, "_server_loop", None, raising=False)
     posted = []
     import requests
     monkeypatch.setattr(requests, "post", lambda url, json=None, timeout=None: posted.append(json))
     with ipc.tool_call_context("call-9"):
-        wi.notify_file_created("s1", "/tmp/a.png", purpose="check")
+        agent_events.announce_file("s1", "/tmp/a.png", purpose="check")
     assert posted and posted[-1]["toolId"] == "call-9" and posted[-1]["purpose"] == "check"
 
 
@@ -161,15 +167,15 @@ def test_every_dispatch_passes_the_call_id():
 
 
 def test_render_check_announces_a_check_picture(monkeypatch, tmp_path):
+    import vaf.core.agent_events as events
     import vaf.core.session as session_mod
-    import vaf.core.web_interface as wi
     from vaf.tools.render_check import RenderCheckTool
 
     monkeypatch.setattr(ipc, "get_current_session_id", lambda: "green123456")
     monkeypatch.setattr(session_mod, "get_session_workspace_dir",
                         lambda sid, create=False, **kw: tmp_path)
     calls = []
-    monkeypatch.setattr(wi, "notify_file_created",
+    monkeypatch.setattr(events, "announce_file",
                         lambda sid, path, title=None, turn_id=None, purpose=None: calls.append(purpose))
     note = RenderCheckTool.__new__(RenderCheckTool)._save_screenshot("aGVsbG8=")
     assert note.startswith("Screenshot: ")
@@ -206,8 +212,7 @@ def test_the_coder_child_gets_the_step(monkeypatch):
 
 
 def test_the_module_pins_one_purpose():
-    from vaf.core.web_interface import FILE_PURPOSES
+    from vaf.core.agent_events import FILE_PURPOSES, announce_file
 
     assert FILE_PURPOSES == frozenset({"check"})
-    assert "purpose" in inspect.signature(
-        __import__("vaf.core.web_interface", fromlist=["x"]).notify_file_created).parameters
+    assert "purpose" in inspect.signature(announce_file).parameters

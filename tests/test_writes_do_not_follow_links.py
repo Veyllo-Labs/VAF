@@ -69,9 +69,9 @@ def lab(tmp_path, monkeypatch):
     monkeypatch.setattr(session_mod, "get_session_workspace_dir",
                         lambda sid=None, create=False, **k: ws if sid == "chat1" else None)
     monkeypatch.setattr(ipc, "get_current_session_id", lambda: "chat1")
-    import vaf.core.web_interface as wi
-    for name in ("notify_file_created", "notify_document_created"):
-        monkeypatch.setattr(wi, name, lambda *a, **k: None, raising=False)
+    import vaf.core.agent_events as events
+    for name in ("announce_file", "announce_document"):
+        monkeypatch.setattr(events, name, lambda *a, **k: None)
     return SimpleNamespace(home=home, data=data, vaf=vaf_dir, tools=tools, ws=ws, cwd=cwd,
                            manifest=tools / "manifest.json", skill=skill,
                            new_tool=tools / "evil.py")

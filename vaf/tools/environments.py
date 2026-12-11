@@ -369,9 +369,9 @@ class SandboxTransferTool(BaseTool):
         if not session_id:
             return
         try:
-            from vaf.core.web_interface import notify_file_created
+            from vaf.core.agent_events import announce_file
             for path in list(written)[:5]:
-                notify_file_created(session_id, path)
+                announce_file(session_id, path)
         except Exception:
             pass
 

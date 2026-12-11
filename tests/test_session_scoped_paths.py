@@ -96,10 +96,12 @@ def test_record_never_raises(monkeypatch):
     record_created_file(None, None)
 
 
-# ── notify_file_created wires the in-process anchor ──────────────────────────
+# ── an announced file is anchored in the server process ──────────────────────
 
-def test_in_process_notify_calls_shared_setter(monkeypatch):
+def test_in_process_notify_calls_shared_setter(monkeypatch, tmp_path):
+    """`announce_file` in the server process: the web listener runs the shared setter."""
     import vaf.core.web_interface as wi_mod
+    from vaf.core import agent_events
     calls = []
     monkeypatch.setattr(session_mod, "record_created_file",
                         lambda sid, fp, entry=None: calls.append((sid, str(fp), entry)))
@@ -108,8 +110,10 @@ def test_in_process_notify_calls_shared_setter(monkeypatch):
         _push_session_update=lambda sid, payload: None,
     )
     monkeypatch.setattr(wi_mod, "get_web_interface", lambda: fake_wi)
-    wi_mod.notify_file_created("chatX", "/tmp/somefile.txt")
+    monkeypatch.setattr(agent_events, "_listeners", (wi_mod._deliver_agent_event,))
+    agent_events.announce_file("chatX", tmp_path / "somefile.txt")
     assert calls and calls[0][0] == "chatX"
+    assert calls[0][1] == (tmp_path / "somefile.txt").resolve().as_posix()
     assert calls[0][2]["type"] == "file_created"   # the event is the stored entry
 
 

@@ -392,13 +392,13 @@ def test_the_librarian_reads_an_xlsm_as_a_workbook(tmp_path):
     ("letter.docx", 'Asked the Web UI to open "letter.docx" in the Document Editor.'),
 ])
 def test_document_editor_tool_names_the_spreadsheet_editor(tmp_path, monkeypatch, name, words):
-    from vaf.core import subagent_ipc, web_interface
+    from vaf.core import agent_events, subagent_ipc
     from vaf.tools.document_viewer import DocumentEditorTool
     target = tmp_path / name
     target.write_bytes(b"PK")
     opened = []
     monkeypatch.setattr(subagent_ipc, "get_current_session_id", lambda: "s1")
-    monkeypatch.setattr(web_interface, "notify_document_created",
+    monkeypatch.setattr(agent_events, "announce_document",
                         lambda sid, path, title=None: opened.append((sid, path, title)))
     assert DocumentEditorTool().run(path=str(target)) == words
     assert opened == [("s1", str(target.resolve()), name)]

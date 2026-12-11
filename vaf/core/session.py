@@ -194,7 +194,7 @@ TURN_ID_KEY = "turn_id"
 # timestamp is the answer's time.
 ASKED_AT_KEY = "asked_at"
 
-# The `runtime_state` key of the files announced in a chat (`notify_file_created`): a list of
+# The `runtime_state` key of the files announced in a chat (`announce_file`): a list of
 # {"path", "name", "turnId", "purpose", "toolId", "ts"}, oldest first, at most
 # CREATED_FILES_MAX. Display only: the transcript projects them onto their answers.
 CREATED_FILES_KEY = "created_files"
@@ -2189,8 +2189,9 @@ def record_created_file(session_id: Optional[str], file_path, entry: Optional[di
     /api/workflow/update HTTP endpoint, which is the SUBPROCESS notification
     fallback: files written in-process (main-agent write_file, workflow engine)
     updated the UI but never anchored the session, so the workspace note never
-    fired for those chats (live incident). Both notify paths
-    call this now. Fail-safe: never raises.
+    fired for those chats (live incident). Both delivery paths of a ``file_created``
+    event call this now: the web listener in the server process, and that endpoint for a
+    file a sub-agent or the terminal announced. Fail-safe: never raises.
     """
     try:
         if not session_id or not file_path:

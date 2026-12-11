@@ -271,10 +271,10 @@ def test_sandbox_redirect_mentions_binary_lane():
 
 def test_emits_use_injected_session_id(fake_home, monkeypatch):
     captured = {}
-    import vaf.core.web_interface as wi
-    monkeypatch.setattr(wi, "notify_file_created",
+    import vaf.core.agent_events as events
+    monkeypatch.setattr(events, "announce_file",
                         lambda sid, path, title=None: captured.setdefault("file_sid", sid))
-    monkeypatch.setattr(wi, "notify_document_created",
+    monkeypatch.setattr(events, "announce_document",
                         lambda sid, path, title=None: captured.setdefault("doc_sid", sid))
     monkeypatch.setenv("VAF_SESSION_ID", "env-session")
     ws = fake_home / "Documents" / "VAF_Projects" / "sess1"

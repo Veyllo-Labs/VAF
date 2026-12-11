@@ -171,8 +171,8 @@ For large/complex documents, use document_agent instead."""
                     # whichever session a chat turn had left behind.
                     session_id = _sid or get_current_session_id()
                     if session_id:
-                        from vaf.core.web_interface import notify_document_created
-                        notify_document_created(
+                        from vaf.core.agent_events import announce_document
+                        announce_document(
                             session_id,
                             str(file_path.resolve()),
                             title=file_path.name,

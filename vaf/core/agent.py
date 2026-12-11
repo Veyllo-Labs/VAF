@@ -14678,9 +14678,12 @@ class Agent:
         (``spawn_ledger``). Only those tasks' markers are this call's delegation.
 
         ``tool_call_id`` is declared for the call (``tool_call_context``), so what the tool
-        announces (a check screenshot) names the step that produced it."""
+        announces (a check screenshot) names the step that produced it; and this agent is
+        declared its producer (``agent_events.producing``), so this agent's listeners hear
+        it, stamped with this agent's account."""
         from vaf.core.subagent_ipc import tool_call_context
-        with _spawn_ledger() as spawned, tool_call_context(tool_call_id):
+        with _spawn_ledger() as spawned, tool_call_context(tool_call_id), \
+                agent_events.producing(self):
             outcome = self._execute_tool_outcome(name, args)
         return outcome, frozenset(spawned)
 

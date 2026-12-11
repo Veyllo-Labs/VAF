@@ -7,7 +7,7 @@
  *
  * A picture a tool took to check its own work (`render_check`, `sandbox_preview`) arrives
  * as a `file_created` event with `purpose: "check"` and the `toolId` of the step that took
- * it (vaf/core/web_interface.py, notify_file_created). Such a picture is part of its step,
+ * it (vaf.announce_file, vaf/core/agent_events.py). Such a picture is part of its step,
  * not an attachment of the answer. The rule is the SOURCE, never a count: five charts the
  * person asked for stay attachments, and one check picture is still a step's picture.
  * Everything without that purpose comes back in `files`, the same objects in the same

@@ -415,8 +415,8 @@ class EditSpreadsheetTool(BaseTool):
         chip = False
         if session_id:
             try:
-                from vaf.core.web_interface import notify_file_created
-                notify_file_created(session_id, str(dest), title=dest.name)
+                from vaf.core.agent_events import announce_file
+                announce_file(session_id, str(dest), title=dest.name)
                 chip = True
             except Exception as e:
                 self.log(f"[CHIP] the file chip was not sent: {type(e).__name__}")

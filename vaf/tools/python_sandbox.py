@@ -487,8 +487,8 @@ class PythonSandboxTool(BaseTool):
                 notes.append(f"Exported to chat workspace: {dest} ({size:,} bytes)")
                 try:
                     if session_id:
-                        from vaf.core.web_interface import notify_file_created
-                        notify_file_created(session_id, dest)
+                        from vaf.core.agent_events import announce_file
+                        announce_file(session_id, dest)
                 except Exception:
                     pass
         except Exception as e:

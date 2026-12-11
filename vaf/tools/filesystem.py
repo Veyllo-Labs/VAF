@@ -1506,8 +1506,8 @@ class WriteFileTool(BaseTool):
                             from vaf.core.subagent_ipc import get_current_session_id
                             _sid = kwargs.get('_session_id') or get_current_session_id()
                             if _sid:
-                                from vaf.core.web_interface import notify_file_created
-                                notify_file_created(_sid, res, title=os.path.basename(res))
+                                from vaf.core.agent_events import announce_file
+                                announce_file(_sid, res, title=os.path.basename(res))
                         except Exception:
                             pass
                         # When a document file is saved, also open it in the Document Editor.
@@ -1518,8 +1518,8 @@ class WriteFileTool(BaseTool):
                                 from vaf.core.subagent_ipc import get_current_session_id
                                 _sid2 = kwargs.get('_session_id') or get_current_session_id()
                                 if _sid2:
-                                    from vaf.core.web_interface import notify_document_created
-                                    notify_document_created(
+                                    from vaf.core.agent_events import announce_document
+                                    announce_document(
                                         _sid2, res,
                                         title=os.path.basename(res)
                                     )

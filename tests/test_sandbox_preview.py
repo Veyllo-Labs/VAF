@@ -172,13 +172,13 @@ def test_sandbox_preview_reports_like_render_check(mgr, monkeypatch, tmp_path):
     from vaf.tools.environments import SandboxPreviewTool
     monkeypatch.setattr(envmod, "get_environment_manager", lambda: mgr)
     import vaf.core.session as session_mod
+    import vaf.core.agent_events as events
     import vaf.core.subagent_ipc as ipc
-    import vaf.core.web_interface as wi
     monkeypatch.setattr(ipc, "get_current_session_id", lambda: "chat-1")
     monkeypatch.setattr(session_mod, "get_session_workspace_dir", lambda sid, create=False, **kw: tmp_path)
     chips = []
     purposes = []
-    monkeypatch.setattr(wi, "notify_file_created", lambda sid, path, title=None, purpose=None: (
+    monkeypatch.setattr(events, "announce_file", lambda sid, path, title=None, purpose=None: (
         chips.append(path), purposes.append(purpose)))
     out = SandboxPreviewTool().run(environment="0a1b2c3d", target="http://localhost:8000/",
                                    user_scope_id="s")

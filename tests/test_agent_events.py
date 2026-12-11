@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SESSION = "green123456"
 SCOPE = "ab12cd34-0000-4000-8000-00000000000a"
 UI_TYPES = ("tool_update", "context_status", "context_checkpoint", "real_context_payload",
-            "cross_chat_hints")
+            "cross_chat_hints", "file_created", "document_ready")
 
 
 @pytest.fixture(autouse=True)
@@ -523,6 +523,10 @@ _ENGINE_DIRS = ("vaf/core", "vaf/tools", "vaf/memory", "vaf/workflows")
 _WEB_MODULES = {"vaf/core/web_interface.py", "vaf/core/web_server.py"}
 
 
+# What the engine and the CLI once called on the web interface instead of publishing.
+_WEB_CALLS = ("emit_tool_update", "notify_file_created", "notify_document_created")
+
+
 def _engine_files():
     files = [ROOT / "vaf" / "framework.py"]
     for d in _ENGINE_DIRS:
@@ -530,12 +534,13 @@ def _engine_files():
     return [f for f in files if f.relative_to(ROOT).as_posix() not in _WEB_MODULES]
 
 
-def test_the_five_types_are_produced_only_through_the_port():
-    """No engine file builds a UI frame by hand or calls the web interface's card emitter:
-    the frame is the web listener's business. MUTATION: add {"type": "context_status"} to
-    any file under vaf/tools - red."""
+def test_the_ui_types_are_produced_only_through_the_port():
+    """No engine or CLI file builds a UI frame by hand or calls the web interface's card or
+    file emitters: the frame is the web listener's business. MUTATION: add
+    {"type": "context_status"} to any file under vaf/tools, or {"type": "document_ready"} to
+    vaf/cli/cmd/workflow.py - red."""
     offenders = []
-    for path in _engine_files():
+    for path in _engine_files() + sorted((ROOT / "vaf" / "cli").rglob("*.py")):
         rel = path.relative_to(ROOT).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
@@ -547,8 +552,8 @@ def test_the_five_types_are_produced_only_through_the_port():
             elif isinstance(node, ast.Call):
                 func = node.func
                 name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
-                if name == "emit_tool_update":
-                    offenders.append(f"{rel}:{node.lineno} emit_tool_update")
+                if name in _WEB_CALLS:
+                    offenders.append(f"{rel}:{node.lineno} {name}")
     assert not offenders, offenders
 
 

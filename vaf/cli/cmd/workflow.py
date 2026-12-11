@@ -120,6 +120,12 @@ def run_workflow(
     os.environ["VAF_IN_WORKFLOW_TERMINAL"] = "1"
     os.environ["VAF_IN_SUBAGENT_TERMINAL"] = "1"  # Prevents sub-agents from spawning more terminals
 
+    # The files and documents the workflow's tools announce reach the browser through the web
+    # interface's listener, which posts them to the server. Installed before the first step:
+    # no tool imports the module on its own.
+    from vaf.cli.web_listener import install_web_listener
+    install_web_listener()
+
     # Start heartbeat thread to keep the task alive
     heartbeat_stop_event = None
     heartbeat_thread = None
@@ -408,19 +414,9 @@ def run_workflow(
 
             # Notify Web UI so Document Editor opens with the created document
             if session_id and output_path:
-                try:
-                    from vaf.core.web_interface import notify_document_created
-                    notify_document_created(
-                        session_id,
-                        output_path,
-                        title=template.get('name', 'Document'),
-                    )
-                except Exception:
-                    send_web_update({
-                        "type": "document_ready",
-                        "filePath": output_path,
-                        "title": template.get('name', 'Document'),
-                    })
+                from vaf import announce_document
+                announce_document(session_id, output_path,
+                                  title=template.get('name', 'Document'))
         else:
             error_msg = result.error or "Unknown error"
             UI.error(f"Workflow failed: {error_msg}")

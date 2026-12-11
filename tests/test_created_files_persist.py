@@ -5,7 +5,8 @@
 
 Before, a file chip lived only in the browser that received the `file_created` event: a chat
 switch to an idle chat or a reload rebuilt the messages from the server, which had no files,
-and the chips were gone. Now both notify paths record the file on the session
+and the chips were gone. Now both delivery paths of an announced file (the web listener in the
+server process, and /api/workflow/update for a sub-agent's file) record the file on the session
 (`runtime_state["created_files"]`, with the `purpose` and `toolId` fields of the file event), the stored answer
 carries its turn id, and `_history_projection` puts each file on the last entry of its turn.
 """
@@ -38,20 +39,24 @@ def _files(mgr):
     return mgr.load(SID).runtime_state.get(CREATED_FILES_KEY) or []
 
 
-# ── both notify paths record ───────────────────────────────────────────────────────────────
+# ── both delivery paths record ─────────────────────────────────────────────────────────────
 
 def test_the_in_process_notify_records_the_chip(store, monkeypatch, tmp_path):
-    """MUTATION: drop toolId from the stored entry - red."""
+    """An announced file in the server process. MUTATION: drop toolId from the stored entry -
+    red."""
+    from vaf.core import agent_events
     from vaf.core import web_interface as wi_mod
+    from vaf.core.subagent_ipc import tool_call_context
     wi = wi_mod.get_web_interface()
     pushed = []
     monkeypatch.setattr(wi, "_server_loop", object())
     monkeypatch.setattr(wi, "_push_session_update", lambda sid, data: pushed.append(data))
-    monkeypatch.setattr(wi_mod, "_current_tool_call_id", lambda: "call_7")
+    monkeypatch.setattr(agent_events, "_listeners", (wi_mod._deliver_agent_event,))
     shot = tmp_path / "work" / "check.png"
     shot.parent.mkdir()
     shot.write_bytes(b"png")
-    wi_mod.notify_file_created(SID, shot, title="check.png", turn_id="t1", purpose="check")
+    with tool_call_context("call_7"):
+        agent_events.announce_file(SID, shot, title="check.png", turn_id="t1", purpose="check")
     [entry] = _files(store)
     assert entry["path"] == shot.resolve().as_posix()
     assert (entry["name"], entry["turnId"], entry["purpose"], entry["toolId"]) == (

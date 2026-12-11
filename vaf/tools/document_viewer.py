@@ -246,7 +246,7 @@ An Excel workbook (.xlsx, .xlsm) opens in the spreadsheet editor; to change it y
 
         try:
             from vaf.core.subagent_ipc import get_current_session_id
-            from vaf.core.web_interface import notify_document_created
+            from vaf.core.agent_events import announce_document
         except ImportError as e:
             return f"Error: Could not load dependencies: {e}"
 
@@ -255,7 +255,7 @@ An Excel workbook (.xlsx, .xlsm) opens in the spreadsheet editor; to change it y
             return "Error: No active session (Document Editor is only available in the Web UI with an active chat session)."
 
         try:
-            notify_document_created(session_id, str(path), title=path.name)
+            announce_document(session_id, str(path), title=path.name)
         except Exception as e:
             return f"Error: Could not open document in Web UI: {e}"
 

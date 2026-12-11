@@ -18,6 +18,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   turn, including the tool cards and the context gauge, each stamped with the chat, the
   account, the turn and the step it belongs to. VAF's web interface now receives its tool
   cards and context updates through the same listener; what it shows is unchanged.
+- Applications built on VAF can announce the files and documents their own tools create with
+  `vaf.announce_file` and `vaf.announce_document`; every event listener hears them as
+  `file_created` and `document_ready`, stamped with the chat, the turn and the step. VAF's web
+  interface now receives its file chips and opened documents through the same listener; what
+  it shows is unchanged.
 - VAF's server API (the HTTP routes and the WebSocket messages the web interface uses) is
   now recorded in the repository and checked by the tests. From now on every change to it is
   listed here, so an app that talks to VAF's server can see when it changed

@@ -27,8 +27,8 @@ def export_env(tmp_path, monkeypatch):
     monkeypatch.setattr(session_mod, "resolve_agent_output_dir",
                         lambda default, session_id=None: dest)
     notified = []
-    import vaf.core.web_interface as wi_mod
-    monkeypatch.setattr(wi_mod, "notify_file_created",
+    import vaf.core.agent_events as events_mod
+    monkeypatch.setattr(events_mod, "announce_file",
                         lambda sid, path, title=None: notified.append((sid, path)))
     return dest, notified
 

@@ -40,7 +40,7 @@ def home(tmp_path, monkeypatch):
 @pytest.fixture
 def chips(monkeypatch):
     seen = []
-    monkeypatch.setattr("vaf.core.web_interface.notify_file_created",
+    monkeypatch.setattr("vaf.core.agent_events.announce_file",
                         lambda session_id, path, title=None, **k: seen.append(
                             (session_id, str(path), title)))
     return seen
@@ -568,7 +568,7 @@ def test_no_chip_claim_without_a_chat(home, chips):
 def test_no_chip_claim_when_the_chip_failed(home, monkeypatch):
     def broken(*a, **k):
         raise RuntimeError("no web interface")
-    monkeypatch.setattr("vaf.core.web_interface.notify_file_created", broken)
+    monkeypatch.setattr("vaf.core.agent_events.announce_file", broken)
     out = _run(path="Chipless.xlsx", operations=[{"op": "set_values", "start": "A1",
                                                   "values": [[1]]}])
     assert out.startswith("Saved Chipless.xlsx") and "appears as a chip" not in out

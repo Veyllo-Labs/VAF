@@ -143,6 +143,12 @@ def run_subagent(
     
     success = False
 
+    # What the tools of this process announce (file chips, opened documents, live cards)
+    # reaches the browser through the web interface's listener, which posts it to the
+    # server. Installed before the first tool runs: no tool imports the module on its own.
+    from vaf.cli.web_listener import install_web_listener
+    install_web_listener()
+
     try:
         result = None
         

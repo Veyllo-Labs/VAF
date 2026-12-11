@@ -216,11 +216,11 @@ def test_the_editor_draft_lands_where_the_account_may_read_and_save_it(tree, mon
     worked because they reached everything. Now in the chat's workspace, in a folder the
     workspace window lists: no path component is hidden, so it stays findable after the chat
     is deleted too."""
-    import vaf.core.web_interface as wi
+    import vaf.core.agent_events as events
     from vaf.core.headless_runner import _maybe_open_draft_in_editor
     from vaf.tools.filesystem import jail_allows
     opened = []
-    monkeypatch.setattr(wi, "notify_document_created", lambda sid, path, title=None, **k: opened.append(path))
+    monkeypatch.setattr(events, "announce_document", lambda sid, path, title=None, **k: opened.append(path))
     _maybe_open_draft_in_editor("chat1", "Schreib mir einen Text", "Lorem ipsum. " * 30, "web",
                                 user_scope_id=TENANT)
     assert len(opened) == 1

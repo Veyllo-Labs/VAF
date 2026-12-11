@@ -79,8 +79,8 @@ def web(monkeypatch, tmp_path):
                         lambda sid, create=False, **kw: ws if sid == "chat1" else None)
     import vaf.core.subagent_ipc as ipc
     monkeypatch.setattr(ipc, "get_current_session_id", lambda: "chat1")
-    import vaf.core.web_interface as wi
-    monkeypatch.setattr(wi, "notify_file_created", lambda *a, **k: None)
+    import vaf.core.agent_events as events
+    monkeypatch.setattr(events, "announce_file", lambda *a, **k: None)
     return served, ws
 
 

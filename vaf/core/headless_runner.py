@@ -1209,8 +1209,8 @@ def _maybe_open_draft_in_editor(
         draft_dir.mkdir(parents=True, exist_ok=True)
         draft_path = draft_dir / "entwurf.md"
         draft_path.write_text(clean, encoding="utf-8")
-        from vaf.core.web_interface import notify_document_created
-        notify_document_created(session_id, str(draft_path.resolve()), title="Entwurf")
+        from vaf.core.agent_events import announce_document
+        announce_document(session_id, str(draft_path.resolve()), title="Entwurf")
     except Exception:
         pass
 

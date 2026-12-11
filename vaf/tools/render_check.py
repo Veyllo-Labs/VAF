@@ -226,9 +226,9 @@ class RenderCheckTool(BaseTool):
             with open_for_write(path, "wb") as f:
                 f.write(base64.b64decode(b64))
             try:
-                from vaf.core.web_interface import notify_file_created
+                from vaf.core.agent_events import announce_file
                 # A check picture: the chat shows it in this step, not as an attachment.
-                notify_file_created(session_id, path, purpose="check")
+                announce_file(session_id, path, purpose="check")
             except Exception:
                 pass
             # The absolute path, so it names the same file in every lane: the coder resolves

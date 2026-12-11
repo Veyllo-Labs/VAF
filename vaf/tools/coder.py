@@ -11630,8 +11630,8 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                                     from vaf.core.subagent_ipc import get_current_session_id
                                     _fc_sid = get_current_session_id()
                                     if _fc_sid:
-                                        from vaf.core.web_interface import notify_file_created
-                                        notify_file_created(_fc_sid, path, title=os.path.basename(path))
+                                        from vaf.core.agent_events import announce_file
+                                        announce_file(_fc_sid, path, title=os.path.basename(path))
                                 except Exception:
                                     pass
 

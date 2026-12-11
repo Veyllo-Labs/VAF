@@ -2918,7 +2918,7 @@ already serves another turn.
 
 **What arrives.** Everything the event sink carries (`round_start`, `tool_start`,
 `tool_end`, `gate_required`, `gate_decision`, `gate_bypassed`, `llm_start`, `llm_end`,
-with the fields of [OBSERVABILITY.md](OBSERVABILITY.md)), and five events only a UI
+with the fields of [OBSERVABILITY.md](OBSERVABILITY.md)), and seven events only a UI
 wants, which the sink never receives:
 
 | type | `data` | when |
@@ -2928,6 +2928,8 @@ wants, which the sink never receives:
 | `context_checkpoint` | `old_count`, `new_count` | the history was reset to a checkpoint; a UI that caches the transcript drops its copy |
 | `real_context_payload` | `system`, `rag_preview`, `history` | the exact prompt of each call on the local server lane: the full system prompt and the history |
 | `cross_chat_hints` | `hints`: a list of `session_id`, `session_name`, `age`, `score`, `text` | what the person's OTHER chats say about this turn; an empty list clears the panel. Not during a room turn |
+| `file_created` | `filePath` (resolved, forward slashes), `title`, `turnId`, `toolId`, and `purpose` only for `"check"` | a file a tool or an upload produced for the chat of `session_id`: show it with the answer of `turnId`, or, with `purpose`, inside the step `toolId` as a picture the tool took to check its own work. Announced with `vaf.announce_file` (below) |
+| `document_ready` | `filePath`, `title`, `openMode` (`editor` \| `viewer`) | a document to open for the chat of `session_id`: to edit, or to read (a research report). Announced with `vaf.announce_document` |
 
 The type and field names are the web socket's own: VAF's web interface adds routing
 (`sessionId`, `roomId`, and on `tool_update` a `timestamp` and a `turnId`) and nothing
@@ -2984,10 +2986,45 @@ plain dicts and the documented vocabulary, which is what `vaf prompt --output-fo
 stream-json` prints. The slot cannot displace a listener and a listener cannot displace
 it. Use a listener when you need the stamps, the UI events or more than one consumer.
 
-**What does not arrive yet.** The streamed text (use `on_token`), the files a turn
-creates, the live views of sub-agents and the start and end of a turn still travel on
-VAF's own web interface (`vaf.core.web_interface`), which is not part of the facade; they
-move onto this stream one kind at a time. `on_token` is the model's text as it is
+**Announcing a file from your own tool.** A tool that creates a file for the person says
+so with `vaf.announce_file`, and one that has a document to open with
+`vaf.announce_document`; your UI hears them as `file_created` and `document_ready`:
+
+```python
+import vaf
+
+class ChartTool(vaf.BaseTool):
+    name = "draw_chart"
+    description = "Draw a chart of the numbers"
+    parameters = {"type": "object", "properties": {"numbers": {"type": "array"}}}
+    identity_kwargs = ("session_id",)       # VAF hands the chat in
+
+    def run(self, numbers=(), session_id=None, **kwargs):
+        path = draw(numbers)                   # your own code
+        vaf.announce_file(session_id, path)    # or purpose="check" for a self-check picture
+        return f"Chart saved to {path}"
+```
+
+A tool gets the chat by declaring `session_id` in `identity_kwargs`. Inside an agent's tool
+call the announcement is that agent's: `agent.add_event_listener` hears it, and the stamp
+carries the agent's account, room, run kind and background flag. Outside one (a script, a
+thread you started yourself) only `vaf.add_event_listener` hears it, without an account.
+Neither function ever raises, and both do nothing without a session or a path, so a tool
+that also runs where there is no chat needs no check of its own.
+`title` defaults to the file name, `turn_id` to the turn your host declared (pass it only
+for a file that belongs to a turn that has not started yet, an upload sent with the message),
+`open_mode` to `"editor"`. Like every event, the path and the title reach your listener with
+the chat's credentials hidden: a path that contains a value the person typed as a
+password arrives with `[redacted]` in it. VAF's web interface shows the file as a chip, or
+opens the document, and records the file on the chat (`runtime_state["created_files"]`) in
+the process that delivers it to the browser; for a file a VAF sub-agent wrote in its own
+process, that is the server. An application without VAF's web interface gets the events and
+no record: keep your own if you show files again after a reload.
+
+**What does not arrive yet.** The streamed text (use `on_token`), the live views of
+sub-agents and the start and end of a turn still travel on VAF's own web interface
+(`vaf.core.web_interface`), which is not part of the facade; they move onto this stream
+one kind at a time. `on_token` is the model's text as it is
 generated, so a value the model repeats arrives there as written: the masking above is a
 property of the event port, and a value cut across two deltas cannot be hidden without
 holding text back.
@@ -3695,8 +3732,8 @@ into the legacy global store - VAF's own terminal app shipped that bug.
 If your front end renders one bubble per exchange, declare the TURN as well
 (`vaf.core.subagent_ipc.set_current_turn_id`, read back with
 `get_current_turn_id`). It is the same per-thread mechanism one level finer,
-and it is what lets an event describe WHICH exchange produced it: VAF's own
-`notify_file_created` stamps it automatically, so a file written from inside a
+and it is what lets an event describe WHICH exchange produced it: `vaf.announce_file`
+stamps it automatically, so a file written from inside a
 tool can be attached to the answer of that turn instead of to whichever answer
 happens to be newest when the event arrives. It crosses a process boundary as
 `VAF_TURN_ID`, exactly like `VAF_SESSION_ID`, so work that finishes after its
@@ -3705,10 +3742,11 @@ error - events simply carry `None` and your UI has to fall back to arrival
 order, which is the bug this exists to remove.
 
 VAF's own queue runner also stores the turn id on the turn's answer
-(`metadata["turn_id"]`, `vaf.core.session.TURN_ID_KEY`), and both notify paths of
-`notify_file_created` record the file on the session with that id
-(`runtime_state["created_files"]`), so a transcript read back after a reload can still
-put each file on its answer. VAF's web interface also keeps a bounded per-chat record of
+(`metadata["turn_id"]`, `vaf.core.session.TURN_ID_KEY`), and VAF's web interface records
+every `file_created` it delivers on the session with that id
+(`runtime_state["created_files"]`: in the server process directly, and for a file a
+sub-agent announced through the server's `/api/workflow/update`), so a transcript read back
+after a reload can still put each file on its answer. VAF's web interface also keeps a bounded per-chat record of
 the live events it delivers (`vaf/core/live_view.py`) and sends it to a browser that opens
 the chat again; every `<name>_state` type you emit through
 `get_web_interface().emit_agent_state(...)` is kept there as its last value without any
@@ -3718,11 +3756,11 @@ to VAF's web UI and is not part of the facade.
 One level finer than the turn is the STEP. The agent loop declares the id of
 the tool call it is running (`vaf.core.subagent_ipc.tool_call_context`, read
 back with `get_current_tool_call_id`, carried into a spawned coder as
-`VAF_TOOL_CALL_ID`), and `notify_file_created` stamps it as `toolId`. If your
+`VAF_TOOL_CALL_ID`), and `vaf.announce_file` stamps it as `toolId`. If your
 own tool takes pictures to check its own work, announce them with
-`notify_file_created(session_id, path, purpose="check")`: the web UI then
+`vaf.announce_file(session_id, path, purpose="check")`: the web UI then
 draws them inside that tool's step instead of as attachments of the answer.
-`purpose` is a closed set (`vaf.core.web_interface.FILE_PURPOSES`, only
+`purpose` is a closed set (`vaf.core.agent_events.FILE_PURPOSES`, only
 `"check"` today); an unknown value is dropped and the file stays an ordinary
 attachment, so a typo can never hide a file. A tool that leaves `purpose` out
 keeps today's behaviour. If you drive tools from your own loop instead of
@@ -4015,10 +4053,16 @@ Stable public surface (safe to build on):
   `CoreAgent` - the stamped event stream. The promise: the nine fields of `AgentEvent` in
   their order, the delivery order (sink, the agent's listeners, the process's, each in the
   order added), a copy per listener, a raising listener skipped, `TypeError` for what
-  cannot be called synchronously, the sink never receiving the five UI types, and those
+  cannot be called synchronously, the sink never receiving the seven UI types, and those
   types' names and fields as tabled in "Showing what the agent does in your own UI". The
   sink vocabulary's fields are OBSERVABILITY.md's. When an event is published within a
   turn may move.
+- `vaf.announce_file(session_id, file_path, title=None, turn_id=None, purpose=None)` /
+  `vaf.announce_document(session_id, file_path, title=None, open_mode="editor")` - a file or
+  a document on that stream, as `file_created` / `document_ready` with the fields tabled
+  there. The promise: the two signatures, nothing published without a session or a path,
+  never raising, and an announcement inside an agent's tool call reaching that agent's
+  listeners.
 - `vaf.revoke_account(scope)` / `vaf.restore_account(scope)` /
   `vaf.stop_account_work(scope)` / `vaf.stop_session(session_id, *,
   include_subagents=True)` / `vaf.add_revocation_listener(fn)` /
@@ -4293,8 +4337,8 @@ Both are engine-internal by design: VAF exposes no session enumeration on the
 façade, and no embedder has asked for one. If you need it, say so - the export is
 one lazy branch away, and it is not being added on speculation.
 `vaf.ToolCaller`, `vaf.ToolCallOutcome`, `vaf.advise_tools`, `vaf.ToolRequest`, `vaf.set_account_allowlist_resolver`,
-`vaf.AgentEvent`, `vaf.add_event_listener`, `vaf.remove_event_listener`,
-`vaf.extract_pdf_markdown`, `vaf.read_workbook`, `vaf.workbook_text`, `vaf.WorkbookModel`, `vaf.open_workbook`,
+`vaf.AgentEvent`, `vaf.add_event_listener`, `vaf.remove_event_listener`, `vaf.announce_file`,
+`vaf.announce_document`, `vaf.extract_pdf_markdown`, `vaf.read_workbook`, `vaf.workbook_text`, `vaf.WorkbookModel`, `vaf.open_workbook`,
 `vaf.OfficeFileUnreadable`, `vaf.WorkbookStream`, `vaf.ReaderUnavailable`, `vaf.install_thread_excepthook`, `vaf.is_error_reply`,
 `vaf.strip_think_blocks`, `vaf.terminal_text`, `vaf.own_links_as_labels`, `vaf.TurnStatus`, `vaf.TurnRound`,
 `vaf.stored_turn_copy`, `vaf.returned_turn_copy` and `vaf.model_text` are the deliberate exceptions: they live in `vaf.core` but are re-exported on the façade, and the

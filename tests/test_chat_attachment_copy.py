@@ -44,7 +44,7 @@ def chat(tmp_path, monkeypatch):
     workspace = home / "Documents" / "VAF_Projects" / "ab12cd34" / SESSION
     attachment = _measured(workspace / "attachments" / "budget.xlsx")
     chips = []
-    monkeypatch.setattr("vaf.core.web_interface.notify_file_created",
+    monkeypatch.setattr("vaf.core.agent_events.announce_file",
                         lambda session_id, path, title=None, **k: chips.append(
                             (session_id, str(path), title)))
     owners = {SESSION: TENANT}

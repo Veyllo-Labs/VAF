@@ -11,11 +11,20 @@ cannot be called or is a coroutine function, twice is once, removing an absent o
 nothing), and the delivery: the `on_event` callback first, then the agent's listeners, then
 the process's, each in the order added, each with its own copy, a raising one skipped.
 
+And how a tool announces a file (the same section, "Announcing a file from your own tool"):
+`vaf.announce_file` and `vaf.announce_document`, their two signatures, that resolving them loads
+neither the engine nor the web stack, the two event types and their `data` keys in order,
+nothing without a session or a path, and that neither ever raises.
+
 The delivery pins run one real tool call on a real engine (an API provider with a dummy key,
 no network: the call is `execute_tool`, not a model turn), in a temporary working directory.
 """
 import dataclasses
 import inspect
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -166,3 +175,70 @@ def test_a_typed_credential_never_reaches_a_listener(agent):
     assert {"agent", "process", "sink"} <= {who for who, _, _ in heard}, heard
     assert [(who, t) for who, t, data in heard if value in data] == []
     assert value in repr(agent.core.history), "the conversation keeps what was typed"
+
+
+# ── announcing a file ───────────────────────────────────────────────────────────
+
+def test_the_file_announcers_are_on_the_facade(tmp_path):
+    """In a fresh interpreter: the two names resolve, and announce to a listener, without the
+    engine or the web stack."""
+    code = ("import sys, vaf\n"
+            "assert 'announce_file' in vaf.__all__ and 'announce_document' in vaf.__all__\n"
+            "heard = []\n"
+            "vaf.add_event_listener(heard.append)\n"
+            "vaf.announce_file('chat-1', 'a.png')\n"
+            "vaf.announce_document('chat-1', 'a.md')\n"
+            "assert [e.type for e in heard] == ['file_created', 'document_ready'], heard\n"
+            "print(','.join(m for m in ('vaf.core.agent', 'vaf.core.web_interface', 'fastapi')\n"
+            "               if m in sys.modules))\n")
+    env = dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path))
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         env=env, timeout=120, cwd=str(Path(__file__).resolve().parents[2]))
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.strip() == ""
+
+
+def test_announcer_signatures():
+    def shape(fn):
+        return [(p.name, p.default) for p in inspect.signature(fn).parameters.values()]
+
+    empty = inspect.Parameter.empty
+    assert shape(vaf.announce_file) == [
+        ("session_id", empty), ("file_path", empty), ("title", None), ("turn_id", None),
+        ("purpose", None)]
+    assert shape(vaf.announce_document) == [
+        ("session_id", empty), ("file_path", empty), ("title", None), ("open_mode", "editor")]
+
+
+@pytest.fixture
+def heard():
+    events = []
+    vaf.add_event_listener(events.append)
+    yield events
+    vaf.remove_event_listener(events.append)
+
+
+def test_the_two_events_and_their_fields(heard, tmp_path):
+    path = tmp_path / "chart.png"
+    vaf.announce_file("chat-1", path, purpose="check")
+    vaf.announce_file("chat-1", path, title="Chart", turn_id="turn-1")
+    vaf.announce_document("chat-1", tmp_path / "notes.md", open_mode="viewer")
+    mine = [e for e in heard if e.session_id == "chat-1"]
+    assert [e.type for e in mine] == ["file_created", "file_created", "document_ready"]
+    assert list(mine[0].data) == ["filePath", "title", "turnId", "toolId", "purpose"]
+    assert list(mine[1].data) == ["filePath", "title", "turnId", "toolId"]
+    assert list(mine[2].data) == ["filePath", "title", "openMode"]
+    assert mine[0].data["filePath"] == path.resolve().as_posix()
+    assert mine[0].data["title"] == "chart.png" and mine[0].data["purpose"] == "check"
+    assert mine[1].data["title"] == "Chart" and mine[1].turn_id == "turn-1"
+    assert mine[1].data["turnId"] == "turn-1"
+    assert mine[2].data["openMode"] == "viewer"
+
+
+def test_nothing_without_a_session_and_never_raises(heard, tmp_path):
+    for sid, path in ((None, tmp_path / "a.png"), ("", tmp_path / "a.png"), ("chat-2", None)):
+        vaf.announce_file(sid, path)
+        vaf.announce_document(sid, path)
+    assert [e for e in heard if e.type in ("file_created", "document_ready")] == []
+    assert vaf.announce_file("chat-2", object()) is None
+    assert vaf.announce_document("chat-2", object()) is None

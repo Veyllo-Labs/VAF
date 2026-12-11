@@ -26,7 +26,6 @@ from vaf.core.platform import Platform
 from vaf.core.log_helper import append_domain_log
 from vaf.core.outage import OutageMemory
 from vaf import add_event_listener, own_links_as_labels
-from pathlib import Path
 
 import queue
 from datetime import datetime as _dt
@@ -71,22 +70,6 @@ def _current_turn_id() -> Optional[str]:
         return get_current_turn_id()
     except Exception:
         return None
-
-
-def _current_tool_call_id() -> Optional[str]:
-    """The tool call (step of the turn) this emit belongs to, or None. Never raises."""
-    try:
-        from vaf.core.subagent_ipc import get_current_tool_call_id
-        return get_current_tool_call_id()
-    except Exception:
-        return None
-
-
-# Why a created file exists, when it is not a result for the person. One value:
-# "check", a picture a tool took to check its own work (render_check, sandbox_preview);
-# the chat shows it inside its step instead of as an attachment. A closed set, so an
-# unknown value is dropped and its file stays an ordinary attachment, never hidden.
-FILE_PURPOSES = frozenset({"check"})
 
 
 def _post_to_parent(data: dict) -> None:
@@ -1495,115 +1478,49 @@ def notify_inbox_changed(user_scope_id: Optional[str] = None) -> None:
     notify_user_signal(user_scope_id, "inbox_changed")
 
 
-def notify_file_created(session_id: Optional[str], file_path, title: Optional[str] = None,
-                        turn_id: Optional[str] = None, purpose: Optional[str] = None) -> None:
-    """
-    Notify the Web UI that a file was created so it shows a download/open link.
-    Works from main process (WebSocket) and from subprocess (HTTP POST fallback).
-    Safe when there is no Web session (Telegram, automation): returns immediately.
-
-    `turn_id` addresses the message the file belongs to. It defaults to the turn
-    the caller is running in, and is passed explicitly only where the file is
-    announced BEFORE that turn starts (an image attached to the message being
-    sent). Without it the browser had to guess "the newest answer that exists
-    right now" - which, while a tool is running, is still the PREVIOUS answer.
-
-    `toolId` names the step (tool call) that produced the file, from
-    `tool_call_context` or `VAF_TOOL_CALL_ID` in a child. `purpose` says why the file
-    exists when it is not a result for the person; only `FILE_PURPOSES` pass, anything
-    else is dropped so the file stays an attachment.
-    """
-    if not session_id or not file_path:
-        return
-    resolved = Path(file_path).resolve().as_posix()
-    payload = {
-        "type": "file_created",
-        "sessionId": session_id,
-        "filePath": resolved,
-        "title": title or Path(file_path).name,
-        "turnId": turn_id or _current_turn_id(),
-        "toolId": _current_tool_call_id(),
-    }
-    if purpose in FILE_PURPOSES:
-        payload["purpose"] = purpose
-    wi = get_web_interface()
-    if getattr(wi, "_server_loop", None):
-        # In-process path: the /api/workflow/update endpoint (which anchors the
-        # session workspace) is bypassed here, so run the shared setter directly.
-        # Without this, files written by the main agent or the workflow engine
-        # never set session.project_path and the [SESSION WORKSPACE] note never
-        # fired for such chats (live incident).
-        try:
-            from vaf.core.session import record_created_file
-            # The event itself is the entry: the transcript shows the chip as it was sent.
-            record_created_file(session_id, file_path, entry=payload)
-        except Exception:
-            pass
-        wi._push_session_update(session_id, payload)
-    else:
-        try:
-            import requests
-            from vaf.core.config import Config
-            tls_on = Config.get("local_network_tls_enabled", False)
-            port = 8005 if tls_on else 8001
-            # Deliberately not paused by LOCAL_API_DOWN: /api/workflow/update does durable
-            # work (the file chip in the transcript, the session workspace anchor), and a
-            # notice skipped while the pause holds is a chip the person never sees.
-            requests.post(f"http://127.0.0.1:{port}/api/workflow/update", json=payload, timeout=1)
-        except Exception:
-            pass
-
-
-def notify_document_created(session_id: Optional[str], file_path, title: Optional[str] = None, open_mode: str = "editor") -> None:
-    """
-    Notify the Web UI that a document was created so the Document Editor opens with it.
-    Call this from any code path that creates a document (workflow, document_agent, etc.).
-
-    open_mode: "editor" (default) auto-opens the editable Document Editor. "viewer" instead opens the
-    file read-only in the Document Viewer (sidebar) and RAG-indexes it — used for research_agent reports,
-    which are meant to be read/referenced rather than edited.
-    Works from main process (WebSocket) and from subprocess (HTTP POST to /api/workflow/update).
-
-    Safe when there is no Web session (e.g. Telegram or automation): if session_id is missing,
-    we return immediately; the document is already saved and the flow is not disturbed.
-    """
-    if not session_id or not file_path:
-        return
-    resolved = Path(file_path).resolve().as_posix()
-    payload = {
-        "type": "document_ready",
-        "sessionId": session_id,
-        "filePath": resolved,
-        "title": title or Path(file_path).name,
-        "openMode": open_mode,
-    }
-    wi = get_web_interface()
-    if getattr(wi, "_server_loop", None):
-        wi._push_session_update(session_id, payload)
-    else:
-        try:
-            import requests
-            from vaf.core.config import Config
-            tls_on = Config.get("local_network_tls_enabled", False)
-            port = 8005 if tls_on else 8001
-            # Deliberately not paused by LOCAL_API_DOWN: /api/workflow/update does durable
-            # work (the file chip in the transcript, the session workspace anchor), and a
-            # notice skipped while the pause holds is a chip the person never sees.
-            requests.post(f"http://127.0.0.1:{port}/api/workflow/update", json=payload, timeout=1)
-        except Exception:
-            pass
-
-
 # What the browser shows of an agent's work arrives as the agent's events, not as calls from
 # the engine: this listener hears every agent of the process (`vaf.add_event_listener`) and
 # turns the UI events into the frames this manager always sent, with the same arguments, so
-# every frame is byte for byte what it was. The type and field names are the wire's own
+# every frame is byte for byte what it was. That covers the tool cards and the context
+# panels, and the files and documents a tool announces (`vaf.announce_file`,
+# `vaf.announce_document`). The type and field names are the wire's own
 # (vaf/core/agent_events.py), so the mapping adds routing and nothing else. Registered once,
-# at import: exactly the processes that import this module are the ones that delivered tool
-# cards before. A module function rather than a method, so the singleton is looked up per
-# event and a test that replaces `get_web_interface` is honoured.
+# at import: the server imports this module at start, and every CLI lane that runs tools
+# installs it first (vaf/cli/web_listener.py). A module function rather than a method, so
+# the singleton is looked up per event and a test that replaces `get_web_interface` is
+# honoured.
 _AGENT_EVENT_FRAMES = frozenset({"tool_update", "context_status", "context_checkpoint",
-                                 "real_context_payload", "cross_chat_hints"})
+                                 "real_context_payload", "cross_chat_hints",
+                                 "file_created", "document_ready"})
+_FILE_FRAMES = ("file_created", "document_ready")
+
+
+def _deliver_file_frame(web, payload: dict) -> None:
+    """A file or document frame to the chat's browsers. In the server process the frame is
+    pushed here, and a created file is first recorded on its chat (`record_created_file`:
+    the chip in the transcript, the workspace anchor). Any other process (a sub-agent, the
+    terminal) has no browser of its own and posts the frame to the server, whose
+    /api/workflow/update records and delivers it there: one record per file, written by the
+    process that owns the session."""
+    session_id = payload["sessionId"]
+    if getattr(web, "_server_loop", None):
+        if payload["type"] == "file_created":
+            try:
+                from vaf.core.session import record_created_file
+                # The event itself is the entry: the transcript shows the chip as it was sent.
+                record_created_file(session_id, payload["filePath"], entry=payload)
+            except Exception:
+                pass
+        web._push_session_update(session_id, payload)
+        return
+    try:
+        import requests
+        # Deliberately not paused by LOCAL_API_DOWN: /api/workflow/update does durable
+        # work (the file chip in the transcript, the session workspace anchor), and a
+        # notice skipped while the pause holds is a chip the person never sees.
+        requests.post(f"{internal_api_base()}/api/workflow/update", json=payload, timeout=1)
+    except Exception:
+        pass
 
 
 def _deliver_agent_event(event) -> None:
@@ -1626,6 +1543,12 @@ def _deliver_agent_event(event) -> None:
                 web._push_session_update(event.session_id, {"type": event_type, **data})
         elif event_type == "context_checkpoint":
             web._push_session_update(event.session_id, {"type": event_type, **data})
+        elif event_type in _FILE_FRAMES:
+            # A file belongs to one chat, and a frame without its path (the masking withheld
+            # the event) shows nothing: neither is sent anywhere.
+            if event.session_id and data.get("filePath"):
+                _deliver_file_frame(web, {"type": event_type, "sessionId": event.session_id,
+                                          **data})
         elif event.user_scope_id:
             # The prompt X-ray and another chat's text: to the owner's connections only,
             # and nowhere without an account - never a broadcast.

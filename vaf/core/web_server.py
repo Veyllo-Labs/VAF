@@ -2889,7 +2889,7 @@ class WorkflowUpdate(BaseModel):
     error: Optional[str] = None
     # workflow_output_stream
     line: Optional[str] = None
-    # document_ready payload (from notify_document_created)
+    # document_ready payload (vaf.announce_document, posted by the web listener of a subprocess)
     filePath: Optional[str] = None
     title: Optional[str] = None
     openMode: Optional[str] = None  # "viewer" routes research reports to the Document Viewer; else editor
@@ -3017,7 +3017,8 @@ async def receive_workflow_update(update: WorkflowUpdate, _caller: dict = Depend
         append_domain_log("webui", f"[ERROR] broadcast failed in /api/workflow/update: {e}")
     # When a file is created, store its project directory so the agent can edit it later.
     # Shared setter (vaf/core/session.py record_created_file): this endpoint only sees
-    # SUBPROCESS notifications - in-process writes anchor via notify_file_created directly.
+    # SUBPROCESS announcements (vaf.announce_file in a sub-agent or the terminal, posted by
+    # its web listener); a file announced in this process is recorded by the web listener.
     if data.get("type") == "file_created" and data.get("filePath") and data.get("sessionId"):
         try:
             from vaf.core.session import record_created_file
@@ -5168,8 +5169,8 @@ def _grid_save(request: Request, raw: bytes, scope) -> dict:
         result = _save_editor_file(dest, edit.data, None, request, office=False, lossy=False)
         result.update(redirected=True, attachment_copy=True, lost=list(edit.lost))
         try:
-            from vaf.core.web_interface import notify_file_created
-            notify_file_created(session_id, str(dest), title=dest.name)
+            from vaf import announce_file
+            announce_file(session_id, str(dest), title=dest.name)
         except Exception as e:
             log("WebServer", f"the copy's file chip was not sent: {type(e).__name__}")
     else:
@@ -7847,13 +7848,13 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             # image now creates a real file in the chat folder, so it should show up
                             # there just like agent-created files.
                             try:
-                                from vaf.core.web_interface import notify_file_created
+                                from vaf import announce_file
                                 for _ai in attached_images:
                                     if _ai.get("path"):
-                                        notify_file_created(session_id, _ai["path"], title=_ai.get("name"),
-                                                            turn_id=getattr(_task, "turn_id", None))
+                                        announce_file(session_id, _ai["path"], title=_ai.get("name"),
+                                                      turn_id=getattr(_task, "turn_id", None))
                             except Exception as _nfe:
-                                log("WebServer", f"notify_file_created (image upload) failed: {_nfe}")
+                                log("WebServer", f"announce_file (image upload) failed: {_nfe}")
                         try:
                             if is_debug_logging_enabled():
                                 from datetime import datetime as _dt

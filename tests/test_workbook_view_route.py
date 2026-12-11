@@ -385,14 +385,14 @@ def test_the_librarian_reads_an_xlsm_as_a_workbook(tmp_path):
 # ---- the document_editor tool -----------------------------------------------------------
 
 @pytest.mark.parametrize("name, words", [
-    ("book.xlsx", 'Announced "book.xlsx" to this chat to open: if the chat is open in VAF\'s '
-                  'web interface, it opens there in the spreadsheet editor, where the user '
-                  'edits its cells.'),
-    ("macro.XLSM", 'Announced "macro.XLSM" to this chat to open: if the chat is open in VAF\'s '
-                   'web interface, it opens there in the spreadsheet editor, where the user '
-                   'edits its cells.'),
-    ("letter.docx", 'Announced "letter.docx" to this chat to open: if the chat is open in '
-                    'VAF\'s web interface, it opens there in the Document Editor.'),
+    ("book.xlsx", 'Announced "book.xlsx" to this chat. In VAF\'s web interface it opens in '
+                  'the spreadsheet editor, where the user edits its cells; other interfaces '
+                  'show nothing.'),
+    ("macro.XLSM", 'Announced "macro.XLSM" to this chat. In VAF\'s web interface it opens in '
+                   'the spreadsheet editor, where the user edits its cells; other interfaces '
+                   'show nothing.'),
+    ("letter.docx", 'Announced "letter.docx" to this chat. In VAF\'s web interface it opens '
+                    'in the Document Editor; other interfaces show nothing.'),
 ])
 def test_document_editor_tool_names_the_spreadsheet_editor(tmp_path, monkeypatch, name, words):
     from vaf.core import agent_events, subagent_ipc

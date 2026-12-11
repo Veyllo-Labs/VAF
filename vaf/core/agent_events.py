@@ -54,9 +54,11 @@ Files and documents: ``announce_file`` and ``announce_document`` (on the facade 
 ``vaf.announce_file`` / ``vaf.announce_document``) publish ``file_created`` and
 ``document_ready`` for a chat. A tool has no agent at hand, so the event's agent is the
 PRODUCING one: the agent whose tool call the thread is running (``producing``, declared by
-``CoreAgent._execute_tool_and_spawns`` beside the step's ``tool_call_context``). Its
-listeners hear the event and the stamp carries its account, room, run kind and background.
-Outside a tool call, and on a thread started bare (``threading.Thread`` begins with an empty
+the ``_producing_self`` decorator on ``CoreAgent._execute_tool_outcome``, the path of every
+tool call: a chat turn's, ``execute_tool`` and a confirmed card). Its listeners hear the
+event, and the stamp carries the chat, account, room, run kind and background the agent had
+when the call started, read once: a worker abandoned after its deadline that announces later
+still names the call that made it. Outside a tool call, and on a thread started bare (``threading.Thread`` begins with an empty
 context), there is no producer and only the process's listeners hear it; a worker that copies
 the context (``bounded_run``) keeps it. An explicit agent always wins over the producer.
 

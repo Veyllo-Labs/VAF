@@ -20,7 +20,10 @@ MUTATIONS, each turns the named test red:
 - drop the session guard -> test_nothing_without_a_session_or_path;
 - remove the outer ``try`` -> test_it_never_raises;
 - default ``open_mode`` to "viewer" -> test_a_document_is_announced_with_the_wire_fields;
-- remove ``producing(self)`` from ``_execute_tool_and_spawns`` -> test_a_tool_call_announces_to_its_agent;
+- drop ``_producing_self`` from ``_execute_tool_outcome`` -> test_execute_tool_announces_to_its_agent,
+  test_a_tool_call_announces_to_its_agent;
+- read the agent at publish time instead of the producer's snapshot ->
+  test_a_late_worker_keeps_the_stamp_of_its_call;
 - set the producer without resetting it -> test_the_producer_is_reset;
 - keep the producer in a module global -> test_two_threads_two_agents;
 - publish without ``_hidden`` -> test_a_held_credential_is_hidden_in_the_path;

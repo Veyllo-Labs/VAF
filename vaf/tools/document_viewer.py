@@ -263,11 +263,11 @@ An Excel workbook (.xlsx, .xlsm) opens in the spreadsheet editor; to change it y
         if path.suffix.lower() in (".xlsx", ".xlsm"):
             # The web UI routes a workbook to its grid editor, where the person edits cells;
             # the unsaved edits there are not shown to the agent.
-            return (f'Announced "{path.name}" to this chat to open: if the chat is open in '
-                    "VAF's web interface, it opens there in the spreadsheet editor, where the "
-                    "user edits its cells.")
-        return (f'Announced "{path.name}" to this chat to open: if the chat is open in '
-                "VAF's web interface, it opens there in the Document Editor.")
+            return (f'Announced "{path.name}" to this chat. In VAF\'s web interface it opens '
+                    "in the spreadsheet editor, where the user edits its cells; other "
+                    "interfaces show nothing.")
+        return (f'Announced "{path.name}" to this chat. In VAF\'s web interface it opens in '
+                "the Document Editor; other interfaces show nothing.")
 
 
 class ReplaceEditorSelectionTool(BaseTool):

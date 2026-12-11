@@ -111,6 +111,21 @@ def test_a_path_that_is_not_on_disk_anchors_nothing(fake_home, monkeypatch):
     assert mgr.session.project_path == str(ws)
 
 
+def test_an_over_long_name_keeps_its_chip(fake_home, monkeypatch):
+    """A path component over the file system's name limit: asking whether it exists must not
+    raise (Path.exists does, ENAMETOOLONG), or the chip already added is lost with the save.
+    MUTATION: test with Path(file_path).exists() - red."""
+    mgr = _FakeMgr()
+    monkeypatch.setattr(session_mod, "get_manager", lambda: mgr)
+    ws = fake_home / "Documents" / "VAF_Projects" / "u1" / "chat1"
+    ws.mkdir(parents=True)
+    record_created_file("chat1", ws / ("x" * 300) / "a.md", entry={"turnId": "t1"})
+    assert [f["name"] for f in mgr.session.runtime_state["created_files"]] == ["a.md"]
+    assert mgr.session.project_path == ""
+    assert "last_project_path" not in mgr.session.runtime_state
+    assert mgr.saved == 1
+
+
 def test_record_never_raises(monkeypatch):
     monkeypatch.setattr(session_mod, "get_manager",
                         lambda: (_ for _ in ()).throw(RuntimeError("boom")))

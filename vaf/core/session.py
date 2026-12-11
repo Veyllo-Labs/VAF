@@ -2197,6 +2197,7 @@ def record_created_file(session_id: Optional[str], file_path, entry: Optional[di
     try:
         if not session_id or not file_path:
             return
+        import os as _os
         from vaf.core.workspace_guard import is_unsafe_project_dir
         project_dir = str(Path(file_path).parent.resolve())
         mgr = get_manager()
@@ -2216,7 +2217,9 @@ def record_created_file(session_id: Optional[str], file_path, entry: Optional[di
         # leaves ".../VAF_Projects/[redacted]", whose parent is the root of every chat's
         # workspace) and would set the one-time project_path to a folder that is not this
         # chat's.
-        if is_unsafe_project_dir(project_dir) or not Path(file_path).exists():
+        # os.path.exists, not Path.exists: the latter raises for a component over the
+        # name limit (ENAMETOOLONG), which would cost the chip recorded above.
+        if is_unsafe_project_dir(project_dir) or not _os.path.exists(file_path):
             mgr.save(loaded, sync_state=False)
             return
         loaded.runtime_state["last_project_path"] = project_dir

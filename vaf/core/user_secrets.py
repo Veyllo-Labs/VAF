@@ -55,10 +55,13 @@ NAMED BOUNDARIES:
 """
 from __future__ import annotations
 
+import json
 import re
 import threading
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
+
+from vaf.core.text_match import compile_de
 
 ENV_PREFIX = "VAF_SECRET_"
 _NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,62}$")
@@ -84,17 +87,24 @@ _VALUE_WORDS = CREDENTIAL_WORDS + ("pass", "passwd", "pw", "pwd", "token", "secr
 _WORD_RE = re.compile(r"(?<![^\W_])(?:" + "|".join(
     re.escape(w).replace(r"\ ", r"\s{1,3}") for w in sorted(_VALUE_WORDS, key=len, reverse=True))
     + r")(?![^\W_])", re.IGNORECASE)
-_VERB = r"(?:ist|is|lautet|wäre|waere|would\s{1,3}be)"
+# The verbs that join a word and its value. Written in proper German only: compile_de (see
+# vaf/core/text_match.py) also accepts "waere" and "heisst".
+_VERB = r"(?:ist|is|lautet|wäre|heißt|would\s{1,3}be)"
 _VALUE_RUN = r"""(?:"(?P<dq>[^"\n]{4,200})"|'(?P<sq>[^'\n]{4,200})'|(?P<run>[^\s"']{4,200}))"""
 # The word, at most four short filler words that are no connector themselves, a connector,
-# the value: "Passwort für den Server lautet: X", "pw: X", "token=X".
-_WITH_CONNECTOR_RE = re.compile(
-    r"(?:\s{1,8}(?!" + _VERB + r"(?![^\W_]))[^\s:=]{1,20}){0,4}"
-    r"(?:\s{0,8}(?P<sign>[:=])|\s{1,8}" + _VERB + r"(?:\s{0,3}(?P<vsign>:))?)"
+# the value: "Passwort für den Server lautet: X", "pw: X", "token=X", "pw - X", "pw -> X".
+# ":" (also the fullwidth one) and "=" sign the value; a dash or a verb only joins it.
+_WITH_CONNECTOR_RE = compile_de(
+    r"(?:\s{1,8}(?!" + _VERB + r"(?![^\W_]))(?!(?:->|–|-)\s)[^\s:=：]{1,20}){0,4}"
+    r"(?:\s{0,8}(?P<sign>[:=：])|\s{1,8}(?:->|–|-)|\s{1,8}" + _VERB
+    + r"(?:\s{0,3}(?P<vsign>[:：]))?)"
     r"\s{0,8}" + _VALUE_RUN, re.IGNORECASE)
-# The word and the value with nothing between: "password Xk9mm2pQ".
+# The word and the value with nothing between: "password Xk9mm2pQ", "pw (Xk9mm2pQ)".
 _BARE_RE = re.compile(r"\s{1,8}" + _VALUE_RUN)
 _TRAILING = ".,;:!?)"
+# Quotes and markup a value is written inside: `X`, **X**, „X“, «X», (X). Taken off both
+# ends before the value is judged, together with a sentence's trailing punctuation.
+_ENCLOSING = "`*„“”«»‚‘’()\"'_[]"
 
 
 def mentions_credential(text) -> bool:
@@ -113,6 +123,16 @@ def _classes(value: str) -> int:
                 any(c.isdigit() for c in value), any(not c.isalnum() for c in value)))
 
 
+def _core(value: str) -> str:
+    """The value without a sentence's trailing punctuation and without enclosing quotes or
+    markup, both taken off until nothing changes."""
+    while True:
+        cut = value.rstrip(_TRAILING).strip(_ENCLOSING)
+        if cut == value:
+            return cut
+        value = cut
+
+
 def _phrase_values(text: str) -> List[str]:
     out: List[str] = []
     for word in _WORD_RE.finditer(text):
@@ -122,7 +142,7 @@ def _phrase_values(text: str) -> List[str]:
                 continue
             quoted = m.group("dq") or m.group("sq")
             value = quoted or m.group("run")
-            cut = value if quoted else value.rstrip(_TRAILING)
+            cut = value if quoted else _core(value)
             signed = connected and bool(m.group("sign") or m.group("vsign"))
             if not (quoted or signed or _classes(cut) >= 2 or (connected and len(cut) >= 12)):
                 continue
@@ -133,6 +153,18 @@ def _phrase_values(text: str) -> List[str]:
     return out
 
 
+def _decoded(value: str) -> Optional[str]:
+    """What a JSON string body stands for (`a\\"b` is `a"b`), or None when it has no escape
+    or is no valid body."""
+    if "\\" not in value:
+        return None
+    try:
+        decoded = json.loads('"' + value + '"')
+    except ValueError:
+        return None
+    return decoded if isinstance(decoded, str) and decoded != value else None
+
+
 def typed_values(text) -> List[str]:
     """The credential values a person's message hands over, so they can be hidden from what
     observers are shown before the agent stores them (vaf/core/forget_secrets.py `hold_typed`).
@@ -140,27 +172,33 @@ def typed_values(text) -> List[str]:
     Two readings: the credential syntax the approval dialog hides (`arg_preview.secret_values`:
     `key=value`, Bearer, URL userinfo, `-u user:pass`, `sk-`/`ghp_` shapes, ...) and a phrase
     rule for how people write it: a value word (`CREDENTIAL_WORDS`, pass, passwd, pw, pwd,
-    token, secret), at most four short filler words, a connector (`:`, `=`, ist, is, lautet,
-    wäre, would be), the value; or the word and the value with nothing between. A value counts
-    when it is quoted, follows `:` or `=`, mixes two character classes, or (after a connector)
-    is at least 12 characters long, judged without trailing punctuation; one that ends in it is
+    token, secret), at most four short filler words, a connector (`:`, `=`, a dash, `->`, ist,
+    is, lautet, wäre, heißt, would be), the value; or the word and the value with nothing
+    between. A value counts when it is quoted, follows `:` or `=`, mixes two character classes,
+    or (after a connector) is at least 12 characters long, judged without trailing punctuation
+    and without enclosing quotes or markup (`X`, „X“, **X**, (X)); one that carries them is
     returned with and without, because a model repeating it drops a sentence's full stop and a
-    password may end in "!". "my token is expired" and "das passwort ist falsch" find nothing.
+    password may end in "!". "my token is expired" and "das passwort ist falsch" find nothing,
+    and neither does a short value of one kind of character after a verb ("Passwort ist
+    letmein", "mein passwort ist 1234"): the price of not holding every word after "ist".
 
-    Every value is a substring of `text`, at least MIN_SCRUB_LENGTH long; in order, without
-    repeats, at most MAX_TYPED_VALUES. Never raises."""
+    Every value is a substring of `text` at least MIN_SCRUB_LENGTH long, or the text a JSON
+    string body among them stands for; in order, without repeats, at most MAX_TYPED_VALUES.
+    Never raises."""
     if not isinstance(text, str) or not text:
         return []
     try:
         from vaf.core.arg_preview import secret_values
         out: List[str] = []
         for value in secret_values(text):
-            # A quoted value is also held without its quotes: a reply repeats it bare.
+            # A quoted value is also held without its quotes, and a value written inside JSON
+            # (`"password": "a\\"b"`) also as the text it stands for: a reply repeats it so.
             inner = value.replace('\\"', '"')
             inner = inner[1:-1] if len(inner) > 2 and inner[0] == inner[-1] and inner[0] in "\"'" \
                 else None
-            for form in (value, inner):
-                if form and form in text and len(form) >= MIN_SCRUB_LENGTH and form not in out:
+            for form in (value, inner, _decoded(value)):
+                if form and len(form) >= MIN_SCRUB_LENGTH and form not in out \
+                        and (form in text or form == _decoded(value)):
                     out.append(form)
         for value in _phrase_values(text):
             if value not in out:

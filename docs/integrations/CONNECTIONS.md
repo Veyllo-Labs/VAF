@@ -78,12 +78,16 @@ provider received that turn, and WhatsApp and Discord keep the message on the pl
 Settings route never passes through the model at all.
 
 Until it is stored, a value typed after a credential word ("Passwort ist ...", "password: ...")
-or in a known token shape is never shown to an observer: your other tabs, the context panel,
-the prompt view, your other chats and an application's event listeners get `[redacted]` in its
-place, and so does the agent's live reply. The chat itself and the model keep what you wrote,
-so a reload shows your message as typed until the agent stores the value. A value typed with
-no credential word and no known shape ("FTP: bob / Zz8#qqLm2") is recognised only once the
-agent stores it. Rules and boundaries:
+or in a known token shape is not shown to an observer: your other tabs, the context panel, the
+prompt view, your other chats and an application's event listeners get `[redacted]` in its
+place, and so does the agent's reply while it is written and when it is complete. The chat
+itself and the model keep what you wrote, so a reload shows your message and the agent's reply
+as written until the agent stores the value. The masking lives in the running VAF: after a
+restart, a value that was never stored is shown again until you type it again or the agent
+stores it. Some values are recognised only once the agent stores them: one typed with no
+credential word and no known shape ("FTP: bob / Zz8#qqLm2"), a short value of one kind of
+character after "is"/"ist" ("Passwort ist letmein", "Passwort ist 12345678"), and one written
+before the word or far from it ("Zz8#qqLm2 ist mein Passwort"). Rules and boundaries:
 `vaf/core/user_secrets.py`, `vaf/core/forget_secrets.py`; isolation:
 [USER_ISOLATION.md](../security/USER_ISOLATION.md).
 

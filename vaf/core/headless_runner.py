@@ -693,6 +693,9 @@ class _ChatTurnStream:
         self.parts: list = []
         self.segments: dict = {1: []}
         self.current = 1
+        # How much of each round's text the browser was sent: a held-back tail (below) never
+        # cuts into it, so nothing shown is taken back.
+        self._sent: dict = {}
 
     def __call__(self, text):
         # Cooperative stop: abort an already-running chat_step turn as soon as the next
@@ -706,6 +709,7 @@ class _ChatTurnStream:
     def clear(self, keep: str = ""):
         self.parts[:] = [keep] if keep else []
         self.segments[self.current] = []
+        self._sent[self.current] = 0
 
     def on_event(self, evt) -> None:
         if not isinstance(evt, dict) or evt.get("type") != "round_start":
@@ -764,8 +768,19 @@ class _ChatTurnStream:
         now = self._clock()
         if throttled and now - self._last_emit < self._throttle:
             return
+        if throttled:
+            # A text still growing may end in the first characters of one of the chat's
+            # credentials, which the browser would show until the rest arrives and the whole
+            # value is hidden: those characters wait for the next chunk. The unthrottled
+            # emits (a round's close, the turn's end) send everything.
+            from vaf.core.forget_secrets import open_tail
+            keep = max(len(text) - open_tail(text, self.session_id), self._sent.get(number, 0))
+            text = text[:keep]
+            if not text.strip():
+                return
         if self._send(text, number, None):
             self._last_emit = now
+            self._sent[number] = max(self._sent.get(number, 0), len(text))
 
     def _send(self, text, number, answer) -> bool:
         try:
@@ -3277,7 +3292,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                             update_last_interaction(
                                 user_scope_id=meta.get("user_scope_id"),
                                 source=getattr(task, "source", "web"),
-                                preview=(task.input_text or "")[:80],
+                                preview=task.input_text or "",
                                 voice=bool(meta.get("voice_lang")),
                                 session_id=getattr(task, "session_id", None),
                             )

@@ -49,8 +49,12 @@ HIDDEN_CHARS = frozenset({
 _VALUE = r"""(?!\[redacted\])(?!\$)(?:\\"(?:[^"\\]|\\[^"])*\\"|'[^']*'|[^\s"'\\&;]+)"""
 
 # Names that carry a secret, in an assignment (DB_PASSWORD=..., ?token=...) or as a JSON
-# key ("password": "..."). "pass" also catches FTP_PASS and passwd.
-_SECRET_NAME = r"[A-Za-z0-9_]*?(?:pass|secret|token|api_?key|access_?key|private_?key)[A-Za-z0-9_]*"
+# key ("password": "..."). "pass" also catches FTP_PASS and passwd. Both runs are bounded:
+# unbounded, a long word of repeated "pass" or "secret" was quadratic (measured 13 s for
+# 64,000 repetitions), and this table also reads what a person types
+# (user_secrets.typed_values), which no field limit shortens first.
+_SECRET_NAME = (r"[A-Za-z0-9_]{0,64}?(?:pass|secret|token|api_?key|access_?key|private_?key)"
+                r"[A-Za-z0-9_]{0,64}")
 
 # Shared with the access-log filter (vaf/core/log_helper.py), which masks the same
 # assignments in request lines: group 1 is kept, the value after it is the secret.
@@ -80,8 +84,9 @@ _SECRET_PATTERNS = (
     (re.compile(r"((?:^|[\s\"'])-u\s+(?:\\\"|')?[^\s:\"'\\,]+,)(?!\[redacted\])(?!\$)[^\s\"'\\]+"),
      r"\1"),
     (re.compile(r"(\bsshpass\s+-p\s*)" + _VALUE), r"\1"),
-    # mysql -psecret: the password is glued to the flag (a bare -p prompts instead).
-    (re.compile(r"(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n\"]*?\s-p)(?!\[redacted\])"
+    # mysql -psecret: the password is glued to the flag (a bare -p prompts instead). The
+    # stretch up to the flag is bounded for the same reason as _SECRET_NAME.
+    (re.compile(r"(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n\"]{0,256}?\s-p)(?!\[redacted\])"
                 r"(?!\$)(?=[^\s-])[^\s\"'\\]+"), r"\1"),
     (re.compile(r"\b(sk-|rk-|pk_live_|ghp_|gho_|ghu_|ghs_|ghr_|xox[baprs]-)"
                 r"[A-Za-z0-9_\-]{8,}"), r"\1"),

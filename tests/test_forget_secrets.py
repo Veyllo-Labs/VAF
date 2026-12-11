@@ -289,11 +289,17 @@ def test_the_web_stream_hides_the_chat_s_values(monkeypatch):
     fs.remember(SESSION, {"VAF_SECRET_DB_PASS": "Stored#Value77"})
     fs.hold_typed("red654321", "pw: Other#Chat99")
     text = f"<think>Das Passwort ist {VALUE}, DB Stored#Value77, other Other#Chat99</think> ok"
+    # The three frames that carry a reply to the chat's tabs: the stream, a standalone
+    # message, and the closing frame Auto-TTS speaks.
     wi.emit_agent_message(role="assistant", content=text, session_id=SESSION)
-    content = pushed[-1][1]["content"]
-    assert VALUE not in content and "[redacted]" in content
-    assert "Stored#Value77" not in content and "[VAF_SECRET_DB_PASS]" in content
-    assert "Other#Chat99" in content, "another chat's value is not this chat's to hide"
+    wi.emit_agent_message_append(text, session_id=SESSION)
+    wi.emit_message_complete(text, session_id=SESSION)
+    frames = {payload["type"]: payload["content"] for _, payload in pushed}
+    assert sorted(frames) == ["agent_message_append", "agent_message_update", "message_complete"]
+    for kind, content in frames.items():
+        assert VALUE not in content and "[redacted]" in content, kind
+        assert "Stored#Value77" not in content and "[VAF_SECRET_DB_PASS]" in content, kind
+        assert "Other#Chat99" in content, "another chat's value is not this chat's to hide"
 
 
 class _LoginTool:
@@ -457,6 +463,22 @@ def test_the_last_interaction_preview_forgets_it():
                             preview="Mein Kennwort lautet Blumen#Wiese7", session_id="red654321")
     stored = json.dumps(get_last_interaction(None), default=str)
     assert "Blumen#Wiese7" not in stored and "[redacted]" in stored
+
+
+def test_the_preview_written_when_the_message_arrives_never_carries_it():
+    """The web chat records the preview when the message arrives, before the turn starts and
+    before anything held the value; the person's other chats show it from then on. A value
+    standing across the 80-character cut is hidden whole, not shown in part."""
+    from vaf.core.last_interaction import get_last_interaction, update_last_interaction
+    assert fs.held_values(SESSION) == [], "nothing held yet: no turn ran"
+    update_last_interaction(user_scope_id=None, source="web", preview=REQUEST, session_id=SESSION)
+    stored = json.dumps(get_last_interaction(None), default=str)
+    assert VALUE not in stored and "[redacted]" in stored
+    long_one = "x" * 60 + f" Passwort ist {VALUE} danke"     # the cut falls inside the value
+    update_last_interaction(user_scope_id=None, source="web", preview=long_one,
+                            session_id="red654321")
+    preview = get_last_interaction(None)["preview"]
+    assert "hunter" not in preview and len(preview) <= 81, preview
 
 
 def test_the_debug_logs_of_the_day_forget_it(monkeypatch, tmp_path):

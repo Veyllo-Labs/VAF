@@ -533,3 +533,18 @@ def test_a_room_older_than_the_cutoff_is_not_scanned(store, manager, rooms, monk
     now = _t.time()
     monkeypatch.setattr(_t, "time", lambda: now + 45 * 86400)
     assert _hints(manager, "Wo liegt das Lastenheft?", max_age_days=30) == []
+
+
+def test_an_excerpt_is_masked_with_its_own_chats_credentials(store, manager, monkeypatch):
+    """The hint shows chat B's words in chat A: a value B holds (typed, never stored) or forgot
+    is hidden from it, before the excerpt is cut."""
+    import vaf.core.forget_secrets as fs
+    monkeypatch.setattr(fs, "_held_by_session", {})
+    monkeypatch.setattr(fs, "_by_session", {})
+    _write_session(store, "chat_b", name="Server", messages=[
+        ("user", "Die Abrechnung liegt auf dem Server, Passwort ist Qx7#tiger-Long99 für den Login"),
+    ])
+    fs.hold_typed("chat_b", "Passwort ist Qx7#tiger-Long99")
+    hints = _hints(manager, "Wo liegt die Abrechnung auf dem Server?", current_session_id="chat_a")
+    assert [h.session_id for h in hints] == ["chat_b"]
+    assert "Qx7#tiger" not in hints[0].text and "[redacted]" in hints[0].text, hints[0].text

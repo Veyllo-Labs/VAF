@@ -946,8 +946,9 @@ person wrote in the Veyllo App room, a reply, a message) stays on the device, be
 message that takes a delivered line back; the stored copies on VAF are scrubbed as above.
 Before it is stored, a value typed in a credential phrase is held for THAT chat's observers
 only (`forget_secrets.hold_typed`, keyed by the session): every event of the agent's port, the
-chat's live reply and the last-interaction preview shown in the person's other chats carry
-`[redacted]` in its place, while the chat itself keeps the text. The `rag_results` frame,
+chat's reply frames, the last-interaction preview shown in the person's other chats (written
+when the message arrives, so it holds the message itself) and a cross-chat excerpt of that chat
+shown in another one carry `[redacted]` in its place, while the chat itself keeps the text. The `rag_results` frame,
 which reaches every connection of the account, no longer carries the message it searched for.
 Guarded by `tests/test_user_secrets.py`, `tests/test_forget_secrets.py` and
 `tests/test_typed_credentials.py`.

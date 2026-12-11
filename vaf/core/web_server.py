@@ -7789,7 +7789,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             update_last_interaction(
                                 user_scope_id=user_scope_id,
                                 source="web",
-                                preview=(content or "")[:80],
+                                preview=content or "",
                                 session_id=str(session_id),
                             )
                         except Exception:

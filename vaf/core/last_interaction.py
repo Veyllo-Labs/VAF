@@ -56,7 +56,8 @@ def update_last_interaction(
     Args:
         user_scope_id: User scope (UUID or None for single-user).
         source: Channel: "web", "telegram", or "cli".
-        preview: Short preview of the user message (will be sanitized and truncated to PREVIEW_MAX_CHARS).
+        preview: The user message, whole: credentials are hidden in it first, then it is
+            sanitized and truncated to PREVIEW_MAX_CHARS.
         voice: True if the message was a voice message (e.g. Telegram Sprachnachricht).
         session_id: The chat the interaction happened in. The prompt names the preview as an
             earlier conversation only when it was a DIFFERENT chat: the record is per person,
@@ -66,8 +67,12 @@ def update_last_interaction(
     try:
         # A credential the person handed over in this chat is not kept as the preview either:
         # one the agent stored as its name, one typed in a credential phrase as [redacted]. The
-        # preview is shown in the person's OTHER chats' prompts (forget_secrets.hide).
-        from vaf.core.forget_secrets import hide
+        # preview is shown in the person's OTHER chats' prompts and their context gauge, and
+        # the web chat writes it when the message arrives, before the turn starts: so the
+        # message is held here (forget_secrets.hold_typed) and hidden WHOLE, and only then cut,
+        # which also keeps a value standing across the cut from being shown in part.
+        from vaf.core.forget_secrets import hide, hold_typed
+        hold_typed(session_id, preview)
         preview = hide(preview, session_id)
         path = _store_path()
         path.parent.mkdir(parents=True, exist_ok=True)

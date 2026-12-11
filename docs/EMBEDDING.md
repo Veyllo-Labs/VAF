@@ -2949,8 +2949,14 @@ is found when the turn starts, before its first event, and shows as `[redacted]`
 the agent stored (`store_credential`) shows as its name, `[VAF_SECRET_FTP_PASS]`. An
 agent without a session keeps those values on itself, so `vaf.Agent` gets the same. The
 chat and the model keep what the person wrote; only the copies observers get are masked.
-A value typed with no credential word and no known shape ("FTP: bob / Zz8#qqLm2") is
-recognised only when the agent stores it, and the events published before that carry it.
+A held value of letters only is replaced as a whole word, and never in a dict key or in
+an event's `type`, `role` or `subType`, so a word mistaken for a credential cannot change an
+event's shape. Three kinds of value are recognised only when the agent stores them, and the
+events published before that carry them: a value typed with no credential word and no known
+shape ("FTP: bob / Zz8#qqLm2"); a short value of one kind of character after a verb
+("password is letmein", "Passwort ist 12345678"); and a value written in another order than
+"word, up to four words, connector, value" (before the word, past a sentence break, or as a
+second value after the first).
 A typed value is held in this process's memory only: after a restart, or in another
 process such as a sub-agent's, a value that was never stored is in the loaded chat and in
 the events that carry it until the person types it again or the agent stores it.

@@ -48,6 +48,17 @@ def _shown(content: Any) -> Any:
     return own_links_as_labels(content) if isinstance(content, str) else content
 
 
+def _chat_text(content: Any, session_id: Optional[str], role: str = "assistant") -> Any:
+    """A chat message's text as every tab of the chat (and a room's watchers) gets it: the
+    chat's credentials hidden (`forget_secrets.hide`: a value the agent stored as its name,
+    a value the person typed in a credential phrase as `[redacted]`), and an assistant's text
+    `_shown`. The one reading of the three frames that carry a reply: `agent_message_update`,
+    `agent_message_append` and `message_complete` (which Auto-TTS speaks)."""
+    from vaf.core.forget_secrets import hide
+    content = hide(content, session_id)
+    return _shown(content) if role == "assistant" else content
+
+
 def _current_turn_id() -> Optional[str]:
     """The turn this emit belongs to, or None. Never raises, never hard-imports.
 
@@ -626,12 +637,10 @@ class WebInterfaceManager:
         agent stored as its name, a value the person typed in a credential phrase as
         `[redacted]`. Both are known before the turn's first token, so nothing already shown
         changes; a value stored mid-turn is replaced in place, as the end-of-turn reload does."""
-        from vaf.core.forget_secrets import hide
-        content = hide(content, session_id)
         payload = {
             "type": "agent_message_update",
             "role": role,
-            "content": _shown(content) if role == "assistant" else content,
+            "content": _chat_text(content, session_id, role),
             "turnId": _current_turn_id(),
         }
         if round is not None:
@@ -662,7 +671,7 @@ class WebInterfaceManager:
         payload = {
             "type": "agent_message_append",
             "role": role,
-            "content": _shown(content) if role == "assistant" else content,
+            "content": _chat_text(content, session_id, role),
             "turnId": _current_turn_id(),
         }
         if kind:
@@ -681,10 +690,11 @@ class WebInterfaceManager:
 
     def emit_message_complete(self, content: str, session_id: str = None):
         """Emit when a message is fully complete (for Auto-TTS trigger). The content is
-        shown with VAF's own file link as its path (`_shown`)."""
+        shown with VAF's own file link as its path and the chat's credentials hidden
+        (`_chat_text`)."""
         self._push_session_update(session_id, {
             "type": "message_complete",
-            "content": _shown(content),
+            "content": _chat_text(content, session_id),
             "turnId": _current_turn_id(),
         })
 

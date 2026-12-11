@@ -516,14 +516,19 @@ def find_hints(
         # removes chats that answer only a little of what was asked.
         if score < min_score:
             continue
+        source_id = str(data.get("id") or "")
+        # The excerpt is shown in ANOTHER chat (the hints panel, the prompt), so it is masked
+        # with its own chat's credentials before it is cut: a value that chat holds or forgot
+        # is no word of this one's, and a cut excerpt would no longer match it whole.
+        from vaf.core.forget_secrets import hide
         hint = CrossChatHint(
-            session_id=str(data.get("id") or ""),
+            session_id=source_id,
             session_name=(str(data.get("name") or "") if data.get("kind") == "room"
                           else _display_name(data)),
             updated_at=str(data.get("updated_at") or ""),
             score=round(score, 4),
             terms=tuple(sorted(hits)),
-            text=_excerpt(best[1], sorted(hits)),
+            text=_excerpt(hide(best[1], source_id), sorted(hits)),
             kind=str(data.get("kind") or "chat"),
         )
         if hint.text:

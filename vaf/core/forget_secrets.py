@@ -37,8 +37,12 @@ The sinks, in the order a value reaches them:
   the turn is stored: their text is scrubbed with the chat's forgotten values whenever the room
   is built, and a forget rebuilds the room's cached projection (the values are part of its key);
 - the observers (`hide`): every event of the agent's port (vaf/core/agent_events.py), to the
-  sink and every listener, the web chat's live reply (`agent_message_update`) and the
-  last-interaction preview shown in the person's other chats.
+  sink and every listener; the three web frames that carry a reply to the chat's tabs and a
+  room's watchers (`agent_message_update`, whose growing text also holds back the first
+  characters of a value until the rest arrives, `open_tail`; `agent_message_append`; and
+  `message_complete`, which Auto-TTS speaks); the last-interaction preview shown in the
+  person's other chats, hidden whole before it is cut and written when the message arrives;
+  and a cross-chat excerpt, masked with its own chat's values before it is shown in another.
 
 The observers also get what the person TYPED before any tool declared it secret. The value is
 in the turn's prompt from its start (the stored intent) and the context gauge publishes that
@@ -48,7 +52,11 @@ door (`Agent._forget_at_turn_boundary`) reads the person's message (`user_secret
 and HOLDS what it finds for the chat's observers (`hold_typed`). Held values are never written
 to the registry the saves read: the chat, its saved file and the model keep the text as typed,
 and a word mistaken for a credential costs a masked word in an observer's copy, never the
-conversation. A held value shows as `[redacted]`, a forgotten one as its `[NAME]`.
+conversation. A held value shows as `[redacted]`, a forgotten one as its `[NAME]`. A held
+value of letters only is replaced as a whole word, never inside another word, never in a dict
+key and never in a structural field (`type`, `role`, `subType`), so a word mistaken for a
+credential ("Passwort: bitte neu setzen") cannot break an event's shape. A chat holds at most
+MAX_HELD_PER_CHAT values; a new one pushes out the oldest.
 
 NAMED BOUNDARIES - where the value stays, stated so nobody promises more:
 - the model provider received the turn;
@@ -60,14 +68,22 @@ NAMED BOUNDARIES - where the value stays, stated so nobody promises more:
   text), and a terminal's scrollback; the debug logs of the day and the day before ARE scrubbed
   (`scrub_recent_logs`);
 - context archives written by another agent process, which record no chat to find them by;
-- a value typed with no credential word and no known token shape ("FTP: bob / Zz8#qqLm2") is
-  not held: it is recognised only when the agent stores it, and the events before that carry it;
+- what the detector does not read is not held: a value typed with no credential word and no
+  known token shape ("FTP: bob / Zz8#qqLm2"), and a short value of one kind of character after a
+  verb ("Passwort ist letmein", "mein passwort ist 1234"), which the phrase rule leaves alone so
+  that "das passwort ist falsch" holds nothing; and a value written in another order than the
+  phrase rule reads: before the word ("X ist mein Passwort"), more than four words after it, past
+  a sentence break ("pw? Es ist X"), as a second value ("Zugangsdaten: admin / X") or with an
+  invisible character inside. Such a value is recognised only when the agent stores it, and the
+  events before that carry it;
 - held values live in this process for its lifetime: after a restart, or in a sub-agent's
   process, a value that was never stored is shown to the chat's observers again;
-- the last-interaction preview is cut at 80 characters, so a value cut there is no longer
-  recognised (as for a forgotten value);
 - `on_token` / the stream callback of an embedder is the model's text as generated and is not
-  masked: a value cut across two deltas cannot be hidden without holding text back.
+  masked: a value cut across two deltas cannot be hidden without holding text back;
+- the Veyllo App's reply stream (`app_link.bridge.stream_round`, `finish_reply`) sends the
+  reply's text to the account's own devices as it is written, with only the first characters
+  of a value held back as in the web stream: it is sent as increments of the raw text, and a
+  value replaced in the middle would no longer continue what was already sent.
 
 A value shorter than user_secrets.MIN_SCRUB_LENGTH is not replaced: replacing every "abc" in a
 chat would wreck the chat and protect nothing.
@@ -76,6 +92,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -91,19 +108,30 @@ _by_session: Dict[str, Dict[str, str]] = {}
 _held_by_session: Dict[str, List[str]] = {}
 _listeners: List[Callable[..., None]] = []
 
-#: The most typed values one chat holds for its observers; further ones are not added.
+#: The most typed values one chat holds for its observers. A new value pushes out the oldest,
+#: so a pasted configuration with many `key=value` lines never keeps a later password from
+#: being held; a value typed again counts as new.
 MAX_HELD_PER_CHAT = 64
+
+# Fields whose value is a fixed vocabulary, never text a person wrote: a held word must not
+# change an event's type or a message's role ("Passwort: user" would otherwise turn every
+# "role": "user" of the chat into "[redacted]").
+_STRUCTURAL_KEYS = frozenset({"type", "role", "subType"})
 
 
 # ── the replacement ─────────────────────────────────────────────────────────────
 
 def forms(value: str) -> List[str]:
     """The value as it appears in text, and as it appears inside one and two levels of JSON
-    (a tool call's arguments are a JSON string, stored inside the chat's JSON)."""
+    (a tool call's arguments are a JSON string, stored inside the chat's JSON), each level
+    also as `json.dumps` writes it by default, with every non-ASCII character escaped
+    (`M\\u00fcller`)."""
     once = json.dumps(value, ensure_ascii=False)[1:-1]
     twice = json.dumps(once, ensure_ascii=False)[1:-1]
+    once_ascii = json.dumps(value)[1:-1]
+    twice_ascii = json.dumps(once_ascii)[1:-1]
     out: List[str] = []
-    for form in (value, once, twice):
+    for form in (value, once, twice, once_ascii, twice_ascii):
         if form not in out:
             out.append(form)
     return out
@@ -244,11 +272,12 @@ def hold_typed(session_id: Optional[str], text: Any, *, agent: Any = None) -> in
                 return 0
             new = 0
             for value in values:
-                if len(held) >= MAX_HELD_PER_CHAT:
-                    break
-                if value not in held:
-                    held.append(value)
+                if value in held:
+                    held.remove(value)
+                else:
                     new += 1
+                held.append(value)
+            del held[:-MAX_HELD_PER_CHAT]
             return new
     except Exception as e:
         logger.warning("typed credentials not held: %s", e)
@@ -266,41 +295,73 @@ def held_values(session_id: Optional[str], *, agent: Any = None) -> List[str]:
     return []
 
 
-def _hide_held(obj: Any, held: List[str]) -> Any:
+def _masker(env: Dict[str, str], held: List[str]) -> Callable[..., str]:
+    """The text replacement `hide` applies: every form of a forgotten value as its `[NAME]`
+    (longest first, as the saves do), then every form of a held one as `[redacted]`. A held
+    value of letters only is replaced as a whole word: "Passwort: bitte neu setzen" holds
+    "bitte", and "bitteschön" must stay a word. A dict key (`for_key`) gets the forgotten
+    values and the held values that are not plain words, so a key stays a key."""
     from vaf.core.arg_preview import REDACTED
-    patterns = sorted({form for value in held for form in forms(value)}, key=len, reverse=True)
+    named = sorted(((f"[{name}]", form) for name, value in env.items() for form in forms(value)),
+                   key=lambda pair: -len(pair[1]))
+    plain, words = set(), set()
+    for value in held:
+        (words if value.isalpha() else plain).update(forms(value))
+    plain_forms = sorted(plain, key=len, reverse=True)
+    word_re = (re.compile(r"(?<!\w)(?:" + "|".join(
+        re.escape(w) for w in sorted(words, key=len, reverse=True)) + r")(?!\w)")
+        if words else None)
 
-    def _text(text: str) -> str:
-        for form in patterns:
+    def _text(text: str, for_key: bool = False) -> str:
+        for placeholder, form in named:
+            if form in text:
+                text = text.replace(form, placeholder)
+        for form in plain_forms:
             if form in text:
                 text = text.replace(form, REDACTED)
+        if word_re is not None and not for_key:
+            text = word_re.sub(REDACTED, text)
         return text
 
-    def _walk(value: Any) -> Any:
-        if isinstance(value, str):
-            return _text(value)
-        if isinstance(value, dict):
-            return {k: _walk(v) for k, v in value.items()}
-        if isinstance(value, (list, tuple)):
-            return type(value)(_walk(v) for v in value)
-        return value
+    return _text
 
-    return _walk(obj)
+
+def _hidden_copy(value: Any, text: Callable[..., str], key: Any = None) -> Any:
+    if isinstance(value, str):
+        return value if key in _STRUCTURAL_KEYS else text(value)
+    if isinstance(value, dict):
+        renamed = [(k, text(k, for_key=True) if isinstance(k, str) else k, v)
+                   for k, v in value.items()]
+        taken: Dict[Any, int] = {}
+        for _k, new_key, _v in renamed:
+            taken[new_key] = taken.get(new_key, 0) + 1
+        out = {}
+        for k, new_key, v in renamed:
+            # A key that would land on another one is withheld with its field: merging the
+            # two would lose a value, and keeping it would show the credential.
+            if new_key != k and taken[new_key] > 1:
+                continue
+            out[new_key] = _hidden_copy(v, text, k)
+        return out
+    if isinstance(value, (list, tuple)):
+        return type(value)(_hidden_copy(v, text) for v in value)
+    return value
 
 
 def hide(obj: Any, session_id: Optional[str], *, agent: Any = None) -> Any:
     """The copy of `obj` an observer of this chat may be given: every value the chat forgot
     as its `[NAME]`, then every value it holds (`hold_typed`) as `[redacted]`, in every JSON
-    form (`forms`), inside strings, dicts, lists and tuples. `obj` itself, not a copy, when the
-    chat has neither. Fails closed: on an error a string comes back as `[redacted]` and a
-    container empty, never the input unmasked."""
+    form (`forms`), inside strings, dict keys, dicts, lists and tuples. A held value of letters
+    only is replaced as a whole word, and the value of a structural field (`type`, `role`,
+    `subType`) is left as it is. `obj` itself, not a copy, when the chat has neither. Fails
+    closed: on an error a string comes back as `[redacted]` and a container empty, never the
+    input unmasked."""
     try:
         env = usable(session_env(session_id))
         held = held_values(session_id, agent=agent)
         if not env and not held:
             return obj
-        out = scrub_obj(obj, env) if env else obj
-        return _hide_held(out, held) if held else out
+        return _hidden_copy(obj, _masker(env, held))
     except Exception as e:
         logger.warning("observer copy not masked, withheld: %s", e)
         if isinstance(obj, str):
@@ -308,6 +369,34 @@ def hide(obj: Any, session_id: Optional[str], *, agent: Any = None) -> Any:
         if isinstance(obj, (dict, list, tuple)):
             return type(obj)()
         return None
+
+
+def open_tail(text: Any, session_id: Optional[str], *, agent: Any = None) -> int:
+    """How many characters at the end of `text` are the start of one of this chat's
+    credentials (a form of a forgotten or held value, cut before its end): what a stream
+    that is still growing holds back until the next chunk shows whether the value follows.
+    0 when nothing is held or forgotten. Never raises."""
+    try:
+        if not isinstance(text, str) or not text:
+            return 0
+        env = usable(session_env(session_id))
+        held = held_values(session_id, agent=agent)
+        if not env and not held:
+            return 0
+        longest = 0
+        candidates = {form for value in list(env.values()) + held for form in forms(value)}
+        last = text[-1]
+        for form in candidates:
+            # Only where the form holds the text's last character can a prefix of it end there.
+            at = form.find(last, 0, len(form) - 1)
+            while at >= 0:
+                if at + 1 > longest and text.endswith(form[:at + 1]):
+                    longest = at + 1
+                at = form.find(last, at + 1, len(form) - 1)
+        return longest
+    except Exception as e:
+        logger.warning("stream tail not checked: %s", e)
+        return 0
 
 
 def add_listener(fn: Callable[..., None]) -> None:

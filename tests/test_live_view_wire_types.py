@@ -4,8 +4,8 @@
 """The live-view wire types, pinned across the two languages that share them.
 
 Rule 2 says prefer a CI guard over a prose rule, and this is the cleanest case of
-it in the repo: `vaf/core/progress.py` names eight wire types in Python and
-`web/app/page.tsx` switches on the same eight literals in TypeScript, and NOTHING
+it in the repo: `vaf/core/progress.py` names ten wire types in Python and
+`web/app/page.tsx` switches on the same ten literals in TypeScript, and NOTHING
 else connects them. A rename on one side is not an error on the other - the
 frontend's else-if chain has no default branch, so the payload arrives, matches
 nothing and is dropped in silence.
@@ -17,11 +17,12 @@ rebuild on the frontend simply did not forward. A type rename is the same failur
 one level up: instead of one missing field, the whole view goes dark.
 
 WHAT THIS DELIBERATELY DOES NOT REQUIRE. An embedder's own view type does not have
-to appear in `VAF_LIVE_VIEW_TYPES`. That set is VAF's own eight views, and it is
+to appear in `VAF_LIVE_VIEW_TYPES`. That set is VAF's own ten views, and it is
 what the guard can check; a third party declares their own type and ships their own
 consumer, which this repo cannot see.
 """
-import re
+import ast
+import functools
 from pathlib import Path
 
 from vaf.core.progress import VAF_LIVE_VIEW_TYPES
@@ -29,6 +30,36 @@ from vaf.core.progress import VAF_LIVE_VIEW_TYPES
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = ROOT / "web" / "app" / "page.tsx"
 INTERFACE = ROOT / "vaf" / "core" / "web_interface.py"
+
+
+@functools.lru_cache(maxsize=1)
+def _trees() -> tuple:
+    """Every module under vaf/, parsed once for the scans below."""
+    return tuple((path, ast.parse(path.read_text(encoding="utf-8")))
+                 for path in sorted((ROOT / "vaf").rglob("*.py")))
+
+
+def _produced_types() -> dict:
+    """Every live-view type a producer under vaf/ hands the event port, with where: the
+    first argument of `StatePublisher(...)` and the type of `publish(None, "...", ...)`.
+    A literal at the call, because that is the type the browser switches on."""
+    found = {}
+    for path, tree in _trees():
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+            arg = None
+            if name == "StatePublisher" and node.args:
+                arg = node.args[0]
+            elif (name == "publish" and len(node.args) >= 2
+                  and isinstance(node.args[0], ast.Constant) and node.args[0].value is None):
+                arg = node.args[1]
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                found.setdefault(arg.value, []).append(
+                    f"{path.relative_to(ROOT).as_posix()}:{node.lineno}")
+    return found
 
 
 def test_every_declared_view_type_has_a_frontend_handler() -> None:
@@ -42,30 +73,43 @@ def test_every_declared_view_type_has_a_frontend_handler() -> None:
     )
 
 
-def test_every_declared_view_type_is_actually_emitted() -> None:
-    """A type nobody sends is a promise the set should not be making."""
-    src = INTERFACE.read_text(encoding="utf-8")
-    unsent = [t for t in sorted(VAF_LIVE_VIEW_TYPES) if f'"{t}"' not in src]
+def test_every_declared_view_type_is_actually_produced() -> None:
+    """A type nobody sends is a promise the set should not be making.
+    MUTATION: rename the browser loop's "browser_step_update" - red."""
+    produced = _produced_types()
+    unsent = sorted(t for t in VAF_LIVE_VIEW_TYPES if t not in produced)
     assert not unsent, (
-        f"declared in VAF_LIVE_VIEW_TYPES but emitted nowhere in web_interface.py: "
-        f"{unsent}. Either wire it up or drop it from the set."
+        f"declared in VAF_LIVE_VIEW_TYPES but produced nowhere under vaf/: {unsent}. "
+        "Either wire it up or drop it from the set."
     )
 
 
-def test_the_set_is_complete_for_what_web_interface_emits() -> None:
+def test_the_set_is_complete_for_what_the_publishers_produce() -> None:
     """The other direction: a new live view must join the set, or it is unguarded.
-
-    Scoped to the emitters that go through the shared state path, so the many
-    unrelated wire types in this module (logs, stats, tool updates) stay out of it.
-    """
-    src = INTERFACE.read_text(encoding="utf-8")
-    emitted = set(re.findall(r'emit_agent_state\(\s*"([a-z_]+)"', src))
-    emitted |= set(re.findall(r'_bridge_or_push\(\{\s*"type":\s*"([a-z_]+)"', src))
-    unguarded = sorted(emitted - set(VAF_LIVE_VIEW_TYPES))
+    Every StatePublisher's type is a live view by construction.
+    MUTATION: add StatePublisher("scanner_state") anywhere under vaf/tools - red."""
+    produced = _produced_types()
+    publishers = set()
+    for path, tree in _trees():
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "StatePublisher"
+                    and node.args and isinstance(node.args[0], ast.Constant)):
+                publishers.add(node.args[0].value)
+    unguarded = sorted(publishers - set(VAF_LIVE_VIEW_TYPES))
     assert not unguarded, (
-        f"live view types emitted but not declared: {unguarded}. Add them to "
-        "VAF_LIVE_VIEW_TYPES in vaf/core/progress.py so this guard covers them."
+        f"live view types published but not declared: {unguarded} at "
+        f"{[produced[t] for t in unguarded]}. Add them to VAF_LIVE_VIEW_TYPES in "
+        "vaf/core/progress.py so this guard covers them."
     )
+
+
+def test_the_web_listener_maps_exactly_the_declared_set() -> None:
+    """The web listener's live views ARE the declared set, imported, not copied: a second
+    list would be a second place to forget a view."""
+    from vaf.core import web_interface
+
+    assert web_interface._LIVE_VIEW_FRAMES is VAF_LIVE_VIEW_TYPES
+    assert VAF_LIVE_VIEW_TYPES <= web_interface._AGENT_EVENT_FRAMES
 
 
 def test_the_wire_type_is_never_derived_from_a_name() -> None:
@@ -79,17 +123,21 @@ def test_the_wire_type_is_never_derived_from_a_name() -> None:
         "a wire type is being built with an f-string in web_interface.py; the type must "
         "be a literal, because subagent_update is not derivable from any agent name"
     )
+    for path, tree in _trees():
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "StatePublisher"
+                    and node.args):
+                assert isinstance(node.args[0], ast.Constant), (
+                    f"{path.relative_to(ROOT).as_posix()}:{node.lineno} builds a live-view type; "
+                    "it must be a literal")
 
 
-def test_one_transport_fork_not_eight() -> None:
-    """The reason this round happened: eight copies of the same six-line fork.
-
-    Shrink-only. If a second copy appears, the sessionId asymmetry and the
-    subprocess bridge have two places to be right about instead of one.
-    """
+def test_one_relay_for_the_live_views() -> None:
+    """The reason this guard exists: eight copies of one transport fork once. One relay
+    hop in the web listener, shrink-only: a second copy is a second place for the session
+    and room stamps to be right about."""
     src = INTERFACE.read_text(encoding="utf-8")
-    forks = src.count("_BRIDGE_POOL.submit(_post_to_parent")
-    assert forks == 1, (
-        f"{forks} copies of the sub-agent bridge fork in web_interface.py; there must be "
-        "exactly one, in _bridge_or_push"
+    assert src.count("relay(payload)") == 1, (
+        "the live-view relay is called more than once in web_interface.py; there must be "
+        "exactly one, in _deliver_live_view"
     )

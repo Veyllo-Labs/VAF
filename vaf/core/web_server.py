@@ -24,6 +24,7 @@ from datetime import date as _date, datetime as _datetime
 log("WebServer", "Basic imports done")
 
 from vaf.core.web_interface import get_web_interface
+from vaf.core.parent_relay import FILE_RECORD
 from vaf.core.session import (CREATED_FILES_KEY, TURN_ID_KEY, TURN_ROUNDS_KEY, SessionManager, Session,
                               default_session_id)
 from vaf.cli.autosuggest import autosuggest_for
@@ -3004,9 +3005,22 @@ async def receive_workflow_update(update: WorkflowUpdate, _caller: dict = Depend
     Admin only, which is what its callers are: sub-agent processes and `vaf workflow` post over
     loopback without a token, and the tokenless local caller is the local admin. An account's
     token reached it too, and it trusts what it is sent - the viewer branch reads the named file
-    into the named session, `file_created` repoints a session's project folder, and an event
+    into the named session, a `file_record` repoints a session's project folder, and an event
     without a session goes to every connection."""
     data = update.dict(exclude_none=True)
+    if update.type == FILE_RECORD:
+        # A created file a sub-agent child announced (`vaf.announce_file`), relayed here to be
+        # recorded on its chat (`record_created_file`: the chip in the transcript, the
+        # workspace anchor): this process owns the session file, so the child never writes
+        # it. Bookkeeping only; the browsers get the `file_created` frame the child's web
+        # listener posts beside it, and a displayed frame is not recorded a second time.
+        if data.get("sessionId") and data.get("filePath"):
+            try:
+                from vaf.core.session import record_created_file
+                record_created_file(data["sessionId"], data["filePath"], entry=data)
+            except Exception:
+                pass
+        return {"status": "ok"}
     try:
         if update.type == "document_ready" and update.openMode == "viewer" and update.sessionId and update.filePath:
             # research_agent reports open read-only in the Document Viewer (sidebar + RAG), not the editor.
@@ -3017,16 +3031,6 @@ async def receive_workflow_update(update: WorkflowUpdate, _caller: dict = Depend
             await manager.broadcast(data)
     except Exception as e:
         append_domain_log("webui", f"[ERROR] broadcast failed in /api/workflow/update: {e}")
-    # When a file is created, store its project directory so the agent can edit it later.
-    # Shared setter (vaf/core/session.py record_created_file): this endpoint only sees
-    # SUBPROCESS announcements (vaf.announce_file in a sub-agent or the terminal, posted by
-    # its web listener); a file announced in this process is recorded by the web listener.
-    if data.get("type") == "file_created" and data.get("filePath") and data.get("sessionId"):
-        try:
-            from vaf.core.session import record_created_file
-            record_created_file(data["sessionId"], data["filePath"], entry=data)
-        except Exception:
-            pass
     return {"status": "ok"}
 
 

@@ -74,7 +74,8 @@ active **push**, modelled on the harness `<task-notification>`:
 
 - `complete_task()` / `fail_task()` call `_push_result_ready()` after writing the result. From a
   sub-agent **subprocess** it POSTs `{type: "ipc_notification"}` to the parent
-  (`/api/subagent/stream`, via the fire-and-forget `_BRIDGE_POOL`); **in-process** it sets a
+  (`/api/subagent/stream`, via the fire-and-forget `vaf.core.parent_relay.relay`, the same link
+  the live views and a created file's record ride); **in-process** it sets a
   shared `threading.Event` directly.
 - The parent's `receive_subagent_stream` handler calls `notify_result_ready()` on that type (and
   returns early - it is an internal signal, not a UI broadcast).

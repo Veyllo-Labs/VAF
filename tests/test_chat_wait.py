@@ -248,7 +248,7 @@ def test_the_forget_refresh_stays_with_the_chat(monkeypatch, tmp_path):
     """The transcript a forget refresh carries goes to the chat's subscribers only, also while
     worker 1's agent runs a room turn of another account (the reroute of
     _push_session_update).
-    MUTATION: send it through _bridge_or_push again - it goes to the room owner, red."""
+    MUTATION: send it through _push_session_update again - it goes to the room owner, red."""
     import asyncio
 
     import vaf.core.session as session_mod

@@ -4,14 +4,16 @@
 """Install VAF's web interface as an event listener in a CLI process.
 
 What the browser shows of an agent's work (tool cards, the context panels, the files and
-documents a tool announces with ``vaf.announce_file`` / ``vaf.announce_document``) reaches it
-through the listener ``vaf.core.web_interface`` registers when it is imported. The engine and
+documents a tool announces with ``vaf.announce_file`` / ``vaf.announce_document``, the live
+views of the sub-agents and the browser) reaches it through the listener
+``vaf.core.web_interface`` registers when it is imported. The engine and
 its tools no longer import that module on their own, so every CLI lane that runs an agent or
 a tool installs it here before the first one runs: the interactive agent (``vaf run`` and the
 lanes built on ``_make_cli_agent``), a sub-agent process (``vaf subagent run``) and a
 background workflow (``vaf workflow run``). Without it, a file a coder, research or document
 sub-agent writes would silently never reach the chat. Outside the server the listener posts
-each file to the server's /api/workflow/update, which records and delivers it there.
+each file to the server's /api/workflow/update, which delivers it there, and relays a live
+view to /api/subagent/stream; the file's record is written by ``announce_file`` itself.
 """
 import logging
 

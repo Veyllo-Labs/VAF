@@ -27,7 +27,7 @@ def from_running_vaf(timeout: float = 30.0) -> Optional[Dict[str, Any]]:
     wrong way."""
     import requests
 
-    from vaf.core.web_interface import internal_api_base
+    from vaf.core.parent_relay import internal_api_base
     path = "/api/system/health"
     try:
         response = requests.get(f"{internal_api_base()}{path}", timeout=timeout)

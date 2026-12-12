@@ -33,7 +33,7 @@ def ask_running_vaf(method: str, path: str, json: Optional[Dict[str, Any]] = Non
     import requests
 
     from vaf.cli.cmd.users import _refused
-    from vaf.core.web_interface import internal_api_base
+    from vaf.core.parent_relay import internal_api_base
     try:
         with requests.Session() as session:
             # Never through a proxy from the environment: this call does not leave the machine.

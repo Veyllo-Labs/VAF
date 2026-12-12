@@ -65,11 +65,19 @@ def test_resolve_placeholders_empty_when_none():
 
 
 def test_emit_document_state_payload_shape(monkeypatch):
-    from vaf.core.web_interface import get_web_interface
-    wi = get_web_interface()
+    """The document view, published on the port, reaches its chat as `document_state`."""
+    from types import SimpleNamespace
+    import vaf.core.web_interface as wi_mod
+    from vaf.core import agent_events
+    from vaf.core.progress import StatePublisher
     captured = {}
-    monkeypatch.setattr(wi, "_push_session_update", lambda sid, payload: captured.update({"sid": sid, "p": payload}))
-    wi.emit_document_state({"title": "Kaufvertrag", "format": "docx", "sections": []}, session_id="s1")
+    fake = SimpleNamespace(
+        _push_session_update=lambda sid, payload: captured.update({"sid": sid, "p": payload}))
+    monkeypatch.setattr(wi_mod, "get_web_interface", lambda: fake)
+    monkeypatch.setattr(agent_events, "_listeners", (wi_mod._deliver_agent_event,))
+    monkeypatch.delenv("VAF_IN_SUBAGENT_TERMINAL", raising=False)
+    StatePublisher("document_state", min_interval=0.4, dedupe=True).publish(
+        {"title": "Kaufvertrag", "format": "docx", "sections": []}, session_id="s1")
     assert captured["sid"] == "s1"
     assert captured["p"]["type"] == "document_state"
     assert captured["p"]["title"] == "Kaufvertrag"

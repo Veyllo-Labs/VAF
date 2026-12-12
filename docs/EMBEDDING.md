@@ -2918,8 +2918,8 @@ already serves another turn.
 
 **What arrives.** Everything the event sink carries (`round_start`, `tool_start`,
 `tool_end`, `gate_required`, `gate_decision`, `gate_bypassed`, `llm_start`, `llm_end`,
-with the fields of [OBSERVABILITY.md](OBSERVABILITY.md)), and seventeen events only a UI
-wants, which the sink never receives:
+with the fields of [OBSERVABILITY.md](OBSERVABILITY.md)), and twenty-seven events only a
+UI wants, which the sink never receives:
 
 | type | `data` | when |
 |---|---|---|
@@ -2940,10 +2940,24 @@ wants, which the sink never receives:
 | `memory_learning` | `status` (`started` \| `completed` \| `error`), `session_id`, `memories_saved` (on `completed` and `error`), `message` | the chat of `session_id` is being learned from into the memory; published by the agent whose chat it is, so that agent's listeners hear it too |
 | `session_unread` | none | the chat of `session_id` has a new message its person has not seen (an automation result, a thinking question, a held draft) |
 | `outbound_held` | none | a message of the chat of `session_id` waits for the person instead of being sent; `session_id` is None for one held during a room turn or a scheduled run |
+| `coder_state` | the coding agent's own view state (file tree, git, tasks, phases, diffs): opaque, not a stable schema | the coding agent's project changed (a run started, a file written, a task done, the final commit) |
+| `subagent_update` | `file`, `code` for the coding agent's live editor; the same type carries a sub-agent window's status line | the coding agent writes or reads a file, about three times a second at most |
+| `research_state` | the research agent's view state (outline, sections, sources): opaque | the research report grew (a plan, a section, a source) |
+| `document_state` | the document agent's view state (sections, placeholders): opaque | the document grew |
+| `librarian_state` | the librarian's view state (folders, storage, activity): opaque | a librarian task started or ended |
+| `learn_state` | `docName`, `docTag`, `batch`, `batchesTotal`, `phase` | a batch of a document being learned into the memory |
+| `browser_state` | the browser agent's dock state (task, step, plan, visited pages): opaque | with every screenshot of a browser run |
+| `browser_frame_update` | `frame` (a JPEG, base64), `url`, `timestamp` | a screenshot of the browser agent, about every 1.5 seconds |
+| `browser_step_update` | `line` | a log line of the browser agent's step |
+| `browser_interactive_state` | `status`, `reason`, `saving`, `streamPath`, `viewerConnected` | the hand-driven browser window's lease changed |
 
 The type and field names are the web socket's own: VAF's web interface adds routing
 (`sessionId`, `roomId`, and on `tool_update` a `timestamp` and a `turnId`) and nothing
-else, so the frame your browser would get is these fields under this type.
+else, so the frame your browser would get is these fields under this type. The ten live views
+(`vaf.core.progress.VAF_LIVE_VIEW_TYPES`) are VAF's own agents' windows; their `data` is
+whatever that view shows and may change with the view. A VAF sub-agent runs in a process of
+its own and publishes its views there, so your listener hears the views of the agents that
+run in your process; a sub-agent child's views go to the VAF server on the same machine.
 
 **Route by the stamp, never to everyone.** A process listener hears every account's
 agents. Send an event to the people of its `session_id` (the gauge, the cards) or its
@@ -3038,17 +3052,20 @@ for a file that belongs to a turn that has not started yet, an upload sent with 
 `open_mode` to `"editor"`; any value other than `"editor"` or `"viewer"` is `"editor"`
 (`vaf.core.agent_events.OPEN_MODES`). Like every event, the path and the title reach your
 listener with the chat's credentials hidden: a path that contains a value the person typed
-as a password arrives with `[redacted]` in it. VAF's web interface shows the file as a chip,
-or opens the document, and records the file on the chat (`runtime_state["created_files"]`)
-in the process that delivers it to the browser; for a file a VAF sub-agent wrote in its own
-process, that is the server. An application without VAF's web interface gets the events and
-no record: keep your own if you show files again after a reload. With the `vaf[server]`
+as a password arrives with `[redacted]` in it. `vaf.announce_file` also records the file on
+the VAF session of that id (`runtime_state["created_files"]`, which VAF's transcript shows
+again after a reload), from the path as written, before it is masked: in the announcing
+process, or, for a VAF sub-agent, in the VAF server its process relays the record to. An id
+the session store does not know (your own chat's) records nothing, so keep your own list if
+you show files again after a reload. VAF's web interface shows the file as a chip, or opens
+the document. With the `vaf[server]`
 extra installed, the engine itself loads VAF's web interface during an ordinary turn, and
 its listener then posts each announced file and document (path, title, chat) to
 `http://127.0.0.1:8001/api/workflow/update` (8005 with `local_network_tls_enabled`), so a VAF
 server running on the same machine receives it; without that extra, nothing of an
-announcement leaves the process. The same holds for `memory_learning`, which that listener
-posts to `/api/subagent/stream` when it has no browser of its own; the account events
+announcement leaves the process. The same holds for `memory_learning` and the live views
+with a chat, which that listener posts to `/api/subagent/stream` when it has no browser of
+its own; the account events
 (`notification`, the change signals, the snippets) are sent only by the process that serves
 the browser, and never posted.
 
@@ -3071,8 +3088,8 @@ to ask), the account, stripped, and no chat. It never raises and does nothing wi
 account. VAF's web interface tells that account's open browsers, from the process that
 serves them; in any other process the signal reaches your listeners and no browser.
 
-**What does not arrive yet.** The streamed text (use `on_token`), the live views of
-sub-agents, the start and end of a turn, the document panel's pushes (the sidebar's
+**What does not arrive yet.** The streamed text (use `on_token`), the start and end of a
+turn, the document panel's pushes (the sidebar's
 document list, an edit applied in the editor) and the terminal's session list still travel
 on VAF's own web interface (`vaf.core.web_interface`), which is not part of the facade;
 they move onto this stream one kind at a time. `on_token` is the model's text as it is
@@ -3794,16 +3811,18 @@ error - events simply carry `None` and your UI has to fall back to arrival
 order, which is the bug this exists to remove.
 
 VAF's own queue runner also stores the turn id on the turn's answer
-(`metadata["turn_id"]`, `vaf.core.session.TURN_ID_KEY`), and VAF's web interface records
-every `file_created` it delivers on the session with that id
-(`runtime_state["created_files"]`: in the server process directly, and for a file a
-sub-agent announced through the server's `/api/workflow/update`), so a transcript read back
-after a reload can still put each file on its answer. VAF's web interface also keeps a bounded per-chat record of
+(`metadata["turn_id"]`, `vaf.core.session.TURN_ID_KEY`), and `vaf.announce_file` records
+every file on the session with that id (`runtime_state["created_files"]`: in the announcing
+process, and for a file a VAF sub-agent announced in the server, which writes the record its
+process relays to `/api/workflow/update`), so a transcript read back after a reload can still
+put each file on its answer. VAF's web interface also keeps a bounded per-chat record of
 the live events it delivers (`vaf/core/live_view.py`) and sends it to a browser that opens
-the chat again; every `<name>_state` type you emit through
-`get_web_interface().emit_agent_state(...)` is kept there as its last value without any
-registration, so a view of your own is not blank after a chat switch. That record belongs
-to VAF's web UI and is not part of the facade.
+the chat again; every `<name>_state` view is kept there as its last value without any
+registration. A view of your own agent is published through the internal
+`vaf.core.progress.StatePublisher` (a wire type of your own, the state you build) and your
+listener hears it. That publisher is not on the facade: no application has asked for it,
+and VAF's web interface shows only VAF's own views. The record belongs to VAF's web UI and
+is not part of the facade.
 
 One level finer than the turn is the STEP. The agent loop declares the id of
 the tool call it is running (`vaf.core.subagent_ipc.tool_call_context`, read
@@ -4105,16 +4124,18 @@ Stable public surface (safe to build on):
   `CoreAgent` - the stamped event stream. The promise: the nine fields of `AgentEvent` in
   their order, the delivery order (sink, the agent's listeners, the process's, each in the
   order added), a copy per listener, a raising listener skipped, `TypeError` for what
-  cannot be called synchronously, the sink never receiving the seventeen UI types, and those
-  types' names and fields as tabled in "Showing what the agent does in your own UI". The
+  cannot be called synchronously, the sink never receiving the twenty-seven UI types, and
+  those types' names and fields as tabled in "Showing what the agent does in your own UI"
+  (a live view's `data` is that view's own state and is not promised). The
   sink vocabulary's fields are OBSERVABILITY.md's. When an event is published within a
   turn may move.
 - `vaf.announce_file(session_id, file_path, title=None, turn_id=None, purpose=None)` /
   `vaf.announce_document(session_id, file_path, title=None, open_mode="editor")` - a file or
   a document on that stream, as `file_created` / `document_ready` with the fields tabled
   there. The promise: the two signatures, nothing published without a session or a path,
-  never raising, and an announcement inside an agent's tool call reaching that agent's
-  listeners with the stamp the agent had when the call started.
+  never raising, an announcement inside an agent's tool call reaching that agent's
+  listeners with the stamp the agent had when the call started, and `announce_file`
+  recording the file on a VAF session of that id and on nothing else.
 - `vaf.announce_change(user_scope_id, signal)` - tell one account's screens that a list
   changed. The promise: the signature, the closed set `CHANGE_SIGNALS` (`inbox_changed`,
   `rooms_changed`, `calendar_changed`, `app_room_changed`), one event with empty `data`,

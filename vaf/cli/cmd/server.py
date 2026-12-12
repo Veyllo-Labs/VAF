@@ -713,7 +713,7 @@ def _ask_running_vaf_to_reload():
     "error" (a status other than 200, e.g. a VAF from before this route)."""
     import requests
 
-    from vaf.core.web_interface import internal_api_base
+    from vaf.core.parent_relay import internal_api_base
     try:
         response = requests.post(f"{internal_api_base()}/api/network/certificate/reload",
                                  timeout=30)

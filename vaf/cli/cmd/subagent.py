@@ -257,14 +257,11 @@ def run_subagent(
         # Notify WebUI of successful completion
         if session_id:
             try:
-                from vaf.core.config import Config as _Cfg
-                _tls = _Cfg.get("local_network_tls_enabled", False)
-                _port = 8005 if _tls else 8001
-                import requests as _req
+                from vaf.core.parent_relay import post as _post_to_server
                 _title = (agent_type or "sub-agent").replace("_", " ").title()
-                _req.post(
-                    f"http://127.0.0.1:{_port}/api/subagent/stream",
-                    json={
+                _post_to_server(
+                    "/api/subagent/stream",
+                    {
                         "type": "subagent_update",
                         "sessionId": session_id,
                         "taskId": task_id or None,
@@ -301,14 +298,11 @@ def run_subagent(
         # Notify WebUI immediately so the SubAgentWindow shows the error
         if session_id:
             try:
-                from vaf.core.config import Config as _Cfg
-                _tls = _Cfg.get("local_network_tls_enabled", False)
-                _port = 8005 if _tls else 8001
-                import requests as _req
+                from vaf.core.parent_relay import post as _post_to_server
                 _title = (agent_type or "sub-agent").replace("_", " ").title()
-                _req.post(
-                    f"http://127.0.0.1:{_port}/api/subagent/stream",
-                    json={
+                _post_to_server(
+                    "/api/subagent/stream",
+                    {
                         "type": "subagent_update",
                         "sessionId": session_id,
                         "taskId": task_id or None,

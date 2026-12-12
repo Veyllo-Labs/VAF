@@ -145,9 +145,8 @@ def _expected(stamp):
     if event_type in ("file_created", "document_ready"):
         if not (sid and data.get("filePath")):
             return []
-        frame = {"type": event_type, "sessionId": sid, **data}
-        out = [("record", sid, data["filePath"])] if event_type == "file_created" else []
-        return out + [("_push_session_update", sid, frame)]
+        # The listener shows the frame; the record is the announcer's (announce_file).
+        return [("_push_session_update", sid, {"type": event_type, "sessionId": sid, **data})]
     if event_type in _DEFINING and _DEFINING[event_type] not in data:
         return []
     if event_type in _ACCOUNT:

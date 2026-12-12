@@ -26,15 +26,12 @@ from vaf.core.platform import Platform
 from vaf.core.log_helper import append_domain_log
 from vaf.core.outage import OutageMemory
 from vaf import add_event_listener, own_links_as_labels
+from vaf.core.parent_relay import internal_api_base, post, relay
+from vaf.core.processes import in_subagent_process
+from vaf.core.progress import VAF_LIVE_VIEW_TYPES
 
 import queue
 from datetime import datetime as _dt
-from concurrent.futures import ThreadPoolExecutor as _ThreadPoolExecutor
-
-
-# Fire-and-forget pool for bridging sub-agent events (browser frames/steps) from a sub-agent
-# subprocess to the main VAF process over HTTP, without blocking the caller's event loop.
-_BRIDGE_POOL = _ThreadPoolExecutor(max_workers=2, thread_name_prefix="subagent-bridge")
 
 
 def _shown(content: Any) -> Any:
@@ -70,22 +67,6 @@ def _current_turn_id() -> Optional[str]:
         return get_current_turn_id()
     except Exception:
         return None
-
-
-def _post_to_parent(data: dict) -> None:
-    """POST one event to the main process's /api/subagent/stream (used from sub-agent subprocesses,
-    which have no local WebSocket clients of their own)."""
-    try:
-        import requests as _req
-        from vaf.core.config import Config
-        port = 8005 if Config.get("local_network_tls_enabled", False) else 8001
-        _req.post(f"http://127.0.0.1:{port}/api/subagent/stream", json=data, timeout=1.5)
-    except Exception:
-        pass
-
-
-def _in_subagent_subprocess() -> bool:
-    return os.environ.get("VAF_IN_SUBAGENT_TERMINAL", "").strip() in ("1", "true", "yes")
 
 
 def _diag_log(msg: str) -> None:
@@ -704,151 +685,6 @@ class WebInterfaceManager:
             payload["aborted"] = aborted
         self._push_session_update(session_id, payload)
 
-    def emit_agent_state(self, msg_type: str, state: dict, session_id: str = None):
-        """Emit one live agent-view state object under its own wire type.
-
-        The primitive behind the per-agent emitters below, and the one an embedder's own
-        agent uses to feed a view of its own: VAF's five views are five call sites, not
-        five mechanisms.
-
-        Contract, each choice against its failure mode:
-
-        - `msg_type` is the LITERAL type the frontend switches on, used UNDECORATED.
-          Deriving it (`f"{kind}_state"`) would rename `subagent_update`, the type the
-          coder's live editor feed rides on, to one no branch in `web/app/page.tsx`
-          handles - and that chain has no default branch, so the pane goes dark with
-          nothing logged anywhere.
-        - The state is splatted at the TOP level because the frontend rebuilds every
-          payload field by field; nesting it under one key drops the whole view at once.
-        - `type` is written first, so a state key of the same name overrides it. Preserved
-          from the five methods this replaces: no agent sends one, and a loud rename is
-          easier to find than a silent ignore.
-        - Nothing is added here. See `StatePublisher` in `vaf/core/progress.py` for why one
-          injected field can erase a whole run's stream in the bridge lane.
-        """
-        self._bridge_or_push({"type": msg_type, **(state or {})}, session_id)
-
-    def _bridge_or_push(self, payload: dict, session_id: str = None):
-        """The one transport fork: HTTP bridge out of a sub-agent subprocess, WS otherwise.
-
-        Contract, each choice against its failure mode:
-
-        - `_in_subagent_subprocess()` is re-read on EVERY call and never cached:
-          `VAF_IN_SUBAGENT_TERMINAL` is set and cleared INSIDE a live process by the
-          workflow CLI and by the headless runner's leak guard, so the transport is a
-          property of the moment, not of the object.
-        - The two branches attach `sessionId` differently on purpose. The bridge stamps it
-          here, only when truthy; the local branch leaves it to `_push_session_update`,
-          which mutates the caller's dict in place. Both end with the key on the wire,
-          which is what every frontend handler's cross-session filter tests. Unify them and
-          one path loses either the key or the mutation the callers were tuned against.
-        - Fire-and-forget on the shared two-worker `_BRIDGE_POOL`. Callers run inside a
-          browser-use asyncio loop and inside an SSE parse loop, so a synchronous POST
-          stalls the agent and not merely the view - and a daemon thread of its own would
-          drop the terminal frame.
-        - A falsy `session_id` still SENDS: unscoped `push_update` locally, an unstamped
-          POST over the bridge, both of which reach every connected client. Preserved
-          verbatim. It is reachable only from the browser agent, the one site that does not
-          gate on a session id, and closing it is a behaviour change with its own test, not
-          a line inside a refactor.
-        """
-        if _in_subagent_subprocess():
-            if session_id:
-                payload["sessionId"] = session_id
-            # The ordering room rides beside the session: a room turn can spawn
-            # a child with NO session (the runner's room frame binds no chat),
-            # and the parent's endpoint routes by room when the session cannot
-            # carry the event to anybody.
-            _room = os.environ.get("VAF_ROOM_ID", "").strip()
-            if _room and "roomId" not in payload:
-                payload["roomId"] = _room
-            _BRIDGE_POOL.submit(_post_to_parent, payload)
-            return
-        self._push_session_update(session_id, payload)
-
-    def emit_browser_frame(self, frame_b64: str, url: str = "", session_id: str = None):
-        """Emit a live browser screenshot frame for browser_agent live view in WebUI."""
-        self._bridge_or_push({
-            "type": "browser_frame_update",
-            "frame": frame_b64,
-            "url": url,
-            "timestamp": _dt.now().isoformat(),
-        }, session_id)
-
-    def emit_browser_step(self, line: str, session_id: str = None):
-        """Emit a single browser-use agent log line to the WebUI SubAgent console."""
-        self._bridge_or_push({"type": "browser_step_update", "line": line}, session_id)
-
-    def emit_browser_state(self, state: dict, session_id: str = None):
-        """Emit the browser agent's structured live state (task, step, action plan,
-        visited URLs, vision) for the browser window dock in the WebUI. The screenshot
-        itself stays on the separate browser_frame_update stream."""
-        self.emit_agent_state("browser_state", state, session_id=session_id)
-
-    def emit_browser_interactive_state(self, state: dict, session_id: str = None):
-        """Emit the interactive browser lease status (active/stopped/busy/agent_active,
-        saving flag, stream path) for the hand-driven browser window. The pixel stream
-        itself never passes through here - KasmVNC carries it on its own socket."""
-        self.emit_agent_state("browser_interactive_state", state, session_id=session_id)
-
-    def emit_learn_state(self, state: dict, session_id: str = None):
-        """Emit the batched document-learn progress (docName, batch, batchesTotal,
-        phase) for the learning banner. Frame keys are ints and plain strings ONLY -
-        and never SubAgentStreamUpdate's typed field names: its `progress` is
-        Optional[int], and a "3/100" string there is a silent ValidationError that
-        kills the whole bridge stream of the run."""
-        self.emit_agent_state("learn_state", state, session_id=session_id)
-
-    def emit_coder_code(self, file: str, code: str, session_id: str = None):
-        """Emit the code currently being written (live editor feed).
-
-        Sent as a minimal `subagent_update` — the frontend already maps
-        file/code from that type and keeps all other fields unchanged. Any further
-        field here would be read by that same handler: `status`, `presence`, `steps`
-        and `agentName` all mean something on it.
-        """
-        self._bridge_or_push({"type": "subagent_update", "file": file, "code": code},
-                             session_id)
-
-    def emit_research_state(self, state: dict, session_id: str = None):
-        """Emit the research agent's live state (outline, sources, section html).
-
-        Feeds the research view of the SubAgent window: paper-style document
-        viewer with the report growing section by section, outline progress,
-        source citations and the status bar.
-        """
-        self.emit_agent_state("research_state", state, session_id=session_id)
-
-    def emit_document_state(self, state: dict, session_id: str = None):
-        """Emit the document agent's live state (sections, placeholders, section html).
-
-        Feeds the document view of the SubAgent window: A4 paper viewer with the
-        document growing section by section, outline progress, placeholder values
-        (resolved from memory / chat) and the status bar. Sent by the document agent
-        on meaningful changes (plan ready, section writing/done, placeholders resolved).
-        """
-        self.emit_agent_state("document_state", state, session_id=session_id)
-
-    def emit_librarian_state(self, state: dict, session_id: str = None):
-        """Emit the librarian agent's live state (filesystem map, storage, search).
-
-        Feeds the read-only explorer view of the SubAgent window: a disk-usage style
-        listing of folders with sizes, storage/drive gauges (local disk + Google Drive),
-        the biggest-folders list and an activity feed. Sent by the librarian agent when
-        it starts a task and when it finishes. The librarian only reads, never writes.
-        """
-        self.emit_agent_state("librarian_state", state, session_id=session_id)
-
-    def emit_coder_state(self, state: dict, session_id: str = None):
-        """Emit the coder's project state (file tree, git, progress) to the WebUI.
-
-        Feeds the VS-Code-style SubAgent window: explorer file list with
-        per-file status, source-control section and the status bar. Sent by the
-        coding agent on meaningful changes (init, file written, task done,
-        final commit).
-        """
-        self.emit_agent_state("coder_state", state, session_id=session_id)
-
     def emit_stats(self, stats: dict, session_id: str = None):
         """Emit context/token statistics."""
         self.last_stats = stats
@@ -1334,24 +1170,6 @@ def maintenance_snapshot_frame() -> dict:
     }
 
 
-def internal_api_base() -> str:
-    """Base URL for SUBPROCESS -> backend HTTP calls (single source, Rule 2).
-
-    With local_network_tls_enabled the public port 8001 speaks HTTPS; plain-HTTP
-    requests there die silently. The backend keeps a plain-HTTP INTERNAL port
-    (8005) for exactly this. Several senders hardcoded http://127.0.0.1:8001 and
-    lost every event in TLS setups - live incident: the @workflow subprocess's
-    workflow_start/update/done never reached the UI, so the SubAgent window
-    showed instead of the Workflow Runtime panel.
-    """
-    try:
-        from vaf.core.config import Config
-        tls_on = Config.get("local_network_tls_enabled", False)
-    except Exception:
-        tls_on = False
-    return "http://127.0.0.1:8005" if tls_on else "http://127.0.0.1:8001"
-
-
 # How long the local API counts as down after a connect to it failed. Shared by every
 # sender in this process (the push fallback, the CLI heartbeat), keyed on
 # internal_api_base(). Short, because a web app that starts mid-run should see the live
@@ -1389,23 +1207,26 @@ def _is_connect_failure(exc: BaseException) -> bool:
 # What the browser shows of an agent's work arrives as the agent's events, not as calls from
 # the engine: this listener hears every agent of the process (`vaf.add_event_listener`) and
 # turns the UI events into the frames this manager always sent, with the same arguments, so
-# every frame is byte for byte what it was. That covers the tool cards and the context
-# panels, the files and documents a tool announces (`vaf.announce_file`,
-# `vaf.announce_document`), and the account and chat signals of VAF's stores and loops: the
+# every addressed frame is byte for byte what it was. That covers the tool cards and the
+# context panels, the files and documents a tool announces (`vaf.announce_file`,
+# `vaf.announce_document`), the account and chat signals of VAF's stores and loops (the
 # lists a screen refetches (`vaf.announce_change`), the bell, the speaker question, the
-# memory snippets, the learning banner, the unread mark and a held draft. The type and field
-# names are the wire's own (vaf/core/agent_events.py), so the mapping adds routing and
-# nothing else. Registered once, at import: the server imports this module at start, and
-# every CLI lane that runs tools installs it first (vaf/cli/web_listener.py). A module
-# function rather than a method, so the singleton is looked up per event and a test that
-# replaces `get_web_interface` is honoured.
+# memory snippets, the learning banner, the unread mark and a held draft), and the live views
+# of the sub-agents and the browsers (`progress.VAF_LIVE_VIEW_TYPES`), which a sub-agent child
+# relays to the server (`parent_relay.relay`). The type and field names are the wire's own
+# (vaf/core/agent_events.py), so the mapping adds routing and nothing else. Registered once,
+# at import: the server imports this module at start, and every CLI lane that runs tools
+# installs it first (vaf/cli/web_listener.py). A module function rather than a method, so
+# the singleton is looked up per event and a test that replaces `get_web_interface` is
+# honoured.
+_LIVE_VIEW_FRAMES = VAF_LIVE_VIEW_TYPES
 _AGENT_EVENT_FRAMES = frozenset({"tool_update", "context_status", "context_checkpoint",
                                  "real_context_payload", "cross_chat_hints",
                                  "file_created", "document_ready",
                                  "inbox_changed", "rooms_changed", "calendar_changed",
                                  "app_room_changed", "notification", "speaker_confirm_pending",
                                  "rag_results", "memory_learning", "session_unread",
-                                 "outbound_held"})
+                                 "outbound_held"}) | _LIVE_VIEW_FRAMES
 _FILE_FRAMES = ("file_created", "document_ready")
 # One account's frames: to that account's connections only, and nowhere without an account.
 _ACCOUNT_FRAMES = frozenset({"real_context_payload", "cross_chat_hints", "inbox_changed",
@@ -1413,36 +1234,69 @@ _ACCOUNT_FRAMES = frozenset({"real_context_payload", "cross_chat_hints", "inbox_
                              "notification", "speaker_confirm_pending", "rag_results"})
 # The field a frame shows: without it (the masking withheld the event) there is nothing to
 # show, so nothing is sent.
+# The live views are merged shallowly by the page, so an empty `*_state` or `subagent_update`
+# changes nothing and is sent as always; a frame or a step line without its content is not.
 _REQUIRED_FIELD = {"notification": "notification", "speaker_confirm_pending": "confirmId",
-                   "rag_results": "sources", "memory_learning": "status"}
+                   "rag_results": "sources", "memory_learning": "status",
+                   "browser_frame_update": "frame", "browser_step_update": "line"}
 
 
 def _deliver_file_frame(web, payload: dict) -> None:
     """A file or document frame to the chat's browsers. In the server process the frame is
-    pushed here, and a created file is first recorded on its chat (`record_created_file`:
-    the chip in the transcript, the workspace anchor). Any other process (a sub-agent, the
-    terminal) has no browser of its own and posts the frame to the server, whose
-    /api/workflow/update records and delivers it there: one record per file, written by the
-    process that owns the session."""
+    pushed here. Any other process (a sub-agent, the terminal) has no browser of its own and
+    posts the frame to the server's /api/workflow/update, which delivers it there. The record
+    of a created file on its chat is not this listener's: `announce_file` writes it, from the
+    path as written, before the event is masked."""
     session_id = payload["sessionId"]
     if getattr(web, "_server_loop", None):
-        if payload["type"] == "file_created":
-            try:
-                from vaf.core.session import record_created_file
-                # The event itself is the entry: the transcript shows the chip as it was sent.
-                record_created_file(session_id, payload["filePath"], entry=payload)
-            except Exception:
-                pass
         web._push_session_update(session_id, payload)
         return
-    try:
-        import requests
-        # Deliberately not paused by LOCAL_API_DOWN: /api/workflow/update does durable
-        # work (the file chip in the transcript, the session workspace anchor), and a
-        # notice skipped while the pause holds is a chip the person never sees.
-        requests.post(f"{internal_api_base()}/api/workflow/update", json=payload, timeout=1)
-    except Exception:
-        pass
+    # Deliberately not paused by LOCAL_API_DOWN: the server displays it, and a notice
+    # skipped while the pause holds is a chip nobody sees live.
+    post("/api/workflow/update", payload, timeout=1)
+
+
+def _deliver_live_view(web, payload: dict, event) -> None:
+    """A live view (``progress.VAF_LIVE_VIEW_TYPES``) to the browsers that watch its chat or
+    its room, or, in a sub-agent child, to the server that has them.
+
+    Contract, each choice against its failure mode:
+
+    - ``in_subagent_process()`` is read on EVERY event and never cached:
+      ``VAF_IN_SUBAGENT_TERMINAL`` is set and cleared INSIDE a live process by the workflow
+      CLI and by the headless runner's leak guard, so the transport is a property of the
+      moment, not of the listener.
+    - The two branches attach ``sessionId`` differently on purpose. The relay stamps it here,
+      only when there is a chat; the local branch leaves it to ``_push_session_update``,
+      which mutates the payload in place. Both end with the key on the wire, which is what
+      every frontend handler's cross-session filter tests.
+    - In a child the ordering room rides beside the session (``VAF_ROOM_ID``): a room turn
+      can spawn a child with NO session (the runner's room frame binds no chat), and the
+      server's endpoint routes by room when the session cannot carry the event to anybody.
+    - A view with neither a chat nor a room goes NOWHERE: not relayed unaddressed (the
+      endpoint broadcasts those), and locally not to ``push_update``, which reaches every
+      connection of every account. A browser run without a chat would otherwise show one
+      person's screenshots to everyone. Locally a chatless view reaches a room only when
+      the event's room proves a tenant (``room_audience``).
+    - The relay is fire-and-forget (``parent_relay.relay``): the browser loop runs inside an
+      asyncio loop and the research agent inside an SSE parse loop, so a synchronous POST
+      would stall the agent and not merely the view.
+    """
+    if in_subagent_process():
+        if event.session_id:
+            payload["sessionId"] = event.session_id
+        room = os.environ.get("VAF_ROOM_ID", "").strip()
+        if room and "roomId" not in payload:
+            payload["roomId"] = room
+        if payload.get("sessionId") or payload.get("roomId"):
+            relay(payload)
+        return
+    if event.session_id:
+        web._push_session_update(event.session_id, payload)
+        return
+    room = str(event.room_id or "").strip()
+    if room and web.room_audience(room):
+        web._push_session_update(None, dict(payload, roomId=room))
 
 
 def _deliver_agent_event(event) -> None:
@@ -1473,6 +1327,9 @@ def _deliver_agent_event(event) -> None:
                                           **data})
         elif event_type in _REQUIRED_FIELD and _REQUIRED_FIELD[event_type] not in data:
             return
+        elif event_type in _LIVE_VIEW_FRAMES:
+            # A state key `type` overrides the event's, as the views always sent it.
+            _deliver_live_view(web, {"type": event_type, **data}, event)
         elif event_type in _ACCOUNT_FRAMES:
             # The prompt X-ray, another chat's text, the lists a screen refetches, the bell,
             # the speaker question and the memory snippets: to the account's connections

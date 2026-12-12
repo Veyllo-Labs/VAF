@@ -237,7 +237,7 @@ def _close_open_connections(user_id: str):
     is open then); otherwise why not."""
     import requests
 
-    from vaf.core.web_interface import internal_api_base
+    from vaf.core.parent_relay import internal_api_base
     try:
         # Never through a proxy from the environment: this call does not leave the machine,
         # and with HTTP_PROXY set and no loopback exception it went to the proxy and failed

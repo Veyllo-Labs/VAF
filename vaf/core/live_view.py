@@ -45,7 +45,7 @@ Rules, each against its failure mode:
   field a producer adds later reaches the replay without a change here.
 - `*_state` without registration. Every type ending in `_state` is kept as its last value
   (merged shallowly, like the page merges it), so the view of an embedder's own agent that
-  emits through `emit_agent_state` is not blind after a switch either.
+  publishes through `progress.StatePublisher` is not blind after a switch either.
 - Bounded: 64 KB per string (content nested deeper than MAX_DEPTH is replaced), 600 entries
   and 2 MB per chat, 32 chats. Eviction goes by rank, oldest first within a rank: output lines,
   tool results and frames first; streamed text, files and step updates next; worker states,

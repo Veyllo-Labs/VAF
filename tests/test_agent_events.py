@@ -36,7 +36,11 @@ UI_TYPES = ("tool_update", "context_status", "context_checkpoint", "real_context
             "cross_chat_hints", "file_created", "document_ready",
             "inbox_changed", "rooms_changed", "calendar_changed", "app_room_changed",
             "notification", "speaker_confirm_pending", "rag_results", "memory_learning",
-            "session_unread", "outbound_held")
+            "session_unread", "outbound_held",
+            # The live views of the sub-agents and the browsers (progress.VAF_LIVE_VIEW_TYPES).
+            "coder_state", "subagent_update", "research_state", "document_state",
+            "librarian_state", "learn_state", "browser_state", "browser_frame_update",
+            "browser_step_update", "browser_interactive_state")
 
 
 @pytest.fixture(autouse=True)
@@ -529,12 +533,28 @@ _WEB_MODULES = {"vaf/core/web_interface.py", "vaf/core/web_server.py"}
 # What the engine and the CLI once called on the web interface instead of publishing.
 _WEB_CALLS = ("emit_tool_update", "notify_file_created", "notify_document_created",
               "notify_inbox_changed", "notify_rooms_changed", "notify_calendar_changed",
-              "notify_user_signal", "emit_session_unread", "push_update_to_user")
+              "notify_user_signal", "emit_session_unread", "push_update_to_user",
+              "emit_agent_state", "emit_browser_frame", "emit_browser_step",
+              "emit_browser_state", "emit_browser_interactive_state", "emit_learn_state",
+              "emit_coder_code", "emit_research_state", "emit_document_state",
+              "emit_librarian_state", "emit_coder_state")
 
 # The one call above that stays outside the web modules, with its reason: the terminal's
 # turn-end block pushes the session list through its own getter, beside the other turn-end
 # calls of that block, which move to the port as one piece.
 _WEB_CALL_ALLOWED = {("vaf/cli/cmd/run.py", "push_update_to_user"): 1}
+
+# The hand-built `subagent_update` frames that still bypass the port, per file, shrink-only.
+# Each is a status line of a sub-agent's window built where its process has no agent event of
+# its own; they move to the port with the session view commands (the CLI's completion and
+# error lines, the parent's piped-child status, research's progress line) and with the
+# headless runner's move off the web interface (its four worker-window frames).
+_FRAME_ALLOWED = {
+    ("vaf/cli/cmd/subagent.py", "subagent_update"): 2,
+    ("vaf/core/platform.py", "subagent_update"): 3,
+    ("vaf/core/headless_runner.py", "subagent_update"): 4,
+    ("vaf/tools/research_agent.py", "subagent_update"): 1,
+}
 
 
 def _engine_files():
@@ -545,12 +565,14 @@ def _engine_files():
 
 
 def test_the_ui_types_are_produced_only_through_the_port():
-    """No engine, CLI or API route file builds a UI frame by hand or calls the web interface's
-    card, file, signal or per-account emitters: the frame is the web listener's business.
-    MUTATION: add {"type": "context_status"} to any file under vaf/tools,
-    {"type": "document_ready"} to vaf/cli/cmd/workflow.py, {"type": "inbox_changed"} to
-    vaf/api/inbox_routes.py, or a call of emit_session_unread to vaf/core/automation.py - red."""
-    offenders, allowed = [], {}
+    """No engine, CLI or API route file builds a UI frame or a live view by hand or calls the
+    web interface's card, file, signal, per-account or live-view emitters: the frame is the
+    web listener's business. MUTATION: add {"type": "context_status"} to any file under
+    vaf/tools, {"type": "document_ready"} to vaf/cli/cmd/workflow.py, {"type":
+    "inbox_changed"} to vaf/api/inbox_routes.py, {"type": "coder_state"} to
+    vaf/tools/librarian.py, a third subagent_update dict to vaf/cli/cmd/subagent.py, or a call
+    of emit_session_unread to vaf/core/automation.py - red."""
+    offenders, allowed, frames = [], {}, {}
     for path in (_engine_files() + sorted((ROOT / "vaf" / "cli").rglob("*.py"))
                  + sorted((ROOT / "vaf" / "api").rglob("*.py"))):
         rel = path.relative_to(ROOT).as_posix()
@@ -560,7 +582,10 @@ def test_the_ui_types_are_produced_only_through_the_port():
                 for key, value in zip(node.keys, node.values):
                     if (isinstance(key, ast.Constant) and key.value == "type"
                             and isinstance(value, ast.Constant) and value.value in UI_TYPES):
-                        offenders.append(f"{rel}:{node.lineno} {value.value}")
+                        if (rel, value.value) in _FRAME_ALLOWED:
+                            frames[(rel, value.value)] = frames.get((rel, value.value), 0) + 1
+                        else:
+                            offenders.append(f"{rel}:{node.lineno} {value.value}")
             elif isinstance(node, ast.Call):
                 func = node.func
                 name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
@@ -571,6 +596,7 @@ def test_the_ui_types_are_produced_only_through_the_port():
                         offenders.append(f"{rel}:{node.lineno} {name}")
     assert not offenders, offenders
     assert allowed == _WEB_CALL_ALLOWED, "an allowed call moved or went: update the allowlist"
+    assert frames == _FRAME_ALLOWED, "an allowed frame moved, went or grew: update the list"
 
 
 def test_publishing_imports_no_web_module():

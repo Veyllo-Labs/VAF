@@ -785,8 +785,6 @@ class ResearchAgentTool(BaseTool):
 
             if session_id:
                 try:
-                    tls_on = Config.get("local_network_tls_enabled", False)
-                    port = 8005 if tls_on else 8001
                     payload = {
                         "type": "subagent_update",
                         "sessionId": session_id,
@@ -803,11 +801,8 @@ class ResearchAgentTool(BaseTool):
                             "status": "completed",
                             "actions": [],
                         }]
-                    requests.post(
-                        f"http://127.0.0.1:{port}/api/subagent/stream",
-                        json=payload,
-                        timeout=0.4,
-                    )
+                    from vaf.core.parent_relay import post
+                    post("/api/subagent/stream", payload, timeout=0.4)
                 except Exception:
                     pass
             if _is_piped_subprocess:

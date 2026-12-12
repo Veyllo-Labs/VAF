@@ -114,3 +114,14 @@ def test_the_endpoint_still_serialises_through_the_model():
     assert re.search(r"update\.(dict|model_dump)\(", handler), (
         "the payload must be re-serialised from the model, which is what this guard checks"
     )
+
+
+def test_a_relayed_file_record_keeps_every_field():
+    """The second producer of this endpoint: `announce_file` in a sub-agent child relays the
+    file's record (`parent_relay.FILE_RECORD`) for the server to write. Its fields are the
+    `file_created` event's, and none may be lost on the way into the session's record."""
+    from vaf.core.parent_relay import FILE_RECORD
+    body = {"type": FILE_RECORD, "sessionId": "web-chat-1",
+            "filePath": "/home/user/VAF_Projects/ab12cd34/web-chat-1/a.png", "title": "a.png",
+            "turnId": "t1", "toolId": "call-1", "purpose": "check"}
+    assert WorkflowUpdate(**body).dict(exclude_none=True) == body

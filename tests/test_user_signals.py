@@ -311,6 +311,31 @@ def test_a_late_event_is_masked_by_the_chat_of_its_call(held):
         {"notification": {"id": "n1", "title": "pw [redacted]"}}] * 2
 
 
+def test_a_chatless_call_masks_with_the_agents_own_values(tmp_path, monkeypatch):
+    """A call that started with no chat (an application's agent, which holds a typed value on
+    itself) announces after the agent moved on to a chat that holds nothing: the value is
+    still hidden, for the agent's listeners and the process's. MUTATION: mask with
+    _hidden(agent, payload, fields[0]) again (the chat the agent serves NOW decides) - red."""
+    import vaf.core.forget_secrets as fs
+    from vaf.core import user_secrets as us
+    monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
+    monkeypatch.setattr(Platform, "vaf_dir", staticmethod(lambda: tmp_path / "vaf"))
+    monkeypatch.setattr(us, "_stores", {})
+    monkeypatch.setattr(fs, "_by_session", {})
+    monkeypatch.setattr(fs, "_held_by_session", {})
+    value = "Zz8qqLm2xy"
+    agent = SimpleNamespace(current_session_id=None, _current_user_scope_id=SCOPE)
+    assert fs.hold_typed(None, f"Mein Passwort ist {value}", agent=agent) == 1
+    mine, process = [], _hear()
+    agent_events.add_agent_listener(agent, mine.append)
+    with agent_events.producing(agent):
+        agent.current_session_id = "chat-z"
+        agent_events.announce_to_account(SCOPE, "notification",
+                                         {"notification": {"id": "n1", "title": f"pw {value}"}})
+    assert [e.data for e in mine + process] == [
+        {"notification": {"id": "n1", "title": "pw [redacted]"}}] * 2
+
+
 # ── the web functions are gone ──────────────────────────────────────────────────
 
 _OLD = ("notify_user_signal", "notify_rooms_changed", "notify_calendar_changed",

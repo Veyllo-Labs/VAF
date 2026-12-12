@@ -5,7 +5,7 @@ The `vaf.core` module contains the fundamental building blocks of the Veyllo Age
 ## Key Modules
 
 - **agent.py**: The primary agent class that orchestrates tool use, planning, and response generation.
-- **agent_events.py**: The event port: every event of an agent (the sink's vocabulary and the UI events such as tool cards, the context gauge and the files and documents a tool announces with `announce_file` / `announce_document`, and the account and chat signals: `announce_change` for a changed inbox, room list, calendar or Veyllo App room, the notifications, memory snippets, learning banner, unread marks and held drafts), stamped with chat, account, turn and step, delivered to per-agent and process-wide listeners (`vaf.add_event_listener`). The web interface is one listener.
+- **agent_events.py**: The event port: every event of an agent (the sink's vocabulary and the UI events such as tool cards, the context gauge and the files and documents a tool announces with `announce_file` / `announce_document`, and the account and chat signals: `announce_change` for a changed inbox, room list, calendar or Veyllo App room, the notifications, memory snippets, learning banner, unread marks and held drafts, and the live views of the sub-agents and the browsers), stamped with chat, account, turn and step, delivered to per-agent and process-wide listeners (`vaf.add_event_listener`). `announce_file` also records the file on its chat. The web interface is one listener.
 - **gateway.py**: The FastAPI-based gateway server for multi-client access (Web UI, Discord, etc.).
 - **context.py**: Implements Cursor-style context management, compression, and token tracking.
 - **backend.py**: Manages local LLM servers (e.g., llama-server) with GPU acceleration detection.
@@ -16,6 +16,7 @@ The `vaf.core` module contains the fundamental building blocks of the Veyllo Age
 - **snapshot.py**: Handles the Git-based undo and state tracking system.
 - **trust.py**: Security and permission gating for tool execution.
 - **subagent_ipc.py**: Sub-agent IPC and result coordination.
+- **parent_relay.py**: The link from a sub-agent child, `vaf workflow` or the terminal to the VAF server on this machine: its address (`internal_api_base`), a synchronous `post` and the fire-and-forget `relay` that carries the live views, the result wake and a created file's record.
 
 ## Usage
 

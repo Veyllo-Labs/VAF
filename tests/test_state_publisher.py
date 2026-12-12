@@ -3,20 +3,16 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """The gate in front of every live agent view.
 
-MEASURED BEFORE BUILDING (2026-08-04). Eight emit methods on the web interface
-repeated the same six-line transport fork; five of them had byte-identical bodies
-differing in one string literal. Three publishers carried a verbatim copy of the
+MEASURED BEFORE BUILDING (2026-08-04). Three publishers carried a verbatim copy of the
 same "environment first, IPC context second" session lookup, a fourth used an
 env-only variant no comment marked as different, and six publishers ran on four
 different throttles. `force` meant two different things in two adjacent files.
 
 THE TWO RULES THIS FILE EXISTS TO PIN, because both are silent when broken:
 
-1. `publish` REFUSES a falsy session id before touching any bookkeeping. Below the
-   emitters, a falsy session falls through to a broadcast that reaches every
-   connected client - one user's source file, research topic or filesystem
-   listing. Four of five publishers guarded against that by hand; the guard is
-   load-bearing, not defensive.
+1. `publish` REFUSES a falsy session id before touching any bookkeeping, unless a
+   room addresses the child. One user's source file, research topic or filesystem
+   listing rides these frames; the guard is load-bearing, not defensive.
 2. `force` bypasses the CLOCK and never the HASH. They answer different questions:
    the clock asks "is it too soon", which a caller may override; the hash asks
    "does the receiver already have this", which a caller cannot know better.
@@ -24,8 +20,11 @@ THE TWO RULES THIS FILE EXISTS TO PIN, because both are silent when broken:
 AND THE ONE THE PUBLISHER MUST NOT DO: it adds no key. On the sub-agent bridge the
 payload is validated against a typed model with `extra="allow"`, so an unknown key
 rides through but a DECLARED key at the wrong type is a validation error - and the
-POST has no `raise_for_status`, so the failure is swallowed and every event of that
-run disappears. That is why there is no `progress` and no `agent_type` argument.
+relay reads no answer, so the failure is swallowed and every event of that run
+disappears. That is why there is no `progress` and no `agent_type` argument.
+
+A frame that is due is one event on the agent event port; these tests hear it with a
+process listener, the way any UI does.
 """
 import json
 
@@ -36,27 +35,35 @@ from vaf.core.progress import StatePublisher, resolve_ui_session_id
 SESSION = "green123456"
 
 
-class _Interface:
-    """Duck-typed web interface: records what the publisher handed the transport."""
+class _Port:
+    """What the publisher handed the event port, as one listener heard it."""
 
-    def __init__(self, boom: bool = False):
+    def __init__(self):
         self.sent = []
-        self.boom = boom
 
-    def emit_agent_state(self, msg_type, state, session_id=None):
-        if self.boom:
-            raise RuntimeError("transport down")
-        self.sent.append((msg_type, state, session_id))
+    def __call__(self, event):
+        self.sent.append((event.type, event.data, event.session_id))
 
 
 @pytest.fixture
 def interface(monkeypatch):
-    """Intercept the late import inside publish() at its source module."""
-    iface = _Interface()
-    import vaf.core.web_interface as wi
+    """A process listener on the port, and no other (VAF's web listener stays out)."""
+    from vaf.core import agent_events
 
-    monkeypatch.setattr(wi, "get_web_interface", lambda: iface)
-    return iface
+    monkeypatch.setattr(agent_events, "_listeners", ())
+    port = _Port()
+    agent_events.add_event_listener(port)
+    return port
+
+
+def _break_the_port(monkeypatch):
+    """The hand-off itself raising: publish is looked up at call time."""
+    from vaf.core import agent_events
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("port down")
+
+    monkeypatch.setattr(agent_events, "publish", _boom)
 
 
 # ── the session guard ────────────────────────────────────────────────────────
@@ -80,7 +87,7 @@ def test_a_room_anchored_child_passes_the_session_guard(interface, monkeypatch) 
     monkeypatch.setenv("VAF_ROOM_ID", "room-orderer")
     pub = StatePublisher("coder_state")
     assert pub.publish({"a": 1}, session_id="") is True
-    assert len(interface.sent) == 1
+    assert interface.sent == [("coder_state", {"a": 1}, None)]
 
     monkeypatch.delenv("VAF_ROOM_ID")
     assert pub.publish({"a": 2}, session_id="") is False
@@ -178,25 +185,42 @@ def test_the_constructor_offers_no_field_injection() -> None:
     assert "agent_type" not in params
 
 
-def test_a_failing_transport_propagates_rather_than_returning_false(interface) -> None:
+def test_a_failing_hand_off_propagates_rather_than_returning_false(interface,
+                                                                   monkeypatch) -> None:
     """Every call site already has a blanket swallow. A second one here would make
     False mean both "gated" and "failed", and the telemetry gated on the return
-    value would start claiming emits that never happened."""
-    interface.boom = True
+    value would start claiming emits that never happened. (The port itself never
+    raises; this pins that the publisher adds no swallow of its own.)"""
+    _break_the_port(monkeypatch)
     pub = StatePublisher("coder_state")
     with pytest.raises(RuntimeError):
         pub.publish({"n": 1}, session_id=SESSION)
 
 
-def test_a_failing_send_still_consumes_its_window(interface) -> None:
+def test_a_failing_send_still_consumes_its_window(interface, monkeypatch) -> None:
     """The safe direction: a failing transport must not be retried at full loop
     speed with a payload carrying several large diffs."""
-    interface.boom = True
     pub = StatePublisher("coder_state", min_interval=60.0)
-    with pytest.raises(RuntimeError):
-        pub.publish({"n": 1}, session_id=SESSION)
-    interface.boom = False
+    with monkeypatch.context() as broken:
+        _break_the_port(broken)
+        with pytest.raises(RuntimeError):
+            pub.publish({"n": 1}, session_id=SESSION)
     assert pub.publish({"n": 2}, session_id=SESSION) is False
+    assert interface.sent == []
+
+
+def test_a_raising_listener_costs_the_publisher_nothing(interface) -> None:
+    """The port isolates its listeners: a UI that breaks on a frame does not reach
+    back into the agent's loop."""
+    from vaf.core import agent_events
+
+    def _broken(_event):
+        raise RuntimeError("listener broke")
+
+    agent_events.add_event_listener(_broken)
+    pub = StatePublisher("coder_state")
+    assert pub.publish({"n": 1}, session_id=SESSION) is True
+    assert interface.sent == [("coder_state", {"n": 1}, SESSION)]
 
 
 def test_two_publishers_do_not_share_a_budget(interface) -> None:
@@ -267,15 +291,14 @@ def test_a_raising_ipc_lookup_yields_no_session_rather_than_an_error(monkeypatch
 
 def test_progress_imports_without_the_server_extra() -> None:
     """web_interface imports fastapi at module scope and fastapi is an optional
-    extra, so the hop to it must stay inside publish()."""
+    extra; the publisher hands its frames to the port and never reaches it."""
     src = (
         __import__("pathlib").Path(__file__).resolve().parents[1]
         / "vaf" / "core" / "progress.py"
     ).read_text(encoding="utf-8")
-    head = src.split("class StatePublisher", 1)[0]
-    assert "from vaf.core.web_interface" not in head, (
-        "web_interface is imported above the class; that makes vaf.core.progress "
-        "unimportable on a slim install"
+    assert "vaf.core.web_interface" not in src, (
+        "progress.py reaches the web interface; that makes vaf.core.progress "
+        "unimportable on a slim install and bypasses the event port"
     )
 
 

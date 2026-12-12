@@ -20,9 +20,13 @@ Two vocabularies, one delivery:
 * ``publish(agent, event_type, data)`` carries what only a UI wants: ``tool_update`` (a tool
   card), ``context_status`` (the context gauge), ``context_checkpoint`` (the history was
   reset), ``real_context_payload`` (the exact prompt of a local-server call),
-  ``cross_chat_hints``, ``file_created`` and ``document_ready`` (below). The sink never
-  receives these: its vocabulary is a documented interface, and a full prompt per model call
-  does not belong on a script's stdout.
+  ``cross_chat_hints``, ``file_created`` and ``document_ready`` (below), and the live views
+  of VAF's sub-agents and browser (``progress.VAF_LIVE_VIEW_TYPES``: ``coder_state``,
+  ``subagent_update``, ``research_state``, ``document_state``, ``librarian_state``,
+  ``learn_state``, ``browser_state``, ``browser_frame_update``, ``browser_step_update``,
+  ``browser_interactive_state``; published by ``progress.StatePublisher`` and the two
+  browsers). The sink never receives these: its vocabulary is a documented interface, and a
+  full prompt per model call does not belong on a script's stdout.
 
 The vocabulary rule: an event's type and its ``data`` keys ARE the web socket's message type
 and payload fields, minus what the web interface adds for routing (``sessionId``, ``roomId``,
@@ -80,12 +84,18 @@ agent that has moved on to another chat. The chat signals ``session_unread``,
 and account, by the agent whose chat it is where the publisher has it at hand (a held draft,
 a compaction), so that agent's listeners hear them too.
 
+The record of a created file: ``announce_file`` records it on its chat
+(``session.record_created_file``) from the path as written, before the event is published
+and masked, so the stored chip opens even when the path holds a credential the person typed.
+The announcing process records it, except a VAF sub-agent child: that relays the record to
+the server (``parent_relay.FILE_RECORD``), which writes it, so a child never becomes a
+second, unlocked writer of its parent's session file. An application gets the record on the
+VAF session of that id when the session store has one, and nothing for an id it does not
+know.
+
 Named boundaries, so nobody looks for them here: the room routing of VAF's web interface
-still reads the agent the server registered rather than this stamp's ``room_id``; the
-sink and the stream-json lane keep the sink vocabulary only; and a created file is recorded
-on its chat (``session.record_created_file``) by the process that delivers the frame, VAF's
-web listener or the server endpoint a sub-agent posts to, never by the announcer: a sub-agent
-process would otherwise be a second, unlocked writer of its parent's session file.
+still reads the agent the server registered rather than this stamp's ``room_id``; and the
+sink and the stream-json lane keep the sink vocabulary only.
 Stdlib-only at import: ``vaf.core.subagent_ipc`` is imported when an event is stamped, never
 at import.
 """
@@ -402,6 +412,28 @@ def _resolved(file_path) -> str:
     return Path(file_path).resolve().as_posix()
 
 
+def _keep_record(session_id: str, data: dict) -> None:
+    """Record a created file on chat ``session_id`` (``session.record_created_file``) from
+    the event's ``data`` before it is masked. A sub-agent child relays it to the server as a
+    ``parent_relay.FILE_RECORD`` instead, asynchronously on purpose: the child flag is
+    process-wide and the workflow engine also raises it inside the server for an in-process
+    step, where a route handler on the event loop would otherwise block on a POST to its own
+    server. The pool's queued posts finish at a normal interpreter exit, and a child ends with
+    ``sys.exit``. Never raises."""
+    try:
+        record = {"sessionId": session_id, **data}
+        from vaf.core.processes import in_subagent_process
+        if in_subagent_process():
+            from vaf.core import parent_relay
+            parent_relay.relay({"type": parent_relay.FILE_RECORD, **record},
+                               path="/api/workflow/update", timeout=1.0)
+            return
+        from vaf.core.session import record_created_file
+        record_created_file(session_id, data["filePath"], entry=record)
+    except Exception:
+        _log.debug("created file not recorded", exc_info=True)
+
+
 def announce_file(session_id, file_path, title=None, turn_id=None, purpose=None) -> None:
     """Announce a file a tool (or an upload) created for chat ``session_id``: one
     ``file_created`` event to the listeners (``publish``).
@@ -419,11 +451,12 @@ def announce_file(session_id, file_path, title=None, turn_id=None, purpose=None)
     or ``VAF_TOOL_CALL_ID`` in a sub-agent process, so a check picture can be drawn inside
     its step.
 
-    Like every event, the listeners get it with the chat's credentials hidden. VAF's web
-    interface shows the file as a chip and records it on the chat
-    (``session.record_created_file``) in the process that delivers the frame; an application
-    without that interface gets the event and no record. Nothing happens without a session
-    or a path. A relative path is resolved against this process's working directory; a path
+    The file is recorded on the chat first (``session.record_created_file``: the chip in the
+    transcript, the workspace anchor), from the path as written: by this process, or by the
+    server for a VAF sub-agent child, which relays it. That is the VAF session of that id;
+    an id the session store does not know records nothing. Then, like every event, the
+    listeners get it with the chat's credentials hidden; VAF's web interface shows it as a
+    chip. Nothing happens without a session or a path. A relative path is resolved against this process's working directory; a path
     that is neither a string nor a ``PathLike`` publishes nothing, logged at DEBUG on
     ``vaf.core.agent_events``. Never raises."""
     if not session_id or not file_path:
@@ -441,6 +474,9 @@ def announce_file(session_id, file_path, title=None, turn_id=None, purpose=None)
         }
         if purpose in FILE_PURPOSES:
             data["purpose"] = purpose
+        # The record is the raw event: masking applies to what observers get, and a chip
+        # stored with "[redacted]" in its path would never open.
+        _keep_record(str(session_id), data)
         publish(None, "file_created", data, session_id=str(session_id),
                 turn_id=data["turnId"])
     except Exception:
@@ -488,8 +524,13 @@ def announce_to_account(user_scope_id, event_type: str, data: Optional[dict] = N
         agent, fields = current
         # Masked by the chat of the call that produced it, read when that call started: the
         # stamp names no chat, and the agent may serve another chat by the time a late
-        # worker announces.
-        payload = _hidden(agent, payload, fields[0])
+        # worker announces. A call that started with no chat masks with the values the agent
+        # holds itself, not with the chat it serves by now (``_hidden`` would read that).
+        if fields[0]:
+            payload = _hidden(agent, payload, fields[0])
+        else:
+            from vaf.core.forget_secrets import hide
+            payload = hide(payload, None, agent=agent)
         if str(fields[1] or "").strip() == scope:
             publish(None, event_type, payload, session_id=None, user_scope_id=scope)
             return

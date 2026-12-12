@@ -747,18 +747,11 @@ class Platform:
                     command=command,
                 )
                 try:
-                    import requests
                     from vaf.core.config import Config, subagent_provider_override
+                    from vaf.core.parent_relay import post as _post_to_server
                     session_id = _eff_session.strip()
                     task_id = _eff_task.strip()
                     agent_type = _eff_agent.strip()
-
-                    # Resolve correct internal API port: when TLS is active the
-                    # main backend on 8001 expects HTTPS; the non-SSL internal
-                    # channel runs on 8005 instead.
-                    tls_on = Config.get("local_network_tls_enabled", False)
-                    _api_port = 8005 if tls_on else 8001
-                    _api_base = f"http://127.0.0.1:{_api_port}"
 
                     try:
                         from vaf.core.subagent_ipc import get_current_room_id
@@ -774,18 +767,12 @@ class Platform:
                         # its own, so either identity is enough to send.
                         if not session_id and not _spawn_room:
                             return
-                        try:
-                            if session_id:
-                                data["sessionId"] = session_id
-                            if _spawn_room:
-                                data["roomId"] = _spawn_room
-                            requests.post(
-                                f"{_api_base}/api/subagent/stream",
-                                json=data,
-                                timeout=0.5
-                            )
-                        except Exception:
-                            pass
+                        if session_id:
+                            data["sessionId"] = session_id
+                        if _spawn_room:
+                            data["roomId"] = _spawn_room
+                        # The server's address and the swallowed failure are the relay's.
+                        _post_to_server("/api/subagent/stream", data, timeout=0.5)
 
                     if session_id and (task_id or agent_type):
                         title = (agent_type or "Sub-Agent").replace("_", " ").title()

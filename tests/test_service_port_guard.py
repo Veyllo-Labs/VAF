@@ -273,7 +273,11 @@ def test_the_push_fallback_and_the_heartbeat_reach_nothing(monkeypatch):
     server, port = _listener()
     _refuse(monkeypatch, port)
     base = f"http://127.0.0.1:{port}"
+    from vaf.core import parent_relay
+    # The push fallback reads the name the web module imported; the heartbeat reads the
+    # relay's own.
     monkeypatch.setattr(web_interface, "internal_api_base", lambda: base)
+    monkeypatch.setattr(parent_relay, "internal_api_base", lambda: base)
     monkeypatch.setattr(run_mod, "requests", requests)
 
     memory = OutageMemory(web_interface._LOCAL_API_PAUSE_S)

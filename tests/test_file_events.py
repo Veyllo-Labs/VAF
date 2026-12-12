@@ -582,3 +582,124 @@ def test_the_cli_lanes_install_it_first():
     install = _call_lines(flow, "install_web_listener")
     first_tool = _call_lines(flow, "workflow_primitives") + _call_lines(flow, "WorkflowEngine")
     assert install and first_tool and max(install) < min(first_tool), (install, first_tool)
+
+
+# ── the record: made by the announcer, from the path as written ─────────────────
+
+@pytest.fixture
+def store(monkeypatch, tmp_path):
+    """A real session store in a scratch folder, holding the chat SESSION."""
+    import vaf.core.session as session_mod
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    monkeypatch.setattr(session_mod, "default_sessions_dir", lambda: sessions)
+    mgr = session_mod.SessionManager(storage_dir=str(sessions))
+    monkeypatch.setattr(session_mod, "_manager", mgr)
+    s = mgr.new(name="Chat", user_scope_id=SCOPE)
+    s.id = SESSION
+    mgr.save(s, sync_state=False)
+    monkeypatch.delenv("VAF_IN_SUBAGENT_TERMINAL", raising=False)
+    return mgr
+
+
+def _stored(mgr):
+    from vaf.core.session import CREATED_FILES_KEY
+    return mgr.load(SESSION).runtime_state.get(CREATED_FILES_KEY) or []
+
+
+def test_announce_file_records_the_raw_path(store, tmp_path, monkeypatch):
+    """A file whose folder is a password the person typed: every listener gets the masked
+    path, and the chat's record keeps the real one, so its chip opens after a reload. The
+    record is written before the event is published, with the event's fields.
+    MUTATION: record from the masked copy (_hidden of the data) - red."""
+    import vaf.core.forget_secrets as fs
+    from vaf.core import user_secrets as us
+    monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
+    monkeypatch.setattr(Platform, "vaf_dir", staticmethod(lambda: tmp_path / "vaf"))
+    monkeypatch.setattr(us, "_stores", {})
+    monkeypatch.setattr(fs, "_by_session", {})
+    monkeypatch.setattr(fs, "_held_by_session", {})
+    value = "Zz8qqLm2xy"
+    assert fs.hold_typed(SESSION, f"Mein Passwort ist {value}") == 1
+    path = tmp_path / value / "a.md"
+    path.parent.mkdir()
+    path.write_text("Hallo", encoding="utf-8")
+    order = []
+    import vaf.core.session as session_mod
+    real_record = session_mod.record_created_file
+
+    def recording(sid, file_path, entry=None):
+        order.append(("record", sid, file_path, dict(entry)))
+        real_record(sid, file_path, entry=entry)
+
+    monkeypatch.setattr(session_mod, "record_created_file", recording)
+    agent_events.add_event_listener(lambda e: order.append(("event", e.data["filePath"])))
+
+    def announce():
+        with ipc.tool_call_context("call-1"):
+            agent_events.announce_file(SESSION, path, purpose="check")
+
+    _in_turn("turn-1", announce)
+    real = path.resolve().as_posix()
+    assert [o[0] for o in order] == ["record", "event"]
+    assert order[0][1:] == (SESSION, real, {
+        "sessionId": SESSION, "filePath": real, "title": "a.md", "turnId": "turn-1",
+        "toolId": "call-1", "purpose": "check"})
+    assert value not in order[1][1] and "[redacted]" in order[1][1]
+    [entry] = _stored(store)
+    assert entry["path"] == real
+    assert (entry["name"], entry["turnId"], entry["toolId"], entry["purpose"]) == (
+        "a.md", "turn-1", "call-1", "check")
+
+
+def test_an_unknown_session_records_nothing(store, tmp_path):
+    """An application's own chat id that the session store does not know: the event goes
+    out, and no session file is created for it."""
+    heard = _hear()
+    agent_events.announce_file("app-chat-1", tmp_path / "a.png")
+    assert [e.type for e in heard] == ["file_created"]
+    assert [p.name for p in Path(store.storage_dir).iterdir() if "app-chat-1" in p.name] == []
+
+
+@pytest.mark.parametrize("flag", ["1", "true", "TRUE"])
+def test_a_child_relays_the_record(store, tmp_path, monkeypatch, flag):
+    """A sub-agent child never writes its parent's session: it relays one `file_record` to
+    the server's /api/workflow/update, with the event's fields from the raw path, and the
+    event still goes to the listeners. MUTATION: record in a child (drop the child branch)
+    - red."""
+    from vaf.core import parent_relay
+    import vaf.core.session as session_mod
+    monkeypatch.setenv("VAF_IN_SUBAGENT_TERMINAL", flag)
+    sent, records = [], []
+    monkeypatch.setattr(parent_relay, "relay", lambda payload, **kw: sent.append((payload, kw)))
+    monkeypatch.setattr(session_mod, "record_created_file",
+                        lambda *a, **k: records.append(a))
+    heard = _hear()
+    path = tmp_path / "out.csv"
+
+    def announce():
+        with ipc.tool_call_context("call-2"):
+            agent_events.announce_file(SESSION, path)
+
+    _in_turn("turn-2", announce)
+    real = path.resolve().as_posix()
+    assert records == []
+    assert sent == [({"type": "file_record", "sessionId": SESSION, "filePath": real,
+                      "title": "out.csv", "turnId": "turn-2", "toolId": "call-2"},
+                     {"path": "/api/workflow/update", "timeout": 1.0})]
+    assert parent_relay.FILE_RECORD == "file_record"
+    assert [e.type for e in heard] == ["file_created"]
+
+
+def test_a_failing_record_still_announces(store, tmp_path, monkeypatch):
+    """The record never costs the event. MUTATION: let the record's exception escape
+    _keep_record - red."""
+    import vaf.core.session as session_mod
+
+    def broken(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(session_mod, "record_created_file", broken)
+    heard = _hear()
+    agent_events.announce_file(SESSION, tmp_path / "a.png")
+    assert [e.type for e in heard] == ["file_created"]

@@ -2586,11 +2586,12 @@ class InteractiveBrowserManager:
         }
 
     def _emit(self, payload: dict, session_id: str) -> None:
+        """The lease status as a ``browser_interactive_state`` event on the agent event port,
+        for the hand-driven browser window. The pixel stream itself never passes through
+        here: KasmVNC carries it on its own socket."""
         try:
-            from vaf.core.web_interface import get_web_interface
-            wi = get_web_interface()
-            if wi is not None:
-                wi.emit_browser_interactive_state(dict(payload), session_id=session_id)
+            from vaf.core.agent_events import publish
+            publish(None, "browser_interactive_state", dict(payload), session_id=session_id)
         except Exception:
             pass
 

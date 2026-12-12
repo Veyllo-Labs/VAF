@@ -5,10 +5,11 @@
 
 Before, a file chip lived only in the browser that received the `file_created` event: a chat
 switch to an idle chat or a reload rebuilt the messages from the server, which had no files,
-and the chips were gone. Now both delivery paths of an announced file (the web listener in the
-server process, and /api/workflow/update for a sub-agent's file) record the file on the session
-(`runtime_state["created_files"]`, with the `purpose` and `toolId` fields of the file event), the stored answer
-carries its turn id, and `_history_projection` puts each file on the last entry of its turn.
+and the chips were gone. Now the announcement records the file on the session
+(`runtime_state["created_files"]`, with the `purpose` and `toolId` fields of the file event):
+`vaf.announce_file` in the announcing process, and /api/workflow/update for the `file_record` a
+sub-agent child relays instead of writing its parent's session. The stored answer carries its
+turn id, and `_history_projection` puts each file on the last entry of its turn.
 """
 import asyncio
 from pathlib import Path
@@ -39,7 +40,7 @@ def _files(mgr):
     return mgr.load(SID).runtime_state.get(CREATED_FILES_KEY) or []
 
 
-# ── both delivery paths record ─────────────────────────────────────────────────────────────
+# ── the announcer records, or the server for a child ──────────────────────────────────────
 
 def test_the_in_process_notify_records_the_chip(store, monkeypatch, tmp_path):
     """An announced file in the server process. MUTATION: drop toolId from the stored entry -
@@ -74,18 +75,37 @@ def test_an_unsafe_folder_is_recorded_but_not_anchored(store, monkeypatch, tmp_p
     assert "last_project_path" not in loaded.runtime_state
 
 
-def test_the_subprocess_route_records_the_chip(store, monkeypatch, tmp_path):
+def test_the_endpoint_records_only_file_record(store, monkeypatch, tmp_path):
+    """A child's relayed `file_record` is recorded once and shown to nobody; the displayed
+    `file_created` frame the child posts beside it is shown and not recorded again.
+    MUTATION: keep the endpoint's file_created record block, or broadcast a file_record -
+    red."""
     import vaf.core.web_server as server
+    from vaf.core.parent_relay import FILE_RECORD
+
+    shown = []
 
     async def _to_session(sid, data):
-        return None
+        shown.append((sid, data))
+
+    async def _to_all(data):
+        shown.append((None, data))
     monkeypatch.setattr(server.manager, "broadcast_to_session", _to_session)
-    body = {"type": "file_created", "sessionId": SID, "filePath": (tmp_path / "out.csv").as_posix(),
-            "title": "out.csv", "turnId": "t3", "toolId": "call_9"}
-    asyncio.run(server.receive_workflow_update(server.WorkflowUpdate(**body), _caller={}))
+    monkeypatch.setattr(server.manager, "broadcast", _to_all)
+    fields = {"sessionId": SID, "filePath": (tmp_path / "out.csv").as_posix(),
+              "title": "out.csv", "turnId": "t3", "toolId": "call_9"}
+    asyncio.run(server.receive_workflow_update(
+        server.WorkflowUpdate(type="file_created", **fields), _caller={}))
+    assert _files(store) == []
+    assert [d["type"] for _, d in shown] == ["file_created"]
+    shown.clear()
+    answer = asyncio.run(server.receive_workflow_update(
+        server.WorkflowUpdate(type=FILE_RECORD, **fields), _caller={}))
+    assert answer == {"status": "ok"}
     [entry] = _files(store)
     assert (entry["name"], entry["turnId"], entry["toolId"]) == ("out.csv", "t3", "call_9")
     assert "purpose" not in entry
+    assert shown == []
 
 
 def test_the_list_is_deduplicated_and_bounded(store, tmp_path):

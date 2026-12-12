@@ -84,7 +84,7 @@ def test_url_variable_still_extracts_urls():
 
 def test_internal_api_base_respects_tls_config(monkeypatch):
     import vaf.core.config as config_mod
-    from vaf.core.web_interface import internal_api_base
+    from vaf.core.parent_relay import internal_api_base
     monkeypatch.setattr(config_mod.Config, "get",
                         staticmethod(lambda k, d=None: True if k == "local_network_tls_enabled" else d))
     assert internal_api_base() == "http://127.0.0.1:8005"
@@ -105,7 +105,7 @@ def test_no_hardcoded_plain_http_8001_in_cli_senders():
         src = Path(mod.__file__).read_text(encoding="utf-8")
         assert "http://127.0.0.1:8001" not in src, (
             f"{mod.__name__} hardcodes the public plain-HTTP port - "
-            f"use vaf.core.web_interface.internal_api_base()"
+            f"use vaf.core.parent_relay.internal_api_base()"
         )
 
 

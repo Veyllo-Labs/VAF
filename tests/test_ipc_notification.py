@@ -5,8 +5,8 @@
 
 Instead of relying on the headless runner's ~1s idle poll (which only fires when worker 1
 happens to be free), a completed sub-agent PUSHES a signal — in-process it sets a shared
-event, from a sub-agent subprocess it POSTs to the parent, whose handler sets the same
-event. The runner consumes the event to run the result check at once, with the poll kept
+event, from a sub-agent subprocess it relays a POST to the parent
+(`vaf.core.parent_relay.relay`), whose handler sets the same event. The runner consumes the event to run the result check at once, with the poll kept
 as a fallback.
 """
 import pytest
@@ -50,40 +50,67 @@ def test_late_completion_is_not_lost():
     assert take_result_notification() is True
 
 
-def test_in_process_producer_sets_the_event(monkeypatch):
-    # Not a subprocess -> set the local event directly.
+@pytest.fixture
+def relayed(monkeypatch):
+    """What the wake hands the relay, with its path and timeout; nothing leaves the test."""
+    from vaf.core import parent_relay
+    sent = []
+    monkeypatch.setattr(parent_relay, "relay",
+                        lambda payload, **kw: sent.append((payload, kw)))
+    return sent
+
+
+@pytest.fixture
+def queue(monkeypatch, tmp_path):
+    """A real queue in a scratch folder, as the runner's poll reads it."""
+    from vaf.core import subagent_ipc
+    from vaf.core.platform import Platform
+    monkeypatch.setattr(Platform, "vaf_dir", staticmethod(lambda: tmp_path / "vaf"))
+    ipc = subagent_ipc.SubAgentIPC()
+    monkeypatch.setattr(subagent_ipc, "get_ipc", lambda: ipc)
+    return ipc
+
+
+def test_in_process_wake_sets_the_event(monkeypatch, relayed):
+    """Not a subprocess -> set the local event directly, relay nothing.
+    MUTATION: drop the in-process branch (relay always) - red."""
     monkeypatch.delenv("VAF_IN_SUBAGENT_TERMINAL", raising=False)
     _push_result_ready("task-1", "sess-1")
     assert take_result_notification() is True
+    assert relayed == []
 
 
-def test_subprocess_producer_posts_and_does_not_set_local_event(monkeypatch):
-    import vaf.core.web_interface as wi
-    posted = {}
-    monkeypatch.setattr(wi, "_post_to_parent", lambda d: posted.update(d))
-    monkeypatch.setenv("VAF_IN_SUBAGENT_TERMINAL", "1")
+def test_child_wake_relays_once(monkeypatch, relayed, queue):
+    """A child's completed task relays exactly one wake to the parent's stream endpoint (the
+    relay's default path), and does not set the LOCAL event: the consumer lives in the
+    parent. The predicate is the core's, case-insensitive.
+    MUTATION: drop the in-process branch's else and set the event in a child too - red."""
+    monkeypatch.setenv("VAF_IN_SUBAGENT_TERMINAL", "TRUE")
+    task_id = queue.create_task("coding_agent", "write it", session_id="sess-9")
+    queue.complete_task(task_id, "done")
 
-    _push_result_ready("task-9", "sess-9")
-
-    # Cross-process: it POSTs the notification for the parent to act on...
-    assert posted.get("type") == "ipc_notification"
-    assert posted.get("event") == "subagent_result"
-    assert posted.get("taskId") == "task-9"
-    assert posted.get("sessionId") == "sess-9"
-    # ...and must NOT set the LOCAL event (the consumer lives in the parent process).
+    assert relayed == [({"type": "ipc_notification", "event": "subagent_result",
+                         "taskId": task_id, "sessionId": "sess-9"}, {})]
     assert take_result_notification() is False
 
 
-def test_push_never_raises(monkeypatch):
-    # A broken bridge must degrade to the poll fallback, never crash completion.
-    import vaf.core.web_interface as wi
+def test_a_failed_relay_leaves_the_poll(monkeypatch, queue):
+    """A broken relay must degrade to the poll fallback, never crash completion: nothing
+    raises, no wake is pending, and the result waits in the queue for the runner's poll.
+    MUTATION: let relay raise through _push_result_ready (drop its try) - red."""
+    from vaf.core import parent_relay
 
-    def _boom(_):
-        raise RuntimeError("bridge down")
+    def _boom(*_a, **_k):
+        raise RuntimeError("relay down")
 
-    monkeypatch.setattr(wi, "_post_to_parent", _boom)
+    monkeypatch.setattr(parent_relay, "relay", _boom)
     monkeypatch.setenv("VAF_IN_SUBAGENT_TERMINAL", "1")
-    _push_result_ready("t", "s")  # must not raise
+    task_id = queue.create_task("coding_agent", "write it", session_id="sess-7")
+    queue.complete_task(task_id, "the result")
+
+    assert take_result_notification() is False
+    found = [t for t in queue.get_pending_results() if t.task_id == task_id]
+    assert len(found) == 1 and found[0].result == "the result"
 
 
 # ── Ownership guard: the runner must not steal a result an in-process engine loop awaits ──

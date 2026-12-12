@@ -2190,16 +2190,16 @@ def record_created_file(session_id: Optional[str], file_path, entry: Optional[di
     /api/workflow/update HTTP endpoint, which is the SUBPROCESS notification
     fallback: files written in-process (main-agent write_file, workflow engine)
     updated the UI but never anchored the session, so the workspace note never
-    fired for those chats (live incident). Both delivery paths of a ``file_created``
-    event call this now: the web listener in the server process, and that endpoint for a
-    file a sub-agent or the terminal announced. Fail-safe: never raises.
+    fired for those chats (live incident). The announcer calls this now
+    (``agent_events.announce_file``, from the path as written), and that endpoint for a
+    ``file_record`` a sub-agent child relays instead of writing its parent's session.
+    Fail-safe: never raises.
     """
     try:
         if not session_id or not file_path:
             return
         import os as _os
         from vaf.core.workspace_guard import is_unsafe_project_dir
-        project_dir = str(Path(file_path).parent.resolve())
         mgr = get_manager()
         loaded = mgr.load(session_id)
         if not getattr(loaded, "runtime_state", None):
@@ -2218,8 +2218,14 @@ def record_created_file(session_id: Optional[str], file_path, entry: Optional[di
         # workspace) and would set the one-time project_path to a folder that is not this
         # chat's.
         # os.path.exists, not Path.exists: the latter raises for a component over the
-        # name limit (ENAMETOOLONG), which would cost the chip recorded above.
-        if is_unsafe_project_dir(project_dir) or not _os.path.exists(file_path):
+        # name limit (ENAMETOOLONG), which would cost the chip recorded above. The folder is
+        # resolved only for a file that exists, for the same reason: resolving a path that is
+        # not on disk can raise too (Windows' realpath on an over-long component).
+        if not _os.path.exists(file_path):
+            mgr.save(loaded, sync_state=False)
+            return
+        project_dir = str(Path(file_path).parent.resolve())
+        if is_unsafe_project_dir(project_dir):
             mgr.save(loaded, sync_state=False)
             return
         loaded.runtime_state["last_project_path"] = project_dir

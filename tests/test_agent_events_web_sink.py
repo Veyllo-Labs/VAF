@@ -121,6 +121,8 @@ def _recorder(monkeypatch, loop=True):
         push_update_to_user=lambda uid, data: calls.append(("push_update_to_user", uid, data)),
         push_update=lambda data: calls.append(("push_update", data)),
         broadcast=lambda data: calls.append(("broadcast", data)),
+        # The room the tests prove: ROOM_PROVEN has a tenant, any other room has none.
+        room_audience=lambda room: ALICE if room == ROOM_PROVEN else None,
         _server_loop=object() if loop else None,
     )
     monkeypatch.setattr(web_interface, "get_web_interface", lambda: fake)
@@ -132,9 +134,12 @@ def _recorder(monkeypatch, loop=True):
     return calls
 
 
-def _event(event_type, data, session_id=CHAT_A, user_scope_id=ALICE):
+ROOM_PROVEN = "room-7"
+
+
+def _event(event_type, data, session_id=CHAT_A, user_scope_id=ALICE, room_id=None):
     return agent_events.AgentEvent(event_type, data, session_id, user_scope_id, "t1", None,
-                                   None, "chat", False)
+                                   room_id, "chat", False)
 
 
 _FILE = {"filePath": "/home/user/VAF_Projects/ab12cd34/web-chat-a/out.csv", "title": "out.csv",
@@ -143,14 +148,17 @@ _DOC = {"filePath": "/home/user/VAF_Projects/ab12cd34/web-chat-a/report.md",
         "title": "report.md", "openMode": "editor"}
 
 
-def test_the_sink_maps_exactly_seventeen_types(monkeypatch):
-    """MUTATION: map any other type, or send context_status with its keys reordered - red."""
+def test_the_sink_maps_exactly_twenty_seven_types(monkeypatch):
+    """The seventeen UI and signal types and the ten live views. MUTATION: map any other
+    type, or send context_status with its keys reordered - red."""
+    from vaf.core.progress import VAF_LIVE_VIEW_TYPES
     assert web_interface._AGENT_EVENT_FRAMES == frozenset({
         "tool_update", "context_status", "context_checkpoint", "real_context_payload",
         "cross_chat_hints", "file_created", "document_ready",
         "inbox_changed", "rooms_changed", "calendar_changed", "app_room_changed",
         "notification", "speaker_confirm_pending", "rag_results", "memory_learning",
-        "session_unread", "outbound_held"})
+        "session_unread", "outbound_held"}) | VAF_LIVE_VIEW_TYPES
+    assert len(web_interface._AGENT_EVENT_FRAMES) == 27
     assert web_interface._ACCOUNT_FRAMES == frozenset({
         "real_context_payload", "cross_chat_hints", "inbox_changed", "rooms_changed",
         "calendar_changed", "app_room_changed", "notification", "speaker_confirm_pending",
@@ -185,11 +193,9 @@ def test_the_sink_maps_exactly_seventeen_types(monkeypatch):
     deliver(_event("document_ready", dict(_DOC)))
     file_frame = {"type": "file_created", "sessionId": CHAT_A, **_FILE}
     doc_frame = {"type": "document_ready", "sessionId": CHAT_A, **_DOC}
-    assert calls == [("record", CHAT_A, _FILE["filePath"], file_frame),
-                     ("_push_session_update", CHAT_A, file_frame),
+    assert calls == [("_push_session_update", CHAT_A, file_frame),
                      ("_push_session_update", CHAT_A, doc_frame)]
     assert [list(c[-1]) for c in calls] == [
-        ["type", "sessionId", "filePath", "title", "turnId", "toolId"],
         ["type", "sessionId", "filePath", "title", "turnId", "toolId"],
         ["type", "sessionId", "filePath", "title", "openMode"]]
 
@@ -208,43 +214,25 @@ def test_a_file_without_a_session_sends_nothing(monkeypatch, loop):
     assert calls == []
 
 
-def test_a_file_is_recorded_then_pushed(monkeypatch):
-    """The chip is on the chat before any browser can ask for the transcript. MUTATION:
-    record after the push - red."""
-    calls = _recorder(monkeypatch)
+@pytest.mark.parametrize("loop", [True, False])
+def test_the_listener_does_not_record(monkeypatch, loop):
+    """The record is the announcer's (`announce_file`, from the path as written): the
+    listener only shows the frame it hears, which is the masked observer copy, in the server
+    and in a process that posts it. MUTATION: put the record_created_file call back into
+    _deliver_file_frame - red."""
+    calls = _recorder(monkeypatch, loop=loop)
     web_interface._deliver_agent_event(_event("file_created", dict(_FILE, purpose="check")))
-    assert [c[0] for c in calls] == ["record", "_push_session_update"]
-    record, push = calls
-    assert record[1:3] == (CHAT_A, _FILE["filePath"])
-    assert record[3] is push[2], "the stored entry is the frame itself"
-    assert push[2]["purpose"] == "check"
-
-
-def test_a_document_is_not_recorded(monkeypatch):
-    """MUTATION: record document_ready too - red."""
-    calls = _recorder(monkeypatch)
     for mode in ("editor", "viewer"):
         web_interface._deliver_agent_event(_event("document_ready", dict(_DOC, openMode=mode)))
-    assert [c[0] for c in calls] == ["_push_session_update", "_push_session_update"]
-
-
-def test_a_failing_record_still_pushes(monkeypatch):
-    """MUTATION: let the record's exception escape the record's own try - red."""
-    calls = _recorder(monkeypatch)
-
-    def broken(*a, **k):
-        raise OSError("disk full")
-
-    monkeypatch.setattr("vaf.core.session.record_created_file", broken)
-    web_interface._deliver_agent_event(_event("file_created", dict(_FILE)))
-    assert [c[0] for c in calls] == ["_push_session_update"]
+    assert [c[0] for c in calls] == (["_push_session_update"] * 3 if loop else ["post"] * 3)
+    assert calls[0][-2 if not loop else -1]["purpose"] == "check"
 
 
 @pytest.mark.parametrize("tls, port", [(False, 8001), (True, 8005)])
 def test_without_a_loop_the_file_is_posted(monkeypatch, tls, port):
     """A sub-agent or the terminal has no browser: the frame goes to the server, which
-    records it there, also while the local API counts as down. MUTATION: skip the post while
-    LOCAL_API_DOWN holds a pause, or record in the posting process - red."""
+    shows it there, also while the local API counts as down. MUTATION: skip the post while
+    LOCAL_API_DOWN holds a pause - red."""
     from vaf.core.config import Config
     from vaf.core.outage import OutageMemory
     real_get = Config.get
@@ -704,3 +692,187 @@ def test_a_room_file_takes_the_room_lane(web, no_record, tmp_path):
     assert out["b"] == []
     assert out["a"] and out["a2"], "the room lane reaches the account's connections"
     assert {json.loads(x)["roomId"] for x in out["a"] + out["a2"]} == {"room-7"}
+
+
+# ── the live views ──────────────────────────────────────────────────────────────
+
+# One state per live view, in the shape its producer builds it.
+_VIEWS = {
+    "coder_state": {"fileTree": [{"name": "a.py", "size": 3, "status": "W"}],
+                    "git": {"branch": "main", "dirty": False, "commits": []},
+                    "taskProgress": "Task 1/3", "loop": 2},
+    "subagent_update": {"file": "a.py", "code": "print('ü')"},
+    "research_state": {"topic": "Lichtjahr", "stage": "writing",
+                       "sections": [{"title": "Intro", "status": "done"}]},
+    "document_state": {"title": "Kaufvertrag", "format": "docx", "sections": []},
+    "librarian_state": {"stage": "scanning", "task": "find the invoices"},
+    "learn_state": {"docName": "a.pdf", "batch": 1, "batchesTotal": 3, "phase": "learning"},
+    "browser_state": {"task": "open it", "step": 1, "url": "https://example.org"},
+    "browser_frame_update": {"frame": "aGVsbG8=", "url": "https://example.org",
+                             "timestamp": "2026-01-01T00:00:00"},
+    "browser_step_update": {"line": "Step 1: navigate"},
+    "browser_interactive_state": {"status": "active", "reason": "", "saving": False,
+                                  "streamPath": "/s/t1/", "viewerConnected": False},
+}
+
+
+@pytest.fixture
+def local(monkeypatch):
+    """This process is not a sub-agent child, and no child room is set."""
+    monkeypatch.delenv("VAF_IN_SUBAGENT_TERMINAL", raising=False)
+    monkeypatch.delenv("VAF_ROOM_ID", raising=False)
+
+
+@pytest.fixture
+def relayed(monkeypatch):
+    """A sub-agent child: what the listener hands the relay, with its keyword arguments."""
+    monkeypatch.setenv("VAF_IN_SUBAGENT_TERMINAL", "1")
+    monkeypatch.delenv("VAF_ROOM_ID", raising=False)
+    sent = []
+    monkeypatch.setattr(web_interface, "relay", lambda payload, **kw: sent.append((payload, kw)))
+    return sent
+
+
+def test_every_live_view_has_a_sample():
+    from vaf.core.progress import VAF_LIVE_VIEW_TYPES
+    assert set(_VIEWS) == set(VAF_LIVE_VIEW_TYPES)
+
+
+@pytest.mark.parametrize("view", sorted(_VIEWS))
+def test_live_views_go_to_the_session(monkeypatch, local, view):
+    """Each view with a chat is one push to that chat, type first, the state as published.
+    MUTATION: drop the live-view branch, or build {**data, "type": t} - red."""
+    calls = _recorder(monkeypatch)
+    web_interface._deliver_agent_event(_event(view, dict(_VIEWS[view])))
+    assert calls == [("_push_session_update", CHAT_A, {"type": view, **_VIEWS[view]})]
+    assert list(calls[0][2]) == ["type", *_VIEWS[view]]
+
+
+@pytest.mark.parametrize("view", sorted(_VIEWS))
+def test_a_sessionless_view_takes_only_a_proven_room(monkeypatch, local, view):
+    """Without a chat a view reaches only a room whose tenant is proven, through the room
+    lane with that room; without one it reaches nobody, never every connection.
+    MUTATION: call _push_session_update(None, ...) unconditionally - red."""
+    calls = _recorder(monkeypatch)
+    deliver = web_interface._deliver_agent_event
+    for room in (None, "", "room-unknown"):
+        deliver(_event(view, dict(_VIEWS[view]), session_id=None, room_id=room))
+    assert calls == []
+    deliver(_event(view, dict(_VIEWS[view]), session_id=None, room_id=ROOM_PROVEN))
+    assert calls == [("_push_session_update", None,
+                      {"type": view, **_VIEWS[view], "roomId": ROOM_PROVEN})]
+
+
+@pytest.mark.parametrize("view, field", [("browser_frame_update", "frame"),
+                                         ("browser_step_update", "line")])
+def test_a_live_frame_without_its_content_is_not_sent(monkeypatch, view, field):
+    """A frame without its picture or a step without its line (the masking withheld the
+    event) shows nothing, locally and from a child. MUTATION: drop the two _REQUIRED_FIELD
+    rows - red."""
+    calls = _recorder(monkeypatch)
+    sent = []
+    monkeypatch.setattr(web_interface, "relay", lambda payload, **kw: sent.append(payload))
+    partial = {k: v for k, v in _VIEWS[view].items() if k != field}
+    for child in ("", "1"):
+        monkeypatch.setenv("VAF_IN_SUBAGENT_TERMINAL", child)
+        web_interface._deliver_agent_event(_event(view, {}))
+        web_interface._deliver_agent_event(_event(view, dict(partial)))
+    assert calls == [] and sent == []
+
+
+@pytest.mark.parametrize("view", sorted(_VIEWS))
+def test_a_child_relays_the_view(monkeypatch, relayed, view):
+    """In a sub-agent child the view is relayed to the server's stream endpoint (the relay's
+    default path and timeout), stamped with the chat, and with the child's room when the
+    state carries none. Nothing is pushed locally.
+    MUTATION: stamp sessionId before the data, or overwrite a roomId the state carries -
+    red."""
+    calls = _recorder(monkeypatch)
+    deliver = web_interface._deliver_agent_event
+    deliver(_event(view, dict(_VIEWS[view])))
+    monkeypatch.setenv("VAF_ROOM_ID", " room-r3 ")
+    deliver(_event(view, dict(_VIEWS[view])))
+    deliver(_event(view, dict(_VIEWS[view], roomId="room-own"), session_id=None))
+    assert relayed == [
+        ({"type": view, **_VIEWS[view], "sessionId": CHAT_A}, {}),
+        ({"type": view, **_VIEWS[view], "sessionId": CHAT_A, "roomId": "room-r3"}, {}),
+        ({"type": view, **_VIEWS[view], "roomId": "room-own"}, {}),
+    ]
+    assert list(relayed[1][0]) == ["type", *_VIEWS[view], "sessionId", "roomId"]
+    assert calls == []
+
+
+@pytest.mark.parametrize("room", [None, "", " "])
+def test_a_child_without_an_address_relays_nothing(monkeypatch, relayed, room):
+    """Neither a chat nor a room: the endpoint would broadcast it to every connection, so it
+    is not sent at all. MUTATION: relay without an address - red."""
+    if room is not None:
+        monkeypatch.setenv("VAF_ROOM_ID", room)
+    calls = _recorder(monkeypatch)
+    for view in _VIEWS:
+        web_interface._deliver_agent_event(_event(view, dict(_VIEWS[view]), session_id=None))
+        web_interface._deliver_agent_event(_event(view, dict(_VIEWS[view]), session_id=""))
+    assert relayed == [] and calls == []
+
+
+def test_live_view_frames_are_byte_identical(web, local):
+    """For each of the ten views the text every socket receives through the port equals the
+    text of the old path's body, `_push_session_update(sid, {"type": t, **state})`: same
+    sockets (another chat's and another account's get nothing), keys, order and values. And
+    a chatless view of a room turn takes the room lane with the same roomId.
+    MUTATION: build {**data, "type": t}, or route by user_scope_id - red."""
+    _add_bob_elsewhere(web)
+    for view, state in _VIEWS.items():
+        web._push_session_update(CHAT_A, {"type": view, **json.loads(json.dumps(state))})
+        before = _take(web)
+        agent_events.publish(None, view, state, session_id=CHAT_A)
+        after = _take(web)
+        assert before["a"], f"{view}: the old call reached nobody, the case proves nothing"
+        assert before["b"] == before["a2"] == before["c"] == []
+        assert after == before, (view, before, after)
+    web.agent_instance = SimpleNamespace(_room_turn={"room_id": ROOM_PROVEN},
+                                         _current_user_scope_id=ALICE)
+    producer = _agent(current_session_id=None, _room_turn={"room_id": ROOM_PROVEN})
+    try:
+        for view, state in _VIEWS.items():
+            web._push_session_update(None, {"type": view, **json.loads(json.dumps(state))})
+            before = _take(web)
+            with agent_events.producing(producer):
+                agent_events.publish(None, view, state, session_id=None)
+            after = _take(web)
+            assert before["a"] and before["a2"], f"{view}: the room lane reached nobody"
+            assert before["b"] == before["c"] == []
+            assert after == before, (view, before, after)
+            assert json.loads(after["a"][0])["roomId"] == ROOM_PROVEN
+    finally:
+        web.agent_instance = None
+
+
+@pytest.mark.parametrize("tls, port", [(False, 8001), (True, 8005)])
+def test_child_post_is_byte_identical(monkeypatch, tls, port):
+    """In a child the POST is the one the deleted bridge sent: the stream endpoint at the
+    internal address, `{"type": t, **state, "sessionId": sid}` plus the child's room, in that
+    order, timeout 1.5. MUTATION: post to /api/workflow/update, or change the relay's
+    default timeout - red."""
+    from vaf.core import parent_relay
+    from vaf.core.config import Config
+    import requests
+    real_get = Config.get
+    monkeypatch.setattr(Config, "get", classmethod(
+        lambda cls, k, d=None: tls if k == "local_network_tls_enabled" else real_get(k, d)))
+    monkeypatch.setenv("VAF_IN_SUBAGENT_TERMINAL", "1")
+    monkeypatch.setenv("VAF_ROOM_ID", "room-r3")
+    # The pool's worker runs the post inline, so the test reads it without waiting.
+    monkeypatch.setattr(parent_relay, "_POOL",
+                        SimpleNamespace(submit=lambda fn, *a, **k: fn(*a, **k)))
+    posts = []
+    monkeypatch.setattr(requests, "post", lambda url, json=None, timeout=None: posts.append(
+        (url, json, timeout)))
+    monkeypatch.setattr(agent_events, "_listeners", (web_interface._deliver_agent_event,))
+    for view, state in _VIEWS.items():
+        agent_events.publish(None, view, state, session_id=CHAT_A)
+    url = f"http://127.0.0.1:{port}/api/subagent/stream"
+    assert posts == [(url, {"type": view, **state, "sessionId": CHAT_A, "roomId": "room-r3"},
+                      1.5) for view, state in _VIEWS.items()]
+    assert [list(body) for _, body, _ in posts] == [
+        ["type", *state, "sessionId", "roomId"] for state in _VIEWS.values()]

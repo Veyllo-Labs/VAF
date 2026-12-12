@@ -49,8 +49,8 @@ import threading
 # (headless runner) wakes at once, with the poll kept as a reliable fallback.
 #
 # In-process producers set the event directly. A sub-agent SUBPROCESS is a
-# different process, so its completion is bridged to the parent over the existing
-# HTTP channel (_post_to_parent -> /api/subagent/stream), whose handler then calls
+# different process, so its completion is relayed to the parent over the existing
+# HTTP channel (parent_relay.relay -> /api/subagent/stream), whose handler then calls
 # notify_result_ready() in the parent (see web_server.receive_subagent_stream).
 _result_ready_event = threading.Event()
 
@@ -78,13 +78,13 @@ def _push_result_ready(task_id: str, session_id: Optional[str]) -> None:
     parent) from a sub-agent subprocess, or an in-process event set otherwise. Never
     raises — the ~1s poll remains as the fallback path if the push cannot be delivered."""
     try:
-        from vaf.core.web_interface import _in_subagent_subprocess
-        if _in_subagent_subprocess():
-            # Dispatch on the shared bridge pool (like every other subprocess->parent
-            # signal) so the sub-agent's final completion step never blocks up to 1.5s
-            # on a busy/unreachable parent. The ~1s poll covers a dropped POST anyway.
-            from vaf.core.web_interface import _post_to_parent, _BRIDGE_POOL
-            _BRIDGE_POOL.submit(_post_to_parent, {
+        from vaf.core.processes import in_subagent_process
+        if in_subagent_process():
+            # Relayed on the shared pool (like every other subprocess->parent signal) so
+            # the sub-agent's final completion step never blocks up to 1.5s on a
+            # busy/unreachable parent. The ~1s poll covers a dropped POST anyway.
+            from vaf.core.parent_relay import relay
+            relay({
                 "type": "ipc_notification",
                 "event": "subagent_result",
                 "taskId": task_id or "",

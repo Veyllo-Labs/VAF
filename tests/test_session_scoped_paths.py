@@ -12,7 +12,6 @@ session-workspace anchor (project_path) was only ever set by the SUBPROCESS
 notify path, so in-process writes never armed the [SESSION WORKSPACE] note.
 """
 import re
-import types
 from pathlib import Path
 
 import pytest
@@ -126,6 +125,35 @@ def test_an_over_long_name_keeps_its_chip(fake_home, monkeypatch):
     assert mgr.saved == 1
 
 
+def test_resolve_failure_still_records_the_chip(fake_home, monkeypatch):
+    """A file that is not on disk is not resolved at all: resolving its folder can raise
+    (Windows' realpath on an over-long component), and that would cost the chip and the save.
+    An existing file in a safe project folder still anchors the chat.
+    MUTATION: move the parent's resolve() back above the existence check - red."""
+    mgr = _FakeMgr()
+    monkeypatch.setattr(session_mod, "get_manager", lambda: mgr)
+    ws = fake_home / "Documents" / "VAF_Projects" / "u1" / "chat1"
+    ws.mkdir(parents=True)
+    missing = ws / "gone" / "a.md"
+    real_resolve = Path.resolve
+
+    def resolve(self, *a, **k):
+        if self == missing.parent:
+            raise OSError("realpath failed")
+        return real_resolve(self, *a, **k)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    record_created_file("chat1", missing, entry={"filePath": missing.as_posix(),
+                                                 "turnId": "t1"})
+    assert [f["name"] for f in mgr.session.runtime_state["created_files"]] == ["a.md"]
+    assert mgr.saved == 1
+    assert mgr.session.project_path == ""
+    (ws / "b.md").write_text("x", encoding="utf-8")
+    record_created_file("chat1", ws / "b.md")
+    assert mgr.session.project_path == str(ws)
+    assert mgr.saved == 2
+
+
 def test_record_never_raises(monkeypatch):
     monkeypatch.setattr(session_mod, "get_manager",
                         lambda: (_ for _ in ()).throw(RuntimeError("boom")))
@@ -136,22 +164,19 @@ def test_record_never_raises(monkeypatch):
 # ── an announced file is anchored in the server process ──────────────────────
 
 def test_in_process_notify_calls_shared_setter(monkeypatch, tmp_path):
-    """`announce_file` in the server process: the web listener runs the shared setter."""
-    import vaf.core.web_interface as wi_mod
+    """`announce_file` outside a sub-agent child runs the shared setter itself, with or
+    without a listener: the record is the announcer's, not a UI's."""
     from vaf.core import agent_events
     calls = []
+    monkeypatch.delenv("VAF_IN_SUBAGENT_TERMINAL", raising=False)
     monkeypatch.setattr(session_mod, "record_created_file",
                         lambda sid, fp, entry=None: calls.append((sid, str(fp), entry)))
-    fake_wi = types.SimpleNamespace(
-        _server_loop=object(),
-        _push_session_update=lambda sid, payload: None,
-    )
-    monkeypatch.setattr(wi_mod, "get_web_interface", lambda: fake_wi)
-    monkeypatch.setattr(agent_events, "_listeners", (wi_mod._deliver_agent_event,))
+    monkeypatch.setattr(agent_events, "_listeners", ())
     agent_events.announce_file("chatX", tmp_path / "somefile.txt")
     assert calls and calls[0][0] == "chatX"
     assert calls[0][1] == (tmp_path / "somefile.txt").resolve().as_posix()
-    assert calls[0][2]["type"] == "file_created"   # the event is the stored entry
+    assert calls[0][2]["sessionId"] == "chatX"   # the event's fields are the stored entry
+    assert calls[0][2]["filePath"] == calls[0][1]
 
 
 # ── source guards: no process-global session resolution in prompt content ────

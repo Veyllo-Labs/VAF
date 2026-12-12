@@ -1983,18 +1983,17 @@ class BrowserAgentTool(BaseTool):
         max_steps: int = 0,
     ) -> None:
         """
-        Every ~1.5 s:
-          1. Drain browser-use log queue → emit step lines to WebUI console
-          2. Take a JPEG screenshot → emit browser_frame_update to WebUI live view
+        Every ~1.5 s, each as an event on the agent event port (``agent_events.publish``),
+        which VAF's web listener turns into the live view's frames:
+          1. Drain browser-use log queue → ``browser_step_update`` (the console line)
+          2. Take a JPEG screenshot → ``browser_frame_update`` (the live view)
+          3. The dock state → ``browser_state``
         """
         import base64
+        from datetime import datetime
+
+        from vaf.core.agent_events import publish
         _slog = logging.getLogger(__name__)
-        try:
-            from vaf.core.web_interface import get_web_interface
-            wi = get_web_interface()
-        except Exception:
-            _slog.warning("[BrowserFrames] no web_interface — live view disabled (session=%s)", session_id)
-            return
 
         _frame_count = 0
         _slog.info("[BrowserFrames] screenshot loop START session=%s", session_id)
@@ -2004,7 +2003,8 @@ class BrowserAgentTool(BaseTool):
                 while True:
                     try:
                         line = log_queue.get_nowait()
-                        wi.emit_browser_step(line, session_id)
+                        publish(None, "browser_step_update", {"line": line},
+                                session_id=session_id)
                     except _queue.Empty:
                         break
 
@@ -2018,7 +2018,11 @@ class BrowserAgentTool(BaseTool):
                     url = await browser_session.get_current_page_url() or ""
                 except Exception:
                     pass
-                wi.emit_browser_frame(base64.b64encode(shot).decode(), url, session_id)
+                publish(None, "browser_frame_update", {
+                    "frame": base64.b64encode(shot).decode(),
+                    "url": url,
+                    "timestamp": datetime.now().isoformat(),
+                }, session_id=session_id)
                 _frame_count += 1
                 if _frame_count <= 2 or _frame_count % 5 == 0:
                     _slog.info("[BrowserFrames] emitted frame #%d session=%s (%d bytes) url=%s",
@@ -2027,10 +2031,10 @@ class BrowserAgentTool(BaseTool):
                 # must never disturb the frame stream or the browser run.
                 try:
                     if agent is not None:
-                        wi.emit_browser_state(
-                            BrowserAgentTool._build_browser_state(agent, task, url, max_steps),
-                            session_id,
-                        )
+                        publish(None, "browser_state",
+                                BrowserAgentTool._build_browser_state(agent, task, url,
+                                                                      max_steps),
+                                session_id=session_id)
                 except Exception:
                     pass
             except Exception as _e:

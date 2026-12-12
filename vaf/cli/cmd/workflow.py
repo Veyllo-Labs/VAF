@@ -245,7 +245,7 @@ def run_workflow(
                 # speaks HTTPS and a hardcoded plain-HTTP POST dies silently -
                 # the UI then never saw workflow_start and showed the SubAgent
                 # window instead of the Workflow Runtime (live incident).
-                from vaf.core.web_interface import internal_api_base
+                from vaf.core.parent_relay import internal_api_base
                 data["sessionId"] = session_id
                 requests.post(f"{internal_api_base()}/api/workflow/update", json=data, timeout=0.2)
             except: pass

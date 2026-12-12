@@ -14,7 +14,12 @@ the process's, each in the order added, each with its own copy, a raising one sk
 And how a tool announces a file (the same section, "Announcing a file from your own tool"):
 `vaf.announce_file` and `vaf.announce_document`, their two signatures, that resolving them loads
 neither the engine nor the web stack, the two event types and their `data` keys in order,
-nothing without a session or a path, and that neither ever raises.
+nothing without a session or a path, that neither ever raises, and that `vaf.announce_file`
+records the file on a VAF session of that id and on nothing else.
+
+And that the live views of VAF's own agents (the coding agent's project state, research and
+document progress, the browser's screenshots) reach the same listener, with the view's state
+as `data`.
 
 The delivery pins run one real tool call on a real engine (an API provider with a dummy key,
 no network: the call is `execute_tool`, not a model turn), in a temporary working directory.
@@ -242,6 +247,47 @@ def test_nothing_without_a_session_and_never_raises(heard, tmp_path):
     assert [e for e in heard if e.type in ("file_created", "document_ready")] == []
     assert vaf.announce_file("chat-2", object()) is None
     assert vaf.announce_document("chat-2", object()) is None
+
+
+@pytest.fixture
+def store(tmp_path, monkeypatch):
+    """The documented session store, in a scratch folder (the seam the repository's own
+    conftest redirects), with no store object cached from an earlier test."""
+    import vaf.core.session as session_module
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    monkeypatch.setattr(session_module, "default_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(session_module, "_manager", None)
+    monkeypatch.delenv("VAF_IN_SUBAGENT_TERMINAL", raising=False)
+    return sessions
+
+
+def test_announce_file_records_on_a_vaf_session(agent, store, tmp_path):
+    """A file announced for a VAF session (here one `save_session` made) is in that session's
+    record of created files, with the path as written; for an id the store does not know,
+    nothing is recorded and no session is created."""
+    from vaf.core.session import CREATED_FILES_KEY, SessionManager
+    sid = agent.save_session()
+    path = tmp_path / "out.csv"
+    path.write_text("a,b\n", encoding="utf-8")
+    vaf.announce_file(sid, path, title="Table")
+    files = SessionManager().load(sid).runtime_state.get(CREATED_FILES_KEY) or []
+    assert [(f["path"], f["name"]) for f in files] == [(path.resolve().as_posix(), "Table")]
+    before = sorted(p.name for p in store.iterdir())
+    vaf.announce_file("not-a-vaf-chat", path)
+    assert sorted(p.name for p in store.iterdir()) == before
+
+
+def test_a_live_view_reaches_the_listener(heard):
+    """A live view of VAF's own agents (the coding agent's project state, published by its
+    internal publisher) is one event of its type, the view's state as `data`, its chat as
+    `session_id`."""
+    from vaf.core.progress import StatePublisher
+    state = {"fileTree": [{"name": "main.py", "size": 12, "status": "A"}],
+             "taskProgress": "Task 1/2"}
+    assert StatePublisher("coder_state").publish(state, session_id="chat-views") is True
+    mine = [e for e in heard if e.session_id == "chat-views"]
+    assert [(e.type, e.data) for e in mine] == [("coder_state", state)]
 
 
 # ── telling an account that something changed ──────────────────────────────────

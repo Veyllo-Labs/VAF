@@ -334,11 +334,11 @@ def test_the_close_goes_through_the_loopback_lane_and_no_proxy(monkeypatch):
     MUTATION: honour the environment again - red."""
     import os
 
-    import vaf.core.web_interface as web_interface
+    import vaf.core.parent_relay as parent_relay
     from vaf.cli.cmd import users as cmd
     server, seen = _loopback_server()
     try:
-        monkeypatch.setattr(web_interface, "internal_api_base",
+        monkeypatch.setattr(parent_relay, "internal_api_base",
                             lambda: f"http://127.0.0.1:{server.server_port}")
         monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
         monkeypatch.delenv("NO_PROXY", raising=False)
@@ -361,13 +361,13 @@ def test_only_a_refused_connection_means_no_vaf_runs(monkeypatch):
 
     import requests
 
-    import vaf.core.web_interface as web_interface
+    import vaf.core.parent_relay as parent_relay
     from vaf.cli.cmd import users as cmd
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
     free_port = probe.getsockname()[1]
     probe.close()
-    monkeypatch.setattr(web_interface, "internal_api_base", lambda: f"http://127.0.0.1:{free_port}")
+    monkeypatch.setattr(parent_relay, "internal_api_base", lambda: f"http://127.0.0.1:{free_port}")
     assert cmd._close_open_connections("u1") is None             # refused: really not running
     worded = requests.exceptions.ConnectionError("reset")
     worded.reason = "a reason that is only text"

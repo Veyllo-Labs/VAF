@@ -4,17 +4,20 @@
 """One gate in front of every live agent view, so a dropped frame is a decision.
 
 Five sub-agent tools feed a live window in the Web UI - coder, research, document,
-librarian, browser - through six publisher blocks and eight emit methods. Four of the six
-say in their own docstrings that they copy another one: "Mirrors the coder's coder_state
-pattern", "Mirrors research's _emit_research_state", "resolves the session id like the
-document agent". They do not, quite. This module is the thing all four were describing.
+librarian, browser - through six publisher blocks. Four of the six said in their own
+docstrings that they copy another one: "Mirrors the coder's coder_state pattern", "Mirrors
+research's _emit_research_state", "resolves the session id like the document agent". They
+did not, quite. This module is the thing all four were describing.
+
+A frame that is due goes out as an event on the agent event port
+(``vaf.core.agent_events.publish``): its type is the wire type, its ``data`` the state.
+Every listener hears it, an application's own included (``vaf.add_event_listener``); VAF's
+web listener sends it to the chat's browsers, or, in a sub-agent child, relays it to the
+server (``vaf.core.parent_relay.relay``).
 
 MEASURED BEFORE BUILDING. Every clause below has a number behind it, taken from the tree
 as it stood:
 
-- 8 emit methods on ``web_interface``. 5 of them have BYTE-IDENTICAL seven-line bodies
-  differing in exactly one string literal; the other 3 repeat the same six-line transport
-  fork under a different payload build. 48 lines of fork expressing one rule.
 - 3 verbatim copies of the same "environment ``VAF_SESSION_ID``, then the IPC context"
   block (coder, document, librarian), plus a fourth env-ONLY variant in research that no
   comment marks as different, plus a fifth site (browser) that resolves once at run setup
@@ -35,19 +38,18 @@ to send.
 WHAT LOOKS LIKE A FREE FIELD IS A LOADED GUN. On the sub-agent bridge the payload is
 validated by ``web_server.SubAgentStreamUpdate``, which declares typed optional fields with
 ``extra="allow"``. Unknown keys ride through untyped; a DECLARED key at the wrong type is a
-ValidationError, and ``_post_to_parent`` has no ``raise_for_status``, so the POST is
+ValidationError, and ``parent_relay.relay`` reads no answer, so the POST is
 swallowed and every event of that run disappears - in the bridge lane only, which is the
 lane the coder, the browser and every workflow child actually run in. ``progress`` is
 declared ``Optional[int]`` there and the coder's own progress reads ``"Task 1/3"``. That is
 why this class has no ``progress`` and no ``agent_type`` constructor argument: not unused,
 absent.
 
-NO SESSION ID IS NOT "UNSCOPED". Below the emit methods, ``_push_session_update`` falls
-through to ``push_update`` on a falsy session id, and ``push_update`` broadcasts to EVERY
-connected client. Four of the five state publishers guard against that today by returning
-early, and that guard is load-bearing, not defensive: one user's source file, one user's
-research topic and one user's filesystem listing all ride these streams. ``publish``
-therefore refuses a falsy session id before it touches any bookkeeping.
+NO SESSION ID IS NOT "UNSCOPED". One user's source file, one user's research topic and one
+user's filesystem listing all ride these streams. ``publish`` therefore refuses a falsy
+session id before it touches any bookkeeping, unless the child runs for a room
+(``VAF_ROOM_ID``); and VAF's web listener sends a view without a chat only to a proven
+room, never to every connection.
 
 THE PUBLISHER DOES NOT RESOLVE THE SESSION, ON PURPOSE. Resolution stays at the call site,
 above the payload build, because at two sites the payload build is the expensive part: the
@@ -60,14 +62,12 @@ instance belongs to the run. The frontend resets a view's state at every sub-age
 start, so a publisher that outlived its run would suppress run 2's first frame as a
 duplicate of run 1's last - and that first frame is the one that opens the window.
 
-NAMED BOUNDARY: deliberately NOT on the public facade, and neither is
-``WebInterface.emit_agent_state``. The framework half of this round is real - before it, an
-agent built on VAF could feed a live view only by picking one of eight hardcoded emitters
-named after VAF's own agents; now it declares its own wire type and calls one primitive.
-What is not earned is the EXPORT. Two measurements say so: zero embedders have asked, and
-the shipped Web UI has no handler for a type it does not know, so exporting the publisher
-alone would hand out half a contract and no way to complete it. The export is one lazy
-``__getattr__`` branch on the day an embedder ships a view consumer of their own.
+NAMED BOUNDARY: the publisher is deliberately NOT on the public facade. What an application
+needs is to HEAR the views, and ``vaf.add_event_listener`` already gives it that. What is
+not earned is the EXPORT of the producer. Measured: no producer of a live view outside
+``vaf/core`` and ``vaf/tools``, zero embedders have asked, and the shipped Web UI has no
+handler for a type it does not know. The export is one lazy ``__getattr__`` branch on the
+day an embedder ships a view of their own.
 
 THE SECOND HALF OF THIS MODULE ANSWERS A DIFFERENT QUESTION AND TAKES A DIFFERENT ROAD.
 ``set_run_progress`` / ``read_run_progress`` carry "how far along is this run" - two
@@ -90,8 +90,7 @@ push sink carries none and cannot be filtered by whoever registered it - in a pr
 serving N tenants as N threads, that is a leak by construction. The event becomes earned
 the day a consumer exists that cannot poll.
 
-Nothing here imports ``fastapi``. ``vaf/core/web_interface.py`` does, at module scope, and
-``fastapi`` is an optional extra - so the hop to it is a LATE import inside ``publish``.
+Nothing here imports ``fastapi`` or the web interface: the port is stdlib-only.
 """
 from __future__ import annotations
 
@@ -158,8 +157,8 @@ def resolve_ui_session_id() -> str:
 class StatePublisher:
     """One live view's gate: is anyone listening, is this frame due, is it new.
 
-    Owns exactly four things - the wire type, the clock, the dedup cell and the late hop
-    to the transport. It does not build the payload, does not resolve the session, does not
+    Owns exactly four things - the wire type, the clock, the dedup cell and the hand-off
+    to the event port. It does not build the payload, does not resolve the session, does not
     swallow and does not add a single key.
 
     Contract, each choice against its failure mode:
@@ -193,8 +192,10 @@ class StatePublisher:
     - Does NOT catch exceptions. Every caller already has a blanket swallow; a second one
       here would make ``False`` mean both "gated" and "failed", and the telemetry that
       gates on the return value would start claiming emits that never happened.
-    - Returns ``True`` only when the emit was actually handed to the transport, which is
-      what makes ``if pub.publish(...) and lg:`` an honest telemetry gate.
+    - Returns ``True`` only when the frame was actually handed to the event port, which is
+      what makes ``if pub.publish(...) and lg:`` an honest telemetry gate. The event's
+      account is the producing agent's (``agent_events.producing``) when a tool call runs
+      it, and its listeners hear it too.
     """
 
     __slots__ = ("msg_type", "min_interval", "dedupe", "_last_at", "_last_hash")
@@ -234,9 +235,9 @@ class StatePublisher:
                 return False
             self._last_hash = state_hash
         self._last_at = now
-        from vaf.core.web_interface import get_web_interface
+        from vaf.core.agent_events import publish
 
-        get_web_interface().emit_agent_state(self.msg_type, state, session_id=session_id)
+        publish(None, self.msg_type, state or {}, session_id=session_id or None)
         return True
 
 

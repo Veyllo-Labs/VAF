@@ -33,6 +33,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   progress, browser screenshots and steps) on the same event listener as files and tool
   cards, and `vaf.announce_file` now records the file on its chat, so it is still there
   after a reload.
+- An event listener now hears when the agent takes back a reply it streamed before retrying
+  it (`clear_last_assistant`, with the round to drop). In VAF's server it also hears every
+  chat turn's text, its end, the context figures and the local model's state. VAF's web
+  interface and the Veyllo App now receive the chat turn through that listener; what the web
+  interface shows is unchanged.
 - VAF's server API (the HTTP routes and the WebSocket messages the web interface uses) is
   now recorded in the repository and checked by the tests. From now on every change to it is
   listed here, so an app that talks to VAF's server can see when it changed
@@ -52,6 +57,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- With several chat workers (`parallel_main_workers` above 1), a chat's reply, tool cards,
+  live views and files no longer show up in another account's browser while an agent room
+  turn runs.
+- A password typed in the Veyllo App chat shows as `[redacted]` while the reply streams to
+  the app, as it does in the web interface.
 - A file whose path contains a password typed in the chat is stored with its real path: its
   chip shows the password as `[redacted]` while the answer is written and opens after a
   reload. A browser run that belongs to no chat shows no live view, and never shows one to

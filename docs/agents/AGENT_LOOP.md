@@ -407,15 +407,22 @@ engine marks it, for every lane:
   in `kept_turn_answers` with `_last_kept_is_final = False`.
 
 `last_turn.rounds` hands the records out as `vaf.TurnRound`s ([OBSERVABILITY.md](../OBSERVABILITY.md),
-"Generation rounds"). The retraction names its round too: `_clear_last_assistant_ui` sends the
-newest round's number with `clear_last_assistant`, so the browser drops that round's bubble
-and never an earlier round's text.
+"Generation rounds"). The retraction names its round too: `_clear_last_assistant_ui` publishes
+`clear_last_assistant` on the event port (`agent_events.publish`) with the newest round's number
+as `data["round"]`, for the chat of the retry (the agent's own when the thread names none), so a
+UI drops that round's bubble and never an earlier round's text. It calls no UI itself: VAF's web
+interface is a listener of the port, and so is an embedder's. The background gate stays first
+(`_emit_to_web_ui()`: nothing in a thinking run or with `VAF_IN_AUTOMATION`), and the web
+listener also sends nothing for a retraction stamped `background` or one without its `round`.
 
 What a host does with them is the host's. The web chat lane keeps one display segment per
 round next to its stored copy (`_ChatTurnStream` in `vaf/core/headless_runner.py`), the stored
 copy is unchanged byte for byte, and the turn's answer is stored with the split
-(`TURN_ROUNDS_KEY`), see [WEBUI_WEBSOCKET_FLOW.md](../web-ui/WEBUI_WEBSOCKET_FLOW.md). The TUI
-opens a new bubble on every `round_start` after the first.
+(`TURN_ROUNDS_KEY`), see [WEBUI_WEBSOCKET_FLOW.md](../web-ui/WEBUI_WEBSOCKET_FLOW.md). The
+stream hears `round_start` as a listener of the turn's agent, added before `chat_step` and
+removed in the turn's `finally`, and publishes each round as an `agent_message_update` event of
+that agent; the agent's sink slot stays free for its embedder. The TUI opens a new bubble on
+every `round_start` after the first.
 
 ## Model health: a stuck model or a normal error
 

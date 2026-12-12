@@ -107,7 +107,13 @@ comes from the device, never from the message. The reply streams to the Veyllo A
 with its final text. It is the text a messenger gets (`_prepare_channel_outbound`), so a file
 link VAF wrote arrives as the path it opens; while it streams, a link still waiting for its
 closing `[/link]` is held back and follows as that path once it closes (`before_open_link` in
-`vaf/core/terminal_text.py`), so the app never shows its markup. A message VAF sends by itself (`send_to_user` with the Veyllo App as your
+`vaf/core/terminal_text.py`), so the app never shows its markup. The streamed text comes from the
+link's listener on VAF's event port (`_on_agent_event` in `vaf/core/app_link/bridge.py`): each
+generation round your agent's turn publishes for your chat, stamped with your account, so it is
+the text the web chat shows, with a password you typed in the chat as `[redacted]`. Named
+boundary: the final text that ends the reply, and the copy kept for a device that was away, is
+the text a messenger gets, which hides no credential; a reply that repeats a password you typed
+streams it as `[redacted]` and then shows it in the final text. A message VAF sends by itself (`send_to_user` with the Veyllo App as your
 main messenger, the `send_veyllo_app` tool) and every finished reply are stored once in VAF's
 chat history and held per device until that device confirms it: a device that was away gets
 them, in order, when it connects again, a reply that finished meanwhile as one message. Up to

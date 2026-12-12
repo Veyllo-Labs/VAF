@@ -239,3 +239,10 @@ def test_the_record_waits_for_the_chats_lock(store, tmp_path):
         lock.release()
     assert done.wait(5)
     assert [f["name"] for f in _files(store)] == ["a.txt"]
+
+
+def test_a_padded_chat_id_records_on_its_chat(store, tmp_path):
+    """The chat id is stripped once and that one value keys both the lock and the load: an id
+    with spaces around it records on its chat. MUTATION: load with the unstripped id - red."""
+    session_mod.record_created_file(f"  {SID} ", tmp_path / "a.txt", entry={"turnId": "t1"})
+    assert [f["name"] for f in _files(store)] == ["a.txt"]

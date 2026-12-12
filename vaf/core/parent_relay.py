@@ -8,7 +8,9 @@ browser should see of their work (a live view, a sub-agent's status line, the wa
 the server a sub-agent's result is ready, a created file to record on its chat) travels to
 the server over loopback HTTP: ``/api/subagent/stream`` for the live views and the wake,
 ``/api/workflow/update`` for files and workflow frames. This module owns that link: the
-address (``internal_api_base``), a synchronous ``post`` and a fire-and-forget ``relay``.
+address (``internal_api_base``), a synchronous ``post`` (``send`` when the caller needs the
+failure), a fire-and-forget ``relay``, and the one reading of a relayed event's address
+(``address``) that both ends share.
 Whether the caller is such a child is ``vaf.core.processes.in_subagent_process``, read per
 call by the caller; it is not redefined here.
 
@@ -26,7 +28,7 @@ from __future__ import annotations
 import logging
 from concurrent.futures import ThreadPoolExecutor
 
-__all__ = ["FILE_RECORD", "internal_api_base", "post", "relay"]
+__all__ = ["FILE_RECORD", "address", "internal_api_base", "post", "relay", "send"]
 
 _log = logging.getLogger("vaf.core.parent_relay")
 
@@ -50,6 +52,9 @@ def internal_api_base() -> str:
     lost every event in TLS setups - live incident: the @workflow subprocess's
     workflow_start/update/done never reached the UI, so the SubAgent window
     showed instead of the Workflow Runtime panel.
+
+    VAF's server (the tray) binds these two at fixed ports, 8001 and 8005 with TLS on;
+    ``local_network_port`` is not read here, and the tray does not read it for them either.
     """
     try:
         from vaf.core.config import Config
@@ -59,20 +64,36 @@ def internal_api_base() -> str:
     return "http://127.0.0.1:8005" if tls_on else "http://127.0.0.1:8001"
 
 
-def post(path: str, payload: dict, *, timeout: float) -> None:
-    """POST ``payload`` as JSON to ``path`` on the local server, on this thread.
+def address(payload: dict) -> tuple:
+    """``(session, room)`` of a relayed event: its ``sessionId`` and ``roomId``, each
+    stripped, ``""`` for one that is absent or blank. The one reading the sender (VAF's web
+    listener) and the server's endpoint share, so a blank stamp is no address at either end:
+    never relayed as one, and never taken for one there."""
+    def _clean(value):
+        return value.strip() if isinstance(value, str) else ""
+    return _clean(payload.get("sessionId")), _clean(payload.get("roomId"))
 
-    Never through a proxy from the environment (``trust_env`` off, the loopback rule of the
-    CLI's own calls): the call does not leave the machine, and with ``HTTP_PROXY`` set and no
+
+def send(path: str, payload: dict, *, timeout: float, base: str = None) -> None:
+    """POST ``payload`` as JSON to ``path`` on the local server (``base``, else
+    ``internal_api_base()``), on this thread, and raise what ``requests`` raises: for a
+    caller that remembers a refused connect (the web interface's push fallback). Never
+    through a proxy from the environment (``trust_env`` off, the loopback rule of the CLI's
+    own calls): the call does not leave the machine, and with ``HTTP_PROXY`` set and no
     loopback exception every screenshot, live view and file record would go to that proxy.
-    Never raises and reads no answer: a server that is down, refuses the payload or answers
-    with an error costs this one event, and the sender goes on. That is what every caller
-    needs - a live view, a status line, a wake with a poll behind it."""
+    Reads no answer."""
+    import requests
+    with requests.Session() as session:
+        session.trust_env = False
+        session.post(f"{base or internal_api_base()}{path}", json=payload, timeout=timeout)
+
+
+def post(path: str, payload: dict, *, timeout: float) -> None:
+    """``send`` that never raises: a server that is down, refuses the payload or answers
+    with an error costs this one event, and the sender goes on. That is what every other
+    caller needs - a live view, a status line, a wake with a poll behind it."""
     try:
-        import requests
-        with requests.Session() as session:
-            session.trust_env = False
-            session.post(f"{internal_api_base()}{path}", json=payload, timeout=timeout)
+        send(path, payload, timeout=timeout)
     except Exception:
         _log.debug("post to %s failed", path, exc_info=True)
 

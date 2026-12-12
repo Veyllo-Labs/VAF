@@ -129,9 +129,11 @@ def test_the_http_fallback_lane_takes_the_same_decision():
     src = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
     i = src.index('"/api/subagent/stream"')
     block = src[i:i + 4000]
-    assert "manager.session_event_coroutine(update.sessionId, data)" in block, (
+    # The session the endpoint routes by is the post's stripped address (parent_relay.address).
+    assert "manager.session_event_coroutine(session_id, data)" in block, (
         "the fallback endpoint decides delivery on its own; a completion that "
         "arrives over HTTP skips the owner")
+    assert "manager.broadcast_to_session(session_id, data)" not in block
     assert "manager.broadcast_to_session(update.sessionId, data)" not in block
 
 

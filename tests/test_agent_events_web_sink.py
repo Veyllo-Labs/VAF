@@ -750,16 +750,17 @@ def test_live_views_go_to_the_session(monkeypatch, local, view):
 
 @pytest.mark.parametrize("view", sorted(_VIEWS))
 def test_a_sessionless_view_takes_only_a_proven_room(monkeypatch, local, view):
-    """Without a chat a view reaches only a room whose tenant is proven, through the room
-    lane with that room; without one it reaches nobody, never every connection.
-    MUTATION: call _push_session_update(None, ...) unconditionally - red."""
+    """Without a chat a view reaches only a room whose tenant is proven: to that tenant's
+    connections, with that room, the tenant asked once; without one it reaches nobody,
+    never every connection. MUTATION: call _push_session_update(None, ...) unconditionally,
+    or send to the room through _push_session_update(None, ...) again - red."""
     calls = _recorder(monkeypatch)
     deliver = web_interface._deliver_agent_event
     for room in (None, "", "room-unknown"):
         deliver(_event(view, dict(_VIEWS[view]), session_id=None, room_id=room))
     assert calls == []
     deliver(_event(view, dict(_VIEWS[view]), session_id=None, room_id=ROOM_PROVEN))
-    assert calls == [("_push_session_update", None,
+    assert calls == [("push_update_to_user", ALICE,
                       {"type": view, **_VIEWS[view], "roomId": ROOM_PROVEN})]
 
 
@@ -930,3 +931,37 @@ def test_a_flagged_server_relays_the_events_own_room(monkeypatch, relayed):
     assert relayed == [({"type": view, **state, "roomId": "room-turn"}, {}),
                        ({"type": view, **state, "roomId": "room-env"}, {})]
     assert calls == []
+
+
+def test_a_blank_stamp_is_no_address_at_the_listener(monkeypatch, relayed):
+    """The listener reads the address as the endpoint does (parent_relay.address): a chat or
+    a room of spaces is none, so such a view is not relayed, and what is relayed is stripped.
+    MUTATION: test the raw values (payload.get) instead of the stripped address - red."""
+    calls = _recorder(monkeypatch)
+    deliver = web_interface._deliver_agent_event
+    view, state = "coder_state", _VIEWS["coder_state"]
+    deliver(_event(view, dict(state, roomId=" "), session_id=None))
+    deliver(_event(view, dict(state, roomId=" "), session_id=" "))
+    monkeypatch.setenv("VAF_ROOM_ID", "  ")
+    deliver(_event(view, dict(state), session_id=" "))
+    assert relayed == [] and calls == []
+    deliver(_event(view, dict(state, roomId=" room-own "), session_id=" chat-x "))
+    assert relayed == [({"type": view, **state, "roomId": "room-own", "sessionId": "chat-x"}, {})]
+
+
+def test_a_local_room_view_asks_the_room_once(web, local):
+    """A chatless local view goes to the room's tenant the listener proved, directly: a room
+    whose answer changes right after (the manifest cache ran out, the room was closed) can
+    never send the view to every connection. MUTATION: send it through
+    _push_session_update(None, ...) again, which asks the room a second time - red."""
+    _add_bob_elsewhere(web)
+    answers = iter([ALICE])
+    web.room_audience = lambda room: next(answers, None)
+    producer = _agent(current_session_id=None, _room_turn={"room_id": ROOM_PROVEN})
+    with agent_events.producing(producer):
+        agent_events.publish(None, "browser_frame_update", _VIEWS["browser_frame_update"],
+                             session_id=None)
+    out = _take(web)
+    assert out["b"] == [] and out["c"] == [], "a room view reached another account"
+    assert len(out["a"]) == len(out["a2"]) == 1
+    assert json.loads(out["a"][0])["roomId"] == ROOM_PROVEN

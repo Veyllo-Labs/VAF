@@ -227,3 +227,24 @@ def test_a_live_view_in_a_tool_call_reaches_the_agent(isolated):
         ({"stage": "scanning"}, SESSION, SCOPE)]
     assert [e for e in process if e.type == "librarian_state"] == views
     assert json.loads(json.dumps(views[0].data)) == {"stage": "scanning"}
+
+
+def test_the_internal_routes_are_posted_only_through_the_relay():
+    """/api/subagent/stream and /api/workflow/update are reached only through
+    vaf.core.parent_relay (post, send, relay), which skips environment proxies: no file under
+    vaf/ builds their URL itself for an HTTP call. MUTATION: restore the workflow command's
+    requests.post(f"{internal_api_base()}/api/workflow/update", ...) - red."""
+    routes = ("/api/subagent/stream", "/api/workflow/update")
+    offenders = []
+    for path in _vaf_files():
+        rel = path.relative_to(ROOT).as_posix()
+        if rel == "vaf/core/parent_relay.py":
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not (isinstance(node, ast.Call) and node.args
+                    and isinstance(node.args[0], ast.JoinedStr)):
+                continue
+            parts = [v.value for v in node.args[0].values if isinstance(v, ast.Constant)]
+            if any(route in str(part) for part in parts for route in routes):
+                offenders.append(f"{rel}:{node.lineno}")
+    assert offenders == []

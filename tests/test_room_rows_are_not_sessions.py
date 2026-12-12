@@ -1822,6 +1822,35 @@ def test_a_sessionless_room_event_reaches_the_rooms_tenant(monkeypatch):
     assert [len(s.received) for s in (watcher, foreign)] == seen[:2]
 
 
+def test_a_blank_stamp_is_no_address_at_the_endpoint(monkeypatch):
+    """A room stamp of spaces is a room that cannot be proven and a session of spaces is no
+    session: the post reaches nobody, never every connection. A post that named neither keeps
+    the global lane. MUTATION: read the stamps without stripping them (str(...) only), or let
+    a stamped post without a usable address fall through to manager.broadcast - red."""
+    import asyncio
+
+    import vaf.core.web_interface as wi_mod
+    import vaf.core.web_server as ws_mod
+
+    wi = wi_mod.get_web_interface()
+    watcher, foreign, plain = _wire_room_task_world(monkeypatch, wi)
+    monkeypatch.setattr(wi, "_room_owner_cache", {}, raising=False)
+    monkeypatch.setattr(wi, "room_owner_scope", lambda rid: "scope-a" if rid.strip() else None)
+    for stamps in ({"roomId": " "}, {"sessionId": " "}, {"sessionId": " ", "roomId": " "},
+                   {"roomId": ""}, {"sessionId": "", "roomId": "  "}):
+        update = ws_mod.SubAgentStreamUpdate(type="browser_frame_update", frame="aGk=", **stamps)
+        assert asyncio.run(ws_mod.receive_subagent_stream(update)) == {"status": "ok"}
+    assert (watcher.received, foreign.received, plain.received) == ([], [], []), (
+        "a post with a blank address reached a connection")
+    update = ws_mod.SubAgentStreamUpdate(type="subagent_update", status="legacy")
+    asyncio.run(ws_mod.receive_subagent_stream(update))
+    assert [len(s.received) for s in (watcher, foreign, plain)] == [1, 1, 1], (
+        "an unstamped post no longer takes the global lane")
+    update = ws_mod.SubAgentStreamUpdate(type="coder_state", sessionId=" sess-plain ")
+    asyncio.run(ws_mod.receive_subagent_stream(update))
+    assert plain.received[-1]["sessionId"] == "sess-plain", "the session stamp was not stripped"
+
+
 def test_the_in_process_lane_falls_back_to_the_task_room_after_the_turn(monkeypatch):
     """MUTATION: rely on the live room-turn marker alone.
 

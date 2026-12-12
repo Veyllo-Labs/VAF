@@ -6,10 +6,11 @@ process lane, data), as the views reach it through the port.
 
 Each draw picks a type (the ten live views, the seventeen other port types, unknown strings
 and near misses such as ``"coder_state "`` and ``"Browser_state"``), a chat from {None, "",
-A, B}, the producer's room from {None, R1, R2} (``room_audience`` proves R1 only), the child
+" ", A, B}, the producer's room from {None, R1, R2} (``room_audience`` proves R1 only), the child
 flag ``VAF_IN_SUBAGENT_TERMINAL`` from {unset, "1", "true", "TRUE", "0"}, the child's room
 ``VAF_ROOM_ID`` from {unset, "", " ", R1, R3}, and data (empty, the view's real fields, the
-view's required field missing, a ``type`` key of its own, a ``roomId`` of its own). It is
+view's required field missing, a ``type`` key of its own, a ``roomId`` of its own: "",
+" ", a room, a room with spaces around it). It is
 published through ``agent_events.publish`` to the real listener, with a fake manager; what
 the listener relays goes through the server's real endpoint (``receive_subagent_stream``)
 with a fake manager of its own that records who it delivers to.
@@ -59,7 +60,7 @@ _PORT = ("tool_update", "context_status", "context_checkpoint", "real_context_pa
          "outbound_held")
 _OTHER = ("coder_state ", "Browser_state", "browser_frame", "subagent_updates", "", "llm_end",
           "tool_start", "learn-state")
-_SESSIONS = (None, "", "chat-a", "chat-b")
+_SESSIONS = (None, "", " ", "chat-a", "chat-b")
 _ROOMS = (None, "room-r1", "room-r2")
 _PROVEN = "room-r1"
 _CHILD = (None, "1", "true", "TRUE", "0")
@@ -148,7 +149,7 @@ def _draw(rng):
     elif shape == "own_type":
         data["type"] = "own-type"
     elif shape == "own_room":
-        data["roomId"] = rng.choice(("", "room-own"))
+        data["roomId"] = rng.choice(("", " ", "room-own", " room-own "))
     return (event_type, rng.choice(_SESSIONS), rng.choice(_ROOMS), rng.choice(_CHILD),
             rng.choice(_ENV_ROOM), data)
 
@@ -160,19 +161,24 @@ def _expected(event_type, session, room, data):
     if event_type in _REQUIRED and _REQUIRED[event_type] not in data:
         return []
     payload = {"type": event_type, **data}
+    session = (session or "").strip()
     if in_subagent_process():
-        if session:
-            payload["sessionId"] = session
-        env_room = os.environ.get("VAF_ROOM_ID", "").strip() or (room or "")
-        if env_room and "roomId" not in payload:
-            payload["roomId"] = env_room
-        if payload.get("sessionId") or payload.get("roomId"):
+        # Written from the rule, not from parent_relay.address: a stamp is its stripped
+        # string, and a blank one is none.
+        own_room = data.get("roomId").strip() if isinstance(data.get("roomId"), str) else ""
+        room = own_room or os.environ.get("VAF_ROOM_ID", "").strip() or (room or "")
+        for key, value in (("sessionId", session), ("roomId", room)):
+            if value:
+                payload[key] = value
+            else:
+                payload.pop(key, None)
+        if session or room:
             return [("relay", payload, {})]
         return []
     if session:
         return [("_push_session_update", session, payload)]
     if room == _PROVEN:
-        return [("_push_session_update", None, dict(payload, roomId=room))]
+        return [("push_update_to_user", "scope-u", dict(payload, roomId=room))]
     return []
 
 
@@ -198,7 +204,7 @@ def _run_draw(rng, lane, label):
     except Exception as exc:          # pragma: no cover - reported as the failing draw
         pytest.fail(f"escaped {exc!r}: {case}")
     calls = lane.calls
-    expected = _expected(event_type, session or None, room, data)
+    expected = _expected(event_type, session, room, data)
     if expected is not None:
         assert calls == expected, case
     elif event_type in _OTHER:
@@ -210,8 +216,10 @@ def _run_draw(rng, lane, label):
         for call in calls:
             if call[0] == "relay":
                 assert call[1].get("sessionId") or call[1].get("roomId"), case
-            elif call[0] == "_push_session_update" and call[1] is None:
-                assert call[2].get("roomId") == _PROVEN, case
+            elif call[0] == "_push_session_update":
+                assert call[1], case
+            elif call[0] == "push_update_to_user":
+                assert call[2].get("roomId") == _PROVEN and call[1] == "scope-u", case
         relayed = [c[1] for c in calls if c[0] == "relay"]
         allowed = set()
         for payload in relayed:

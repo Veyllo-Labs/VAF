@@ -24,7 +24,7 @@ from datetime import date as _date, datetime as _datetime
 log("WebServer", "Basic imports done")
 
 from vaf.core.web_interface import get_web_interface
-from vaf.core.parent_relay import FILE_RECORD
+from vaf.core.parent_relay import FILE_RECORD, address
 from vaf.core.session import (CREATED_FILES_KEY, TURN_ID_KEY, TURN_ROUNDS_KEY, SessionManager, Session,
                               default_session_id)
 from vaf.cli.autosuggest import autosuggest_for
@@ -3159,10 +3159,19 @@ async def receive_subagent_stream(update: SubAgentStreamUpdate, _caller: dict = 
         # address when it came without a session: that event belongs to nobody
         # who can be proven and is dropped, never sent to every connection (a
         # room deleted or unreadable while its child streams).
-        room_hint = str(data.get("roomId") or "").strip()
+        # One reading of the address with the sender (parent_relay.address): a blank
+        # stamp is no address, and a blank room stamp is a room that cannot be proven.
+        # A post that came with a stamp and has no usable address left is dropped; only
+        # one that never named a chat or a room takes the global lane below.
+        stamped = "sessionId" in data or "roomId" in data
+        session_id, room_hint = address(data)
+        if session_id:
+            data["sessionId"] = session_id
+        else:
+            data.pop("sessionId", None)
         room_scope = manager.room_audience(room_hint) if room_hint else None
-        if room_hint and room_scope is None:
-            if not update.sessionId:
+        if "roomId" in data and room_scope is None:
+            if not session_id:
                 append_domain_log("webui", f"[DROP] /api/subagent/stream: {data.get('type')} "
                                            f"for a room that cannot be proven, no session")
                 return {"status": "ok"}
@@ -3170,22 +3179,25 @@ async def receive_subagent_stream(update: SubAgentStreamUpdate, _caller: dict = 
             room_hint = ""
         if room_hint:
             # The room lane bypasses broadcast_to_session; the chat's record must not.
-            if update.sessionId:
-                manager.record_live(update.sessionId, data)
+            if session_id:
+                manager.record_live(session_id, data)
             await manager.broadcast_to_user(room_scope, data)
-        elif update.sessionId:
+        elif session_id:
             # A room-ordered task that DID run under a session still routes to
             # the room watcher: the IPC task record carries the ordering room.
             # No room task: the session lane stays exactly what it was.
-            route = manager.room_route_for_session(update.sessionId)
+            route = manager.room_route_for_session(session_id)
             if route:
                 data["roomId"] = route[0]
-                manager.record_live(update.sessionId, data)
+                manager.record_live(session_id, data)
                 await manager.broadcast_to_user(route[1], data)
             else:
                 # Same decision as the in-process push: a terminal event
                 # reaches the owner too, everything else stays per subscription.
-                await manager.session_event_coroutine(update.sessionId, data)
+                await manager.session_event_coroutine(session_id, data)
+        elif stamped:
+            append_domain_log("webui", f"[DROP] /api/subagent/stream: {data.get('type')} "
+                                       f"with a blank address")
         else:
             await manager.broadcast(data)
     except Exception as e:

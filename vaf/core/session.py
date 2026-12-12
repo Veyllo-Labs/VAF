@@ -2205,10 +2205,11 @@ def record_created_file(session_id: Optional[str], file_path, entry: Optional[di
     Fail-safe: never raises.
     """
     try:
-        if not session_id or not file_path:
+        sid = str(session_id or "").strip()
+        if not sid or not file_path:
             return
-        with _append_lock(str(session_id).strip()):
-            _record_created_file(str(session_id), file_path, entry)
+        with _append_lock(sid):
+            _record_created_file(sid, file_path, entry)
     except Exception:
         pass
 

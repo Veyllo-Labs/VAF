@@ -19,7 +19,8 @@ from vaf.core.outage import OutageMemory
 
 
 class _Transport:
-    """requests.post that refuses (as a closed port does), answers, or times out reading."""
+    """The loopback POST (requests.Session.post, as parent_relay.send makes it) that refuses
+    (as a closed port does), answers, or times out reading."""
 
     def __init__(self):
         self.mode = "refuse"
@@ -45,7 +46,8 @@ def api(monkeypatch):
     monkeypatch.setattr(web_interface, "LOCAL_API_DOWN", memory)
     monkeypatch.setattr(web_interface, "internal_api_base", lambda: "http://127.0.0.1:8001")
     transport = _Transport()
-    monkeypatch.setattr(requests, "post", transport.post)
+    monkeypatch.setattr(requests.Session, "post",
+                        lambda self, url, **kwargs: transport.post(url, **kwargs))
     return SimpleNamespace(clock=clock, memory=memory, transport=transport)
 
 
@@ -174,7 +176,8 @@ def test_the_push_follows_the_tls_port(monkeypatch):
         lambda key, default=None: True if key == "local_network_tls_enabled" else real_get(key, default)))
     transport = _Transport()
     transport.mode = "ok"
-    monkeypatch.setattr(requests, "post", transport.post)
+    monkeypatch.setattr(requests.Session, "post",
+                        lambda self, url, **kwargs: transport.post(url, **kwargs))
     _push()
     assert transport.urls == ["http://127.0.0.1:8005/api/subagent/stream"]
 

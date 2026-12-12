@@ -26,7 +26,7 @@ from vaf.core.platform import Platform
 from vaf.core.log_helper import append_domain_log
 from vaf.core.outage import OutageMemory
 from vaf import add_event_listener, own_links_as_labels
-from vaf.core.parent_relay import internal_api_base, post, relay
+from vaf.core.parent_relay import address, internal_api_base, post, relay, send
 from vaf.core.processes import in_subagent_process
 from vaf.core.progress import VAF_LIVE_VIEW_TYPES
 
@@ -989,8 +989,7 @@ class WebInterfaceManager:
                       f"session={data.get('sessionId')}")
             return
         try:
-            import requests as _req
-            _req.post(f"{base}/api/subagent/stream", json=data, timeout=0.5)
+            send("/api/subagent/stream", data, timeout=0.5, base=base)
             LOCAL_API_DOWN.reached(base)
             _diag_log(f"[PUSH_HTTP_OK] type={msg_type} session={data.get('sessionId')} base={base}")
         except Exception as exc:
@@ -1290,22 +1289,32 @@ def _deliver_live_view(web, payload: dict, event) -> None:
       asyncio loop and the research agent inside an SSE parse loop, so a synchronous POST
       would stall the agent and not merely the view.
     """
+    session = str(event.session_id or "").strip()
     if in_subagent_process():
-        if event.session_id:
-            payload["sessionId"] = event.session_id
-        room = (os.environ.get("VAF_ROOM_ID", "").strip()
+        # One reading of the address with the endpoint (``parent_relay.address``): a blank
+        # stamp is no address, and what is relayed is stripped.
+        own_session, own_room = address(payload)
+        session = session or own_session
+        room = (own_room or os.environ.get("VAF_ROOM_ID", "").strip()
                 or str(event.room_id or "").strip())
-        if room and "roomId" not in payload:
-            payload["roomId"] = room
-        if payload.get("sessionId") or payload.get("roomId"):
+        for key, value in (("sessionId", session), ("roomId", room)):
+            if value:
+                payload[key] = value
+            else:
+                payload.pop(key, None)
+        if session or room:
             relay(payload)
         return
-    if event.session_id:
-        web._push_session_update(event.session_id, payload)
+    if session:
+        web._push_session_update(session, payload)
         return
+    # The room's proven tenant, asked once and sent to directly: through
+    # _push_session_update(None, ...) the room would be asked again, and an answer that
+    # changed in between would take that method's global lane.
     room = str(event.room_id or "").strip()
-    if room and web.room_audience(room):
-        web._push_session_update(None, dict(payload, roomId=room))
+    scope = web.room_audience(room) if room else None
+    if scope:
+        web.push_update_to_user(scope, dict(payload, roomId=room))
 
 
 def _deliver_agent_event(event) -> None:

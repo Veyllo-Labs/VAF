@@ -624,6 +624,8 @@ def test_without_a_loop_no_account_frame_and_no_post(loopless, monkeypatch):
     monkeypatch.setattr(m, "_http_fallback_push",
                         lambda data: pytest.fail("an account frame was posted"))
     monkeypatch.setattr(requests, "post", lambda *a, **k: pytest.fail("an account frame was posted"))
+    monkeypatch.setattr(requests.Session, "post",
+                        lambda *a, **k: pytest.fail("an account frame was posted"))
     for signal in sorted(agent_events.CHANGE_SIGNALS):
         agent_events.announce_change(SCOPE, signal)
     for t, data in (("notification", {"notification": {"id": "n"}}),

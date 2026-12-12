@@ -1310,7 +1310,9 @@ def _deliver_live_view(web, payload: dict, event) -> None:
         return
     # The room's proven tenant, asked once and sent to directly: through
     # _push_session_update(None, ...) the room would be asked again, and an answer that
-    # changed in between would take that method's global lane.
+    # changed in between would take that method's global lane. Without a dispatch loop the
+    # frame is dropped (push_update_to_user has no HTTP fallback): a chatless room view comes
+    # from the runner inside the server, which has the loop.
     room = str(event.room_id or "").strip()
     scope = web.room_audience(room) if room else None
     if scope:

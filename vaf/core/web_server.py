@@ -3178,6 +3178,9 @@ async def receive_subagent_stream(update: SubAgentStreamUpdate, _caller: dict = 
             data.pop("roomId", None)
             room_hint = ""
         if room_hint:
+            # The stripped room, as the session above: the browser compares room ids as
+            # written.
+            data["roomId"] = room_hint
             # The room lane bypasses broadcast_to_session; the chat's record must not.
             if session_id:
                 manager.record_live(session_id, data)

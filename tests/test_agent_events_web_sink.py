@@ -20,6 +20,10 @@ from types import SimpleNamespace
 import pytest
 
 import vaf.core.web_interface as web_interface
+# Imported here, before any fixture patches get_web_interface: the server module binds its
+# `manager` to the manager singleton at its first import, and a first import inside a test
+# that replaced the getter would bind it to that test's fake for every later test.
+import vaf.core.web_server as web_server
 from vaf.core import agent_events
 
 CHAT_A = "web-chat-a"
@@ -886,7 +890,7 @@ def test_a_child_view_for_a_dead_room_reaches_nobody(web, monkeypatch):
     room reaches its tenant's connections only.
     MUTATION: let receive_subagent_stream fall through to manager.broadcast for an
     unprovable room without a session - red."""
-    import vaf.core.web_server as ws_mod
+    ws_mod = web_server
     _add_bob_elsewhere(web)
     monkeypatch.setattr(ws_mod, "manager", web)
     monkeypatch.setattr(web, "room_owner_scope",

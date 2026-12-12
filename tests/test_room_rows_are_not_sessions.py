@@ -1849,6 +1849,11 @@ def test_a_blank_stamp_is_no_address_at_the_endpoint(monkeypatch):
     update = ws_mod.SubAgentStreamUpdate(type="coder_state", sessionId=" sess-plain ")
     asyncio.run(ws_mod.receive_subagent_stream(update))
     assert plain.received[-1]["sessionId"] == "sess-plain", "the session stamp was not stripped"
+    # A padded room is proven by its stripped id and delivered with it: the browser compares
+    # room ids as written. MUTATION: forward the posted roomId unstripped - red.
+    update = ws_mod.SubAgentStreamUpdate(type="coder_state", roomId=" room-live-x ")
+    asyncio.run(ws_mod.receive_subagent_stream(update))
+    assert watcher.received[-1]["roomId"] == "room-live-x", "the room stamp was not stripped"
 
 
 def test_the_in_process_lane_falls_back_to_the_task_room_after_the_turn(monkeypatch):

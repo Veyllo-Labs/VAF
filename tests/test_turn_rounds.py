@@ -49,6 +49,13 @@ import vaf
 from vaf.core.platform import Platform
 from vaf.core.session import TurnRound, TurnStatus
 
+
+def _round_start(number):
+    """The agent's `round_start` as the chat stream hears it: an event of its turn's agent."""
+    from vaf.core.agent_events import AgentEvent
+    return AgentEvent("round_start", {"round": number}, None, None, None, None, None, None, False)
+
+
 SESSION = "green123456"
 ASK = "Bitte installiere mir die zehn Pakete aus der Liste"
 SAY = "Ich installiere jetzt die zehn Pakete mit python_sandbox und melde mich gleich."
@@ -153,10 +160,10 @@ def make(monkeypatch, tmp_path):
     return _make
 
 
-def _health_turn(agent, monkeypatch, callback, sink=None):
+def _health_turn(agent, monkeypatch, callback, sink=None, listener=None):
     """The model-health turn on the local server lane: round 1 announces and calls nothing,
     the re-run (round 2) is forced to call the tool, round 3 answers. Each round streams its
-    own reasoning first."""
+    own reasoning first. `sink` is the agent's sink, `listener` one of its listeners."""
     from vaf.core import model_health as mh
     agent.main_persistence.save_model_health(mh.to_payload(mh.State(5.0, "de")))
     script = [
@@ -174,10 +181,14 @@ def _health_turn(agent, monkeypatch, callback, sink=None):
         return _Refused()
     monkeypatch.setattr(requests, "post", post)
     agent.set_event_sink(sink)
+    if listener is not None:
+        agent.add_event_listener(listener)
     try:
         agent.chat_step(user_input=ASK, raw_user_input=ASK, stream_callback=callback)
     finally:
         agent.set_event_sink(None)
+        if listener is not None:
+            agent.remove_event_listener(listener)
     assert len(payloads) == 3, "the scripted turn did not run three generations"
     assert agent.tools[TASK].calls, "the forced call ran"
 
@@ -330,7 +341,7 @@ def test_chat_turn_stream_segments(make, monkeypatch):
     stream = _ChatTurnStream(SESSION, emit=lambda text, n, answer: emits.append((text, n, answer)),
                              clock=lambda: 1000.0)
     agent = make()
-    _health_turn(agent, monkeypatch, stream, sink=stream.on_event)
+    _health_turn(agent, monkeypatch, stream, listener=stream.on_event)
 
     marks = {1: ("Reasoning A.", SAY), 2: ("Reasoning B.",), 3: ("Reasoning C.", DONE)}
     for text, n, _ in emits:
@@ -351,9 +362,9 @@ def test_rounds_metadata_only_for_multi_round():
     from vaf.core.headless_runner import _ChatTurnStream, _turn_rounds_meta
     stream = _ChatTurnStream(SESSION, emit=lambda *a: None)
     stream("<think>A</think>\n\nSay.\n\n\n\nmore")
-    stream.on_event({"type": "round_start", "round": 2})
+    stream.on_event(_round_start(2))
     stream("<think>B</think>")
-    stream.on_event({"type": "round_start", "round": 3})
+    stream.on_event(_round_start(3))
     stream.clear("Say.\n\n")
     stream("Done.")
     rounds = (TurnRound(1, (), False), TurnRound(2, ("c1",), False), TurnRound(3, (), True))
@@ -478,6 +489,7 @@ def _run_one_turn(monkeypatch, world, text, provider, keep_grounding=False, stop
     real_set = agent.set_event_sink
     monkeypatch.setattr(agent, "set_event_sink", lambda s: (sinks.append(s), real_set(s))[1])
     agent.api_backend.chat_completion = provider
+    listeners_before = agent._event_listeners
 
     task = AgentTask(session_id=SESSION, input_text=text, source="web", metadata={
         "user_scope_id": world.scope, "username": "bobq7", "role": "user",
@@ -487,6 +499,8 @@ def _run_one_turn(monkeypatch, world, text, provider, keep_grounding=False, stop
     monkeypatch.setattr(hr, "Agent", lambda *a, **k: agent)
     monkeypatch.setattr(hr, "TaskQueue", lambda: queue)
     monkeypatch.setattr(hr, "get_web_interface", lambda: web)
+    # The turn's frames arrive through the web interface's listener of the event port.
+    monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: web)
     monkeypatch.setattr(hr, "_WORKER_THREADS", {})
     monkeypatch.setattr(hr, "append_domain_log_always", lambda domain, msg: logs.append(msg))
     monkeypatch.setattr(Platform, "stop_webui_subagent_processes", staticmethod(lambda **k: 0))
@@ -510,14 +524,15 @@ def _run_one_turn(monkeypatch, world, text, provider, keep_grounding=False, stop
     assert not state["error"], f"the loop raised: {logs[-5:]}"
     from vaf.core.session import SessionManager
     stored = SessionManager()._read_session_file(world.sessions / f"{SESSION}.json")
-    return SimpleNamespace(web=web, stored=stored, sinks=sinks, agent=agent, task=task)
+    return SimpleNamespace(web=web, stored=stored, sinks=sinks, agent=agent, task=task,
+                           listeners_before=listeners_before)
 
 
 def test_runner_streams_and_stores_a_turn_per_round(runner_world, monkeypatch):
     """A tool round, then the answer: the live updates are tagged per round and never mix
     two rounds; the stored answer keeps the content it always had and adds the rounds; the
-    turn's sink is taken off again; the projection of the stored chat shows the round-1 text
-    above the tool card."""
+    runner never takes the agent's sink and its round listener comes off again; the
+    projection of the stored chat shows the round-1 text above the tool card."""
     from vaf.core.web_server import _history_projection
     from vaf.core.session import SessionManager
     calls = []
@@ -543,8 +558,9 @@ def test_runner_streams_and_stores_a_turn_per_round(runner_world, monkeypatch):
     assert not [u for u in updates if "Ich schaue nach." in u["content"] and "Fertig" in u["content"]]
     final = [(u["round"], u["answer"]) for u in updates if u.get("answer") is not None]
     assert final == [(1, False), (2, True)]
-    assert run.sinks and run.sinks[-1] is None, "the turn's sink stayed on the agent"
+    assert run.sinks == [], "the runner took the agent's sink slot"
     assert run.agent._event_sink is None
+    assert run.agent._event_listeners == run.listeners_before, "the round listener stayed"
 
     answer = [m for m in run.stored["messages"] if m["role"] == "assistant"][-1]
     assert answer["content"] == "Fertig: alle zehn Pakete sind installiert."
@@ -615,7 +631,7 @@ def test_stop_marks_only_its_round():
     emits = []
     stream = _ChatTurnStream(SESSION, emit=lambda text, n, answer: emits.append((text, n, answer)))
     stream("Erster Teil.")
-    stream.on_event({"type": "round_start", "round": 2})
+    stream.on_event(_round_start(2))
     stream("Zweiter Teil.")
     emits.clear()
     stream.emit_stopped("*[Generation stopped]*")

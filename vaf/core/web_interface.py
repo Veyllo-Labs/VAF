@@ -9,7 +9,8 @@ import os
 import threading
 import time
 import uuid
-from typing import Any, Callable, Dict, List, Optional
+from contextvars import ContextVar
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 # Throttle log pushes to WebUI so typing and UI stay responsive (max ~3 log updates/sec)
 LOG_PUSH_THROTTLE_SEC = 0.35
@@ -32,6 +33,15 @@ from vaf.core.progress import VAF_LIVE_VIEW_TYPES
 
 import queue
 from datetime import datetime as _dt
+
+
+# The room and account of the agent event this thread is turning into frames
+# (`_deliver_agent_event`), or None outside such a delivery. While it is set, the room lane of
+# `_push_session_update` and `room_audience` read the EVENT's stamp instead of the agent the
+# server registered: with several chat workers that agent may run a room turn of one account
+# while another worker's agent answers another account, whose frames must not follow it there.
+# A context variable, so two publishing threads never see each other's.
+_LISTENER_ROUTE: ContextVar = ContextVar("vaf_web_listener_route", default=None)
 
 
 def _shown(content: Any) -> Any:
@@ -807,6 +817,19 @@ class WebInterfaceManager:
                                   "soft": now + 0.25, "hard": now + 1.5}
         return route_map.get(sid)
 
+    def _room_turn_now(self) -> Tuple[Optional[str], Optional[str]]:
+        """`(room_id, acting_scope)` of the room turn the frame being sent belongs to: the
+        stamp's room and account for a frame made from an agent event (`_LISTENER_ROUTE`; no
+        room is no room turn), else the agent the server registered, for the callers that
+        still send directly. Either value may be None or blank; the callers test them."""
+        route = _LISTENER_ROUTE.get()
+        if route is not None:
+            return route
+        agent = getattr(self, "agent_instance", None)
+        room_turn = getattr(agent, "_room_turn", None)
+        room = room_turn.get("room_id") if isinstance(room_turn, dict) else None
+        return room, getattr(agent, "_current_user_scope_id", None)
+
     def room_audience(self, room_id: Optional[str]) -> Optional[str]:
         """Whose screen a room event belongs on.
 
@@ -819,7 +842,8 @@ class WebInterfaceManager:
         The acting scope is trusted ONLY while that agent's own room turn is running.
         Outside it the bound scope is whatever the last chat left behind, so using it
         then would be the same leak pointing the other way; the room's proven owner is
-        the honest fallback.
+        the honest fallback. For a frame made from an agent event the producing agent's
+        turn is the event's stamp (`_room_turn_now`), not the agent the server registered.
 
         One answer for both lanes on purpose: the bridge and the in-process push each
         had their own copy of this decision, and two copies of a routing rule are two
@@ -828,11 +852,9 @@ class WebInterfaceManager:
         room_id = str(room_id or "").strip()
         if not room_id:
             return None
-        agent = getattr(self, "agent_instance", None)
-        room_turn = getattr(agent, "_room_turn", None)
-        if isinstance(room_turn, dict) \
-                and str(room_turn.get("room_id") or "").strip() == room_id:
-            acting = str(getattr(agent, "_current_user_scope_id", "") or "").strip()
+        turn_room, turn_scope = self._room_turn_now()
+        if str(turn_room or "").strip() == room_id:
+            acting = str(turn_scope or "").strip()
             if acting:
                 return acting
         return self.room_owner_scope(room_id)
@@ -901,13 +923,11 @@ class WebInterfaceManager:
             # reaches the room watcher, and never crosses an account boundary -
             # which is the only line that matters here (the session filter was
             # display isolation, not privacy; broadcast_to_user is the privacy).
-            room_turn = getattr(getattr(self, "agent_instance", None),
-                                "_room_turn", None)
-            room_scope = getattr(getattr(self, "agent_instance", None),
-                                 "_current_user_scope_id", None)
-            if (isinstance(room_turn, dict) and room_turn.get("room_id")
-                    and room_scope):
-                data['roomId'] = str(room_turn["room_id"])
+            # The room turn is the event's own for a frame made from an agent event
+            # (`_room_turn_now`), the registered agent's for a direct call.
+            turn_room, room_scope = self._room_turn_now()
+            if turn_room and room_scope:
+                data['roomId'] = str(turn_room)
                 # The room lane bypasses broadcast_to_session; the chat's record must not.
                 self.record_live(session_id, data)
                 loop = self._get_dispatch_loop()
@@ -956,11 +976,9 @@ class WebInterfaceManager:
             # frame binds no chat): the room is a full routing anchor of its
             # own. Only a PROVEN room tenant narrows the send; otherwise the
             # global lane stays exactly what it was.
-            room_turn = getattr(getattr(self, "agent_instance", None),
-                                "_room_turn", None)
             room_hint = str(data.get("roomId") or "").strip()
-            if not room_hint and isinstance(room_turn, dict):
-                room_hint = str(room_turn.get("room_id") or "").strip()
+            if not room_hint:
+                room_hint = str(self._room_turn_now()[0] or "").strip()
             room_scope = self.room_audience(room_hint) if room_hint else None
             if room_hint and room_scope:
                 data['roomId'] = room_hint
@@ -1210,22 +1228,29 @@ def _is_connect_failure(exc: BaseException) -> bool:
 # context panels, the files and documents a tool announces (`vaf.announce_file`,
 # `vaf.announce_document`), the account and chat signals of VAF's stores and loops (the
 # lists a screen refetches (`vaf.announce_change`), the bell, the speaker question, the
-# memory snippets, the learning banner, the unread mark and a held draft), and the live views
+# memory snippets, the learning banner, the unread mark and a held draft), the live views
 # of the sub-agents and the browsers (`progress.VAF_LIVE_VIEW_TYPES`), which a sub-agent child
-# relays to the server (`parent_relay.relay`). The type and field names are the wire's own
-# (vaf/core/agent_events.py), so the mapping adds routing and nothing else. Registered once,
+# relays to the server (`parent_relay.relay`), and the chat turn: its text per round, a
+# standalone bubble, the retraction, the turn's end, the context figures and the local
+# model's state. The type and field names are the wire's own
+# (vaf/core/agent_events.py), so the mapping adds routing and nothing else. Every frame made
+# here is routed by the event's stamp: a room turn is the producing agent's (`_LISTENER_ROUTE`),
+# never the agent the server registered. Registered once,
 # at import: the server imports this module at start, and every CLI lane that runs tools
 # installs it first (vaf/cli/web_listener.py). A module function rather than a method, so
 # the singleton is looked up per event and a test that replaces `get_web_interface` is
 # honoured.
 _LIVE_VIEW_FRAMES = VAF_LIVE_VIEW_TYPES
+# The chat turn as the browser shows it (vaf/core/agent_events.py, "a chat turn").
+_TURN_FRAMES = frozenset({"agent_message_update", "agent_message_append",
+                          "clear_last_assistant", "message_complete", "stats", "model_state"})
 _AGENT_EVENT_FRAMES = frozenset({"tool_update", "context_status", "context_checkpoint",
                                  "real_context_payload", "cross_chat_hints",
                                  "file_created", "document_ready",
                                  "inbox_changed", "rooms_changed", "calendar_changed",
                                  "app_room_changed", "notification", "speaker_confirm_pending",
                                  "rag_results", "memory_learning", "session_unread",
-                                 "outbound_held"}) | _LIVE_VIEW_FRAMES
+                                 "outbound_held"}) | _LIVE_VIEW_FRAMES | _TURN_FRAMES
 _FILE_FRAMES = ("file_created", "document_ready")
 # One account's frames: to that account's connections only, and nowhere without an account.
 _ACCOUNT_FRAMES = frozenset({"real_context_payload", "cross_chat_hints", "inbox_changed",
@@ -1235,9 +1260,14 @@ _ACCOUNT_FRAMES = frozenset({"real_context_payload", "cross_chat_hints", "inbox_
 # show, so nothing is sent.
 # The live views are merged shallowly by the page, so an empty `*_state` or `subagent_update`
 # changes nothing and is sent as always; a frame or a step line without its content is not.
+# A retraction whose `round` was withheld retracts nothing: shown text is kept, never erased by
+# a guess at which bubble it meant. `message_complete` has no required field: it always closes
+# the turn, with no text when the masking withheld it.
 _REQUIRED_FIELD = {"notification": "notification", "speaker_confirm_pending": "confirmId",
                    "rag_results": "sources", "memory_learning": "status",
-                   "browser_frame_update": "frame", "browser_step_update": "line"}
+                   "browser_frame_update": "frame", "browser_step_update": "line",
+                   "agent_message_update": "content", "agent_message_append": "content",
+                   "clear_last_assistant": "round", "stats": "stats", "model_state": "loaded"}
 
 
 def _deliver_file_frame(web, payload: dict) -> None:
@@ -1280,11 +1310,10 @@ def _deliver_live_view(web, payload: dict, event) -> None:
       endpoint broadcasts those), and locally not to ``push_update``, which reaches every
       connection of every account. A browser run without a chat would otherwise show one
       person's screenshots to everyone. Locally a chatless view reaches a room only when
-      the event's room proves a tenant (``room_audience``). Named boundary: that room is the
-      producer's stamp, not the room turn of the agent the server registered, which
-      ``_push_session_update`` reads for every other frame; a producer thread that lost the
-      producer context sends nothing rather than taking the registered agent's room. The
-      room routing moves onto the stamp as a whole, for every frame at once.
+      the event's room proves a tenant (``room_audience``). That room is the producer's
+      stamp, as for every frame this listener makes (``_LISTENER_ROUTE``); a producer thread
+      that lost the producer context sends nothing rather than taking the registered agent's
+      room.
     - The relay is fire-and-forget (``parent_relay.relay``): the browser loop runs inside an
       asyncio loop and the research agent inside an SSE parse loop, so a synchronous POST
       would stall the agent and not merely the view.
@@ -1321,10 +1350,21 @@ def _deliver_live_view(web, payload: dict, event) -> None:
 
 def _deliver_agent_event(event) -> None:
     """One agent event as the frame the browser expects; every other type is not this
-    listener's (the confirmation dialog has its own lane). Never raises."""
+    listener's (the confirmation dialog has its own lane). For the whole delivery the room
+    lane reads the event's room and account (`_LISTENER_ROUTE`), reset on every exit. Never
+    raises."""
     event_type = getattr(event, "type", None)
     if event_type not in _AGENT_EVENT_FRAMES:
         return
+    token = _LISTENER_ROUTE.set((getattr(event, "room_id", None) or None,
+                                 getattr(event, "user_scope_id", None) or None))
+    try:
+        _deliver_frame(event_type, event)
+    finally:
+        _LISTENER_ROUTE.reset(token)
+
+
+def _deliver_frame(event_type: str, event) -> None:
     try:
         data = event.data
         web = get_web_interface()
@@ -1369,6 +1409,26 @@ def _deliver_agent_event(event) -> None:
             # No chat (a room turn, a scheduled run) falls to the room or global lane, as the
             # agent's own call did.
             web._push_session_update(event.session_id, {"type": event_type, **data})
+        elif event_type == "agent_message_update":
+            web.emit_agent_message(role=data.get("role", "assistant"), content=data["content"],
+                                   session_id=event.session_id, round=data.get("round"),
+                                   answer=data.get("answer"))
+        elif event_type == "agent_message_append":
+            web.emit_agent_message_append(content=data["content"], session_id=event.session_id,
+                                          role=data.get("role", "assistant"),
+                                          kind=data.get("kind"))
+        elif event_type == "clear_last_assistant":
+            # A run nobody watches only ever appends: the newest bubble of the chat a person
+            # has open is their own earlier answer, never this run's.
+            if not event.background:
+                web.emit_clear_last_assistant(event.session_id, round=data["round"])
+        elif event_type == "message_complete":
+            web.emit_message_complete(data.get("content", ""), session_id=event.session_id)
+        elif event_type == "stats":
+            web.emit_stats(data["stats"], session_id=event.session_id)
+        elif event_type == "model_state":
+            # The machine's model: every connection, as it always went.
+            web.push_update({"type": event_type, **data})
     except Exception as exc:
         append_domain_log("webui", f"agent event {event_type} not delivered: {exc}")
 

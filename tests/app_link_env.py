@@ -164,6 +164,23 @@ def runner_world(monkeypatch, tmp_path):
         var.reset(token)
 
 
+def open_app_turn(task):
+    """A Veyllo App turn as the runner starts and streams it: the reply opened
+    (``_open_app_reply``: ``read``, ``typing``, the chat noted for the link's listener), and the
+    emit ``emit(text, round, answer=None)`` the turn's chat stream publishes each round with,
+    an ``agent_message_update`` event of an agent that serves the task's chat and account."""
+    import vaf.core.headless_runner as hr
+    meta = task.metadata if isinstance(task.metadata, dict) else {}
+    hr._open_app_reply(task)
+    agent = SimpleNamespace(current_session_id=task.session_id,
+                            _current_user_scope_id=meta.get("user_scope_id"))
+    stream = hr._ChatTurnStream(task.session_id, agent=agent)
+
+    def emit(text, number, answer=None):
+        assert stream._send(text, number, answer)
+    return emit
+
+
 def run_runner(monkeypatch, agent, tasks):
     """The real runner loop over ``tasks`` on ``agent`` until the queue is empty, with the web UI
     and the process probes stubbed. Every other piece (the binding, the turn, the reply to the
@@ -221,7 +238,7 @@ def _run_app_turn(monkeypatch, world, text, **meta):
 
     agent.api_backend.chat_completion = provider
     sent = {"finished": []}
-    monkeypatch.setattr(app_bridge, "turn_started", lambda m: "rid")
+    monkeypatch.setattr(app_bridge, "turn_started", lambda m, **k: "rid")
     monkeypatch.setattr(app_bridge, "stream_round", lambda *a, **k: None)
     monkeypatch.setattr(app_bridge, "finish_reply",
                         lambda m, text: sent["finished"].append((dict(m), text)) or True)

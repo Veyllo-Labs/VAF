@@ -72,7 +72,7 @@ import vaf
 from app_link_client import link, paired_device
 from app_link_env import (A1, A2, ASK_TEXT, SCOPE_A, SCOPE_B, _ask, _ask_chat, _ask_turn,  # noqa: F401
                           _chat, _queued, _task_of, _Tool, _two_devices, agent_world,
-                          app_link_home, run_runner, runner_world)
+                          app_link_home, open_app_turn, run_runner, runner_world)
 from vaf.core import agent_origin, outbound_hold
 from vaf.core.app_link import bridge, confirmations, devices, pairing
 from vaf.core.app_link import protocol as pr
@@ -119,7 +119,7 @@ def _ask_parked(client, row, *, aid=A1, action=None, draft_ref="", held=None):
     client.send(_ask(row, aid=aid))
     task = _task_of(aid)
     TaskQueue().drop_queued_tasks_for_session(_ask_chat(), where=lambda t: t is task)
-    hr._app_link_emit(task)
+    open_app_turn(task)
     actions = [action] if action is not None else []
     held = list(held) if held is not None else ([draft_ref] if draft_ref else [])
     hr._deliver_channel_reply(task, outbound_hold.TURN_ENDS_AT_DRAFT, parked=(actions, held))
@@ -841,7 +841,7 @@ def test_offline_card_notifies_and_returns_after_welcome(app_link_home, monkeypa
     task = _task_of(A1)
     TaskQueue().drop_queued_tasks_for_session(_ask_chat(), where=lambda t: t is task)
     import vaf.core.headless_runner as hr
-    hr._app_link_emit(task)
+    open_app_turn(task)
     bridge.close_device(row["device_id"])        # the phone went away before the card
     clock = SimpleNamespace(now=1000.0)
     http = FakeHttp({"POST /v1/relay/notify": [FakeResponse(200)]})
@@ -976,7 +976,7 @@ def _confirmed_turn(client, card, agent, answer):
     task = _confirm_task(card["id"])
     report = confirmations.run_confirmed(agent, task)
     assert report is not None
-    hr._app_link_emit(task)
+    open_app_turn(task)
     hr._deliver_channel_reply(task, answer)
     client.pump()
 
@@ -1345,7 +1345,7 @@ def test_a_request_opens_at_most_three_cards(app_link_home):
         client.send({"t": "confirm_answer", "id": card["id"], "ok": True})
         task = _confirm_task(card["id"])
         assert confirmations.run_confirmed(_Runner(), task) is not None
-        hr._app_link_emit(task)
+        open_app_turn(task)
         # The confirmed turn parks once more.
         hr._deliver_channel_reply(task, outbound_hold.TURN_ENDS_AT_DRAFT,
                                   parked=([_parked(args={"name": f"Nr {n}"})], []))

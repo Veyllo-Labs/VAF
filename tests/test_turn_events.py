@@ -1,0 +1,661 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""The chat turn on the event port: the engine's retraction, and the headless runner's turn
+text, standalone bubble, completion, context figures and model state, each an event that VAF's
+web interface turns into the frame the runner used to send itself (vaf/core/agent_events.py,
+"a chat turn"). And the routing of every frame the web listener makes by the event's stamp,
+never by the agent the server registered.
+
+The frames are compared against the OLD call itself, through a real manager with a live loop
+and sockets that keep the raw text (the `web` fixture of test_agent_events_web_sink.py).
+"""
+import ast
+import contextvars
+import hashlib
+import inspect
+import json
+from collections import Counter
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import vaf.core.web_interface as web_interface
+from app_link_client import link
+from app_link_env import SCOPE_A, SCOPE_B, app_link_home, open_app_turn  # noqa: F401  (fixture)
+from test_agent_events_web_sink import (ALICE, BOB, CHAT_A, _add_bob_elsewhere, _Sock, _take,
+                                        web)  # noqa: F401  (fixture)
+from test_turn_rounds import ASK, _run_one_turn, runner_world  # noqa: F401  (fixture)
+from vaf.core import agent_events
+from vaf.core.agent_events import AgentEvent
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNNER = ROOT / "vaf" / "core" / "headless_runner.py"
+CHAT_C = "web-chat-c"
+CAROL = "ab12cd34-0000-4000-8000-00000000000c"
+
+
+def _agent(**attrs):
+    base = {"current_session_id": CHAT_A, "_current_user_scope_id": ALICE}
+    base.update(attrs)
+    return SimpleNamespace(**base)
+
+
+def _retracting(rounds=(1, 2), **attrs):
+    """An agent in the middle of a turn that ran `rounds`, as the retraction reads it."""
+    return _agent(_turn_rounds=[{"round": r} for r in rounds], **attrs)
+
+
+def _clear(agent, session_id):
+    from vaf.core.agent import Agent
+    Agent._clear_last_assistant_ui(agent, session_id)
+
+
+# ── the engine's retraction ─────────────────────────────────────────────────────
+
+def test_retraction_is_published_with_its_round(monkeypatch):
+    """One `clear_last_assistant` with the newest round (None without rounds) for the retry's
+    chat, the agent's own when the thread names none; nothing in the web module is called.
+    MUTATION: call get_web_interface().emit_clear_last_assistant again, drop `round` from the
+    data, or pass the missing chat on as None - red."""
+    monkeypatch.setattr(agent_events, "_listeners", ())
+    called = []
+    monkeypatch.setattr(web_interface, "get_web_interface", lambda: called.append(1))
+    heard = []
+    with_rounds, without = _retracting(), _retracting(rounds=())
+    for agent in (with_rounds, without):
+        agent_events.add_agent_listener(agent, heard.append)
+    _clear(with_rounds, "web-chat-b")
+    _clear(without, "web-chat-b")
+    _clear(with_rounds, None)
+    assert [(e.type, e.data, e.session_id, e.user_scope_id) for e in heard] == [
+        ("clear_last_assistant", {"round": 2}, "web-chat-b", ALICE),
+        ("clear_last_assistant", {"round": None}, "web-chat-b", ALICE),
+        ("clear_last_assistant", {"round": 2}, CHAT_A, ALICE)]
+    assert called == []
+
+
+def test_the_retraction_frame_is_the_old_one(web):
+    """The browser gets byte for byte what the engine's direct call sent: with `round`, and
+    without the key for None."""
+    for rounds, old in (((1, 2), lambda: web.emit_clear_last_assistant(CHAT_A, round=2)),
+                        ((), lambda: web.emit_clear_last_assistant(CHAT_A))):
+        old()
+        before = _take(web)
+        _clear(_retracting(rounds), CHAT_A)
+        after = _take(web)
+        assert before["a"], "the old call reached nobody: the case proves nothing"
+        assert after == before
+    assert [json.loads(x) for x in before["a"]] == [{"type": "clear_last_assistant",
+                                                    "sessionId": CHAT_A}]
+
+
+def test_no_retraction_in_a_thinking_run_or_automation(monkeypatch):
+    """Rule 4.2: a background pass only appends. MUTATION: remove the `_emit_to_web_ui()` gate
+    in `_clear_last_assistant_ui` - red."""
+    from vaf.core.subagent_ipc import BackgroundRun, set_current_background_run
+    monkeypatch.setattr(agent_events, "_listeners", ())
+    heard = []
+    agent = _retracting()
+    agent_events.add_agent_listener(agent, heard.append)
+
+    def in_a_thinking_run():
+        set_current_background_run(BackgroundRun(kind="thinking"))
+        _clear(agent, CHAT_A)
+
+    contextvars.copy_context().run(in_a_thinking_run)
+    monkeypatch.setenv("VAF_IN_AUTOMATION", "1")
+    _clear(agent, CHAT_A)
+    assert heard == []
+    monkeypatch.delenv("VAF_IN_AUTOMATION")
+    _clear(agent, CHAT_A)
+    assert len(heard) == 1, "the control: a foreground retraction is published"
+
+
+def _recorder(monkeypatch):
+    calls = []
+    fake = SimpleNamespace(
+        emit_clear_last_assistant=lambda sid, round=None: calls.append(("clear", sid, round)),
+        emit_agent_message=lambda **k: calls.append(("update", k)),
+        emit_agent_message_append=lambda **k: calls.append(("append", k)),
+        emit_message_complete=lambda content, session_id=None: calls.append(
+            ("complete", content, session_id)),
+        emit_stats=lambda stats, session_id=None: calls.append(("stats", stats, session_id)),
+        push_update=lambda data: calls.append(("push", data)))
+    monkeypatch.setattr(web_interface, "get_web_interface", lambda: fake)
+    return calls
+
+
+def _event(event_type, data, session_id=CHAT_A, background=False):
+    return AgentEvent(event_type, data, session_id, ALICE, "t1", None, None, "chat", background)
+
+
+def test_a_background_clear_is_never_sent(monkeypatch):
+    """A retraction stamped `background` (an automation's agent, whatever its process
+    environment says) erases nothing. MUTATION: remove the listener's background check - red."""
+    calls = _recorder(monkeypatch)
+    deliver = web_interface._deliver_agent_event
+    deliver(_event("clear_last_assistant", {"round": 2}, background=True))
+    deliver(_event("clear_last_assistant", {"round": None}, background=True))
+    assert calls == []
+    deliver(_event("clear_last_assistant", {"round": 2}))
+    assert calls == [("clear", CHAT_A, 2)]
+
+
+def test_a_clear_without_round_is_not_sent(monkeypatch):
+    """A retraction whose data the masking withheld (`{}`) retracts nothing, through the
+    listener and through the port. MUTATION: make `round` optional in the listener - red."""
+    calls = _recorder(monkeypatch)
+    web_interface._deliver_agent_event(_event("clear_last_assistant", {}))
+    assert calls == []
+    monkeypatch.setattr(agent_events, "_listeners", (web_interface._deliver_agent_event,))
+    monkeypatch.setattr(agent_events, "_hidden", lambda agent, data, session_id: {})
+    _clear(_retracting(), CHAT_A)
+    assert calls == []
+
+
+def test_withheld_text_sends_nothing_but_completion_closes(web, monkeypatch):
+    """A turn frame whose data the masking withheld shows nothing, but the turn still ends:
+    `message_complete` goes out with no text (and no Auto-TTS). MUTATION: put
+    message_complete in `_REQUIRED_FIELD`, or drop `content` from the update's required
+    field - red."""
+    monkeypatch.setattr(agent_events, "_hidden", lambda agent, data, session_id: {})
+    agent = _agent()
+    for event_type, data in (("agent_message_update", {"role": "assistant", "content": "x"}),
+                             ("agent_message_append", {"role": "assistant", "content": "x",
+                                                       "kind": "timer"}),
+                             ("stats", {"stats": {"used": 1}}),
+                             ("model_state", {"loaded": True, "persistent": False,
+                                              "provider": "local"}),
+                             ("clear_last_assistant", {"round": 1})):
+        agent_events.publish(agent, event_type, data, session_id=CHAT_A)
+        assert all(v == [] for v in _take(web).values()), event_type
+    web.emit_message_complete("", session_id=CHAT_A)
+    before = _take(web)
+    agent_events.publish(agent, "message_complete", {"content": "secret"}, session_id=CHAT_A)
+    assert _take(web) == before and before["a"]
+
+
+# ── the runner's sites, frame for frame ─────────────────────────────────────────
+
+_STATS6 = {"used": 300, "total": 1000, "percent": 30.0, "api": True, "input_tokens": 12,
+           "output_tokens": 7}
+_STATS4 = {"used": 300, "total": 1000, "percent": 30.0, "api": True}
+
+
+def _site_cases(m, agent, machine=True):
+    """(the call the runner used to make, the publish that replaces it), one per shape of the
+    converted sites; the round stream through the runner's own `_ChatTurnStream._send`. With
+    `machine` the three chatless machine frames too, which the runner sends only outside a
+    turn (an agent's start, RELOAD_CONFIG, a model load before the turn binds a room)."""
+    from vaf.core.headless_runner import _ChatTurnStream
+    from vaf.core.terminal_text import file_link
+    stream = _ChatTurnStream(CHAT_A, agent=agent)
+    pub = agent_events.publish
+    linked = f"Fertig: {file_link('/home/user/VAF_Projects/report.md')} liegt bereit."
+    return [
+        (lambda: m.emit_agent_message("assistant", "Hallo.", session_id=CHAT_A),
+         lambda: pub(agent, "agent_message_update", {"role": "assistant", "content": "Hallo."},
+                     session_id=CHAT_A)),
+        (lambda: m.emit_agent_message(role="assistant", content=linked, session_id=CHAT_A),
+         lambda: pub(agent, "agent_message_update", {"role": "assistant", "content": linked},
+                     session_id=CHAT_A)),
+        (lambda: m.emit_agent_message(role="assistant", content="R1", session_id=CHAT_A,
+                                      round=1, answer=None),
+         lambda: stream._send("R1", 1, None)),
+        (lambda: m.emit_agent_message(role="assistant", content="R1", session_id=CHAT_A,
+                                      round=1, answer=False),
+         lambda: stream._send("R1", 1, False)),
+        (lambda: m.emit_agent_message(role="assistant", content="R2", session_id=CHAT_A,
+                                      round=2, answer=True),
+         lambda: stream._send("R2", 2, True)),
+        (lambda: m.emit_agent_message_append(content="Timer!", session_id=CHAT_A, role="user",
+                                             kind="timer"),
+         lambda: pub(agent, "agent_message_append", {"role": "user", "content": "Timer!",
+                                                     "kind": "timer"}, session_id=CHAT_A)),
+        (lambda: m.emit_clear_last_assistant(CHAT_A),
+         lambda: pub(agent, "clear_last_assistant", {"round": None}, session_id=CHAT_A)),
+        (lambda: m.emit_message_complete(content=linked, session_id=CHAT_A),
+         lambda: pub(agent, "message_complete", {"content": linked}, session_id=CHAT_A)),
+        (lambda: m.emit_message_complete(content="", session_id=CHAT_A),
+         lambda: pub(agent, "message_complete", {"content": ""}, session_id=CHAT_A)),
+        (lambda: m.emit_stats(dict(_STATS6), session_id=CHAT_A),
+         lambda: pub(agent, "stats", {"stats": dict(_STATS6)}, session_id=CHAT_A)),
+    ] + ([] if not machine else [
+        (lambda: m.emit_stats(dict(_STATS6)),
+         lambda: pub(agent, "stats", {"stats": dict(_STATS6)}, session_id=None,
+                     user_scope_id=None)),
+        (lambda: m.emit_stats(dict(_STATS4)),
+         lambda: pub(agent, "stats", {"stats": dict(_STATS4)}, session_id=None,
+                     user_scope_id=None)),
+        (lambda: m.push_update({"type": "model_state", "loaded": True, "persistent": False,
+                                "provider": "local"}),
+         lambda: pub(agent, "model_state", {"loaded": True, "persistent": False,
+                                            "provider": "local"},
+                     session_id=None, user_scope_id=None)),
+    ])
+
+
+def _in_turn(call):
+    """`call` inside a turn, as the runner runs it: the turn id is declared on the thread."""
+    def run():
+        from vaf.core.subagent_ipc import set_current_turn_id
+        set_current_turn_id("turn-9")
+        call()
+    return lambda: contextvars.copy_context().run(run)
+
+
+@pytest.mark.parametrize("room", [False, True])
+def test_each_converted_site_sends_the_old_frame(web, monkeypatch, room):
+    """For every shape the runner publishes, the text every socket receives equals what the
+    old direct call sent: type, fields and their order, `sessionId`, `turnId`, `round`,
+    `answer`, `kind`, the owner lane of `message_complete` (an owner connection on another
+    chat gets it), the room lane of a room turn, and a machine frame on every connection.
+    MUTATION: drop `answer` or `kind` from a published data, change the listener's `role`
+    default, or send `stats` to the global lane - red."""
+    _add_bob_elsewhere(web)
+    monkeypatch.setattr(web, "_session_owner_scope", lambda sid: ALICE)
+    agent = _agent(_room_turn={"room_id": "room-7"}) if room else _agent()
+    if room:
+        web.agent_instance = SimpleNamespace(_room_turn={"room_id": "room-7"},
+                                             _current_user_scope_id=ALICE)
+    try:
+        for old_call, new_call in _site_cases(web, agent, machine=not room):
+            for old, new in ((old_call, new_call), (_in_turn(old_call), _in_turn(new_call))):
+                old()
+                before = _take(web)
+                new()
+                after = _take(web)
+                assert any(before.values()), "the old call reached nobody: the case proves nothing"
+                assert after == before, (before, after)
+    finally:
+        web.agent_instance = None
+
+
+def _runner_publishes():
+    """Every `agent_events.publish(...)` call of the runner: (type, its data keys or None for
+    data that is not a literal, the call)."""
+    out = []
+    for node in ast.walk(ast.parse(RUNNER.read_text(encoding="utf-8"))):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "publish"
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "agent_events"):
+            data = node.args[2]
+            keys = (tuple(k.value for k in data.keys) if isinstance(data, ast.Dict) else None)
+            out.append((node.args[1].value, keys, node))
+    return out
+
+
+def test_the_runner_publishes_these_shapes():
+    """The shapes the frame test above covers are the ones the runner publishes, and nothing
+    else: a key dropped from a site (the wake card's `kind`) or a new site is red here.
+    The round stream's data is built in `_ChatTurnStream._send` (the one non-literal)."""
+    shapes = Counter((t, keys) for t, keys, _ in _runner_publishes())
+    assert shapes == Counter({
+        ("agent_message_update", ("role", "content")): 8,
+        ("agent_message_update", None): 1,
+        ("agent_message_append", ("role", "content", "kind")): 1,
+        ("message_complete", ("content",)): 7,
+        ("clear_last_assistant", ("round",)): 2,
+        ("stats", ("stats",)): 4,
+        ("model_state", ("loaded", "persistent", "provider")): 1,
+    })
+
+
+def test_every_runner_publish_names_its_chat():
+    """No turn frame of the runner takes the agent's default chat: after a failed load the
+    agent names none, and the agent of the next turn may serve another. The three machine
+    frames name no account either, so no account of an earlier turn is stamped on them.
+    MUTATION: remove `session_id=` from one publish, or `user_scope_id=None` from a chatless
+    one - red."""
+    sites = _runner_publishes()
+    assert len(sites) == 24
+    chatless = []
+    for event_type, _keys, call in sites:
+        kwargs = {k.arg: k.value for k in call.keywords}
+        assert "session_id" in kwargs, f"{event_type} at line {call.lineno} names no chat"
+        value = kwargs["session_id"]
+        if isinstance(value, ast.Constant) and value.value is None:
+            chatless.append(event_type)
+            scope = kwargs.get("user_scope_id")
+            assert isinstance(scope, ast.Constant) and scope.value is None, call.lineno
+    assert sorted(chatless) == ["model_state", "stats", "stats"]
+
+
+# ── the round stream ────────────────────────────────────────────────────────────
+
+def test_the_held_back_tail_waits_for_the_turns_agent():
+    """A chat without a session (an agent that holds its typed values itself): the growing
+    round holds back the start of the value the AGENT holds, the one the port masks with.
+    MUTATION: call `open_tail` without the agent - red."""
+    from vaf.core import forget_secrets as fs
+    from vaf.core.headless_runner import _ChatTurnStream
+    agent = SimpleNamespace()
+    fs.hold_typed(None, "pw: Qx7#tiger-Long99", agent=agent)
+    sent = []
+    stream = _ChatTurnStream(None, emit=lambda text, n, a: sent.append(text),
+                             clock=lambda: 1000.0, throttle=0.0, agent=agent)
+    stream("Wir sehen uns um Qx7")
+    assert sent == ["Wir sehen uns um "], sent
+
+
+def test_the_stream_publishes_each_round_as_the_agents_event(monkeypatch):
+    """Without an emit the stream publishes `agent_message_update` with its round, for its
+    chat, as an event of the turn's agent; `answer` only once known. MUTATION: publish
+    without `round`, or as an event of no agent - red."""
+    from vaf.core.headless_runner import _ChatTurnStream
+    monkeypatch.setattr(agent_events, "_listeners", ())
+    heard = []
+    agent = _agent()
+    agent_events.add_agent_listener(agent, heard.append)
+    stream = _ChatTurnStream("web-chat-b", agent=agent, clock=lambda: 1000.0)
+    stream("Ich schaue nach.")
+    stream.on_event(AgentEvent("round_start", {"round": 2}, None, None, None, None, None,
+                               None, False))
+    stream("Fertig.")
+    stream.emit_rounds([SimpleNamespace(round=1, answer=False),
+                        SimpleNamespace(round=2, answer=True)])
+    assert [(e.type, e.data, e.session_id, e.user_scope_id) for e in heard] == [
+        ("agent_message_update", {"role": "assistant", "content": "Ich schaue nach.",
+                                  "round": 1}, "web-chat-b", ALICE),
+        ("agent_message_update", {"role": "assistant", "content": "Ich schaue nach.",
+                                  "round": 1}, "web-chat-b", ALICE),
+        ("agent_message_update", {"role": "assistant", "content": "Ich schaue nach.",
+                                  "round": 1, "answer": False}, "web-chat-b", ALICE),
+        ("agent_message_update", {"role": "assistant", "content": "Fertig.", "round": 2,
+                                  "answer": True}, "web-chat-b", ALICE)]
+
+
+def _listeners_of_a_stream(agent):
+    from vaf.core.headless_runner import _ChatTurnStream
+    return [x for x in agent._event_listeners
+            if isinstance(getattr(x, "__self__", None), _ChatTurnStream)]
+
+
+def test_the_round_listener_comes_off_when_the_turn_raises(runner_world, monkeypatch):
+    """The turn's round listener is on the agent while chat_step runs and off after a turn
+    that raised; the runner never takes the agent's sink. MUTATION: remove the
+    `remove_event_listener` in the turn's `finally` - red."""
+    from vaf.core.agent import Agent
+    seen = []
+
+    def chat_step(self, *a, **k):
+        seen.append(len(_listeners_of_a_stream(self)))
+        raise RuntimeError("the model broke")
+
+    monkeypatch.setattr(Agent, "chat_step", chat_step)
+    run = _run_one_turn(monkeypatch, runner_world, ASK, lambda *a, **k: iter(()))
+    assert seen == [1], "the round listener was not on the agent during the turn"
+    assert run.agent._event_listeners == run.listeners_before
+    assert run.sinks == []
+    assert [n for n, _, _ in run.web.events].count("emit_message_complete") == 1
+
+
+def test_the_round_listener_comes_off_when_the_turn_is_stopped(runner_world, monkeypatch):
+    """Stop pressed while the stream runs: the listener comes off on that exit too.
+    MUTATION: remove the `remove_event_listener` in the turn's `finally` - red."""
+    state = {"stop": False}
+
+    def provider(messages=None, **kw):
+        if not kw.get("tools"):
+            yield "ok"
+            return
+        state["stop"] = True
+        yield "Ich fange an."
+
+    run = _run_one_turn(monkeypatch, runner_world, ASK, provider, stop=lambda: state["stop"])
+    assert run.agent._event_listeners == run.listeners_before
+    assert run.sinks == []
+    updates = [kw for n, _, kw in run.web.events if n == "emit_agent_message"]
+    assert updates[-1]["content"].endswith("*[Generation stopped]*")
+
+
+# ── the context figures ─────────────────────────────────────────────────────────
+
+def test_stats_frames_unchanged():
+    """One builder for the four stats frames: the figures the runner's three copies built,
+    and the RELOAD_CONFIG frame's four keys without the request's tokens. MUTATION: add the
+    token keys to the RELOAD_CONFIG frame - red."""
+    from vaf.core.headless_runner import _context_stats, _handle_command
+    usage = {"input_tokens": 12, "output_tokens": 7}
+    api = SimpleNamespace(get_token_usage=lambda: (300, 1000),
+                          api_backend=SimpleNamespace(last_request_usage=usage))
+    local = SimpleNamespace(get_token_usage=lambda: (0, 0), api_backend=None)
+    assert list(_context_stats(api).items()) == list(_STATS6.items())
+    assert _context_stats(local) == {"used": 0, "total": 0, "percent": 0.0, "api": False,
+                                     "input_tokens": 0, "output_tokens": 0}
+    assert list(_context_stats(api, request_tokens=False).items()) == list(_STATS4.items())
+    source = inspect.getsource(_handle_command)
+    reload_block = source[source.index("RELOAD_CONFIG"):]
+    assert "_context_stats(agent, request_tokens=False)" in reload_block
+    assert "_context_stats(agent)" not in reload_block
+    runner = RUNNER.read_text(encoding="utf-8")
+    assert runner.count("_context_stats(agent)") == 3
+    assert '"percent": round((used / total) * 100, 1)' in runner
+    assert runner.count('"percent": round(') == 1, "a second copy of the stats dict"
+
+
+# ── Rule 4.3 and delivery ───────────────────────────────────────────────────────
+
+# The sub-agent drain of the runner, from its first comment to the end of the sub-agent
+# window update, and `drain_failure_notice`, as they stood before the turn moved to the port.
+# The drain moves as its own step, beside its delivery rule; until then not a byte of it moves.
+_DRAIN_SHA256 = "b422966fd987fa3e32153b4474ee67dcb030fd830273d39e9ef405da35c59d37"
+_DRAIN_NOTICE_SHA256 = "d6ac0c801de1b35d3de1c6a846ef3a184e09655938e37f2683731af72b99d94a"
+
+
+def _drain_block() -> str:
+    text = RUNNER.read_bytes().decode("utf-8").replace("\r\n", "\n")
+    start = text.index("# Background maintenance runs only on primary worker")
+    end_marker = 'print(f"[Headless] Sub-agent UI update error: {e}")'
+    return text[start:text.index(end_marker, start) + len(end_marker)]
+
+
+def test_the_drain_block_is_unchanged():
+    """MUTATION: edit any line of the drain block, or of drain_failure_notice - red."""
+    from vaf.core.headless_runner import drain_failure_notice
+    assert hashlib.sha256(_drain_block().encode("utf-8")).hexdigest() == _DRAIN_SHA256
+    notice = inspect.getsource(drain_failure_notice).replace("\r\n", "\n")
+    assert hashlib.sha256(notice.encode("utf-8")).hexdigest() == _DRAIN_NOTICE_SHA256
+    assert "agent_events" not in _drain_block()
+
+
+def test_delivery_calls_stay_where_they_were():
+    """The turn's display moved; its delivery did not: the device's `done`, the messenger
+    replies and every save are called as often as before, and nothing streams to the device
+    or takes the agent's sink by hand. MUTATION: remove one `finish_reply` call - red."""
+    counts = Counter()
+    for node in ast.walk(ast.parse(RUNNER.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Call):
+            func = node.func
+            counts[func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)] += 1
+    assert {n: counts[n] for n in ("finish_reply", "_close_app_reply", "_deliver_channel_reply",
+                                   "reply_to_chat", "save", "stream_round", "set_event_sink",
+                                   "turn_started")} == {
+        "finish_reply": 5, "_close_app_reply": 1, "_deliver_channel_reply": 1,
+        "reply_to_chat": 3, "save": 11, "stream_round": 0, "set_event_sink": 0,
+        "turn_started": 1}
+    assert "_app_link_emit" not in RUNNER.read_text(encoding="utf-8")
+
+
+# ── rooms by the stamp ──────────────────────────────────────────────────────────
+
+def _add_carol(m):
+    """A fifth socket: a third account, the proven tenant of room-B."""
+    sock = _Sock()
+    m.active_connections.append(sock)
+    m.subscribe_to_session(sock, "web-chat-d")
+    m.set_connection_user(sock, CAROL)
+    m.socks["d"] = sock
+
+
+@pytest.fixture
+def rooms(web, monkeypatch):
+    """The worker the server registered (Alice's agent) runs a turn of room-A; Bob's chat is
+    CHAT_C (socket c; socket b is Bob's on another chat); room-B's tenant is Carol (d)."""
+    _add_bob_elsewhere(web)
+    _add_carol(web)
+    tenants = {"room-A": ALICE, "room-B": CAROL}
+    monkeypatch.setattr(web, "room_owner_scope", lambda rid: tenants.get(str(rid)))
+    monkeypatch.setattr(web, "_session_owner_scope", lambda sid: BOB if sid == CHAT_C else None)
+    worker_1 = SimpleNamespace(_room_turn={"room_id": "room-A"}, _current_user_scope_id=ALICE,
+                               current_session_id=None)
+    web.agent_instance = worker_1
+    yield web
+    web.agent_instance = None
+
+
+def _received(out):
+    return {name for name, raw in out.items() if raw}
+
+
+def test_two_workers_room_turn_does_not_take_another_accounts_frames(rooms, tmp_path,
+                                                                     monkeypatch):
+    """With two chat workers: while the registered worker runs Alice's room turn, Bob's
+    agent answers Bob's chat. Every frame Bob's agent publishes (turn text, completion, tool
+    card, live view, file chip) reaches Bob's chat lane and no connection of Alice; a frame
+    of the room-turn agent reaches Alice's connections with its room, as before.
+    MUTATION: read `self.agent_instance` instead of the route in `_push_session_update`, or
+    never set the route - red."""
+    monkeypatch.setattr("vaf.core.session.record_created_file", lambda *a, **k: None)
+    bob = SimpleNamespace(current_session_id=CHAT_C, _current_user_scope_id=BOB, _room_turn=None)
+    frames = [
+        lambda a: agent_events.publish(a, "agent_message_update",
+                                       {"role": "assistant", "content": "Hi Bob", "round": 1},
+                                       session_id=CHAT_C),
+        lambda a: agent_events.publish(a, "message_complete", {"content": "Hi Bob"},
+                                       session_id=CHAT_C),
+        lambda a: agent_events.publish(a, "tool_update", {"subType": "start", "toolId": "c1",
+                                                          "name": "read_file", "data": "{}"},
+                                       session_id=CHAT_C),
+        lambda a: agent_events.publish(a, "coder_state", {"loop": 1}, session_id=CHAT_C),
+    ]
+    for frame in frames:
+        frame(bob)
+        out = _take(rooms)
+        assert _received(out) <= {"b", "c"} and "c" in _received(out), out
+        assert not [x for x in out["c"] if "roomId" in json.loads(x)]
+    with agent_events.producing(bob):
+        agent_events.announce_file(CHAT_C, tmp_path / "bob.txt")
+    out = _take(rooms)
+    assert _received(out) == {"c"}
+    alice = SimpleNamespace(current_session_id=CHAT_A, _current_user_scope_id=ALICE,
+                            _room_turn={"room_id": "room-A"})
+    frames[0](alice)
+    out = _take(rooms)
+    assert _received(out) == {"a", "a2"}
+    assert {json.loads(x)["roomId"] for x in out["a"] + out["a2"]} == {"room-A"}
+
+
+def _expected(room, scope, session):
+    """Who gets a frame, from its stamp alone: the room lane needs the stamp's room and
+    account; a chatless frame of a room without an account goes to the room's proven tenant;
+    a chat frame otherwise to the chat's subscribers; a frame with neither chat nor room is
+    the machine-wide lane every connection gets, as it always was."""
+    if room and scope:
+        return {"b", "c"}, "room-B"
+    if session:
+        return {"c"}, None
+    if room:
+        return {"d"}, "room-B"
+    return {"a", "a2", "b", "c", "d"}, None
+
+
+@pytest.mark.parametrize("registered_in_room", [True, False])
+@pytest.mark.parametrize("session", [CHAT_C, None])
+@pytest.mark.parametrize("scope", [BOB, None])
+@pytest.mark.parametrize("room", ["room-B", None])
+def test_listener_routing_table(rooms, room, scope, session, registered_in_room):
+    """All sixteen combinations of the stamp's room, the stamp's account, the chat and
+    whether the registered agent runs a room turn: the recipients follow from the stamp
+    alone, so the registered agent's turn never changes them and Alice's connections never
+    get one of Bob's frames except on the machine-wide lane. MUTATION: read the registered
+    agent instead of the route - red."""
+    if not registered_in_room:
+        rooms.agent_instance = SimpleNamespace(_room_turn=None, _current_user_scope_id=ALICE)
+    producer = SimpleNamespace(current_session_id=None, _current_user_scope_id=scope,
+                               _room_turn={"room_id": room} if room else None)
+    agent_events.publish(producer, "agent_message_update",
+                         {"role": "assistant", "content": "Bob's text"}, session_id=session)
+    out = _take(rooms)
+    who, room_id = _expected(room, scope, session)
+    assert _received(out) == who, (room, scope, session, out)
+    assert {json.loads(x).get("roomId") for name in who for x in out[name]} == {room_id}
+
+
+def test_the_route_ends_with_the_delivery(rooms):
+    """A direct call after a listener delivery on the same thread reads the registered agent
+    again, as every caller that sends without an event does. MUTATION: drop the reset of
+    `_LISTENER_ROUTE` in `_deliver_agent_event` - red."""
+    bob = SimpleNamespace(current_session_id=CHAT_C, _current_user_scope_id=BOB, _room_turn=None)
+    agent_events.publish(bob, "message_complete", {"content": "x"}, session_id=CHAT_C)
+    _take(rooms)
+    assert web_interface._LISTENER_ROUTE.get() is None
+    rooms._push_session_update(CHAT_A, {"type": "status_update", "status": "thinking"})
+    out = _take(rooms)
+    assert _received(out) == {"a", "a2"}
+    assert json.loads(out["a"][0])["roomId"] == "room-A"
+
+
+# ── the Veyllo App link as a listener ───────────────────────────────────────────
+
+def _app_task(row, scope=None):
+    from vaf.core.app_link import devices
+    scope = scope or row["user_scope_id"]
+    meta = {"user_scope_id": scope, "username": "alice", "app_device_id": row["device_id"],
+            "app_message_id": "0f8fad5b-d9cb-469f-a165-70867728950e"}
+    return SimpleNamespace(source="veyllo_app", metadata=meta,
+                           session_id=devices.chat_session_id(scope))
+
+
+def test_app_ignores_untagged_other_chat_other_account_and_after_done(app_link_home):
+    """The device gets a round of its own chat's turn, stamped with its account, and nothing
+    else: no untagged update, no other chat's round, no round stamped with another account,
+    and once the reply is done the chat streams to nothing. MUTATION: drop the scope check,
+    drop the `round` filter, or keep the `_live_turns` entry after `finish_reply` - red."""
+    import vaf.core.headless_runner as hr
+    from vaf.core.app_link import bridge, devices
+    client, _pipe, row = link(SCOPE_A)
+    task = _app_task(row)
+    emit = open_app_turn(task)
+    chat = task.session_id
+    pub = agent_events.publish
+    pub(None, "agent_message_update", {"role": "assistant", "content": "untagged"},
+        session_id=chat, user_scope_id=SCOPE_A)
+    pub(None, "agent_message_update", {"role": "assistant", "content": "other chat", "round": 1},
+        session_id=devices.chat_session_id(SCOPE_B), user_scope_id=SCOPE_A)
+    pub(None, "agent_message_update", {"role": "assistant", "content": "other account",
+                                       "round": 1}, session_id=chat, user_scope_id=SCOPE_B)
+    pub(None, "agent_message_update", {"role": "user", "content": "a wake", "round": 1},
+        session_id=chat, user_scope_id=SCOPE_A)
+    client.pump()
+    assert client.of("delta") == []
+    emit("Mine.", 1)
+    client.pump()
+    assert [d["text"] for d in client.of("delta")] == ["Mine."]
+    assert chat in bridge._live_turns
+    hr._deliver_channel_reply(task, "Mine.")
+    assert chat not in bridge._live_turns
+    emit("Mine. And more.", 1)
+    client.pump()
+    assert [d["text"] for d in client.of("delta")] == ["Mine."]
+    assert client.of("done")[0]["final_text"] == "Mine."
+
+
+def test_app_deltas_hide_a_typed_credential(app_link_home):
+    """A value the person typed in a credential phrase in the app chat streams as
+    `[redacted]`: the deltas are the masked copy every listener gets. MUTATION: hand the
+    listeners the data unmasked in `agent_events.publish` - red."""
+    import vaf.core.headless_runner as hr
+    from vaf.core import forget_secrets as fs
+    client, _pipe, row = link(SCOPE_A)
+    task = _app_task(row)
+    value = "Qx7#tiger-Long99"
+    fs.hold_typed(task.session_id, f"pw: {value}")
+    emit = open_app_turn(task)
+    emit(f"Gespeichert: {value}. Fertig.", 1)
+    hr._deliver_channel_reply(task, "Fertig.")
+    client.pump()
+    deltas = "".join(d["text"] for d in client.of("delta"))
+    assert value not in deltas and "[redacted]" in deltas, deltas

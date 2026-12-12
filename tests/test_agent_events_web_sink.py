@@ -152,17 +152,19 @@ _DOC = {"filePath": "/home/user/VAF_Projects/ab12cd34/web-chat-a/report.md",
         "title": "report.md", "openMode": "editor"}
 
 
-def test_the_sink_maps_exactly_twenty_seven_types(monkeypatch):
-    """The seventeen UI and signal types and the ten live views. MUTATION: map any other
-    type, or send context_status with its keys reordered - red."""
+def test_the_sink_maps_exactly_thirty_three_types(monkeypatch):
+    """The seventeen UI and signal types, the ten live views and the six of the chat turn.
+    MUTATION: map any other type, or send context_status with its keys reordered - red."""
     from vaf.core.progress import VAF_LIVE_VIEW_TYPES
+    turn = {"agent_message_update", "agent_message_append", "clear_last_assistant",
+            "message_complete", "stats", "model_state"}
     assert web_interface._AGENT_EVENT_FRAMES == frozenset({
         "tool_update", "context_status", "context_checkpoint", "real_context_payload",
         "cross_chat_hints", "file_created", "document_ready",
         "inbox_changed", "rooms_changed", "calendar_changed", "app_room_changed",
         "notification", "speaker_confirm_pending", "rag_results", "memory_learning",
-        "session_unread", "outbound_held"}) | VAF_LIVE_VIEW_TYPES
-    assert len(web_interface._AGENT_EVENT_FRAMES) == 27
+        "session_unread", "outbound_held"}) | VAF_LIVE_VIEW_TYPES | turn
+    assert len(web_interface._AGENT_EVENT_FRAMES) == 33
     assert web_interface._ACCOUNT_FRAMES == frozenset({
         "real_context_payload", "cross_chat_hints", "inbox_changed", "rooms_changed",
         "calendar_changed", "app_room_changed", "notification", "speaker_confirm_pending",
@@ -682,20 +684,39 @@ def test_a_file_reaches_only_its_chat(web, no_record, tmp_path):
 
 
 def test_a_room_file_takes_the_room_lane(web, no_record, tmp_path):
-    """While the server's agent runs a room turn, a file of that turn goes to the room's
-    account with its room, exactly as the old call sent it; never to another account."""
+    """A file of an agent that runs a room turn (the producer's stamp) goes to that room's
+    account with its room, exactly as the old call sent it while the server's agent ran the
+    turn; never to another account. A file of ANOTHER agent goes to its own chat, even while
+    the server's registered agent runs a room turn, and a direct call afterwards still reads
+    the registered agent. MUTATION: read the registered agent instead of the stamp in
+    `_push_session_update` - red."""
+    room_agent = _agent(_room_turn={"room_id": "room-7"})
     web.agent_instance = SimpleNamespace(_room_turn={"room_id": "room-7"},
                                          _current_user_scope_id=ALICE)
     try:
-        cases = _file_cases(web, tmp_path)
+        cases = [(old, lambda new=new: _as_producer(room_agent, new))
+                 for old, new in _file_cases(web, tmp_path)]
         _same_frames(web, cases)
         cases[0][1]()
         out = _take(web)
+        assert out["b"] == []
+        assert out["a"] and out["a2"], "the room lane reaches the account's connections"
+        assert {json.loads(x)["roomId"] for x in out["a"] + out["a2"]} == {"room-7"}
+        # Another agent's file while the registered one runs the room turn: its chat only.
+        _file_cases(web, tmp_path)[0][1]()
+        out = _take(web)
+        assert len(out["a"]) == 1 and out["a2"] == [] and out["b"] == []
+        assert "roomId" not in json.loads(out["a"][0])
+        # A direct call after the delivery still reads the registered agent.
+        web._push_session_update(CHAT_A, {"type": "status_update", "status": "x"})
+        assert json.loads(_take(web)["a2"][0])["roomId"] == "room-7"
     finally:
         web.agent_instance = None
-    assert out["b"] == []
-    assert out["a"] and out["a2"], "the room lane reaches the account's connections"
-    assert {json.loads(x)["roomId"] for x in out["a"] + out["a2"]} == {"room-7"}
+
+
+def _as_producer(agent, call):
+    with agent_events.producing(agent):
+        call()
 
 
 # ── the live views ──────────────────────────────────────────────────────────────

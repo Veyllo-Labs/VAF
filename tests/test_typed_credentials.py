@@ -39,6 +39,13 @@ from vaf.core.arg_preview import _SECRET_PATTERNS, REDACTED, redact, secret_valu
 from vaf.core.platform import Platform
 from vaf.core.user_secrets import MAX_TYPED_VALUES, MIN_SCRUB_LENGTH, typed_values
 
+
+def _round_start(number):
+    """The agent's `round_start` as the chat stream hears it: an event of its turn's agent."""
+    from vaf.core.agent_events import AgentEvent
+    return AgentEvent("round_start", {"round": number}, None, None, None, None, None, None, False)
+
+
 DRAWS = int(os.environ.get("VAF_FUZZ_DRAWS", "300"))
 SEED = 7319
 
@@ -531,7 +538,7 @@ def test_a_held_back_tail_never_takes_back_what_was_sent():
     fs.hold_typed("green123456", "pw: Qx7#tiger-Long99")
     stream("x7")
     assert sent == ["Wir sehen uns um Q", "Wir sehen uns um Q"], sent
-    stream.on_event({"type": "round_start", "round": 2})
+    stream.on_event(_round_start(2))
     assert sent[-1] == "Wir sehen uns um Qx7", "the round's close sends everything"
 
 

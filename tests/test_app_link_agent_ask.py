@@ -99,7 +99,8 @@ from app_link_client import link, paired_device
 from app_link_env import SCOPE_A, SCOPE_B, app_link_home  # noqa: F401  (fixture)
 from app_link_env import (A1, A2, A3, A4, A5, ASK_TEXT, BOB, RUNNER_CHAT,  # noqa: F401
                           RUNNER_SCOPE, _ask, _ask_chat, _ask_turn, _chat, _queued, _run_app_turn,
-                          _task_of, _Tool, _two_devices, agent_world, runner_world)
+                          _task_of, _Tool, _two_devices, agent_world, open_app_turn,
+                          runner_world)
 from vaf.core import channel_message_store as store
 from vaf.core.app_link import bridge, devices, pairing
 from vaf.core.app_link import protocol as pr
@@ -262,7 +263,7 @@ def test_ask_reply_goes_to_the_asker_with_its_id(app_link_home):
     try:
         client.send(_ask(row))
         task = _task_of(A1)
-        emit = hr._app_link_emit(task)
+        emit = open_app_turn(task)
         emit("Morgen", 1, None)
         emit("Morgen um 9", 1, None)
         hr._deliver_channel_reply(task, "Morgen um 9 Zahnarzt.")
@@ -294,7 +295,7 @@ def test_msg_reply_unchanged(app_link_home):
     try:
         client.send({"t": "msg", "id": A2, "chat": _chat(), "text": "Hallo"})
         task = [t for t in _queued() if t.metadata.get("app_message_id") == A2][0]
-        emit = hr._app_link_emit(task)
+        emit = open_app_turn(task)
         emit("Hallo zurueck", 1, None)
         hr._deliver_channel_reply(task, "Hallo zurueck")
         client.pump()
@@ -318,7 +319,7 @@ def test_resend_while_running_the_answer_arrives_on_the_new_session(app_link_hom
     first, pipe, row = link(SCOPE_A, device=device)
     first.send(_ask(row))
     task = _task_of(A1)
-    emit = hr._app_link_emit(task)
+    emit = open_app_turn(task)
     emit("Ich schaue", 1, None)
     first.pump()
     assert [d["text"] for d in first.of("delta")] == ["Ich schaue"]
@@ -825,7 +826,7 @@ def test_a_held_send_tells_the_app_where_it_waits(app_link_home):
     client, _pipe, row = link(SCOPE_A)
     client.send(_ask(row))
     task = _task_of(A1)
-    hr._app_link_emit(task)
+    open_app_turn(task)
     hr._deliver_channel_reply(task, TURN_ENDS_AT_DRAFT)
     client.pump()
     assert client.of("done") == [{"t": "done", "id": A1, "final_text": APP_AGENT_DRAFT_TEXT}]
@@ -841,8 +842,8 @@ def test_the_same_id_from_two_accounts(app_link_home):
     alice.send(_ask(row_a))
     bob.send(_ask(row_b))
     task_a, task_b = _task_of(A1, SCOPE_A), _task_of(A1, SCOPE_B)
-    emit_a = hr._app_link_emit(task_a)
-    emit_b = hr._app_link_emit(task_b)
+    emit_a = open_app_turn(task_a)
+    emit_b = open_app_turn(task_b)
     emit_a("Alice hier", 1, None)
     emit_b("Bob hier", 1, None)
     hr._deliver_channel_reply(task_a, "Antwort fuer Alice")

@@ -459,6 +459,34 @@ def _no_remembered_outage():
     _forget()
 
 
+# The listeners of the event port that a module registers once, at its import: VAF's web
+# interface and the Veyllo App link.
+_IMPORT_TIME_LISTENERS = (("vaf.core.web_interface", "_deliver_agent_event"),
+                          ("vaf.core.app_link.bridge", "_on_agent_event"))
+
+
+@pytest.fixture(autouse=True)
+def _import_time_listeners_stay():
+    """No test loses the event port's import-time listeners for the tests after it.
+
+    The web interface and the app link register their listener when they are imported
+    (`agent_events.add_event_listener`), once per process. A test that replaces the process
+    list (`monkeypatch.setattr(agent_events, "_listeners", ...)`) while one of them is imported
+    for the FIRST time registers it on the replaced list, and the restore drops it: every later
+    test then sends the turn's frames nowhere (measured: test_agent_events.py first, then the
+    refusal tests of test_inference_profile.py). After each test a loaded module's listener is
+    on the list again; a module not loaded is not imported here."""
+    import sys as _sys
+    yield
+    events = _sys.modules.get("vaf.core.agent_events")
+    if events is None:
+        return
+    for module, name in _IMPORT_TIME_LISTENERS:
+        listener = getattr(_sys.modules.get(module), name, None)
+        if listener is not None and listener not in events._listeners:
+            events.add_event_listener(listener)
+
+
 @pytest.fixture(autouse=True)
 def _no_queue_left_behind():
     """No test sees a fair queue another test registered.

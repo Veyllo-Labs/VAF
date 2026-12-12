@@ -21,6 +21,10 @@ And that the live views of VAF's own agents (the coding agent's project state, r
 document progress, the browser's screenshots) reach the same listener, with the view's state
 as `data`.
 
+And that a reply the agent takes back (the empty-response retry) reaches the agent's listener
+as `clear_last_assistant` with `data` `{"round": n}` and the agent's stamp, never during a
+thinking run.
+
 The delivery pins run one real tool call on a real engine (an API provider with a dummy key,
 no network: the call is `execute_tool`, not a model turn), in a temporary working directory.
 """
@@ -288,6 +292,71 @@ def test_a_live_view_reaches_the_listener(heard):
     assert StatePublisher("coder_state").publish(state, session_id="chat-views") is True
     mine = [e for e in heard if e.session_id == "chat-views"]
     assert [(e.type, e.data) for e in mine] == [("coder_state", state)]
+
+
+# ── a reply taken back ──────────────────────────────────────────────────────────
+
+def _retrying_model():
+    """A model whose first turn generation produces nothing but reasoning, which the agent
+    retries; the retry answers. Calls outside the turn's stream (the intent) get a word."""
+    def model(messages=None, **kw):
+        if not kw.get("stream"):
+            yield "ok"
+            return
+        model.turns = getattr(model, "turns", 0) + 1
+        if model.turns == 1:
+            yield "<think>I wonder what to say here.</think>"
+            return
+        yield "Here is the answer you asked for."
+    return model
+
+
+def _retraction_run(tmp_path, monkeypatch, run=None):
+    monkeypatch.chdir(tmp_path)
+    agent = vaf.Agent(config={"provider": "openai", "api_key_openai": "sk-test"})
+    heard = []
+    agent.add_event_listener(lambda e: heard.append(e)
+                             if e.type in ("round_start", "clear_last_assistant") else None)
+    agent.core.api_backend.chat_completion = _retrying_model()
+    answer = (run or (lambda fn: fn()))(lambda: agent.run("Say something."))
+    return answer, heard
+
+
+def test_a_listener_hears_a_retracted_round(tmp_path, monkeypatch):
+    """The agent takes back what it streamed for a round (the empty-response retry): one
+    `clear_last_assistant` whose `data` is `{"round": n}`, n the round being taken back,
+    stamped with the agent's chat and account like that round's `round_start`. Drop that
+    round's text from your view."""
+    answer, heard = _retraction_run(tmp_path, monkeypatch)
+    assert answer == "Here is the answer you asked for."
+    clears = [e for e in heard if e.type == "clear_last_assistant"]
+    assert [e.data for e in clears] == [{"round": 1}]
+    start = [e for e in heard if e.type == "round_start" and e.data["round"] == 1][0]
+    assert (clears[0].session_id, clears[0].user_scope_id) == (start.session_id,
+                                                               start.user_scope_id)
+    assert heard.index(clears[0]) > heard.index(start)
+
+
+def test_nothing_is_taken_back_during_a_thinking_run(tmp_path, monkeypatch):
+    """A thinking run only ever appends: even with its empty-response retry switched on, no
+    `clear_last_assistant` is published."""
+    import contextvars
+
+    from vaf.core.config import Config
+    from vaf.core.subagent_ipc import BackgroundRun, set_current_background_run
+    real_get = Config.get
+    monkeypatch.setattr(Config, "get", classmethod(
+        lambda cls, k, d=None: True if k == "empty_response_retry_enabled" else real_get(k, d)))
+
+    def thinking(fn):
+        def run():
+            set_current_background_run(BackgroundRun(kind="thinking"))
+            return fn()
+        return contextvars.copy_context().run(run)
+
+    answer, heard = _retraction_run(tmp_path, monkeypatch, run=thinking)
+    assert answer == "Here is the answer you asked for.", "the retry did not run"
+    assert [e for e in heard if e.type == "clear_last_assistant"] == []
 
 
 # ── telling an account that something changed ──────────────────────────────────

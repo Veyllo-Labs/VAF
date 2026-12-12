@@ -60,7 +60,7 @@ import vaf
 from app_link_client import link, paired_device
 from app_link_env import (A1, SCOPE_A, SCOPE_B, _ask, _ask_chat, _ask_turn,  # noqa: F401
                           _queued, _task_of, _Tool, agent_world, app_link_home,
-                          channel_tool_classes, run_runner, runner_world)
+                          channel_tool_classes, open_app_turn, run_runner, runner_world)
 from vaf.core import agent_origin
 from vaf.core.app_link import bridge, confirmations, devices, pairing
 from vaf.core.identity_binding import Identity
@@ -704,7 +704,7 @@ def _ask_parked(client, row, action):
     client.send(_ask(row, aid=A1))
     task = _task_of(A1)
     TaskQueue().drop_queued_tasks_for_session(_ask_chat(), where=lambda t: t is task)
-    hr._app_link_emit(task)
+    open_app_turn(task)
     hr._deliver_channel_reply(task, outbound_hold.TURN_ENDS_AT_DRAFT, parked=([action], []))
     client.pump()
 

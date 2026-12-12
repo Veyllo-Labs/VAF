@@ -27,11 +27,25 @@ Two vocabularies, one delivery:
   ``browser_interactive_state``; published by ``progress.StatePublisher`` and the two
   browsers). The sink never receives these: its vocabulary is a documented interface, and a
   full prompt per model call does not belong on a script's stdout.
+* The same ``publish`` carries a chat turn as a UI shows it: ``clear_last_assistant``
+  (``round``: the engine takes back the reply of that generation round, None for the newest
+  bubble; published by ``CoreAgent._clear_last_assistant_ui`` for the empty-response retry,
+  never in a thinking run or an automation, and by VAF's runner for its stop and its loading
+  note), and, from VAF's chat runner (``vaf/core/headless_runner.py``) only,
+  ``agent_message_update`` (``role``, ``content``: the round's text so far, plus ``round`` and
+  ``answer`` when known), ``agent_message_append`` (``role``, ``content``, and ``kind`` when
+  given: a bubble of its own), ``message_complete`` (``content``: the turn is over),
+  ``stats`` (``stats``: the context figures) and ``model_state`` (``loaded``, ``persistent``,
+  ``provider``). An application's agent streams its text through ``on_token``; there is no
+  publish primitive for a host on the facade, because every host that shows a turn this way
+  is VAF's own (the runner, and the terminal, automation and thinking lanes that follow it).
 
 The vocabulary rule: an event's type and its ``data`` keys ARE the web socket's message type
 and payload fields, minus what the web interface adds for routing (``sessionId``, ``roomId``,
-and on ``tool_update`` its ``timestamp`` and ``turnId``). One vocabulary, so a registry of the
-wire can be derived from this one without a rename table.
+on ``tool_update`` its ``timestamp`` and ``turnId``, and on ``agent_message_update``,
+``agent_message_append`` and ``message_complete`` the ``turnId`` of the publishing thread,
+which is the stamp's). One vocabulary, so a registry of the wire can be derived from this one
+without a rename table.
 
 Delivery, in this order and synchronously on the publishing thread (the turn's thread, or a
 backend worker for ``llm_*``): the sink, then the agent's listeners, then the process's, each
@@ -93,9 +107,13 @@ second, unlocked writer of its parent's session file. An application gets the re
 VAF session of that id when the session store has one, and nothing for an id it does not
 know.
 
-Named boundaries, so nobody looks for them here: the room routing of VAF's web interface
-still reads the agent the server registered rather than this stamp's ``room_id``; and the
-sink and the stream-json lane keep the sink vocabulary only.
+Rooms: VAF's web interface routes every frame it makes from an event by this stamp's room
+and account, never by which agent the server registered, so with several chat workers one
+worker's room turn does not take another worker's frames. Named boundaries, so
+nobody looks for them here: what VAF's own code still sends to the web interface directly,
+without an event (the runner's log lines, the sub-agent drain, the terminal's turn), still
+routes by the agent the server registered; and the sink and the stream-json lane keep the
+sink vocabulary only.
 Stdlib-only at import: ``vaf.core.subagent_ipc`` is imported when an event is stamped, never
 at import.
 """

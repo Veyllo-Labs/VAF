@@ -540,7 +540,9 @@ def test_the_runner_shows_a_draft_turn_as_the_card():
     runner = (ROOT / "vaf" / "core" / "headless_runner.py").read_text(encoding="utf-8")
     assert "_turn_ends_at_draft = response_text.strip() == _DRAFT_END" in runner
     branch = runner.split("elif _turn_ends_at_draft:", 1)[1][:900]
-    assert "final_text = response_text" in branch and "emit_agent_message(" in branch
+    # Shown as one message of the turn, published on the event port like every turn frame.
+    assert "final_text = response_text" in branch
+    assert 'agent_events.publish(agent, "agent_message_update"' in branch
     assert "or _turn_ends_at_draft) else str(final_text)" in runner, "nothing to speak"
     assert "and not _turn_ends_at_draft and not _turn_closed):" in runner, "no document editor for the sentence"
     # The stored copy is the sentence, not what streamed before the draft.

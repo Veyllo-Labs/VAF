@@ -11,7 +11,15 @@ socket to this machine is made on the way.
 
 Out: a running turn of the chat is streamed as ``delta`` increments of its cleaned visible
 text and always ends with ``done`` carrying the final text (the app replaces the stream with
-it; nothing is erased on VAF's side). A message VAF sends by itself (``send_to_user``, the
+it; nothing is erased on VAF's side). The increments come from this module's listener on the
+event port (``_on_agent_event``): the runner opens the turn's reply (``turn_started``, which
+notes the chat it streams for) and publishes each generation round as an
+``agent_message_update`` event, and the listener turns a round of that chat, stamped with the
+reply's account, into ``delta``. So the deltas carry the text every UI of the chat is shown,
+with the chat's credentials hidden (``forget_secrets.hide``). Named boundary: ``done`` and
+the stored reply carry the channel text (``_prepare_channel_outbound``), as every messenger's
+reply does, and that text hides no credential; a reply that repeats one the person typed
+streams it as ``[redacted]`` and shows it in ``done``. A message VAF sends by itself (``send_to_user``, the
 send tool) is a ``msg``. Every finished reply and every ``msg`` is stored ONCE in the
 channel message store and its id is put into the outbox of EVERY device of the account; an
 ``ack`` takes it out of that device's outbox only. After ``welcome`` a device gets its due
@@ -54,6 +62,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from vaf.core import agent_events
 from vaf.core.app_link import CHANNEL, devices
 from vaf.core.app_link import protocol as pr
 from vaf.core.rate_window import RateWindow
@@ -77,6 +86,10 @@ _all: set = set()                        # every session alive, handshakes inclu
 # two accounts may use the same one.
 _replies: Dict[Tuple[str, str], "Reply"] = {}
 _asks: Dict[str, Dict[str, "OpenAsk"]] = {}  # device_id -> ask id -> the open request
+# The chat whose rounds a reply streams: chat session id -> (account scope, reply id). Set when
+# the turn starts, gone when its reply ends; one turn runs per chat at a time, so the newest
+# turn of a chat holds its entry.
+_live_turns: Dict[str, Tuple[str, str]] = {}
 _seen_ids: Dict[str, Dict[str, float]] = {}
 # Messages per device in any minute (session.MSG_PER_MINUTE, read at call time).
 _MSG_RATE = RateWindow(60)
@@ -726,11 +739,19 @@ def _reply_for(meta: Dict[str, Any], scope: str) -> Reply:
                  app_message_id=str(meta.get("app_message_id") or ""))
 
 
-def turn_started(meta: Dict[str, Any]) -> Optional[str]:
+def _stream_for(session_id: Optional[str], scope: str, reply_id: str) -> None:
+    """The rounds of chat ``session_id`` stream under ``reply_id`` from now on."""
+    if session_id:
+        with _lock:
+            _live_turns[str(session_id)] = (scope, str(reply_id))
+
+
+def turn_started(meta: Dict[str, Any], session_id: Optional[str] = None) -> Optional[str]:
     """A queued turn of the account's chat starts: ``read`` for the message that started it
     and ``typing on``. Mints the reply id and remembers it in ``meta`` (``app_reply_id``).
     An agent's request answers under its own id and gets neither: the asking agent waits for
-    its ``done``."""
+    its ``done``. With ``session_id``, the turn's chat, the rounds published for that chat
+    stream to the reply (``_on_agent_event``)."""
     scope = str(meta.get("user_scope_id") or "").strip()
     if not scope:
         return None
@@ -746,11 +767,13 @@ def turn_started(meta: Dict[str, Any]) -> Optional[str]:
                 waiting.awaiting = ""
                 waiting.streaming = False
                 meta["app_reply_id"] = waiting.id
+                _stream_for(session_id, scope, waiting.id)
                 return waiting.id
     reply = _reply_for(meta, scope)
     with _lock:
         _replies[_rkey(scope, reply.id)] = reply
     meta["app_reply_id"] = reply.id
+    _stream_for(session_id, scope, reply.id)
     if reply.ask:
         return reply.id
     key = reply.chat_key
@@ -827,6 +850,10 @@ def finish_reply(meta: Dict[str, Any], final_text: str) -> bool:
         return False
     with _lock:
         reply = _replies.pop(_rkey(scope, meta.get("app_reply_id")), None)
+        if reply is not None:
+            # Ended: a later round of the same chat (a correction run) streams nowhere.
+            for chat in [c for c, live in _live_turns.items() if live == (scope, reply.id)]:
+                del _live_turns[chat]
     if reply is None:
         reply = _reply_for(meta, scope)
     meta.pop("app_reply_id", None)
@@ -964,6 +991,8 @@ def sweep(now: Optional[float] = None) -> None:
     with _lock:
         for key in [k for k, r in _replies.items() if wall_now - r.started > REPLY_MAX_SECONDS]:
             del _replies[key]
+        for chat in [c for c, (s, rid) in _live_turns.items() if _rkey(s, rid) not in _replies]:
+            del _live_turns[chat]
     try:
         from vaf.core.app_link import confirmations
         confirmations.settle(wall_now)
@@ -1049,6 +1078,7 @@ def reset() -> None:
         _sessions.clear()
         _all.clear()
         _replies.clear()
+        _live_turns.clear()
         _asks.clear()
         _seen_ids.clear()
         _touched.clear()
@@ -1058,4 +1088,34 @@ def reset() -> None:
     confirmations.reset()
 
 
+def _on_agent_event(event) -> None:
+    """A listener of every agent (``agent_events.add_event_listener``): a generation round of a
+    chat whose reply is streaming (``_live_turns``) goes to it as ``delta`` (``stream_round``).
+    Only an ``agent_message_update`` with an int ``round``, role ``assistant`` and its
+    ``content``, stamped with the reply's own account: the turn's text the runner publishes per
+    round. An update without a round (a delegation note, a draft, a refusal, a stop notice of a
+    turn that never streamed) and another account's event of the same chat id are not a
+    round of this reply. The text is the event's, masked like every listener's copy. Never
+    raises."""
+    try:
+        if getattr(event, "type", None) != "agent_message_update":
+            return
+        data = event.data or {}
+        number = data.get("round")
+        if (not isinstance(number, int) or isinstance(number, bool)
+                or data.get("role") != "assistant" or not isinstance(data.get("content"), str)):
+            return
+        with _lock:
+            live = _live_turns.get(str(event.session_id or ""))
+        if live is None:
+            return
+        scope, reply_id = live
+        if str(event.user_scope_id or "").strip() != scope:
+            return
+        stream_round(reply_id, data["content"], number, scope=scope)
+    except Exception:
+        logger.debug("app link: a round was not streamed", exc_info=True)
+
+
 devices.add_removed_listener(close_device)
+agent_events.add_event_listener(_on_agent_event)

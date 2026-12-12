@@ -16123,13 +16123,16 @@ class Agent:
             _clear_stream_buffer(stream_callback, kept or [])
 
     def _clear_last_assistant_ui(self, session_id) -> None:
-        """Ask the Web UI to drop the just-produced (faulty) assistant bubble before a retry/correction.
+        """Tell every UI to drop the just-produced (faulty) assistant bubble before a retry:
+        one ``clear_last_assistant`` event on the port (``agent_events.publish``), ``data``
+        ``{"round": n}``, for the chat of the retry (the agent's own when none is known).
 
         NEVER fires during a thinking (background) run. There the "last assistant" bubble is the user's
         previous real answer -- not anything produced this turn -- so clearing it would REPLACE a real
         message (observed: a background pass wiped a research answer and showed "Nothing actionable").
         Background runs must only ever append below, never replace. `_emit_to_web_ui()` is False in
-        thinking mode, so all clears route through this single guard.
+        thinking mode, so all clears route through this single guard; VAF's web listener also drops
+        one stamped `background`, and one whose `round` the masking withheld.
         """
         if not _emit_to_web_ui():
             return
@@ -16137,11 +16140,9 @@ class Agent:
         # earlier round's text, which stands in a bubble of its own, on the screen.
         _rounds = getattr(self, "_turn_rounds", None) or []
         _round = _rounds[-1].get("round") if _rounds else None
-        try:
-            from vaf.core.web_interface import get_web_interface
-            get_web_interface().emit_clear_last_assistant(session_id, round=_round)
-        except Exception:
-            pass
+        # No chat on the thread: the stamp's default, the agent's own chat.
+        chat = {"session_id": session_id} if session_id else {}
+        agent_events.publish(self, "clear_last_assistant", {"round": _round}, **chat)
 
     def _consolidate_system_messages(self, messages: List[Dict]) -> List[Dict]:
         """Strict-local-template system-message consolidation (Qwen/Gemma 4: one leading system turn;

@@ -13,6 +13,7 @@ import pytest
 
 from app_link_client import link, paired_device
 from app_link_env import SCOPE_A, SCOPE_B, app_link_home  # noqa: F401  (fixture)
+from app_link_env import RUNNER_CHAT, RUNNER_SCOPE, open_app_turn, run_runner, runner_world  # noqa: F401
 from vaf.core import channel_message_store as store
 from vaf.core.app_link import bridge, devices, pairing
 from vaf.core.task_queue import TaskQueue
@@ -96,7 +97,7 @@ def test_stream_deltas_and_done(app_link_home):
     import vaf.core.headless_runner as hr
     client, _pipe, row = link(SCOPE_A)
     task = _task_for(row)
-    emit = hr._app_link_emit(task)
+    emit = open_app_turn(task)
     client.pump()
     assert {"t": "read", "id": UID} in client.frames
     assert client.of("typing")[0]["on"] is True
@@ -121,7 +122,7 @@ def test_retraction(app_link_home):
     import vaf.core.headless_runner as hr
     client, _pipe, row = link(SCOPE_A)
     task = _task_for(row)
-    emit = hr._app_link_emit(task)
+    emit = open_app_turn(task)
     emit("I think the answer is 4", 1, None)
     emit("Actually", 1, None)
     emit("Actually, the correct answer is five", 1, None)
@@ -137,7 +138,7 @@ def test_removed_device_gets_nothing(app_link_home):
     other, _p2, _ = link(SCOPE_A, device=keep, peer="10.0.0.6", connection="c2")
     client, pipe, row = link(SCOPE_A)
     task = _task_for(row)
-    emit = hr._app_link_emit(task)
+    emit = open_app_turn(task)
     emit("first part", 1, None)
     client.pump()
     before = len(client.frames)
@@ -161,7 +162,7 @@ def test_a_device_that_no_longer_stands_gets_nothing(app_link_home):
     import vaf.core.headless_runner as hr
     client, pipe, row = link(SCOPE_A)
     task = _task_for(row)
-    emit = hr._app_link_emit(task)
+    emit = open_app_turn(task)
     emit("before", 1, None)
     client.pump()
     before = [f for f in client.frames if f["t"] in ("delta", "done", "msg")]
@@ -237,7 +238,7 @@ def test_finished_reply_replayed_as_msg(app_link_home):
     import vaf.core.headless_runner as hr
     device = paired_device(SCOPE_A)
     task = _task_for(device[0])
-    emit = hr._app_link_emit(task)
+    emit = open_app_turn(task)
     emit("streamed while away", 1, None)
     hr._deliver_channel_reply(task, "the whole answer")
     client, _pipe, _row = link(SCOPE_A, device=device)
@@ -286,7 +287,7 @@ def test_cancel_stops_the_running_reply(app_link_home, monkeypatch):
     monkeypatch.setattr(revocation, "stop_session", lambda sid, **k: stopped.append((sid, k)))
     client, _pipe, row = link(SCOPE_A)
     task = _task_for(row)
-    hr._app_link_emit(task)
+    open_app_turn(task)
     client.send({"t": "cancel", "id": UID})
     assert stopped == [(devices.chat_session_id(SCOPE_A), {"include_subagents": False})]
 
@@ -481,7 +482,7 @@ def test_an_open_reply_is_closed_at_the_end_of_every_turn(app_link_home):
     import vaf.core.headless_runner as hr
     client, _pipe, row = link(SCOPE_A)
     task = _task_for(row)
-    hr._app_link_emit(task)
+    open_app_turn(task)
     rid = task.metadata["app_reply_id"]
     hr._close_app_reply(task)          # a [SYSTEM_LOG_ONLY] turn: nothing else closed it
     hr._close_app_reply(task)          # and twice is once
@@ -496,7 +497,7 @@ def test_a_reply_nothing_ended_is_forgotten(app_link_home):
     import vaf.core.headless_runner as hr
     _client, _pipe, row = link(SCOPE_A)
     task = _task_for(row)
-    hr._app_link_emit(task)
+    open_app_turn(task)
     rid = task.metadata["app_reply_id"]
     bridge._replies[(SCOPE_A, rid)].started -= bridge.REPLY_MAX_SECONDS + 1
     bridge.sweep()
@@ -558,3 +559,39 @@ def test_unpair_removes_only_this_device(app_link_home):
     assert events[-1]["path"] == row1["device_id"]
     assert events[-1]["detail"] == "Phone, unpaired in the Veyllo App"
     assert devices.tombstones() == [MEMBER]
+
+
+def test_the_runner_streams_an_app_turn_to_its_reply(runner_world, monkeypatch):
+    """The real runner and a Veyllo App turn: every round the turn's agent publishes reaches
+    the link's listener stamped with the turn's account, so it streams under the reply the
+    turn opened; the reply ends through the delivery as before. MUTATION: build the turn's
+    stream without its agent (its rounds then carry no account), or open no reply for the
+    turn - red."""
+    from vaf.core.agent import Agent
+    from vaf.core.task_queue import AgentTask
+    agent = Agent(register_signals=False, run_kind="chat",
+                  config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
+    monkeypatch.setattr(agent, "_try_workflow", lambda *a, **k: None)
+    monkeypatch.setattr(agent, "_detect_ungrounded_result_claim", lambda text, res: (False, None))
+    monkeypatch.setattr(agent, "collect_room_wake", lambda **k: None)
+    agent.init_chat()
+
+    def provider(messages=None, **kw):
+        yield "Morgen ist frei."
+
+    agent.api_backend.chat_completion = provider
+    streamed, finished = [], []
+    monkeypatch.setattr(bridge, "stream_round",
+                        lambda rid, text, n, scope="": streamed.append((rid, text, n, scope)))
+    # Like the real one, the reply's end takes its id out of the turn's metadata.
+    monkeypatch.setattr(bridge, "finish_reply", lambda meta, text: finished.append(
+        (dict(meta), text)) or meta.pop("app_reply_id", None) or True)
+    task = AgentTask(session_id=RUNNER_CHAT, input_text="Was ist morgen?", source="veyllo_app",
+                     metadata={"user_scope_id": RUNNER_SCOPE, "username": "bobq7",
+                               "origin_channel": "veyllo_app", "task_class": "interactive",
+                               "app_device_id": "dev-1"})
+    run_runner(monkeypatch, agent, [task])
+    reply_id = finished[0][0]["app_reply_id"]
+    assert streamed and {(rid, scope) for rid, _, _, scope in streamed} == {(reply_id, RUNNER_SCOPE)}
+    assert (streamed[-1][1].strip(), streamed[-1][2]) == ("Morgen ist frei.", 1)
+    assert [text for _, text in finished] == ["Morgen ist frei."]

@@ -67,22 +67,42 @@ def _call_text(src: str, start: int) -> str:
 
 
 def _emit_sites():
-    """Every `emit_agent_message_append(...)` call in the product."""
+    """Every `emit_agent_message_append(...)` call in the product, and every
+    `publish(..., "agent_message_append", ...)` of the event port, which the web interface
+    turns into the same frame (its `kind` is then a key of the event's data)."""
     out = []
     for path in sorted(_VAF.rglob("*.py")):
         src = _src(path)
+        rel = path.relative_to(_REPO).as_posix()
         for m in re.finditer(r"\.emit_agent_message_append\b", src):
-            rel = path.relative_to(_REPO).as_posix()
             line = src.count("\n", 0, m.start()) + 1
             out.append((rel, line, _call_text(src, m.end())))
+        for m in re.finditer(r"\bpublish\(", src):
+            args = _call_text(src, m.start())
+            if re.match(r"\(\s*[^,]+,\s*[\"']agent_message_append[\"']", args):
+                line = src.count("\n", 0, m.start()) + 1
+                out.append((rel, line, args))
     return out
 
 
+def _tags_kind(args: str) -> bool:
+    return "kind=" in args or re.search(r"[\"']kind[\"']\s*:", args) is not None
+
+
+def _is_user_card(args: str) -> bool:
+    plain = args.replace("'", '"')
+    return 'role="user"' in plain or re.search(r'"role"\s*:\s*"user"', plain) is not None
+
+
 def test_every_proactive_emit_tags_its_message():
+    """MUTATION: publish the runner's wake card without its `kind` - red."""
     sites = _emit_sites()
-    assert len(sites) >= 3, f"expected the known proactive lanes, found {len(sites)}"
+    assert len(sites) >= 4, f"expected the known proactive lanes, found {len(sites)}"
+    # The runner's wake card is a publish on the port now: the scan must find it there.
+    assert [rel for rel, _, args in sites if rel == _ROLE_USER_EMITTER
+            and "agent_message_append" in args], "the runner's wake card was not found"
     for rel, line, args in sites:
-        assert "kind=" in args, (
+        assert _tags_kind(args), (
             f"{rel}:{line} emits a proactive message without a `kind`. Untagged, the web "
             "transcript cannot tell it from the tail of the turn before it and folds it "
             "into that turn's actions timeline, where it replaces the visible answer."
@@ -94,7 +114,7 @@ def test_persisted_proactive_messages_carry_the_same_tag():
     for rel, line, args in _emit_sites():
         if rel == _ROLE_USER_EMITTER:
             continue                      # role="user" is already a turn boundary
-        assert 'role="user"' not in args.replace("'", '"'), (
+        assert not _is_user_card(args), (
             f"{rel}:{line} emits a user-role card; add it to the named exception above "
             "with the reason, or tag it like the assistant lanes."
         )

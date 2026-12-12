@@ -27,6 +27,12 @@ from vaf.core.session import TurnRound, TurnStatus
 from vaf.core.terminal_text import file_link
 
 
+def _round_start(number):
+    """The agent's `round_start` as the chat stream hears it: an event of its turn's agent."""
+    from vaf.core.agent_events import AgentEvent
+    return AgentEvent("round_start", {"round": number}, None, None, None, None, None, None, False)
+
+
 def _own(path):
     """A sentence holding VAF's own link to `path`, and the same sentence with its path. The
     label is the absolute path `file_link` writes on this host (a drive path on Windows)."""
@@ -120,7 +126,7 @@ def test_the_stored_web_chat_copies_hold_the_path(name, text, shown):
 
     stream = hr._ChatTurnStream("s", emit=lambda *a: None)
     stream("Looking.")
-    stream.on_event({"type": "round_start", "round": 2})
+    stream.on_event(_round_start(2))
     stream(text)
     rounds = hr._turn_rounds_meta([TurnRound(1, ("c1",), False), TurnRound(2, (), True)], stream)
     assert [r["text"] for r in rounds] == ["Looking.", shown]

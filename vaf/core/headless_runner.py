@@ -10,7 +10,7 @@ import gc
 import re
 import logging
 import uuid
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 # CRITICAL: hide the GPU from PyTorch BEFORE any torch import: PyTorch pre-allocates GPU
 # memory even for CPU-only models. The GPU engines VAF starts get the GPU back
@@ -34,6 +34,7 @@ from vaf.core.session import (ASKED_AT_KEY, TURN_ID_KEY, TURN_ROUNDS_KEY, Sessio
                               returned_turn_copy, stored_turn_copy,
                               turn_context_messages_since_last_user)
 from vaf.core.tray_context import TrayContext
+from vaf.core import agent_events
 from vaf.core.web_interface import get_web_interface
 from vaf.core.terminal_text import own_links_as_labels
 from vaf.core.platform import Platform
@@ -412,7 +413,8 @@ def answer_failed_load(task, error, contact=None) -> None:
     error in the chat's timeline and its turn closed; a messenger gets the usual failure
     reply (`_send_turn_error_reply`, the fixed sentence for a contact, in the language on
     `contact`, the record the turn was bound with, which is resolved before the load).
-    Never raises."""
+    The turn's close is an event of no agent (the agent holds no chat to stamp it with), so the
+    process's listeners hear it. Never raises."""
     try:
         get_web_interface().log(
             f"The chat could not be loaded for session {task.session_id}: {error}",
@@ -420,7 +422,8 @@ def answer_failed_load(task, error, contact=None) -> None:
     except Exception:
         pass
     try:
-        get_web_interface().emit_message_complete(content="", session_id=task.session_id)
+        agent_events.publish(None, "message_complete", {"content": ""},
+                             session_id=task.session_id)
     except Exception:
         pass
     _send_turn_error_reply(task, error, contact=contact)
@@ -660,10 +663,14 @@ class _ChatTurnStream:
     `parts` is the stored copy, what it always was: every chunk, and a buffer clear
     (`clear(keep)`, the post-tool clear and the retraction in `chat_step`) restarts it from
     the turn's already-validated answers. The segments are what the chat shows: the agent's
-    `round_start` event (`on_event`, the agent's event sink for this turn) closes the
-    current segment and opens the next one, so each round's reasoning and text reach the
-    browser as their own bubble, tagged with the round, in the order the rounds ran and
-    between the tool cards of the rounds that called them. A clear empties only the current
+    `round_start` event (`on_event`, a listener of the turn's agent for this turn only) closes
+    the current segment and opens the next one, so each round's reasoning and text reach every
+    UI as their own bubble, tagged with the round, in the order the rounds ran and between the
+    tool cards of the rounds that called them. A segment goes out as an `agent_message_update`
+    event of `agent` on the port (`agent_events.publish`, for `session_id`), masked by the
+    chat's credentials like every event; VAF's web interface and the Veyllo App link are two of
+    its listeners. `emit(text, round, answer)` replaces the publish (the segmentation's own
+    tests). A clear empties only the current
     segment: after a post-tool `round_start` that is the new, still empty one, during a
     retraction it is the round being retracted. The kept answers are never put into a
     segment, because the earlier rounds' bubbles still show them.
@@ -683,10 +690,13 @@ class _ChatTurnStream:
     """
 
     def __init__(self, session_id, should_stop=None, emit=None, clock=None,
-                 throttle: float = STREAM_EMIT_THROTTLE_SEC):
+                 throttle: float = STREAM_EMIT_THROTTLE_SEC, agent=None):
         self.session_id = session_id
         self._should_stop = should_stop or (lambda: False)
         self._emit_fn = emit
+        # The agent whose turn this is: its events are published as its own, and its typed
+        # credentials are the ones the held-back tail waits for.
+        self._agent = agent
         self._clock = clock or time.time
         self._throttle = throttle
         self._last_emit = 0.0
@@ -711,12 +721,15 @@ class _ChatTurnStream:
         self.segments[self.current] = []
         self._sent[self.current] = 0
 
-    def on_event(self, evt) -> None:
-        if not isinstance(evt, dict) or evt.get("type") != "round_start":
+    def on_event(self, event) -> None:
+        """A listener of the turn's agent (`vaf.AgentEvent`): acts on `round_start` alone, so
+        the update it publishes from inside that delivery comes back to it and ends there."""
+        if getattr(event, "type", None) != "round_start":
             return
+        data = getattr(event, "data", None)
         try:
-            number = int(evt.get("round"))
-        except (TypeError, ValueError):
+            number = int(data.get("round"))
+        except (AttributeError, TypeError, ValueError):
             return
         if number <= self.current:
             return
@@ -774,7 +787,8 @@ class _ChatTurnStream:
             # value is hidden: those characters wait for the next chunk. The unthrottled
             # emits (a round's close, the turn's end) send everything.
             from vaf.core.forget_secrets import open_tail
-            keep = max(len(text) - open_tail(text, self.session_id), self._sent.get(number, 0))
+            keep = max(len(text) - open_tail(text, self.session_id, agent=self._agent),
+                       self._sent.get(number, 0))
             text = text[:keep]
             if not text.strip():
                 return
@@ -787,42 +801,59 @@ class _ChatTurnStream:
             if self._emit_fn is not None:
                 self._emit_fn(text, number, answer)
             else:
-                get_web_interface().emit_agent_message(
-                    role="assistant", content=text, session_id=self.session_id,
-                    round=number, answer=answer)
+                data = {"role": "assistant", "content": text, "round": number}
+                if answer is not None:
+                    data["answer"] = bool(answer)
+                agent_events.publish(self._agent, "agent_message_update", data,
+                                     session_id=self.session_id)
             return True
         except Exception:
             return False
 
 
-def _app_link_emit(task):
-    """The stream's emit for a Veyllo App turn: the web UI as always, and the round's text to
-    the account's connected devices as `delta` increments (app_link.bridge). The turn's
-    start is announced here (`read` and `typing`). None for every other source, which keeps
-    the stream's own web emit."""
+def _context_stats(agent, *, request_tokens: bool = True) -> dict:
+    """The context figures of a `stats` event: the context in use and its size
+    (`get_token_usage()`, the agent's current snapshot), the percentage, whether an API backend
+    answers, and with `request_tokens` the input and output tokens of the backend's LAST
+    request only, never a session sum, so no other account's turn is counted in. Raises what
+    the agent raises; every caller sends nothing then."""
+    used, total = agent.get_token_usage()
+    api_backend = getattr(agent, 'api_backend', None)
+    stats = {
+        "used": used,
+        "total": total,
+        "percent": round((used / total) * 100, 1) if total else 0.0,
+        "api": bool(api_backend),
+    }
+    if request_tokens:
+        input_tokens = 0
+        output_tokens = 0
+        if api_backend:
+            usage = api_backend.last_request_usage
+            input_tokens = int(usage.get("input_tokens", 0))
+            output_tokens = int(usage.get("output_tokens", 0))
+        stats["input_tokens"] = input_tokens
+        stats["output_tokens"] = output_tokens
+    return stats
+
+
+def _open_app_reply(task) -> Optional[str]:
+    """The start of a Veyllo App turn: `read` and `typing` to the account's devices and the
+    reply id minted (`app_link.bridge.turn_started`), which the link's own listener streams
+    this chat's rounds under. The reply id, or None for every other source and on any failure;
+    never raises."""
     if getattr(task, "source", None) != "veyllo_app":
         return None
     meta = task.metadata if isinstance(getattr(task, "metadata", None), dict) else {}
     try:
         from vaf.core.app_link import bridge as app_bridge
-        reply_id = app_bridge.turn_started(meta)
+        return app_bridge.turn_started(meta, session_id=getattr(task, "session_id", None))
     except Exception:
         return None
-    session_id = task.session_id
-
-    def _emit(text, number, answer):
-        get_web_interface().emit_agent_message(role="assistant", content=text,
-                                               session_id=session_id, round=number,
-                                               answer=answer)
-        try:
-            app_bridge.stream_round(reply_id, text, number, scope=meta.get("user_scope_id"))
-        except Exception:
-            pass
-    return _emit
 
 
 def _close_app_reply(task) -> None:
-    """The end of every Veyllo App turn: a reply `_app_link_emit` opened and no path closed
+    """The end of every Veyllo App turn: a reply `_open_app_reply` opened and no path closed
     (a `[SYSTEM_LOG_ONLY]` turn, a path added later) ends with `done` and `typing off`, so
     the phone does not show its agent typing forever. A reply already closed is not touched
     (`finish_reply` takes the id out of the metadata). Never raises."""
@@ -1429,8 +1460,11 @@ def refuse_turn_without_backend(task, why: str, session_mgr, text: "str | None" 
                                              f"backend: session={task.session_id} ({why[:160]})")
         return
     try:
-        get_web_interface().emit_agent_message("assistant", why, session_id=task.session_id)
-        get_web_interface().emit_message_complete(content=why, session_id=task.session_id)
+        # Events of no agent: the turn never reached one, so the process's listeners hear it.
+        agent_events.publish(None, "agent_message_update",
+                             {"role": "assistant", "content": why}, session_id=task.session_id)
+        agent_events.publish(None, "message_complete", {"content": why},
+                             session_id=task.session_id)
     except Exception:
         pass
     try:
@@ -1956,27 +1990,11 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                 if worker_id == 1:
                     get_web_interface().log("Headless agent initialized and ready.", level="info", source="System")
                 # Send initial token stats so WebUI shows context usage immediately
-                used, total = agent.get_token_usage()
-                api_backend = getattr(agent, 'api_backend', None)
-                input_tokens = 0
-                output_tokens = 0
-                if api_backend:
-                    usage = api_backend.last_request_usage
-                    input_tokens = int(usage.get("input_tokens", 0))
-                    output_tokens = int(usage.get("output_tokens", 0))
-                    # NOTE: Do NOT overwrite `used` with session_usage here.
-                    # input/output_tokens come from last_request_usage (THIS turn only) -> no cross-user mixing.
-                    # get_token_usage() already returns the correct context snapshot.
-                stats = {
-                    "used": used,
-                    "total": total,
-                    "percent": round((used / total) * 100, 1) if total else 0.0,
-                    "api": bool(api_backend),
-                    "input_tokens": input_tokens,
-                    "output_tokens": output_tokens
-                }
+                stats = _context_stats(agent)
                 if worker_id == 1:
-                    get_web_interface().emit_stats(stats)
+                    # The machine's figures, no chat's: no account of an earlier turn stamped.
+                    agent_events.publish(agent, "stats", {"stats": stats}, session_id=None,
+                                         user_scope_id=None)
             except Exception:
                 pass
         except Exception as e:
@@ -2504,11 +2522,11 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                         _showed_loading = False
                         if not os.path.exists(getattr(agent, "model_path", "") or "") or MODEL_DOWNLOAD.active:
                             try:
-                                get_web_interface().emit_agent_message(
-                                    "assistant",
+                                agent_events.publish(agent, "agent_message_update", {
+                                    "role": "assistant",
+                                    "content":
                                     "Preparing the local model (downloading on first use) — I'll answer as soon as it's ready…",
-                                    session_id=task.session_id,
-                                )
+                                }, session_id=task.session_id)
                                 _showed_loading = True
                             except Exception:
                                 pass
@@ -2517,43 +2535,26 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                         if _showed_loading and _loaded:
                             # Drop the placeholder; the normal response streams in its place.
                             try:
-                                get_web_interface().emit_clear_last_assistant(session_id=task.session_id)
+                                agent_events.publish(agent, "clear_last_assistant",
+                                                     {"round": None}, session_id=task.session_id)
                             except Exception:
                                 pass
                         if _loaded:
                             tray_ctx = TrayContext()
                             tray_ctx.set_model_loaded(True)
-                            get_web_interface().push_update({
-                                "type": "model_state",
+                            # The machine's state, no chat's: every connection, as always.
+                            agent_events.publish(agent, "model_state", {
                                 "loaded": True,
                                 "persistent": tray_ctx.is_persistent(),
                                 "provider": "local"
-                            })
+                            }, session_id=None, user_scope_id=None)
                 except Exception as e:
                     print(f"[Headless] Lazy model load failed: {e}")
 
                 # Send initial token stats to WebUI (before processing)
                 try:
-                    used, total = agent.get_token_usage()
-                    api_backend = getattr(agent, 'api_backend', None)
-                    input_tokens = 0
-                    output_tokens = 0
-                    if api_backend:
-                        usage = api_backend.last_request_usage
-                        input_tokens = int(usage.get("input_tokens", 0))
-                        output_tokens = int(usage.get("output_tokens", 0))
-                        # NOTE: Do NOT overwrite `used` with session_usage here.
-                        # input/output_tokens come from last_request_usage (THIS turn only) -> no cross-user mixing.
-                        # get_token_usage() already returns the correct context snapshot.
-                    stats = {
-                        "used": used,
-                        "total": total,
-                        "percent": round((used / total) * 100, 1) if total else 0.0,
-                        "api": bool(api_backend),
-                        "input_tokens": input_tokens,
-                        "output_tokens": output_tokens
-                    }
-                    get_web_interface().emit_stats(stats, session_id=task.session_id)
+                    agent_events.publish(agent, "stats", {"stats": _context_stats(agent)},
+                                         session_id=task.session_id)
                     # Keep Context Window breakdown (system/history/tools) in sync with totals.
                     agent._broadcast_context_status()
                 except Exception:
@@ -2615,15 +2616,12 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                 if tq.should_stop(task.session_id):
                     tq.clear_stop(task.session_id)
                     try:
-                        get_web_interface().emit_agent_message(
-                            role="assistant",
-                            content="[Generation stopped by user]",
-                            session_id=task.session_id
-                        )
-                        get_web_interface().emit_message_complete(
-                            content="[Generation stopped by user]",
-                            session_id=task.session_id
-                        )
+                        agent_events.publish(agent, "agent_message_update", {
+                            "role": "assistant", "content": "[Generation stopped by user]"},
+                            session_id=task.session_id)
+                        agent_events.publish(agent, "message_complete", {
+                            "content": "[Generation stopped by user]"},
+                            session_id=task.session_id)
                     except Exception:
                         pass
                     tq.task_done()
@@ -2737,12 +2735,15 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                         pass
 
                     # The turn's stream: throttled emits so the UI keeps up, one bubble per
-                    # generation round (the agent's `round_start`, received through the sink
-                    # installed around chat_step below), and `response_parts` as the stored
-                    # copy, which the agent's clear(keep) restarts (_ChatTurnStream).
+                    # generation round (the agent's `round_start`, heard by the listener
+                    # added around chat_step below), and `response_parts` as the stored
+                    # copy, which the agent's clear(keep) restarts (_ChatTurnStream). A
+                    # Veyllo App turn opens its reply first: the link's listener streams the
+                    # rounds of this chat to the account's devices.
+                    _open_app_reply(task)
                     webui_stream_callback = _ChatTurnStream(
                         task.session_id, should_stop=lambda: tq.should_stop(task.session_id),
-                        emit=_app_link_emit(task))
+                        agent=agent)
                     response_parts = webui_stream_callback.parts
                     # A Veyllo App turn: its account, its device and the reply id just minted,
                     # for a confirmation card of this turn on that device
@@ -3222,10 +3223,9 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                             # role="user" keeps the (proven) bubble boundary so the agent's reply lands in
                             # its own new bubble; kind (timer / process) tells the Web UI to render it as a
                             # LEFT-side wake card instead of a user bubble.
-                            get_web_interface().emit_agent_message_append(
-                                content=str(effective_input), session_id=task.session_id,
-                                role="user", kind=_wake,
-                            )
+                            agent_events.publish(agent, "agent_message_append", {
+                                "role": "user", "content": str(effective_input),
+                                "kind": _wake}, session_id=task.session_id)
                         except Exception:
                             pass
                     # The draft note is per turn: the bind cleared the previous chat's (an early
@@ -3235,7 +3235,9 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                             os.environ["VAF_WEBUI_ACTIVE"] = "1"
                         # For this turn only, and taken off again on every exit path: the
                         # agent's events tell the stream where each generation round begins.
-                        agent.set_event_sink(webui_stream_callback.on_event)
+                        # A listener of this agent, not its sink: the sink stays the agent's
+                        # one slot for whoever embeds it.
+                        agent.add_event_listener(webui_stream_callback.on_event)
                         response = agent.chat_step(
                             user_input=effective_input,
                             stream_callback=webui_stream_callback,  # Stream to WebUI!
@@ -3255,7 +3257,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                             raise _StopGenerationRequested("Stop requested by user")
                     finally:
                         try:
-                            agent.set_event_sink(None)
+                            agent.remove_event_listener(webui_stream_callback.on_event)
                         except Exception:
                             pass
                         if _manage_webui_env:
@@ -3320,11 +3322,9 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                         clean_ack = split_control_head(response_text)[1].strip()
                         final_text = clean_ack or response_text
                         if clean_ack:
-                            get_web_interface().emit_agent_message(
-                                role="assistant",
-                                content=clean_ack,
-                                session_id=task.session_id
-                            )
+                            agent_events.publish(agent, "agent_message_update", {
+                                "role": "assistant", "content": clean_ack},
+                                session_id=task.session_id)
                     elif _is_system_log_only:
                         # Agent already sent this as system log; do NOT add assistant bubble
                         # and do NOT send to any external channel (Telegram/WhatsApp/Discord)
@@ -3337,11 +3337,9 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                         # which would answer an empty-looking turn with "No response was
                         # produced".
                         final_text = response_text
-                        get_web_interface().emit_agent_message(
-                            role="assistant",
-                            content=final_text,
-                            session_id=task.session_id
-                        )
+                        agent_events.publish(agent, "agent_message_update", {
+                            "role": "assistant", "content": final_text},
+                            session_id=task.session_id)
                     else:
                         # Final response broadcast: always send full content once so UI has complete message.
                         # (Streaming is throttled, so the last chunk(s) may never have been emitted.)
@@ -3382,11 +3380,10 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
 
                     # Emit message_complete event for Auto-TTS (skip speaking for SYSTEM_LOG_ONLY)
                     try:
-                        get_web_interface().emit_message_complete(
-                            content="" if (response_text.startswith("[SYSTEM_LOG_ONLY]")
-                                           or _turn_ends_at_draft) else str(final_text),
-                            session_id=task.session_id
-                        )
+                        agent_events.publish(agent, "message_complete", {
+                            "content": "" if (response_text.startswith("[SYSTEM_LOG_ONLY]")
+                                              or _turn_ends_at_draft) else str(final_text)},
+                            session_id=task.session_id)
                     except Exception:
                         pass
 
@@ -3468,9 +3465,9 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                                       _corr_parts.append(text)
                                       _t = "".join(_corr_parts)
                                       if _t.strip():
-                                          get_web_interface().emit_agent_message(
-                                              "assistant", _t, session_id=task.session_id
-                                          )
+                                          agent_events.publish(agent, "agent_message_update", {
+                                              "role": "assistant", "content": _t},
+                                              session_id=task.session_id)
                                   agent.chat_step(
                                       user_input=_correction,
                                       stream_callback=_corr_stream,
@@ -3480,12 +3477,11 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                                   )
                                   if _corr_parts:
                                       _corr_final = "".join(_corr_parts)
-                                      get_web_interface().emit_agent_message(
-                                          "assistant", _corr_final, session_id=task.session_id
-                                      )
-                                      get_web_interface().emit_message_complete(
-                                          content=_corr_final, session_id=task.session_id
-                                      )
+                                      agent_events.publish(agent, "agent_message_update", {
+                                          "role": "assistant", "content": _corr_final},
+                                          session_id=task.session_id)
+                                      agent_events.publish(agent, "message_complete", {
+                                          "content": _corr_final}, session_id=task.session_id)
                         except Exception as _hg_err:
                             print(f"[Headless] Hallucination guard error: {_hg_err}")
                     # ── End hallucination guard ───────────────────────────────────────
@@ -3526,26 +3522,8 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
 
                     # Send token/context stats to WebUI
                     try:
-                        used, total = agent.get_token_usage()
-                        api_backend = getattr(agent, 'api_backend', None)
-                        input_tokens = 0
-                        output_tokens = 0
-                        if api_backend:
-                            usage = api_backend.last_request_usage
-                            input_tokens = int(usage.get("input_tokens", 0))
-                            output_tokens = int(usage.get("output_tokens", 0))
-                            # NOTE: Do NOT overwrite `used` with session_usage here.
-                            # input/output_tokens come from last_request_usage (THIS turn only) -> no cross-user mixing.
-                            # get_token_usage() already returns the correct context snapshot.
-                        stats = {
-                            "used": used,
-                            "total": total,
-                            "percent": round((used / total) * 100, 1) if total else 0.0,
-                            "api": bool(api_backend),
-                            "input_tokens": input_tokens,
-                            "output_tokens": output_tokens
-                        }
-                        get_web_interface().emit_stats(stats, session_id=task.session_id)
+                        agent_events.publish(agent, "stats", {"stats": _context_stats(agent)},
+                                             session_id=task.session_id)
                         # Keep Context Window breakdown (system/history/tools) in sync with totals.
                         agent._broadcast_context_status()
                     except Exception:
@@ -3917,16 +3895,13 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                             # Clear the streaming bubble so no partial text leaks through
                             # (chunks already queued in the asyncio loop arrive before this,
                             # then this wipes them, then the final message appears cleanly)
-                            get_web_interface().emit_clear_last_assistant(task.session_id)
-                            get_web_interface().emit_agent_message(
-                                role="assistant",
-                                content=final_stop_content,
-                                session_id=task.session_id,
-                            )
-                        get_web_interface().emit_message_complete(
-                            content=final_stop_content,
-                            session_id=task.session_id,
-                        )
+                            agent_events.publish(agent, "clear_last_assistant", {"round": None},
+                                                 session_id=task.session_id)
+                            agent_events.publish(agent, "agent_message_update", {
+                                "role": "assistant", "content": final_stop_content},
+                                session_id=task.session_id)
+                        agent_events.publish(agent, "message_complete", {
+                            "content": final_stop_content}, session_id=task.session_id)
                     except Exception:
                         pass
                     try:
@@ -3970,10 +3945,8 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                         # the user acts (every other exit path emits this). Empty
                         # content on purpose - the error is in the timeline via
                         # new_log, and empty skips the Auto-TTS read-out.
-                        get_web_interface().emit_message_complete(
-                            content="",
-                            session_id=task.session_id,
-                        )
+                        agent_events.publish(agent, "message_complete", {"content": ""},
+                                             session_id=task.session_id)
                     except Exception:
                         pass
                     # A messenger turn answers its failure there too. A contact's turn gets
@@ -4775,14 +4748,10 @@ def _handle_command(cmd_str, agent, session_mgr):
                 # Reflect the (possibly) new backend in the UI. Gated on the agent's own
                 # verdict rather than a provider comparison, so a key-only swap counts too.
                 try:
-                    used, total = agent.get_token_usage()
-                    stats = {
-                        "used": used,
-                        "total": total,
-                        "percent": round((used / total) * 100, 1) if total else 0.0,
-                        "api": bool(getattr(agent, 'api_backend', False))
-                    }
-                    get_web_interface().emit_stats(stats)
+                    # The machine's figures, no chat's: every connection, as always.
+                    stats = _context_stats(agent, request_tokens=False)
+                    agent_events.publish(agent, "stats", {"stats": stats}, session_id=None,
+                                         user_scope_id=None)
                     print(f"[Headless] Stats updated: api={stats['api']}")
                 except Exception:
                     pass

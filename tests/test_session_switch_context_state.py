@@ -420,6 +420,8 @@ def test_a_chat_that_did_not_load_is_answered_as_failed(monkeypatch):
             seen.append(("complete", content, session_id))
 
     monkeypatch.setattr(hr, "get_web_interface", lambda: _Web())
+    # The turn's close reaches the browser through the web interface's listener of the port.
+    monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: _Web())
     monkeypatch.setattr(hr, "_send_turn_error_reply",
                         lambda task, error, contact=None: seen.append(("reply", task.session_id)))
     task = SimpleNamespace(session_id=CONTACT_SESSION, source="whatsapp", input_text="Hallo",

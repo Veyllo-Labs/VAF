@@ -40,7 +40,10 @@ UI_TYPES = ("tool_update", "context_status", "context_checkpoint", "real_context
             # The live views of the sub-agents and the browsers (progress.VAF_LIVE_VIEW_TYPES).
             "coder_state", "subagent_update", "research_state", "document_state",
             "librarian_state", "learn_state", "browser_state", "browser_frame_update",
-            "browser_step_update", "browser_interactive_state")
+            "browser_step_update", "browser_interactive_state",
+            # The chat turn as a UI shows it.
+            "agent_message_update", "agent_message_append", "clear_last_assistant",
+            "message_complete", "stats", "model_state")
 
 
 @pytest.fixture(autouse=True)
@@ -510,20 +513,22 @@ def _publish_sites(tree):
     return sites
 
 
-def test_the_six_sites_reach_no_web_module():
+def test_the_engine_sites_reach_no_web_module():
     """Each UI event of the engine goes through the port, and the block around it no longer
-    calls the web interface. MUTATION: put one get_web_interface().emit_tool_update back -
-    red."""
+    calls the web interface: the six of the tool cards and the context panels, and the
+    retraction. MUTATION: put one get_web_interface().emit_tool_update back, or call
+    emit_clear_last_assistant in `_clear_last_assistant_ui` again - red."""
     tree = ast.parse(AGENT_PY.read_text(encoding="utf-8"))
     sites = _publish_sites(tree)
     assert sorted(t for t, _ in sites) == sorted(
         ["tool_update", "tool_update", "context_status", "context_checkpoint",
-         "real_context_payload", "cross_chat_hints"])
+         "real_context_payload", "cross_chat_hints", "clear_last_assistant"])
     for event_type, scope in sites:
         names = {n.id for n in ast.walk(scope) if isinstance(n, ast.Name)}
         names |= {n.attr for n in ast.walk(scope) if isinstance(n, ast.Attribute)}
         assert "get_web_interface" not in names, f"{event_type}: still reaches the web module"
         assert "emit_tool_update" not in names and "push_update_to_user" not in names
+        assert "emit_clear_last_assistant" not in names
 
 
 _ENGINE_DIRS = ("vaf/core", "vaf/tools", "vaf/memory", "vaf/workflows")
@@ -537,12 +542,27 @@ _WEB_CALLS = ("emit_tool_update", "notify_file_created", "notify_document_create
               "emit_agent_state", "emit_browser_frame", "emit_browser_step",
               "emit_browser_state", "emit_browser_interactive_state", "emit_learn_state",
               "emit_coder_code", "emit_research_state", "emit_document_state",
-              "emit_librarian_state", "emit_coder_state")
+              "emit_librarian_state", "emit_coder_state",
+              # The chat turn's display.
+              "emit_agent_message", "emit_agent_message_append", "emit_clear_last_assistant",
+              "emit_message_complete", "emit_stats")
 
-# The one call above that stays outside the web modules, with its reason: the terminal's
-# turn-end block pushes the session list through its own getter, beside the other turn-end
-# calls of that block, which move to the port as one piece.
-_WEB_CALL_ALLOWED = {("vaf/cli/cmd/run.py", "push_update_to_user"): 1}
+# The calls above that stay outside the web modules, per file, shrink-only, with their reason.
+# The terminal's turn (run.py): its turn-end block pushes the session list and its turn text,
+# completion and figures through its own getter, and moves to the port as one piece. The
+# proactive bubbles of an automation result and a thinking run (automation.py,
+# thinking_mode.py) move with their lanes. The headless runner's sub-agent drain (its summary
+# stream, final message and fallback) moves as its own step, beside its delivery rule.
+_WEB_CALL_ALLOWED = {
+    ("vaf/cli/cmd/run.py", "push_update_to_user"): 1,
+    ("vaf/cli/cmd/run.py", "emit_agent_message"): 2,
+    ("vaf/cli/cmd/run.py", "emit_message_complete"): 2,
+    ("vaf/cli/cmd/run.py", "emit_stats"): 3,
+    ("vaf/core/automation.py", "emit_agent_message_append"): 1,
+    ("vaf/core/thinking_mode.py", "emit_agent_message_append"): 2,
+    ("vaf/core/headless_runner.py", "emit_agent_message"): 4,
+    ("vaf/core/headless_runner.py", "emit_message_complete"): 3,
+}
 
 # The hand-built `subagent_update` frames that still bypass the port, per file, shrink-only.
 # Each is a status line of a sub-agent's window built where its process has no agent event of
@@ -570,8 +590,9 @@ def test_the_ui_types_are_produced_only_through_the_port():
     web listener's business. MUTATION: add {"type": "context_status"} to any file under
     vaf/tools, {"type": "document_ready"} to vaf/cli/cmd/workflow.py, {"type":
     "inbox_changed"} to vaf/api/inbox_routes.py, {"type": "coder_state"} to
-    vaf/tools/librarian.py, a third subagent_update dict to vaf/cli/cmd/subagent.py, or a call
-    of emit_session_unread to vaf/core/automation.py - red."""
+    vaf/tools/librarian.py, a third subagent_update dict to vaf/cli/cmd/subagent.py, a call
+    of emit_session_unread to vaf/core/automation.py, or a call of emit_message_complete to
+    a tool or to the headless runner outside its drain - red."""
     offenders, allowed, frames = [], {}, {}
     for path in (_engine_files() + sorted((ROOT / "vaf" / "cli").rglob("*.py"))
                  + sorted((ROOT / "vaf" / "api").rglob("*.py"))):

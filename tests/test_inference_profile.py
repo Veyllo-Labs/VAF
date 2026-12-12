@@ -361,9 +361,12 @@ def test_a_refused_turn_is_stored_so_a_reload_keeps_it(tmp_path, monkeypatch):
     from vaf.core import headless_runner as hr
     from vaf.core.session import SessionManager
     emitted = []
-    monkeypatch.setattr(hr, "get_web_interface", lambda: types.SimpleNamespace(
-        emit_agent_message=lambda role, text, session_id=None: emitted.append(text),
-        emit_message_complete=lambda content=None, session_id=None: emitted.append("done")))
+    web = types.SimpleNamespace(
+        emit_agent_message=lambda role, content, session_id=None, **k: emitted.append(content),
+        emit_message_complete=lambda content=None, session_id=None: emitted.append("done"))
+    monkeypatch.setattr(hr, "get_web_interface", lambda: web)
+    # The refusal reaches the browser through the web interface's listener of the event port.
+    monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: web)
     mgr = SessionManager(storage_dir=str(tmp_path))
     task = types.SimpleNamespace(session_id="green123456", input_text="  hello  ",
                                  metadata={"username": "alice", "user_scope_id": "ab12cd34"})

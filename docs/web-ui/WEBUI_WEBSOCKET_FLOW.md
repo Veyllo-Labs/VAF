@@ -515,8 +515,8 @@ not the versioned protocol.
   a line of the app's agent, a delivery, a task of the VAF agent, a device paired or removed,
   the room read). Announced with `vaf.announce_change(scope, "app_room_changed")` in
   `vaf/core/app_link/room.py`, and sent by the web listener to that account's connections
-  only (`push_update_to_user`). A signal, not the room: the browser answers with `get_sessions` (the row's count) and, while the room is open,
-  `open_app_room`.
+  only (`push_update_to_user`). A signal, not the room: the browser answers with
+  `get_sessions` (the row's count) and, while the room is open, `open_app_room`.
 
 - `rooms_changed` (no payload): the user's room list changed outside a socket command
   (the agent opened or joined a room in a tool call). A signal, not the list: the browser
@@ -551,8 +551,8 @@ not the versioned protocol.
   for the chat whose trigger arrives as `agent_message_append` with `kind="draft"`, drawn as a
   wake row like a timer's. Published as a chat event by the agent's post-dispatch hook
   whenever a tool result carries the held marker (the web listener pushes it to the session,
-  or without one to the room or global lane), so mail and messenger need one line between them. The
-  same moment also emits `session_unread` for that chat, so a person who has moved to another
+  or without one to the room or global lane), so mail and messenger need one line between
+  them. The same moment also publishes `session_unread` for that chat, so a person who has moved to another
   conversation sees the chat list's red dot on the one that is waiting; the browser ignores
   that dot for the chat it is showing, which makes it exactly the "somewhere else" signal.
 

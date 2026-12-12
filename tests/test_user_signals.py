@@ -294,6 +294,23 @@ def test_another_accounts_event_is_masked_by_the_producing_chat(held):
     assert event.data == {"notification": {"id": "n1", "title": "[redacted]"}}
 
 
+def test_a_late_event_is_masked_by_the_chat_of_its_call(held):
+    """A worker abandoned after its deadline announces for the call's account after the agent
+    moved on to another chat of another account: the data is masked by the chat of the call
+    that produced it, for the agent's listeners and the process's alike. MUTATION: mask only
+    in the foreign branch (the agent's current chat decides) - red."""
+    mine, process = [], _hear()
+    agent = SimpleNamespace(current_session_id=SESSION, _current_user_scope_id=SCOPE)
+    agent_events.add_agent_listener(agent, mine.append)
+    with agent_events.producing(agent):
+        agent.current_session_id, agent._current_user_scope_id = "chat-z", OTHER_SCOPE
+        agent_events.announce_to_account(SCOPE, "notification",
+                                         {"notification": {"id": "n1", "title": f"pw {held}"}})
+    assert [e.user_scope_id for e in mine] == [SCOPE], "the call's own account: its agent"
+    assert [e.data for e in mine + process] == [
+        {"notification": {"id": "n1", "title": "pw [redacted]"}}] * 2
+
+
 # ── the web functions are gone ──────────────────────────────────────────────────
 
 _OLD = ("notify_user_signal", "notify_rooms_changed", "notify_calendar_changed",
@@ -449,6 +466,107 @@ def test_every_site_converted():
         sources = [n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
                    and any(a.name == "announce_room_invitation" for a in n.names)]
         assert sources == ["vaf.core.user_notifications"], (rel, sources)
+
+
+# Per file, every announcement with the account (and for a chat event, the agent and the chat)
+# it names, as source text: the account is the CALLER's, taken where the site has it.
+_ACCOUNTS = {
+    "vaf/api/inbox_routes.py": ["announce_change inbox_changed | user['user_scope_id']"] * 2,
+    "vaf/api/mail_routes.py": ["announce_change inbox_changed | _scope_of(_user)",
+                               "announce_change inbox_changed | scope",
+                               "announce_change inbox_changed | scope"],
+    "vaf/core/web_server.py": [
+        "announce_change calendar_changed | scope",
+        "announce_change inbox_changed | scope",
+        "announce_change rooms_changed | owner_tenant(room.manifest.get('owner_scope'))",
+        "announce_change rooms_changed | user_scope_id",
+        "announce_room_invitation | user_scope_id | scope"],
+    "vaf/core/channel_message_store.py": ["announce_change inbox_changed | scope"],
+    "vaf/core/headless_runner.py": ["announce_change inbox_changed | scope"],
+    "vaf/core/calendar_sync.py": ["announce_change calendar_changed | scope"],
+    "vaf/core/inbox.py": ["announce_change rooms_changed | user_scope_id"] * 2,
+    "vaf/tools/room_tools.py": ["announce_change rooms_changed | user_scope_id",
+                                "announce_room_invitation | inviter_scope | scope"],
+    "vaf/cli/cmd/a2a.py": ["announce_room_invitation | _scope() | scope"],
+    "vaf/core/app_link/room.py": ["announce_change app_room_changed | scope"],
+    "vaf/core/user_notifications.py": [
+        "announce_change rooms_changed | str(invitee_scope)",
+        "announce_to_account notification | push_user_scope_id"],
+    "vaf/core/speaker_confirm.py": ["announce_to_account speaker_confirm_pending | rec['scope_id']"],
+    "vaf/memory/rag.py": [
+        "announce_to_account rag_results | user_scope_id",
+        "publish memory_learning | agent | session_id | "
+        "str(user_scope_id) if user_scope_id else None"] + [
+        "publish memory_learning | agent | session_id | "
+        "str(user_scope_id) if user_scope_id else None"],
+    "vaf/core/agent.py": ["publish outbound_held | self | sid or None | scope",
+                          "publish session_unread | self | str(sid) | scope"],
+    "vaf/core/automation.py": [
+        "publish session_unread | None | sid | str(task.user_scope_id or '') or None"],
+    "vaf/core/thinking_mode.py": [
+        "publish session_unread | None | sid | str(user_scope_id or '') or None"] * 2,
+}
+
+
+def _announcements(tree):
+    out = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+        keywords = {k.arg: ast.unparse(k.value) for k in node.keywords}
+        if name in ("announce_change", "announce_to_account"):
+            out.append(f"{name} {_type_arg(node)} | {ast.unparse(node.args[0])}")
+        elif name == "publish" and _type_arg(node) in _SESSION_TYPES:
+            out.append(f"{name} {_type_arg(node)} | {ast.unparse(node.args[0])} | "
+                       f"{keywords.get('session_id')} | {keywords.get('user_scope_id')}")
+        elif name == "announce_room_invitation":
+            out.append(f"{name} | {keywords.get('inviter_scope')} | "
+                       f"{keywords.get('invitee_scope')}")
+    return sorted(out)
+
+
+def test_every_site_names_the_callers_account():
+    """The account (and for a chat event its agent and chat) each site passes, as written:
+    a site that drops the account, takes another one or stops calling fails here.
+    MUTATION: pass None at web_server's rooms_changed, at mail_routes' discarded draft or at
+    speaker_confirm; announce the notification with the raw argument instead of the local
+    admin fallback; replace the a2a invitation call with a no-op; publish the compaction
+    banner with no agent - red."""
+    for rel, expected in _ACCOUNTS.items():
+        tree = ast.parse((ROOT / rel).read_text(encoding="utf-8"))
+        assert _announcements(tree) == sorted(expected), rel
+
+
+def test_a_notification_without_an_account_goes_to_the_local_admin(monkeypatch, tmp_path):
+    """A thinking run without an account writes into the shared bucket, which the local
+    admin's browsers read: the event names that account. MUTATION: announce with the raw
+    argument - red."""
+    import vaf.core.config as config
+    from vaf.core.user_notifications import append_notification
+    monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
+    monkeypatch.setattr(config, "get_local_admin_scope_id", lambda: SCOPE)
+    heard = _hear()
+    append_notification(None, "thinking", "t")
+    append_notification("  ", "thinking", "t")
+    append_notification(OTHER_SCOPE, "thinking", "t")
+    assert [(e.type, e.user_scope_id) for e in heard] == [
+        ("notification", SCOPE), ("notification", SCOPE), ("notification", OTHER_SCOPE)]
+
+
+def test_the_speaker_question_goes_to_its_account():
+    """MUTATION: announce it for None - red. (Dropping the site's own scope guard changes
+    nothing: the announcer refuses an empty account by itself.)"""
+    from vaf.core.speaker_confirm import _emit_web_card
+    heard = _hear()
+    rec = {"id": "c1", "scope_id": SCOPE, "audio_path": "/a.wav", "score": 0.4}
+    _emit_web_card(rec, "Bist du Alice?")
+    _emit_web_card(dict(rec, scope_id=None), "Bist du Alice?")
+    assert [(e.type, e.user_scope_id, e.session_id) for e in heard] == [
+        ("speaker_confirm_pending", SCOPE, None)]
+    assert heard[0].data == {"confirmId": "c1", "question": "Bist du Alice?",
+                             "audioPath": "/a.wav", "score": 0.4}
 
 
 # ── no browser-reach regression ─────────────────────────────────────────────────

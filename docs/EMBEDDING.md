@@ -2937,7 +2937,7 @@ wants, which the sink never receives:
 | `notification` | `notification`: `id`, `kind`, `title`, `status`, `timestamp`, `summary`, `sessionId`, `channel`, `task_name`, `run_id`, and further fields of its kind (`room_id`, `invitation_id` on a room invitation) | a new entry of the account's notification list (a thinking run, an automation result, a channel reply, a room invitation) |
 | `speaker_confirm_pending` | `confirmId`, `question`, `audioPath`, `score` | VAF's voice lane asks the account whether a voice it heard was the person's |
 | `rag_results` | `sources`: a list of `text` (cut at 200 characters), `full_text`, `score`, `metadata` | the memory snippets a turn of the account retrieved; the person's query is deliberately not in it |
-| `memory_learning` | `status` (`started` \| `completed` \| `error`), `session_id`, `memories_saved` (on `completed` and `error`), `message` | the chat of `session_id` is being learned from into the memory |
+| `memory_learning` | `status` (`started` \| `completed` \| `error`), `session_id`, `memories_saved` (on `completed` and `error`), `message` | the chat of `session_id` is being learned from into the memory; published by the agent whose chat it is, so that agent's listeners hear it too |
 | `session_unread` | none | the chat of `session_id` has a new message its person has not seen (an automation result, a thinking question, a held draft) |
 | `outbound_held` | none | a message of the chat of `session_id` waits for the person instead of being sent; `session_id` is None for one held during a room turn or a scheduled run |
 
@@ -2955,9 +2955,9 @@ routes by `session_id` too, and hears an account's event only when that agent wa
 that account: a tool of one account that invites another account into a room never tells
 its own agent's UI about the other account's list. VAF's web interface does exactly that,
 with one exception it still has: it sends `session_unread` to every connection of every
-account, and a browser ignores a chat that is not in its list. `context_status` (its `rag_preview`) and `real_context_payload` carry the prompt
-and the history: treat both as the person's own content, never log them and never send
-them to anyone but that person.
+account, and a browser ignores a chat that is not in its list. `context_status` (its
+`rag_preview`) and `real_context_payload` carry the prompt and the history: treat both as
+the person's own content, never log them and never send them to anyone but that person.
 
 **A chat's credentials are hidden in every event.** Every event the port delivers, to the
 sink and to every listener, has its chat's credentials hidden. A value the person typed
@@ -3057,13 +3057,16 @@ what a person's screens list tells those screens with `vaf.announce_change(user_
 signal)`, and they refetch:
 
 ```python
-row = room.invite_account(host, "tenant-b")
+room.invite_account(host, "tenant-b")
 vaf.announce_change("tenant-b", "rooms_changed")    # the invitee's sidebar asks again
 ```
 
-`signal` is one of the closed set `vaf.core.agent_events.CHANGE_SIGNALS`: `inbox_changed`,
-`rooms_changed`, `calendar_changed` and `app_room_changed`; any other value publishes
-nothing. The event carries no data (a signal, not the payload: your screen already knows how
+`user_scope_id` is the account's scope, the same one you passed to `invite_account` (or
+stamp on its turns), never a display name. `signal` is one of the closed set
+`vaf.core.agent_events.CHANGE_SIGNALS`: `inbox_changed`, `rooms_changed`, `calendar_changed`
+and `app_room_changed`; any other value, a typo included, publishes nothing and says so
+only at DEBUG on the `vaf.core.agent_events` logger, so turn that logger up when a signal
+you sent never arrives. The event carries no data (a signal, not the payload: your screen already knows how
 to ask), the account, stripped, and no chat. It never raises and does nothing without an
 account. VAF's web interface tells that account's open browsers, from the process that
 serves them; in any other process the signal reaches your listeners and no browser.

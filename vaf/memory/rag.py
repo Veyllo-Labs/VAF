@@ -1804,8 +1804,9 @@ def run_session_compaction_sync(
             # SECURITY (user isolation): an event of this chat, so the learning banner reaches
             # the chat's viewers rather than every connected client (a broadcast exposed another
             # user's session id + "saved N memories" activity). VAF's web interface adds the
-            # camelCase sessionId the frontend cross-session filter needs.
-            publish(None, "memory_learning", {
+            # camelCase sessionId the frontend cross-session filter needs. The agent whose chat
+            # is compacted publishes it, so its own listeners hear it too.
+            publish(agent, "memory_learning", {
                 "status": status,
                 "session_id": session_id,
                 "memories_saved": memories_saved,
@@ -1835,7 +1836,7 @@ def run_session_compaction_sync(
         try:
             if session_id:
                 from vaf.core.agent_events import publish
-                publish(None, "memory_learning", {
+                publish(agent, "memory_learning", {
                     "status": "started",
                     "session_id": session_id,
                     "message": "Memory Learning in progress... Analyzing conversation for important facts."

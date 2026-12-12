@@ -73,9 +73,12 @@ Both stamp the account the caller names and no chat, and nothing happens without
 The producer rule: such an event reaches the producing agent's listeners only when that agent
 serves the SAME account. An invitation a tool of account A writes for account B is B's
 business, so it goes to the process's listeners alone, with no room, run kind or background
-of A in its stamp; its data is still masked with A's chat first, so a credential of A's chat
-cannot travel to B. The chat signals ``session_unread``, ``memory_learning`` and
-``outbound_held`` are published with ``publish`` and an explicit chat and account.
+of A in its stamp. Either way its data is masked with the chat the producing call served when
+it started, so a credential of that chat cannot travel to B, nor reach the listeners of an
+agent that has moved on to another chat. The chat signals ``session_unread``,
+``memory_learning`` and ``outbound_held`` are published with ``publish`` and an explicit chat
+and account, by the agent whose chat it is where the publisher has it at hand (a held draft,
+a compaction), so that agent's listeners hear them too.
 
 Named boundaries, so nobody looks for them here: the room routing of VAF's web interface
 still reads the agent the server registered rather than this stamp's ``room_id``; the
@@ -470,8 +473,9 @@ def announce_to_account(user_scope_id, event_type: str, data: Optional[dict] = N
     """One event for every screen of account ``user_scope_id``: ``data`` (copied) stamped with
     that account, stripped, and no chat. The account is always the caller's, never the
     producer's. Inside a tool call of an agent that serves another account, only the process's
-    listeners hear it (the producer rule in the module docstring), with the data masked by the
-    producing chat first. Nothing happens without an account. Never raises."""
+    listeners hear it (the producer rule in the module docstring). Inside any tool call the
+    data is masked by the chat that call served when it started. Nothing happens without an
+    account. Never raises."""
     try:
         scope = str(user_scope_id or "").strip()
         if not scope:
@@ -482,12 +486,15 @@ def announce_to_account(user_scope_id, event_type: str, data: Optional[dict] = N
             publish(None, event_type, payload, session_id=None, user_scope_id=scope)
             return
         agent, fields = current
+        # Masked by the chat of the call that produced it, read when that call started: the
+        # stamp names no chat, and the agent may serve another chat by the time a late
+        # worker announces.
+        payload = _hidden(agent, payload, fields[0])
         if str(fields[1] or "").strip() == scope:
             publish(None, event_type, payload, session_id=None, user_scope_id=scope)
             return
-        # Another account's event: masked by the chat that produced it, then delivered as
-        # nobody's work, so the producing agent's own UI never hears it.
-        payload = _hidden(agent, payload, fields[0])
+        # Another account's event: delivered as nobody's work, so the producing agent's own
+        # UI never hears it.
         with producing(None):
             publish(None, event_type, payload, session_id=None, user_scope_id=scope)
     except Exception:
@@ -508,7 +515,8 @@ def announce_change(user_scope_id, signal) -> None:
     Every listener hears it; inside a tool call the producing agent's listeners hear it only
     when that agent serves the same account. VAF's web interface sends ``{"type": signal}`` to
     that account's open browsers, and only from the process that serves them. Nothing happens
-    without an account or for any other signal (logged at DEBUG). Never raises."""
+    without an account or for any other signal, a mistyped one included: that is logged at
+    DEBUG on ``vaf.core.agent_events`` and nowhere else. Never raises."""
     try:
         if signal not in CHANGE_SIGNALS:
             _log.debug("not a change signal: %r", signal)

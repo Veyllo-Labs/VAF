@@ -251,3 +251,19 @@ def test_the_chat_header_is_formatted_by_the_shared_formatter_and_rejected_as_a_
 
 def test_the_dead_contact_session_check_is_gone():
     assert not hasattr(rag, "_is_contact_session")
+
+
+def test_the_learning_banner_is_the_compacted_agents_event(monkeypatch):
+    """The agent whose chat is compacted publishes the banner: its own listeners hear it, with
+    the chat and the account, without a tool call around it. MUTATION: publish with no
+    agent - red."""
+    from vaf.core import agent_events
+    monkeypatch.setattr(agent_events, "_listeners", ())
+    agent, _saved, _refreshed = _arm(monkeypatch)
+    heard = []
+    agent_events.add_agent_listener(agent, heard.append)
+    rag.run_session_compaction_sync(agent, SCOPE, ALICE.key, 1,
+                                    conversation="Alice: call me Ali\n\nAssistant: sure", chat=ALICE)
+    banners = [e for e in heard if e.type == "memory_learning"]
+    assert [e.data["status"] for e in banners] == ["started", "completed"]
+    assert {(e.session_id, e.user_scope_id) for e in banners} == {(ALICE.key, str(SCOPE))}

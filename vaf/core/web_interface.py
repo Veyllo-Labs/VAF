@@ -989,6 +989,11 @@ class WebInterfaceManager:
                 else:
                     self._http_fallback_push(data)
                 return
+            if room_hint and _LISTENER_ROUTE.get() is not None:
+                # A frame of an agent event whose room has no tenant that can be proven
+                # (deleted, unreadable) reaches nobody, as a live view of such a room does:
+                # the global lane would show one account's work to every account.
+                return
             self.push_update(data)
 
     def _http_fallback_push(self, data: dict):
@@ -1244,6 +1249,11 @@ _LIVE_VIEW_FRAMES = VAF_LIVE_VIEW_TYPES
 # The chat turn as the browser shows it (vaf/core/agent_events.py, "a chat turn").
 _TURN_FRAMES = frozenset({"agent_message_update", "agent_message_append",
                           "clear_last_assistant", "message_complete", "stats", "model_state"})
+# The turn frames that carry or change a chat's text: without a chat and without a room they
+# belong to no person and go nowhere. `stats` and `model_state` without either are the
+# machine's own figures, for every connection.
+_CHAT_TEXT_FRAMES = frozenset({"agent_message_update", "agent_message_append",
+                               "clear_last_assistant", "message_complete"})
 _AGENT_EVENT_FRAMES = frozenset({"tool_update", "context_status", "context_checkpoint",
                                  "real_context_payload", "cross_chat_hints",
                                  "file_created", "document_ready",
@@ -1385,6 +1395,8 @@ def _deliver_frame(event_type: str, event) -> None:
             if event.session_id and data.get("filePath"):
                 _deliver_file_frame(web, {"type": event_type, "sessionId": event.session_id,
                                           **data})
+        elif event_type in _CHAT_TEXT_FRAMES and not (event.session_id or event.room_id):
+            return
         elif event_type in _REQUIRED_FIELD and _REQUIRED_FIELD[event_type] not in data:
             return
         elif event_type in _LIVE_VIEW_FRAMES:

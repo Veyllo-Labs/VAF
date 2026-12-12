@@ -15,6 +15,9 @@ import contextvars
 import hashlib
 import inspect
 import json
+import os
+import subprocess
+import sys
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
@@ -111,6 +114,25 @@ def test_no_retraction_in_a_thinking_run_or_automation(monkeypatch):
     monkeypatch.delenv("VAF_IN_AUTOMATION")
     _clear(agent, CHAT_A)
     assert len(heard) == 1, "the control: a foreground retraction is published"
+
+
+@pytest.mark.parametrize("marks", [{"_run_kind": "thinking"}, {"_run_kind": "automation"},
+                                   {"_background_run": True}])
+def test_a_background_agent_takes_nothing_back(monkeypatch, marks):
+    """An agent that is itself a background run (built as a thinking or automation agent,
+    or marked as one) publishes no retraction, also on a thread that declared no thinking run
+    and with no automation flag in the environment: the stamp would say `background`, but
+    only after every listener had the event. MUTATION: drop the instance check in
+    `_clear_last_assistant_ui` - red."""
+    monkeypatch.setattr(agent_events, "_listeners", ())
+    monkeypatch.delenv("VAF_IN_AUTOMATION", raising=False)
+    heard = []
+    agent = _retracting(**marks)
+    agent_events.add_agent_listener(agent, heard.append)
+    _clear(agent, CHAT_A)
+    assert heard == []
+    assert agent_events.runs_in_background(agent)
+    assert not agent_events.runs_in_background(_retracting(_run_kind="chat"))
 
 
 def _recorder(monkeypatch):
@@ -271,6 +293,31 @@ def test_each_converted_site_sends_the_old_frame(web, monkeypatch, room):
                 assert after == before, (before, after)
     finally:
         web.agent_instance = None
+
+
+def test_the_frames_turn_is_the_events_stamp(web):
+    """The web listener builds a turn frame on the publishing thread, inside `publish`
+    (`agent_events._deliver`), so the `turnId` the emitter reads from the thread is the turn
+    the event was stamped with. That holds because no publisher of a chat-text type names
+    its own turn (`turn_id=`): checked over the whole product. MUTATION: pass `turn_id=` to a
+    runner publish - red."""
+    stamped = []
+    agent = _agent(_event_listeners=(stamped.append,))
+    for event_type, data in (("agent_message_update", {"role": "assistant", "content": "x"}),
+                             ("agent_message_append", {"role": "assistant", "content": "x",
+                                                       "kind": "timer"}),
+                             ("message_complete", {"content": "x"})):
+        _in_turn(lambda: agent_events.publish(agent, event_type, dict(data),
+                                              session_id=CHAT_A))()
+        frame = json.loads(_take(web)["a"][0])
+        assert frame["turnId"] == stamped[-1].turn_id == "turn-9", (event_type, frame)
+    for path in sorted((ROOT / "vaf").rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "publish"
+                    and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant)
+                    and node.args[1].value in web_interface._CHAT_TEXT_FRAMES):
+                assert "turn_id" not in {k.arg for k in node.keywords}, \
+                    f"{path.relative_to(ROOT).as_posix()}:{node.lineno} names its own turn"
 
 
 def _runner_publishes():
@@ -549,17 +596,17 @@ def test_two_workers_room_turn_does_not_take_another_accounts_frames(rooms, tmp_
 
 
 def _expected(room, scope, session):
-    """Who gets a frame, from its stamp alone: the room lane needs the stamp's room and
+    """Who gets a chat's text, from its stamp alone: the room lane needs the stamp's room and
     account; a chatless frame of a room without an account goes to the room's proven tenant;
-    a chat frame otherwise to the chat's subscribers; a frame with neither chat nor room is
-    the machine-wide lane every connection gets, as it always was."""
+    a chat frame otherwise to the chat's subscribers; text with neither chat nor room belongs
+    to no person and goes to nobody."""
     if room and scope:
         return {"b", "c"}, "room-B"
     if session:
         return {"c"}, None
     if room:
         return {"d"}, "room-B"
-    return {"a", "a2", "b", "c", "d"}, None
+    return set(), None
 
 
 @pytest.mark.parametrize("registered_in_room", [True, False])
@@ -569,9 +616,10 @@ def _expected(room, scope, session):
 def test_listener_routing_table(rooms, room, scope, session, registered_in_room):
     """All sixteen combinations of the stamp's room, the stamp's account, the chat and
     whether the registered agent runs a room turn: the recipients follow from the stamp
-    alone, so the registered agent's turn never changes them and Alice's connections never
-    get one of Bob's frames except on the machine-wide lane. MUTATION: read the registered
-    agent instead of the route - red."""
+    alone, so the registered agent's turn never changes them, Alice's connections never get
+    one of Bob's frames, and text with neither chat nor room reaches nobody. MUTATION: read
+    the registered agent instead of the route, or let chat text without chat or room pass
+    the listener - red."""
     if not registered_in_room:
         rooms.agent_instance = SimpleNamespace(_room_turn=None, _current_user_scope_id=ALICE)
     producer = SimpleNamespace(current_session_id=None, _current_user_scope_id=scope,
@@ -581,7 +629,44 @@ def test_listener_routing_table(rooms, room, scope, session, registered_in_room)
     out = _take(rooms)
     who, room_id = _expected(room, scope, session)
     assert _received(out) == who, (room, scope, session, out)
-    assert {json.loads(x).get("roomId") for name in who for x in out[name]} == {room_id}
+    if who:
+        assert {json.loads(x).get("roomId") for name in who for x in out[name]} == {room_id}
+
+
+@pytest.mark.parametrize("event_type, data", [
+    ("agent_message_update", {"role": "assistant", "content": "Bob's text"}),
+    ("message_complete", {"content": "Bob's text"}),
+    ("tool_update", {"subType": "start", "toolId": "c1", "name": "read_file", "data": "{}"}),
+    ("outbound_held", {}),
+])
+def test_a_frame_of_a_room_nobody_can_prove_reaches_nobody(rooms, event_type, data):
+    """A chatless frame of an agent event whose room has no provable tenant (deleted,
+    unreadable) goes to nobody, never to every connection, as a live view of such a room.
+    And a chat's text with neither chat nor room goes nowhere either. MUTATION: drop the
+    unproven-room return in `_push_session_update`, or the chat-text check in the
+    listener - red."""
+    gone = SimpleNamespace(current_session_id=None, _current_user_scope_id=None,
+                           _room_turn={"room_id": "room-gone"})
+    agent_events.publish(gone, event_type, dict(data), session_id=None, user_scope_id=None)
+    assert _received(_take(rooms)) == set()
+    if event_type in ("agent_message_update", "message_complete"):
+        nobody = SimpleNamespace(current_session_id=None, _current_user_scope_id=None,
+                                 _room_turn=None)
+        agent_events.publish(nobody, event_type, dict(data), session_id=None,
+                             user_scope_id=None)
+        assert _received(_take(rooms)) == set()
+
+
+def test_the_machine_frames_still_reach_every_connection(rooms):
+    """`stats` and `model_state` with neither chat nor account are the machine's figures:
+    every connection, as always, also while the registered agent runs a room turn."""
+    machine = SimpleNamespace(current_session_id=None, _current_user_scope_id=None,
+                              _room_turn=None)
+    for event_type, data in (("stats", {"stats": dict(_STATS4)}),
+                             ("model_state", {"loaded": True, "persistent": False,
+                                              "provider": "local"})):
+        agent_events.publish(machine, event_type, data, session_id=None, user_scope_id=None)
+        assert _received(_take(rooms)) == {"a", "a2", "b", "c", "d"}, event_type
 
 
 def test_the_route_ends_with_the_delivery(rooms):
@@ -599,6 +684,23 @@ def test_the_route_ends_with_the_delivery(rooms):
 
 
 # ── the Veyllo App link as a listener ───────────────────────────────────────────
+
+@pytest.mark.parametrize("module, name", [("vaf.core.web_interface", "_deliver_agent_event"),
+                                          ("vaf.core.app_link.bridge", "_on_agent_event")])
+def test_importing_the_module_registers_its_listener(module, name):
+    """In a fresh interpreter, where no test fixture can put a listener back: importing the
+    web interface puts its listener on the port, and so does importing the app link. Each
+    module alone, so neither is the other's reason. MUTATION: remove the module's
+    `add_event_listener` line - red."""
+    code = ("import importlib\n"
+            "from vaf.core import agent_events\n"
+            f"listener = getattr(importlib.import_module({module!r}), {name!r})\n"
+            "assert agent_events._listeners.count(listener) == 1, agent_events._listeners\n")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         env=dict(os.environ), timeout=120, cwd=str(ROOT))
+    assert out.returncode == 0, out.stderr[-2000:]
+
+
 
 def _app_task(row, scope=None):
     from vaf.core.app_link import devices

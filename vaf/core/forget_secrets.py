@@ -132,6 +132,10 @@ _STRUCTURAL_KEYS = frozenset({"type", "role", "subType"})
 #: of a stream would cost more than the update.
 MAX_OPEN_TAIL = 256
 _LONG_START_TRIES = 4
+#: How many times `open_tail` cuts a start off and looks again: a start cut off can leave
+#: another, shorter start of a value at the new end. Past this many the whole text waits, so
+#: a text built to nest starts costs a bounded number of passes and still shows nothing.
+_TAIL_CUTS = 8
 
 # What may stand right before a held word: anything but a letter or a digit (an underscore
 # too, as in _WORD_RE: "_X_" is markup around a word), and an escape that ends in one: a JSON
@@ -397,12 +401,16 @@ def hide(obj: Any, session_id: Optional[str], *, agent: Any = None) -> Any:
 
 
 def open_tail(text: Any, session_id: Optional[str], *, agent: Any = None) -> int:
-    """How many characters at the end of `text` are the start of one of this chat's
-    credentials (a form of a forgotten or held value, cut before its end): what a stream that
-    is still growing holds back until the next chunk shows whether the value follows. A held
-    plain word that ends the text counts too, until a character after it shows whether it is
-    the word or the start of a longer one ("bitte" or "bitteschön"). Linear in the text and
-    the values. A start longer than MAX_OPEN_TAIL is found by its first MAX_OPEN_TAIL
+    """How many characters at the end of `text` a stream that is still growing holds back
+    until the next chunk shows whether a value of this chat follows: the start of one of this
+    chat's credentials (a form of a forgotten or held value, cut before its end) that ends the
+    text, and again for what stays, until what stays ends in none. Cutting one start off can
+    leave another start of a value at the new end: with "Aux2HuU4A" held, "x Aux2HuU4A" ends in
+    the value's first character, and without it the text ends in its first eight, which no
+    masking hides. A held plain word that ends the text counts too, until a character after it
+    shows whether it is the word or the start of a longer one ("bitte" or "bitteschön").
+    Linear in the text and the values: at most _TAIL_CUTS cuts, and past them the whole text
+    is held back. A start longer than MAX_OPEN_TAIL is found by its first MAX_OPEN_TAIL
     characters, looked for at most _LONG_START_TRIES times in the text's last part: a text
     that repeats them more often there is the named boundary. 0 when nothing is held or
     forgotten. Never raises."""
@@ -413,26 +421,39 @@ def open_tail(text: Any, session_id: Optional[str], *, agent: Any = None) -> int
         held = held_values(session_id, agent=agent)
         if not env and not held:
             return 0
-        longest = 0
         candidates = {form for value in list(env.values()) + held for form in forms(value)}
-        last = text[-1]
-        for form in candidates:
-            # Only where the form holds the text's last character can a prefix of it end there.
-            end = min(len(form) - 1, MAX_OPEN_TAIL)
-            at = form.find(last, 0, end)
-            while at >= 0:
-                if at + 1 > longest and text.endswith(form[:at + 1]):
-                    longest = at + 1
-                at = form.find(last, at + 1, end)
-            if len(form) - 1 > MAX_OPEN_TAIL:
-                longest = max(longest, _long_start(text, form))
-        for word in held:
-            if word.isalpha() and len(word) > longest and text.endswith(word):
-                longest = len(word)
-        return longest
+        cut = 0
+        for _ in range(_TAIL_CUTS):
+            tail = _open_tail_once(text[:len(text) - cut], candidates, held)
+            if not tail:
+                return cut
+            cut += tail
+        return len(text)
     except Exception as e:
         logger.warning("stream tail not checked: %s", e)
         return 0
+
+
+def _open_tail_once(text: str, candidates: set, held: list) -> int:
+    """The longest start of one of `candidates` (or a held plain word) that ends `text`."""
+    if not text:
+        return 0
+    longest = 0
+    last = text[-1]
+    for form in candidates:
+        # Only where the form holds the text's last character can a prefix of it end there.
+        end = min(len(form) - 1, MAX_OPEN_TAIL)
+        at = form.find(last, 0, end)
+        while at >= 0:
+            if at + 1 > longest and text.endswith(form[:at + 1]):
+                longest = at + 1
+            at = form.find(last, at + 1, end)
+        if len(form) - 1 > MAX_OPEN_TAIL:
+            longest = max(longest, _long_start(text, form))
+    for word in held:
+        if word.isalpha() and len(word) > longest and text.endswith(word):
+            longest = len(word)
+    return longest
 
 
 def _long_start(text: str, form: str) -> int:

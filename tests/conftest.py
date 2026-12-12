@@ -474,16 +474,28 @@ def _import_time_listeners_stay():
     list (`monkeypatch.setattr(agent_events, "_listeners", ...)`) while one of them is imported
     for the FIRST time registers it on the replaced list, and the restore drops it: every later
     test then sends the turn's frames nowhere (measured: test_agent_events.py first, then the
-    refusal tests of test_inference_profile.py). After each test a loaded module's listener is
-    on the list again; a module not loaded is not imported here."""
+    refusal tests of test_inference_profile.py). After each test a listener is put back only in
+    that case, its module first imported during the test, or when it was on the list before
+    the test and is gone now; a module not loaded is not imported here. That the import itself
+    registers is not this fixture's business: tests/test_turn_events.py checks it in a fresh
+    interpreter, where nothing can put a listener back."""
     import sys as _sys
+
+    def _listed():
+        events = _sys.modules.get("vaf.core.agent_events")
+        return tuple(getattr(events, "_listeners", ()) or ())
+
+    loaded_before = {module: module in _sys.modules for module, _ in _IMPORT_TIME_LISTENERS}
+    listed_before = _listed()
     yield
     events = _sys.modules.get("vaf.core.agent_events")
     if events is None:
         return
     for module, name in _IMPORT_TIME_LISTENERS:
         listener = getattr(_sys.modules.get(module), name, None)
-        if listener is not None and listener not in events._listeners:
+        if listener is None or listener in events._listeners:
+            continue
+        if not loaded_before[module] or listener in listed_before:
             events.add_event_listener(listener)
 
 

@@ -45,6 +45,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Changed
 
+- While a reply streams to the Veyllo App, a password you typed in the chat shows as
+  `[redacted]`. The finished reply that ends the stream still shows it, as every messenger
+  reply does.
 - The document editor tool now says the file can open in the web interface while the chat is
   open there and the web interface may read the file, instead of saying it opens.
 - The background thinker asks less: after a no or an unanswered question it stops asking
@@ -60,8 +63,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - With several chat workers (`parallel_main_workers` above 1), a chat's reply, tool cards,
   live views and files no longer show up in another account's browser while an agent room
   turn runs.
-- A password typed in the Veyllo App chat shows as `[redacted]` while the reply streams to
-  the app, as it does in the web interface.
+- A password typed in the chat that ends in its own first characters no longer
+  shows all but its last character for a moment while the reply that repeats it streams.
 - A file whose path contains a password typed in the chat is stored with its real path: its
   chip shows the password as `[redacted]` while the answer is written and opens after a
   reload. A browser run that belongs to no chat shows no live view, and never shows one to

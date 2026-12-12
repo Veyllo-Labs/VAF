@@ -267,16 +267,23 @@ def _copy(data):
         return dict(data)
 
 
+def runs_in_background(agent) -> bool:
+    """Whether ``agent`` is a run nobody is watching, by the agent itself: marked as one
+    (``_background_run``, a scheduled automation) or built for one (``run_kind`` thinking or
+    automation). The stamp's ``background``; an agent that would take back shown text asks
+    it too, because the stamp warns a listener only after the event reached it."""
+    return (bool(getattr(agent, "_background_run", False))
+            or getattr(agent, "_run_kind", None) in _BACKGROUND_RUN_KINDS)
+
+
 def _agent_fields(agent) -> tuple:
     """What the stamp reads from the agent: its chat, account, room, run kind and background."""
     room = getattr(agent, "_room_turn", None)
     room_id = (str(room.get("room_id")) if isinstance(room, dict) and room.get("room_id")
                else None)
-    run_kind = getattr(agent, "_run_kind", None)
-    background = (bool(getattr(agent, "_background_run", False))
-                  or run_kind in _BACKGROUND_RUN_KINDS)
     return (getattr(agent, "current_session_id", None),
-            getattr(agent, "_current_user_scope_id", None), room_id, run_kind, background)
+            getattr(agent, "_current_user_scope_id", None), room_id,
+            getattr(agent, "_run_kind", None), runs_in_background(agent))
 
 
 def _stamp(agent, session_id, user_scope_id, tool_call_id, turn_id=_UNSET,

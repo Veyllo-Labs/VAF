@@ -2984,8 +2984,13 @@ its own agent's UI about the other account's list. VAF's web interface does exac
 and puts a frame on a room's lane only by the stamp too: an event whose `room_id` and
 `user_scope_id` say its agent runs that account's room turn goes to that account's
 screens with the room; any other agent's events keep their chat, whichever agent the server
-holds. It has one exception still: it sends `session_unread` to every connection of every
-account, and a browser ignores a chat that is not in its list. `context_status` (its
+holds. A chat's text (`agent_message_update`, `agent_message_append`, `clear_last_assistant`,
+`message_complete`) with neither chat nor room goes nowhere, and a frame without a chat
+whose room has no account that can be proven (a deleted room) reaches nobody. Its
+exceptions, besides the machine's figures above: it sends `session_unread` to every
+connection of every account, and a browser ignores a chat that is not in its list; and a
+`tool_update`, `context_checkpoint` or `outbound_held` that names neither chat nor room
+still goes to every connection, as the engine's own calls did before the port. `context_status` (its
 `rag_preview`) and `real_context_payload` carry the prompt and the history: treat both as
 the person's own content, never log them and never send them to anyone but that person.
 

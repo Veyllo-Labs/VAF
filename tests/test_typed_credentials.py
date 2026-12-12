@@ -28,6 +28,7 @@ import importlib.util
 import json
 import os
 import random
+import string
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -506,6 +507,71 @@ def _streamed(chunks, session="green123456"):
     assert all(sent[i + 1].startswith(sent[i]) for i in range(len(sent) - 1)), \
         "an update never takes back what an earlier one showed"
     return sent
+
+
+def test_a_start_cut_off_leaves_no_shorter_start():
+    """A value whose last character is also its first: holding back that last character as
+    the value's possible start used to leave the value's first eight characters at the end,
+    and no masking hides a start. Every start is cut off until none ends the text.
+    MUTATION: cut only once in `open_tail` - red."""
+    fs.hold_typed("green123456", "pw: Aux2HuU4A")
+    assert fs.open_tail("x Aux2HuU4A", "green123456") == len("Aux2HuU4A")
+    assert fs.open_tail("x Aux2HuU4", "green123456") == len("Aux2HuU4")
+    sent = _streamed(["x Aux2HuU4A", " ok"])
+    assert [fs.hide(text, "green123456") for text in sent] == ["x ", "x [redacted] ok"]
+
+
+def _value_ending_in_its_start(rng):
+    """A held value of letters and digits that usually ends in a start of itself (its first
+    characters again at its end, or its last character again in its first half): the shape
+    whose cut-off start leaves another start behind. Never letters only: such a value is a
+    plain word, hidden only as a whole word by design."""
+    alphabet = string.ascii_letters + string.digits
+    while True:
+        chars = [rng.choice(string.ascii_uppercase), rng.choice(string.ascii_lowercase),
+                 rng.choice(string.digits)]
+        chars += [rng.choice(alphabet) for _ in range(rng.randint(3, 11))]
+        rng.shuffle(chars)
+        shape = rng.random()
+        if shape < 0.5:
+            border = rng.randint(1, max(1, len(chars) // 3))
+            chars[len(chars) - border:] = chars[:border]
+        elif shape < 0.8:
+            chars[-1] = chars[rng.randrange(0, len(chars) // 2)]
+        value = "".join(chars)
+        if not value.isalpha():
+            return value
+
+
+def test_no_update_ends_in_the_start_of_a_held_value_fuzz():
+    """Seeded fuzz (SEED, DRAWS; VAF_FUZZ_DRAWS raises the count): a held value whose last
+    character also stands near its start, streamed inside random text in random chunks.
+    Oracle: no update, masked as an observer gets it, holds the value or ends in a start of
+    it. MUTATION: cut only once in `open_tail` - red."""
+    rng = random.Random(SEED + 562)
+    bad, tried = [], 0
+    for draw in range(DRAWS):
+        session = f"fuzz-chat-{draw}"
+        value = _value_ending_in_its_start(rng)
+        fs.hold_typed(session, f"pw: {value}")
+        if value not in fs.held_values(session):
+            continue
+        tried += 1
+        before = "".join(rng.choice(string.ascii_lowercase + " ") for _ in range(rng.randint(0, 8)))
+        after = "".join(rng.choice(string.ascii_lowercase + " .") for _ in range(rng.randint(0, 8)))
+        text = before + value + after
+        cuts = set(rng.sample(range(1, len(text)), rng.randint(0, min(5, len(text) - 1))))
+        if rng.random() < 0.5:
+            # A chunk that ends right where the value ends: the update then ends in the
+            # value, whose own end is a start of it.
+            cuts.add(len(before) + len(value))
+        cuts = sorted(c for c in cuts if 0 < c < len(text))
+        chunks = [text[i:j] for i, j in zip([0] + cuts, cuts + [len(text)])]
+        for shown in (fs.hide(t, session) for t in _streamed(chunks, session=session)):
+            if value in shown or any(shown.endswith(value[:k]) for k in range(1, len(value))):
+                bad.append((value, chunks, shown))
+    assert tried >= DRAWS // 2, f"the detector held only {tried} of {DRAWS} values"
+    assert not bad, bad[:3]
 
 
 def test_a_long_value_is_held_back_whole_while_it_is_streamed():

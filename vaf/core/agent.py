@@ -16131,10 +16131,13 @@ class Agent:
         previous real answer -- not anything produced this turn -- so clearing it would REPLACE a real
         message (observed: a background pass wiped a research answer and showed "Nothing actionable").
         Background runs must only ever append below, never replace. `_emit_to_web_ui()` is False in
-        thinking mode, so all clears route through this single guard; VAF's web listener also drops
-        one stamped `background`, and one whose `round` the masking withheld.
+        thinking mode, so all clears route through this single guard. The agent's own background
+        state counts too (`agent_events.runs_in_background`: a thinking or automation agent, or
+        one marked a background run, also on a thread that declared nothing): its event would
+        carry `background` in its stamp, but every listener would still receive it. VAF's web
+        listener also drops one stamped `background`, and one whose `round` the masking withheld.
         """
-        if not _emit_to_web_ui():
+        if not _emit_to_web_ui() or agent_events.runs_in_background(self):
             return
         # The generation being retracted is the newest round of this turn: naming it keeps an
         # earlier round's text, which stands in a bubble of its own, on the screen.

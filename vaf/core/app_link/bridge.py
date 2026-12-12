@@ -14,19 +14,20 @@ text and always ends with ``done`` carrying the final text (the app replaces the
 it; nothing is erased on VAF's side). The increments come from this module's listener on the
 event port (``_on_agent_event``): the runner opens the turn's reply (``turn_started``, which
 notes the chat it streams for) and publishes each generation round as an
-``agent_message_update`` event, and the listener turns a round of that chat, stamped with the
-reply's account, into ``delta``. So the deltas carry the text every UI of the chat is shown,
-with the chat's credentials hidden (``forget_secrets.hide``). Named boundary: ``done`` and
-the stored reply carry the channel text (``_prepare_channel_outbound``), as every messenger's
-reply does, and that text hides no credential; a reply that repeats one the person typed
-streams it as ``[redacted]`` and shows it in ``done``. A message VAF sends by itself (``send_to_user``, the
-send tool) is a ``msg``. Every finished reply and every ``msg`` is stored ONCE in the
-channel message store and its id is put into the outbox of EVERY device of the account; an
-``ack`` takes it out of that device's outbox only. After ``welcome`` a device gets its due
-entries in order, as ``msg`` with the stored text (streamed deltas are never replayed); a
-message with a file still spooled (spool.py) comes with that file, as ``msg`` with
-``attachments`` and its chunks under a fresh ``xfer``. ``unpair`` from a device removes that
-device, the one its certificate names.
+``agent_message_update`` event, and the listener turns a round of that chat, stamped with
+the reply's account, into ``delta``. So the deltas carry the text every UI of the chat is
+shown, with the chat's credentials hidden (``forget_secrets.hide``). Named boundary:
+``done`` and the stored reply carry the channel text (``_prepare_channel_outbound``), as
+every messenger's reply does, and that text hides no credential; a reply that repeats one
+the person typed streams it as ``[redacted]`` and shows it in ``done``.
+
+A message VAF sends by itself (``send_to_user``, the send tool) is a ``msg``. Every finished
+reply and every ``msg`` is stored ONCE in the channel message store and its id is put into
+the outbox of EVERY device of the account; an ``ack`` takes it out of that device's outbox
+only. After ``welcome`` a device gets its due entries in order, as ``msg`` with the stored
+text (streamed deltas are never replayed); a message with a file still spooled (spool.py)
+comes with that file, as ``msg`` with ``attachments`` and its chunks under a fresh ``xfer``.
+``unpair`` from a device removes that device, the one its certificate names.
 Every send asks whether the device still stands, so a device removed mid-turn receives
 nothing more of it.
 

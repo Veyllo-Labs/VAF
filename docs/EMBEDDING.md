@@ -3055,9 +3055,11 @@ listener with the chat's credentials hidden: a path that contains a value the pe
 as a password arrives with `[redacted]` in it. `vaf.announce_file` also records the file on
 the VAF session of that id (`runtime_state["created_files"]`, which VAF's transcript shows
 again after a reload), from the path as written, before it is masked: in the announcing
-process, or, for a VAF sub-agent, in the VAF server its process relays the record to. An id
-the session store does not know (your own chat's) records nothing, so keep your own list if
-you show files again after a reload. VAF's web interface shows the file as a chip, or opens
+process, or, for a VAF sub-agent, in the VAF server its process relays the record to. That
+opens VAF's session store on disk in your process (`~/.vaf/sessions`, created when it is
+missing), also when you use VAF only as a library. An id the session store does not know
+(your own chat's) records nothing, so keep your own list if you show files again after a
+reload. VAF's web interface shows the file as a chip, or opens
 the document. With the `vaf[server]`
 extra installed, the engine itself loads VAF's web interface during an ordinary turn, and
 its listener then posts each announced file and document (path, title, chat) to

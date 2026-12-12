@@ -365,7 +365,7 @@ class LiveViewLedger:
     def _apply(self, chat: _Chat, etype: str, event: dict, now: float) -> None:
         # A turn that left the queue (or was superseded) records nothing more: its late text,
         # tool step, file or end would stand in the replay of the turns after it. A late file
-        # is not lost by this: both delivery paths store it on the session (record_created_file),
+        # is not lost by this: its announcement stores it on the session (record_created_file),
         # and the transcript shows it on its answer.
         if etype in _TURN_EVENTS or etype in ("message_complete", "generation_stopped"):
             if str(event.get("turnId") or "") in chat.departed:

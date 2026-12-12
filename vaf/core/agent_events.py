@@ -419,7 +419,9 @@ def _keep_record(session_id: str, data: dict) -> None:
     process-wide and the workflow engine also raises it inside the server for an in-process
     step, where a route handler on the event loop would otherwise block on a POST to its own
     server. The pool's queued posts finish at a normal interpreter exit, and a child ends with
-    ``sys.exit``. Never raises."""
+    ``sys.exit``. Named boundary: a relay that fails or times out (the server down, busy for
+    a second) loses that record with a DEBUG line, and nothing retries it; the result wake
+    has the runner's poll behind it, a record has no equivalent. Never raises."""
     try:
         record = {"sessionId": session_id, **data}
         from vaf.core.processes import in_subagent_process
@@ -454,11 +456,12 @@ def announce_file(session_id, file_path, title=None, turn_id=None, purpose=None)
     The file is recorded on the chat first (``session.record_created_file``: the chip in the
     transcript, the workspace anchor), from the path as written: by this process, or by the
     server for a VAF sub-agent child, which relays it. That is the VAF session of that id;
-    an id the session store does not know records nothing. Then, like every event, the
+    an id the session store does not know records nothing. Recording opens VAF's session
+    store on disk (``~/.vaf/sessions``, created when missing). Then, like every event, the
     listeners get it with the chat's credentials hidden; VAF's web interface shows it as a
-    chip. Nothing happens without a session or a path. A relative path is resolved against this process's working directory; a path
-    that is neither a string nor a ``PathLike`` publishes nothing, logged at DEBUG on
-    ``vaf.core.agent_events``. Never raises."""
+    chip. Nothing happens without a session or a path. A relative path is resolved against
+    this process's working directory; a path that is neither a string nor a ``PathLike``
+    publishes nothing, logged at DEBUG on ``vaf.core.agent_events``. Never raises."""
     if not session_id or not file_path:
         return
     try:

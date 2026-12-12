@@ -1273,11 +1273,19 @@ def _deliver_live_view(web, payload: dict, event) -> None:
     - In a child the ordering room rides beside the session (``VAF_ROOM_ID``): a room turn
       can spawn a child with NO session (the runner's room frame binds no chat), and the
       server's endpoint routes by room when the session cannot carry the event to anybody.
+      The event's own room (the producing agent's room turn) stands in when the process has
+      none: the workflow engine raises the child flag inside the server for an in-process
+      step, where a room turn's agent can produce the view. The endpoint proves the room, and
+      one it cannot prove without a chat reaches nobody.
     - A view with neither a chat nor a room goes NOWHERE: not relayed unaddressed (the
       endpoint broadcasts those), and locally not to ``push_update``, which reaches every
       connection of every account. A browser run without a chat would otherwise show one
       person's screenshots to everyone. Locally a chatless view reaches a room only when
-      the event's room proves a tenant (``room_audience``).
+      the event's room proves a tenant (``room_audience``). Named boundary: that room is the
+      producer's stamp, not the room turn of the agent the server registered, which
+      ``_push_session_update`` reads for every other frame; a producer thread that lost the
+      producer context sends nothing rather than taking the registered agent's room. The
+      room routing moves onto the stamp as a whole, for every frame at once.
     - The relay is fire-and-forget (``parent_relay.relay``): the browser loop runs inside an
       asyncio loop and the research agent inside an SSE parse loop, so a synchronous POST
       would stall the agent and not merely the view.
@@ -1285,7 +1293,8 @@ def _deliver_live_view(web, payload: dict, event) -> None:
     if in_subagent_process():
         if event.session_id:
             payload["sessionId"] = event.session_id
-        room = os.environ.get("VAF_ROOM_ID", "").strip()
+        room = (os.environ.get("VAF_ROOM_ID", "").strip()
+                or str(event.room_id or "").strip())
         if room and "roomId" not in payload:
             payload["roomId"] = room
         if payload.get("sessionId") or payload.get("roomId"):

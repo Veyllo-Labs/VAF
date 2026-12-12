@@ -129,7 +129,7 @@ def _recorder(monkeypatch, loop=True):
     monkeypatch.setattr("vaf.core.session.record_created_file",
                         lambda sid, path, entry=None: calls.append(("record", sid, path, entry)))
     import requests
-    monkeypatch.setattr(requests, "post", lambda url, json=None, timeout=None: calls.append(
+    monkeypatch.setattr(requests.Session, "post", lambda self, url, json=None, timeout=None: calls.append(
         ("post", url, json, timeout)))
     return calls
 
@@ -278,7 +278,7 @@ def test_the_sink_never_raises(monkeypatch):
         _recorder(monkeypatch, loop=loop)
         fake = web_interface.get_web_interface()
         fake._push_session_update = broken
-        monkeypatch.setattr(requests, "post", broken)
+        monkeypatch.setattr(requests.Session, "post", broken)
         web_interface._deliver_agent_event(_event("file_created", dict(_FILE)))
         web_interface._deliver_agent_event(_event("document_ready", dict(_DOC)))
         fake.push_update_to_user = fake.push_update = broken
@@ -866,7 +866,7 @@ def test_child_post_is_byte_identical(monkeypatch, tls, port):
     monkeypatch.setattr(parent_relay, "_POOL",
                         SimpleNamespace(submit=lambda fn, *a, **k: fn(*a, **k)))
     posts = []
-    monkeypatch.setattr(requests, "post", lambda url, json=None, timeout=None: posts.append(
+    monkeypatch.setattr(requests.Session, "post", lambda self, url, json=None, timeout=None: posts.append(
         (url, json, timeout)))
     monkeypatch.setattr(agent_events, "_listeners", (web_interface._deliver_agent_event,))
     for view, state in _VIEWS.items():
@@ -876,3 +876,57 @@ def test_child_post_is_byte_identical(monkeypatch, tls, port):
                       1.5) for view, state in _VIEWS.items()]
     assert [list(body) for _, body, _ in posts] == [
         ["type", *state, "sessionId", "roomId"] for state in _VIEWS.values()]
+
+
+def test_a_child_view_for_a_dead_room_reaches_nobody(web, monkeypatch):
+    """End to end in the child lane: the real listener relays a chatless view stamped with
+    the child's room, and the real endpoint delivers it. A room that cannot be proven (deleted
+    or unreadable while its child streams) reaches no connection of any account; a proven
+    room reaches its tenant's connections only.
+    MUTATION: let receive_subagent_stream fall through to manager.broadcast for an
+    unprovable room without a session - red."""
+    import vaf.core.web_server as ws_mod
+    _add_bob_elsewhere(web)
+    monkeypatch.setattr(ws_mod, "manager", web)
+    monkeypatch.setattr(web, "room_owner_scope",
+                        lambda rid: ALICE if rid == ROOM_PROVEN else None)
+    monkeypatch.setenv("VAF_IN_SUBAGENT_TERMINAL", "1")
+
+    def relay_to_endpoint(payload, **_kw):
+        update = ws_mod.SubAgentStreamUpdate(**payload)
+        asyncio.run(ws_mod.receive_subagent_stream(update, _caller={}))
+
+    monkeypatch.setattr(web_interface, "relay", relay_to_endpoint)
+    monkeypatch.setenv("VAF_ROOM_ID", "room-gone")
+    for view, state in _VIEWS.items():
+        agent_events.publish(None, view, state, session_id=None)
+    assert all(v == [] for v in _take(web).values()), "a dead room's view reached someone"
+    monkeypatch.setenv("VAF_ROOM_ID", ROOM_PROVEN)
+    for view, state in _VIEWS.items():
+        agent_events.publish(None, view, state, session_id=None)
+    out = _take(web)
+    assert out["b"] == [] and out["c"] == [], "a room view reached another account"
+    assert len(out["a"]) == len(out["a2"]) == len(_VIEWS)
+    assert {json.loads(x)["roomId"] for x in out["a"]} == {ROOM_PROVEN}
+    # The coder's own publisher, room-only (no chat, no producing agent): the same audience.
+    from vaf.core.progress import StatePublisher
+    assert StatePublisher("coder_state").publish({"loop": 1}, session_id="") is True
+    out = _take(web)
+    assert out["b"] == [] and out["c"] == [] and len(out["a"]) == len(out["a2"]) == 1
+    assert json.loads(out["a"][0]) == {"type": "coder_state", "loop": 1, "roomId": ROOM_PROVEN}
+
+
+def test_a_flagged_server_relays_the_events_own_room(monkeypatch, relayed):
+    """The child flag raised inside the server for an in-process workflow step, where a room
+    turn's agent produces the view: no VAF_ROOM_ID, so the event's own room addresses it, and
+    the endpoint proves it. The process's room still wins when there is one.
+    MUTATION: read only VAF_ROOM_ID in the child branch - red."""
+    calls = _recorder(monkeypatch)
+    deliver = web_interface._deliver_agent_event
+    view, state = "browser_state", _VIEWS["browser_state"]
+    deliver(_event(view, dict(state), session_id=None, room_id="room-turn"))
+    monkeypatch.setenv("VAF_ROOM_ID", "room-env")
+    deliver(_event(view, dict(state), session_id=None, room_id="room-turn"))
+    assert relayed == [({"type": view, **state, "roomId": "room-turn"}, {}),
+                       ({"type": view, **state, "roomId": "room-env"}, {})]
+    assert calls == []

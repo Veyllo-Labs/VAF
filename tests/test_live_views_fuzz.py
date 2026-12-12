@@ -8,10 +8,11 @@ Each draw picks a type (the ten live views, the seventeen other port types, unkn
 and near misses such as ``"coder_state "`` and ``"Browser_state"``), a chat from {None, "",
 A, B}, the producer's room from {None, R1, R2} (``room_audience`` proves R1 only), the child
 flag ``VAF_IN_SUBAGENT_TERMINAL`` from {unset, "1", "true", "TRUE", "0"}, the child's room
-``VAF_ROOM_ID`` from {unset, "", " ", R3}, and data (empty, the view's real fields, the
+``VAF_ROOM_ID`` from {unset, "", " ", R1, R3}, and data (empty, the view's real fields, the
 view's required field missing, a ``type`` key of its own, a ``roomId`` of its own). It is
-published through ``agent_events.publish`` to the real listener, with a fake manager and the
-relay replaced.
+published through ``agent_events.publish`` to the real listener, with a fake manager; what
+the listener relays goes through the server's real endpoint (``receive_subagent_stream``)
+with a fake manager of its own that records who it delivers to.
 
 The oracle is a reference model written from the deleted ``_bridge_or_push`` (the child's
 stamps and its relay), the listener's branches, and the closing rule: a view with neither a
@@ -24,7 +25,10 @@ draw it also checks:
 * ``push_update`` and ``broadcast`` are never called for a live view;
 * a relayed payload always carries ``sessionId`` or ``roomId``;
 * a local view without a chat is sent only for the proven room R1;
-* nothing escapes the publish or the listener.
+* the accounts a relayed view reaches at the server are a subset of the owner of its chat
+  and the tenant of its proven room: never every connection, also not for a room that
+  cannot be proven (dead, forged);
+* nothing escapes the publish, the listener or the endpoint.
 
 ``VAF_FUZZ_DRAWS`` (default 400) and ``VAF_FUZZ_SEED`` (default 561) size a larger run
 outside the suite. A failing draw is reported with its seed and draw number and becomes a
@@ -59,7 +63,7 @@ _SESSIONS = (None, "", "chat-a", "chat-b")
 _ROOMS = (None, "room-r1", "room-r2")
 _PROVEN = "room-r1"
 _CHILD = (None, "1", "true", "TRUE", "0")
-_ENV_ROOM = (None, "", " ", "room-r3")
+_ENV_ROOM = (None, "", " ", _PROVEN, "room-r3")
 _REAL = {
     "coder_state": {"fileTree": [{"name": "a.py", "status": "W"}], "taskProgress": "Task 1/3"},
     "subagent_update": {"file": "a.py", "code": "x = 1"},
@@ -75,9 +79,50 @@ _REAL = {
 _REQUIRED = {"browser_frame_update": "frame", "browser_step_update": "line"}
 
 
+# Who owns which chat, as the server's session lane proves it.
+_OWNER = {"chat-a": "scope-a", "chat-b": "scope-b"}
+_EVERYONE = frozenset({"scope-a", "scope-b", "scope-u", "scope-x"})
+
+
+class _Endpoint:
+    """The server's manager as receive_subagent_stream uses it, reduced to whom it reaches."""
+
+    def __init__(self, reached):
+        self.reached = reached
+
+    def room_audience(self, room):
+        return "scope-u" if room == _PROVEN else None
+
+    def room_route_for_session(self, _sid):
+        return None
+
+    def record_live(self, _sid, _data):
+        pass
+
+    async def broadcast_to_user(self, scope, _data):
+        self.reached.append({scope})
+
+    async def session_event_coroutine(self, sid, _data):
+        self.reached.append({_OWNER.get(sid, "scope-x")})
+
+    async def broadcast(self, _data):
+        self.reached.append(set(_EVERYONE))
+
+
 @pytest.fixture
 def lane(monkeypatch):
-    calls = []
+    import asyncio
+
+    import vaf.core.web_server as ws_mod
+    calls, reached = [], []
+    monkeypatch.setattr(ws_mod, "manager", _Endpoint(reached))
+    monkeypatch.setattr(ws_mod, "append_domain_log", lambda *a, **k: None)
+
+    def relay(payload, **kw):
+        calls.append(("relay", payload, kw))
+        update = ws_mod.SubAgentStreamUpdate(**dict(payload))
+        asyncio.run(ws_mod.receive_subagent_stream(update, _caller={}))
+
     fake = SimpleNamespace(
         emit_tool_update=lambda *a, **k: calls.append(("emit_tool_update", a, k)),
         _push_session_update=lambda sid, data: calls.append(("_push_session_update", sid, data)),
@@ -88,11 +133,10 @@ def lane(monkeypatch):
         _server_loop=object(),
     )
     monkeypatch.setattr(web_interface, "get_web_interface", lambda: fake)
-    monkeypatch.setattr(web_interface, "relay",
-                        lambda payload, **kw: calls.append(("relay", payload, kw)))
+    monkeypatch.setattr(web_interface, "relay", relay)
     monkeypatch.setattr(agent_events, "_listeners", (web_interface._deliver_agent_event,))
     monkeypatch.setattr(web_interface, "append_domain_log", lambda *a, **k: None)
-    return SimpleNamespace(calls=calls, monkeypatch=monkeypatch)
+    return SimpleNamespace(calls=calls, reached=reached, monkeypatch=monkeypatch)
 
 
 def _draw(rng):
@@ -119,7 +163,7 @@ def _expected(event_type, session, room, data):
     if in_subagent_process():
         if session:
             payload["sessionId"] = session
-        env_room = os.environ.get("VAF_ROOM_ID", "").strip()
+        env_room = os.environ.get("VAF_ROOM_ID", "").strip() or (room or "")
         if env_room and "roomId" not in payload:
             payload["roomId"] = env_room
         if payload.get("sessionId") or payload.get("roomId"):
@@ -147,6 +191,7 @@ def _run_draw(rng, lane, label):
     producer = SimpleNamespace(current_session_id=None, _current_user_scope_id="scope-u",
                                _room_turn={"room_id": room} if room else None)
     lane.calls.clear()
+    lane.reached.clear()
     try:
         with agent_events.producing(producer):
             agent_events.publish(None, event_type, dict(data), session_id=session)
@@ -167,6 +212,15 @@ def _run_draw(rng, lane, label):
                 assert call[1].get("sessionId") or call[1].get("roomId"), case
             elif call[0] == "_push_session_update" and call[1] is None:
                 assert call[2].get("roomId") == _PROVEN, case
+        relayed = [c[1] for c in calls if c[0] == "relay"]
+        allowed = set()
+        for payload in relayed:
+            if payload.get("sessionId"):
+                allowed.add(_OWNER.get(payload["sessionId"], "scope-x"))
+            if str(payload.get("roomId") or "").strip() == _PROVEN:
+                allowed.add("scope-u")
+        for accounts in lane.reached:
+            assert accounts <= allowed, (case, accounts, allowed)
 
 
 def test_regressions_replay(lane):

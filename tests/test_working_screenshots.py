@@ -110,7 +110,7 @@ def test_the_subprocess_lane_sends_the_same_fields(monkeypatch):
     monkeypatch.setattr(w, "_server_loop", None, raising=False)
     posted = []
     import requests
-    monkeypatch.setattr(requests, "post", lambda url, json=None, timeout=None: posted.append(json))
+    monkeypatch.setattr(requests.Session, "post", lambda self, url, json=None, timeout=None: posted.append(json))
     with ipc.tool_call_context("call-9"):
         agent_events.announce_file("s1", "/tmp/a.png", purpose="check")
     assert posted and posted[-1]["toolId"] == "call-9" and posted[-1]["purpose"] == "check"

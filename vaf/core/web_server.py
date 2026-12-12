@@ -3154,11 +3154,18 @@ async def receive_subagent_stream(update: SubAgentStreamUpdate, _caller: dict = 
         # event is the primary anchor - same trust as sessionId, it is the same
         # loopback-only internal lane. The stamp routes per USER only when the
         # room's tenant can be PROVEN from the manifest; an unresolvable room
-        # loses the stamp and falls through, so a forged or dead room id never
-        # widens delivery.
+        # loses the stamp and falls through to its session, so a forged or dead
+        # room id never widens delivery. A room stamp was the event's whole
+        # address when it came without a session: that event belongs to nobody
+        # who can be proven and is dropped, never sent to every connection (a
+        # room deleted or unreadable while its child streams).
         room_hint = str(data.get("roomId") or "").strip()
         room_scope = manager.room_audience(room_hint) if room_hint else None
         if room_hint and room_scope is None:
+            if not update.sessionId:
+                append_domain_log("webui", f"[DROP] /api/subagent/stream: {data.get('type')} "
+                                           f"for a room that cannot be proven, no session")
+                return {"status": "ok"}
             data.pop("roomId", None)
             room_hint = ""
         if room_hint:

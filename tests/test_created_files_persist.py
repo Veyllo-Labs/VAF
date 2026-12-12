@@ -191,3 +191,51 @@ def test_a_broken_list_never_costs_the_transcript():
     out = _history_projection(_session(["junk", {"no": "path"}, {"path": "/w/a", "turnId": 5}]), SID)
     assert out[-1]["content"] == "Done, here it is."
 
+
+
+# ── a record made during a turn and the turn's own save ────────────────────────────────────
+
+def test_a_record_made_during_a_turn_survives_the_turns_save(store, monkeypatch, tmp_path):
+    """A tool announces a file in a host with no listener at all; the turn then ends the way
+    the headless runner ends it (the chat's lock, a fresh load, the answer appended, a save).
+    After a reload the file is still on the chat, and the record did not make the chat the
+    manager's current one. MUTATION: load with repoint=True in the record - red."""
+    from vaf.core import agent_events
+    monkeypatch.setattr(agent_events, "_listeners", ())
+    monkeypatch.delenv("VAF_IN_SUBAGENT_TERMINAL", raising=False)
+    out = tmp_path / "report.csv"
+    out.write_text("a,b\n", encoding="utf-8")
+    before = store.current
+    agent_events.announce_file(SID, out, turn_id="t7")
+    assert store.current is before, "the record moved the manager's current chat"
+    with session_mod._append_lock(SID):
+        live = store.load(SID)
+        live.add_message("assistant", "Here is the report.", metadata={TURN_ID_KEY: "t7"})
+        store.save(live, sync_state=False)
+    files = _files(store)
+    assert [(f["name"], f["turnId"]) for f in files] == [("report.csv", "t7")]
+    assert store.load(SID).messages[-1].content == "Here is the report."
+
+
+def test_the_record_waits_for_the_chats_lock(store, tmp_path):
+    """The record is one load, change and save under the chat's append lock, the one the
+    runner holds for its turn-end save: while another lane holds it, the record waits, and it
+    lands once the lock is free. MUTATION: record without taking _append_lock - red."""
+    import threading
+    lock = session_mod._append_lock(SID)
+    lock.acquire()
+    done = threading.Event()
+
+    def record():
+        session_mod.record_created_file(SID, tmp_path / "a.txt", entry={"turnId": "t1"})
+        done.set()
+
+    worker = threading.Thread(target=record, daemon=True)
+    try:
+        worker.start()
+        assert not done.wait(0.5), "the record did not wait for the chat's lock"
+        assert _files(store) == []
+    finally:
+        lock.release()
+    assert done.wait(5)
+    assert [f["name"] for f in _files(store)] == ["a.txt"]

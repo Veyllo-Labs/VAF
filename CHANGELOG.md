@@ -31,7 +31,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - Applications built on VAF hear the live views of VAF's sub-agents and browser (the coding
   agent's project and code, research and document progress, the librarian, learning
   progress, browser screenshots and steps) on the same event listener as files and tool
-  cards, and `vaf.announce_file` now records the file on the chat itself.
+  cards, and `vaf.announce_file` now records the file on its chat, so it is still there
+  after a reload.
 - VAF's server API (the HTTP routes and the WebSocket messages the web interface uses) is
   now recorded in the repository and checked by the tests. From now on every change to it is
   listed here, so an app that talks to VAF's server can see when it changed
@@ -51,9 +52,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
-- A file whose path contains a password typed in the chat is stored with its real path, so
-  its chip opens after a reload. A browser run without a chat no longer shows its
-  screenshots to other accounts.
+- A file whose path contains a password typed in the chat is stored with its real path: its
+  chip shows the password as `[redacted]` while the answer is written and opens after a
+  reload. A browser run that belongs to no chat shows no live view, and never shows one to
+  other accounts, also when its room was deleted meanwhile. The live editor of the coding
+  agent shows a password typed in the chat as `[redacted]`; the file keeps the real value.
 - A new chat now tells the agent its own workspace folder from the first message, even
   before a file was saved there and on a messenger chat's first message, so asking it to list
   its files should no longer show the folder of the chat you used before. A file it writes on

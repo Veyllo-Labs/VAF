@@ -53,7 +53,7 @@ def test_an_unreadable_config_means_the_public_port(monkeypatch):
 def test_post_sends_json_to_the_path(tls, monkeypatch):
     import requests
     sent = []
-    monkeypatch.setattr(requests, "post", lambda url, json=None, timeout=None: sent.append(
+    monkeypatch.setattr(requests.Session, "post", lambda self, url, json=None, timeout=None: sent.append(
         (url, json, timeout)))
     parent_relay.post("/api/subagent/stream", {"type": "x", "n": 1}, timeout=0.4)
     assert sent == [("http://127.0.0.1:8001/api/subagent/stream", {"type": "x", "n": 1}, 0.4)]
@@ -68,7 +68,7 @@ def test_post_and_relay_never_raise(monkeypatch):
     def boom(*a, **k):
         raise requests.ConnectionError("refused")
 
-    monkeypatch.setattr(requests, "post", boom)
+    monkeypatch.setattr(requests.Session, "post", boom)
     assert parent_relay.post("/api/subagent/stream", {"type": "x"}, timeout=0.1) is None
 
     class _Closed:
@@ -130,3 +130,47 @@ def test_imports_no_web_stack():
                          env=dict(os.environ), timeout=60, cwd=str(ROOT))
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == "", f"importing the relay loaded: {out.stdout.strip()}"
+
+
+def _loopback_server():
+    """A plain HTTP server on a free loopback port that records the request line's target
+    (a proxy sees the absolute URL there)."""
+    import http.server
+    seen = []
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            seen.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *_a):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, seen
+
+
+def test_post_never_goes_through_an_environment_proxy(monkeypatch):
+    """With HTTP_PROXY set and no loopback exception, the post still goes straight to the
+    local server: a screenshot or a file record with its raw path never reaches a proxy.
+    MUTATION: drop `session.trust_env = False` (or post with plain requests.post) - red."""
+    server, seen = _loopback_server()
+    proxy, proxied = _loopback_server()
+    try:
+        monkeypatch.setattr(parent_relay, "internal_api_base",
+                            lambda: f"http://127.0.0.1:{server.server_port}")
+        for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+            monkeypatch.setenv(name, f"http://127.0.0.1:{proxy.server_port}")
+        for name in ("NO_PROXY", "no_proxy"):
+            monkeypatch.delenv(name, raising=False)
+        parent_relay.post("/api/workflow/update", {"type": "file_record", "filePath": "/x"},
+                          timeout=5)
+        assert seen == ["/api/workflow/update"]
+        assert proxied == [], f"the relay went through the proxy: {proxied}"
+    finally:
+        server.shutdown()
+        proxy.shutdown()

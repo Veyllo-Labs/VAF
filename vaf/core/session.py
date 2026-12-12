@@ -2193,57 +2193,72 @@ def record_created_file(session_id: Optional[str], file_path, entry: Optional[di
     fired for those chats (live incident). The announcer calls this now
     (``agent_events.announce_file``, from the path as written), and that endpoint for a
     ``file_record`` a sub-agent child relays instead of writing its parent's session.
+
+    The load, change and save hold the chat's append lock (``_append_lock``), the one the
+    headless runner holds around its own load and save of the chat at a turn's end: a file a
+    tool announces during the turn would otherwise be lost to the runner's copy, or the
+    runner's answer to this one's, when the two writes meet. The chat is read without
+    becoming the manager's current one (``repoint=False``): a record must not move what
+    "current" means in the process that announces. Named boundary: a lane that keeps its own
+    ``Session`` object across a turn and saves that object later (the interactive terminal)
+    writes its older copy over a record made meanwhile, as it did when the server wrote it.
     Fail-safe: never raises.
     """
     try:
         if not session_id or not file_path:
             return
-        import os as _os
-        from vaf.core.workspace_guard import is_unsafe_project_dir
-        mgr = get_manager()
-        loaded = mgr.load(session_id)
-        if not getattr(loaded, "runtime_state", None):
-            loaded.runtime_state = {}
-        record = _created_file_entry(file_path, entry)
-        files = [f for f in (loaded.runtime_state.get(CREATED_FILES_KEY) or [])
-                 if isinstance(f, dict)
-                 and not (f.get("path") == record["path"] and f.get("turnId") == record.get("turnId"))]
-        files.append(record)
-        loaded.runtime_state[CREATED_FILES_KEY] = files[-CREATED_FILES_MAX:]
-        # Never record unsafe dirs (e.g. /home/<user>) as the session's
-        # project - that would poison every later edit-task in this chat. And anchor only on
-        # a file that exists: every announcer writes before it announces, so a path that is
-        # not on disk is one an observer's copy masked (a held credential spanning folders
-        # leaves ".../VAF_Projects/[redacted]", whose parent is the root of every chat's
-        # workspace) and would set the one-time project_path to a folder that is not this
-        # chat's.
-        # os.path.exists, not Path.exists: the latter raises for a component over the
-        # name limit (ENAMETOOLONG), which would cost the chip recorded above. The folder is
-        # resolved only for a file that exists, for the same reason: resolving a path that is
-        # not on disk can raise too (Windows' realpath on an over-long component).
-        if not _os.path.exists(file_path):
-            mgr.save(loaded, sync_state=False)
-            return
-        project_dir = str(Path(file_path).parent.resolve())
-        if is_unsafe_project_dir(project_dir):
-            mgr.save(loaded, sync_state=False)
-            return
-        loaded.runtime_state["last_project_path"] = project_dir
-        # Anchor session workspace on first "real" project creation
-        # (VAF_Projects paths only). session.project_path is stable - set once,
-        # never overwritten - giving the chat a persistent workspace root
-        # independent of which sub-project was last touched.
-        if not getattr(loaded, "project_path", ""):
-            try:
-                from vaf.core.platform import Platform
-                _vaf_root = str(Platform.documents_dir())
-                if "VAF_Projects" in project_dir and project_dir.startswith(_vaf_root):
-                    loaded.project_path = project_dir
-            except Exception:
-                pass
-        mgr.save(loaded, sync_state=False)
+        with _append_lock(str(session_id).strip()):
+            _record_created_file(str(session_id), file_path, entry)
     except Exception:
         pass
+
+
+def _record_created_file(session_id: str, file_path, entry: Optional[dict]) -> None:
+    """The body of ``record_created_file``, under the chat's append lock."""
+    import os as _os
+    from vaf.core.workspace_guard import is_unsafe_project_dir
+    mgr = get_manager()
+    loaded = mgr.load(session_id, repoint=False)
+    if not getattr(loaded, "runtime_state", None):
+        loaded.runtime_state = {}
+    record = _created_file_entry(file_path, entry)
+    files = [f for f in (loaded.runtime_state.get(CREATED_FILES_KEY) or [])
+             if isinstance(f, dict)
+             and not (f.get("path") == record["path"] and f.get("turnId") == record.get("turnId"))]
+    files.append(record)
+    loaded.runtime_state[CREATED_FILES_KEY] = files[-CREATED_FILES_MAX:]
+    # Never record unsafe dirs (e.g. /home/<user>) as the session's
+    # project - that would poison every later edit-task in this chat. And anchor only on
+    # a file that exists: every announcer writes before it announces, so a path that is
+    # not on disk is one an observer's copy masked (a held credential spanning folders
+    # leaves ".../VAF_Projects/[redacted]", whose parent is the root of every chat's
+    # workspace) and would set the one-time project_path to a folder that is not this
+    # chat's.
+    # os.path.exists, not Path.exists: the latter raises for a component over the
+    # name limit (ENAMETOOLONG), which would cost the chip recorded above. The folder is
+    # resolved only for a file that exists, for the same reason: resolving a path that is
+    # not on disk can raise too (Windows' realpath on an over-long component).
+    if not _os.path.exists(file_path):
+        mgr.save(loaded, sync_state=False)
+        return
+    project_dir = str(Path(file_path).parent.resolve())
+    if is_unsafe_project_dir(project_dir):
+        mgr.save(loaded, sync_state=False)
+        return
+    loaded.runtime_state["last_project_path"] = project_dir
+    # Anchor session workspace on first "real" project creation
+    # (VAF_Projects paths only). session.project_path is stable - set once,
+    # never overwritten - giving the chat a persistent workspace root
+    # independent of which sub-project was last touched.
+    if not getattr(loaded, "project_path", ""):
+        try:
+            from vaf.core.platform import Platform
+            _vaf_root = str(Platform.documents_dir())
+            if "VAF_Projects" in project_dir and project_dir.startswith(_vaf_root):
+                loaded.project_path = project_dir
+        except Exception:
+            pass
+    mgr.save(loaded, sync_state=False)
 
 
 def get_session_workspace_dir(session_id: Optional[str] = None, create: bool = False,

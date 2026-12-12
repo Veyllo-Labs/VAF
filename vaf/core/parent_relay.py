@@ -62,12 +62,17 @@ def internal_api_base() -> str:
 def post(path: str, payload: dict, *, timeout: float) -> None:
     """POST ``payload`` as JSON to ``path`` on the local server, on this thread.
 
+    Never through a proxy from the environment (``trust_env`` off, the loopback rule of the
+    CLI's own calls): the call does not leave the machine, and with ``HTTP_PROXY`` set and no
+    loopback exception every screenshot, live view and file record would go to that proxy.
     Never raises and reads no answer: a server that is down, refuses the payload or answers
     with an error costs this one event, and the sender goes on. That is what every caller
     needs - a live view, a status line, a wake with a poll behind it."""
     try:
         import requests
-        requests.post(f"{internal_api_base()}{path}", json=payload, timeout=timeout)
+        with requests.Session() as session:
+            session.trust_env = False
+            session.post(f"{internal_api_base()}{path}", json=payload, timeout=timeout)
     except Exception:
         _log.debug("post to %s failed", path, exc_info=True)
 

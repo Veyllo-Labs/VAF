@@ -949,7 +949,9 @@ messages, so the chips of the WHOLE turn are collected for it - a chip bound to 
 turn's final answer would otherwise never be drawn. Chips are stored with the chat:
 the announcement records each file on the session (`runtime_state["created_files"]`,
 with its `turnId`, `purpose` and `toolId`, from the path as written; for a sub-agent the
-server writes the record its child relays), the stored answer carries its turn id, and
+server writes the record its child relays; a chip shown live whose path holds a typed
+password carries the masked path and opens after a reload), the stored answer carries its
+turn id, and
 the transcript puts each file on the last answer of its turn (`files` in
 `history_update`), so chips survive a chat switch and a reload. Files of a turn that a
 regenerate discarded are not shown, and files announced before this was stored are not

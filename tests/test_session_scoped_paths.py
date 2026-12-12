@@ -41,7 +41,8 @@ class _FakeMgr:
         self.session = _FakeSession()
         self.saved = 0
 
-    def load(self, sid):
+    def load(self, sid, **kwargs):
+        self.load_kwargs = kwargs
         return self.session
 
     def save(self, sess, sync_state=False):

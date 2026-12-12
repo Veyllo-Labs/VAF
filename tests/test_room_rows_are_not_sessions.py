@@ -1775,7 +1775,10 @@ def test_a_sessionless_room_event_reaches_the_rooms_tenant(monkeypatch):
     empty however often the routing behind the session was repaired. The
     producers now stamp the ordering room on the event itself, and the bridge
     routes room-first: per user to the room's PROVEN tenant. An id whose room
-    cannot be resolved loses the stamp and never widens delivery.
+    cannot be resolved loses the stamp and never widens delivery: with a session
+    the session lane carries the event, without one it is dropped.
+    MUTATION: fall through to manager.broadcast for an unprovable room without a
+    session - red.
     """
     import asyncio
 
@@ -1799,13 +1802,24 @@ def test_a_sessionless_room_event_reaches_the_rooms_tenant(monkeypatch):
     assert watcher.received[-1].get("roomId") == "room-live-x"
     assert foreign.received == [], "another account saw a room event"
 
-    # An unresolvable room: stamp dropped, delivery falls to the global lane
-    # (everyone connected), never to a narrowed user it cannot prove.
-    update2 = ws_mod.SubAgentStreamUpdate(
-        type="coder_state", status="Editing", roomId="room-forged")
-    asyncio.run(ws_mod.receive_subagent_stream(update2))
-    assert watcher.received[-1].get("roomId") != "room-forged", (
-        "a forged room id survived onto a delivered event")
+    # An unresolvable room and no session: the room was the event's whole address,
+    # so it reaches nobody - never every connection (a dead or forged room id).
+    seen = [len(s.received) for s in (watcher, foreign, plain)]
+    for kind in ("coder_state", "browser_frame_update", "subagent_update", "workflow_update"):
+        update2 = ws_mod.SubAgentStreamUpdate(
+            type=kind, status="Editing", roomId="room-forged")
+        assert asyncio.run(ws_mod.receive_subagent_stream(update2)) == {"status": "ok"}
+    assert [len(s.received) for s in (watcher, foreign, plain)] == seen, (
+        "an event addressed only to an unprovable room reached a connection")
+
+    # An unresolvable room WITH a session: the stamp is dropped and the session
+    # lane carries it, to that chat only.
+    update3 = ws_mod.SubAgentStreamUpdate(
+        type="coder_state", sessionId="sess-plain", status="Editing", roomId="room-forged")
+    asyncio.run(ws_mod.receive_subagent_stream(update3))
+    assert plain.received and plain.received[-1]["type"] == "coder_state"
+    assert "roomId" not in plain.received[-1], "a forged room id survived onto an event"
+    assert [len(s.received) for s in (watcher, foreign)] == seen[:2]
 
 
 def test_the_in_process_lane_falls_back_to_the_task_room_after_the_turn(monkeypatch):

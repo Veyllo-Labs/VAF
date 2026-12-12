@@ -653,7 +653,11 @@ def test_memory_learning_without_a_loop_uses_the_fallback(loopless, monkeypatch)
 # ── the module's text ───────────────────────────────────────────────────────────
 
 def test_the_module_docstring_fits_its_lines():
-    """MUTATION: join the wrapped docstring line again - red."""
+    """MUTATION: join the wrapped docstring line again (the module's, or announce_file's)
+    - red."""
     doc = ast.get_docstring(ast.parse((ROOT / "vaf/core/agent_events.py").read_text(
         encoding="utf-8")), clean=False)
     assert [line for line in doc.splitlines() if len(line) > 100] == []
+    # And every docstring and line of the module, the announcers' included.
+    text = (ROOT / "vaf/core/agent_events.py").read_text(encoding="utf-8")
+    assert [n for n, line in enumerate(text.splitlines(), 1) if len(line) > 100] == []

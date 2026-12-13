@@ -258,3 +258,27 @@ export class ComposerDrafts<S = unknown> {
         return this.drafts.size;
     }
 }
+
+/** What the person is looking at: a chat, and a room shown over it (or none). */
+export type OpenView = { chatId: string | null; roomId: string | null };
+
+export function sameView(a: OpenView | null | undefined, b: OpenView | null | undefined): boolean {
+    return !!a && !!b && a.chatId === b.chatId && a.roomId === b.roomId;
+}
+
+/**
+ * Where a dictated text goes when its transcript arrives, judged against the view it was
+ * spoken in. A room can hold other accounts, and the transcript can arrive many seconds
+ * after the recording ended, so only an unchanged view sends it on its own.
+ * - `send`: same chat and same room; into the box, and sent after the pause.
+ * - `box`: same chat, but a room was opened or closed meanwhile (or the origin is not
+ *   known); into the box the person now sees, never sent without their press.
+ * - `draft`: another chat is open; into the kept draft of the chat it was spoken in.
+ * - `drop`: another chat is open and the dictation began where no chat existed yet;
+ *   there is no place of its own to keep it.
+ */
+export function dictationLanding(origin: OpenView | null | undefined, here: OpenView): 'send' | 'box' | 'draft' | 'drop' {
+    if (!origin) return 'box';
+    if (origin.chatId !== here.chatId) return origin.chatId ? 'draft' : 'drop';
+    return origin.roomId === here.roomId ? 'send' : 'box';
+}

@@ -680,6 +680,19 @@ turn); the mic button shows the place next to its spinner. An `stt_error` with
 `code: "busy"` means the recognizer stayed busy for 15 s or its queue was full: the
 page shows a short notice instead of the error dialog the other errors open.
 
+**Where the dictated text goes.** `process_audio` and `stt_result` carry no chat or
+room, and a transcript can arrive many seconds after the recording ended (the queue
+wait above). The page therefore records the open view (the chat, and a room shown over
+it) for every dictation it sends; the server answers each one exactly once and in order
+on the same socket, so each `stt_result` or `stt_error` belongs to the oldest recorded
+view. If the view is unchanged, the text is appended to the box and sent on its own
+0.5 s after the last segment, and the timer checks the view once more before it sends.
+If a room was opened or closed meanwhile, the text goes into the box unsent. If another
+chat is open, it goes into the kept draft of the chat it was spoken in (or is dropped
+when it was spoken where no chat existed yet). Leaving the chat or opening or closing a
+room cancels a pending send, and a closed socket forgets the dictations still out
+(`dictationLanding` in `web/components/chat/liveView.ts`).
+
 **TTS Request:**
 ```json
 {

@@ -28,7 +28,7 @@ import { EMPTY_FILE_INFO, type EditorFileInfo } from '@/lib/editorFile';
 import type { SheetDraft } from '@/lib/workbookEdit';
 import { cacheChat, purgeLegacySessionCache } from '@/lib/sessionCache';
 import { connectAccount, markMissingBaselineReload, MISSING_BASELINE_RELOAD_KEY } from '@/lib/socketAccount';
-import { historyMessage, entryActivity, keepCachedOrphan, ComposerDrafts, LiveHistoryHold, planReplay, closesOwnWorkflow } from '@/components/chat/liveView';
+import { historyMessage, entryActivity, keepCachedOrphan, ComposerDrafts, LiveHistoryHold, planReplay, closesOwnWorkflow, dictationLanding, sameView, type OpenView } from '@/components/chat/liveView';
 import { anchoredScrollTop, anchorKey, pickAnchor, resolveAnchor, type ChatAnchor, type ChatAnchorRow } from '@/components/chat/chatAnchor';
 import SettingsModal, { type SettingsModalProps } from '@/components/SettingsModal';
 import { AgentAvatar, SPECIALIST_SKIN, SUBAGENT_ACCENT, type AvatarMode, type SubAgentKind } from '@/components/AgentAvatar';
@@ -4956,6 +4956,36 @@ function VAFDashboardContent() {
     // a locally-scoped Audio mid-playback (which cut the sound off).
     const completionSoundsRef = useRef<Set<HTMLAudioElement>>(new Set());
     const pendingSttSendRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    // The view each dictation was spoken in, oldest first. The server answers every
+    // process_audio exactly once and in order on the same socket (stt_result or
+    // stt_error), so the answer that arrives belongs to the head of this list.
+    const sttViewsRef = useRef<OpenView[]>([]);
+    const openView = (): OpenView => ({
+        chatId: currentSessionIdRef.current ?? null,
+        roomId: roomViewRef.current?.room.roomId ?? null,
+    });
+    const cancelDictationAutoSend = () => {
+        if (pendingSttSendRef.current) clearTimeout(pendingSttSendRef.current);
+        pendingSttSendRef.current = null;
+    };
+    const sendDictationAudio = (audio: string, format?: 'wav') => {
+        setSttWait(null);   // a place shown for the last dictation is not this one's
+        const sock = wsSocketRef.current;
+        if (!sock || sock.readyState !== WebSocket.OPEN) return;
+        sttViewsRef.current.push(openView());
+        sock.send(JSON.stringify({ type: 'process_audio', audio, ...(format ? { format } : {}) }));
+        setIsProcessingAudio(true);
+    };
+    // What waits for an answer on a socket is answered on that socket or never. The
+    // queued first message goes back into an empty box instead of into whichever chat
+    // is created next, and the dictations still out are forgotten.
+    const forgetSocketAnswers = () => {
+        const pending = pendingSendRef.current;
+        pendingSendRef.current = null;
+        pendingSessionRequestRef.current = false;
+        if (pending) setInput(prev => prev || pending.text);
+        sttViewsRef.current = [];
+    };
 
     const scrollRef = useRef<HTMLDivElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
@@ -5418,6 +5448,8 @@ function VAFDashboardContent() {
     };
 
     const handleSessionSwitch = (id: string) => {
+        // A dictation's auto-send belongs to the view it was spoken in.
+        cancelDictationAutoSend();
         // A room is shown in the same place a conversation is, so picking a
         // conversation has to put it away. Without this, clicking a chat while a room
         // is open would load that chat underneath and keep showing the room. The
@@ -8045,26 +8077,37 @@ function VAFDashboardContent() {
                 }
                 else if (data.type === 'stt_result') {
                     setSttWait(null);
-                    // STT transcription result: append to existing input so multiple voice segments accumulate
+                    setIsProcessingAudio(false);
+                    // The transcript can arrive many seconds after the recording, and a room
+                    // can hold other accounts: it is sent on its own only into the view it
+                    // was spoken in (dictationLanding), and the timer checks that view again.
+                    const origin = sttViewsRef.current.shift();
                     const text = (data.text || '').trim();
-                    if (text) {
+                    const landing = text ? dictationLanding(origin, openView()) : 'drop';
+                    if (landing === 'draft' && origin?.chatId) {
+                        const kept = composerDraftsRef.current.take(origin.chatId);
+                        composerDraftsRef.current.save(origin.chatId,
+                            { ...kept, text: kept.text ? kept.text.trimEnd() + ' ' + text : text });
+                    } else if (landing === 'send' || landing === 'box') {
+                        // Append to the box so several voice segments accumulate
                         const prev = inputValueRef.current || '';
                         const newValue = prev ? prev.trimEnd() + ' ' + text : text;
                         setInput(newValue);
-                        setIsProcessingAudio(false);
-
-                        // Reset timer so we only send after user stops speaking (last segment + 0.5s)
-                        if (pendingSttSendRef.current) clearTimeout(pendingSttSendRef.current);
-                        pendingSttSendRef.current = setTimeout(() => {
-                            pendingSttSendRef.current = null;
-                            sendMessageRef.current(undefined, newValue);
-                        }, 500);
-                    } else {
-                        setIsProcessingAudio(false);
+                        // Reset the timer so it sends only after the person stops speaking
+                        // (last segment + 0.5 s)
+                        cancelDictationAutoSend();
+                        if (landing === 'send') {
+                            pendingSttSendRef.current = setTimeout(() => {
+                                pendingSttSendRef.current = null;
+                                if (!sameView(origin, openView())) return;
+                                sendMessageRef.current(undefined, newValue);
+                            }, 500);
+                        }
                     }
                 }
                 else if (data.type === 'stt_error') {
                     setSttWait(null);
+                    sttViewsRef.current.shift();
                     console.error('STT Error:', data.error);
                     if (data.code === 'busy') {
                         // The recognizer was busy for too long: a passing notice, not an error dialog.
@@ -8279,6 +8322,7 @@ function VAFDashboardContent() {
             // A browser start sent on this socket is answered on this socket or never.
             clearBrowserStartWait();
             setSubAgentState(dropPendingBrowserStart);
+            forgetSocketAnswers();
             // So is a preview's place: its grant or busy would go to this dead socket and
             // the notice would stay forever. The replay after the reconnect brings back the
             // places the server still holds.
@@ -8321,6 +8365,7 @@ function VAFDashboardContent() {
             setWs(null);
             clearBrowserStartWait();
             setSubAgentState(dropPendingBrowserStart);
+            forgetSocketAnswers();
         };
     }, [reconnectAttempt, isAuthenticated, authChecking]);
 
@@ -8653,6 +8698,11 @@ function VAFDashboardContent() {
     useEffect(() => {
         inputValueRef.current = input;
     }, [input]);
+
+    // Leaving the chat or opening or closing a room cancels a dictation's pending
+    // auto-send: its text stays in the box of the chat it was spoken in.
+    const openRoomId = roomView?.room.roomId ?? null;
+    useEffect(() => { cancelDictationAutoSend(); }, [currentSessionId, openRoomId]);
 
     // Clear pending STT auto-send on unmount
     useEffect(() => {
@@ -9315,14 +9365,8 @@ function VAFDashboardContent() {
                     reader.readAsDataURL(wavBlob);
                     reader.onloadend = () => {
                         const base64Audio = reader.result as string;
-                        setSttWait(null);   // a place shown for the last dictation is not this one's
-                        // Send to backend
-                        ws?.send(JSON.stringify({
-                            type: 'process_audio',
-                            audio: base64Audio.split(',')[1], // Remove data:audio/wav;base64, prefix
-                            format: 'wav'
-                        }));
-                        setIsProcessingAudio(true);
+                        // Remove the data:audio/wav;base64, prefix
+                        sendDictationAudio(base64Audio.split(',')[1], 'wav');
                     };
                 } catch (conversionError) {
                     console.warn('[STT] WAV conversion failed, sending original format:', conversionError);
@@ -9331,12 +9375,7 @@ function VAFDashboardContent() {
                     reader.readAsDataURL(audioBlob);
                     reader.onloadend = () => {
                         const base64Audio = reader.result as string;
-                        setSttWait(null);
-                        ws?.send(JSON.stringify({
-                            type: 'process_audio',
-                            audio: base64Audio.split(',')[1]
-                        }));
-                        setIsProcessingAudio(true);
+                        sendDictationAudio(base64Audio.split(',')[1]);
                     };
                 }
 

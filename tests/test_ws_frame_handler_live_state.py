@@ -22,6 +22,10 @@ COMPONENT_START = "function VAFDashboardContent() {"
 HANDLER_START = "        const handleFrame = (data: any) => {"
 HANDLER_END = "        socket.onmessage = (event) => {"
 SOCKET_DEPS = "    }, [reconnectAttempt, isAuthenticated, authChecking]);"
+# State names the handler may declare as its own locals. Pinned, not computed: a local that
+# shadows a state name would hide every frozen read of that name from the scan below, so a
+# new one has to be added here on purpose.
+ALLOWED_LOCAL_SHADOWS = {"status"}
 
 _STATE_DECL = re.compile(r"\bconst\s*\[\s*(\w+)\s*,\s*set\w+\s*\]\s*=\s*useState\b")
 # A `/` starts a regex literal (not a division) after one of these, or at the start.
@@ -186,11 +190,14 @@ def test_the_scan_sees_the_handler():
 
 def test_frame_handler_reads_no_render_state():
     """MUTATION: `config.tts_auto_speak` back in the auto-read line, `subAgentState.isOpen`
-    back in a log branch, or `currentSessionId` back in editor_apply_edit - each red."""
+    back in a log branch, `currentSessionId` back in editor_apply_edit, or a
+    `const config = 1;` that would hide a frozen config read - each red."""
     src = _page()
     handler, first_line = _handler(src)
     code = _strip(handler)
-    frozen = _state_names(src) - _local_names(code)
+    states = _state_names(src)
+    assert states & _local_names(code) == ALLOWED_LOCAL_SHADOWS
+    frozen = states - ALLOWED_LOCAL_SHADOWS
     found = []
     for name in sorted(frozen):
         for off in _bare_reads(code, name):
@@ -240,3 +247,65 @@ def test_the_refs_follow_their_state():
 def test_the_socket_effect_deps_are_unchanged():
     """MUTATION: add `config` to the socket effect's deps (a reconnect on every save) - red."""
     assert _page().count(SOCKET_DEPS + "\n") == 1
+
+
+def _branch(handler: str, frame: str) -> str:
+    start = handler.index(f"data.type === '{frame}'")
+    return handler[start:handler.index("else if (data.type ===", start + 1)]
+
+
+def test_dictation_is_sent_only_into_the_view_it_was_spoken_in():
+    """A transcript can arrive seconds after the recording, and a room can hold other
+    accounts. MUTATION: drop the view check inside the timer, take the view from the open
+    one instead of the queue, or let a `box` landing start the timer - each red."""
+    handler, _ = _handler(_page())
+    branch = _branch(handler, "stt_result")
+    assert "const origin = sttViewsRef.current.shift();" in branch
+    assert "dictationLanding(origin, openView())" in branch
+    timer = branch[branch.index("if (landing === 'send') {"):]
+    timer = timer[:timer.index("}, 500);")]
+    assert "pendingSttSendRef.current = setTimeout(" in timer
+    check = timer.index("if (!sameView(origin, openView())) return;")
+    assert check < timer.index("sendMessageRef.current(undefined, newValue);")
+    assert branch.count("setTimeout(") == 1
+    # every answer takes its place in the queue, the error too
+    assert "sttViewsRef.current.shift();" in _branch(handler, "stt_error")
+
+
+def test_every_dictation_records_its_view():
+    """MUTATION: send process_audio without pushing the view, or a second sender - red."""
+    src = _component(_page())
+    assert src.count("type: 'process_audio'") == 1
+    helper = src[src.index("const sendDictationAudio = "):]
+    helper = helper[:helper.index("\n    };\n")]
+    push = helper.index("sttViewsRef.current.push(openView());")
+    assert push < helper.index("sock.send(")
+    assert "sock.readyState !== WebSocket.OPEN) return;" in helper
+
+
+def test_a_view_change_cancels_the_pending_dictation_send():
+    """MUTATION: drop the room or the chat from the cancel effect's deps, or the call in
+    handleSessionSwitch - red."""
+    component = _component(_page())
+    assert "const openRoomId = roomView?.room.roomId ?? null;" in component
+    assert component.count(
+        "useEffect(() => { cancelDictationAutoSend(); }, [currentSessionId, openRoomId]);") == 1
+    switch = component[component.index("const handleSessionSwitch = (id: string) => {"):]
+    assert switch[:300].count("cancelDictationAutoSend();") == 1
+
+
+def test_a_closed_socket_forgets_what_waited_on_it():
+    """The queued first message must not go out into whichever chat is created next.
+    MUTATION: drop the call from onclose or the cleanup, or one reset from the helper - red."""
+    component = _component(_page())
+    helper = component[component.index("const forgetSocketAnswers = () => {"):]
+    helper = helper[:helper.index("\n    };\n")]
+    for reset in ("pendingSendRef.current = null;", "pendingSessionRequestRef.current = false;",
+                  "sttViewsRef.current = [];"):
+        assert reset in helper, reset
+    onclose = component[component.index("socket.onclose = () => {"):]
+    onclose = onclose[:onclose.index("socket.onerror")]
+    assert "forgetSocketAnswers();" in onclose
+    end = component.index(SOCKET_DEPS)
+    cleanup = component[component.rindex("cancelled = true;", 0, end):end]
+    assert "forgetSocketAnswers();" in cleanup

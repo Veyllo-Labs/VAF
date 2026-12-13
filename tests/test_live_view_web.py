@@ -341,6 +341,37 @@ def test_composer_drafts_are_per_chat_and_bounded():
     assert default == 20
 
 
+def test_a_dictation_is_sent_only_into_the_view_it_was_spoken_in():
+    """A transcript arrives late and a room can hold other accounts. MUTATION: compare the
+    chat only (a room opened meanwhile would get the send) - red; MUTATION: an unknown
+    origin sends - red; MUTATION: another chat gets it in its box - red."""
+    out = _run(LIVE, """(() => {
+        const v = (chatId, roomId) => ({chatId, roomId});
+        const L = m.dictationLanding;
+        return {
+            same: L(v('A', null), v('A', null)),
+            sameRoom: L(v('A', 'R'), v('A', 'R')),
+            roomOpened: L(v('A', null), v('A', 'R')),
+            roomClosed: L(v('A', 'R'), v('A', null)),
+            otherRoom: L(v('A', 'R'), v('A', 'S')),
+            otherChat: L(v('A', null), v('B', null)),
+            otherChatInRoom: L(v('A', null), v('B', 'R')),
+            noChatThenChat: L(v(null, null), v('B', null)),
+            noChatStill: L(v(null, null), v(null, null)),
+            unknown: L(undefined, v('A', null)),
+            eq: m.sameView(v('A', 'R'), v('A', 'R')),
+            neRoom: m.sameView(v('A', 'R'), v('A', null)),
+            neNone: m.sameView(undefined, v('A', null)),
+        };
+    })()""")
+    assert out == {
+        "same": "send", "sameRoom": "send", "roomOpened": "box", "roomClosed": "box",
+        "otherRoom": "box", "otherChat": "draft", "otherChatInRoom": "draft",
+        "noChatThenChat": "drop", "noChatStill": "send", "unknown": "box",
+        "eq": True, "neRoom": False, "neNone": False,
+    }
+
+
 def test_composer_swaps_on_every_chat_change():
     src = _page()
     switch = _between(src, "const handleSessionSwitch = (id: string) => {", "const switchAfterDelete")

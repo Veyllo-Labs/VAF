@@ -396,17 +396,20 @@ class _Web:
         return record
 
 
-def _run_loop(monkeypatch, agent, tasks, on_empty, provider):
-    """The real `run_headless_agent`, worker 1, until two idle passes are over."""
+def _run_loop(monkeypatch, agent, tasks, on_empty, provider, web=None):
+    """The real `run_headless_agent`, worker 1, until two idle passes are over. `web` records
+    what the runner calls on the web interface, directly and through the web interface's
+    listener of the event port (the turn's frames and the drain's)."""
     import time as _time
 
     import vaf.core.headless_runner as hr
     import vaf.core.subagent_ipc as ipc_mod
     from vaf.core.platform import Platform as _Platform
-    web, logs, state = _Web(), [], {"idle": 0, "error": False}
+    web, logs, state = web or _Web(), [], {"idle": 0, "error": False}
     monkeypatch.setattr(hr, "Agent", lambda *a, **k: agent)
     monkeypatch.setattr(hr, "TaskQueue", lambda: queue)
     monkeypatch.setattr(hr, "get_web_interface", lambda: web)
+    monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: web)
     monkeypatch.setattr(hr, "_WORKER_THREADS", {})
     monkeypatch.setattr(hr, "append_domain_log_always", lambda domain, msg: logs.append(msg))
     # Never this machine's processes, profiler or chat files.
@@ -740,6 +743,144 @@ def test_an_empty_summary_sends_the_fallback_never_a_status(world, monkeypatch):
     text = sent[0][1]
     assert text.startswith("The sub-agent finished. Result:"), f"Telegram received {text!r}"
     assert "TG7QRESULT the forecast is ready" in text and "..." not in text
+
+
+# ── the drain on the event port (Rule 4.3: the display moved, the delivery did not) ──────
+
+_DRAIN_TYPES = ("subagent_update", "subagent_output", "agent_message_update", "message_complete")
+
+
+def _heard(monkeypatch, *extra):
+    """The web interface's listener and a collector (plus `extra`) as the process's listeners;
+    returns what the collector heard."""
+    import vaf.core.web_interface as web_interface
+    from vaf.core import agent_events
+    heard = []
+    monkeypatch.setattr(agent_events, "_listeners",
+                        (web_interface._deliver_agent_event, heard.append) + extra)
+    return heard
+
+
+def _completes_for(run, session_id):
+    return [(args, kwargs) for name, args, kwargs in run.web.events
+            if name == "emit_message_complete" and kwargs.get("session_id") == session_id]
+
+
+def test_the_drain_events_carry_the_chats_owner(world, monkeypatch):
+    """Bob's result is delivered after the owner's turn while an owner's sub-agent still runs.
+    The result's window line and output block are stamped with Bob's account (the chat the
+    drain loaded), the summary's stream, final text and end with Bob's (the bound turn), the
+    window of the owner's running task with no account (outside a turn the agent's account is
+    the last turn's, Bob's), and none of them with a room. MUTATION: publish the summary with
+    `user_scope_id=None`, or leave a periodic window line's default stamp - red."""
+    heard = _heard(monkeypatch)
+    agent = world.make()
+
+    def _finish_and_run():
+        _finished(BOB_SESSION, "BOB7QRESULT the forecast is ready")
+        _subagent(OWNER_SESSION, description="OWN7QRUNNING draft the letter")
+
+    _run_loop(monkeypatch, agent, [_task(OWNER_SESSION, OWNER, "Wann endet der Vertrag?")],
+              _finish_and_run, _DrainProvider(agent))
+
+    drain = [e for e in heard if e.type in _DRAIN_TYPES and (
+        e.type.startswith("subagent_") or "Erledigt." in str(e.data.get("content")))]
+    bob = [e for e in drain if e.session_id == BOB_SESSION]
+    assert [e.type for e in bob if e.type.startswith("subagent_")] == [
+        "subagent_update", "subagent_output"], [(e.type, e.data) for e in bob]
+    assert {e.type for e in bob} == set(_DRAIN_TYPES)
+    assert {e.user_scope_id for e in bob} == {BOB_SCOPE}, [(e.type, e.user_scope_id) for e in bob]
+    running = [e for e in drain if e.session_id == OWNER_SESSION and e.type == "subagent_update"]
+    assert [e.data["status"] for e in running] == ["Running sub-agent tasks..."]
+    assert [e.user_scope_id for e in running] == [None]
+    assert {e.room_id for e in drain} == {None}
+
+
+def test_a_result_is_delivered_once(world, monkeypatch):
+    """Rule 4.3 across the real loop: a finished result of a Telegram chat yields exactly one
+    stored summary, one `message_complete` for that chat and one Telegram send. MUTATION: save
+    the session inside the stream callback as well - two stored copies."""
+    sent = _telegram_chat(monkeypatch)
+    agent = world.make()
+    _heard(monkeypatch)
+    run = _run_loop(monkeypatch, agent, [],
+                    lambda: _finished(TELEGRAM_SESSION, "TG7QRESULT the forecast is ready"),
+                    _Provider(answer="ONCE7Q morgen Sonne"))
+
+    assert [m for m in _assistant_messages(world, TELEGRAM_SESSION) if "ONCE7Q" in m] == [
+        "ONCE7Q morgen Sonne"]
+    completes = _completes_for(run, TELEGRAM_SESSION)
+    assert len(completes) == 1 and "ONCE7Q" in completes[0][0][0], completes
+    assert sent == [("4242", "ONCE7Q morgen Sonne")]
+
+
+@pytest.mark.parametrize("display", ["no listener", "masking fails"])
+def test_the_drain_stores_and_sends_without_any_listener(world, monkeypatch, display):
+    """Delivery never depends on the display: with no listener on the port at all, or with the
+    masking failing so every listener gets nothing, the summary (and, for an empty one, the
+    fallback) is still stored once and sent to the messenger once. MUTATION: skip the final
+    block's save when the port has no listener - red."""
+    # Imported first: importing the web interface or the app link registers its listener on
+    # whatever list the port holds at that moment, the emptied one included.
+    import vaf.core.app_link.bridge  # noqa: F401
+    import vaf.core.headless_runner  # noqa: F401
+    from vaf.core import agent_events
+    sent = _telegram_chat(monkeypatch)
+    agent = world.make()
+    if display == "no listener":
+        monkeypatch.setattr(agent_events, "_listeners", ())
+    else:
+        monkeypatch.setattr(agent_events, "_hidden", lambda agent, data, session_id: {})
+    run = _run_loop(monkeypatch, agent, [],
+                    lambda: _finished(TELEGRAM_SESSION, "TG7QRESULT the forecast is ready"),
+                    _Provider(answer="QUIET7Q morgen Sonne"))
+
+    assert [m for m in _assistant_messages(world, TELEGRAM_SESSION) if "QUIET7Q" in m] == [
+        "QUIET7Q morgen Sonne"]
+    assert sent == [("4242", "QUIET7Q morgen Sonne")]
+    if display == "no listener":
+        assert agent_events._listeners == () and not agent._event_listeners, (
+            "a listener was registered during the run: the case proves nothing")
+        assert not _completes_for(run, TELEGRAM_SESSION)
+    else:
+        # The turn still closes, with no text.
+        assert [a for a, _ in _completes_for(run, TELEGRAM_SESSION)] == [("",)]
+
+
+class _RaisingWeb(_Web):
+    """A web interface whose every frame call of the drain raises."""
+
+    _FRAMES = ("emit_agent_message", "emit_message_complete", "_push_session_update")
+
+    def __getattr__(self, name):
+        def record(*args, **kwargs):
+            self.events.append((name, args, kwargs))
+            if name in self._FRAMES:
+                raise RuntimeError(f"{name} broke")
+        return record
+
+
+def test_a_raising_listener_leaves_delivery_alone(world, monkeypatch):
+    """A listener that raises on every event, and a web interface that raises on every call,
+    leave the summary streamed, stored and sent: publish never raises, so neither the summary
+    turn's stream callback nor the final block can be aborted by a display. MUTATION: call the
+    web interface directly in the stream callback again - the turn raises, nothing is stored.
+    """
+    def _raises(event):
+        raise RuntimeError("listener broke")
+
+    _heard(monkeypatch, _raises)
+    sent = _telegram_chat(monkeypatch)
+    agent = world.make()
+    run = _run_loop(monkeypatch, agent, [],
+                    lambda: _finished(TELEGRAM_SESSION, "TG7QRESULT the forecast is ready"),
+                    _Provider(answer="LOUD7Q morgen Sonne"), web=_RaisingWeb())
+
+    assert [n for n, _, _ in run.web.events if n == "emit_agent_message"], (
+        "the stream never reached the web interface: the case proves nothing")
+    assert [m for m in _assistant_messages(world, TELEGRAM_SESSION) if "LOUD7Q" in m] == [
+        "LOUD7Q morgen Sonne"]
+    assert sent == [("4242", "LOUD7Q morgen Sonne")]
 
 
 def test_the_drain_reads_no_return_value():

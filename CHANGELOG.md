@@ -38,6 +38,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   chat turn's text, its end, the context figures and the local model's state. VAF's web
   interface and the Veyllo App now receive the chat turn through that listener; what the web
   interface shows is unchanged.
+- In VAF's server an event listener now also hears the Sub-Agent window, each sub-agent
+  result VAF delivers to a chat (`subagent_output`) and the summary VAF writes into the chat
+  when a sub-agent finishes. VAF's web interface receives them through that listener; what
+  it shows is unchanged apart from the hidden password below.
 - VAF's server API (the HTTP routes and the WebSocket messages the web interface uses) is
   now recorded in the repository and checked by the tests. From now on every change to it is
   listed here, so an app that talks to VAF's server can see when it changed
@@ -45,6 +49,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Changed
 
+- A sub-agent's output and its task line in the Sub-Agent window now hide a password you
+  typed in that chat as `[redacted]`, as the chat itself does.
 - While a reply streams to the Veyllo App, a password you typed in the chat shows as
   `[redacted]`. The finished reply that ends the stream still shows it, as every messenger
   reply does.

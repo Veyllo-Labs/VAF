@@ -1235,9 +1235,10 @@ def _is_connect_failure(exc: BaseException) -> bool:
 # lists a screen refetches (`vaf.announce_change`), the bell, the speaker question, the
 # memory snippets, the learning banner, the unread mark and a held draft), the live views
 # of the sub-agents and the browsers (`progress.VAF_LIVE_VIEW_TYPES`), which a sub-agent child
-# relays to the server (`parent_relay.relay`), and the chat turn: its text per round, a
+# relays to the server (`parent_relay.relay`), the output block of a sub-agent result the
+# runner's drain delivered (`subagent_output`), and the chat turn: its text per round, a
 # standalone bubble, the retraction, the turn's end, the context figures and the local
-# model's state. The type and field names are the wire's own
+# model's state, the drain's summary included. The type and field names are the wire's own
 # (vaf/core/agent_events.py), so the mapping adds routing and nothing else. Every frame made
 # here is routed by the event's stamp: a room turn is the producing agent's (`_LISTENER_ROUTE`),
 # never the agent the server registered. Registered once,
@@ -1260,7 +1261,8 @@ _AGENT_EVENT_FRAMES = frozenset({"tool_update", "context_status", "context_check
                                  "inbox_changed", "rooms_changed", "calendar_changed",
                                  "app_room_changed", "notification", "speaker_confirm_pending",
                                  "rag_results", "memory_learning", "session_unread",
-                                 "outbound_held"}) | _LIVE_VIEW_FRAMES | _TURN_FRAMES
+                                 "outbound_held",
+                                 "subagent_output"}) | _LIVE_VIEW_FRAMES | _TURN_FRAMES
 _FILE_FRAMES = ("file_created", "document_ready")
 # One account's frames: to that account's connections only, and nowhere without an account.
 _ACCOUNT_FRAMES = frozenset({"real_context_payload", "cross_chat_hints", "inbox_changed",
@@ -1275,6 +1277,7 @@ _ACCOUNT_FRAMES = frozenset({"real_context_payload", "cross_chat_hints", "inbox_
 # the turn, with no text when the masking withheld it.
 _REQUIRED_FIELD = {"notification": "notification", "speaker_confirm_pending": "confirmId",
                    "rag_results": "sources", "memory_learning": "status",
+                   "subagent_output": "output",
                    "browser_frame_update": "frame", "browser_step_update": "line",
                    "agent_message_update": "content", "agent_message_append": "content",
                    "clear_last_assistant": "round", "stats": "stats", "model_state": "loaded"}
@@ -1413,8 +1416,11 @@ def _deliver_frame(event_type: str, event) -> None:
             # a chat that is not in its list. Narrowing it to the chat's account is open.
             if event.session_id:
                 web.push_update({"type": "session_unread", "sessionId": event.session_id})
-        elif event_type == "memory_learning":
-            # The learning banner belongs to the chat that was compacted.
+        elif event_type in ("memory_learning", "subagent_output"):
+            # The learning banner belongs to the chat that was compacted, and a sub-agent
+            # result's output block to the chat its record names: without a chat neither goes
+            # anywhere. Not a live view: a block is appended, never merged, and no sub-agent
+            # child publishes one, so nothing is relayed.
             if event.session_id:
                 web._push_session_update(event.session_id, {"type": event_type, **data})
         elif event_type == "outbound_held":

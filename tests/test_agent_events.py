@@ -37,6 +37,8 @@ UI_TYPES = ("tool_update", "context_status", "context_checkpoint", "real_context
             "inbox_changed", "rooms_changed", "calendar_changed", "app_room_changed",
             "notification", "speaker_confirm_pending", "rag_results", "memory_learning",
             "session_unread", "outbound_held",
+            # A delivered sub-agent result's output block (VAF's runner).
+            "subagent_output",
             # The live views of the sub-agents and the browsers (progress.VAF_LIVE_VIEW_TYPES).
             "coder_state", "subagent_update", "research_state", "document_state",
             "librarian_state", "learn_state", "browser_state", "browser_frame_update",
@@ -545,14 +547,19 @@ _WEB_CALLS = ("emit_tool_update", "notify_file_created", "notify_document_create
               "emit_librarian_state", "emit_coder_state",
               # The chat turn's display.
               "emit_agent_message", "emit_agent_message_append", "emit_clear_last_assistant",
-              "emit_message_complete", "emit_stats")
+              "emit_message_complete", "emit_stats",
+              # A frame pushed to a chat by hand.
+              "_push_session_update")
 
 # The calls above that stay outside the web modules, per file, shrink-only, with their reason.
 # The terminal's turn (run.py): its turn-end block pushes the session list and its turn text,
 # completion and figures through its own getter, and moves to the port as one piece. The
 # proactive bubbles of an automation result and a thinking run (automation.py,
-# thinking_mode.py) move with their lanes. The headless runner's sub-agent drain (its summary
-# stream, final message and fallback) moves as its own step, beside its delivery rule.
+# thinking_mode.py) move with their lanes. The direct pushes to a chat (`_push_session_update`)
+# of the agent (a workflow card, its quick-reply chips), the workflow builder and executor, the
+# document panel's sidebar and edits, and the learning banner of attached knowledge move with
+# those lanes; the headless runner has none left. Whichever of the two features that shorten
+# this list lands second removes the rows the other one already took out.
 _WEB_CALL_ALLOWED = {
     ("vaf/cli/cmd/run.py", "push_update_to_user"): 1,
     ("vaf/cli/cmd/run.py", "emit_agent_message"): 2,
@@ -560,19 +567,21 @@ _WEB_CALL_ALLOWED = {
     ("vaf/cli/cmd/run.py", "emit_stats"): 3,
     ("vaf/core/automation.py", "emit_agent_message_append"): 1,
     ("vaf/core/thinking_mode.py", "emit_agent_message_append"): 2,
-    ("vaf/core/headless_runner.py", "emit_agent_message"): 4,
-    ("vaf/core/headless_runner.py", "emit_message_complete"): 3,
+    ("vaf/core/agent.py", "_push_session_update"): 2,
+    ("vaf/tools/agent_workflow_builder.py", "_push_session_update"): 6,
+    ("vaf/tools/cloud_storage.py", "_push_session_update"): 1,
+    ("vaf/tools/document_viewer.py", "_push_session_update"): 1,
+    ("vaf/tools/learn_attached_knowledge.py", "_push_session_update"): 1,
+    ("vaf/tools/workflow_executor.py", "_push_session_update"): 1,
 }
 
 # The hand-built `subagent_update` frames that still bypass the port, per file, shrink-only.
 # Each is a status line of a sub-agent's window built where its process has no agent event of
 # its own; they move to the port with the session view commands (the CLI's completion and
-# error lines, the parent's piped-child status, research's progress line) and with the
-# headless runner's move off the web interface (its four worker-window frames).
+# error lines, the parent's piped-child status, research's progress line).
 _FRAME_ALLOWED = {
     ("vaf/cli/cmd/subagent.py", "subagent_update"): 2,
     ("vaf/core/platform.py", "subagent_update"): 3,
-    ("vaf/core/headless_runner.py", "subagent_update"): 4,
     ("vaf/tools/research_agent.py", "subagent_update"): 1,
 }
 
@@ -592,7 +601,8 @@ def test_the_ui_types_are_produced_only_through_the_port():
     "inbox_changed"} to vaf/api/inbox_routes.py, {"type": "coder_state"} to
     vaf/tools/librarian.py, a third subagent_update dict to vaf/cli/cmd/subagent.py, a call
     of emit_session_unread to vaf/core/automation.py, or a call of emit_message_complete to
-    a tool or to the headless runner outside its drain - red."""
+    a tool or to the headless runner, a `_push_session_update` call to the runner, or a
+    {"type": "subagent_output"} dict to a tool - red."""
     offenders, allowed, frames = [], {}, {}
     for path in (_engine_files() + sorted((ROOT / "vaf" / "cli").rglob("*.py"))
                  + sorted((ROOT / "vaf" / "api").rglob("*.py"))):

@@ -25,7 +25,10 @@ Two vocabularies, one delivery:
   ``subagent_update``, ``research_state``, ``document_state``, ``librarian_state``,
   ``learn_state``, ``browser_state``, ``browser_frame_update``, ``browser_step_update``,
   ``browser_interactive_state``; published by ``progress.StatePublisher`` and the two
-  browsers). The sink never receives these: its vocabulary is a documented interface, and a
+  browsers, and ``subagent_update`` also by VAF's runner for the Sub-Agent window of a chat),
+  and ``subagent_output`` (``taskId``, ``agentType``, ``status``, ``output``: a finished
+  sub-agent's output block for its chat, published by VAF's runner when it delivers the
+  result). The sink never receives these: its vocabulary is a documented interface, and a
   full prompt per model call does not belong on a script's stdout.
 * The same ``publish`` carries a chat turn as a UI shows it: ``clear_last_assistant``
   (``round``: the engine takes back the reply of that generation round, None for the newest
@@ -36,9 +39,14 @@ Two vocabularies, one delivery:
   ``answer`` when known), ``agent_message_append`` (``role``, ``content``, and ``kind`` when
   given: a bubble of its own), ``message_complete`` (``content``: the turn is over),
   ``stats`` (``stats``: the context figures) and ``model_state`` (``loaded``, ``persistent``,
-  ``provider``). An application's agent streams its text through ``on_token``; there is no
-  publish primitive for a host on the facade, because every host that shows a turn this way
-  is VAF's own (the runner, and the terminal, automation and thinking lanes that follow it).
+  ``provider``). The runner's sub-agent drain publishes the same ``agent_message_update``
+  (without ``round``) and ``message_complete`` for the summary it writes into a chat, its
+  deterministic fallback, and the notice when the summary failed. An application's agent
+  streams its text through ``on_token``; there is no publish primitive for a host on the
+  facade, because every host that shows a turn this way is VAF's own (the runner, and the
+  terminal, automation and thinking lanes that follow it). Nor is there a call to deliver a
+  finished sub-agent's result: that is VAF's runner's (two hosts deliver results, the runner
+  and the terminal, and they consume them differently).
 
 The vocabulary rule: an event's type and its ``data`` keys ARE the web socket's message type
 and payload fields, minus what the web interface adds for routing (``sessionId``, ``roomId``,
@@ -111,7 +119,7 @@ Rooms: VAF's web interface routes every frame it makes from an event by this sta
 and account, never by which agent the server registered, so with several chat workers one
 worker's room turn does not take another worker's frames. Named boundaries, so
 nobody looks for them here: what VAF's own code still sends to the web interface directly,
-without an event (the runner's log lines, the sub-agent drain, the terminal's turn), still
+without an event (the runner's log lines, the terminal's turn), still
 routes by the agent the server registered; and the sink and the stream-json lane keep the
 sink vocabulary only.
 Stdlib-only at import: ``vaf.core.subagent_ipc`` is imported when an event is stamped, never

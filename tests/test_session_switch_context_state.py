@@ -451,22 +451,27 @@ def test_the_runner_runs_no_turn_on_a_chat_that_did_not_load():
 
 def test_a_sub_agent_result_that_cannot_be_summarized_tells_only_its_own_chat(monkeypatch):
     """After a load that failed closed the agent names no current session, and an emit
-    without one goes to every connection. MUTATION: send the notice to the agent's current
-    session again, or let the notice out without a session - red."""
+    without one goes to every connection. The notice is published on the port and arrives
+    through the web interface's listener. MUTATION: send the notice to the agent's current
+    session again, publish it without `session_id=`, or let the notice out without a
+    session - red."""
     import inspect
 
     import vaf.core.headless_runner as hr
+    import vaf.core.web_interface as web_interface
+    from vaf.core import agent_events
 
     sent = []
 
     class _Web:
-        def emit_agent_message(self, role, content, session_id=None):
+        def emit_agent_message(self, role, content, session_id=None, **kw):
             sent.append(("message", session_id))
 
-        def emit_message_complete(self, content="", session_id=None):
+        def emit_message_complete(self, content="", session_id=None, **kw):
             sent.append(("complete", session_id))
 
-    monkeypatch.setattr(hr, "get_web_interface", lambda: _Web())
+    monkeypatch.setattr(web_interface, "get_web_interface", lambda: _Web())
+    monkeypatch.setattr(agent_events, "_listeners", (web_interface._deliver_agent_event,))
     hr.drain_failure_notice(None, RuntimeError("load failed"))
     assert sent == [], "a notice without a chat went to every connection"
     hr.drain_failure_notice(OTHER_NEW_SESSION, RuntimeError("load failed"))

@@ -2922,7 +2922,7 @@ already serves another turn.
 
 **What arrives.** Everything the event sink carries (`round_start`, `tool_start`,
 `tool_end`, `gate_required`, `gate_decision`, `gate_bypassed`, `llm_start`, `llm_end`,
-with the fields of [OBSERVABILITY.md](OBSERVABILITY.md)), and thirty-three events only a
+with the fields of [OBSERVABILITY.md](OBSERVABILITY.md)), and thirty-four events only a
 UI wants, which the sink never receives:
 
 | type | `data` | when |
@@ -2945,7 +2945,8 @@ UI wants, which the sink never receives:
 | `session_unread` | none | the chat of `session_id` has a new message its person has not seen (an automation result, a thinking question, a held draft) |
 | `outbound_held` | none | a message of the chat of `session_id` waits for the person instead of being sent; `session_id` is None for one held during a room turn or a scheduled run |
 | `coder_state` | the coding agent's own view state (file tree, git, tasks, phases, diffs): opaque, not a stable schema | the coding agent's project changed (a run started, a file written, a task done, the final commit) |
-| `subagent_update` | `file`, `code` for the coding agent's live editor; the same type carries a sub-agent window's status line | the coding agent writes or reads a file, about three times a second at most |
+| `subagent_update` | `file`, `code` for the coding agent's live editor; the same type carries a sub-agent window's status line (`agentName`, `status`, `presence`, `provider`, `model`, `steps`) | the coding agent writes or reads a file, about three times a second at most; and VAF's chat runner shows the Sub-Agent window of the chat of `session_id`: a line per delivered result, then once a second the running tasks with their heartbeat, then completed and idle (those periodic lines name no account) |
+| `subagent_output` | `taskId`, `agentType`, `status` (`completed` \| `failed` \| `timeout`), `output` | VAF's chat runner delivered a finished sub-agent's result to the chat of `session_id`: its output (at most 8000 characters), the error, or a fixed line for a stop or a timeout |
 | `research_state` | the research agent's view state (outline, sections, sources): opaque | the research report grew (a plan, a section, a source) |
 | `document_state` | the document agent's view state (sections, placeholders): opaque | the document grew |
 | `librarian_state` | the librarian's view state (folders, storage, activity): opaque | a librarian task started or ended |
@@ -2955,9 +2956,9 @@ UI wants, which the sink never receives:
 | `browser_step_update` | `line` | a log line of the browser agent's step |
 | `browser_interactive_state` | `status`, `reason`, `saving`, `streamPath`, `viewerConnected` | the hand-driven browser window's lease changed |
 | `clear_last_assistant` | `round`: the generation round taken back, or None for the newest message | the agent takes back what it streamed for a round (a reply of nothing, or nothing but reasoning, which it retries): drop that round's text. Never during a thinking pass or a scheduled automation, and VAF's web interface sends none stamped `background`. Published by any agent; VAF's chat runner also sends one with `round` None when a stop replaces a reply, or when a model loaded for the turn replaces its loading note |
-| `agent_message_update` | `role`, `content`, and `round` and `answer` when known | VAF's chat runner: the text of a turn so far. With `round`, the text of that generation round alone, sent again whole when the round closes and, after the turn, with `answer` (True for a round that answered); without `round`, a message of one piece (a delegation note, a draft's turn end, a stop, a refusal) |
+| `agent_message_update` | `role`, `content`, and `round` and `answer` when known | VAF's chat runner: the text of a turn so far. With `round`, the text of that generation round alone, sent again whole when the round closes and, after the turn, with `answer` (True for a round that answered); without `round`, a message of one piece (a delegation note, a draft's turn end, a stop, a refusal) or the summary of sub-agent results the runner writes into the chat, its fallback and its failure notice |
 | `agent_message_append` | `role`, `content`, and `kind` when given | VAF's chat runner: a message of its own that does not continue a reply, such as the card of a timer that woke the agent (`role` `user`, `kind` `timer`) |
-| `message_complete` | `content` | VAF's chat runner: the turn is over, with its final text (empty for a turn that ended without one, a failed turn or one whose text was withheld) |
+| `message_complete` | `content` | VAF's chat runner: the turn is over, with its final text (empty for a turn that ended without one, a failed turn or one whose text was withheld); also the end of a summary of sub-agent results |
 | `stats` | `stats`: `used`, `total`, `percent`, `api`, and `input_tokens`, `output_tokens` of the last request | VAF's chat runner: the context figures before and after a turn of the chat of `session_id`; with neither chat nor account, the machine's figures when an agent starts and after a configuration change (then without the two token counts) |
 | `model_state` | `loaded`, `persistent`, `provider` | VAF's chat runner loaded the local model for a turn; no chat and no account: the machine's state |
 
@@ -3115,12 +3116,14 @@ serves them; in any other process the signal reaches your listeners and no brows
 `message_complete`, `stats` and `model_state` above are published by the turn host VAF
 runs its chats in (`vaf.core.headless_runner`), not by the agent, so an agent you run
 yourself publishes none of them, and the facade has no call to publish them yourself;
-`clear_last_assistant` is the agent's own and arrives from any agent. The sub-agent
-results VAF's chat runner delivers to a chat, the turns of VAF's terminal and of its
-automations and thinking passes, the document panel's pushes (the sidebar's document list,
-an edit applied in the editor) and the terminal's session list still travel on VAF's own
-web interface (`vaf.core.web_interface`), which is not part of the facade; they move onto
-this stream one kind at a time. `on_token` is the model's text as it is generated, so a
+`clear_last_assistant` is the agent's own and arrives from any agent. Likewise
+`subagent_output`, the Sub-Agent window's status lines and the summary of a finished
+sub-agent come from that runner, which delivers sub-agent results to their chats; the
+facade has no call to deliver a result yourself. The turns of VAF's terminal and of its
+automations and thinking passes, the document panel's pushes (the sidebar's document
+list, an edit applied in the editor) and the terminal's session list still travel on
+VAF's own web interface (`vaf.core.web_interface`), which is not part of the facade; they
+move onto this stream one kind at a time. `on_token` is the model's text as it is generated, so a
 value the model repeats arrives there as written: the masking above is a property of the
 event port, and a value cut across two deltas cannot be hidden without holding text
 back.
@@ -4152,7 +4155,7 @@ Stable public surface (safe to build on):
   `CoreAgent` - the stamped event stream. The promise: the nine fields of `AgentEvent` in
   their order, the delivery order (sink, the agent's listeners, the process's, each in the
   order added), a copy per listener, a raising listener skipped, `TypeError` for what
-  cannot be called synchronously, the sink never receiving the thirty-three UI types, and
+  cannot be called synchronously, the sink never receiving the thirty-four UI types, and
   those types' names and fields as tabled in "Showing what the agent does in your own UI"
   (a live view's `data` is that view's own state and is not promised). The
   sink vocabulary's fields are OBSERVABILITY.md's. When an event is published within a

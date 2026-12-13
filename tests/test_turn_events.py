@@ -12,7 +12,6 @@ and sockets that keep the raw text (the `web` fixture of test_agent_events_web_s
 """
 import ast
 import contextvars
-import hashlib
 import inspect
 import json
 import os
@@ -295,6 +294,141 @@ def test_each_converted_site_sends_the_old_frame(web, monkeypatch, room):
         web.agent_instance = None
 
 
+# The sub-agent drain's sites: the Sub-Agent window line and the output block of a result.
+_WINDOW_KEYS = ("agentName", "status", "presence", "provider", "model", "file", "code", "steps")
+_OUTPUT_KEYS = ("taskId", "agentType", "status", "output")
+_STEPS = [{"id": "t-1", "title": "Coding Agent", "description": "build the page",
+           "status": "completed", "actions": []}]
+
+
+def _window(status, presence, steps):
+    return {"agentName": "Sub-Agent", "status": status, "presence": presence,
+            "provider": "openai", "model": "gpt-x", "file": "", "code": "", "steps": steps}
+
+
+def _output(status, text):
+    return {"taskId": "t-1", "agentType": "coding_agent", "status": status, "output": text}
+
+
+def _drain_cases(m, agent):
+    """(the call the drain used to make, what it does now), one per site of the drain, in the
+    drain's order: the window line of a result, the four output blocks, the summary stream,
+    the final message, the fallback, the three periodic window lines and the failure notice
+    (through the runner's own `drain_failure_notice`)."""
+    from vaf.core.headless_runner import drain_failure_notice
+    from vaf.core.terminal_text import file_link
+    pub = agent_events.publish
+    linked = f"Fertig: {file_link('/home/user/VAF_Projects/report.md')} liegt bereit."
+    cases = [(lambda: m._push_session_update(CHAT_A, {"type": "subagent_update",
+                                                      **_window("Completed", "idle", _STEPS)}),
+              lambda: pub(agent, "subagent_update", _window("Completed", "idle", _STEPS),
+                          session_id=CHAT_A))]
+    for status, text in (("completed", "Die Seite steht.\n... [Output Truncated]\n"),
+                         ("timeout", "Sub-Agent stopped/cancelled by user."),
+                         ("failed", "Traceback: boom"), ("timeout", "Sub-Agent timed out.")):
+        cases.append((
+            lambda s=status, t=text: m._push_session_update(
+                CHAT_A, {"type": "subagent_output", **_output(s, t)}),
+            lambda s=status, t=text: pub(agent, "subagent_output", _output(s, t),
+                                         session_id=CHAT_A)))
+    for text in ("Die Zusam", linked):
+        cases.append((lambda t=text: m.emit_agent_message("assistant", t, session_id=CHAT_A),
+                      lambda t=text: pub(agent, "agent_message_update",
+                                         {"role": "assistant", "content": t},
+                                         session_id=CHAT_A)))
+        cases.append((lambda t=text: m.emit_message_complete(content=t, session_id=CHAT_A),
+                      lambda t=text: pub(agent, "message_complete", {"content": t},
+                                         session_id=CHAT_A)))
+    for window in (_window("Running sub-agent tasks... (heartbeat 3s ago)", "online", _STEPS),
+                   _window("Completed", "idle", _STEPS), _window("Idle", "idle", [])):
+        cases.append((
+            lambda w=window: m._push_session_update(CHAT_A, {"type": "subagent_update", **w}),
+            lambda w=window: pub(agent, "subagent_update", w, session_id=CHAT_A,
+                                 user_scope_id=None)))
+    notice = "Sub-Agent completed - summary could not be generated (RuntimeError)."
+    cases.append((lambda: (m.emit_agent_message("assistant", notice, session_id=CHAT_A),
+                           m.emit_message_complete(content=notice, session_id=CHAT_A)),
+                  lambda: drain_failure_notice(CHAT_A, RuntimeError("boom"))))
+    return cases
+
+
+@pytest.mark.parametrize("room", [False, True])
+def test_each_drain_site_sends_the_old_frame(web, monkeypatch, room):
+    """For every site of the sub-agent drain, the text every socket receives through the port
+    equals what the drain's direct call sent, in the same order: type, fields and their order,
+    `sessionId`, `turnId`, the owner lane of `message_complete`, and, for a chat whose task
+    record names an ordering room (`room_route_for_session`), the per-user lane with `roomId`.
+    MUTATION: build the listener's payload as `{**data, "type": t}`, or send `subagent_output`
+    with `push_update` - red."""
+    monkeypatch.delenv("VAF_IN_SUBAGENT_TERMINAL", raising=False)
+    _add_bob_elsewhere(web)
+    monkeypatch.setattr(web, "_session_owner_scope", lambda sid: ALICE)
+    monkeypatch.setattr(web, "room_route_for_session",
+                        lambda sid: ("room-7", ALICE) if room and sid == CHAT_A else None)
+    agent = _agent(_room_turn=None)
+    for old_call, new_call in _drain_cases(web, agent):
+        for old, new in ((old_call, new_call), (_in_turn(old_call), _in_turn(new_call))):
+            old()
+            before = _take(web)
+            new()
+            after = _take(web)
+            assert any(before.values()), "the old call reached nobody: the case proves nothing"
+            assert after == before, (before, after)
+            if room:
+                assert {json.loads(x).get("roomId") for v in before.values() for x in v} == {
+                    "room-7"}
+
+
+def test_subagent_output_goes_to_its_chat_only(web, monkeypatch):
+    """A result's output block reaches the sockets of its chat and nobody else; without a chat
+    it goes nowhere, and one whose `output` the masking withheld is not sent. It is not a live
+    view: also in a process that counts as a sub-agent child it is pushed to its chat, never
+    relayed. MUTATION: drop the session check in the listener's branch, drop the
+    `_REQUIRED_FIELD` row, or add the type to `VAF_LIVE_VIEW_TYPES` - red."""
+    from vaf.core.progress import VAF_LIVE_VIEW_TYPES
+    _add_bob_elsewhere(web)
+    agent = _agent()
+    block = _output("completed", "Die Seite steht.")
+    agent_events.publish(agent, "subagent_output", dict(block), session_id=CHAT_A)
+    out = _take(web)
+    assert _received(out) == {"a"}, out
+    assert json.loads(out["a"][0]) == {"type": "subagent_output", **block, "sessionId": CHAT_A}
+    agent_events.publish(agent, "subagent_output", dict(block), session_id=None)
+    assert _received(_take(web)) == set(), "an output block without a chat went out"
+    with monkeypatch.context() as patched:
+        patched.setattr(agent_events, "_hidden", lambda agent, data, session_id: {})
+        agent_events.publish(agent, "subagent_output", dict(block), session_id=CHAT_A)
+        assert _received(_take(web)) == set(), "a withheld output block was sent"
+    relayed = []
+    monkeypatch.setattr(web_interface, "in_subagent_process", lambda: True)
+    monkeypatch.setattr(web_interface, "relay", lambda payload, **k: relayed.append(payload))
+    agent_events.publish(agent, "subagent_output", dict(block), session_id=CHAT_A)
+    assert _received(_take(web)) == {"a"} and relayed == []
+    assert "subagent_output" not in VAF_LIVE_VIEW_TYPES
+
+
+def test_sub_agent_output_hides_a_typed_credential(web, monkeypatch):
+    """A password typed in the chat that a sub-agent repeats, in its output block or in its
+    task line in the window, reaches the browser as `[redacted]`, like the chat's own text.
+    MUTATION: hand the listeners the data unmasked in `agent_events.publish` - red."""
+    from vaf.core import forget_secrets as fs
+    monkeypatch.setattr(fs, "_held_by_session", {})
+    value = "Qx7#tiger-Long99"
+    fs.hold_typed(CHAT_A, f"pw: {value}")
+    agent = _agent()
+    steps = [dict(_STEPS[0], description=f"log in with {value}")]
+    agent_events.publish(agent, "subagent_output",
+                         _output("completed", f"Logged in with {value}."), session_id=CHAT_A)
+    agent_events.publish(agent, "subagent_update", _window("Completed", "idle", steps),
+                         session_id=CHAT_A)
+    raw = _take(web)["a"]
+    assert len(raw) == 2, raw
+    assert value not in "".join(raw)
+    output, window = (json.loads(x) for x in raw)
+    assert output["output"] == "Logged in with [redacted]."
+    assert window["steps"][0]["description"] == "log in with [redacted]"
+
+
 def test_the_frames_turn_is_the_events_stamp(web):
     """The web listener builds a turn frame on the publishing thread, inside `publish`
     (`agent_events._deliver`), so the `turnId` the emitter reads from the thread is the turn
@@ -335,18 +469,22 @@ def _runner_publishes():
 
 
 def test_the_runner_publishes_these_shapes():
-    """The shapes the frame test above covers are the ones the runner publishes, and nothing
-    else: a key dropped from a site (the wake card's `kind`) or a new site is red here.
-    The round stream's data is built in `_ChatTurnStream._send` (the one non-literal)."""
+    """The shapes the frame tests cover (above, and the drain's below) are the ones the runner
+    publishes, and nothing else: a key dropped from a site (the wake card's `kind`) or a new
+    site is red here. The round stream's data is built in `_ChatTurnStream._send` (the one
+    non-literal). The drain's fifteen: four window lines, four output blocks, the summary
+    stream, its final message and fallback (two each) and the failure notice (two)."""
     shapes = Counter((t, keys) for t, keys, _ in _runner_publishes())
     assert shapes == Counter({
-        ("agent_message_update", ("role", "content")): 8,
+        ("agent_message_update", ("role", "content")): 12,
         ("agent_message_update", None): 1,
         ("agent_message_append", ("role", "content", "kind")): 1,
-        ("message_complete", ("content",)): 7,
+        ("message_complete", ("content",)): 10,
         ("clear_last_assistant", ("round",)): 2,
         ("stats", ("stats",)): 4,
         ("model_state", ("loaded", "persistent", "provider")): 1,
+        ("subagent_update", _WINDOW_KEYS): 4,
+        ("subagent_output", _OUTPUT_KEYS): 4,
     })
 
 
@@ -357,7 +495,7 @@ def test_every_runner_publish_names_its_chat():
     MUTATION: remove `session_id=` from one publish, or `user_scope_id=None` from a chatless
     one - red."""
     sites = _runner_publishes()
-    assert len(sites) == 24
+    assert len(sites) == 39
     chatless = []
     for event_type, _keys, call in sites:
         kwargs = {k.arg: k.value for k in call.keywords}
@@ -485,27 +623,58 @@ def test_stats_frames_unchanged():
 
 # ── Rule 4.3 and delivery ───────────────────────────────────────────────────────
 
-# The sub-agent drain of the runner, from its first comment to the end of the sub-agent
-# window update, and `drain_failure_notice`, as they stood before the turn moved to the port.
-# The drain moves as its own step, beside its delivery rule; until then not a byte of it moves.
-_DRAIN_SHA256 = "b422966fd987fa3e32153b4474ee67dcb030fd830273d39e9ef405da35c59d37"
-_DRAIN_NOTICE_SHA256 = "d6ac0c801de1b35d3de1c6a846ef3a184e09655938e37f2683731af72b99d94a"
-
-
 def _drain_block() -> str:
+    """The sub-agent drain of the runner, from its first comment to the end of the sub-agent
+    window update."""
     text = RUNNER.read_bytes().decode("utf-8").replace("\r\n", "\n")
     start = text.index("# Background maintenance runs only on primary worker")
     end_marker = 'print(f"[Headless] Sub-agent UI update error: {e}")'
     return text[start:text.index(end_marker, start) + len(end_marker)]
 
 
-def test_the_drain_block_is_unchanged():
-    """MUTATION: edit any line of the drain block, or of drain_failure_notice - red."""
+def _calls_named(tree) -> Counter:
+    counts = Counter()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            counts[func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)] += 1
+    return counts
+
+
+def test_the_drain_calls_no_web_interface():
+    """What the drain shows is published on the port: neither the drain block nor
+    `drain_failure_notice` reaches the web interface, and the runner as a whole calls none of
+    the three methods the drain used. MUTATION: restore one
+    `get_web_interface()._push_session_update(...)` in the periodic window - red."""
     from vaf.core.headless_runner import drain_failure_notice
-    assert hashlib.sha256(_drain_block().encode("utf-8")).hexdigest() == _DRAIN_SHA256
     notice = inspect.getsource(drain_failure_notice).replace("\r\n", "\n")
-    assert hashlib.sha256(notice.encode("utf-8")).hexdigest() == _DRAIN_NOTICE_SHA256
-    assert "agent_events" not in _drain_block()
+    for name, text in (("drain", _drain_block()), ("notice", notice)):
+        assert "get_web_interface" not in text, name
+        assert "_push_session_update" not in text, name
+    counts = _calls_named(ast.parse(RUNNER.read_text(encoding="utf-8")))
+    assert {n: counts[n] for n in ("_push_session_update", "emit_agent_message",
+                                   "emit_message_complete")} == {
+        "_push_session_update": 0, "emit_agent_message": 0, "emit_message_complete": 0}
+
+
+def _window_publishes():
+    """The `subagent_update` publishes of the periodic Sub-Agent window (after its comment)."""
+    text = RUNNER.read_text(encoding="utf-8")
+    offset = text[:text.index("# Periodically update the Sub-Agent window state")].count("\n") + 1
+    return [call for event_type, _keys, call in _runner_publishes()
+            if event_type == "subagent_update" and call.lineno > offset]
+
+
+def test_the_idle_window_claims_no_account():
+    """Outside any turn the agent's account is whatever the last turn left, so the three
+    periodic window publishes stamp none. MUTATION: drop `user_scope_id=None` from one of
+    them - red."""
+    calls = _window_publishes()
+    assert len(calls) == 3
+    for call in calls:
+        kwargs = {k.arg: k.value for k in call.keywords}
+        scope = kwargs.get("user_scope_id")
+        assert isinstance(scope, ast.Constant) and scope.value is None, call.lineno
 
 
 def test_delivery_calls_stay_where_they_were():
@@ -699,7 +868,6 @@ def test_importing_the_module_registers_its_listener(module, name):
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                          env=dict(os.environ), timeout=120, cwd=str(ROOT))
     assert out.returncode == 0, out.stderr[-2000:]
-
 
 
 def _app_task(row, scope=None):

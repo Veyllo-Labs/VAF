@@ -152,8 +152,9 @@ _DOC = {"filePath": "/home/user/VAF_Projects/ab12cd34/web-chat-a/report.md",
         "title": "report.md", "openMode": "editor"}
 
 
-def test_the_sink_maps_exactly_thirty_three_types(monkeypatch):
-    """The seventeen UI and signal types, the ten live views and the six of the chat turn.
+def test_the_sink_maps_exactly_thirty_four_types(monkeypatch):
+    """The seventeen UI and signal types, a delivered sub-agent result's output block, the ten
+    live views and the six of the chat turn.
     MUTATION: map any other type, or send context_status with its keys reordered - red."""
     from vaf.core.progress import VAF_LIVE_VIEW_TYPES
     turn = {"agent_message_update", "agent_message_append", "clear_last_assistant",
@@ -163,8 +164,8 @@ def test_the_sink_maps_exactly_thirty_three_types(monkeypatch):
         "cross_chat_hints", "file_created", "document_ready",
         "inbox_changed", "rooms_changed", "calendar_changed", "app_room_changed",
         "notification", "speaker_confirm_pending", "rag_results", "memory_learning",
-        "session_unread", "outbound_held"}) | VAF_LIVE_VIEW_TYPES | turn
-    assert len(web_interface._AGENT_EVENT_FRAMES) == 33
+        "session_unread", "outbound_held", "subagent_output"}) | VAF_LIVE_VIEW_TYPES | turn
+    assert len(web_interface._AGENT_EVENT_FRAMES) == 34
     assert web_interface._ACCOUNT_FRAMES == frozenset({
         "real_context_payload", "cross_chat_hints", "inbox_changed", "rooms_changed",
         "calendar_changed", "app_room_changed", "notification", "speaker_confirm_pending",

@@ -88,6 +88,13 @@ active **push**, modelled on the harness `<task-notification>`:
   (`_drain_turn_binding`, `vaf/core/turn_binding.py`); it used to run with the role and the
   source the last queued turn left on the shared agent. Each result's own side effects (its
   window update and its `subagent_output`) go to the chat its record names (`_result_chat`).
+  Everything the drain shows is an event on the port (`agent_events.publish`, the chat named
+  explicitly): the window's status lines (`subagent_update`), the output block
+  (`subagent_output`), the summary stream, the final message, the deterministic fallback and
+  the failure notice (`agent_message_update`, `message_complete`). VAF's web listener turns
+  each into the frame the drain used to send itself; an embedder's listener hears the same.
+  The stored copy of the summary and the messenger send stay direct calls of the drain, so
+  delivery never waits on a listener and a listener that raises cannot stop it.
   The result's own processing (`_process_subagent_result`) runs after the chat's load and
   before the bind, which leaves only the role stale, and nothing in it reads the role.
   One drain pass takes the results of ONE chat and writes one summary turn for them; results
@@ -355,7 +362,9 @@ once" below), the workflow router is suppressed pre-LLM, and the web UI keeps ty
 sending unlocked (no banner - the SubAgent window already shows the work). A Stop press while a reply streams stops ONLY the
 generation - killing the sub-agent requires pressing Stop again when nothing is streaming
 (explicit `scope: "all"`). Completed results are delivered exclusively by the headless
-runner's drain (full side effects: SubAgent window, `subagent_output`, messenger summaries) -
+runner's drain (full side effects: SubAgent window, `subagent_output`, messenger summaries; the
+window, the output block and the summary's display are events on the port, the stored copy
+and the messenger send are the drain's own calls) -
 a user chat turn no longer consumes them mid-reply. The drain's summary turn runs as the chat's
 owner with that chat's source; a result that names no chat stays pending (Result push above). Drain messenger summaries pass the SAME
 outbound sanitizer chain as normal headless replies (`_prepare_channel_outbound`: VAF's own file link shown as its path (`own_links_as_labels`),

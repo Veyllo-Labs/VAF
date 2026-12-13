@@ -431,15 +431,18 @@ def answer_failed_load(task, error, contact=None) -> None:
 
 def drain_failure_notice(session_id, error) -> None:
     """Tell the chat whose sub-agent result could not be summarized, so its browser is not
-    left waiting. Only that chat: an emit without a session goes to every connection
-    (`web_interface._push_session_update`), and after a load that failed closed the agent
-    names no current session any more. No chat known, nobody is told. Never raises."""
+    left waiting: the notice and the turn's end, published for that chat on the port. Only
+    that chat: after a load that failed closed the agent names no current session any more.
+    No chat known, nobody is told. An event of no agent, like `answer_failed_load`: the pass
+    raised and the agent's state is unknown. Never raises."""
     if not session_id:
         return
     try:
         msg = f"Sub-Agent completed - summary could not be generated ({type(error).__name__})."
-        get_web_interface().emit_agent_message("assistant", msg, session_id=session_id)
-        get_web_interface().emit_message_complete(content=msg, session_id=session_id)
+        agent_events.publish(None, "agent_message_update", {"role": "assistant", "content": msg},
+                             session_id=session_id)
+        agent_events.publish(None, "message_complete", {"content": msg},
+                             session_id=session_id)
     except Exception:
         pass
 
@@ -4124,8 +4127,15 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                     _drain_session = None   # the chat whose result is being processed
                     try:
                         # Drain EVERY session's results here (not just the runner's stale
-                        # "current" one) — each is routed by its own session_id below via
+                        # "current" one), each routed by its own session_id below via
                         # load_session_context, so a push for any session reacts at once.
+                        # What the drain shows (the window, the output block, the summary)
+                        # is published on the port; what it delivers (the stored copy, the
+                        # messenger send) it does itself. Named boundary: the facade has no
+                        # call to deliver a finished sub-agent's result. Two hosts deliver
+                        # them (this drain, every chat's results one chat per pass; the
+                        # terminal's `_check_subagent_results`, its own session's as Rich
+                        # panels) and they consume differently; no embedder has asked.
                         pending_results = agent._check_subagent_results(all_sessions=True)
                         # A result that names no chat is delivered into none: it stays pending,
                         # logged once (_split_results_by_chat).
@@ -4221,8 +4231,9 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                                     subagent_last_steps[sid] = steps
                                     open_subagent_sessions.add(sid)
                                     subagent_last_activity[sid] = now
-                                    get_web_interface()._push_session_update(sid, {
-                                        "type": "subagent_update",
+                                    # The window's line for this result, an event of the agent
+                                    # that holds the result's chat (loaded above), for that chat.
+                                    agent_events.publish(agent, "subagent_update", {
                                         "agentName": "Sub-Agent",
                                         "status": status_label,
                                         "presence": presence,
@@ -4231,7 +4242,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                                         "file": "",
                                         "code": "",
                                         "steps": steps
-                                    })
+                                    }, session_id=sid)
 
                                 if result_task.status == "completed":
                                     try:
@@ -4241,13 +4252,12 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                                             if len(output_text) > max_len:
                                                 output_text = output_text[:max_len] + "\n... [Output Truncated]\n"
                                             if session_id:
-                                                get_web_interface()._push_session_update(session_id, {
-                                                "type": "subagent_output",
-                                                "taskId": result_task.task_id,
-                                                "agentType": result_task.agent_type,
-                                                "status": "completed",
-                                                "output": output_text
-                                                })
+                                                agent_events.publish(agent, "subagent_output", {
+                                                    "taskId": result_task.task_id,
+                                                    "agentType": result_task.agent_type,
+                                                    "status": "completed",
+                                                    "output": output_text
+                                                }, session_id=session_id)
                                     except Exception:
                                         pass
                                     found_results_text.append(
@@ -4257,13 +4267,12 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                                     try:
                                         if session_id:
                                             cancelled_sessions.add(session_id)
-                                            get_web_interface()._push_session_update(session_id, {
-                                                "type": "subagent_output",
+                                            agent_events.publish(agent, "subagent_output", {
                                                 "taskId": result_task.task_id,
                                                 "agentType": result_task.agent_type,
                                                 "status": "timeout",
                                                 "output": "Sub-Agent stopped/cancelled by user."
-                                            })
+                                            }, session_id=session_id)
                                     except Exception:
                                         pass
                                 elif result_task.status == "failed":
@@ -4271,13 +4280,12 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                                         error_text = str(result_task.error or "")
                                         if error_text:
                                             if session_id:
-                                                get_web_interface()._push_session_update(session_id, {
-                                                    "type": "subagent_output",
+                                                agent_events.publish(agent, "subagent_output", {
                                                     "taskId": result_task.task_id,
                                                     "agentType": result_task.agent_type,
                                                     "status": "failed",
                                                     "output": error_text
-                                                })
+                                                }, session_id=session_id)
                                     except Exception:
                                         pass
                                     found_results_text.append(
@@ -4286,13 +4294,12 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                                 elif result_task.status == "timeout":
                                     try:
                                         if session_id:
-                                            get_web_interface()._push_session_update(session_id, {
-                                                "type": "subagent_output",
+                                            agent_events.publish(agent, "subagent_output", {
                                                 "taskId": result_task.task_id,
                                                 "agentType": result_task.agent_type,
                                                 "status": "timeout",
                                                 "output": "Sub-Agent timed out."
-                                            })
+                                            }, session_id=session_id)
                                     except Exception:
                                         pass
                                     found_results_text.append(
@@ -4428,16 +4435,17 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                                 response_parts = []
 
                                 # Everything the turn shows goes to the chat it was bound to,
-                                # never to whatever chat the agent holds when the text arrives.
+                                # never to whatever chat the agent holds when the text arrives:
+                                # published on the port for that chat (publish never raises,
+                                # so a listener cannot abort the turn).
                                 def webui_stream_callback(text):
                                     response_parts.append(text)
                                     full_text = "".join(response_parts)
                                     if full_text.strip():
-                                        get_web_interface().emit_agent_message(
-                                            "assistant",
-                                            full_text,
-                                            session_id=_drain_sid
-                                        )
+                                        agent_events.publish(agent, "agent_message_update", {
+                                            "role": "assistant",
+                                            "content": full_text,
+                                        }, session_id=_drain_sid)
 
                                 # A reply a guard takes back (_retract_streamed_reply) leaves the
                                 # buffer, so it reaches neither the stored copy nor the messenger;
@@ -4471,9 +4479,11 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                                 # runs a turn on the agent, like the chat lane.
                                 _drain_status = agent.last_turn
 
-                                # POST-CHAT: Emit final message + save session
-                                # (mirrors main chat path – ensures browser sees the response even
-                                # if WebSocket dropped during streaming, and persists it for reload)
+                                # POST-CHAT: publish the final message, then save the session
+                                # (mirrors main chat path: a UI that missed part of the stream
+                                # gets the whole text, and the stored copy serves a reload). The
+                                # publish is display only; the save and the messenger send below
+                                # are the delivery and never depend on a listener.
                                 _result_sid = _drain_sid
                                 # The stored copy is the cleaned stream, marked so no later
                                 # context reads a failure back (session.model_text).
@@ -4481,21 +4491,19 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                                     response_parts, turn=_drain_status)
 
                                 if _clean_result:
-                                    # 1. Final emit – guarantees browser has complete message
+                                    # 1. The whole text, for a UI that missed part of the stream
                                     try:
-                                        get_web_interface().emit_agent_message(
-                                            "assistant",
-                                            _clean_result,
-                                            session_id=_result_sid
-                                        )
+                                        agent_events.publish(agent, "agent_message_update", {
+                                            "role": "assistant",
+                                            "content": _clean_result,
+                                        }, session_id=_result_sid)
                                     except Exception:
                                         pass
-                                    # 2. message_complete – closes streaming bubble, triggers TTS
+                                    # 2. message_complete: closes the streaming bubble, triggers TTS
                                     try:
-                                        get_web_interface().emit_message_complete(
-                                            content=_clean_result,
-                                            session_id=_result_sid
-                                        )
+                                        agent_events.publish(agent, "message_complete", {
+                                            "content": _clean_result,
+                                        }, session_id=_result_sid)
                                     except Exception:
                                         pass
                                     # 3. Save to session so browser reload / reconnect shows the response
@@ -4518,8 +4526,13 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                                     # message built from the raw result instead.
                                     _fb_msg = _drain_fallback_message(combined_results, user_lang)
                                     try:
-                                        get_web_interface().emit_agent_message("assistant", _fb_msg, session_id=_result_sid)
-                                        get_web_interface().emit_message_complete(content=_fb_msg, session_id=_result_sid)
+                                        agent_events.publish(agent, "agent_message_update", {
+                                            "role": "assistant",
+                                            "content": _fb_msg,
+                                        }, session_id=_result_sid)
+                                        agent_events.publish(agent, "message_complete", {
+                                            "content": _fb_msg,
+                                        }, session_id=_result_sid)
                                     except Exception:
                                         pass
                                     try:
@@ -4568,7 +4581,10 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                             except Exception:
                                 pass
 
-                # Periodically update Sub-Agent window state for WebUI
+                # Periodically update the Sub-Agent window state of each chat with a running
+                # sub-agent, published on the port for that chat. Outside any turn the agent's
+                # account is whatever the last turn left (possibly another chat's), so these
+                # events claim no account (user_scope_id=None).
                 if now - last_subagent_ui_update >= 1.0:
                     last_subagent_ui_update = now
                     try:
@@ -4620,8 +4636,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                                 hb_status = ""
                                 if heartbeat_ages:
                                     hb_status = f" (heartbeat {min(heartbeat_ages)}s ago)"
-                                get_web_interface()._push_session_update(sid, {
-                                    "type": "subagent_update",
+                                agent_events.publish(agent, "subagent_update", {
                                     "agentName": "Sub-Agent",
                                     "status": f"Running sub-agent tasks...{hb_status}",
                                     "presence": "online",
@@ -4630,7 +4645,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                                     "file": "",
                                     "code": "",
                                     "steps": steps
-                                })
+                                }, session_id=sid, user_scope_id=None)
                         else:
                             # Keep window visible briefly after completion to avoid flicker
                             now_ts = time.time()
@@ -4638,8 +4653,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                                 last_seen = subagent_last_activity.get(sid, 0.0)
                                 provider, model = _get_subagent_model_info()
                                 if now_ts - last_seen <= 15.0:
-                                    get_web_interface()._push_session_update(sid, {
-                                        "type": "subagent_update",
+                                    agent_events.publish(agent, "subagent_update", {
                                         "agentName": "Sub-Agent",
                                         "status": "Completed",
                                         "presence": "idle",
@@ -4648,10 +4662,9 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                                         "file": "",
                                         "code": "",
                                         "steps": subagent_last_steps.get(sid, [])
-                                    })
+                                    }, session_id=sid, user_scope_id=None)
                                 else:
-                                    get_web_interface()._push_session_update(sid, {
-                                        "type": "subagent_update",
+                                    agent_events.publish(agent, "subagent_update", {
                                         "agentName": "Sub-Agent",
                                         "status": "Idle",
                                         "presence": "idle",
@@ -4660,7 +4673,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                                         "file": "",
                                         "code": "",
                                         "steps": []
-                                    })
+                                    }, session_id=sid, user_scope_id=None)
                                     open_subagent_sessions.discard(sid)
                                     subagent_last_activity.pop(sid, None)
                                     subagent_last_steps.pop(sid, None)

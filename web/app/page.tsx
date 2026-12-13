@@ -3464,6 +3464,9 @@ function VAFDashboardContent() {
     // lands in whichever the browser happened to pick.
     const [editingWhere, setEditingWhere] = useState<'sidebar' | 'header'>('sidebar');
     const [config, setConfig] = useState<any>({});
+    // The socket frame handler is built once per connect and must read the latest config.
+    const configRef = useRef<any>({});
+    useEffect(() => { configRef.current = config; }, [config]);
     const [availableModels, setAvailableModels] = useState<string[]>([]);
     const [downloadModelStatus, setDownloadModelStatus] = useState<{
         status: 'idle' | 'downloading' | 'done' | 'error';
@@ -4834,6 +4837,9 @@ function VAFDashboardContent() {
     // Refs for WebSocket access
     const loadingMessageIdRef = useRef<number | null>(null);
     useEffect(() => { loadingMessageIdRef.current = loadingMessageId; }, [loadingMessageId]);
+    // The socket frame handler is built once per connect and must see the live playing state.
+    const playingMessageIdRef = useRef<number | null>(null);
+    useEffect(() => { playingMessageIdRef.current = playingMessageId; }, [playingMessageId]);
 
     const handleSpeak = (index: number, text: string) => {
         if (playingMessageId === index) {
@@ -5809,7 +5815,7 @@ function VAFDashboardContent() {
                         if (!subAgentStateRef.current.isOpen && !subAgentCustomViewRef.current) {
                             openSubAgentWindow(false);
                         }
-                    } else if (subAgentState.isOpen && (src === 'System' || src === 'Info') && rawMsg) {
+                    } else if (subAgentStateRef.current.isOpen && (src === 'System' || src === 'Info') && rawMsg) {
                         // Suppress repetitive generic runner lines; detailed progress comes via subagent_update.
                         if (/^running:\s*research agent\b/i.test(rawMsg.trim())) return;
                         const timeStamp = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
@@ -5927,7 +5933,7 @@ function VAFDashboardContent() {
                             }
                         }
                     }
-                    if (subAgentState.isOpen) {
+                    if (subAgentStateRef.current.isOpen) {
                         const timeStamp = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
                         const statusLabel = subType === 'start' ? 'Start' : subType === 'end' ? 'End' : 'Error';
                         const payload = eventData ? ` - ${eventData}` : '';
@@ -6400,7 +6406,7 @@ function VAFDashboardContent() {
                 else if (data.type === 'tts_state') {
                     if (data.status === 'loading') {
                         // Only show TTS loading when TTS is enabled (server may send loading from other code paths)
-                        if (config.speech_tts_enabled) {
+                        if (configRef.current.speech_tts_enabled) {
                             let targetIndex = -1;
                             if (loadingMessageIdRef.current !== null) {
                                 targetIndex = loadingMessageIdRef.current;
@@ -6538,10 +6544,10 @@ function VAFDashboardContent() {
                         // ignore if Audio or play fails
                     }
                     // Auto-TTS: Speak the response if enabled (active session only, same reason)
-                    if (completeIsActiveSession && !data.replay && config.tts_auto_speak && config.speech_tts_enabled && data.content) {
+                    if (completeIsActiveSession && !data.replay && configRef.current.tts_auto_speak && configRef.current.speech_tts_enabled && data.content) {
                         // Don't auto-speak if already playing/loading
-                        if (playingMessageId === null && loadingMessageId === null) {
-                            ws?.send(JSON.stringify({
+                        if (playingMessageIdRef.current === null && loadingMessageIdRef.current === null) {
+                            wsSocketRef.current?.send(JSON.stringify({
                                 type: 'speak',
                                 text: data.content
                             }));
@@ -6611,10 +6617,13 @@ function VAFDashboardContent() {
 
                     // Auto-select latest if none selected (initial load)
                     // or if the current session no longer exists in the list.
-                    // NOTE: send via wsSocketRef — the `ws` STATE captured by this
-                    // onmessage closure is still null on the first connect, which
-                    // silently dropped the initial load_session (chat stayed empty
-                    // until the user switched away and back).
+                    // NOTE: this handler is built once per connect, so every value
+                    // it captured from the render is frozen there: `ws` is null and
+                    // `config` is {} on the first connect. The whole handler reads
+                    // state through refs (currentSessionIdRef, configRef, ...) and
+                    // sends through wsSocketRef; a send via the `ws` state silently
+                    // dropped the initial load_session here (chat stayed empty until
+                    // the user switched away and back).
                     if (chats.length > 0) {
                         const sessionIds = new Set(chats.map((s: Session) => s.id));
                         if (!activeSessionId || !sessionIds.has(activeSessionId)) {
@@ -6846,7 +6855,7 @@ function VAFDashboardContent() {
                     }
                 }
                 else if (data.type === 'editor_apply_edit') {
-                    const sid = data.sessionId || currentSessionId;
+                    const sid = data.sessionId || activeSessionId;
                     const start = typeof data.start === 'number' ? data.start : undefined;
                     const end = typeof data.end === 'number' ? data.end : undefined;
                     const selectionIndex = typeof data.selectionIndex === 'number' ? data.selectionIndex : 0;
@@ -7457,7 +7466,7 @@ function VAFDashboardContent() {
                             const pending = pendingSendRef.current;
                             pendingSendRef.current = null;
                             pendingSessionRequestRef.current = false;
-                            ws?.send(JSON.stringify({
+                            wsSocketRef.current?.send(JSON.stringify({
                                 type: 'chat',
                                 content: pending.text,
                                 sessionId: data.sessionId
@@ -7677,7 +7686,7 @@ function VAFDashboardContent() {
                         const pending = pendingSendRef.current;
                         pendingSendRef.current = null;
                         pendingSessionRequestRef.current = false;
-                        ws?.send(JSON.stringify({
+                        wsSocketRef.current?.send(JSON.stringify({
                             type: 'chat',
                             content: pending.text,
                             sessionId: data.sessionId
@@ -7729,7 +7738,7 @@ function VAFDashboardContent() {
                 else if (data.type === 'config_saved') {
                     // Refetched either way: after a refused save this puts the stored
                     // settings back in place of the change the page already shows.
-                    ws?.send(JSON.stringify({ type: 'get_config' }));
+                    wsSocketRef.current?.send(JSON.stringify({ type: 'get_config' }));
                     if (data.status === 'error') {
                         console.error('Settings not saved:', data.error);
                         alert(tMain('settingsSaveFailed'));
@@ -7835,12 +7844,12 @@ function VAFDashboardContent() {
                     if (Array.isArray(data.servers)) {
                         setMcpServers(data.servers);
                     } else {
-                        ws?.send(JSON.stringify({ type: 'get_mcp_servers' }));
+                        wsSocketRef.current?.send(JSON.stringify({ type: 'get_mcp_servers' }));
                     }
                     // A freshly-added server may still be downloading (npx) on first run, so its first
                     // status is "offline". Refresh again shortly so it turns green without a manual click.
                     if (data.type === 'mcp_server_saved') {
-                        setTimeout(() => { try { ws?.send(JSON.stringify({ type: 'get_mcp_servers' })); } catch { /* ws closed */ } }, 8000);
+                        setTimeout(() => { try { wsSocketRef.current?.send(JSON.stringify({ type: 'get_mcp_servers' })); } catch { /* ws closed */ } }, 8000);
                     }
                 }
                 else if (data.type === 'mcp_server_error') {
@@ -7929,11 +7938,11 @@ function VAFDashboardContent() {
                     const resolve = pendingUpdateAutomationResolveRef.current;
                     pendingUpdateAutomationResolveRef.current = null;
                     resolve?.({ ok: data.ok === true, error: data.error });
-                    if (data.ok === true) ws?.send(JSON.stringify({ type: 'get_automations' }));
+                    if (data.ok === true) wsSocketRef.current?.send(JSON.stringify({ type: 'get_automations' }));
                 }
                 else if (data.type === 'delete_automation_result') {
                     if (data.ok === true) {
-                        ws?.send(JSON.stringify({ type: 'get_automations' }));
+                        wsSocketRef.current?.send(JSON.stringify({ type: 'get_automations' }));
                     } else {
                         setDeletingAutomationId(null);
                     }
@@ -7954,31 +7963,31 @@ function VAFDashboardContent() {
                     if (data.note && typeof data.note === 'object' && data.note.id) {
                         setAutomationNotes(prev => [...prev, data.note]);
                     } else {
-                        ws?.send(JSON.stringify({ type: 'get_automation_notes' }));
+                        wsSocketRef.current?.send(JSON.stringify({ type: 'get_automation_notes' }));
                     }
                 }
                 else if (data.type === 'create_automation_todo_result' && data.ok === true) {
                     if (data.todo && typeof data.todo === 'object' && data.todo.id) {
                         setAutomationTodos(prev => [...prev, data.todo]);
                     } else {
-                        ws?.send(JSON.stringify({ type: 'get_automation_todos' }));
+                        wsSocketRef.current?.send(JSON.stringify({ type: 'get_automation_todos' }));
                     }
                 }
                 else if (data.type === 'update_automation_todo_result' && data.ok === true) {
-                    ws?.send(JSON.stringify({ type: 'get_automation_todos' }));
+                    wsSocketRef.current?.send(JSON.stringify({ type: 'get_automation_todos' }));
                 }
                 else if (data.type === 'delete_automation_note_result' && data.ok === true) {
                     if (data.id) {
                         setAutomationNotes(prev => prev.filter(n => n.id !== data.id));
                     } else {
-                        ws?.send(JSON.stringify({ type: 'get_automation_notes' }));
+                        wsSocketRef.current?.send(JSON.stringify({ type: 'get_automation_notes' }));
                     }
                 }
                 else if (data.type === 'delete_automation_todo_result' && data.ok === true) {
                     if (data.id) {
                         setAutomationTodos(prev => prev.filter(t => t.id !== data.id));
                     } else {
-                        ws?.send(JSON.stringify({ type: 'get_automation_todos' }));
+                        wsSocketRef.current?.send(JSON.stringify({ type: 'get_automation_todos' }));
                     }
                 }
                 else if (data.type === 'model_state') {
@@ -8048,7 +8057,7 @@ function VAFDashboardContent() {
                         if (pendingSttSendRef.current) clearTimeout(pendingSttSendRef.current);
                         pendingSttSendRef.current = setTimeout(() => {
                             pendingSttSendRef.current = null;
-                            sendMessage(undefined, newValue);
+                            sendMessageRef.current(undefined, newValue);
                         }, 500);
                     } else {
                         setIsProcessingAudio(false);
@@ -8951,6 +8960,10 @@ function VAFDashboardContent() {
         setInput('');
         setSuggestion('');
     };
+    // The socket frame handler is built once per connect; dictation auto-send must
+    // call this render's sendMessage, which sees the live socket, images and room.
+    const sendMessageRef = useRef(sendMessage);
+    useEffect(() => { sendMessageRef.current = sendMessage; }, [sendMessage]);
 
     const fileToBase64 = (file: File): Promise<string> => {
         return new Promise((resolve, reject) => {

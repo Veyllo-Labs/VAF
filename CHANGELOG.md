@@ -60,6 +60,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- Replies are read aloud again when automatic read-aloud is switched on. It had never
+  started in the web interface. The same repair makes several things happen that silently
+  did nothing before: a first message typed before any chat existed is sent, a dictated
+  message is sent once you stop speaking, and the settings, MCP servers, automations, notes
+  and to-dos refresh after you save or change them.
 - With several chat workers (`parallel_main_workers` above 1), a chat's reply, tool cards,
   live views and files no longer show up in another account's browser while an agent room
   turn runs.

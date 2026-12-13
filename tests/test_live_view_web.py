@@ -244,7 +244,7 @@ QUIET_GUARDS = [
     # message_complete of a turn that ended but is not stored yet: no sound, no read-out,
     # no reaction
     "if (completeIsActiveSession && !data.replay) try {",
-    "if (completeIsActiveSession && !data.replay && config.tts_auto_speak",
+    "if (completeIsActiveSession && !data.replay && configRef.current.tts_auto_speak",
     "if (!data.replay && lastCh === '?') fireAgentReaction('permission', 3000);",
     # tool_update: no hold timer, no reaction, no cursor
     "if (data.replay || elapsed >= TOOL_ANIM_MIN_MS) release();",

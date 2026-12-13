@@ -10662,8 +10662,9 @@ class Agent:
 
     # Run kinds whose turns are never a person answering: the run's own prompt
     # reaches chat_step as `user_input`, so without this it would be filed as
-    # the user's reply to whatever question is open on that user's scope.
-    _BACKGROUND_RUN_KINDS = ("thinking", "automation")
+    # the user's reply to whatever question is open on that user's scope. One tuple
+    # for this predicate and the event stamp's `background` (agent_events).
+    _BACKGROUND_RUN_KINDS = agent_events._BACKGROUND_RUN_KINDS
 
     def _turn_is_from_a_person(self, user_input, skip_input: bool = False) -> bool:
         """Did a person send this turn, rather than VAF?

@@ -154,14 +154,21 @@ def test_both_latches_are_gated_by_the_predicate():
 
 
 def test_the_predicate_keeps_every_marker():
-    """MUTATION: drop any one clause from the person predicate, or inline a marker into
-    `_turn_is_from_the_user` instead. The three markers are three incidents; ONE body reads
+    """MUTATION: drop any one clause from the person predicate, inline a marker into
+    `_turn_is_from_the_user` instead, or write the run-kind tuple literal back into agent.py. The three markers are three incidents; ONE body reads
     them, and the user predicate is that body plus the allowed set."""
     person = _method_code("_turn_is_from_a_person")
     assert "_synthetic_drain_turn" in person
     assert 'getattr(self, "_turn_is_human", True)' in person, "the no-queue lanes must default to a person"
     assert "_BACKGROUND_RUN_KINDS" in person
     assert Agent._BACKGROUND_RUN_KINDS == ("thinking", "automation")
+    # One tuple for the predicate and the event stamp's `background`: a second literal could
+    # drift, and a run kind one of them misses would be a person to one and not to the other.
+    from vaf.core import agent_events
+    assert Agent._BACKGROUND_RUN_KINDS is agent_events._BACKGROUND_RUN_KINDS
+    literals = [path.relative_to(ROOT).as_posix() for path in sorted((ROOT / "vaf").rglob("*.py"))
+                if '("thinking", "automation")' in path.read_text(encoding="utf-8")]
+    assert literals == ["vaf/core/agent_events.py"], literals
 
     user = _method_code("_turn_is_from_the_user")
     assert "self._turn_is_from_a_person(" in user, "the user predicate no longer builds on the person one"

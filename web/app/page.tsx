@@ -4968,23 +4968,41 @@ function VAFDashboardContent() {
         if (pendingSttSendRef.current) clearTimeout(pendingSttSendRef.current);
         pendingSttSendRef.current = null;
     };
-    const sendDictationAudio = (audio: string, format?: 'wav') => {
+    // `spokenIn` is the view the recording STARTED in, taken by startRecording: the send
+    // comes only after the pause that ends the recording, the WAV conversion and the file
+    // read, and a chat or room opened in that time is not where the person spoke.
+    const sendDictationAudio = (spokenIn: OpenView, audio: string, format?: 'wav') => {
         setSttWait(null);   // a place shown for the last dictation is not this one's
         const sock = wsSocketRef.current;
         if (!sock || sock.readyState !== WebSocket.OPEN) return;
-        sttViewsRef.current.push(openView());
+        sttViewsRef.current.push(spokenIn);
         sock.send(JSON.stringify({ type: 'process_audio', audio, ...(format ? { format } : {}) }));
         setIsProcessingAudio(true);
     };
     // What waits for an answer on a socket is answered on that socket or never. The
     // queued first message goes back into an empty box instead of into whichever chat
-    // is created next, and the dictations still out are forgotten.
+    // is created next; while still no chat is open, its bubble and the loader go too.
+    // The dictations still out are forgotten, and the mic's waiting state with them
+    // (always: a closed socket answers nothing, so nothing can be waiting on it).
     const forgetSocketAnswers = () => {
         const pending = pendingSendRef.current;
         pendingSendRef.current = null;
         pendingSessionRequestRef.current = false;
-        if (pending) setInput(prev => prev || pending.text);
+        if (pending) {
+            setInput(prev => prev || pending.text);
+            if (!currentSessionIdRef.current) {
+                setMessages(prev => {
+                    const last = prev.map(m => m.role).lastIndexOf('user');
+                    return last >= 0 && prev[last].content === pending.text
+                        ? [...prev.slice(0, last), ...prev.slice(last + 1)] : prev;
+                });
+                setLoading(false);
+                setIsGenerating(false);
+            }
+        }
         sttViewsRef.current = [];
+        setIsProcessingAudio(false);
+        setSttWait(null);
     };
 
     const scrollRef = useRef<HTMLDivElement>(null);
@@ -9314,6 +9332,9 @@ function VAFDashboardContent() {
             return;
         }
 
+        // The view this dictation is spoken in: taken now, at the start, and handed to
+        // the send that follows the recording (sendDictationAudio).
+        const spokenIn = openView();
         try {
             // Release any previous mic/recorder so the device is free (reduces NotReadableError)
             releaseMic();
@@ -9366,7 +9387,7 @@ function VAFDashboardContent() {
                     reader.onloadend = () => {
                         const base64Audio = reader.result as string;
                         // Remove the data:audio/wav;base64, prefix
-                        sendDictationAudio(base64Audio.split(',')[1], 'wav');
+                        sendDictationAudio(spokenIn, base64Audio.split(',')[1], 'wav');
                     };
                 } catch (conversionError) {
                     console.warn('[STT] WAV conversion failed, sending original format:', conversionError);
@@ -9375,7 +9396,7 @@ function VAFDashboardContent() {
                     reader.readAsDataURL(audioBlob);
                     reader.onloadend = () => {
                         const base64Audio = reader.result as string;
-                        sendDictationAudio(base64Audio.split(',')[1]);
+                        sendDictationAudio(spokenIn, base64Audio.split(',')[1]);
                     };
                 }
 

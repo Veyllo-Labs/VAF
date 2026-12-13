@@ -273,14 +273,26 @@ def test_dictation_is_sent_only_into_the_view_it_was_spoken_in():
 
 
 def test_every_dictation_records_its_view():
-    """MUTATION: send process_audio without pushing the view, or a second sender - red."""
+    """The view is the one the recording STARTED in: the send follows the pause that ends
+    the recording, the WAV conversion and the file read, and a room opened in that time is
+    not where the person spoke. MUTATION: push `openView()` at send time, take the view
+    after the first await of startRecording, send without pushing it, or a second
+    sender - red."""
     src = _component(_page())
     assert src.count("type: 'process_audio'") == 1
     helper = src[src.index("const sendDictationAudio = "):]
     helper = helper[:helper.index("\n    };\n")]
-    push = helper.index("sttViewsRef.current.push(openView());")
+    assert helper.startswith("const sendDictationAudio = (spokenIn: OpenView, ")
+    assert "openView()" not in helper
+    push = helper.index("sttViewsRef.current.push(spokenIn);")
     assert push < helper.index("sock.send(")
     assert "sock.readyState !== WebSocket.OPEN) return;" in helper
+    start = src[src.index("const startRecording = async () => {"):]
+    start = start[:start.index("\n    };\n")]
+    taken = start.index("const spokenIn = openView();")
+    assert taken < start.index("await ")
+    calls = re.findall(r"sendDictationAudio\(([^,)]*)", src)
+    assert calls == ["spokenIn", "spokenIn"], calls
 
 
 def test_a_view_change_cancels_the_pending_dictation_send():
@@ -301,8 +313,16 @@ def test_a_closed_socket_forgets_what_waited_on_it():
     helper = component[component.index("const forgetSocketAnswers = () => {"):]
     helper = helper[:helper.index("\n    };\n")]
     for reset in ("pendingSendRef.current = null;", "pendingSessionRequestRef.current = false;",
-                  "sttViewsRef.current = [];"):
+                  "sttViewsRef.current = [];",
+                  # a dictation in flight would otherwise keep the mic and call buttons
+                  # disabled until a reload: only stt_result / stt_error reset them
+                  "setIsProcessingAudio(false);", "setSttWait(null);"):
         assert reset in helper, reset
+    # the queued message's own bubble and the loader go only while still no chat is open,
+    # so a real message of the same words in another chat is never taken out
+    nochat = helper[helper.index("if (!currentSessionIdRef.current) {"):]
+    for reset in ("setMessages(prev =>", "setLoading(false);", "setIsGenerating(false);"):
+        assert reset in nochat, reset
     onclose = component[component.index("socket.onclose = () => {"):]
     onclose = onclose[:onclose.index("socket.onerror")]
     assert "forgetSocketAnswers();" in onclose

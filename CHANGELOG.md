@@ -65,8 +65,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   things work that silently did nothing: a first message typed before any chat existed is
   sent; a dictated message is sent on its own, without a click, once you stop speaking, but
   only in the chat where you dictated it (if you switch to another chat or a room in the
-  meantime, the text waits in that chat's box unsent); and the settings, MCP servers,
-  automations, notes and to-dos refresh after you save or change them.
+  meantime, the text stays unsent in the box of the chat where you dictated it); and the
+  settings, MCP servers, automations, notes and to-dos refresh after you save or change
+  them.
 - With several chat workers (`parallel_main_workers` above 1), a chat's reply, tool cards,
   live views and files no longer show up in another account's browser while an agent room
   turn runs.

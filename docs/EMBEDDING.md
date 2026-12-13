@@ -3123,10 +3123,10 @@ facade has no call to deliver a result yourself. The turns of VAF's terminal and
 automations and thinking passes, the document panel's pushes (the sidebar's document
 list, an edit applied in the editor) and the terminal's session list still travel on
 VAF's own web interface (`vaf.core.web_interface`), which is not part of the facade; they
-move onto this stream one kind at a time. `on_token` is the model's text as it is generated, so a
-value the model repeats arrives there as written: the masking above is a property of the
-event port, and a value cut across two deltas cannot be hidden without holding text
-back.
+move onto this stream one kind at a time. `on_token` is the model's text as it is
+generated, so a value the model repeats arrives there as written: the masking above is a
+property of the event port, and a value cut across two deltas cannot be hidden without
+holding text back.
 
 ---
 

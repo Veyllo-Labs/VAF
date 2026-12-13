@@ -4250,7 +4250,15 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                                         if output_text:
                                             max_len = 8000
                                             if len(output_text) > max_len:
-                                                output_text = output_text[:max_len] + "\n... [Output Truncated]\n"
+                                                # A credential of the chat cut by the limit
+                                                # would show its first part, which the masking
+                                                # cannot recognise: a start of one at the cut
+                                                # goes with the rest of the output.
+                                                from vaf.core.forget_secrets import open_tail
+                                                head = output_text[:max_len]
+                                                head = head[:len(head) - open_tail(
+                                                    head, session_id, agent=agent)]
+                                                output_text = head + "\n... [Output Truncated]\n"
                                             if session_id:
                                                 agent_events.publish(agent, "subagent_output", {
                                                     "taskId": result_task.task_id,
@@ -4437,15 +4445,28 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                                 # Everything the turn shows goes to the chat it was bound to,
                                 # never to whatever chat the agent holds when the text arrives:
                                 # published on the port for that chat (publish never raises,
-                                # so a listener cannot abort the turn).
+                                # so a listener cannot abort the turn). A text still growing
+                                # may end in the first characters of one of the chat's
+                                # credentials, which the masking cannot recognise yet: those
+                                # wait for the next chunk, as in the chat lane
+                                # (`_ChatTurnStream._emit_round`), and never shrink what was
+                                # already shown. The final message below sends everything.
+                                _stream_shown = [0]
+
                                 def webui_stream_callback(text):
                                     response_parts.append(text)
                                     full_text = "".join(response_parts)
-                                    if full_text.strip():
+                                    from vaf.core.forget_secrets import open_tail
+                                    keep = max(len(full_text) - open_tail(
+                                        full_text, _drain_sid, agent=agent),
+                                        min(_stream_shown[0], len(full_text)))
+                                    shown = full_text[:keep]
+                                    if shown.strip():
                                         agent_events.publish(agent, "agent_message_update", {
                                             "role": "assistant",
-                                            "content": full_text,
+                                            "content": shown,
                                         }, session_id=_drain_sid)
+                                        _stream_shown[0] = keep
 
                                 # A reply a guard takes back (_retract_streamed_reply) leaves the
                                 # buffer, so it reaches neither the stored copy nor the messenger;
@@ -4454,6 +4475,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                                 # stored copy has no reasoning to show per round.
                                 def clear_stream_buffer(keep=""):
                                     response_parts[:] = [keep] if keep else []
+                                    _stream_shown[0] = 0
 
                                 webui_stream_callback.clear = clear_stream_buffer
 
@@ -4483,7 +4505,9 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                                 # (mirrors main chat path: a UI that missed part of the stream
                                 # gets the whole text, and the stored copy serves a reload). The
                                 # publish is display only; the save and the messenger send below
-                                # are the delivery and never depend on a listener.
+                                # are the delivery: a listener that raises cannot stop them
+                                # (publish never raises), a slow one delays them, since every
+                                # listener runs on this thread.
                                 _result_sid = _drain_sid
                                 # The stored copy is the cleaned stream, marked so no later
                                 # context reads a failure back (session.model_text).

@@ -49,8 +49,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Changed
 
-- A sub-agent's output and its task line in the Sub-Agent window now hide a password you
-  typed in that chat as `[redacted]`, as the chat itself does.
+- A sub-agent's output and its step descriptions in the Sub-Agent window now hide a
+  password you typed in that chat as `[redacted]`, as the chat itself does. The same holds
+  for the summary VAF writes when a sub-agent finishes, also while it streams.
 - While a reply streams to the Veyllo App, a password you typed in the chat shows as
   `[redacted]`. The finished reply that ends the stream still shows it, as every messenger
   reply does.

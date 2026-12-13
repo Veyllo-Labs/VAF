@@ -155,8 +155,9 @@ def test_both_latches_are_gated_by_the_predicate():
 
 def test_the_predicate_keeps_every_marker():
     """MUTATION: drop any one clause from the person predicate, inline a marker into
-    `_turn_is_from_the_user` instead, or write the run-kind tuple literal back into agent.py. The three markers are three incidents; ONE body reads
-    them, and the user predicate is that body plus the allowed set."""
+    `_turn_is_from_the_user` instead, or write the run-kind tuple literal back into agent.py.
+    The three markers are three incidents; ONE body reads them, and the user predicate is
+    that body plus the allowed set."""
     person = _method_code("_turn_is_from_a_person")
     assert "_synthetic_drain_turn" in person
     assert 'getattr(self, "_turn_is_human", True)' in person, "the no-queue lanes must default to a person"

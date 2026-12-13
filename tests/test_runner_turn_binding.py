@@ -790,10 +790,65 @@ def test_the_drain_events_carry_the_chats_owner(world, monkeypatch):
         "subagent_update", "subagent_output"], [(e.type, e.data) for e in bob]
     assert {e.type for e in bob} == set(_DRAIN_TYPES)
     assert {e.user_scope_id for e in bob} == {BOB_SCOPE}, [(e.type, e.user_scope_id) for e in bob]
+    # The periodic window runs once a second, so a slow run sees it more than once: every
+    # line of it is the running state and claims no account.
     running = [e for e in drain if e.session_id == OWNER_SESSION and e.type == "subagent_update"]
-    assert [e.data["status"] for e in running] == ["Running sub-agent tasks..."]
-    assert [e.user_scope_id for e in running] == [None]
+    assert running, "the owner's running task was never shown: the case proves nothing"
+    assert {e.data["status"] for e in running} == {"Running sub-agent tasks..."}
+    assert {e.user_scope_id for e in running} == {None}
     assert {e.room_id for e in drain} == {None}
+
+
+_TYPED = "Qx7#tiger-Long99"
+
+
+def test_an_output_cut_at_its_limit_shows_no_part_of_a_typed_password(world, monkeypatch):
+    """The drain cuts a result's output at 8000 characters before it publishes it. A password
+    typed in the chat that the cut splits would show its first part, which the masking cannot
+    recognise; the cut takes that start along. MUTATION: drop the `open_tail` cut after the
+    limit - the first ten characters of the value reach the output block."""
+    from vaf.core import forget_secrets as fs
+    monkeypatch.setattr(fs, "_held_by_session", {})
+    fs.hold_typed(BOB_SESSION, f"pw: {_TYPED}")
+    heard = _heard(monkeypatch)
+    agent = world.make()
+    text = "x" * 7989 + " " + _TYPED + " and more"
+    _run_loop(monkeypatch, agent, [], lambda: _finished(BOB_SESSION, text),
+              _DrainProvider(agent))
+
+    blocks = [e.data["output"] for e in heard
+              if e.type == "subagent_output" and e.session_id == BOB_SESSION]
+    assert len(blocks) == 1, blocks
+    assert blocks[0] == "x" * 7989 + " " + "\n... [Output Truncated]\n", blocks[0][-60:]
+    assert _TYPED[:3] not in blocks[0]
+
+
+def test_the_summary_stream_never_shows_the_start_of_a_typed_password(world, monkeypatch):
+    """The summary streams as it grows: a text that ends in the first characters of a
+    password typed in the chat holds them back until the next chunk shows the value, which
+    the masking then hides whole; the final message sends everything. MUTATION: publish the
+    stream without the `open_tail` cut - `Qx7` reaches a listener."""
+    from vaf.core import forget_secrets as fs
+    monkeypatch.setattr(fs, "_held_by_session", {})
+    fs.hold_typed(BOB_SESSION, f"pw: {_TYPED}")
+    heard = _heard(monkeypatch)
+    agent = world.make()
+
+    def _streams(stream):
+        stream("Dein Passwort ist Qx7")
+        stream(_TYPED[3:] + " und gespeichert.")
+
+    _summary_turn(agent, monkeypatch, _streams)
+    _run_loop(monkeypatch, agent, [], lambda: _finished(BOB_SESSION, "BOB7QRESULT done"),
+              _Provider())
+
+    shown = [e.data["content"] for e in heard
+             if e.type == "agent_message_update" and e.session_id == BOB_SESSION]
+    assert shown[0] == "Dein Passwort ist ", shown
+    assert not [s for s in shown if "Qx7" in s], shown
+    assert shown[-1] == "Dein Passwort ist [redacted] und gespeichert.", shown
+    assert any(_TYPED in m for m in _assistant_messages(world, BOB_SESSION)), (
+        "the stored copy keeps the text as written")
 
 
 def test_a_result_is_delivered_once(world, monkeypatch):

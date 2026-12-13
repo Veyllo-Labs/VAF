@@ -93,8 +93,10 @@ active **push**, modelled on the harness `<task-notification>`:
   (`subagent_output`), the summary stream, the final message, the deterministic fallback and
   the failure notice (`agent_message_update`, `message_complete`). VAF's web listener turns
   each into the frame the drain used to send itself; an embedder's listener hears the same.
-  The stored copy of the summary and the messenger send stay direct calls of the drain, so
-  delivery never waits on a listener and a listener that raises cannot stop it.
+  The stored copy of the summary and the messenger send stay direct calls of the drain. A
+  listener that raises cannot stop them (`publish` never raises); a slow one delays them,
+  because every listener is called synchronously on the drain's thread, as the direct web
+  call was before.
   The result's own processing (`_process_subagent_result`) runs after the chat's load and
   before the bind, which leaves only the role stale, and nothing in it reads the role.
   One drain pass takes the results of ONE chat and writes one summary turn for them; results

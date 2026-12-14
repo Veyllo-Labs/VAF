@@ -474,8 +474,9 @@ def _automation_lanes(ctx: typer.Context) -> None:
 
     `vaf automation run` and `vaf automation start` store an automation's result in a chat
     and publish it on the event port (vaf/core/automation.py); nothing else in those
-    processes imports the web interface, so without its listener the open browser would see
-    neither the result bubble nor the unread mark until a reload. Installed HERE, at the CLI
+    processes imports the web interface, so without its listener a browser that has that chat
+    open would see the result only after a reload. The listener posts the bubble to the
+    server (its HTTP fallback); the unread mark has no such path from another process. Installed HERE, at the CLI
     composition point, because the engine (vaf/core) does not import vaf.cli, and only for
     those two: the other subcommands run nothing that publishes.
     """

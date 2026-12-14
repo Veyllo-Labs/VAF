@@ -11,8 +11,7 @@ its tools no longer import that module on their own, so every CLI lane that runs
 a tool installs it here before the first one runs: the interactive agent (``vaf run`` and the
 lanes built on ``_make_cli_agent``), a sub-agent process (``vaf subagent run``), a
 background workflow (``vaf workflow run``) and the two commands that run automations
-(``vaf automation run`` and ``vaf automation start``, whose result bubble and unread mark are
-events too). Without it, a file a coder, research or document
+(``vaf automation run`` and ``vaf automation start``, whose result bubble is an event too). Without it, a file a coder, research or document
 sub-agent writes would silently never reach the chat. Outside the server the listener posts
 each file to the server's /api/workflow/update, which delivers it there, and relays a live
 view to /api/subagent/stream; the file's record is written by ``announce_file`` itself.

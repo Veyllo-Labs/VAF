@@ -3,6 +3,7 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 import asyncio
 import contextlib
+import itertools
 import json
 import logging
 import os
@@ -122,6 +123,10 @@ class WebInterfaceManager:
             return
         self.active_connections: List[WebSocket] = []
         self.connection_sessions: Dict[WebSocket, str] = {}  # ws -> session_id
+        # ws -> when it last subscribed, as a rising number: a socket that switches chats keeps
+        # its place in `connection_sessions`, so the order of that dict is not recency.
+        self.connection_subscribed: Dict[WebSocket, int] = {}
+        self._subscriptions = itertools.count(1)
         self.connection_users: Dict[WebSocket, str] = {}  # ws -> user_id (for RAG scope)
         self.connection_usernames: Dict[WebSocket, str] = {}  # ws -> username (for User identity block)
         self.connection_roles: Dict[WebSocket, str] = {}  # ws -> role (admin, user, guest)
@@ -296,6 +301,7 @@ class WebInterfaceManager:
             self.active_connections.remove(websocket)
         if websocket in self.connection_sessions:
             del self.connection_sessions[websocket]
+        self.connection_subscribed.pop(websocket, None)
         if websocket in self.connection_users:
             del self.connection_users[websocket]
         if websocket in self.connection_usernames:
@@ -400,6 +406,7 @@ class WebInterfaceManager:
         This is called when a client loads or creates a session.
         """
         self.connection_sessions[websocket] = session_id
+        self.connection_subscribed[websocket] = next(self._subscriptions)
 
     def get_session_for_connection(self, websocket: WebSocket) -> Optional[str]:
         """Get the session ID a connection is subscribed to."""
@@ -1460,17 +1467,36 @@ def _deliver_frame(event_type: str, event) -> None:
 
 
 def _chat_in_view(user_scope_id: str) -> Optional[str]:
-    """The chat account ``user_scope_id`` has open in a browser: the session of its newest
-    connection (the last one subscribed), else None. A connection belongs to the account when
-    its user, as a string ("" for none), equals ``user_scope_id``, so a task without an account
-    matches the connections without a user. Registered as the port's chat-in-view resolver
-    (``agent_events.set_chat_in_view_resolver``); the manager is looked up per call."""
+    """The chat account ``user_scope_id`` has open in a browser, else None: among that
+    account's connections whose chat the account OWNS (``_session_owner_scope``), the one that
+    subscribed last. Both sides read a missing account as the local admin's, the rule every
+    ownership reader applies: a task without an account, a connection without a user and a
+    chat without an owner are the local admin's. The owner check is the isolation: an admin
+    may open another account's chat, and a result written for the admin must not land in it.
+    Registered as the port's chat-in-view resolver (``agent_events.set_chat_in_view_resolver``);
+    the manager is looked up per call."""
     wi = get_web_interface()
     if not (wi and wi.connection_sessions):
         return None
-    live = [sess_id for ws, sess_id in list(wi.connection_sessions.items())
-            if str(wi.connection_users.get(ws) or "") == user_scope_id]
-    return live[-1] if live else None
+    from vaf.core.config import get_local_admin_scope_id
+    admin = str(get_local_admin_scope_id() or "")
+    account = str(user_scope_id or "") or admin
+    if not account:
+        return None
+    recency = getattr(wi, "connection_subscribed", None) or {}
+    owners: Dict[str, Optional[str]] = {}
+    best, best_rank = None, None
+    for index, (ws, chat) in enumerate(list(wi.connection_sessions.items())):
+        if (str(wi.connection_users.get(ws) or "") or admin) != account:
+            continue
+        if chat not in owners:
+            owners[chat] = wi._session_owner_scope(chat)
+        if owners[chat] != account:
+            continue
+        rank = (recency.get(ws, 0), index)
+        if best_rank is None or rank > best_rank:
+            best, best_rank = chat, rank
+    return best
 
 
 add_event_listener(_deliver_agent_event)

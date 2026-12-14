@@ -77,7 +77,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   turn in the classic terminal (`vaf run --classic`) no longer moves the context bar in
   every open browser.
 - An automation result or a background question in a web chat is now also saved in the chat
-  on an install without the web interface, so it is there when the chat is opened.
+  on a slim install (without the web extra), so it is there when you open the chat.
+- An automation result for an admin no longer lands in another account's chat that the admin
+  has open in a browser: it goes to a chat of the admin's own, the one opened last.
 - Automatic read-aloud now works in the web interface: with it switched on in Settings,
   each reply is read aloud. It never actually started before. The same repair makes several
   things work that silently did nothing: a first message typed before any chat existed is

@@ -584,14 +584,14 @@ def _push_result_to_web_ui(
 
     # 1. Web UI — deliver as a chat message to the user's active session.
     try:
-        from vaf.core import agent_events
+        from vaf.core.agent_events import chat_in_view, publish
         from vaf.core.session import SessionManager
         sm = SessionManager()
 
         # Priority 1: the chat the attached UI says this account has open, so the message
         # lands in the tab the user is looking at, not in some historically-sorted session
         # file from hours ago.
-        sid = agent_events.chat_in_view(task.user_scope_id)
+        sid = chat_in_view(task.user_scope_id)
 
         # Priority 2: most recently modified web session on disk (mtime-sorted).
         if not sid:
@@ -617,11 +617,11 @@ def _push_result_to_web_ui(
         # Shown as a standalone bubble - automation results are proactive and have no
         # live agent turn, so the streaming update path would overwrite the previous
         # reply instead of showing a new "done" message.
-        scope = str(task.user_scope_id or "") or None
-        agent_events.publish(None, "agent_message_append",
-                             {"role": "assistant", "content": web_msg, "kind": "automation"},
-                             session_id=sid, user_scope_id=scope)
-        agent_events.publish(None, "session_unread", {}, session_id=sid, user_scope_id=scope)
+        publish(None, "agent_message_append",
+                {"role": "assistant", "content": web_msg, "kind": "automation"},
+                session_id=sid, user_scope_id=str(task.user_scope_id or "") or None)
+        publish(None, "session_unread", {}, session_id=sid,
+                user_scope_id=str(task.user_scope_id or "") or None)
     except Exception as _e:
         append_domain_log("backend", f"[AUTOMATION] Web UI delivery failed: {_e}")
 

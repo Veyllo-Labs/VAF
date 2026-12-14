@@ -113,8 +113,9 @@ def test_the_terminal_turn_takes_nothing_back():
     turn = _function(_tree(RUN_PY), "_process_agent_message")
     sites = _publishes(turn)
     assert sorted(t for t, _ in sites) == sorted(
-        ["status_update", "agent_message_update", "agent_message_update", "status_update",
-         "message_complete", "stats", "status_update", "message_complete"])
+        ["status_update", "agent_message_update", "agent_message_update",
+         "agent_message_update", "status_update", "message_complete", "stats",
+         "status_update", "message_complete"])
     for event_type, call in sites:
         assert "session_id" in {k.arg for k in call.keywords}, (event_type, call.lineno)
 
@@ -219,6 +220,51 @@ def test_a_failed_terminal_turn_closes_with_an_empty_completion(quiet_run_module
     ]
 
 
+_TYPED = "Qx7#tiger-Long99"
+
+
+@pytest.fixture
+def typed(monkeypatch):
+    """A password typed in the turn's chat, which the masking hides once it is whole."""
+    from vaf.core import forget_secrets as fs
+    monkeypatch.setattr(fs, "_held_by_session", {})
+    fs.hold_typed(CHAT_A, f"pw: {_TYPED}")
+
+
+def _updates(events):
+    return [e.data["content"] for e in events if e.type == "agent_message_update"]
+
+
+def test_the_terminal_stream_never_shows_the_start_of_a_typed_password(
+        quiet_run_module, heard, typed):
+    """A reply that ends in the first characters of a password typed in the chat holds them
+    back until the next chunk shows the value, which the masking hides whole; what was shown
+    is never taken back. MUTATION: publish the whole text per chunk again - `Qx7` reaches a
+    listener."""
+    _turn(_Agent(chunks=("Dein Passwort ist Qx7", _TYPED[3:] + " und gespeichert.")))
+    shown = _updates(heard)
+    assert shown == ["Dein Passwort ist ", "Dein Passwort ist [redacted] und gespeichert."]
+    assert not [s for s in shown if "Qx7" in s]
+
+
+def test_the_end_of_the_stream_shows_what_it_held_back(quiet_run_module, heard, typed):
+    """A stream that ends on a held start shows it once the turn's stream is over, as the
+    runner's last update does: the bubble is never left shorter than the reply. MUTATION:
+    drop `_publish_rest` after `chat_step` - red."""
+    _turn(_Agent(chunks=("Fertig, Q",)))
+    assert _updates(heard) == ["Fertig, ", "Fertig, Q"]
+    assert [e.type for e in heard].index("status_update", 1) > len(_updates(heard))
+
+
+def test_a_terminal_turn_without_a_chat_reaches_no_connection(web, quiet_run_module):
+    """A turn with no chat (the session could not be opened) names none: its text, its state
+    and its end go to nobody, where the old direct calls sent the state and the end to every
+    connection. MUTATION: let the listener send a chatless `status_update` - red."""
+    _turn(_Agent(), session=SimpleNamespace(id=None, metadata={}, add_message=lambda *a, **k: (
+        _ for _ in ()).throw(RuntimeError("no chat"))))
+    assert all(v == [] for v in _take(web).values())
+
+
 def _old_turn_frames(m, stored):
     """The direct calls the terminal made for the same turn before it published."""
     m.update_status("thinking", session_id=CHAT_A)
@@ -278,6 +324,44 @@ def test_context_stats_has_one_home():
         if path.name in ("run.py", "headless_runner.py"):
             assert _stats_dicts(tree) == [], path
     assert homes == ["vaf/core/agent_events.py"]
+
+
+@pytest.mark.parametrize("agent, request_tokens, expected", [
+    (SimpleNamespace(get_token_usage=lambda: (5, 0)), True,
+     {"used": 5, "total": 0, "percent": 0.0, "api": False, "input_tokens": 0,
+      "output_tokens": 0}),
+    (SimpleNamespace(get_token_usage=lambda: (1, 3), api_backend=None), True,
+     {"used": 1, "total": 3, "percent": 33.3, "api": False, "input_tokens": 0,
+      "output_tokens": 0}),
+    (SimpleNamespace(get_token_usage=lambda: (1, 3),
+                     api_backend=SimpleNamespace(last_request_usage={})), True,
+     {"used": 1, "total": 3, "percent": 33.3, "api": True, "input_tokens": 0,
+      "output_tokens": 0}),
+    (SimpleNamespace(get_token_usage=lambda: (1, 3),
+                     api_backend=SimpleNamespace(last_request_usage={"input_tokens": "4"})),
+     True, {"used": 1, "total": 3, "percent": 33.3, "api": True, "input_tokens": 4,
+            "output_tokens": 0}),
+    (SimpleNamespace(get_token_usage=lambda: (1, 3), api_backend=SimpleNamespace()), False,
+     {"used": 1, "total": 3, "percent": 33.3, "api": True}),
+], ids=["no-backend-attribute", "no-backend", "empty-usage", "partial-usage",
+        "no-usage-without-tokens"])
+def test_context_stats_edges(agent, request_tokens, expected):
+    """The edges of the runner's builder, unchanged by its move: no backend, an empty or
+    partial usage, a zero context size, and no usage read without the request's tokens.
+    MUTATION: read `usage["input_tokens"]` without its default, or divide by a zero total -
+    red."""
+    assert agent_events.context_stats(agent, request_tokens=request_tokens) == expected
+
+
+@pytest.mark.parametrize("agent", [
+    SimpleNamespace(get_token_usage=lambda: 1 / 0, api_backend=None),
+    SimpleNamespace(get_token_usage=lambda: (1, 3), api_backend=SimpleNamespace()),
+], ids=["usage-raises", "backend-without-usage"])
+def test_context_stats_raises_what_the_agent_raises(agent):
+    """Every caller sends nothing then (the runner's and the terminal's sites are inside a
+    try). MUTATION: swallow the error and return a dict - red."""
+    with pytest.raises((ZeroDivisionError, AttributeError)):
+        agent_events.context_stats(agent)
 
 
 def test_terminal_stats_are_the_runners(quiet_run_module, heard):
@@ -416,22 +500,65 @@ def test_the_web_interface_registers_its_resolver():
     assert agent_events._chat_in_view_resolver is web_interface._chat_in_view
 
 
-@pytest.mark.parametrize("scope, chat", [
-    (ALICE, "chat-3"), (BOB, "chat-2"), ("", "chat-4"),
-    ("ab12cd34-0000-4000-8000-0000000000ff", None),
-])
-def test_chat_in_view_is_per_account(monkeypatch, scope, chat):
-    """The newest connection's chat of exactly that account, never another account's; a
-    task without an account matches the connections without a user. MUTATION: drop the
-    account filter, or take the first connection instead of the last - red."""
-    socks = [object() for _ in range(4)]
-    manager = SimpleNamespace(
-        connection_sessions=dict(zip(socks, ("chat-1", "chat-2", "chat-3", "chat-4"))),
-        connection_users={socks[0]: ALICE, socks[1]: BOB, socks[2]: ALICE})
+ADMIN = "ab12cd34-0000-4000-8000-0000000000ad"
+
+
+def _viewing(rows):
+    """A manager whose connections are `rows` of (user, chat, chat owner, subscribed at)."""
+    socks = [object() for _ in rows]
+    owners = {chat: owner for _, chat, owner, _ in rows}
+    return SimpleNamespace(
+        connection_sessions={s: row[1] for s, row in zip(socks, rows)},
+        connection_users={s: row[0] for s, row in zip(socks, rows) if row[0]},
+        connection_subscribed={s: row[3] for s, row in zip(socks, rows)},
+        _session_owner_scope=owners.get)
+
+
+# Alice's first socket switched to chat-7 last; the dict still lists it first.
+_ROWS = [(ALICE, "chat-7", ALICE, 7), (BOB, "chat-2", BOB, 2), (ALICE, "chat-3", ALICE, 3),
+         (None, "chat-4", ADMIN, 4), (ADMIN, "chat-5", BOB, 5), (ALICE, "chat-6", BOB, 6)]
+
+
+@pytest.mark.parametrize("rows, scope, chat", [
+    (_ROWS, ALICE, "chat-7"),
+    (_ROWS, BOB, "chat-2"),
+    (_ROWS, ADMIN, "chat-4"),
+    (_ROWS, "", "chat-4"),
+    (_ROWS, "ab12cd34-0000-4000-8000-0000000000ff", None),
+    ([(ADMIN, "chat-5", BOB, 1)], ADMIN, None),
+    ([(ALICE, "chat-6", BOB, 1)], ALICE, None),
+    ([(ALICE, "chat-9", None, 1)], ALICE, None),
+], ids=["newest-subscription", "own-connection-only", "admin-own-chat", "no-account-is-admin",
+        "unknown", "admin-viewing-another-accounts-chat", "foreign-chat", "unprovable-owner"])
+def test_chat_in_view_is_per_account(monkeypatch, rows, scope, chat):
+    """Among the account's connections whose chat the account owns, the one subscribed last;
+    a missing account, user or owner is the local admin's. An admin who has another account's
+    chat open does not get a result written there. MUTATION: drop the owner check, drop the
+    user check, or rank by the dict's order instead of the subscription - red."""
+    monkeypatch.setattr("vaf.core.config.get_local_admin_scope_id", lambda: ADMIN)
+    manager = _viewing(rows)
     monkeypatch.setattr(web_interface, "get_web_interface", lambda: manager)
     assert web_interface._chat_in_view(scope) == chat
     manager.connection_sessions = {}
     assert web_interface._chat_in_view(scope) is None
+
+
+def test_a_new_subscription_is_the_newest(monkeypatch):
+    """The real manager: a socket that switches chats ranks by that switch, not by when it
+    connected. MUTATION: stop recording the subscription in `subscribe_to_session` - red."""
+    m = object.__new__(web_interface.WebInterfaceManager)
+    m.initialized = False
+    m.__init__()
+    first, second = object(), object()
+    for sock, chat in ((first, "chat-1"), (second, "chat-2"), (first, "chat-3")):
+        m.subscribe_to_session(sock, chat)
+        m.set_connection_user(sock, ALICE)
+    monkeypatch.setattr(m, "_session_owner_scope", lambda sid: ALICE)
+    monkeypatch.setattr(web_interface, "get_web_interface", lambda: m)
+    assert web_interface._chat_in_view(ALICE) == "chat-3"
+    m.disconnect(first)
+    assert web_interface._chat_in_view(ALICE) == "chat-2"
+    assert first not in m.connection_subscribed
 
 
 # ── a thinking pass's question and reminder ─────────────────────────────────────
@@ -479,8 +606,9 @@ def _bubble_cases(m, monkeypatch):
 
     monkeypatch.setattr("vaf.core.vocab.pick", lambda *a, **k: "Hey?")
     return [
-        # Alice's newest connection is on CHAT_B (the fixture's third socket).
-        (old(_RESULT, CHAT_B, "automation"),
+        # Alice's newest connection is on Bob's CHAT_B (the fixture's third socket): the
+        # result goes to her own CHAT_A, the chat she has open that she owns.
+        (old(_RESULT, CHAT_A, "automation"),
          lambda: auto._push_result_to_web_ui(_TASK, "success", "Fertig.")),
         (old("Soll ich?", CHAT_A, "thinking"),
          lambda: tm.emit_message_to_web_ui(ALICE, "Soll ich?", session_id=CHAT_A)),
@@ -491,16 +619,21 @@ def _bubble_cases(m, monkeypatch):
 
 def test_the_background_bubbles_are_the_old_frames(web, monkeypatch):
     """Through the real listener and the real resolver: the bubble and the unread mark every
-    socket receives are those of the old direct calls. MUTATION: drop the account filter of
-    `_chat_in_view` (the result lands in another chat), or publish `role` "agent" - red."""
+    socket receives are those of the old direct calls, and an automation result lands in the
+    account's own open chat, never in another account's chat it has open. MUTATION: drop the
+    owner check of `_chat_in_view` (the result lands in Bob's chat), or publish `role` "agent"
+    - red."""
     import vaf.core.messaging_connections as mc
     import vaf.core.session as session_mod
     order = []
-    monkeypatch.setattr(session_mod, "SessionManager", _Store(order, [{"id": CHAT_A}]))
+    monkeypatch.setattr(session_mod, "SessionManager",
+                        _Store(order, [{"id": "web-chat-newest"}]))
     monkeypatch.setattr(mc, "send_to_main_messenger", lambda *a, **k: (False, ""))
     monkeypatch.setattr("vaf.core.user_notifications.append_notification",
                         lambda *a, **k: {})
     monkeypatch.setattr(agent_events, "_chat_in_view_resolver", web_interface._chat_in_view)
+    # Alice's chat is CHAT_A; CHAT_B is Bob's, which Alice's second socket has open.
+    monkeypatch.setattr(web, "_session_owner_scope", {CHAT_A: ALICE, CHAT_B: BOB}.get)
     _add_unknown(web)
     for old_call, new_call in _bubble_cases(web, monkeypatch):
         old_call()

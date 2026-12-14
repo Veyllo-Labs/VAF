@@ -651,7 +651,8 @@ def set_chat_in_view_resolver(resolver: Optional[Callable[[str], Optional[str]]]
     """Register the attached UI's answer to "which chat does this account have open right
     now?": ``resolver(user_scope_id) -> session id or None``, the account as a string (""
     for none). VAF's web interface registers one when it is imported; it answers with the
-    chat of that account's newest connection.
+    chat the account opened last among the chats it owns, never another account's chat that
+    an admin has open. A resolver answers only with a chat of that account.
 
     Asked by a lane that writes into a chat nobody chose for it: an automation's result goes
     to the chat the person is looking at, else to the newest web chat. Internal, not on the

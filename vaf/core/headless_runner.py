@@ -789,9 +789,9 @@ class _ChatTurnStream:
             # credentials, which the browser would show until the rest arrives and the whole
             # value is hidden: those characters wait for the next chunk. The unthrottled
             # emits (a round's close, the turn's end) send everything.
-            from vaf.core.forget_secrets import open_tail
-            keep = max(len(text) - open_tail(text, self.session_id, agent=self._agent),
-                       self._sent.get(number, 0))
+            from vaf.core.forget_secrets import settled_length
+            keep = settled_length(text, self.session_id, self._sent.get(number, 0),
+                                  agent=self._agent)
             text = text[:keep]
             if not text.strip():
                 return
@@ -4432,10 +4432,9 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                                 def webui_stream_callback(text):
                                     response_parts.append(text)
                                     full_text = "".join(response_parts)
-                                    from vaf.core.forget_secrets import open_tail
-                                    keep = max(len(full_text) - open_tail(
-                                        full_text, _drain_sid, agent=agent),
-                                        min(_stream_shown[0], len(full_text)))
+                                    from vaf.core.forget_secrets import settled_length
+                                    keep = settled_length(full_text, _drain_sid,
+                                                          _stream_shown[0], agent=agent)
                                     shown = full_text[:keep]
                                     if shown.strip():
                                         agent_events.publish(agent, "agent_message_update", {

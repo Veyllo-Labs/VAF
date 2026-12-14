@@ -2638,6 +2638,19 @@ def _process_agent_message(agent, user_input: str, tui, session):
     think_state = {"active": False}
     # State for filtering "Resposta" artifact at start
     start_filter = {"buffer": "", "done": False}
+    # The browser's copy of the reply so far and how much of it an update already showed: a
+    # text still growing may end in the first characters of one of the chat's credentials,
+    # which the masking cannot recognise yet, so those wait for the next chunk
+    # (`forget_secrets.settled_length`, the rule the runner's streams follow) and the turn's
+    # end shows the rest (`_publish_rest`).
+    web_copy = {"text": "", "shown": 0}
+
+    def _publish_rest():
+        if web_copy["shown"] < len(web_copy["text"]):
+            agent_events.publish(agent, "agent_message_update",
+                                 {"role": "assistant", "content": web_copy["text"]},
+                                 session_id=session_id)
+            web_copy["shown"] = len(web_copy["text"])
     
     import re
 
@@ -2671,9 +2684,14 @@ def _process_agent_message(agent, user_input: str, tui, session):
         # Force update to ensure frontend knows we are answering
         # Only emit if there is meaningful content (prevent empty bubbles)
         if clean_text and clean_text.strip():
-            agent_events.publish(agent, "agent_message_update",
-                                 {"role": "assistant", "content": clean_text},
-                                 session_id=session.id)
+            from vaf.core.forget_secrets import settled_length
+            web_copy["text"] = clean_text
+            keep = settled_length(clean_text, session_id, web_copy["shown"], agent=agent)
+            if clean_text[:keep].strip():
+                agent_events.publish(agent, "agent_message_update",
+                                     {"role": "assistant", "content": clean_text[:keep]},
+                                     session_id=session_id)
+                web_copy["shown"] = keep
         
         # CRITICAL: Suppress Main Agent output if Coder TUI is active!
         # This prevents "leaking stdout" that breaks the TUI layout
@@ -2754,6 +2772,8 @@ def _process_agent_message(agent, user_input: str, tui, session):
             pass  # Just show spinner briefly
         
         result_text = agent.chat_step(user_input, stream_callback=stream_callback)
+        # The stream is over: what it held back is shown (the masking hides a whole value).
+        _publish_rest()
         
         # Recognize special async acknowledgment marker
         head, rest = split_control_head(result_text)
@@ -2767,7 +2787,7 @@ def _process_agent_message(agent, user_input: str, tui, session):
                 clean_ack = _reply_web_copy(str(result_text))
                 agent_events.publish(agent, "agent_message_update",
                                      {"role": "assistant", "content": clean_ack},
-                                     session_id=session.id)
+                                     session_id=session_id)
             except: pass
         
         # IMPORTANT: Workflows may stream only progress ticks (e.g. "✓ Step 1/2: ...")

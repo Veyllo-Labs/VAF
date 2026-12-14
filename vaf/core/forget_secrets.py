@@ -39,7 +39,9 @@ The sinks, in the order a value reaches them:
 - the observers (`hide`): every event of the agent's port (vaf/core/agent_events.py), to the
   sink and every listener; the three web frames that carry a reply to the chat's tabs and a
   room's watchers (`agent_message_update`, whose growing text also holds back the first
-  characters of a value until the rest arrives, `open_tail`; `agent_message_append`; and
+  characters of a value until the rest arrives, `open_tail` through `settled_length`, the one
+  rule of VAF's three streaming hosts: the chat runner, its sub-agent drain and the terminal;
+  `agent_message_append`; and
   `message_complete`, which Auto-TTS speaks); the last-interaction preview shown in the
   person's other chats, hidden whole before it is cut and written when the message arrives;
   and a cross-chat excerpt, masked with its own chat's values before it is shown in another.
@@ -432,6 +434,17 @@ def open_tail(text: Any, session_id: Optional[str], *, agent: Any = None) -> int
     except Exception as e:
         logger.warning("stream tail not checked: %s", e)
         return 0
+
+
+def settled_length(text: str, session_id: Optional[str], shown: int = 0, *,
+                   agent: Any = None) -> int:
+    """How much of a reply that is still growing a stream may show now: all of `text` but its
+    `open_tail` (the start of a credential of this chat, which the masking cannot recognise
+    until the rest arrives), and never less than the `shown` characters an earlier update
+    already sent (cut to the text's length): what was shown is never taken back. The one rule
+    of every host that streams a chat's text while it grows (VAF's chat runner, its sub-agent
+    drain and its terminal); the update that ends the stream sends the whole text."""
+    return max(len(text) - open_tail(text, session_id, agent=agent), min(shown, len(text)))
 
 
 def _open_tail_once(text: str, candidates: set, held: list) -> int:

@@ -698,11 +698,11 @@ def _send_nudge(user_scope_id: Optional[str], username: str, display_name: str, 
                     sid = None
             if sid:
                 from vaf.core.agent_events import publish
-                scope = str(user_scope_id or "") or None
                 publish(None, "agent_message_append",
                         {"role": "assistant", "content": nudge, "kind": "nudge"},
-                        session_id=sid, user_scope_id=scope)
-                publish(None, "session_unread", {}, session_id=sid, user_scope_id=scope)
+                        session_id=sid, user_scope_id=str(user_scope_id or "") or None)
+                publish(None, "session_unread", {}, session_id=sid,
+                        user_scope_id=str(user_scope_id or "") or None)
                 logger.info("Thinking nudge sent via Web UI session %s", sid)
                 return True
         except Exception as _we:
@@ -1512,11 +1512,11 @@ def emit_message_to_web_ui(
             if sm.append_background_message(sid, content, kind="thinking") is None:
                 return None
         from vaf.core.agent_events import publish
-        scope = str(user_scope_id or "") or None
         publish(None, "agent_message_append",
                 {"role": "assistant", "content": content, "kind": "thinking"},
-                session_id=sid, user_scope_id=scope)
-        publish(None, "session_unread", {}, session_id=sid, user_scope_id=scope)
+                session_id=sid, user_scope_id=str(user_scope_id or "") or None)
+        publish(None, "session_unread", {}, session_id=sid,
+                user_scope_id=str(user_scope_id or "") or None)
         logger.info("Thinking Mode: ask_user message emitted to Web UI session %s", sid)
         return sid
     except Exception as _e:

@@ -265,6 +265,7 @@ def test_a_stored_automation_result_holds_the_path(monkeypatch):
 
     wi = types.SimpleNamespace(
         connection_sessions={"ws": "chat-1"}, connection_users={"ws": "scope-a"},
+        _session_owner_scope=lambda sid: "scope-a",
         emit_agent_message_append=lambda content, **kw: shown_live.append(content))
     monkeypatch.setattr(session_mod, "SessionManager", _SM)
     monkeypatch.setattr(wifc, "get_web_interface", lambda: wi)

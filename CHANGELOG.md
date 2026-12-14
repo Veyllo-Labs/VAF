@@ -87,7 +87,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - An automation can no longer put its question into another account's chat by naming that
   chat: a background question, its reminder and its re-ask go only to a web chat of the
   account itself. A file or document that a workflow, the coder or the librarian writes is
-  recorded and shown only in a chat of the account it runs for. A background suggestion is
+  recorded and shown only in a chat of the account it runs for. A document that a workflow
+  started from a chat writes now appears in that chat's workspace, instead of in
+  `VAF_Documents`. A background suggestion is
   always saved for the account whose run made it.
 - For tool builders: a tool no longer receives an account, a name, a role or a chat that the
   model wrote into its call unless the tool declares it in `identity_kwargs` (then it gets the

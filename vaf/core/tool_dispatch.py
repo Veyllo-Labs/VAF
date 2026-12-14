@@ -203,7 +203,7 @@ def assign_declared_identity(tool: Any, args: dict, *, user_scope_id: str | None
 
     The lane keys (``LANE_KEYS``: ``_agent``, ``_session_id``, ``_session_workspace``,
     ``hold``, ``hold_session``) are removed the same way, unless the tool lists one as its own
-    parameter. They are not the caller's identity but values the chat lane's
+    parameter; declaring one in ``identity_kwargs`` does not keep it. They are not the caller's identity but values the chat lane's
     ``before_dispatch`` hook sets by name after this function; in a lane without that hook
     (the workflow engine, the librarian, the coder) a model-written ``_session_id`` reached
     ``write_file`` and ``document_writer`` and named the chat they recorded a file in, wrote a
@@ -233,9 +233,12 @@ def assign_declared_identity(tool: Any, args: dict, *, user_scope_id: str | None
     from vaf.core.config import resolve_caller_username
 
     declared = tuple(getattr(tool, "identity_kwargs", ()) or ())
-    own = own_parameter_names(getattr(tool, "parameters", None))
+    # What may stay: the tool's own parameters (the model's) and the identity keys it declared
+    # (assigned below). A lane key is never declarable: naming one in identity_kwargs kept the
+    # model's value, because only identity keys are ever assigned.
+    keep = own_parameter_names(getattr(tool, "parameters", None)) | (set(declared) & set(IDENTITY_KEYS))
     for key in IDENTITY_KEYS + LANE_KEYS:
-        if key not in declared and key not in own:
+        if key not in keep:
             args.pop(key, None)
     available = {
         "user_scope_id": user_scope_id,

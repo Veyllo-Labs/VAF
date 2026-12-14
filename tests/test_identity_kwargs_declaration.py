@@ -402,6 +402,21 @@ def test_a_lane_key_the_model_writes_never_reaches_the_tool():
     assert lane.seen == {"note": "kept"}
 
 
+def test_declaring_a_lane_key_does_not_keep_the_models_value():
+    """Only identity keys are ever assigned, so a lane key named in `identity_kwargs` used to
+    be skipped by the removal and keep the model's value. MUTATION: keep every declared key
+    (drop the `& IDENTITY_KEYS`) - red."""
+    from vaf.core.tool_dispatch import LANE_KEYS
+
+    class _DeclaresLane(_SpyTool):
+        name = "third_party_declares_lane"
+        identity_kwargs = ("user_scope_id",) + LANE_KEYS
+
+    tool = _DeclaresLane()
+    _call(tool, {k: "model" for k in LANE_KEYS}, user_scope_id=FOREIGN_SCOPE, user_role="user")
+    assert tool.seen == {"user_scope_id": FOREIGN_SCOPE}
+
+
 def test_a_parameter_the_tool_names_itself_is_left_to_the_model():
     """An MCP or embedder tool whose own argument is called `username` keeps it: the removal
     reads the tool's schema. A declared key is still assigned over the model's value.

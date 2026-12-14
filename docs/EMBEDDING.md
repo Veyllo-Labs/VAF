@@ -1913,7 +1913,9 @@ Hard limits you must respect (they are architecture, not fine print):
   and four read one; one of them let an automation name the chat its question went
   into.) A key you DO list in `parameters` is your tool's own argument and stays the
   model's: a parameter that happens to be called `username` keeps working, also when your
-  schema lists it inside `allOf`/`anyOf`/`oneOf` (a `$ref` is not followed). The keys the
+  schema lists it inside `allOf`/`anyOf`/`oneOf`. A `$ref` is not followed: list such an
+  argument in a top-level `properties` so it stays yours (none of the 155 built-in tool
+  schemas uses `$ref` or a composed form, measured). The keys the
   chat lane hands its own tools by name (`_agent`, `_session_id`, `_session_workspace`,
   `hold`, `hold_session`) are removed from the model's arguments the same way.
 

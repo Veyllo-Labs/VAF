@@ -3013,7 +3013,8 @@ async def receive_workflow_update(update: WorkflowUpdate, _caller: dict = Depend
     The child names only the chat its own tool funnel assigned (`session_id`, the caller's
     chat that spawned it); a chat the model writes into a tool call is removed from the call
     (`LANE_KEYS` and the identity keys in vaf/core/tool_dispatch.py), so no model value reaches
-    this route."""
+    it through a tool argument. A host command that reaches loopback itself is the named
+    boundary "What an unattended host command reaches" in docs/security/SANDBOXING.md."""
     data = update.dict(exclude_none=True)
     if update.type == FILE_RECORD:
         # A created file a sub-agent child announced (`vaf.announce_file`), relayed here to be

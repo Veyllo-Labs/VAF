@@ -15087,18 +15087,22 @@ class Agent:
             # workspace stays chat-lane plumbing, because in the coder's and the workflow's
             # lanes a relative path belongs to their project, not to the chat.
             # WriteFileTool.run turns the identity into the per-user jail inside the tool,
-            # because a dispatcher is not always in the picture - the coder, the librarian
-            # and automations call WriteFileTool() directly.
+            # because a dispatcher is not always in the picture: edit_file calls
+            # WriteFileTool().run directly (the coder, the librarian and the workflow engine,
+            # automations included, dispatch through their own ToolCaller funnels).
             try:
                 from vaf.core.platform import Platform as _PlatWF
                 from vaf.core.session import resolve_agent_output_dir as _resolve_out
                 # The caller's scope counts only while the chat has no record: a
                 # messenger chat's file is written at the end of its first turn, and
                 # without it that turn's write made the flat VAF_Projects/<sid>, which
-                # the prompt then named from the second turn on.
+                # the prompt then named from the second turn on. The chat is the one the
+                # funnel assigned as session_id (`_dispatch_session_id`, the turn's own
+                # first): with several main workers the attribute can name another chat, and
+                # the file then landed in one chat's folder and was announced to another.
                 tool_args["_session_workspace"] = str(_resolve_out(
                     _PlatWF.documents_dir() / "VAF_Projects",
-                    session_id=getattr(self, "current_session_id", None),
+                    session_id=self._dispatch_session_id(),
                     unsaved_scope_id=getattr(self, "_current_user_scope_id", None),
                 ))
             except Exception:

@@ -92,6 +92,36 @@ def test_execute_tool_injection_block_present():
     )
 
 
+def test_the_workspace_and_the_announced_chat_are_the_same_chat(monkeypatch, tmp_path):
+    """With several main workers the agent's `current_session_id` attribute can name another
+    chat than the turn's own (the contextvar). The funnel assigns `session_id` from
+    `_dispatch_session_id` (contextvar first), so the workspace a relative path lands in is
+    resolved from the same chat, never from the attribute. MUTATION: resolve the workspace
+    from `current_session_id` again - red."""
+    import contextvars
+
+    import vaf.core.session as session_mod
+    from vaf.core.subagent_ipc import set_current_session_id
+    asked = []
+    monkeypatch.setattr(session_mod, "resolve_agent_output_dir",
+                        lambda default, session_id=None, **k: asked.append(session_id) or tmp_path)
+    agent = agent_mod.Agent.__new__(agent_mod.Agent)
+    agent.current_session_id = "chat-on-the-object"
+    agent._current_chat_source = "web"
+    agent._current_user_scope_id = "deadbeef-0000-0000-0000-000000000000"
+
+    def turn():
+        set_current_session_id("chat-of-this-turn")
+        args = {"path": "a.txt", "content": "x"}
+        agent._chat_session_plumbing("write_file", args)
+        return agent._dispatch_session_id(), args
+
+    funnel_chat, args = contextvars.copy_context().run(turn)
+    assert funnel_chat == "chat-of-this-turn"
+    assert asked == ["chat-of-this-turn"]
+    assert args["_session_workspace"] == str(tmp_path)
+
+
 # ── Workspace join (relative paths) vs explicit targets ─────────────────────
 
 def test_relative_path_joins_injected_workspace(fake_home):

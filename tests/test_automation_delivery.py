@@ -217,7 +217,7 @@ def test_send_discord_message_json_without_file(monkeypatch):
 
 def test_push_result_forwards_file_and_task_scope(monkeypatch, tmp_path):
     import vaf.core.automation as auto
-    import vaf.core.web_interface as wifc
+    import vaf.core.session as session_mod
     f = tmp_path / "out.html"
     f.write_text("<html>")
     captured = {}
@@ -226,7 +226,8 @@ def test_push_result_forwards_file_and_task_scope(monkeypatch, tmp_path):
                         (captured.update(scope=scope, text=text, file_path=file_path), (True, "telegram"))[1])
     monkeypatch.setattr("vaf.core.user_notifications.append_notification", lambda *a, **k: {})
     # short-circuit the Web UI half quickly (it is wrapped in try/except anyway)
-    monkeypatch.setattr(wifc, "get_web_interface", lambda: (_ for _ in ()).throw(RuntimeError("no web")))
+    monkeypatch.setattr(session_mod, "SessionManager",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no web")))
     task = types.SimpleNamespace(name="My Task", user_scope_id="scope-xyz")
     auto._push_result_to_web_ui(task, "success", "Summary body", output_file=str(f))
     assert captured.get("file_path") == str(f)                # the file is attached on the messenger
@@ -339,14 +340,15 @@ def test_send_to_main_messenger_whatsapp_error_string_is_failure(monkeypatch, tm
 
 def _push_env(monkeypatch):
     """Silence Web UI + notifications; capture messenger sends."""
-    import vaf.core.web_interface as wifc
+    import vaf.core.session as session_mod
     sends = []
     monkeypatch.setattr("vaf.core.messaging_connections.send_to_main_messenger",
                         lambda scope, username, text, file_path=None:
                         (sends.append({"scope": scope, "text": text, "file_path": file_path}),
                          (True, "telegram"))[1])
     monkeypatch.setattr("vaf.core.user_notifications.append_notification", lambda *a, **k: {})
-    monkeypatch.setattr(wifc, "get_web_interface", lambda: (_ for _ in ()).throw(RuntimeError("no web")))
+    monkeypatch.setattr(session_mod, "SessionManager",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no web")))
     return sends
 
 

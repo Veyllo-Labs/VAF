@@ -2922,7 +2922,7 @@ already serves another turn.
 
 **What arrives.** Everything the event sink carries (`round_start`, `tool_start`,
 `tool_end`, `gate_required`, `gate_decision`, `gate_bypassed`, `llm_start`, `llm_end`,
-with the fields of [OBSERVABILITY.md](OBSERVABILITY.md)), and thirty-four events only a
+with the fields of [OBSERVABILITY.md](OBSERVABILITY.md)), and thirty-five events only a
 UI wants, which the sink never receives:
 
 | type | `data` | when |
@@ -2956,11 +2956,12 @@ UI wants, which the sink never receives:
 | `browser_step_update` | `line` | a log line of the browser agent's step |
 | `browser_interactive_state` | `status`, `reason`, `saving`, `streamPath`, `viewerConnected` | the hand-driven browser window's lease changed |
 | `clear_last_assistant` | `round`: the generation round taken back, or None for the newest message | the agent takes back what it streamed for a round (a reply of nothing, or nothing but reasoning, which it retries): drop that round's text. Never during a thinking pass or a scheduled automation, and VAF's web interface sends none stamped `background`. Published by any agent; VAF's chat runner also sends one with `round` None when a stop replaces a reply, or when a model loaded for the turn replaces its loading note |
-| `agent_message_update` | `role`, `content`, and `round` and `answer` when known | VAF's chat runner: the text of a turn so far. With `round`, the text of that generation round alone, sent again whole when the round closes and, after the turn, with `answer` (True for a round that answered); without `round`, a message of one piece (a delegation note, a draft's turn end, a stop, a refusal) or the summary of sub-agent results the runner writes into the chat, its fallback and its failure notice |
-| `agent_message_append` | `role`, `content`, and `kind` when given | VAF's chat runner: a message of its own that does not continue a reply, such as the card of a timer that woke the agent (`role` `user`, `kind` `timer`) |
-| `message_complete` | `content` | VAF's chat runner: the turn is over, with its final text (empty for a turn that ended without one, a failed turn or one whose text was withheld); also the end of a summary of sub-agent results |
-| `stats` | `stats`: `used`, `total`, `percent`, `api`, and `input_tokens`, `output_tokens` of the last request | VAF's chat runner: the context figures before and after a turn of the chat of `session_id`; with neither chat nor account, the machine's figures when an agent starts and after a configuration change (then without the two token counts) |
+| `agent_message_update` | `role`, `content`, and `round` and `answer` when known | VAF's chat runner: the text of a turn so far. With `round`, the text of that generation round alone, sent again whole when the round closes and, after the turn, with `answer` (True for a round that answered); without `round`, a message of one piece (a delegation note, a draft's turn end, a stop, a refusal) or the summary of sub-agent results the runner writes into the chat, its fallback and its failure notice. VAF's terminal (`vaf run`, the terminal app): the reply so far as one piece, without `round`, once per streamed chunk, and a delegation's acknowledgement |
+| `agent_message_append` | `role`, `content`, and `kind` when given | a message of its own that does not continue a reply: from VAF's chat runner the card of a timer that woke the agent (`role` `user`, `kind` `timer`); an automation's result (`kind` `automation`), a thinking pass's question (`kind` `thinking`) and its reminder (`kind` `nudge`), each for the chat it was stored in, after it was stored |
+| `message_complete` | `content` | VAF's chat runner and VAF's terminal: the turn is over, with its final text (empty for a turn that ended without one, a failed turn or one whose text was withheld); also the end of a summary of sub-agent results |
+| `stats` | `stats`: `used`, `total`, `percent` (0 to 100), `api`, and `input_tokens`, `output_tokens` of the last request | VAF's chat runner and VAF's terminal: the context figures before (without the two token counts) and after a turn of the chat of `session_id`; with neither chat nor account, the machine's figures when an agent starts and after a configuration change (then without the two token counts). The terminal sends none without a chat |
 | `model_state` | `loaded`, `persistent`, `provider` | VAF's chat runner loaded the local model for a turn; no chat and no account: the machine's state |
+| `status_update` | `status` | VAF's terminal: `thinking` when a turn of the chat of `session_id` starts, `idle` when it ends or fails. VAF's web interface sends none without a chat |
 
 The type and field names are the web socket's own: VAF's web interface adds routing
 (`sessionId`, `roomId`, on `tool_update` a `timestamp` and a `turnId`, and on
@@ -2987,7 +2988,8 @@ and puts a frame on a room's lane only by the stamp too: an event whose `room_id
 screens with the room; any other agent's events keep their chat, whichever agent the server
 holds. A chat's text (`agent_message_update`, `agent_message_append`, `clear_last_assistant`,
 `message_complete`) with neither chat nor room goes nowhere, and a frame without a chat
-whose room has no account that can be proven (a deleted room) reaches nobody. Its
+whose room has no account that can be proven (a deleted room) reaches nobody, and a
+`status_update` without a chat is not sent at all. Its
 exceptions, besides the machine's figures above: it sends `session_unread` to every
 connection of every account, and a browser ignores a chat that is not in its list; and a
 `tool_update`, `context_checkpoint` or `outbound_held` that names neither chat nor room
@@ -3113,17 +3115,18 @@ account. VAF's web interface tells that account's open browsers, from the proces
 serves them; in any other process the signal reaches your listeners and no browser.
 
 **What does not arrive yet.** An agent's streamed text is `on_token`: the turn text,
-`message_complete`, `stats` and `model_state` above are published by the turn host VAF
-runs its chats in (`vaf.core.headless_runner`), not by the agent, so an agent you run
-yourself publishes none of them, and the facade has no call to publish them yourself;
+`message_complete`, `stats`, `model_state` and `status_update` above are published by VAF's
+own turn hosts (the runner its chats run in, `vaf.core.headless_runner`, its terminal, and
+its automation and thinking lanes), not by the agent, so an agent you run yourself publishes
+none of them, and the facade has no call to publish them yourself;
 `clear_last_assistant` is the agent's own and arrives from any agent. Likewise
 `subagent_output`, the Sub-Agent window's status lines and the summary of a finished
 sub-agent come from that runner, which delivers sub-agent results to their chats; the
-facade has no call to deliver a result yourself. The turns of VAF's terminal and of its
-automations and thinking passes, the document panel's pushes (the sidebar's document
-list, an edit applied in the editor) and the terminal's session list still travel on
-VAF's own web interface (`vaf.core.web_interface`), which is not part of the facade; they
-move onto this stream one kind at a time. `on_token` is the model's text as it is
+facade has no call to deliver a result yourself. The log lines of the runner and the
+terminal, the terminal's session list and the document panel's pushes (the sidebar's
+document list, an edit applied in the editor) still travel on VAF's own web interface
+(`vaf.core.web_interface`), which is not part of the facade; they move onto this stream one
+kind at a time. `on_token` is the model's text as it is
 generated, so a value the model repeats arrives there as written: the masking above is a
 property of the event port, and a value cut across two deltas cannot be hidden without
 holding text back.
@@ -4155,7 +4158,7 @@ Stable public surface (safe to build on):
   `CoreAgent` - the stamped event stream. The promise: the nine fields of `AgentEvent` in
   their order, the delivery order (sink, the agent's listeners, the process's, each in the
   order added), a copy per listener, a raising listener skipped, `TypeError` for what
-  cannot be called synchronously, the sink never receiving the thirty-four UI types, and
+  cannot be called synchronously, the sink never receiving the thirty-five UI types, and
   those types' names and fields as tabled in "Showing what the agent does in your own UI"
   (a live view's `data` is that view's own state and is not promised). The
   sink vocabulary's fields are OBSERVABILITY.md's. When an event is published within a

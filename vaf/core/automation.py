@@ -567,7 +567,7 @@ def _push_result_to_web_ui(
     prompt lane the file is written after the run, so an in-run send can never have attached
     it (live 2026-08-21: a weather automation's Telegram text arrived without the produced
     report file).
-    Returns True if at least the Web UI push succeeded.
+    Returns True once the result is stored in a chat (and published for it).
 
     VAF's own file link in ``summary`` (a workflow names its folder and report with one) is
     shown as the path it opens before anything is cut, stored, shown or sent
@@ -584,24 +584,14 @@ def _push_result_to_web_ui(
 
     # 1. Web UI — deliver as a chat message to the user's active session.
     try:
-        from vaf.core.web_interface import get_web_interface
+        from vaf.core import agent_events
         from vaf.core.session import SessionManager
-        wi = get_web_interface()
         sm = SessionManager()
-        _target_scope = str(task.user_scope_id or "")
 
-        # Priority 1: session with an active WebSocket connection for this user.
-        # This ensures the message lands in the tab the user is currently looking at,
-        # not in some historically-sorted session file from hours ago.
-        sid = None
-        if wi and wi.connection_sessions:
-            live_sids = [
-                sess_id
-                for ws, sess_id in list(wi.connection_sessions.items())
-                if str(wi.connection_users.get(ws) or "") == _target_scope
-            ]
-            if live_sids:
-                sid = live_sids[-1]  # most recently subscribed connection
+        # Priority 1: the chat the attached UI says this account has open, so the message
+        # lands in the tab the user is looking at, not in some historically-sorted session
+        # file from hours ago.
+        sid = agent_events.chat_in_view(task.user_scope_id)
 
         # Priority 2: most recently modified web session on disk (mtime-sorted).
         if not sid:
@@ -623,15 +613,15 @@ def _push_result_to_web_ui(
         # session rebuilds from the file instead of answering the user's reaction
         # to a result it never saw.
         sm.append_background_message(sid, web_msg, kind="automation")
-        if wi:
-            # Append as a standalone bubble - automation results are proactive and
-            # have no live agent turn, so the streaming update path would overwrite
-            # the previous reply instead of showing a new "done" message.
-            wi.emit_agent_message_append(web_msg, session_id=sid, kind="automation")
-            from vaf.core.agent_events import publish
-            publish(None, "session_unread", {}, session_id=sid,
-                    user_scope_id=str(task.user_scope_id or "") or None)
         web_ok = True
+        # Shown as a standalone bubble - automation results are proactive and have no
+        # live agent turn, so the streaming update path would overwrite the previous
+        # reply instead of showing a new "done" message.
+        scope = str(task.user_scope_id or "") or None
+        agent_events.publish(None, "agent_message_append",
+                             {"role": "assistant", "content": web_msg, "kind": "automation"},
+                             session_id=sid, user_scope_id=scope)
+        agent_events.publish(None, "session_unread", {}, session_id=sid, user_scope_id=scope)
     except Exception as _e:
         append_domain_log("backend", f"[AUTOMATION] Web UI delivery failed: {_e}")
 

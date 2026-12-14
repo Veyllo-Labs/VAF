@@ -787,10 +787,12 @@ def test_a_streamed_reply_prints_as_written_and_is_saved(quiet_run_module):
 
 
 def _mirror(quiet_run_module, monkeypatch) -> list:
-    """What `_process_agent_message` sends to the browser as the reply, in order."""
+    """What `_process_agent_message` publishes for the browser as the reply, in order (the
+    web interface shows each `agent_message_update` event as it is)."""
+    from vaf.core import agent_events
     sent = []
-    monkeypatch.setattr(quiet_run_module.web, "emit_agent_message",
-                        lambda role, content, **k: sent.append(content))
+    monkeypatch.setattr(agent_events, "_listeners", (
+        lambda e: sent.append(e.data["content"]) if e.type == "agent_message_update" else None,))
     return sent
 
 

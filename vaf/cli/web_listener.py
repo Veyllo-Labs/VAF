@@ -9,8 +9,10 @@ views of the sub-agents and the browser) reaches it through the listener
 ``vaf.core.web_interface`` registers when it is imported. The engine and
 its tools no longer import that module on their own, so every CLI lane that runs an agent or
 a tool installs it here before the first one runs: the interactive agent (``vaf run`` and the
-lanes built on ``_make_cli_agent``), a sub-agent process (``vaf subagent run``) and a
-background workflow (``vaf workflow run``). Without it, a file a coder, research or document
+lanes built on ``_make_cli_agent``), a sub-agent process (``vaf subagent run``), a
+background workflow (``vaf workflow run``) and the two commands that run automations
+(``vaf automation run`` and ``vaf automation start``, whose result bubble and unread mark are
+events too). Without it, a file a coder, research or document
 sub-agent writes would silently never reach the chat. Outside the server the listener posts
 each file to the server's /api/workflow/update, which delivers it there, and relays a live
 view to /api/subagent/stream; the file's record is written by ``announce_file`` itself.

@@ -24,6 +24,7 @@ from vaf.cli.ui import UI
 from vaf.core.log_helper import append_crash_log, get_dated_log_path
 from vaf.core.terminal_text import TerminalConsole, escape_markup, terminal_json
 from vaf import own_links_as_labels, terminal_text
+from vaf.core import agent_events
 import threading
 
 
@@ -1491,29 +1492,19 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
             
             # Show token usage (or message count for API)
             try:
-                used, total = agent.get_token_usage()
-                
-                # Calculate stats for Web UI
-                stats = {
-                    "used": used,
-                    "total": total,
-                    "percent": 0.0,
-                    "api": bool(agent.api_backend)  # Convert to boolean for JSON serialization
-                }
+                # The context figures of the event port's `stats` (one builder with the runner)
+                stats = agent_events.context_stats(agent, request_tokens=False)
+                used, total = stats["used"], stats["total"]
                 
                 if agent.api_backend:
                     tui.console.print(f"[dim]Tokens: In: {used:,} | Out: {total:,}[/dim]", justify="right")
                 else:
                     tui.progress_bar(used, total, label="Tokens")
-                    if total > 0:
-                        stats["percent"] = round((used / total) * 100, 1)
                 
-                # Broadcast to Web UI
-                try:
-                    if current_session is not None:   # None: the chat cannot be opened
-                        get_web_interface().emit_stats(stats, session_id=current_session.id)
-                except Exception:
-                    pass
+                # Published for the chat this prompt runs in (the web listener shows it)
+                if current_session is not None:   # None: the chat cannot be opened
+                    agent_events.publish(agent, "stats", {"stats": stats},
+                                         session_id=current_session.id)
                 
                 # CRITICAL: Flush output before handing over control to prompt_toolkit
                 # This prevents buffer conflicts on Windows
@@ -2631,9 +2622,10 @@ def _process_agent_message(agent, user_input: str, tui, session):
     # Get session ID for scoped web interface updates
     session_id = session.id if session else None
     
-    # Update Web Interface (with session scope)
+    # The turn's display is published on the event port for its chat (the web interface is one
+    # listener); only the log lines still call the web interface directly.
     web_iface = get_web_interface()
-    web_iface.update_status("thinking", session_id=session_id)
+    agent_events.publish(agent, "status_update", {"status": "thinking"}, session_id=session_id)
     web_iface.log(f"User: {user_input[:50]}...", level="info", source="user", session_id=session_id)
     
     # Delayed import to avoid circular dependencies
@@ -2679,7 +2671,9 @@ def _process_agent_message(agent, user_input: str, tui, session):
         # Force update to ensure frontend knows we are answering
         # Only emit if there is meaningful content (prevent empty bubbles)
         if clean_text and clean_text.strip():
-            web_iface.emit_agent_message("assistant", clean_text, session_id=session.id)
+            agent_events.publish(agent, "agent_message_update",
+                                 {"role": "assistant", "content": clean_text},
+                                 session_id=session.id)
         
         # CRITICAL: Suppress Main Agent output if Coder TUI is active!
         # This prevents "leaking stdout" that breaks the TUI layout
@@ -2771,7 +2765,9 @@ def _process_agent_message(agent, user_input: str, tui, session):
             # The async ack bypasses the normal stream loop in chat_step
             try:
                 clean_ack = _reply_web_copy(str(result_text))
-                web_iface.emit_agent_message("assistant", clean_ack, session_id=session.id)
+                agent_events.publish(agent, "agent_message_update",
+                                     {"role": "assistant", "content": clean_ack},
+                                     session_id=session.id)
             except: pass
         
         # IMPORTANT: Workflows may stream only progress ticks (e.g. "✓ Step 1/2: ...")
@@ -2854,34 +2850,23 @@ def _process_agent_message(agent, user_input: str, tui, session):
         
         # Update Web Interface (with session scope)
         web_iface.log("Response complete", level="info", source="system", session_id=session_id)
-        web_iface.update_status("idle", session_id=session_id)
+        agent_events.publish(agent, "status_update", {"status": "idle"}, session_id=session_id)
         # Clears Web UI "generating" / stop button (frontend listens for message_complete).
-        try:
-            web_iface.emit_message_complete(full_response_clean or "", session_id=session_id)
-        except Exception:
-            pass
+        agent_events.publish(agent, "message_complete", {"content": full_response_clean or ""},
+                             session_id=session_id)
 
-        # Emit Token Stats
+        # The context figures after the turn, as the runner sends them
         try:
-            used, total = agent.get_token_usage()
-            stats = {
-                "used": used,
-                "total": total,
-                "percent": (used / total) if total else 0.0,
-                "api": bool(getattr(agent, 'api_backend', False))
-            }
-            web_iface.emit_stats(stats, session_id=session_id)
+            agent_events.publish(agent, "stats", {"stats": agent_events.context_stats(agent)},
+                                 session_id=session_id)
         except Exception:
             pass # Ignore stats errors
         
     except Exception as e:
         tui.error(f"Agent error: {e}")
         get_web_interface().log(f"Agent error: {e}", level="error", session_id=session_id)
-        get_web_interface().update_status("idle", session_id=session_id)
-        try:
-            get_web_interface().emit_message_complete("", session_id=session_id)
-        except Exception:
-            pass
+        agent_events.publish(agent, "status_update", {"status": "idle"}, session_id=session_id)
+        agent_events.publish(agent, "message_complete", {"content": ""}, session_id=session_id)
 
 
 def _run_classic(message: str, verbose: bool, session_id: str = None):
@@ -3148,16 +3133,9 @@ def _run_classic(message: str, verbose: bool, session_id: str = None):
 
         agent.chat_step(user_input, stream_callback=lambda x: output_stream(x))
         
-        # Show Usage Bar (or message count for API)
-        used, total = agent.get_token_usage()
-        
-        # Calculate stats for Web UI
-        stats = {
-            "used": used,
-            "total": total,
-            "percent": round((used / total) * 100, 1) if total > 0 else 0.0,
-            "api": agent.api_backend
-        }
+        # Show Usage Bar (or message count for API); the figures of the event port's `stats`
+        stats = agent_events.context_stats(agent, request_tokens=False)
+        used, total = stats["used"], stats["total"]
         
         if agent.api_backend:
             # For API: show as In[X] Out[Y]
@@ -3166,11 +3144,12 @@ def _run_classic(message: str, verbose: bool, session_id: str = None):
         else:
             # For local: show as token progress bar
             UI.print_usage_bar(used, total)
-        # Broadcast to Web UI
-        try:
-            get_web_interface().emit_stats(stats)
-        except Exception:
-            pass
+        # Published with the agent's own chat and account (the web listener shows it in that
+        # chat). This lane opens no chat (see the session note at its start), and a `stats`
+        # event without one is the machine's figure for every connection, so it is only
+        # published while the agent serves a chat.
+        if getattr(agent, "current_session_id", None):
+            agent_events.publish(agent, "stats", {"stats": stats})
 
 def output_stream(text):
     # A reply chunk is text, never markup (see the stream callback of _process_agent_message).

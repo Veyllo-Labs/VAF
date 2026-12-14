@@ -27,6 +27,7 @@ from vaf.core.platform import Platform
 from vaf.core.log_helper import append_domain_log
 from vaf.core.outage import OutageMemory
 from vaf import add_event_listener, own_links_as_labels
+from vaf.core.agent_events import set_chat_in_view_resolver
 from vaf.core.parent_relay import address, internal_api_base, post, relay, send
 from vaf.core.processes import in_subagent_process
 from vaf.core.progress import VAF_LIVE_VIEW_TYPES
@@ -1237,19 +1238,20 @@ def _is_connect_failure(exc: BaseException) -> bool:
 # of the sub-agents and the browsers (`progress.VAF_LIVE_VIEW_TYPES`), which a sub-agent child
 # relays to the server (`parent_relay.relay`), the output block of a sub-agent result the
 # runner's drain delivered (`subagent_output`), and the chat turn: its text per round, a
-# standalone bubble, the retraction, the turn's end, the context figures and the local
-# model's state, the drain's summary included. The type and field names are the wire's own
-# (vaf/core/agent_events.py), so the mapping adds routing and nothing else. Every frame made
-# here is routed by the event's stamp: a room turn is the producing agent's (`_LISTENER_ROUTE`),
-# never the agent the server registered. Registered once,
-# at import: the server imports this module at start, and every CLI lane that runs tools
-# installs it first (vaf/cli/web_listener.py). A module function rather than a method, so
+# standalone bubble, the retraction, the turn's end, the context figures, the local
+# model's state and the terminal's turn state, the drain's summary included. The type and
+# field names are the wire's own (vaf/core/agent_events.py), so the mapping adds routing and
+# nothing else. Every frame made here is routed by the event's stamp: a room turn is the
+# producing agent's (`_LISTENER_ROUTE`), never the agent the server registered. Registered
+# once, at import: the server imports this module at start, and every CLI lane that runs
+# tools installs it first (vaf/cli/web_listener.py). A module function rather than a method, so
 # the singleton is looked up per event and a test that replaces `get_web_interface` is
 # honoured.
 _LIVE_VIEW_FRAMES = VAF_LIVE_VIEW_TYPES
 # The chat turn as the browser shows it (vaf/core/agent_events.py, "a chat turn").
 _TURN_FRAMES = frozenset({"agent_message_update", "agent_message_append",
-                          "clear_last_assistant", "message_complete", "stats", "model_state"})
+                          "clear_last_assistant", "message_complete", "stats", "model_state",
+                          "status_update"})
 # The turn frames that carry or change a chat's text: without a chat and without a room they
 # belong to no person and go nowhere. `stats` and `model_state` without either are the
 # machine's own figures, for every connection.
@@ -1280,7 +1282,8 @@ _REQUIRED_FIELD = {"notification": "notification", "speaker_confirm_pending": "c
                    "subagent_output": "output",
                    "browser_frame_update": "frame", "browser_step_update": "line",
                    "agent_message_update": "content", "agent_message_append": "content",
-                   "clear_last_assistant": "round", "stats": "stats", "model_state": "loaded"}
+                   "clear_last_assistant": "round", "stats": "stats", "model_state": "loaded",
+                   "status_update": "status"}
 
 
 def _deliver_file_frame(web, payload: dict) -> None:
@@ -1447,8 +1450,28 @@ def _deliver_frame(event_type: str, event) -> None:
         elif event_type == "model_state":
             # The machine's model: every connection, as it always went.
             web.push_update({"type": event_type, **data})
+        elif event_type == "status_update":
+            # A turn state belongs to one chat (the terminal names its turn's): without a
+            # chat it would reach every connection, so it is not sent.
+            if event.session_id:
+                web.update_status(data["status"], session_id=event.session_id)
     except Exception as exc:
         append_domain_log("webui", f"agent event {event_type} not delivered: {exc}")
 
 
+def _chat_in_view(user_scope_id: str) -> Optional[str]:
+    """The chat account ``user_scope_id`` has open in a browser: the session of its newest
+    connection (the last one subscribed), else None. A connection belongs to the account when
+    its user, as a string ("" for none), equals ``user_scope_id``, so a task without an account
+    matches the connections without a user. Registered as the port's chat-in-view resolver
+    (``agent_events.set_chat_in_view_resolver``); the manager is looked up per call."""
+    wi = get_web_interface()
+    if not (wi and wi.connection_sessions):
+        return None
+    live = [sess_id for ws, sess_id in list(wi.connection_sessions.items())
+            if str(wi.connection_users.get(ws) or "") == user_scope_id]
+    return live[-1] if live else None
+
+
 add_event_listener(_deliver_agent_event)
+set_chat_in_view_resolver(_chat_in_view)

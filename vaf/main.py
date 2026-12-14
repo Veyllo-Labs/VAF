@@ -469,7 +469,23 @@ app.add_typer(users_cmd.app, name="users", help="The accounts that can sign in t
 app.add_typer(snapshot_app, name="snapshot", help="Code snapshots and undo")
 
 # Scheduled Automations
-app.add_typer(automation_app, name="automation", help="Time-based task automation")
+def _automation_lanes(ctx: typer.Context) -> None:
+    """The web UI's listener for the two subcommands that run automations in this process.
+
+    `vaf automation run` and `vaf automation start` store an automation's result in a chat
+    and publish it on the event port (vaf/core/automation.py); nothing else in those
+    processes imports the web interface, so without its listener the open browser would see
+    neither the result bubble nor the unread mark until a reload. Installed HERE, at the CLI
+    composition point, because the engine (vaf/core) does not import vaf.cli, and only for
+    those two: the other subcommands run nothing that publishes.
+    """
+    if ctx.invoked_subcommand in ("run", "start"):
+        from vaf.cli.web_listener import install_web_listener
+        install_web_listener()
+
+
+app.add_typer(automation_app, name="automation", help="Time-based task automation",
+              callback=_automation_lanes)
 
 # Agent-to-agent rooms: the door a foreign agent walks through
 app.add_typer(a2a.app, name="a2a", help="Agent-to-agent rooms: join, talk, read")

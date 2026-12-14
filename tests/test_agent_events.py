@@ -45,7 +45,9 @@ UI_TYPES = ("tool_update", "context_status", "context_checkpoint", "real_context
             "browser_step_update", "browser_interactive_state",
             # The chat turn as a UI shows it.
             "agent_message_update", "agent_message_append", "clear_last_assistant",
-            "message_complete", "stats", "model_state")
+            "message_complete", "stats", "model_state",
+            # The terminal's turn state.
+            "status_update")
 
 
 @pytest.fixture(autouse=True)
@@ -552,21 +554,15 @@ _WEB_CALLS = ("emit_tool_update", "notify_file_created", "notify_document_create
               "_push_session_update")
 
 # The calls above that stay outside the web modules, per file, shrink-only, with their reason.
-# The terminal's turn (run.py): its turn-end block pushes the session list and its turn text,
-# completion and figures through its own getter, and moves to the port as one piece. The
-# proactive bubbles of an automation result and a thinking run (automation.py,
-# thinking_mode.py) move with their lanes. The direct pushes to a chat (`_push_session_update`)
-# of the agent (a workflow card, its quick-reply chips), the workflow builder and executor, the
-# document panel's sidebar and edits, and the learning banner of attached knowledge move with
-# those lanes; the headless runner has none left. Whichever of the two features that shorten
-# this list lands second removes the rows the other one already took out.
+# The terminal (run.py) publishes its turn; its turn-end block still pushes the session list
+# through its own getter, which moves with the sessions. The direct pushes to a chat
+# (`_push_session_update`) of the agent (a workflow card, its quick-reply chips), the workflow
+# builder and executor, the document panel's sidebar and edits, and the learning banner of
+# attached knowledge move with those lanes; the headless runner has none left. Whichever of
+# the two features that shorten this list lands second removes the rows the other one
+# already took out.
 _WEB_CALL_ALLOWED = {
     ("vaf/cli/cmd/run.py", "push_update_to_user"): 1,
-    ("vaf/cli/cmd/run.py", "emit_agent_message"): 2,
-    ("vaf/cli/cmd/run.py", "emit_message_complete"): 2,
-    ("vaf/cli/cmd/run.py", "emit_stats"): 3,
-    ("vaf/core/automation.py", "emit_agent_message_append"): 1,
-    ("vaf/core/thinking_mode.py", "emit_agent_message_append"): 2,
     ("vaf/core/agent.py", "_push_session_update"): 2,
     ("vaf/tools/agent_workflow_builder.py", "_push_session_update"): 6,
     ("vaf/tools/cloud_storage.py", "_push_session_update"): 1,

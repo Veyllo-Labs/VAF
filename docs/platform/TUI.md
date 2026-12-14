@@ -83,7 +83,8 @@ second turn implementation:
   `run_tui` entry point. Textual is imported lazily inside the `vaf run`
   dispatch, so every other command keeps the slim import graph.
 - **Turns** run through the imported classic function `_process_agent_message`
-  (streaming, think-state machine, web mirroring, session persistence),
+  (streaming, think-state machine, the web mirror published on the event port,
+  session persistence),
   rendered through a small duck surface that maps the classic `dim` style onto
   the think channel. One daemon worker lane serializes turns and drains
   (`chat_step` is not reentrant) - a daemon deliberately, so quitting mid-turn

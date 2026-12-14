@@ -42,6 +42,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   result VAF delivers to a chat (`subagent_output`) and the summary VAF writes into the chat
   when a sub-agent finishes. VAF's web interface receives them through that listener; what
   it shows is unchanged apart from the hidden password below.
+- An event listener now also hears a turn typed in VAF's terminal (`vaf run`, the terminal
+  app): its state (the new `status_update`, `thinking` or `idle`), its text, its end and the
+  context figures. It also hears an automation's result and a background thinking pass's
+  question or reminder, each as a message of its own for the chat it was saved in. VAF's web
+  interface receives all of them through that listener.
 - VAF's server API (the HTTP routes and the WebSocket messages the web interface uses) is
   now recorded in the repository and checked by the tests. From now on every change to it is
   listed here, so an app that talks to VAF's server can see when it changed
@@ -67,6 +72,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- After a turn typed in the terminal (`vaf run`, the terminal app), the context bar of the
+  web chat shows the real share of the context instead of 0 %, also with an API model. A
+  turn in the classic terminal (`vaf run --classic`) no longer moves the context bar in
+  every open browser.
+- An automation result or a background question in a web chat is now also saved in the chat
+  on an install without the web interface, so it is there when the chat is opened.
 - Automatic read-aloud now works in the web interface: with it switched on in Settings,
   each reply is read aloud. It never actually started before. The same repair makes several
   things work that silently did nothing: a first message typed before any chat existed is

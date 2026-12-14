@@ -680,11 +680,7 @@ def _send_nudge(user_scope_id: Optional[str], username: str, display_name: str, 
         # Fallback: no messenger configured — push to the ANCHOR Web UI session (the chat the question
         # was asked in), falling back to the latest web session only if the anchor is gone.
         try:
-            from vaf.core.web_interface import get_web_interface
             from vaf.core.session import SessionManager
-            wi = get_web_interface()
-            if not wi:
-                return False
             sm = SessionManager()
             # Append + persist (not emit_agent_message, which overwrites the last assistant bubble
             # and is lost on refresh). kind drives the away-scene avatar animation. The anchor
@@ -701,10 +697,12 @@ def _send_nudge(user_scope_id: Optional[str], username: str, display_name: str, 
                 if sid and sm.append_background_message(sid, nudge, kind="nudge") is None:
                     sid = None
             if sid:
-                wi.emit_agent_message_append(content=nudge, session_id=sid, role="assistant", kind="nudge")
                 from vaf.core.agent_events import publish
-                publish(None, "session_unread", {}, session_id=sid,
-                        user_scope_id=str(user_scope_id or "") or None)
+                scope = str(user_scope_id or "") or None
+                publish(None, "agent_message_append",
+                        {"role": "assistant", "content": nudge, "kind": "nudge"},
+                        session_id=sid, user_scope_id=scope)
+                publish(None, "session_unread", {}, session_id=sid, user_scope_id=scope)
                 logger.info("Thinking nudge sent via Web UI session %s", sid)
                 return True
         except Exception as _we:
@@ -1497,11 +1495,7 @@ def emit_message_to_web_ui(
     if not content:
         return None
     try:
-        from vaf.core.web_interface import get_web_interface
         from vaf.core.session import SessionManager
-        wi = get_web_interface()
-        if not wi:
-            return None
         sm = SessionManager()
         # Persist + stream as a new bubble (survives a chat refresh). kind drives the avatar
         # animation. Prefer the anchor session if it still exists; else the latest web session.
@@ -1517,10 +1511,12 @@ def emit_message_to_web_ui(
             # asked and waits for an answer to something nobody was shown.
             if sm.append_background_message(sid, content, kind="thinking") is None:
                 return None
-        wi.emit_agent_message_append(content=content, session_id=sid, role="assistant", kind="thinking")
         from vaf.core.agent_events import publish
-        publish(None, "session_unread", {}, session_id=sid,
-                user_scope_id=str(user_scope_id or "") or None)
+        scope = str(user_scope_id or "") or None
+        publish(None, "agent_message_append",
+                {"role": "assistant", "content": content, "kind": "thinking"},
+                session_id=sid, user_scope_id=scope)
+        publish(None, "session_unread", {}, session_id=sid, user_scope_id=scope)
         logger.info("Thinking Mode: ask_user message emitted to Web UI session %s", sid)
         return sid
     except Exception as _e:

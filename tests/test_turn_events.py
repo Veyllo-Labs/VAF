@@ -602,23 +602,22 @@ def test_stats_frames_unchanged():
     """One builder for the four stats frames: the figures the runner's three copies built,
     and the RELOAD_CONFIG frame's four keys without the request's tokens. MUTATION: add the
     token keys to the RELOAD_CONFIG frame - red."""
-    from vaf.core.headless_runner import _context_stats, _handle_command
+    from vaf.core.agent_events import context_stats
+    from vaf.core.headless_runner import _handle_command
     usage = {"input_tokens": 12, "output_tokens": 7}
     api = SimpleNamespace(get_token_usage=lambda: (300, 1000),
                           api_backend=SimpleNamespace(last_request_usage=usage))
     local = SimpleNamespace(get_token_usage=lambda: (0, 0), api_backend=None)
-    assert list(_context_stats(api).items()) == list(_STATS6.items())
-    assert _context_stats(local) == {"used": 0, "total": 0, "percent": 0.0, "api": False,
-                                     "input_tokens": 0, "output_tokens": 0}
-    assert list(_context_stats(api, request_tokens=False).items()) == list(_STATS4.items())
+    assert list(context_stats(api).items()) == list(_STATS6.items())
+    assert context_stats(local) == {"used": 0, "total": 0, "percent": 0.0, "api": False,
+                                    "input_tokens": 0, "output_tokens": 0}
+    assert list(context_stats(api, request_tokens=False).items()) == list(_STATS4.items())
     source = inspect.getsource(_handle_command)
     reload_block = source[source.index("RELOAD_CONFIG"):]
-    assert "_context_stats(agent, request_tokens=False)" in reload_block
-    assert "_context_stats(agent)" not in reload_block
+    assert "agent_events.context_stats(agent, request_tokens=False)" in reload_block
+    assert "context_stats(agent)" not in reload_block
     runner = RUNNER.read_text(encoding="utf-8")
-    assert runner.count("_context_stats(agent)") == 3
-    assert '"percent": round((used / total) * 100, 1)' in runner
-    assert runner.count('"percent": round(') == 1, "a second copy of the stats dict"
+    assert runner.count("agent_events.context_stats(agent)") == 3
 
 
 # ── Rule 4.3 and delivery ───────────────────────────────────────────────────────

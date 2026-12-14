@@ -19,38 +19,29 @@ import pytest
 import vaf.core.thinking_mode as tm
 
 
-class _Interface:
-    """A web interface that records what it was asked to show."""
-
-    def __init__(self):
-        self.emitted = []
-
-    def emit_agent_message_append(self, **kw):
-        self.emitted.append(kw)
-
-
 @pytest.fixture()
 def wired(monkeypatch):
-    interface = _Interface()
-    # The unread mark is an event on the port, not a call on the interface: heard here.
+    """Everything the two functions show is an event on the port (the bubble and the unread
+    mark): heard here, every type."""
+    heard = []
     from vaf.core import agent_events
     monkeypatch.setattr(agent_events, "_listeners", (
-        lambda e: interface.emitted.append({"unread": e.session_id})
-        if e.type == "session_unread" else None,))
+        lambda e: heard.append((e.type, e.session_id)),))
     manager = SimpleNamespace(append_background_message=lambda *a, **k: None)
     monkeypatch.setattr(tm, "_latest_web_session_id", lambda scope: "chat-newest")
-    return interface, manager
+    return heard, manager
 
 
 def test_the_question_is_not_claimed_when_the_fallback_chat_cannot_take_it(wired, monkeypatch):
-    interface, manager = wired
-    monkeypatch.setattr(tm, "get_web_interface", lambda: interface, raising=False)
-    monkeypatch.setattr(tm, "SessionManager", lambda *a, **k: manager, raising=False)
+    """MUTATION: publish the bubble before the fallback's append check - red."""
+    heard, manager = wired
+    import vaf.core.session as session_mod
+    monkeypatch.setattr(session_mod, "SessionManager", lambda *a, **k: manager)
 
     result = tm.emit_message_to_web_ui("scope-a", "Soll ich das tun?", session_id="chat-gone")
 
     assert result is None, "a message that was not stored is not a delivery"
-    assert interface.emitted == [], "and nothing may be shown for it"
+    assert heard == [], "and nothing may be shown for it"
 
 
 def test_the_nudge_is_not_claimed_when_the_fallback_chat_cannot_take_it(wired, monkeypatch):
@@ -58,15 +49,14 @@ def test_the_nudge_is_not_claimed_when_the_fallback_chat_cannot_take_it(wired, m
 
     A nudge that returns True stops the run chasing the user, so a claimed one that was
     never written means the person is simply never asked again.
+    MUTATION: publish the bubble before the fallback's append check - red.
     """
-    interface, manager = wired
+    heard, manager = wired
     import vaf.core.messaging_connections as mc
     import vaf.core.session as session_mod
-    import vaf.core.web_interface as web
 
     monkeypatch.setattr(mc, "send_to_main_messenger", lambda *a, **k: (False, ""))
-    monkeypatch.setattr(web, "get_web_interface", lambda: interface)
     monkeypatch.setattr(session_mod, "SessionManager", lambda *a, **k: manager)
 
     assert tm._send_nudge("scope-a", "user", "Alice", session_id="chat-gone") is False
-    assert interface.emitted == []
+    assert heard == []

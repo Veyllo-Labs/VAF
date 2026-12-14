@@ -156,14 +156,12 @@ def test_emit_message_pins_anchor_and_falls_back(monkeypatch, tmp_path):
             if sid == "dead":
                 return None
             return _FakeSession()
+    # The bubble and the unread mark are events on the port.
     emits = []
-    class _FakeWI:
-        def emit_agent_message_append(self, **k): emits.append(("append", k.get("session_id")))
     monkeypatch.setattr("vaf.core.agent_events._listeners", (
-        lambda e: emits.append(("unread", e.session_id, e.user_scope_id))
-        if e.type == "session_unread" else None,))
+        lambda e: emits.append(("append", e.session_id) if e.type == "agent_message_append"
+                               else ("unread", e.session_id, e.user_scope_id)),))
     monkeypatch.setattr("vaf.core.session.SessionManager", _FakeSM)
-    monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: _FakeWI())
 
     assert tm.emit_message_to_web_ui("u", "hi", session_id="sess-A") == "sess-A"   # anchor alive
     assert tm.emit_message_to_web_ui("u", "hi", session_id="dead") == "latest"     # anchor gone -> fallback

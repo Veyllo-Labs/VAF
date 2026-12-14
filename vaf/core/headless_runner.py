@@ -814,32 +814,6 @@ class _ChatTurnStream:
             return False
 
 
-def _context_stats(agent, *, request_tokens: bool = True) -> dict:
-    """The context figures of a `stats` event: the context in use and its size
-    (`get_token_usage()`, the agent's current snapshot), the percentage, whether an API backend
-    answers, and with `request_tokens` the input and output tokens of the backend's LAST
-    request only, never a session sum, so no other account's turn is counted in. Raises what
-    the agent raises; every caller sends nothing then."""
-    used, total = agent.get_token_usage()
-    api_backend = getattr(agent, 'api_backend', None)
-    stats = {
-        "used": used,
-        "total": total,
-        "percent": round((used / total) * 100, 1) if total else 0.0,
-        "api": bool(api_backend),
-    }
-    if request_tokens:
-        input_tokens = 0
-        output_tokens = 0
-        if api_backend:
-            usage = api_backend.last_request_usage
-            input_tokens = int(usage.get("input_tokens", 0))
-            output_tokens = int(usage.get("output_tokens", 0))
-        stats["input_tokens"] = input_tokens
-        stats["output_tokens"] = output_tokens
-    return stats
-
-
 def _open_app_reply(task) -> Optional[str]:
     """The start of a Veyllo App turn: `read` and `typing` to the account's devices and the
     reply id minted (`app_link.bridge.turn_started`), which the link's own listener streams
@@ -1993,7 +1967,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                 if worker_id == 1:
                     get_web_interface().log("Headless agent initialized and ready.", level="info", source="System")
                 # Send initial token stats so WebUI shows context usage immediately
-                stats = _context_stats(agent)
+                stats = agent_events.context_stats(agent)
                 if worker_id == 1:
                     # The machine's figures, no chat's: no account of an earlier turn stamped.
                     agent_events.publish(agent, "stats", {"stats": stats}, session_id=None,
@@ -2556,7 +2530,8 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
 
                 # Send initial token stats to WebUI (before processing)
                 try:
-                    agent_events.publish(agent, "stats", {"stats": _context_stats(agent)},
+                    agent_events.publish(agent, "stats",
+                                         {"stats": agent_events.context_stats(agent)},
                                          session_id=task.session_id)
                     # Keep Context Window breakdown (system/history/tools) in sync with totals.
                     agent._broadcast_context_status()
@@ -3525,7 +3500,8 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
 
                     # Send token/context stats to WebUI
                     try:
-                        agent_events.publish(agent, "stats", {"stats": _context_stats(agent)},
+                        agent_events.publish(agent, "stats",
+                                             {"stats": agent_events.context_stats(agent)},
                                              session_id=task.session_id)
                         # Keep Context Window breakdown (system/history/tools) in sync with totals.
                         agent._broadcast_context_status()
@@ -4786,7 +4762,7 @@ def _handle_command(cmd_str, agent, session_mgr):
                 # verdict rather than a provider comparison, so a key-only swap counts too.
                 try:
                     # The machine's figures, no chat's: every connection, as always.
-                    stats = _context_stats(agent, request_tokens=False)
+                    stats = agent_events.context_stats(agent, request_tokens=False)
                     agent_events.publish(agent, "stats", {"stats": stats}, session_id=None,
                                          user_scope_id=None)
                     print(f"[Headless] Stats updated: api={stats['api']}")

@@ -1,0 +1,591 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""The turns of VAF's terminal, an automation's result and a thinking pass's messages on the
+event port (vaf/core/agent_events.py, "a chat turn").
+
+The terminal (`_process_agent_message`: `vaf run`, `vaf run --web` and the terminal app)
+publishes its turn state, its text, its end and its context figures for the turn's chat; the
+automation and thinking lanes publish their standalone bubbles for the chat they stored them
+in. VAF's web interface is one listener and turns each event into the frame those lanes used
+to send themselves, byte for byte, through a real manager with sockets that keep the raw text
+(the `web` fixture of test_agent_events_web_sink.py). The three stats frames of the terminal
+are the runner's now (one builder, `agent_events.context_stats`).
+"""
+import ast
+import contextvars
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import vaf.core.web_interface as web_interface
+from test_agent_events_web_sink import ALICE, BOB, CHAT_A, CHAT_B, _take, web  # noqa: F401
+from test_proactive_bubbles_stand_alone import _emit_sites
+from test_tui_agent_bridge import FakeWeb, quiet_run_module  # noqa: F401  (fixture)
+from vaf.core import agent_events
+from vaf.core.agent_events import AgentEvent
+from vaf.core.session import TurnStatus
+from vaf.markers import ASYNC_ACK
+
+ROOT = Path(__file__).resolve().parents[1]
+RUN_PY = ROOT / "vaf" / "cli" / "cmd" / "run.py"
+AUTOMATION_PY = ROOT / "vaf" / "core" / "automation.py"
+THINKING_PY = ROOT / "vaf" / "core" / "thinking_mode.py"
+OWN_CHAT = "web-chat-own"
+_USAGE = {"input_tokens": 12, "output_tokens": 7}
+_STATS = {"used": 300, "total": 1000, "percent": 30.0, "api": True, "input_tokens": 12,
+          "output_tokens": 7}
+
+
+def _tree(path: Path):
+    return ast.parse(path.read_bytes().decode("utf-8"))
+
+
+# ── no direct call left ─────────────────────────────────────────────────────────
+
+def _web_imports(tree) -> list:
+    out = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module in (
+                "vaf.core.web_interface", "vaf.core.web_server"):
+            out.append(node.lineno)
+        elif isinstance(node, ast.ImportFrom) and node.module == "vaf.core" and any(
+                a.name in ("web_interface", "web_server") for a in node.names):
+            out.append(node.lineno)
+        elif isinstance(node, ast.Import) and any(
+                a.name in ("vaf.core.web_interface", "vaf.core.web_server") for a in node.names):
+            out.append(node.lineno)
+    return out
+
+
+def _getter_calls(tree) -> set:
+    """The attribute names called on `get_web_interface()` or on a variable assigned from it."""
+    def is_getter(node):
+        return (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "get_web_interface")
+
+    instances = {t.id for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                 and is_getter(node.value) for t in node.targets if isinstance(t, ast.Name)}
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            target = node.func.value
+            if is_getter(target) or (isinstance(target, ast.Name) and target.id in instances):
+                names.add(node.func.attr)
+    return names
+
+
+def test_the_lanes_call_no_web_module():
+    """The automation and thinking lanes import nothing of the web interface, and the terminal
+    calls its getter only for what moves later: the agent's registration, the log lines and
+    the session list. MUTATION: put `get_web_interface().emit_stats(stats)` back into run.py,
+    or the web import back into thinking_mode.py - red."""
+    for path in (AUTOMATION_PY, THINKING_PY):
+        tree = _tree(path)
+        assert _web_imports(tree) == [], path.name
+        assert "get_web_interface" not in {n.id for n in ast.walk(tree)
+                                           if isinstance(n, ast.Name)}, path.name
+    assert _getter_calls(_tree(RUN_PY)) == {"register_agent", "log", "push_update_to_user"}
+
+
+def _publishes(tree) -> list:
+    """(event type, call) of every `agent_events.publish(...)` / `publish(...)` in a tree."""
+    out = []
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and len(node.args) >= 2
+                and isinstance(node.args[1], ast.Constant)
+                and ((isinstance(node.func, ast.Attribute) and node.func.attr == "publish")
+                     or (isinstance(node.func, ast.Name) and node.func.id == "publish"))):
+            out.append((node.args[1].value, node))
+    return out
+
+
+def _function(tree, name):
+    return next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name)
+
+
+def test_the_terminal_turn_takes_nothing_back():
+    """What the terminal's turn publishes, and nothing that erases text the person already
+    saw: no `clear_last_assistant`, and every publish names its chat. MUTATION: publish a
+    `clear_last_assistant` in the except path, or drop `session_id=` from one publish - red."""
+    turn = _function(_tree(RUN_PY), "_process_agent_message")
+    sites = _publishes(turn)
+    assert sorted(t for t, _ in sites) == sorted(
+        ["status_update", "agent_message_update", "agent_message_update", "status_update",
+         "message_complete", "stats", "status_update", "message_complete"])
+    for event_type, call in sites:
+        assert "session_id" in {k.arg for k in call.keywords}, (event_type, call.lineno)
+
+
+# ── the terminal's turn ─────────────────────────────────────────────────────────
+
+class _Agent:
+    """A scripted agent whose own chat differs from the turn's, as the terminal's agent does
+    after `session <id>` switched the chat the turns run in."""
+
+    def __init__(self, chunks=("Hallo", " Welt."), result=None, raises=None):
+        self.chunks = chunks
+        self.result = "".join(chunks) if result is None else result
+        self.raises = raises
+        self.current_session_id = OWN_CHAT
+        self._current_user_scope_id = ALICE
+        self.last_turn = TurnStatus()
+        self.api_backend = SimpleNamespace(last_request_usage=dict(_USAGE))
+
+    def chat_step(self, user_input, stream_callback=None, **kwargs):
+        for chunk in self.chunks:
+            stream_callback(chunk)
+        if self.raises:
+            raise self.raises
+        return self.result
+
+    def get_token_usage(self):
+        return 300, 1000
+
+
+class _Session:
+    id = CHAT_A
+    metadata = {}
+
+    def __init__(self):
+        self.messages = []
+
+    def add_message(self, role, content, **kwargs):
+        self.messages.append((role, content))
+
+
+_TUI = SimpleNamespace(console=SimpleNamespace(print=lambda *a, **k: None),
+                       spinner=lambda *a, **k: __import__("contextlib").nullcontext(),
+                       newline=lambda: None, error=lambda *a, **k: None, primary="cyan")
+
+
+@pytest.fixture
+def heard(monkeypatch):
+    events = []
+    monkeypatch.setattr(agent_events, "_listeners", (events.append,))
+    return events
+
+
+def _turn(agent, session=None):
+    import vaf.cli.cmd.run as run_mod
+    session = session or _Session()
+    run_mod._process_agent_message(agent, "Hallo?", _TUI, session)
+    return session
+
+
+def _rows(events):
+    return [(e.type, e.data, e.session_id, e.user_scope_id) for e in events]
+
+
+def test_the_terminal_turn_publishes_its_frames(quiet_run_module, heard):
+    """One turn, two chunks: the turn state, one update per chunk with the text so far, the
+    end with the stored copy and the runner's context figures, each for the turn's chat and
+    the agent's account. MUTATION: drop `session_id=` from the stream publish (the agent's own
+    chat differs here), or publish `message_complete` before the idle state - red."""
+    session = _turn(_Agent())
+    stored = session.messages[-1][1]
+    assert stored == "Hallo Welt."
+    assert _rows(heard) == [
+        ("status_update", {"status": "thinking"}, CHAT_A, ALICE),
+        ("agent_message_update", {"role": "assistant", "content": "Hallo"}, CHAT_A, ALICE),
+        ("agent_message_update", {"role": "assistant", "content": "Hallo Welt."}, CHAT_A, ALICE),
+        ("status_update", {"status": "idle"}, CHAT_A, ALICE),
+        ("message_complete", {"content": stored}, CHAT_A, ALICE),
+        ("stats", {"stats": _STATS}, CHAT_A, ALICE),
+    ]
+    assert not any(e.background for e in heard)
+
+
+def test_an_async_ack_is_published(quiet_run_module, heard):
+    """A delegation's acknowledgement is not streamed by the engine; the terminal publishes it
+    as the turn's text. MUTATION: delete the ack publish - red."""
+    _turn(_Agent(chunks=(), result=f"{ASYNC_ACK}Ich habe den Auftrag gestartet."))
+    assert [(t, d) for t, d, _, _ in _rows(heard) if t == "agent_message_update"] == [
+        ("agent_message_update", {"role": "assistant",
+                                  "content": "Ich habe den Auftrag gestartet."})]
+
+
+def test_a_failed_terminal_turn_closes_with_an_empty_completion(quiet_run_module, heard):
+    """A turn whose `chat_step` raises still ends in the browser: idle, then an empty
+    completion, and no stats. MUTATION: delete the except path's `message_complete` - red."""
+    _turn(_Agent(chunks=("Teil",), raises=RuntimeError("model gone")))
+    assert _rows(heard) == [
+        ("status_update", {"status": "thinking"}, CHAT_A, ALICE),
+        ("agent_message_update", {"role": "assistant", "content": "Teil"}, CHAT_A, ALICE),
+        ("status_update", {"status": "idle"}, CHAT_A, ALICE),
+        ("message_complete", {"content": ""}, CHAT_A, ALICE),
+    ]
+
+
+def _old_turn_frames(m, stored):
+    """The direct calls the terminal made for the same turn before it published."""
+    m.update_status("thinking", session_id=CHAT_A)
+    m.emit_agent_message("assistant", "Hallo", session_id=CHAT_A)
+    m.emit_agent_message("assistant", "Hallo Welt.", session_id=CHAT_A)
+    m.update_status("idle", session_id=CHAT_A)
+    m.emit_message_complete(stored, session_id=CHAT_A)
+    m.emit_stats(dict(_STATS), session_id=CHAT_A)
+
+
+def _in_turn(call):
+    def run():
+        from vaf.core.subagent_ipc import set_current_turn_id
+        set_current_turn_id("turn-9")
+        call()
+    return lambda: contextvars.copy_context().run(run)
+
+
+def test_the_terminal_frames_are_the_old_ones(web, quiet_run_module, monkeypatch):
+    """The REAL turn through the real web listener: every socket receives what the old direct
+    calls sent (type, fields and their order, `sessionId`, `turnId`, the owner lane of
+    `message_complete`), and the status ends where it ended. The stats frame is the old call
+    with the runner's figures (the turn-end fix). MUTATION: map `status_update` to `log` in the
+    listener, or publish `role` "agent" - red."""
+    monkeypatch.setattr(web, "_session_owner_scope", lambda sid: ALICE)
+    stored = "Hallo Welt."
+    for wrap in (lambda f: f, _in_turn):
+        wrap(lambda: _old_turn_frames(web, stored))()
+        before = _take(web)
+        old_status = web.latest_state["status"]
+        web.latest_state["status"] = "unknown"
+        wrap(lambda: _turn(_Agent()))()
+        after = _take(web)
+        assert before["a"] and before["a2"], "the old calls reached nobody: the case proves nothing"
+        assert after == before, (before, after)
+        assert web.latest_state["status"] == old_status == "idle"
+    status = [json.loads(raw) for raw in before["a"] if '"status_update"' in raw]
+    assert status[0] == {"type": "status_update", "status": "thinking", "sessionId": CHAT_A}
+
+
+# ── stats: one builder ──────────────────────────────────────────────────────────
+
+def _stats_dicts(tree) -> list:
+    keys = {"used", "total", "percent", "api"}
+    return [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Dict)
+            and keys <= {k.value for k in n.keys if isinstance(k, ast.Constant)}]
+
+
+def test_context_stats_has_one_home():
+    """`context_stats` is defined once, in the port, and no host builds the dict by hand.
+    MUTATION: paste a stats dict back into run.py - red."""
+    homes = []
+    for path in sorted((ROOT / "vaf").rglob("*.py")):
+        tree = _tree(path)
+        homes += [path.relative_to(ROOT).as_posix() for n in ast.walk(tree)
+                  if isinstance(n, ast.FunctionDef) and n.name.lstrip("_") == "context_stats"]
+        if path.name in ("run.py", "headless_runner.py"):
+            assert _stats_dicts(tree) == [], path
+    assert homes == ["vaf/core/agent_events.py"]
+
+
+def test_terminal_stats_are_the_runners(quiet_run_module, heard):
+    """The three terminal sites send the runner's figures: the turn end `context_stats(agent)`
+    (a percentage, not a fraction), the prompt and the classic lane without the request's
+    tokens, the percentage in API mode too, an `api` bool that serializes, and the classic
+    frame only for the agent's own chat, never with its stamp cleared. MUTATION: send `percent`
+    as a fraction at the turn end, send `session_id=None, user_scope_id=None` with the classic
+    frame, or drop its chat condition - red."""
+    _turn(_Agent())
+    end = [e.data["stats"] for e in heard if e.type == "stats"]
+    assert end == [_STATS] and json.dumps(end[0])
+
+    api = _Agent()
+    pre = agent_events.context_stats(api, request_tokens=False)
+    assert pre == {"used": 300, "total": 1000, "percent": 30.0, "api": True}
+    assert json.dumps(pre)
+
+    tree = _tree(RUN_PY)
+    modern = _function(tree, "_run_modern")
+    classic = _function(tree, "_run_classic")
+    for scope, condition in ((modern, "current_session"), (classic, "current_session_id")):
+        assigned = [n for n in ast.walk(scope) if isinstance(n, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == "stats" for t in n.targets)]
+        assert [ast.unparse(n.value) for n in assigned] == [
+            "agent_events.context_stats(agent, request_tokens=False)"]
+        sites = [call for t, call in _publishes(scope) if t == "stats"]
+        assert len(sites) == 1
+        assert ast.unparse(sites[0].args[2]) == "{'stats': stats}"
+        guards = [n for n in ast.walk(scope) if isinstance(n, ast.If)
+                  and condition in ast.unparse(n.test)
+                  and any(c is sites[0] for c in ast.walk(n))]
+        assert guards, f"{scope.name}: the stats frame is not limited to a chat"
+    modern_kw = {k.arg: ast.unparse(k.value) for k in
+                 [c for t, c in _publishes(modern) if t == "stats"][0].keywords}
+    assert modern_kw == {"session_id": "current_session.id"}
+    classic_kw = [c for t, c in _publishes(classic) if t == "stats"][0].keywords
+    assert classic_kw == [], "the classic frame carries the agent's own chat and account"
+
+
+# ── an automation's result ──────────────────────────────────────────────────────
+
+class _Store:
+    """The session store as the result delivery uses it, recording into `order`."""
+
+    def __init__(self, order, sessions=(), refuse=False):
+        self.order, self.sessions, self.refuse = order, list(sessions), refuse
+
+    def __call__(self, *a, **k):
+        return self
+
+    def list(self, limit=10, user_scope_id=None):
+        return list(self.sessions)
+
+    def create(self, user_scope_id=None, metadata=None):
+        self.order.append(("created", user_scope_id, (metadata or {}).get("source")))
+        return SimpleNamespace(id="chat-created")
+
+    def append_background_message(self, sid, content, kind=None):
+        self.order.append(("stored", sid, content, kind))
+        return None if self.refuse else object()
+
+
+def _quiet_delivery(monkeypatch):
+    monkeypatch.setattr("vaf.core.messaging_connections.send_to_main_messenger",
+                        lambda *a, **k: (False, ""))
+    monkeypatch.setattr("vaf.core.user_notifications.append_notification",
+                        lambda *a, **k: {})
+
+
+def _record(monkeypatch, order):
+    monkeypatch.setattr(agent_events, "_listeners", (
+        lambda e: order.append((e.type, e.session_id, e.user_scope_id, e.data)),))
+
+
+_TASK = SimpleNamespace(name="Report", user_scope_id=ALICE)
+_RESULT = "✅ **Automation: Report**\n\nFertig."
+
+
+def test_an_automation_result_is_stored_then_published(monkeypatch):
+    """Stored first, then the bubble for that chat and the task's account, then the unread
+    mark. MUTATION: publish before `append_background_message`, or drop `kind` - red."""
+    import vaf.core.automation as auto
+    import vaf.core.session as session_mod
+    order = []
+    monkeypatch.setattr(session_mod, "SessionManager", _Store(order))
+    monkeypatch.setattr(agent_events, "_chat_in_view_resolver", lambda scope: "chat-1")
+    _quiet_delivery(monkeypatch)
+    _record(monkeypatch, order)
+    assert auto._push_result_to_web_ui(_TASK, "success", "Fertig.") is True
+    assert order == [
+        ("stored", "chat-1", _RESULT, "automation"),
+        ("agent_message_append", "chat-1", ALICE,
+         {"role": "assistant", "content": _RESULT, "kind": "automation"}),
+        ("session_unread", "chat-1", ALICE, {}),
+    ]
+
+
+@pytest.mark.parametrize("resolver, sessions, chat", [
+    (lambda scope: " chat-x " if scope == ALICE else None, [{"id": "newest"}], "chat-x"),
+    (lambda scope: None, [{"id": "newest"}], "newest"),
+    (lambda scope: "", [{"id": "newest"}], "newest"),
+    (lambda scope: 1 / 0, [{"id": "newest"}], "newest"),
+    (None, [{"id": "newest"}], "newest"),
+    (None, [{"id": "tg", "metadata": {"source": "telegram"}}], "chat-created"),
+], ids=["answer", "none", "empty", "raises", "no-resolver", "no-web-chat"])
+def test_the_result_goes_to_the_chat_in_view(monkeypatch, resolver, sessions, chat):
+    """The attached UI's chat for the task's account; else the newest web chat; else a new
+    one. MUTATION: let `chat_in_view` re-raise, or skip the strip - red."""
+    import vaf.core.automation as auto
+    import vaf.core.session as session_mod
+    order = []
+    monkeypatch.setattr(session_mod, "SessionManager", _Store(order, sessions))
+    monkeypatch.setattr(agent_events, "_chat_in_view_resolver", resolver)
+    _quiet_delivery(monkeypatch)
+    _record(monkeypatch, order)
+    assert auto._push_result_to_web_ui(_TASK, "success", "Fertig.") is True
+    assert [row[1] for row in order if row[0] == "stored"] == [chat]
+    assert [row[1] for row in order if row[0] == "agent_message_append"] == [chat]
+
+
+def test_chat_in_view_asks_the_resolver_with_the_account_as_text(monkeypatch):
+    asked = []
+    monkeypatch.setattr(agent_events, "_chat_in_view_resolver",
+                        lambda scope: asked.append(scope) or "c")
+    assert agent_events.chat_in_view(None) == "c"
+    assert agent_events.chat_in_view(ALICE) == "c"
+    assert asked == ["", ALICE]
+    agent_events.set_chat_in_view_resolver(None)
+    assert agent_events.chat_in_view(ALICE) is None
+
+
+def test_the_web_interface_registers_its_resolver():
+    """Importing the web module names the chat in view. MUTATION: remove the registration -
+    red."""
+    assert agent_events._chat_in_view_resolver is web_interface._chat_in_view
+
+
+@pytest.mark.parametrize("scope, chat", [
+    (ALICE, "chat-3"), (BOB, "chat-2"), ("", "chat-4"),
+    ("ab12cd34-0000-4000-8000-0000000000ff", None),
+])
+def test_chat_in_view_is_per_account(monkeypatch, scope, chat):
+    """The newest connection's chat of exactly that account, never another account's; a
+    task without an account matches the connections without a user. MUTATION: drop the
+    account filter, or take the first connection instead of the last - red."""
+    socks = [object() for _ in range(4)]
+    manager = SimpleNamespace(
+        connection_sessions=dict(zip(socks, ("chat-1", "chat-2", "chat-3", "chat-4"))),
+        connection_users={socks[0]: ALICE, socks[1]: BOB, socks[2]: ALICE})
+    monkeypatch.setattr(web_interface, "get_web_interface", lambda: manager)
+    assert web_interface._chat_in_view(scope) == chat
+    manager.connection_sessions = {}
+    assert web_interface._chat_in_view(scope) is None
+
+
+# ── a thinking pass's question and reminder ─────────────────────────────────────
+
+def test_thinking_messages_are_published(monkeypatch):
+    """The question and the web reminder are published for the chat they were stored in,
+    after they were stored, with `kind` thinking and nudge. MUTATION: drop `kind` from the
+    thinking publish, or publish before the append - red."""
+    import vaf.core.messaging_connections as mc
+    import vaf.core.session as session_mod
+    import vaf.core.thinking_mode as tm
+    order = []
+    monkeypatch.setattr(session_mod, "SessionManager", _Store(order))
+    monkeypatch.setattr(mc, "send_to_main_messenger", lambda *a, **k: (False, ""))
+    _record(monkeypatch, order)
+    assert tm.emit_message_to_web_ui(ALICE, "Soll ich?", session_id="chat-q") == "chat-q"
+    assert tm._send_nudge(ALICE, "alice", "Alice", session_id="chat-q") is True
+    nudge = order[3][2]
+    assert nudge
+    assert order == [
+        ("stored", "chat-q", "Soll ich?", "thinking"),
+        ("agent_message_append", "chat-q", ALICE,
+         {"role": "assistant", "content": "Soll ich?", "kind": "thinking"}),
+        ("session_unread", "chat-q", ALICE, {}),
+        ("stored", "chat-q", nudge, "nudge"),
+        ("agent_message_append", "chat-q", ALICE,
+         {"role": "assistant", "content": nudge, "kind": "nudge"}),
+        ("session_unread", "chat-q", ALICE, {}),
+    ]
+
+
+def _bubble_cases(m, monkeypatch):
+    """(the old direct calls, the real lane that replaces them), one per proactive bubble."""
+    import vaf.core.automation as auto
+    import vaf.core.thinking_mode as tm
+
+    def unread(sid):
+        m.push_update({"type": "session_unread", "sessionId": sid})
+
+    def old(content, sid, kind):
+        def run():
+            m.emit_agent_message_append(content, session_id=sid, kind=kind)
+            unread(sid)
+        return run
+
+    monkeypatch.setattr("vaf.core.vocab.pick", lambda *a, **k: "Hey?")
+    return [
+        # Alice's newest connection is on CHAT_B (the fixture's third socket).
+        (old(_RESULT, CHAT_B, "automation"),
+         lambda: auto._push_result_to_web_ui(_TASK, "success", "Fertig.")),
+        (old("Soll ich?", CHAT_A, "thinking"),
+         lambda: tm.emit_message_to_web_ui(ALICE, "Soll ich?", session_id=CHAT_A)),
+        (old("Hey?", CHAT_A, "nudge"),
+         lambda: tm._send_nudge(ALICE, "alice", "Alice", session_id=CHAT_A)),
+    ]
+
+
+def test_the_background_bubbles_are_the_old_frames(web, monkeypatch):
+    """Through the real listener and the real resolver: the bubble and the unread mark every
+    socket receives are those of the old direct calls. MUTATION: drop the account filter of
+    `_chat_in_view` (the result lands in another chat), or publish `role` "agent" - red."""
+    import vaf.core.messaging_connections as mc
+    import vaf.core.session as session_mod
+    order = []
+    monkeypatch.setattr(session_mod, "SessionManager", _Store(order, [{"id": CHAT_A}]))
+    monkeypatch.setattr(mc, "send_to_main_messenger", lambda *a, **k: (False, ""))
+    monkeypatch.setattr("vaf.core.user_notifications.append_notification",
+                        lambda *a, **k: {})
+    monkeypatch.setattr(agent_events, "_chat_in_view_resolver", web_interface._chat_in_view)
+    _add_unknown(web)
+    for old_call, new_call in _bubble_cases(web, monkeypatch):
+        old_call()
+        before = _take(web)
+        new_call()
+        after = _take(web)
+        assert any(before.values()), "the old call reached nobody: the case proves nothing"
+        assert after == before, (before, after)
+
+
+def _add_unknown(m):
+    """A connection without a user, subscribed last: a task with an account never takes it."""
+    from test_agent_events_web_sink import _Sock
+    sock = _Sock()
+    m.active_connections.append(sock)
+    m.subscribe_to_session(sock, "web-chat-nobody")
+    m.socks["n"] = sock
+
+
+def test_a_background_bubble_is_still_shown(web):
+    """A bubble published inside a thinking run's tool call is stamped `background`, and the
+    listener still shows it: only a retraction of such a run is dropped. MUTATION: drop a
+    background `agent_message_append` in the listener - red."""
+    thinking = SimpleNamespace(current_session_id=None, _current_user_scope_id=ALICE,
+                               _run_kind="thinking")
+    stamps = []
+    agent_events.add_agent_listener(thinking, stamps.append)
+    with agent_events.producing(thinking):
+        agent_events.publish(None, "agent_message_append",
+                             {"role": "assistant", "content": "Soll ich?", "kind": "thinking"},
+                             session_id=CHAT_A, user_scope_id=ALICE)
+    assert [e.background for e in stamps] == [True]
+    frames = [json.loads(raw) for raw in _take(web)["a"]]
+    assert [(f["type"], f["content"], f["kind"]) for f in frames] == [
+        ("agent_message_append", "Soll ich?", "thinking")]
+
+
+def test_the_proactive_guard_finds_the_lane_publishes():
+    """The bubble guard scans the publishes of both lanes, each with its kind."""
+    found = sorted((rel, kind) for rel, _, args in _emit_sites()
+                   for kind in ("automation", "thinking", "nudge")
+                   if rel in ("vaf/core/automation.py", "vaf/core/thinking_mode.py")
+                   and "agent_message_append" in args and f'"kind": "{kind}"' in args)
+    assert found == [("vaf/core/automation.py", "automation"),
+                     ("vaf/core/thinking_mode.py", "nudge"),
+                     ("vaf/core/thinking_mode.py", "thinking")]
+
+
+# ── the CLI lanes that run automations ──────────────────────────────────────────
+
+def test_the_automation_cli_lanes_install_the_web_listener(monkeypatch):
+    """`vaf automation run` and `start` install the web UI's listener, nothing else does, and
+    the group is registered with that callback. MUTATION: remove the callback from
+    `add_typer`, or install for every subcommand - red."""
+    import vaf.cli.web_listener as web_listener
+    import vaf.main as main
+    installs = []
+    monkeypatch.setattr(web_listener, "install_web_listener", lambda: installs.append(1))
+    for name, expected in (("run", 1), ("start", 1), ("list", 0), ("create", 0),
+                           ("delete", 0), (None, 0)):
+        installs.clear()
+        main._automation_lanes(SimpleNamespace(invoked_subcommand=name))
+        assert len(installs) == expected, name
+    group = [g for g in main.app.registered_groups if g.name == "automation"]
+    assert len(group) == 1 and group[0].callback is main._automation_lanes
+
+
+# ── status_update in the web listener ───────────────────────────────────────────
+
+def _event(event_type, data, session_id=CHAT_A):
+    return AgentEvent(event_type, data, session_id, ALICE, "t1", None, None, "chat", False)
+
+
+def test_status_update_needs_a_chat_and_a_status(monkeypatch):
+    """Sent only for a chat and only with its `status`; nothing is logged as undelivered.
+    MUTATION: send it without a chat, or drop `status_update` from `_REQUIRED_FIELD` (the
+    withheld event then fails in the listener) - red."""
+    calls, logged = [], []
+    fake = SimpleNamespace(update_status=lambda status, session_id=None: calls.append(
+        (status, session_id)))
+    monkeypatch.setattr(web_interface, "get_web_interface", lambda: fake)
+    monkeypatch.setattr(web_interface, "append_domain_log", lambda *a, **k: logged.append(a))
+    deliver = web_interface._deliver_agent_event
+    deliver(_event("status_update", {"status": "thinking"}))
+    deliver(_event("status_update", {"status": "idle"}, session_id=None))
+    deliver(_event("status_update", {}))
+    assert calls == [("thinking", CHAT_A)]
+    assert logged == []

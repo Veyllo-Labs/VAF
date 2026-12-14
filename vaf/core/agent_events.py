@@ -34,19 +34,27 @@ Two vocabularies, one delivery:
   (``round``: the engine takes back the reply of that generation round, None for the newest
   bubble; published by ``CoreAgent._clear_last_assistant_ui`` for the empty-response retry,
   never in a thinking run or an automation, and by VAF's runner for its stop and its loading
-  note), and, from VAF's chat runner (``vaf/core/headless_runner.py``) only,
-  ``agent_message_update`` (``role``, ``content``: the round's text so far, plus ``round`` and
-  ``answer`` when known), ``agent_message_append`` (``role``, ``content``, and ``kind`` when
-  given: a bubble of its own), ``message_complete`` (``content``: the turn is over),
-  ``stats`` (``stats``: the context figures) and ``model_state`` (``loaded``, ``persistent``,
-  ``provider``). The runner's sub-agent drain publishes the same ``agent_message_update``
+  note), and, from VAF's own turn hosts only, ``agent_message_update`` (``role``,
+  ``content``: the round's text so far, plus ``round`` and ``answer`` when known),
+  ``agent_message_append`` (``role``, ``content``, and ``kind`` when given: a bubble of its
+  own), ``message_complete`` (``content``: the turn is over), ``stats`` (``stats``: the
+  context figures, built by ``context_stats``), ``model_state`` (``loaded``, ``persistent``,
+  ``provider``) and ``status_update`` (``status``: ``thinking`` when a turn starts, ``idle``
+  when it ends or fails). VAF's chat runner (``vaf/core/headless_runner.py``) publishes all
+  but ``status_update``; its sub-agent drain publishes the same ``agent_message_update``
   (without ``round``) and ``message_complete`` for the summary it writes into a chat, its
-  deterministic fallback, and the notice when the summary failed. An application's agent
-  streams its text through ``on_token``; there is no publish primitive for a host on the
-  facade, because every host that shows a turn this way is VAF's own (the runner, and the
-  terminal, automation and thinking lanes that follow it). Nor is there a call to deliver a
-  finished sub-agent's result: that is VAF's runner's (two hosts deliver results, the runner
-  and the terminal, and they consume them differently).
+  deterministic fallback, and the notice when the summary failed. VAF's terminal
+  (``_process_agent_message`` in ``vaf/cli/cmd/run.py``: ``vaf run``, ``vaf run --web`` and
+  the terminal app) publishes ``status_update``, ``agent_message_update`` (the reply so far
+  as one piece, without ``round``), ``message_complete`` and ``stats``. An automation's
+  result and a thinking pass's question and its reminder are ``agent_message_append`` with
+  ``kind`` ``automation``, ``thinking`` or ``nudge``, published for the chat the message was
+  stored in, after it was stored. An application's agent streams its text through
+  ``on_token``; there is no publish primitive for a host on the facade, because the four
+  hosts that show a turn this way (the runner, the terminal, the automation and the thinking
+  lanes) are all VAF's own. Nor is there a call to deliver a finished sub-agent's result:
+  that is VAF's runner's (two hosts deliver results, the runner and the terminal, and they
+  consume them differently).
 
 The vocabulary rule: an event's type and its ``data`` keys ARE the web socket's message type
 and payload fields, minus what the web interface adds for routing (``sessionId``, ``roomId``,
@@ -115,11 +123,15 @@ second, unlocked writer of its parent's session file. An application gets the re
 VAF session of that id when the session store has one, and nothing for an id it does not
 know.
 
+The chat in view: ``set_chat_in_view_resolver`` (internal) lets the attached UI name the chat
+an account has open, and ``chat_in_view`` asks it; an automation's result is stored and
+published for that chat, else for the newest web chat.
+
 Rooms: VAF's web interface routes every frame it makes from an event by this stamp's room
 and account, never by which agent the server registered, so with several chat workers one
 worker's room turn does not take another worker's frames. Named boundaries, so
 nobody looks for them here: what VAF's own code still sends to the web interface directly,
-without an event (the runner's log lines, the terminal's turn), still
+without an event (the runner's and the terminal's log lines, the terminal's session list), still
 routes by the agent the server registered; and the sink and the stream-json lane keep the
 sink vocabulary only.
 Stdlib-only at import: ``vaf.core.subagent_ipc`` is imported when an event is stamped, never
@@ -601,3 +613,64 @@ def announce_change(user_scope_id, signal) -> None:
         announce_to_account(user_scope_id, signal, {})
     except Exception:
         _log.debug("change not announced", exc_info=True)
+
+
+def context_stats(agent, *, request_tokens: bool = True) -> dict:
+    """The ``data["stats"]`` of a ``stats`` event: the context in use and its size
+    (``get_token_usage()``, the agent's current snapshot), the percentage (0 to 100, one
+    decimal), whether an API backend answers (a bool, so the event serializes), and with
+    ``request_tokens`` the input and output tokens of the backend's LAST request only, never
+    a session sum, so no other account's turn is counted in. The one builder of VAF's turn
+    hosts, the runner and the terminal. Raises what the agent raises; every caller sends
+    nothing then."""
+    used, total = agent.get_token_usage()
+    api_backend = getattr(agent, 'api_backend', None)
+    stats = {
+        "used": used,
+        "total": total,
+        "percent": round((used / total) * 100, 1) if total else 0.0,
+        "api": bool(api_backend),
+    }
+    if request_tokens:
+        input_tokens = 0
+        output_tokens = 0
+        if api_backend:
+            usage = api_backend.last_request_usage
+            input_tokens = int(usage.get("input_tokens", 0))
+            output_tokens = int(usage.get("output_tokens", 0))
+        stats["input_tokens"] = input_tokens
+        stats["output_tokens"] = output_tokens
+    return stats
+
+
+# The UI's answer to "which chat does this account have open?", or None. One slot per process.
+_chat_in_view_resolver: Optional[Callable[[str], Optional[str]]] = None
+
+
+def set_chat_in_view_resolver(resolver: Optional[Callable[[str], Optional[str]]]) -> None:
+    """Register the attached UI's answer to "which chat does this account have open right
+    now?": ``resolver(user_scope_id) -> session id or None``, the account as a string (""
+    for none). VAF's web interface registers one when it is imported; it answers with the
+    chat of that account's newest connection.
+
+    Asked by a lane that writes into a chat nobody chose for it: an automation's result goes
+    to the chat the person is looking at, else to the newest web chat. Internal, not on the
+    facade: one engine lane asks it, and a stranger's own automation picks its chat itself.
+    Process-wide; the last registration wins and None removes it."""
+    global _chat_in_view_resolver
+    _chat_in_view_resolver = resolver
+
+
+def chat_in_view(user_scope_id) -> Optional[str]:
+    """The chat the attached UI says account ``user_scope_id`` has open, stripped; None
+    without a resolver, for an empty answer, or when the resolver raises (logged at DEBUG).
+    Never raises."""
+    resolver = _chat_in_view_resolver
+    if resolver is None:
+        return None
+    try:
+        answer = resolver(str(user_scope_id or ""))
+        return str(answer).strip() or None if answer else None
+    except Exception:
+        _log.debug("the chat in view could not be asked", exc_info=True)
+        return None

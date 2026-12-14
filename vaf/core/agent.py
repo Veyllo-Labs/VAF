@@ -15079,24 +15079,16 @@ class Agent:
             # (identity_kwargs "session_id"), the disk fallback for images that aged out of
             # history via compaction but remain on disk.
             tool_args["_agent"] = self
-        if name == "document_writer":
-            # Same session race as write_file: the tool resolves the chat
-            # workspace itself - it must key on THIS session, never the
-            # process-global fallback (parallel workers).
-            tool_args["_session_id"] = getattr(self, "current_session_id", None)
         if name == "write_file":
-            # Main-agent file writes need the SESSION on top of the identity: relative
-            # paths resolve into THIS chat's workspace, and the Web-UI
-            # file_created/document_created emits carry THIS session (emit-site scoping -
-            # never the process-global fallback). The identity itself arrives through the
-            # tool's identity_kwargs declaration above; WriteFileTool.run turns it into the
-            # per-user jail inside the tool, because a dispatcher is not always in the
-            # picture - the coder, the librarian and automations call WriteFileTool()
-            # directly. (Not because a contextvar could not reach a worker thread: the
-            # bounded run copies the caller's context on purpose.) Those direct consumers
-            # pass none of this and keep their exact legacy behavior; the workflow engine is
-            # no longer one of them - it assigns the declared identity itself.
-            tool_args["_session_id"] = getattr(self, "current_session_id", None)
+            # Main-agent file writes need the chat WORKSPACE on top of the identity:
+            # relative paths resolve into THIS chat's workspace. The chat itself (the
+            # file_created/document_ready emits) and the identity arrive through the tool's
+            # identity_kwargs declaration, assigned by the funnel in every lane; only the
+            # workspace stays chat-lane plumbing, because in the coder's and the workflow's
+            # lanes a relative path belongs to their project, not to the chat.
+            # WriteFileTool.run turns the identity into the per-user jail inside the tool,
+            # because a dispatcher is not always in the picture - the coder, the librarian
+            # and automations call WriteFileTool() directly.
             try:
                 from vaf.core.platform import Platform as _PlatWF
                 from vaf.core.session import resolve_agent_output_dir as _resolve_out

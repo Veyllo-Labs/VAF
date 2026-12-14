@@ -163,7 +163,10 @@ NEWLY_IDENTIFIED = {
     # WRITE tool whose gap was closed by declaring the mode, and the declaration cannot
     # be made without the identity that resolves it. In workflows this means the step
     # now writes into the workflow owner's tree instead of wherever the name pointed.
-    "document_writer": ('user_role', 'user_scope_id'),
+    # session_id joined when the chat stopped being the name-set `_session_id`: a step's
+    # document goes into the workspace of the chat the workflow runs for (None: the legacy
+    # folder), which the engine already announced it to, never a chat the step names.
+    "document_writer": ('session_id', 'user_role', 'user_scope_id'),
     # user_role joined with its file_access declaration: a step's image_path is looked at
     # under the workflow owner's read jail, the same one read_file has. session_id joined
     # when the chat became a declared key instead of a name branch: a workflow step has no
@@ -273,7 +276,9 @@ NEWLY_IDENTIFIED = {
     "update_skill": ('user_scope_id', 'username'),
     "web_search": ('user_scope_id',),
     "update_working_memory": ('user_scope_id',),
-    "write_file": ('user_role', 'user_scope_id'),
+    # session_id: the chat a written file is announced to, the workflow's own (see
+    # document_writer above).
+    "write_file": ('session_id', 'user_role', 'user_scope_id'),
 }
 
 def test_no_tool_loses_an_identity_key():
@@ -318,7 +323,7 @@ def test_the_switch_reaches_the_file_tools():
     per-user file jail cannot form, so before this switch a workflow step could write
     anywhere the machine owner could."""
     for tool in ("read_file", "write_file", "edit_file", "list_files", "tree"):
-        assert NEWLY_IDENTIFIED.get(tool) == ("user_role", "user_scope_id"), (
+        assert {"user_role", "user_scope_id"} <= set(NEWLY_IDENTIFIED.get(tool, ())), (
             tool + " no longer gains both halves of the jail identity in workflows"
         )
 

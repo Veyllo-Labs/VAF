@@ -136,10 +136,31 @@ def policy_admin_flag(role: str | None, scope_id: str | None) -> bool:
 
 
 IDENTITY_KEYS = ("user_scope_id", "username", "user_role", "session_id", "request_origin")
+# The keys a LANE hands a tool by name (the chat lane's before_dispatch hook,
+# `Agent._chat_session_plumbing`): the live agent, the chat workspace, the outward hold and
+# the chat a held send belongs to. Never the model's: removed from its arguments before the
+# hook runs, so a lane without the hook passes none of them.
+LANE_KEYS = ("_agent", "_session_id", "_session_workspace", "hold", "hold_session")
 # What the funnel ASSIGNS to a tool that declared accepts_call_confirmation (ToolCaller's
 # dispatch): whether a person or the application confirmed THIS call, and what was asked. A
 # lane that calls a tool without the funnel removes a step's or a model's own values for them.
 CALL_CONFIRMATION_KEYS = ("_call_confirmed", "_call_question", "_call_subject")
+
+
+def own_parameter_names(schema: Any, *, _depth: int = 0) -> set:
+    """The argument names a tool's schema lists as its own: the keys of ``properties``, also
+    inside ``allOf``/``anyOf``/``oneOf`` (an embedder's or an MCP server's composed schema),
+    to a bounded depth. A ``$ref`` is not followed. Anything that is not a dict lists none."""
+    if not isinstance(schema, dict) or _depth > 8:
+        return set()
+    props = schema.get("properties")
+    names = set(props) if isinstance(props, dict) else set()
+    for word in ("allOf", "anyOf", "oneOf"):
+        parts = schema.get(word)
+        if isinstance(parts, list):
+            for part in parts:
+                names |= own_parameter_names(part, _depth=_depth + 1)
+    return names
 
 
 def assign_declared_identity(tool: Any, args: dict, *, user_scope_id: str | None,
@@ -170,7 +191,8 @@ def assign_declared_identity(tool: Any, args: dict, *, user_scope_id: str | None
     than honoured.
 
     REMOVED when not declared. An identity key the tool neither declares nor names as a
-    parameter of its own (``parameters.properties``) is taken out of ``args`` before the
+    parameter of its own (``own_parameter_names``: ``parameters.properties``, also inside
+    ``allOf``/``anyOf``/``oneOf``) is taken out of ``args`` before the
     assignment, so a tool that declares nothing receives nothing, whatever the model wrote.
     Assigning alone left that half open: measured over every tool the chat lane reaches,
     151 of 151 received a model-written identity key they did not declare, and four read
@@ -179,13 +201,14 @@ def assign_declared_identity(tool: Any, args: dict, *, user_scope_id: str | None
     lists as its own parameter stays the model's: an MCP tool or an embedder's tool whose
     argument happens to be called ``username`` or ``session_id`` keeps working.
 
-    NAMED BOUNDARY: the plumbing keys (``_agent``, ``_session_id``, ``_session_workspace``,
-    ``hold``, ``hold_session``) are not identity keys and are not removed here; they are a
-    separate cascade set by name in the chat lane's ``before_dispatch`` hook, which runs after
-    this function and overwrites what it sets. The ones a model can still write that a tool
-    reads (``hold``, ``hold_session`` in the mail send tools) stay inside the caller's own
-    mail service, so a model value only mislabels the account's own draft, and ``hold=True``
-    only parks the mail.
+    The lane keys (``LANE_KEYS``: ``_agent``, ``_session_id``, ``_session_workspace``,
+    ``hold``, ``hold_session``) are removed the same way, unless the tool lists one as its own
+    parameter. They are not the caller's identity but values the chat lane's
+    ``before_dispatch`` hook sets by name after this function; in a lane without that hook
+    (the workflow engine, the librarian, the coder) a model-written ``_session_id`` reached
+    ``write_file`` and ``document_writer`` and named the chat they recorded a file in, wrote a
+    document into, and announced it to, another account's included. Both tools now declare
+    ``session_id`` instead, so the chat they use is the funnel's.
 
     The nameless caller is resolved by ``resolve_caller_username``, which asks the SCOPE rather
     than substituting a name, and this line has now been wrong twice in opposite directions.
@@ -210,10 +233,8 @@ def assign_declared_identity(tool: Any, args: dict, *, user_scope_id: str | None
     from vaf.core.config import resolve_caller_username
 
     declared = tuple(getattr(tool, "identity_kwargs", ()) or ())
-    schema = getattr(tool, "parameters", None)
-    own = schema.get("properties") if isinstance(schema, dict) else None
-    own = own if isinstance(own, dict) else {}
-    for key in IDENTITY_KEYS:
+    own = own_parameter_names(getattr(tool, "parameters", None))
+    for key in IDENTITY_KEYS + LANE_KEYS:
         if key not in declared and key not in own:
             args.pop(key, None)
     available = {

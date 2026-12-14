@@ -1257,7 +1257,9 @@ class WriteFileTool(BaseTool):
     """
     name = "write_file"
     category    = "files"
-    identity_kwargs = ("user_role", "user_scope_id")
+    # session_id: the chat the written file is announced to (assigned by the funnel, the
+    # caller's own chat or None), never a value the model writes into the call.
+    identity_kwargs = ("user_role", "user_scope_id", "session_id")
     file_access = "write"
     permission_level = "write"
     side_effect_class = "reversible"
@@ -1504,7 +1506,7 @@ class WriteFileTool(BaseTool):
                         try:
                             # One resolver: context first, process boundary second.
                             from vaf.core.subagent_ipc import get_current_session_id
-                            _sid = kwargs.get('_session_id') or get_current_session_id()
+                            _sid = kwargs.get('session_id') or get_current_session_id()
                             if _sid:
                                 from vaf.core.agent_events import announce_file
                                 announce_file(_sid, res, title=os.path.basename(res))
@@ -1516,7 +1518,7 @@ class WriteFileTool(BaseTool):
                         if res.lower().endswith(_doc_extensions):
                             try:
                                 from vaf.core.subagent_ipc import get_current_session_id
-                                _sid2 = kwargs.get('_session_id') or get_current_session_id()
+                                _sid2 = kwargs.get('session_id') or get_current_session_id()
                                 if _sid2:
                                     from vaf.core.agent_events import announce_document
                                     announce_document(

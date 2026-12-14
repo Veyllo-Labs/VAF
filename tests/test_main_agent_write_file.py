@@ -80,13 +80,14 @@ def test_execute_tool_injection_block_present():
     m = re.search(r'if name == "write_file":(.*?)\n\s+if name in \(', plumbing, re.S)
     assert m, "write_file injection block missing from the chat session plumbing"
     block = m.group(1)
-    # The SESSION keys still come from this branch - they are per-call plumbing, not identity.
-    for needle in ('tool_args["_session_id"]', 'tool_args["_session_workspace"]'):
-        assert needle in block, f"injection block lost {needle}"
-    # The IDENTITY now comes from the tool's own declaration, which execute_tool honours for
-    # any tool (see tests/test_identity_kwargs_declaration.py for the migration guard).
+    # The WORKSPACE still comes from this branch - per-call chat-lane plumbing, not identity.
+    assert 'tool_args["_session_workspace"]' in block, "injection block lost the workspace"
+    # The chat (the emits) and the identity come from the tool's own declaration, which the
+    # funnel honours in every lane; a name-set `_session_id` let a lane without this hook
+    # pass the model's chat through (tests/test_background_anchor_owner.py).
+    assert 'tool_args["_session_id"]' not in plumbing
     declared = set(getattr(WriteFileTool, "identity_kwargs", ()) or ())
-    assert {"user_scope_id", "user_role"} <= declared, (
+    assert {"user_scope_id", "user_role", "session_id"} <= declared, (
         f"write_file lost its identity declaration: {declared}"
     )
 
@@ -269,7 +270,7 @@ def test_sandbox_redirect_mentions_binary_lane():
 
 # ── Emit-site session scoping ────────────────────────────────────────────────
 
-def test_emits_use_injected_session_id(fake_home, monkeypatch):
+def test_emits_use_the_declared_session_id(fake_home, monkeypatch):
     captured = {}
     import vaf.core.agent_events as events
     monkeypatch.setattr(events, "announce_file",
@@ -280,7 +281,7 @@ def test_emits_use_injected_session_id(fake_home, monkeypatch):
     ws = fake_home / "Documents" / "VAF_Projects" / "sess1"
     ws.mkdir(parents=True)
     WriteFileTool().run(path="note.txt", content="x",
-                        _session_workspace=str(ws), _session_id="injected-session")
+                        _session_workspace=str(ws), session_id="injected-session")
     assert captured.get("file_sid") == "injected-session"
     assert captured.get("doc_sid") == "injected-session"
 

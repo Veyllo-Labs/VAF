@@ -86,9 +86,14 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   web chat when there was none.
 - An automation can no longer put its question into another account's chat by naming that
   chat: a background question, its reminder and its re-ask go only to a web chat of the
-  account itself, and a tool no longer receives an account, a name, a role or a chat that the
-  model wrote into its call unless the tool asks for it. A background suggestion is always
-  saved for the account whose run made it.
+  account itself. A file or document that a workflow, the coder or the librarian writes is
+  recorded and shown only in a chat of the account it runs for. A background suggestion is
+  always saved for the account whose run made it.
+- For tool builders: a tool no longer receives an account, a name, a role or a chat that the
+  model wrote into its call unless the tool declares it in `identity_kwargs` (then it gets the
+  caller's own) or lists it as a parameter of its own. The keys the chat lane hands built-in
+  tools (`_agent`, `_session_id`, `_session_workspace`, `hold`, `hold_session`) are removed
+  from the model's arguments the same way.
 - Automatic read-aloud now works in the web interface: with it switched on in Settings,
   each reply is read aloud. It never actually started before. The same repair makes several
   things work that silently did nothing: a first message typed before any chat existed is

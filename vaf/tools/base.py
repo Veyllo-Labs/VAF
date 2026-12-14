@@ -335,7 +335,8 @@ class BaseTool(ABC):
     # built-in one - the dispatcher reads this declaration, not a list of names it
     # knows. A tool that does NOT declare a key gets nothing for it: the dispatcher
     # removes an identity key the model wrote unless the tool declares it (assigned) or
-    # lists it in its own `parameters` (its own argument, left to the model).
+    # lists it in its own `parameters`, also inside allOf/anyOf/oneOf (its own argument,
+    # left to the model).
     #
     # It is not the only way that EXISTS, and pretending otherwise would be a lie in
     # the one place an embedder looks. A handful of built-ins are handed the live

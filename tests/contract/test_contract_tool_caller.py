@@ -111,6 +111,47 @@ def test_a_tool_declaring_no_identity_receives_none_of_the_identity_keys():
     assert tool.calls[-1] == {"payload": "hi"}
 
 
+def test_a_model_written_identity_is_removed_from_a_tool_that_declares_none():
+    """EMBEDDING.md: "a key you neither declare nor name as a parameter of your own is
+    removed from the call, whatever the model wrote into it". The chat and the lane keys
+    included (a model-written `_session_id` named another account's chat in a lane without
+    the chat hook)."""
+    tool = EchoTool()
+    vaf.ToolCaller({"t": tool}, user_scope_id=SCOPE, username="alice",
+                   user_role="user", session_id="green123456").execute(
+        "t", {"payload": "hi", "username": "mallory", "user_scope_id": "x",
+              "user_role": "admin", "session_id": "red654321",
+              "request_origin": "x", "_session_id": "red654321",
+              "_session_workspace": "elsewhere", "hold": False, "hold_session": "x"})
+    assert tool.calls[-1] == {"payload": "hi"}
+
+
+class OwnUsernameTool(_Recording):
+    name = "contract_own_username"
+    description = "A tool whose own argument is called username (a GitHub handle)."
+    parameters = {"type": "object", "properties": {"username": {"type": "string"}}}
+
+
+class ComposedSessionTool(_Recording):
+    name = "contract_composed_session"
+    description = "A tool whose own session_id argument sits in a composed schema."
+    parameters = {"type": "object",
+                  "allOf": [{"properties": {"session_id": {"type": "string"}}}]}
+
+
+def test_a_key_the_tool_lists_as_its_own_parameter_stays_the_models():
+    """EMBEDDING.md: a key you list in `parameters` is your tool's own argument and stays the
+    model's, also inside a composed schema (allOf/anyOf/oneOf)."""
+    own = OwnUsernameTool()
+    vaf.ToolCaller({"t": own}, user_scope_id=SCOPE, username="alice",
+                   user_role="user").execute("t", {"username": "octocat"})
+    assert own.calls[-1] == {"username": "octocat"}
+    composed = ComposedSessionTool()
+    vaf.ToolCaller({"t": composed}, user_scope_id=SCOPE, user_role="user",
+                   session_id="green123456").execute("t", {"session_id": "red654321"})
+    assert composed.calls[-1] == {"session_id": "red654321"}
+
+
 def test_a_nameless_foreign_scope_caller_gets_the_stable_synthetic_name():
     """No username + a non-owner scope resolves to 'scope_' + first 8 hex, so a
     tenant never lands on the owner's name-keyed data (documented in the

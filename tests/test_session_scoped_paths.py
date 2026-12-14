@@ -226,7 +226,9 @@ def test_headless_runner_derives_workspace_from_task_session():
 
 # ── document_writer resolves its output dir with the injected session ────────
 
-def test_document_writer_passes_injected_session(monkeypatch, tmp_path):
+def test_document_writer_passes_its_declared_session(monkeypatch, tmp_path):
+    """The chat is the declared `session_id` the funnel assigns; the name-set `_session_id`
+    is gone (a lane without the chat hook passed the model's through)."""
     import vaf.tools.document_writer as dw_mod
     captured = {}
 
@@ -237,5 +239,6 @@ def test_document_writer_passes_injected_session(monkeypatch, tmp_path):
     monkeypatch.setattr(session_mod, "resolve_agent_output_dir", fake_resolve)
     from vaf.tools.document_writer import DocumentWriterTool
     DocumentWriterTool().run(document_type="letter", content="x",
-                             filename="a.txt", _session_id="chat42")
+                             filename="a.txt", session_id="chat42")
     assert captured.get("session_id") == "chat42"
+    assert "session_id" in DocumentWriterTool.identity_kwargs

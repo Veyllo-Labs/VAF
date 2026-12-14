@@ -3006,7 +3006,14 @@ async def receive_workflow_update(update: WorkflowUpdate, _caller: dict = Depend
     loopback without a token, and the tokenless local caller is the local admin. An account's
     token reached it too, and it trusts what it is sent - the viewer branch reads the named file
     into the named session, a `file_record` repoints a session's project folder, and an event
-    without a session goes to every connection."""
+    without a session goes to every connection.
+
+    NAMED BOUNDARY: the session it records into is not checked against an account, because the
+    request carries none (the poster is a sub-agent child, the local admin by its loopback).
+    The child names only the chat its own tool funnel assigned (`session_id`, the caller's
+    chat that spawned it); a chat the model writes into a tool call is removed from the call
+    (`LANE_KEYS` and the identity keys in vaf/core/tool_dispatch.py), so no model value reaches
+    this route."""
     data = update.dict(exclude_none=True)
     if update.type == FILE_RECORD:
         # A created file a sub-agent child announced (`vaf.announce_file`), relayed here to be

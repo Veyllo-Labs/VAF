@@ -48,6 +48,9 @@ def world(monkeypatch, tmp_path):
                         lambda *a, **k: (False, ""))
     store = SessionManager(storage_dir=str(tmp_path / "sessions"))
     monkeypatch.setattr(session_mod, "SessionManager", lambda *a, **k: store)
+    # The created-file record goes through the process-wide manager (`get_manager`); one an
+    # earlier test cached would point at another store and make "untouched" vacuous.
+    monkeypatch.setattr(session_mod, "_manager", store)
     events = []
     monkeypatch.setattr(agent_events, "_listeners", (
         lambda e: events.append((e.type, e.session_id, e.user_scope_id)),))
@@ -145,6 +148,121 @@ def test_the_handoff_vets_the_chat_it_is_handed(monkeypatch, world):
     # The account's own chat, named, is kept.
     req2 = hb.deliver_handoff(ALICE, message="Und jetzt?", session_id=alices, username="alice")
     assert hb.load(ALICE, req2["bundle_id"]).get("session_id") == alices
+
+
+def test_the_handoff_without_a_chat_picks_the_accounts_newest_own_chat(monkeypatch, world):
+    """`ask_user` names no chat any more; `deliver_handoff` without one anchors to the
+    account's newest web chat it owns, not to a newer chat of another account or the admin's
+    newer ownerless legacy chat (which every account's listing includes). MUTATION: drop the
+    owner comparison in `is_owned_web_chat` - the legacy chat, red."""
+    import vaf.core.handoff_bundle as hb
+    import vaf.core.thinking_requests as treq
+    alices = world.chat(ALICE, age=30)
+    bobs = world.chat(BOB, age=10)
+    legacy = world.chat(None, age=5)
+    req = hb.deliver_handoff(ALICE, message="Weiter?", username="alice")
+    assert req["delivered"] is True
+    assert treq.get_request(ALICE, req["id"])["session_id"] == alices
+    assert _texts(world, alices) == ["Weiter?"]
+    assert world.store.load(bobs).messages == []
+    assert world.store.load(legacy).messages == []
+
+
+@pytest.mark.parametrize("run_kind", ["thinking", "automation"])
+def test_ask_user_gets_the_running_accounts_identity_in_a_background_run(monkeypatch, world,
+                                                                          run_kind):
+    """The name branch that set scope and name for a background `ask_user` is gone; the
+    declaration delivers the running account's own, over what the model wrote. MUTATION:
+    remove `identity_kwargs` from AskUserTool - the scope is None (removed), red."""
+    from vaf.core.agent import Agent
+    from vaf.core.identity_binding import Identity, bind_identity
+    monkeypatch.chdir(world.tmp)
+    agent = Agent(register_signals=False, run_kind=run_kind,
+                  config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
+    bind_identity(agent, Identity(scope=ALICE, username="alice", role="user"))
+    agent.current_session_id = None
+    agent._current_turn_thinking_mode = run_kind == "thinking"
+    seen = []
+    tool = agent.tools["ask_user"]
+    monkeypatch.setattr(tool, "run", lambda **kw: seen.append(kw) or "ok")
+    agent.execute_tool("ask_user", {"message": "Weiter?", "user_scope_id": BOB,
+                                    "username": "bob"})
+    assert seen, "ask_user never ran"
+    assert seen[-1].get("user_scope_id") == ALICE
+    assert seen[-1].get("username") == "alice"
+    assert seen[-1].get("_agent") is agent
+
+
+# ── a lane without the chat hook cannot name a chat either ──────────────────
+
+@pytest.fixture
+def documents(monkeypatch, world, tmp_path_factory):
+    """Documents outside the data directory (`world.tmp`), which the file tools never write."""
+    docs = tmp_path_factory.mktemp("Documents")
+    monkeypatch.setattr(Platform, "documents_dir", staticmethod(lambda: docs))
+    return docs
+
+
+def _hookless(tools, session_id):
+    """The funnel as the workflow engine, the librarian and the coder build it: no chat hook."""
+    from vaf.core.tool_dispatch import ToolCaller
+    return ToolCaller(tools, user_scope_id=ALICE, username="alice", user_role="user",
+                      session_id=session_id, gate_enabled=False)
+
+
+def _project_state(world, sid):
+    session = world.store.load(sid)
+    return (session.project_path, dict(session.runtime_state or {}))
+
+
+@pytest.mark.parametrize("own_chat", [True, False], ids=["with-a-chat", "without-a-chat"])
+def test_write_file_in_a_lane_without_the_hook_names_no_foreign_chat(world, documents,
+                                                                      own_chat):
+    """Alice's write_file in a hook-less lane, the model naming Bob's chat as `_session_id`
+    and `session_id`: Bob's record, project path and events are untouched; the file is
+    announced to the lane's own chat (Alice's) or to none. MUTATIONS: drop `LANE_KEYS` from the
+    removal AND read `_session_id` in write_file again (the code before) - Bob's chat gets the
+    record, red; drop `session_id` from write_file's declaration - Alice's chat gets none
+    (with-a-chat), red."""
+    from vaf.tools.filesystem import WriteFileTool
+    alices = world.chat(ALICE, age=30)
+    bobs = world.chat(BOB, age=10)
+    before = _project_state(world, bobs)
+    target = documents / "VAF_Projects" / ALICE[:8] / "note.md"
+    result = _hookless({"write_file": WriteFileTool()}, alices if own_chat else None).execute(
+        "write_file", {"path": str(target), "content": "hallo",
+                       "_session_id": bobs, "session_id": bobs})
+    assert target.is_file(), result
+    assert target.read_text(encoding="utf-8") == "hallo"
+    assert _project_state(world, bobs) == before
+    assert bobs not in _event_chats(world)
+    created = (world.store.load(alices).runtime_state or {}).get("created_files") or []
+    assert bool(created) is own_chat, created
+
+
+def test_document_writer_in_a_lane_without_the_hook_writes_into_no_foreign_workspace(
+        world, documents):
+    """Alice's document_writer in a hook-less lane with Bob's chat as the model's `_session_id`:
+    nothing lands in Bob's workspace and nothing is published for Bob's chat; the document is
+    in the workspace of the lane's own chat. MUTATIONS: drop `LANE_KEYS` from the removal AND
+    read `_session_id` in document_writer again - the file is in Bob's workspace, red; drop
+    `session_id` from its declaration - it lands in the legacy folder, red."""
+    from vaf.core.session import get_session_workspace_dir
+    from vaf.tools.document_writer import DocumentWriterTool
+    alices = world.chat(ALICE, age=30)
+    bobs = world.chat(BOB, age=10)
+    result = _hookless({"document_writer": DocumentWriterTool()}, alices).execute(
+        "document_writer", {"filename": "doc.md", "content": "# Hallo",
+                            "document_type": "message",
+                            "_session_id": bobs, "session_id": bobs})
+    assert "Tool Error" not in str(result), result
+    found = sorted(p.relative_to(documents).as_posix() for p in documents.rglob("doc.md"))
+    bobs_ws = get_session_workspace_dir(bobs, create=False)
+    alices_ws = get_session_workspace_dir(alices, create=False)
+    assert alices_ws is not None
+    assert found == [(alices_ws / "doc.md").relative_to(documents).as_posix()], found
+    assert bobs_ws is None or not (bobs_ws / "doc.md").exists()
+    assert bobs not in _event_chats(world)
 
 
 # ── each writer has its own check ───────────────────────────────────────────

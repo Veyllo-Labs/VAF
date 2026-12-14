@@ -107,7 +107,10 @@ KWARGS_BASELINE = {
     "document_viewer":           ("chat", ["user_role", "user_scope_id"]),
     # +user_role/+user_scope_id 2026-07-31: the first CONSUMER of the file_access
     # declaration - it closed its gap by declaring rather than hand-building.
-    "document_writer":           ("chat", ["_session_id", "user_role", "user_scope_id"]),
+    # DELIBERATE change: the chat its workspace keys on is the declared session_id, assigned
+    # by every funnel, instead of `_session_id` set by name in the chat lane only; a lane
+    # without the chat hook passed the model's `_session_id` through. Re-measured.
+    "document_writer":           ("chat", ["session_id", "user_role", "user_scope_id"]),
     # Measured when the tool was added: the identity its file_access="write" declaration needs.
     "download_file":             ("chat", ["user_role", "user_scope_id", "username"]),
     "edit_file":                 ("chat", ["user_role", "user_scope_id"]),
@@ -287,7 +290,9 @@ KWARGS_BASELINE = {
     "webfetch":                  ("chat", ["user_scope_id", "username"]),
     "whatsapp_call":             ("chat", ["user_scope_id", "username"]),
     "inbox":                     ("chat", ["user_scope_id", "username"]),
-    "write_file":                ("chat", ["_session_id", "_session_workspace", "user_role", "user_scope_id"]),
+    # DELIBERATE change: the chat a written file is announced to is the declared session_id
+    # (same reason as document_writer); the workspace stays chat-lane plumbing. Re-measured.
+    "write_file":                ("chat", ["_session_workspace", "session_id", "user_role", "user_scope_id"]),
 }
 
 
@@ -464,6 +469,28 @@ def test_no_tool_receives_a_model_written_identity_key(tool_name):
     leaked = {k: stub.seen[k] for k, v in _SENTINELS.items()
               if k not in own and stub.seen.get(k) == v}
     assert not leaked, f"{tool_name} received the model's identity values: {leaked}"
+
+
+@pytest.mark.parametrize("tool_name", sorted(KWARGS_BASELINE))
+def test_no_tool_receives_a_model_written_lane_key(tool_name):
+    """The lane keys (`_agent`, `_session_id`, `_session_workspace`, `hold`, `hold_session`)
+    are removed from the model's arguments before the chat hook runs, and the hook re-sets
+    the ones it owns: no tool receives the model's value, and the rows above still hold.
+    MUTATION: drop `LANE_KEYS` from the removal loop - red for every tool."""
+    from vaf.core.tool_dispatch import LANE_KEYS
+    context, _expected = KWARGS_BASELINE[tool_name]
+    cls = TOOL_CLASSES[tool_name]
+    stub = _stub_for(cls)
+    schema = getattr(cls, "parameters", None) or {}
+    model_args = _required_args(schema)
+    model_args.update({k: "model-value" for k in LANE_KEYS})
+    fake = _fake_agent({tool_name: stub}, thinking=(context == "thinking"))
+    with patch("vaf.core.trust.get_tool_policy", return_value="always"), \
+         patch("vaf.core.trust.is_trusted_dir", return_value=True):
+        result = Agent.execute_tool(fake, tool_name, model_args)
+    assert stub.seen is not None, f"{tool_name} never ran; dispatcher returned {result[:120]!r}"
+    leaked = {k: stub.seen[k] for k in LANE_KEYS if stub.seen.get(k) == "model-value"}
+    assert not leaked, f"{tool_name} received the model's lane keys: {leaked}"
 
 
 def test_no_tool_appeared_that_the_baseline_does_not_know():

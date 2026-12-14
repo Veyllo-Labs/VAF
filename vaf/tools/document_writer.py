@@ -75,7 +75,9 @@ For large/complex documents, use document_agent instead."""
     # The per-user boundary comes from the framework: declare the mode, BaseTool installs it
     # around run(). This tool is the first CONSUMER of that declaration rather than another
     # hand-built copy of it - which is the point of the primitive existing.
-    identity_kwargs = ("user_scope_id", "user_role")
+    # session_id: the chat whose workspace the document is saved in, assigned by the funnel
+    # (the caller's own chat, or None for the legacy folder), never written by the model.
+    identity_kwargs = ("user_scope_id", "user_role", "session_id")
     file_access = "write"
 
     _ALLOWED_SUFFIXES = (".txt", ".md", ".docx")
@@ -98,10 +100,10 @@ For large/complex documents, use document_agent instead."""
 
         # Save into the chat's workspace folder when a session exists (visible
         # in the WebUI workspace browser); legacy VAF_Documents otherwise.
-        # Main-agent calls inject _session_id: the workspace must key on THIS
-        # chat - the process-global fallback races under parallel workers and
-        # resolved another chat's folder (Rule 4; live incident).
-        _sid = kwargs.get('_session_id') or None
+        # The chat is the declared session_id: the workspace must key on THIS chat -
+        # the process-global fallback races under parallel workers and resolved another
+        # chat's folder (Rule 4; live incident).
+        _sid = kwargs.get('session_id') or None
         vaf_docs_dir = resolve_agent_output_dir(
             Platform.documents_dir() / "VAF_Documents", session_id=_sid
         )

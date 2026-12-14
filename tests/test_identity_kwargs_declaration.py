@@ -384,6 +384,24 @@ def test_an_undeclared_identity_key_never_reaches_the_tool():
     assert quiet.seen.get("note") == "kept", "a key that is not an identity key is the model's"
 
 
+def test_a_lane_key_the_model_writes_never_reaches_the_tool():
+    """The keys the chat lane's hook sets by name (`LANE_KEYS`: `_agent`, `_session_id`,
+    `_session_workspace`, `hold`, `hold_session`) are removed from the model's arguments too.
+    A lane without that hook (the workflow engine, the librarian, the coder) used to pass a
+    model-written `_session_id` to write_file and document_writer, which named another
+    account's chat with it. MUTATION: drop `LANE_KEYS` from the removal loop - red."""
+    from vaf.core.tool_dispatch import LANE_KEYS
+
+    class _Lane(_SpyTool):
+        name = "third_party_lane_reader"
+        identity_kwargs = ()
+
+    lane = _Lane()
+    _call(lane, dict({k: "model" for k in LANE_KEYS}, note="kept"),
+          user_scope_id=FOREIGN_SCOPE, user_role="user", session_id="green123456")
+    assert lane.seen == {"note": "kept"}
+
+
 def test_a_parameter_the_tool_names_itself_is_left_to_the_model():
     """An MCP or embedder tool whose own argument is called `username` keeps it: the removal
     reads the tool's schema. A declared key is still assigned over the model's value.
@@ -402,9 +420,27 @@ def test_a_parameter_the_tool_names_itself_is_left_to_the_model():
     assert "session_id" not in named.seen
 
 
+def test_a_parameter_in_a_composed_schema_is_the_tools_own():
+    """An embedder's or an MCP server's schema can list its arguments inside allOf/anyOf/oneOf,
+    where the input repair does not look. Such an argument is the tool's own as much as a
+    top-level one. MUTATION: read only the top-level `properties` in `own_parameter_names` -
+    red."""
+    from vaf.core.tool_dispatch import own_parameter_names
+    schema = {"type": "object", "properties": {"a": {}},
+              "allOf": [{"properties": {"session_id": {}}},
+                        {"anyOf": [{"properties": {"username": {}}},
+                                   {"oneOf": [{"properties": {"hold": {}}}]}]}]}
+    assert own_parameter_names(schema) == {"a", "session_id", "username", "hold"}
+    for not_a_schema in (None, [], "x", {"properties": ["session_id"]}, {"allOf": "x"}):
+        assert own_parameter_names(not_a_schema) == set()
+
+
 # The keys a tool reads, found in its source: `kwargs.get/pop("<key>")`, `kwargs["<key>"]`
 # and a `run()` parameter of that name. Every class of its MRO below BaseTool counts, and so
-# does the declaration it inherits.
+# does the declaration it inherits. NAMED BOUNDARY: a module-level helper the tool hands its
+# kwargs to (`cred_scope_from_kwargs(kwargs)`, `tool_work_folder(kwargs)`) is not followed.
+# Measured by hand when this guard was written: every built-in caller of such a helper declares
+# the keys it reads. A tool that forgets fails closed: it receives None, never the model's value.
 def _identity_reads(cls):
     import ast
     import textwrap

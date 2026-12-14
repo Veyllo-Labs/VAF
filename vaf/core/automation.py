@@ -27,7 +27,7 @@ from typing import Dict, List, Optional, Any, Callable, Tuple
 from dataclasses import dataclass, field, asdict
 from enum import Enum
 from vaf.core.identity_binding import bind_identity, resolve_scope_identity
-from vaf.core.channels import ALL_SEND_TOOLS, CHAT_CHANNELS
+from vaf.core.channels import ALL_SEND_TOOLS
 from vaf.core.log_helper import append_domain_log, append_domain_log_always
 from vaf.core.subagent_ipc import get_current_session_id, set_current_session_id
 
@@ -593,17 +593,16 @@ def _push_result_to_web_ui(
         # file from hours ago.
         sid = chat_in_view(task.user_scope_id)
 
-        # Priority 2: most recently modified web session on disk (mtime-sorted).
+        # Priority 2: the newest web chat on disk the task's account owns
+        # (SessionManager.newest_web_chat), never another account's.
         if not sid:
-            all_sessions = sm.list(limit=10, user_scope_id=task.user_scope_id)
-            web_sessions = [
-                s for s in all_sessions
-                if (s.get("metadata") or {}).get("source") not in ("thinking",) + CHAT_CHANNELS
-            ]
-            if web_sessions:
-                sid = web_sessions[0]["id"]
-            else:
-                new_session = sm.create(user_scope_id=task.user_scope_id, metadata={"source": "automation_result"})
+            sid = sm.newest_web_chat(task.user_scope_id)
+            if not sid:
+                # A chat of the task's account (SessionManager has no `create`: that call
+                # raised, and a result without a web chat was never stored).
+                new_session = sm.new(user_scope_id=task.user_scope_id)
+                new_session.metadata["source"] = "automation_result"
+                sm.save(new_session, sync_state=False)
                 sid = new_session.id
 
         # The kind is persisted too, not only emitted: after a reload the transcript

@@ -823,7 +823,9 @@ def test_the_stored_and_mirrored_reply_keeps_its_brackets(quiet_run_module, monk
     assert "convert_rich_to_xml" not in (ROOT / "vaf" / "cli" / "cmd" / "run.py").read_text(
         encoding="utf-8")
     body = " ".join(inspect.getsource(run_mod._process_agent_message).split())
-    assert "clean_text = _reply_web_copy(current_full_text)" in body
+    assert "_cleanup_ws, _reply_web_copy(raw))" in body           # every browser copy
+    assert "clean_text = _browser_copy(current_full_text)" in body
+    assert "shown = _browser_copy(current_full_text[:keep])" in body
     assert "clean_ack = _reply_web_copy(str(result_text))" in body
     assert "agent.last_turn, _reply_web_copy)" in body
     assert "\\[" not in inspect.getsource(run_mod._reply_web_copy)

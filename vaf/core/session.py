@@ -1172,6 +1172,26 @@ class SessionManager:
         
         return sessions
 
+    def newest_web_chat(self, user_scope_id: Optional[str], limit: int = 20) -> Optional[str]:
+        """The id of the newest web chat the account OWNS, or None: not a thinking or messenger
+        chat, not hidden, and owned by the account under the rule every ownership reader of
+        the harness applies (the web interface's `_session_owner_scope`): a chat without an
+        owner is the local admin's, and an account of None is the local admin too. So the
+        admin's legacy chats count as the admin's and as nobody else's; `list()` alone shows
+        them to every account, and its unfiltered listing for None is every account's chats.
+        Where a background lane writes a message nobody chose a chat for (an automation's
+        result, a thinking question), so it never lands in another account's chat."""
+        from vaf.core.config import get_local_admin_scope_id
+        admin = str(get_local_admin_scope_id() or "").strip()
+        account = str(user_scope_id or "").strip() or admin
+        for row in self.list(limit=limit, user_scope_id=account or None):
+            meta = row.get("metadata") or {}
+            if meta.get("source") in ("thinking",) + CHAT_CHANNELS:
+                continue
+            if (str(meta.get("user_scope_id") or "").strip() or admin) == account:
+                return row.get("id")
+        return None
+
     def hide(self, session_id: str) -> bool:
         """Mark session as hidden from list (e.g. thinking session). Does not
         delete; the age-based thinking sweep in `garbage_collector.py` removes

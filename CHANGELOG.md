@@ -78,8 +78,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   every open browser.
 - An automation result or a background question in a web chat is now also saved in the chat
   on a slim install (without the web extra), so it is there when you open the chat.
-- An automation result for an admin no longer lands in another account's chat that the admin
-  has open in a browser: it goes to a chat of the admin's own, the one opened last.
+- An automation result or a background question no longer lands in another account's chat,
+  whether that chat is open in the admin's browser or is simply the newest one on the machine:
+  for an admin it goes to the admin's own chat that was opened last, or else to their newest
+  one. An account without a web chat of its own gets a new one, which also fixes automation
+  results that were never saved in a web chat when there was none.
 - Automatic read-aloud now works in the web interface: with it switched on in Settings,
   each reply is read aloud. It never actually started before. The same repair makes several
   things work that silently did nothing: a first message typed before any chat existed is

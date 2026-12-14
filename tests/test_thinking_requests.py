@@ -148,8 +148,12 @@ def test_emit_message_pins_anchor_and_falls_back(monkeypatch, tmp_path):
     class _FakeSession:
         pass
     appended = []
+    from vaf.core.session import SessionManager
+
     class _FakeSM:
-        def list(self, **k): return [{"id": "latest", "metadata": {}}]
+        # The fallback is the newest web chat the account OWNS (the real owner rule).
+        newest_web_chat = SessionManager.newest_web_chat
+        def list(self, **k): return [{"id": "latest", "metadata": {"user_scope_id": "u"}}]
         def append_background_message(self, sid, content, **kw):
             # The primitive's contract: None when the session does not exist.
             appended.append((sid, kw.get("kind")))

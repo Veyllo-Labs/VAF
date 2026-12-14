@@ -476,9 +476,9 @@ def _automation_lanes(ctx: typer.Context) -> None:
     and publish it on the event port (vaf/core/automation.py); nothing else in those
     processes imports the web interface, so without its listener a browser that has that chat
     open would see the result only after a reload. The listener posts the bubble to the
-    server (its HTTP fallback); the unread mark has no such path from another process. Installed HERE, at the CLI
-    composition point, because the engine (vaf/core) does not import vaf.cli, and only for
-    those two: the other subcommands run nothing that publishes.
+    server (its HTTP fallback); the unread mark has no such path from another process.
+    Installed HERE, at the CLI composition point, because the engine (vaf/core) does not
+    import vaf.cli, and only for those two: the other subcommands run nothing that publishes.
     """
     if ctx.invoked_subcommand in ("run", "start"):
         from vaf.cli.web_listener import install_web_listener

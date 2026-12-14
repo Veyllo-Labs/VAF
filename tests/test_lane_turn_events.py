@@ -26,7 +26,7 @@ from test_proactive_bubbles_stand_alone import _emit_sites
 from test_tui_agent_bridge import FakeWeb, quiet_run_module  # noqa: F401  (fixture)
 from vaf.core import agent_events
 from vaf.core.agent_events import AgentEvent
-from vaf.core.session import TurnStatus
+from vaf.core.session import SessionManager, TurnStatus
 from vaf.markers import ASYNC_ACK
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -256,6 +256,46 @@ def test_the_end_of_the_stream_shows_what_it_held_back(quiet_run_module, heard, 
     assert [e.type for e in heard].index("status_update", 1) > len(_updates(heard))
 
 
+def test_a_closing_file_link_does_not_open_the_hold(quiet_run_module, heard, typed):
+    """VAF's own file link closes in the chunk that also starts the password: the browser's
+    copy gets shorter there (the link becomes its path), so the cut is taken on the reply as
+    streamed, which only grows. MUTATION: take the cut on the browser's copy again - the
+    start of the password reaches a listener."""
+    from vaf.core.terminal_text import file_link
+    link = file_link("/home/user/VAF_Projects/report.md")
+    opening, closing = link[:link.index("[/link]")], link[link.index("[/link]"):]
+    _turn(_Agent(chunks=(f"Siehe {opening}", f"{closing} - Passwort ist Qx7#ti",
+                         "ger-Long99 fertig.")))
+    shown = _updates(heard)
+    assert not [s for s in shown if "Qx7" in s], shown
+    assert shown[-1] == ("Siehe /home/user/VAF_Projects/report.md - Passwort ist [redacted] "
+                         "fertig.")
+
+
+class _HeldMidTurn(_Agent):
+    """The person's password becomes known to the chat between two chunks (a credential
+    phrase handled mid-turn), after its first characters were already shown."""
+
+    def chat_step(self, user_input, stream_callback=None, **kwargs):
+        from vaf.core import forget_secrets as fs
+        stream_callback("Schluessel: Qx7")
+        fs.hold_typed(CHAT_A, f"pw: {_TYPED}")
+        stream_callback("#ti")
+        stream_callback("ger-Long99 ok.")
+        return "Schluessel: " + _TYPED + " ok."
+
+
+def test_what_the_terminal_showed_is_never_taken_back(quiet_run_module, heard, monkeypatch):
+    """An update never shows less than the one before it, also when a start becomes held
+    after it was shown. MUTATION: pass 0 instead of the shown length - red."""
+    from vaf.core import forget_secrets as fs
+    monkeypatch.setattr(fs, "_held_by_session", {})
+    _turn(_HeldMidTurn())
+    shown = _updates(heard)
+    assert shown[:2] == ["Schluessel: Qx7", "Schluessel: Qx7"], shown
+    assert all(len(a) <= len(b) for a, b in zip(shown, shown[1:])), shown
+
+
 def test_a_terminal_turn_without_a_chat_reaches_no_connection(web, quiet_run_module):
     """A turn with no chat (the session could not be opened) names none: its text, its state
     and its end go to nobody, where the old direct calls sent the state and the end to every
@@ -405,7 +445,11 @@ def test_terminal_stats_are_the_runners(quiet_run_module, heard):
 # ── an automation's result ──────────────────────────────────────────────────────
 
 class _Store:
-    """The session store as the result delivery uses it, recording into `order`."""
+    """The session store as the result delivery uses it, recording into `order`. Its rows
+    go through the real owner rule (`SessionManager.newest_web_chat`); a store's own `list`
+    narrows by account first, this one hands every row over, as `list(None)` does."""
+
+    newest_web_chat = SessionManager.newest_web_chat
 
     def __init__(self, order, sessions=(), refuse=False):
         self.order, self.sessions, self.refuse = order, list(sessions), refuse
@@ -416,9 +460,12 @@ class _Store:
     def list(self, limit=10, user_scope_id=None):
         return list(self.sessions)
 
-    def create(self, user_scope_id=None, metadata=None):
-        self.order.append(("created", user_scope_id, (metadata or {}).get("source")))
-        return SimpleNamespace(id="chat-created")
+    def new(self, user_scope_id=None, **k):
+        return SimpleNamespace(id="chat-created", metadata={"user_scope_id": user_scope_id})
+
+    def save(self, session, **k):
+        self.order.append(("created", session.metadata.get("user_scope_id"),
+                           session.metadata.get("source")))
 
     def append_background_message(self, sid, content, kind=None):
         self.order.append(("stored", sid, content, kind))
@@ -460,13 +507,17 @@ def test_an_automation_result_is_stored_then_published(monkeypatch):
     ]
 
 
+_MINE = [{"id": "newest", "metadata": {"user_scope_id": ALICE}}]
+
+
 @pytest.mark.parametrize("resolver, sessions, chat", [
-    (lambda scope: " chat-x " if scope == ALICE else None, [{"id": "newest"}], "chat-x"),
-    (lambda scope: None, [{"id": "newest"}], "newest"),
-    (lambda scope: "", [{"id": "newest"}], "newest"),
-    (lambda scope: 1 / 0, [{"id": "newest"}], "newest"),
-    (None, [{"id": "newest"}], "newest"),
-    (None, [{"id": "tg", "metadata": {"source": "telegram"}}], "chat-created"),
+    (lambda scope: " chat-x " if scope == ALICE else None, _MINE, "chat-x"),
+    (lambda scope: None, _MINE, "newest"),
+    (lambda scope: "", _MINE, "newest"),
+    (lambda scope: 1 / 0, _MINE, "newest"),
+    (None, _MINE, "newest"),
+    (None, [{"id": "tg", "metadata": {"source": "telegram", "user_scope_id": ALICE}}],
+     "chat-created"),
 ], ids=["answer", "none", "empty", "raises", "no-resolver", "no-web-chat"])
 def test_the_result_goes_to_the_chat_in_view(monkeypatch, resolver, sessions, chat):
     """The attached UI's chat for the task's account; else the newest web chat; else a new
@@ -481,6 +532,71 @@ def test_the_result_goes_to_the_chat_in_view(monkeypatch, resolver, sessions, ch
     assert auto._push_result_to_web_ui(_TASK, "success", "Fertig.") is True
     assert [row[1] for row in order if row[0] == "stored"] == [chat]
     assert [row[1] for row in order if row[0] == "agent_message_append"] == [chat]
+
+
+@pytest.fixture
+def disk_store(monkeypatch, tmp_path):
+    """A real session store in a scratch folder, the local admin named, and no attached UI:
+    the result and the question fall back to the store."""
+    import os
+
+    import vaf.core.session as session_mod
+    monkeypatch.setattr("vaf.core.config.get_local_admin_scope_id", lambda: ADMIN)
+    monkeypatch.setattr(agent_events, "_chat_in_view_resolver", None)
+    store = SessionManager(storage_dir=str(tmp_path / "sessions"))
+    monkeypatch.setattr(session_mod, "SessionManager", lambda *a, **k: store)
+    _quiet_delivery(monkeypatch)
+
+    def chat(scope, age):
+        session = store.new(user_scope_id=scope)
+        path = store.save(session, sync_state=False)
+        os.utime(path, (1_700_000_000 - age, 1_700_000_000 - age))
+        return session.id
+    return store, chat
+
+
+def _owner_of(store, sid):
+    return store.load(sid).metadata.get("user_scope_id")
+
+
+def test_a_root_result_goes_to_the_admins_own_chat(disk_store):
+    """A root task (no account) with another account's chat newest on disk: the result lands
+    in the local admin's own chat, a legacy one included, never in Bob's; the thinking lane's
+    question too. Two layers hold it, each enough alone: `list()` is asked with the local
+    admin's account, and the owner filter skips Bob's row. MUTATION: drop both in
+    `newest_web_chat`, or read the thinking fallback without the owner rule - red."""
+    import vaf.core.automation as auto
+    import vaf.core.thinking_mode as tm
+    store, chat = disk_store
+    legacy = chat(None, age=50)
+    bobs = chat(BOB, age=10)
+    assert tm._latest_web_session_id(None) == legacy
+    assert tm.emit_message_to_web_ui(None, "Soll ich?") == legacy
+    task = SimpleNamespace(name="Report", user_scope_id=None)
+    assert auto._push_result_to_web_ui(task, "success", "Fertig.") is True
+    assert [m.content for m in store.load(legacy).messages] == ["Soll ich?", _RESULT]
+    assert store.load(bobs).messages == []
+
+
+def test_a_tenant_never_writes_into_the_admins_legacy_chat(disk_store):
+    """Bob's task when the only web chat is the admin's legacy one: Bob's question finds no
+    chat, his result gets a new chat of his, and his next question goes there. MUTATION: drop the owner filter of
+    `newest_web_chat` - red."""
+    import vaf.core.automation as auto
+    import vaf.core.thinking_mode as tm
+    store, chat = disk_store
+    legacy = chat(None, age=10)
+    assert tm._latest_web_session_id(BOB) is None
+    assert tm.emit_message_to_web_ui(BOB, "Soll ich?") is None
+    task = SimpleNamespace(name="Report", user_scope_id=BOB)
+    assert auto._push_result_to_web_ui(task, "success", "Fertig.") is True
+    assert store.load(legacy).messages == []
+    created = tm._latest_web_session_id(BOB)
+    assert created and created != legacy and _owner_of(store, created) == BOB
+    assert store.load(created).metadata.get("source") == "automation_result"
+    assert [m.content for m in store.load(created).messages][-1].endswith("Fertig.")
+    assert tm.emit_message_to_web_ui(BOB, "Soll ich?") == created
+    assert store.load(legacy).messages == []
 
 
 def test_chat_in_view_asks_the_resolver_with_the_account_as_text(monkeypatch):

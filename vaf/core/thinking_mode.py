@@ -1466,17 +1466,12 @@ def _filter_thinking_send_tools(tools: dict, main_messenger: str) -> list:
 
 
 def _latest_web_session_id(user_scope_id: Optional[str]) -> Optional[str]:
-    """The id of the user's latest non-thinking, non-messenger Web UI session, or None. SessionManager.list
-    is sorted newest-first and skips hidden sessions, so [0] is the genuine latest visible web chat."""
+    """The id of the account's newest web chat that the account owns, or None
+    (`SessionManager.newest_web_chat`: never another account's chat, and the local admin's
+    legacy chats only for the local admin)."""
     try:
         from vaf.core.session import SessionManager
-        sm = SessionManager()
-        all_sessions = sm.list(limit=10, user_scope_id=user_scope_id)
-        web_sessions = [
-            s for s in all_sessions
-            if (s.get("metadata") or {}).get("source") not in ("thinking",) + CHAT_CHANNELS
-        ]
-        return web_sessions[0]["id"] if web_sessions else None
+        return SessionManager().newest_web_chat(user_scope_id)
     except Exception:
         return None
 

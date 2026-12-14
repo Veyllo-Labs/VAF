@@ -2638,19 +2638,21 @@ def _process_agent_message(agent, user_input: str, tui, session):
     think_state = {"active": False}
     # State for filtering "Resposta" artifact at start
     start_filter = {"buffer": "", "done": False}
-    # The browser's copy of the reply so far and how much of it an update already showed: a
-    # text still growing may end in the first characters of one of the chat's credentials,
-    # which the masking cannot recognise yet, so those wait for the next chunk
-    # (`forget_secrets.settled_length`, the rule the runner's streams follow) and the turn's
-    # end shows the rest (`_publish_rest`).
-    web_copy = {"text": "", "shown": 0}
+    # The browser's copy of the reply so far, and how much of the reply AS STREAMED an update
+    # already showed: a text still growing may end in the first characters of one of the
+    # chat's credentials, which the masking cannot recognise yet, so those wait for the next
+    # chunk (`forget_secrets.settled_length`, the rule the runner's streams follow) and the
+    # stream's end shows the rest (`_publish_rest`). The cut is taken on the streamed text,
+    # which only grows, never on the browser's copy, which shrinks when a file link closes
+    # (`_reply_web_copy`): a floor counted on that copy would cover an open start.
+    web_copy = {"text": "", "streamed": 0, "shown": 0}
 
     def _publish_rest():
-        if web_copy["shown"] < len(web_copy["text"]):
+        if web_copy["shown"] < web_copy["streamed"]:
             agent_events.publish(agent, "agent_message_update",
                                  {"role": "assistant", "content": web_copy["text"]},
                                  session_id=session_id)
-            web_copy["shown"] = len(web_copy["text"])
+            web_copy["shown"] = web_copy["streamed"]
     
     import re
 
@@ -2662,15 +2664,16 @@ def _process_agent_message(agent, user_input: str, tui, session):
         current_full_text = "".join(response_parts)
 
         # The browser's copy: the reply as written (see _reply_web_copy)
-        clean_text = _reply_web_copy(current_full_text)
+        def _browser_copy(raw):
+            # UI FIX: Strip leading whitespace strings to prevent large gaps/bubbles
+            # This handles "\n\nText" AND "<think>...</think>\n\nText"
+            # Regex explanation:
+            # ^(\s*<think>[\s\S]*?</think>)? : Group 1 (Optional) matches <think> block (and prec space)
+            # \s+                            : Matches the whitespace FOLLOWING it (or start)
+            def _cleanup_ws(m): return m.group(1) or ""
+            return re.sub(r'^(\s*<think>[\s\S]*?</think>)?\s+', _cleanup_ws, _reply_web_copy(raw))
 
-        # UI FIX: Strip leading whitespace strings to prevent large gaps/bubbles
-        # This handles "\n\nText" AND "<think>...</think>\n\nText"
-        # Regex explanation:
-        # ^(\s*<think>[\s\S]*?</think>)? : Group 1 (Optional) matches <think> block (and prec space)
-        # \s+                            : Matches the whitespace FOLLOWING it (or start)
-        def _cleanup_ws(m): return m.group(1) or ""
-        clean_text = re.sub(r'^(\s*<think>[\s\S]*?</think>)?\s+', _cleanup_ws, clean_text)
+        clean_text = _browser_copy(current_full_text)
 
         # DEBUG: Log to file what's being sent to WebUI (stream_debug_YYYY-MM-DD.txt)
         try:
@@ -2685,11 +2688,12 @@ def _process_agent_message(agent, user_input: str, tui, session):
         # Only emit if there is meaningful content (prevent empty bubbles)
         if clean_text and clean_text.strip():
             from vaf.core.forget_secrets import settled_length
-            web_copy["text"] = clean_text
-            keep = settled_length(clean_text, session_id, web_copy["shown"], agent=agent)
-            if clean_text[:keep].strip():
+            web_copy["text"], web_copy["streamed"] = clean_text, len(current_full_text)
+            keep = settled_length(current_full_text, session_id, web_copy["shown"], agent=agent)
+            shown = _browser_copy(current_full_text[:keep])
+            if shown.strip():
                 agent_events.publish(agent, "agent_message_update",
-                                     {"role": "assistant", "content": clean_text[:keep]},
+                                     {"role": "assistant", "content": shown},
                                      session_id=session_id)
                 web_copy["shown"] = keep
         

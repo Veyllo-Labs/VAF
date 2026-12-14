@@ -125,7 +125,7 @@ know.
 
 The chat in view: ``set_chat_in_view_resolver`` (internal) lets the attached UI name the chat
 an account has open, and ``chat_in_view`` asks it; an automation's result is stored and
-published for that chat, else for the newest web chat.
+published for that chat, else for the newest web chat the account owns.
 
 Rooms: VAF's web interface routes every frame it makes from an event by this stamp's room
 and account, never by which agent the server registered, so with several chat workers one
@@ -655,7 +655,8 @@ def set_chat_in_view_resolver(resolver: Optional[Callable[[str], Optional[str]]]
     an admin has open. A resolver answers only with a chat of that account.
 
     Asked by a lane that writes into a chat nobody chose for it: an automation's result goes
-    to the chat the person is looking at, else to the newest web chat. Internal, not on the
+    to the chat the person is looking at, else to the newest web chat the account owns
+    (``SessionManager.newest_web_chat``). Internal, not on the
     facade: one engine lane asks it, and a stranger's own automation picks its chat itself.
     Process-wide; the last registration wins and None removes it."""
     global _chat_in_view_resolver

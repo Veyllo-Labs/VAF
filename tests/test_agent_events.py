@@ -556,14 +556,16 @@ _WEB_CALLS = ("emit_tool_update", "notify_file_created", "notify_document_create
 # The calls above that stay outside the web modules, per file, shrink-only, with their reason.
 # The terminal (run.py) publishes its turn; its turn-end block still pushes the session list
 # through its own getter, which moves with the sessions. The direct pushes to a chat
-# (`_push_session_update`) of the agent (a workflow card, its quick-reply chips), the workflow
+# (`_push_session_update`) of the agent (the router's tool-selection log line), the workflow
 # builder and executor, the document panel's sidebar and edits, and the learning banner of
-# attached knowledge move with those lanes; the headless runner has none left. Whichever of
+# attached knowledge move with those lanes; the headless runner has none left, and the
+# confirmation dialog reaches the web interface through the store's listener
+# (`vaf.add_confirmation_listener`). Whichever of
 # the two features that shorten this list lands second removes the rows the other one
 # already took out.
 _WEB_CALL_ALLOWED = {
     ("vaf/cli/cmd/run.py", "push_update_to_user"): 1,
-    ("vaf/core/agent.py", "_push_session_update"): 2,
+    ("vaf/core/agent.py", "_push_session_update"): 1,
     ("vaf/tools/agent_workflow_builder.py", "_push_session_update"): 6,
     ("vaf/tools/cloud_storage.py", "_push_session_update"): 1,
     ("vaf/tools/document_viewer.py", "_push_session_update"): 1,

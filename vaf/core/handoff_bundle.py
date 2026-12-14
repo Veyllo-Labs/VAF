@@ -274,6 +274,12 @@ def deliver_handoff(
 
     scope = user_scope_id or get_local_admin_scope_id()
     uname = (username or "").strip() or get_local_admin_username()
+    # The anchor is vetted before anything is stored: a chat that is not a web chat of this account
+    # never reaches the bundle, the request or the waiting state, also on the path where the main
+    # agent is busy and nothing is emitted (the record is then the only place the anchor lives).
+    _anchor_sid = tm._owned_anchor(scope, session_id)
+    _given = (session_id or "").strip()
+    session_id = _given if _given and _given == _anchor_sid else None
 
     bundle = create(
         scope,
@@ -296,10 +302,9 @@ def deliver_handoff(
         bundle_id=bundle["id"],
     )
 
-    # Anchor the question to one web session (the delivery target passed in, else the latest web session),
-    # set the waiting state so the main agent picks up the reply, then deliver — deferring (not dropping)
-    # the live emit if the user's main agent is mid-turn.
-    _anchor_sid = (session_id or "").strip() or tm._latest_web_session_id(scope)
+    # Anchor the question to one web session (the delivery target passed in while the account owns it,
+    # else the latest web session), set the waiting state so the main agent picks up the reply, then
+    # deliver, deferring (not dropping) the live emit if the user's main agent is mid-turn.
     tm.set_waiting_for_reply(
         scope, username=uname, display_name=uname,
         question_text=message, request_id=req["id"], session_id=_anchor_sid,

@@ -825,10 +825,34 @@ def test_the_stored_and_mirrored_reply_keeps_its_brackets(quiet_run_module, monk
     body = " ".join(inspect.getsource(run_mod._process_agent_message).split())
     assert "_cleanup_ws, _reply_web_copy(raw))" in body           # every browser copy
     assert "clean_text = _browser_copy(current_full_text)" in body
-    assert "shown = _browser_copy(current_full_text[:keep])" in body
+    assert "else _browser_copy(current_full_text[:keep]))" in body
     assert "clean_ack = _reply_web_copy(str(result_text))" in body
     assert "agent.last_turn, _reply_web_copy)" in body
     assert "\\[" not in inspect.getsource(run_mod._reply_web_copy)
+
+
+def test_one_browser_copy_per_chunk(quiet_run_module, monkeypatch):
+    """With nothing held back, a chunk builds the browser's copy once: the copy of the whole
+    text is the one shown. Counted as the difference between a reply of N chunks and one of
+    2N, so the copies made once per turn at its end cancel out. MUTATION: always build the
+    second copy of the held-back cut - the difference is 2N, red."""
+    import vaf.cli.cmd.run as run_mod
+    from vaf.core import forget_secrets as fs
+
+    monkeypatch.setattr(fs, "_held_by_session", {})
+    _mirror(quiet_run_module, monkeypatch)
+    real, calls = run_mod._reply_web_copy, []
+    monkeypatch.setattr(run_mod, "_reply_web_copy",
+                        lambda raw: calls.append(raw) or real(raw))
+
+    def copies(chunks):
+        calls.clear()
+        reply = "abcdefg" * chunks                         # FakeAgent streams 7 characters
+        run_mod._process_agent_message(FakeAgent(reply), "hi", _StreamTui(), _Session())
+        return len(calls)
+
+    n = 10
+    assert copies(2 * n) - copies(n) == n
 
 
 def test_an_own_link_in_a_reply_is_stored_as_its_path(quiet_run_module, monkeypatch,

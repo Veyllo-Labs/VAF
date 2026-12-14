@@ -598,9 +598,11 @@ def _push_result_to_web_ui(
         if not sid:
             sid = sm.newest_web_chat(task.user_scope_id)
             if not sid:
-                # A chat of the task's account (SessionManager has no `create`: that call
-                # raised, and a result without a web chat was never stored).
-                new_session = sm.new(user_scope_id=task.user_scope_id)
+                # A chat of the task's account, named after the task (the person's own
+                # text), so the sidebar says what it is for. `SessionManager` builds one with
+                # `new` and stores it with `save`.
+                new_session = sm.new(name=str(getattr(task, "name", "") or "").strip() or None,
+                                     user_scope_id=task.user_scope_id)
                 new_session.metadata["source"] = "automation_result"
                 sm.save(new_session, sync_state=False)
                 sid = new_session.id

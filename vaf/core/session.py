@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Callable, Dict, Any, Iterator, List, Optional, Tuple
 from dataclasses import dataclass, field, asdict, fields
 
-from vaf.core.channels import CHANNEL_LABELS, CHAT_CHANNELS
+from vaf.core.channels import CHANNEL_LABELS, CHAT_CHANNELS, CHAT_SESSION_PREFIXES
 from vaf.core.path_jail import PathEscape, is_rooted, safe_entry_name
 
 #: One lock per session, so two background lanes appending to the SAME chat cannot
@@ -874,6 +874,32 @@ def take_transcript_changed(session_id: Optional[str]) -> bool:
     return False
 
 
+def is_owned_web_chat(session_id: Optional[str], metadata: Optional[Dict[str, Any]],
+                      user_scope_id: Optional[str]) -> bool:
+    """Is this stored session a web chat of this account? The one rule a background lane asks
+    before it writes into a chat (a thinking question, its reminder and re-ask, an automation's
+    handoff), and the one `SessionManager.newest_web_chat` picks by.
+
+    A web chat: its id is not a thinking run's (`thinking_`) or a messenger chat's (a
+    `CHAT_SESSION_PREFIXES` prefix; a messenger session built by an outbound message carries no
+    `source`, so the id is the only mark it has), its `source` is not "thinking" or a chat
+    channel, and it is not hidden from the list. Of this account: the owner rule every
+    ownership reader of the harness applies (the web interface's `_session_owner_scope`), a
+    chat without an owner is the local admin's and an account of None is the local admin, so
+    the admin's legacy chats are the admin's and nobody else's."""
+    from vaf.core.config import get_local_admin_scope_id
+    sid = str(session_id or "").strip()
+    if not sid or sid.startswith(("thinking_",) + CHAT_SESSION_PREFIXES):
+        return False
+    meta = metadata if isinstance(metadata, dict) else {}
+    if meta.get("source") in ("thinking",) + CHAT_CHANNELS or meta.get("hidden_from_list"):
+        return False
+    admin = str(get_local_admin_scope_id() or "").strip()
+    account = str(user_scope_id or "").strip() or admin
+    owner = str(meta.get("user_scope_id") or "").strip() or admin
+    return bool(account) and owner == account
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # SESSION MANAGER
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1122,7 +1148,8 @@ class SessionManager:
         
         raise FileNotFoundError(f"Session not found: {session_id}")
     
-    def list(self, limit: int = 50, user_scope_id: str = None) -> List[Dict]:
+    def list(self, limit: int = 50, user_scope_id: str = None,
+             where: Optional[Callable[[str, Dict[str, Any]], bool]] = None) -> List[Dict]:
         """
         List all sessions, optionally filtered by user_scope_id.
         
@@ -1131,6 +1158,9 @@ class SessionManager:
             user_scope_id: Optional ID to filter by. If provided, returns:
                           1. Sessions matching this user_scope_id
                           2. Sessions without any user_scope_id (legacy/local admin)
+            where: Optional predicate `where(session_id, metadata)`. A row it refuses is
+                   skipped BEFORE it counts toward `limit`, so newer rows of another kind
+                   cannot hide an older match.
         """
         sessions = []
         
@@ -1156,6 +1186,8 @@ class SessionManager:
                     # Show if: matches OR session has no scope (legacy)
                     if session_scope and str(session_scope).strip() != target_scope:
                         continue
+                if where is not None and not where(str(data.get("id") or ""), meta):
+                    continue
                 
                 sessions.append({
                     "id": data.get("id"),
@@ -1172,25 +1204,33 @@ class SessionManager:
         
         return sessions
 
-    def newest_web_chat(self, user_scope_id: Optional[str], limit: int = 20) -> Optional[str]:
-        """The id of the newest web chat the account OWNS, or None: not a thinking or messenger
-        chat, not hidden, and owned by the account under the rule every ownership reader of
-        the harness applies (the web interface's `_session_owner_scope`): a chat without an
-        owner is the local admin's, and an account of None is the local admin too. So the
-        admin's legacy chats count as the admin's and as nobody else's; `list()` alone shows
-        them to every account, and its unfiltered listing for None is every account's chats.
-        Where a background lane writes a message nobody chose a chat for (an automation's
-        result, a thinking question), so it never lands in another account's chat."""
+    def newest_web_chat(self, user_scope_id: Optional[str]) -> Optional[str]:
+        """The id of the newest web chat the account owns (`is_owned_web_chat`), or None.
+
+        A background lane writes here when nobody chose a chat for its message: an
+        automation's result, a thinking question, a handoff. So the message never lands in
+        another account's chat. `list()` alone would not do: it shows the admin's ownerless
+        legacy chats to every account, and its listing for None is every account's chats.
+        The owner rule is asked inside `list()`, before a row counts, so any number of newer
+        thinking, messenger or foreign rows cannot hide the account's own chat."""
         from vaf.core.config import get_local_admin_scope_id
-        admin = str(get_local_admin_scope_id() or "").strip()
-        account = str(user_scope_id or "").strip() or admin
-        for row in self.list(limit=limit, user_scope_id=account or None):
-            meta = row.get("metadata") or {}
-            if meta.get("source") in ("thinking",) + CHAT_CHANNELS:
-                continue
-            if (str(meta.get("user_scope_id") or "").strip() or admin) == account:
-                return row.get("id")
-        return None
+        account = (str(user_scope_id or "").strip()
+                   or str(get_local_admin_scope_id() or "").strip())
+        rows = self.list(limit=1, user_scope_id=account or None,
+                         where=lambda sid, meta: is_owned_web_chat(sid, meta, account))
+        return rows[0].get("id") if rows else None
+
+    def owns_web_chat(self, session_id: Optional[str], user_scope_id: Optional[str]) -> bool:
+        """Is `session_id` a stored web chat of this account (`is_owned_web_chat`)? False for a
+        chat that does not exist or cannot be read. A background lane asks this before it
+        reuses a chat id it was handed or stored earlier."""
+        if not str(session_id or "").strip():
+            return False
+        try:
+            session = self.load(str(session_id).strip(), restore_state=False, repoint=False)
+            return is_owned_web_chat(session.id, session.metadata, user_scope_id)
+        except Exception:
+            return False
 
     def hide(self, session_id: str) -> bool:
         """Mark session as hidden from list (e.g. thinking session). Does not

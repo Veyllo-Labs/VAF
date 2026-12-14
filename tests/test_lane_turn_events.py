@@ -446,8 +446,9 @@ def test_terminal_stats_are_the_runners(quiet_run_module, heard):
 
 class _Store:
     """The session store as the result delivery uses it, recording into `order`. Its rows
-    go through the real owner rule (`SessionManager.newest_web_chat`); a store's own `list`
-    narrows by account first, this one hands every row over, as `list(None)` does."""
+    go through the real owner rule (`SessionManager.newest_web_chat`, whose `where` this
+    `list` applies before the limit, as the real one does); a store's own `list` narrows by
+    account first, this one hands every row over, as `list(None)` does."""
 
     newest_web_chat = SessionManager.newest_web_chat
 
@@ -457,17 +458,29 @@ class _Store:
     def __call__(self, *a, **k):
         return self
 
-    def list(self, limit=10, user_scope_id=None):
-        return list(self.sessions)
+    def list(self, limit=10, user_scope_id=None, where=None):
+        rows = [r for r in self.sessions
+                if where is None or where(r.get("id") or "", r.get("metadata") or {})]
+        return rows[:limit]
 
-    def new(self, user_scope_id=None, **k):
-        return SimpleNamespace(id="chat-created", metadata={"user_scope_id": user_scope_id})
+    def new(self, name=None, user_scope_id=None, **k):
+        return SimpleNamespace(id="chat-created", name=name,
+                               metadata={"user_scope_id": user_scope_id})
 
     def save(self, session, **k):
         self.order.append(("created", session.metadata.get("user_scope_id"),
                            session.metadata.get("source")))
 
-    def append_background_message(self, sid, content, kind=None):
+    def append_background_message(self, sid, content, kind=None, only_if=None):
+        # A writer's own owner check is asked as the real store asks it, with the chat as
+        # loaded: a row of `sessions` carries its metadata, any other chat is a web chat of
+        # Alice, the account every case here writes for.
+        if only_if is not None:
+            meta = next((r.get("metadata") or {} for r in self.sessions if r.get("id") == sid),
+                        {"user_scope_id": ALICE})
+            if not only_if(SimpleNamespace(id=sid, metadata=meta)):
+                self.order.append(("refused", sid))
+                return None
         self.order.append(("stored", sid, content, kind))
         return None if self.refuse else object()
 
@@ -580,8 +593,8 @@ def test_a_root_result_goes_to_the_admins_own_chat(disk_store):
 
 def test_a_tenant_never_writes_into_the_admins_legacy_chat(disk_store):
     """Bob's task when the only web chat is the admin's legacy one: Bob's question finds no
-    chat, his result gets a new chat of his, and his next question goes there. MUTATION: drop the owner filter of
-    `newest_web_chat` - red."""
+    chat, his result gets a new chat of his, and his next question goes there.
+    MUTATION: drop the owner filter of `newest_web_chat` - red."""
     import vaf.core.automation as auto
     import vaf.core.thinking_mode as tm
     store, chat = disk_store
@@ -597,6 +610,27 @@ def test_a_tenant_never_writes_into_the_admins_legacy_chat(disk_store):
     assert [m.content for m in store.load(created).messages][-1].endswith("Fertig.")
     assert tm.emit_message_to_web_ui(BOB, "Soll ich?") == created
     assert store.load(legacy).messages == []
+
+
+def test_the_new_automation_chat_is_named_after_the_task(disk_store):
+    """An account without a web chat gets one for the result, and the sidebar names it after
+    the task (the person's own text, stripped) rather than by a timestamp; owner and source
+    as before. A task without a name keeps the default name. MUTATION: drop `name=` from the
+    `new` call in `_push_result_to_web_ui` - red."""
+    import vaf.core.automation as auto
+    import vaf.core.thinking_mode as tm
+    store, _chat = disk_store
+    task = SimpleNamespace(name="  Wetterbericht ", user_scope_id=BOB)
+    assert auto._push_result_to_web_ui(task, "success", "Fertig.") is True
+    created = tm._latest_web_session_id(BOB)
+    session = store.load(created)
+    assert session.name == "Wetterbericht"
+    assert session.metadata.get("user_scope_id") == BOB
+    assert session.metadata.get("source") == "automation_result"
+
+    nameless = SimpleNamespace(name="  ", user_scope_id=ALICE)
+    assert auto._push_result_to_web_ui(nameless, "success", "Fertig.") is True
+    assert store.load(tm._latest_web_session_id(ALICE)).name.startswith("Session ")
 
 
 def test_chat_in_view_asks_the_resolver_with_the_account_as_text(monkeypatch):

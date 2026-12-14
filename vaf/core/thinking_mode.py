@@ -651,6 +651,9 @@ def _send_nudge(user_scope_id: Optional[str], username: str, display_name: str, 
     """Send a short nudge via main_messenger (e.g. 'Hey Alice, bist du da?'). Returns True if sent. The web
     fallback delivers to `session_id` (the anchor session the question was asked in) when given and still
     present, so the nudge lands in the SAME chat as the question — not whatever chat is currently 'latest'.
+    The anchor counts only while it is a web chat the account owns (`is_owned_web_chat`, asked under the
+    chat's lock): one it does not own is treated like a missing one, so the nudge goes to the account's
+    newest web chat, or nowhere (False).
     `channel` is where the question was delivered: when it is "web" (incl. after a messenger escalation) the
     messenger send is skipped so the nudge lands in the web chat the user is actually looking at."""
     try:
@@ -682,11 +685,13 @@ def _send_nudge(user_scope_id: Optional[str], username: str, display_name: str, 
         try:
             from vaf.core.session import SessionManager
             sm = SessionManager()
+            owned = _owned_check(user_scope_id)
             # Append + persist (not emit_agent_message, which overwrites the last assistant bubble
             # and is lost on refresh). kind drives the away-scene avatar animation. The anchor
-            # chat first; when it is gone, the latest web chat.
+            # chat first; when it is gone or not the account's own, the latest web chat.
             sid = (session_id or "").strip() or None
-            if sid and sm.append_background_message(sid, nudge, kind="nudge") is None:
+            if sid and sm.append_background_message(sid, nudge, kind="nudge",
+                                                    only_if=owned) is None:
                 sid = None
             if not sid:
                 sid = _latest_web_session_id(user_scope_id)
@@ -694,7 +699,8 @@ def _send_nudge(user_scope_id: Optional[str], username: str, display_name: str, 
                 # here: a chat can be deleted between being named as the newest one and
                 # being written to, and a save can fail. Without the check the emit went
                 # out anyway and the run logged a delivery that never landed.
-                if sid and sm.append_background_message(sid, nudge, kind="nudge") is None:
+                if sid and sm.append_background_message(sid, nudge, kind="nudge",
+                                                        only_if=owned) is None:
                     sid = None
             if sid:
                 from vaf.core.agent_events import publish
@@ -735,7 +741,7 @@ def _escalate_question_to_web(user_scope_id: Optional[str], w: Dict[str, Any], c
             lang = "en"
         ch_label = channel_label(channel)
         text = f"{_escalation_prefix(lang, ch_label)}\n\n{question}"
-        anchor = (w.get("session_id") or "").strip() or _latest_web_session_id(user_scope_id)
+        anchor = _owned_anchor(user_scope_id, w.get("session_id"))
         return emit_message_to_web_ui(user_scope_id, text, session_id=anchor)
     except Exception as e:
         logger.debug("escalate_question_to_web failed: %s", e)
@@ -1476,13 +1482,39 @@ def _latest_web_session_id(user_scope_id: Optional[str]) -> Optional[str]:
         return None
 
 
+def _owned_check(user_scope_id: Optional[str]):
+    """The `only_if` a background append into a chat passes: the chat, as loaded under its
+    lock, is a web chat this account owns (`is_owned_web_chat`)."""
+    from vaf.core.session import is_owned_web_chat
+    return lambda session: is_owned_web_chat(session.id, session.metadata, user_scope_id)
+
+
+def _owned_anchor(user_scope_id: Optional[str], session_id: Optional[str]) -> Optional[str]:
+    """The chat a question is anchored to: `session_id` (a stored request's or waiting state's
+    chat) while it is a web chat the account owns, else the account's newest web chat. A
+    record written before the owner check existed can name another account's chat; it is not
+    reused, and the caller re-pins the record to the chat actually used."""
+    sid = str(session_id or "").strip()
+    if sid:
+        try:
+            from vaf.core.session import SessionManager
+            if SessionManager().owns_web_chat(sid, user_scope_id):
+                return sid
+        except Exception:
+            pass
+    return _latest_web_session_id(user_scope_id)
+
+
 def emit_message_to_web_ui(
     user_scope_id: Optional[str], content: str, session_id: Optional[str] = None
 ) -> Optional[str]:
     """Push a clean, final agent message to a Web UI chat session (used by the `ask_user` tool). When
     `session_id` (the anchor) is given and that session still exists, deliver THERE so a question and its
-    later nudge/follow-up stay in the same chat; otherwise fall back to the latest web session. Returns the
-    session id ACTUALLY used (so the caller can re-pin), or None. NEVER inspects raw chain-of-thought.
+    later nudge/follow-up stay in the same chat; otherwise fall back to the latest web session. Both
+    appends ask `is_owned_web_chat` under the chat's lock: an anchor that is not a web chat of this
+    account is treated like a missing one, and without an owned web chat nothing is written (None).
+    Returns the session id ACTUALLY used (so the caller can re-pin), or None. NEVER inspects raw
+    chain-of-thought.
     VAF's own file link in the question is stored and shown as the path it opens
     (`own_links_as_labels`), so the saved chat holds what the browser showed."""
     from vaf.core.terminal_text import own_links_as_labels
@@ -1494,8 +1526,10 @@ def emit_message_to_web_ui(
         sm = SessionManager()
         # Persist + stream as a new bubble (survives a chat refresh). kind drives the avatar
         # animation. Prefer the anchor session if it still exists; else the latest web session.
+        owned = _owned_check(user_scope_id)
         sid = (session_id or "").strip() or None
-        if sid and sm.append_background_message(sid, content, kind="thinking") is None:
+        if sid and sm.append_background_message(sid, content, kind="thinking",
+                                                only_if=owned) is None:
             sid = None
         if not sid:
             sid = _latest_web_session_id(user_scope_id)
@@ -1504,7 +1538,8 @@ def emit_message_to_web_ui(
             # The same check the anchor session gets above. A question the user never
             # sees is worse here than in the nudge path: the run goes on believing it
             # asked and waits for an answer to something nobody was shown.
-            if sm.append_background_message(sid, content, kind="thinking") is None:
+            if sm.append_background_message(sid, content, kind="thinking",
+                                            only_if=owned) is None:
                 return None
         from vaf.core.agent_events import publish
         publish(None, "agent_message_append",
@@ -1674,10 +1709,11 @@ def deliver_tracked_message(
     _unchased = treq.is_unchased(req.get("kind"))
     from vaf.core.config import resolve_caller_username
     uname = resolve_caller_username(username, user_scope_id, allow_lookup=True)
-    # Anchor the question to ONE web session: a follow-up reuses the original request's session; a new
-    # question resolves the latest web session NOW. The nudge + later follow-up reuse this anchor (via the
-    # waiting state / the request) instead of independently re-picking 'latest', so they stay in the same chat.
-    _anchor_sid = (req.get("session_id") if req else None) or _latest_web_session_id(user_scope_id)
+    # Anchor the question to ONE web session: a follow-up reuses the original request's session while it
+    # is a web chat the account owns; a new question resolves the latest web session NOW. The nudge + later
+    # follow-up reuse this anchor (via the waiting state / the request) instead of independently re-picking
+    # 'latest', so they stay in the same chat.
+    _anchor_sid = _owned_anchor(user_scope_id, req.get("session_id") if req else None)
 
     # PRIMARY: deliver to the user's configured main messenger (Telegram/WhatsApp/Discord). The
     # question is recorded in that channel's session (kind="thinking", like the Web UI path

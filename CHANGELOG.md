@@ -81,8 +81,14 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - An automation result or a background question no longer lands in another account's chat,
   whether that chat is open in the admin's browser or is simply the newest one on the machine:
   for an admin it goes to the admin's own chat that was opened last, or else to their newest
-  one. An account without a web chat of its own gets a new one, which also fixes automation
-  results that were never saved in a web chat when there was none.
+  one. An automation result for an account without a web chat of its own gets a new chat,
+  named after the automation, which also fixes automation results that were never saved in a
+  web chat when there was none.
+- An automation can no longer put its question into another account's chat by naming that
+  chat: a background question, its reminder and its re-ask go only to a web chat of the
+  account itself, and a tool no longer receives an account, a name, a role or a chat that the
+  model wrote into its call unless the tool asks for it. A background suggestion is always
+  saved for the account whose run made it.
 - Automatic read-aloud now works in the web interface: with it switched on in Settings,
   each reply is read aloud. It never actually started before. The same repair makes several
   things work that silently did nothing: a first message typed before any chat existed is

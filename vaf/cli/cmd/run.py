@@ -2690,7 +2690,10 @@ def _process_agent_message(agent, user_input: str, tui, session):
             from vaf.core.forget_secrets import settled_length
             web_copy["text"], web_copy["streamed"] = clean_text, len(current_full_text)
             keep = settled_length(current_full_text, session_id, web_copy["shown"], agent=agent)
-            shown = _browser_copy(current_full_text[:keep])
+            # Nothing held back: the copy built above is the one to show, and building it
+            # again doubled the per-chunk cost (most of it in own_links_as_labels).
+            shown = (clean_text if keep == len(current_full_text)
+                     else _browser_copy(current_full_text[:keep]))
             if shown.strip():
                 agent_events.publish(agent, "agent_message_update",
                                      {"role": "assistant", "content": shown},

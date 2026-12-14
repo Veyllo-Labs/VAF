@@ -151,9 +151,12 @@ def test_emit_message_pins_anchor_and_falls_back(monkeypatch, tmp_path):
     from vaf.core.session import SessionManager
 
     class _FakeSM:
-        # The fallback is the newest web chat the account OWNS (the real owner rule).
+        # The fallback is the newest web chat the account OWNS (the real owner rule, which
+        # `newest_web_chat` hands to `list` as `where`, applied before the limit).
         newest_web_chat = SessionManager.newest_web_chat
-        def list(self, **k): return [{"id": "latest", "metadata": {"user_scope_id": "u"}}]
+        def list(self, limit=50, user_scope_id=None, where=None):
+            rows = [{"id": "latest", "metadata": {"user_scope_id": "u"}}]
+            return [r for r in rows if where is None or where(r["id"], r["metadata"])][:limit]
         def append_background_message(self, sid, content, **kw):
             # The primitive's contract: None when the session does not exist.
             appended.append((sid, kw.get("kind")))

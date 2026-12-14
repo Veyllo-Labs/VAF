@@ -51,6 +51,8 @@ IDENTITY_BASELINE = {
     # recognises a SECOND admin.
     "analyze_image": ["user_role", "user_scope_id"],
     "archive_mail": ["user_scope_id", "username"],
+    # Declared since the dispatcher removes undeclared identity keys: it used to get these by
+    # NAME and only in a background run, and read a model-written session_id as its chat.
     "ask_user": ["user_scope_id", "username"],
     "browser_agent": ["user_scope_id"],
     "create_automation": ["user_role", "user_scope_id"],
@@ -120,6 +122,11 @@ IDENTITY_BASELINE = {
     "replace_editor_selection": ["user_scope_id"],
     "reply_mail": ["user_scope_id", "username"],
     "restore_automation": ["user_role", "user_scope_id"],
+    # Both read the scope from their kwargs while declaring nothing, so the model's value was
+    # the one they used (a suggestion stored under another account's folder, a fallback
+    # question recorded for another account). Declared with the dispatcher's removal.
+    "save_thinking_suggestion": ["user_scope_id"],
+    "thinking_done": ["user_scope_id", "username"],
     "schedule_reminder": ["user_scope_id", "username"],
     # The four messenger senders gained user_role on 2026-08-02: `file_access` refuses
     # to be declared without the identity that resolves it, and the role is what
@@ -148,12 +155,6 @@ IDENTITY_BASELINE = {
     "contact_history": ["user_scope_id", "username"],
     "write_file": ["user_role", "user_scope_id"],
 }
-
-# ask_user is deliberately NOT declarative and stays a hand-written branch: it injects the
-# identity ONLY for background runs (_run_kind in automation/thinking). The reason is in the
-# dispatcher comment - a non-admin's private question would otherwise be delivered to the
-# ADMIN's messenger. A declaration injects unconditionally, which would change that.
-CONDITIONAL_BY_DESIGN = {"ask_user"}
 
 # The PERSON keys the frozen baseline above measured. `session_id` (which chat) joined the
 # declaration later: it used to be handed to two tools by NAME, and the kwargs baseline in
@@ -185,7 +186,7 @@ TOOLS = _all_tool_classes()
 
 # ── The migration must not have changed what any tool receives ───────────────
 
-@pytest.mark.parametrize("tool_name", sorted(set(IDENTITY_BASELINE) - CONDITIONAL_BY_DESIGN))
+@pytest.mark.parametrize("tool_name", sorted(IDENTITY_BASELINE))
 def test_every_tool_declares_exactly_what_it_used_to_be_given(tool_name):
     cls = TOOLS.get(tool_name)
     assert cls is not None, f"{tool_name} no longer resolves to a tool class"
@@ -196,17 +197,6 @@ def test_every_tool_declares_exactly_what_it_used_to_be_given(tool_name):
         "Fewer keys = it silently loses its scope; more = it starts branching on a value "
         "it never had."
     )
-
-
-def test_the_one_conditional_tool_stays_undeclared():
-    """ask_user must NOT declare - its injection is conditional on the run kind."""
-    for name in CONDITIONAL_BY_DESIGN:
-        cls = TOOLS.get(name)
-        assert cls is not None
-        assert not getattr(cls, "identity_kwargs", ()), (
-            f"{name} declared identity_kwargs, which injects unconditionally - but its "
-            "branch injects only for background runs, on purpose."
-        )
 
 
 def test_no_tool_declares_a_key_the_dispatcher_cannot_supply():
@@ -227,13 +217,18 @@ def test_the_dispatcher_no_longer_hands_out_identity_by_tool_name():
     import inspect
 
     src = (inspect.getsource(agent_mod.Agent.execute_tool)
-           + inspect.getsource(agent_mod.Agent._execute_tool_outcome))
-    leftovers = re.findall(r'tool_args\["(user_scope_id|username|user_role)"\]\s*=', src)
-    # ask_user's conditional branch is the single sanctioned exception (2 keys) - its
-    # injection depends on the run kind, so it cannot become a declaration.
-    assert len(leftovers) <= 2, (
+           + inspect.getsource(agent_mod.Agent._execute_tool_outcome)
+           + inspect.getsource(agent_mod.Agent._chat_session_plumbing))
+    leftovers = re.findall(
+        r'tool_args\["(user_scope_id|username|user_role|session_id|request_origin)"\]\s*=', src)
+    # None left: ask_user's background-only branch was the last one, and its premise (a
+    # declaration would send a tenant's question to the admin's messenger) was false - the
+    # declared value IS the caller's own scope, in every run kind.
+    assert not leftovers, (
         f"identity is assigned by tool NAME in {len(leftovers)} places: {leftovers}"
     )
+    # The live agent still travels to ask_user: it branches on the caller's run kind.
+    assert 'tool_args["_agent"] = self' in inspect.getsource(agent_mod.Agent._chat_session_plumbing)
 
 
 # ── Runtime: the declaration is actually honoured, for anyone ────────────────
@@ -350,6 +345,169 @@ def test_a_tool_that_declares_nothing_receives_nothing():
     quiet = _Quiet()
     _dispatch(quiet, {})
     assert not (VALID_KEYS & set(quiet.seen)), quiet.seen
+
+
+# ── Declaring nothing means receiving nothing, whatever the MODEL wrote ──────
+#
+# Assigning the declared keys left the other half open: an identity key the tool did not
+# declare went through with the model's value. Measured over every tool the chat lane reaches,
+# 151 of 151 received such a key and four read one; ask_user read a model-written session_id
+# as the chat an automation's question is written into, another account's included.
+
+_SENTINELS = {
+    "user_scope_id": "00000000-0000-0000-0000-00000000beef",
+    "username": "model-name",
+    "user_role": "admin",
+    "session_id": "model-chat",
+    "request_origin": "model-origin",
+}
+
+
+def _call(tool, model_args, **identity):
+    from vaf.core.tool_dispatch import ToolCaller
+    with patch("vaf.core.trust.get_tool_policy", return_value="always"):
+        return ToolCaller({tool.name: tool}, **identity).execute(tool.name, dict(model_args))
+
+
+def test_an_undeclared_identity_key_never_reaches_the_tool():
+    """MUTATION: remove the removal loop in `assign_declared_identity` - the spy sees all
+    five of the model's values, red."""
+    class _Quiet(_SpyTool):
+        name = "third_party_quiet_model"
+        identity_kwargs = ()
+
+    quiet = _Quiet()
+    _call(quiet, dict(_SENTINELS, note="kept"), user_scope_id=FOREIGN_SCOPE, username="tenant",
+          user_role="user", session_id="green123456")
+    assert quiet.seen is not None
+    assert not (set(_SENTINELS) & set(quiet.seen)), quiet.seen
+    assert quiet.seen.get("note") == "kept", "a key that is not an identity key is the model's"
+
+
+def test_a_parameter_the_tool_names_itself_is_left_to_the_model():
+    """An MCP or embedder tool whose own argument is called `username` keeps it: the removal
+    reads the tool's schema. A declared key is still assigned over the model's value.
+    MUTATION: drop the schema exemption - the spy loses `username`, red."""
+    class _Named(_SpyTool):
+        name = "third_party_named_param"
+        identity_kwargs = ("user_scope_id",)
+        parameters = {"type": "object", "properties": {"username": {"type": "string"}}}
+
+    named = _Named()
+    _call(named, {"username": "octocat", "user_scope_id": _SENTINELS["user_scope_id"],
+                  "session_id": "model-chat"},
+          user_scope_id=FOREIGN_SCOPE, username="tenant", session_id="green123456")
+    assert named.seen.get("username") == "octocat"
+    assert named.seen.get("user_scope_id") == FOREIGN_SCOPE
+    assert "session_id" not in named.seen
+
+
+# The keys a tool reads, found in its source: `kwargs.get/pop("<key>")`, `kwargs["<key>"]`
+# and a `run()` parameter of that name. Every class of its MRO below BaseTool counts, and so
+# does the declaration it inherits.
+def _identity_reads(cls):
+    import ast
+    import textwrap
+    from vaf.core.tool_dispatch import IDENTITY_KEYS
+    reads = set()
+    for klass in cls.__mro__:
+        if klass is BaseTool or not (isinstance(klass, type) and issubclass(klass, BaseTool)):
+            continue
+        try:
+            tree = ast.parse(textwrap.dedent(inspect.getsource(klass)))
+        except (OSError, TypeError):
+            continue
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr in ("get", "pop")
+                    and isinstance(node.func.value, ast.Name) and node.func.value.id == "kwargs"
+                    and node.args and isinstance(node.args[0], ast.Constant)
+                    and node.args[0].value in IDENTITY_KEYS):
+                reads.add(node.args[0].value)
+            elif (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name)
+                  and node.value.id == "kwargs" and isinstance(node.slice, ast.Constant)
+                  and node.slice.value in IDENTITY_KEYS):
+                reads.add(node.slice.value)
+            elif isinstance(node, ast.FunctionDef) and node.name == "run":
+                for arg in node.args.args + node.args.kwonlyargs:
+                    if arg.arg in IDENTITY_KEYS:
+                        reads.add(arg.arg)
+    return reads
+
+
+def test_the_scan_sees_a_read():
+    """The control for the guard below: a scan that finds nothing proves nothing."""
+    class _Reader(BaseTool):
+        name = "third_party_reader"
+        description = "reader"
+
+        def run(self, session_id=None, **kwargs):
+            return kwargs.get("username"), kwargs["user_role"]
+
+    assert _identity_reads(_Reader) == {"session_id", "username", "user_role"}
+
+
+def test_no_tool_reads_an_identity_key_it_does_not_declare():
+    """A tool that reads a key it does not declare gets None from the dispatcher now, so it is
+    a bug either way: it was reading the model's value before. No allowlist.
+    MUTATION: remove `("user_scope_id",)` from SaveThinkingSuggestionTool, or put back
+    `session_id=kwargs.get("session_id")` in ask_user - red."""
+    assert TOOLS, "no tool classes were found"
+    undeclared = {}
+    for name, cls in sorted(TOOLS.items()):
+        missing = _identity_reads(cls) - set(getattr(cls, "identity_kwargs", ()) or ())
+        if missing:
+            undeclared[name] = sorted(missing)
+    assert not undeclared, f"tools read identity keys they do not declare: {undeclared}"
+
+
+def test_ask_user_names_no_identity_in_its_schema():
+    """The model was told to leave `user_scope_id` blank; the declaration makes the field
+    pointless, and a schema property would exempt it from the removal."""
+    from vaf.core.tool_dispatch import IDENTITY_KEYS
+    from vaf.tools.ask_user import AskUserTool
+    assert not set(AskUserTool.parameters["properties"]) & set(IDENTITY_KEYS)
+
+
+def _removal_mismatches(draws, seed):
+    """Seeded fuzz of the transform. Invariant: every identity key present afterwards is
+    declared (the caller's value) or a schema property (the model's value); every other key is
+    untouched; every declared key is present. Returns the draws that break it."""
+    import random
+    from vaf.core.tool_dispatch import IDENTITY_KEYS, assign_declared_identity
+    rng = random.Random(seed)
+    caller = {"user_scope_id": FOREIGN_SCOPE, "username": "tenant", "user_role": "user",
+              "session_id": "green123456", "request_origin": None}
+    bad = []
+    for _ in range(draws):
+        declared = tuple(k for k in IDENTITY_KEYS if rng.random() < 0.4)
+        own = {k: {"type": "string"} for k in IDENTITY_KEYS if rng.random() < 0.3}
+        other = {f"k{i}": rng.randint(0, 9) for i in range(rng.randint(0, 3))}
+        own.update({k: {"type": "integer"} for k in other if rng.random() < 0.5})
+        model = {k: f"model-{k}" for k in IDENTITY_KEYS if rng.random() < 0.6}
+        model.update(other)
+        # A tool without any schema at all is drawn too, when it lists no parameter.
+        schema_obj = {"type": "object", "properties": own} if own or rng.random() < 0.5 else None
+        tool = SimpleNamespace(identity_kwargs=declared, parameters=schema_obj)
+        out = assign_declared_identity(tool, dict(model), **caller)
+        schema = (tool.parameters or {}).get("properties") or {}
+        ok = all(out.get(k) == v for k, v in other.items())
+        for key in IDENTITY_KEYS:
+            if key in declared:
+                expected = "tenant" if key == "username" else caller[key]
+                ok = ok and key in out and out[key] == expected
+            elif key in schema:
+                ok = ok and (key in out) == (key in model) and out.get(key) == model.get(key)
+            else:
+                ok = ok and key not in out
+        if not ok:
+            bad.append((declared, sorted(schema), model, out))
+    return bad
+
+
+def test_the_removal_holds_for_random_calls():
+    """400 seeded draws (a larger run is the same helper with more draws)."""
+    assert _removal_mismatches(400, 615) == []
 
 
 # ── WHICH keys is settled above. This is WHAT the fallback resolves to ───────

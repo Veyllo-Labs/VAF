@@ -1873,7 +1873,8 @@ Hard limits you must respect (they are architecture, not fine print):
       # "username", "user_role", "session_id" (which chat the call belongs
       # to; None where there is no chat) and "request_origin" (who wrote the
       # turn's request when that was another agent, else None; mark what you
-      # store with it). Declaring nothing means receiving nothing.
+      # store with it). A key you neither declare nor name as a parameter of
+      # your own is removed from the call, whatever the model wrote into it.
       identity_kwargs = ("user_scope_id", "user_role")
 
       # Declare the MODE your tool needs, and the per-user file boundary is installed
@@ -1905,8 +1906,13 @@ Hard limits you must respect (they are architecture, not fine print):
   Two properties worth relying on. The values are **assigned, never defaulted**: the
   arguments reaching `run()` start out as whatever the model produced, so a
   prompt-injected `user_role="admin"` is overwritten with the session's real role
-  rather than honored. And a tool that declares nothing gets nothing - the safe
-  direction, so forgetting the declaration cannot hand a tool an identity by accident.
+  rather than honored. And a tool that declares nothing gets nothing: the funnel
+  **removes** every identity key the model wrote that your tool neither declares nor
+  lists in its own `parameters`, so forgetting the declaration cannot hand your tool a
+  value the model chose. (Before the removal, every built-in tool received such keys
+  and four read one; one of them let an automation name the chat its question went
+  into.) A key you DO list in `parameters` is your tool's own argument and stays the
+  model's: a parameter that happens to be called `username` keeps working.
 
   One caveat, stated because you will see it if you read the built-ins. A handful of
   them are also handed the live agent object as an `_agent` kwarg, and anything holding

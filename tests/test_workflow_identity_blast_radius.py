@@ -221,7 +221,9 @@ NEWLY_IDENTIFIED = {
     "learn_attached_knowledge": ('session_id', 'user_scope_id'),
     # request_origin: who wrote a turn's request when that was another agent; the workflow
     # lane passes none, so a step always hands None (the memory row is not marked).
-    "learn_document": ('request_origin', 'user_role', 'user_scope_id'),
+    # session_id: the chat its memory rows are labelled with; a workflow step has none and
+    # hands None, where the tool used to read a step's or the model's own value undeclared.
+    "learn_document": ('request_origin', 'session_id', 'user_role', 'user_scope_id'),
     # Added 2026-08-21 with the tool itself (memory_save's update sibling): a workflow
     # step updates the WORKFLOW OWNER's memory, never an unscoped row.
     "memory_update": ('request_origin', 'user_scope_id'),
@@ -254,6 +256,14 @@ NEWLY_IDENTIFIED = {
     # into whichever scope that run was serving - and the note is read back into the OTHER
     # tenant's next thinking prompt, under a header telling the model to follow it carefully.
     "thinking_note_add": ('user_scope_id',),
+    # Added when the dispatcher began removing an identity key a tool does not declare. All
+    # three read the scope from their kwargs without declaring it, so a step's or the model's
+    # own value was the one they used: ask_user recorded a question for, and save_thinking_
+    # suggestion stored into, whatever account that value named. In a workflow step they now
+    # act for the workflow owner.
+    "ask_user": ('user_scope_id', 'username'),
+    "save_thinking_suggestion": ('user_scope_id',),
+    "thinking_done": ('user_scope_id', 'username'),
     "thinking_workspace_handoff": ('user_scope_id',),
     "thinking_workspace_read": ('user_scope_id',),
     "thinking_workspace_write": ('user_scope_id',),

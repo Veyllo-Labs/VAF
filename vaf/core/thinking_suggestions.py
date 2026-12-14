@@ -11,13 +11,16 @@ from pathlib import Path
 from datetime import datetime
 from typing import List, Optional, Any
 
+from vaf.core.path_jail import safe_entry_name
 from vaf.core.platform import Platform
 
 
 def _suggestions_dir(user_scope_id: Optional[str]) -> Path:
+    """The account's folder. A scope is one plain entry name (`safe_entry_name`, `PathEscape`
+    otherwise), so no caller can move the store with a path for a scope."""
     base = Platform.vaf_dir() / "thinking_suggestions"
     if user_scope_id:
-        return base / str(user_scope_id).strip()
+        return base / safe_entry_name(str(user_scope_id).strip())
     return base / "_default"
 
 

@@ -38,9 +38,7 @@ mail tool that never gains it is the same door left open.
 THE CONTEXT IS PART OF THE MEASUREMENT. Several branches are conditional, so the numbers only
 mean something for one fixed situation: a web (non-channel) chat turn, run kind "chat", an
 admin role (so `admin_only` tools reach the injection stage instead of being blocked before
-it), no session id, and every tool pre-approved past the confirmation gate. `ask_user` is the
-one tool whose identity injection is conditional on the run kind - see
-tests/test_identity_kwargs_declaration.py, which pins that separately.
+it), no session id, and every tool pre-approved past the confirmation gate.
 """
 import os
 from types import SimpleNamespace
@@ -71,7 +69,10 @@ KWARGS_BASELINE = {
     "analyze_image":             ("chat", ["_agent", "session_id", "user_role", "user_scope_id"]),
     "archive_mail":              ("chat", ["user_scope_id", "username"]),
     "contact_history":           ("chat", ["_agent", "user_scope_id", "username"]),
-    "ask_user":                  ("chat", ["_agent"]),
+    # DELIBERATE change: the caller's scope and name are declared (identity_kwargs) rather
+    # than set by name in background runs only, since the dispatcher removes an identity key
+    # a tool does not declare. Re-measured.
+    "ask_user":                  ("chat", ["_agent", "user_scope_id", "username"]),
     "bash":                      ("chat", []),
     "browser_agent":             ("chat", ["user_scope_id"]),
     "cancel_timer":              ("chat", ["_agent"]),
@@ -151,7 +152,9 @@ KWARGS_BASELINE = {
     "learn_attached_knowledge":  ("chat", ["_agent", "session_id", "user_scope_id"]),
     # request_origin: what the tool stores on another agent's request is marked, so it is
     # read back fenced (vaf/core/agent_origin.py). Same for memory_save and memory_update.
-    "learn_document":            ("chat", ["_agent", "request_origin", "user_role", "user_scope_id"]),
+    # +session_id: the tool labels what it stores with its chat, and read the model's value
+    # for it while not declaring the key. Re-measured.
+    "learn_document":            ("chat", ["_agent", "request_origin", "session_id", "user_role", "user_scope_id"]),
     "librarian_agent":           ("chat", ["user_role", "user_scope_id"]),
     "linter":                    ("chat", ["user_role", "user_scope_id"]),
     "list_automation_notes":     ("chat", ["user_scope_id"]),
@@ -238,7 +241,9 @@ KWARGS_BASELINE = {
     "sandbox_manage":            ("chat", ["session_id", "user_role", "user_scope_id", "username"]),
     "sandbox_preview":           ("chat", ["session_id", "user_role", "user_scope_id", "username"]),
     "sandbox_transfer":          ("chat", ["session_id", "user_role", "user_scope_id", "username"]),
-    "save_thinking_suggestion":  ("chat", []),
+    # DELIBERATE change: it read the scope from its kwargs and declared nothing, so the
+    # model's value chose the store. Re-measured.
+    "save_thinking_suggestion":  ("chat", ["user_scope_id"]),
     "schedule_reminder":         ("chat", ["user_scope_id", "username"]),
     # DELIBERATE change: the discovery tools answer from the registry as the MODEL
     # may see it (Agent.visible_tools), which only the live agent knows. Their static
@@ -256,7 +261,9 @@ KWARGS_BASELINE = {
     "send_whatsapp":             ("chat", ["_agent", "user_role", "user_scope_id", "username"]),
     "set_git_coauthor":          ("chat", []),
     "set_timer":                 ("chat", ["_agent"]),
-    "thinking_done":             ("thinking", []),
+    # DELIBERATE change: the fallback question is delivered for the caller's account, which
+    # it read from its kwargs while declaring nothing. Re-measured.
+    "thinking_done":             ("thinking", ["user_scope_id", "username"]),
     # Re-measured 2026-08-04: the tool now declares identity_kwargs. Its schema always
     # said this field was "injected by the framework" while nothing injected it, so it
     # fell back to a process-global env var belonging to whichever background thinking
@@ -423,6 +430,40 @@ def test_each_tool_still_receives_exactly_what_it_received_before(tool_name):
         pytest.fail(f"{tool_name} no longer resolves to a tool class")
     context, expected = KWARGS_BASELINE[tool_name]
     assert _measure(tool_name, context) == sorted(expected)
+
+
+_SENTINELS = {
+    "user_scope_id": "00000000-0000-0000-0000-00000000beef",
+    "username": "model-name",
+    "user_role": "model-role",
+    "session_id": "model-chat",
+    "request_origin": "model-origin",
+}
+
+
+@pytest.mark.parametrize("tool_name", sorted(KWARGS_BASELINE))
+def test_no_tool_receives_a_model_written_identity_key(tool_name):
+    """Every identity key the model writes into the call, except one the tool names as its own
+    parameter, is either removed or overwritten with the caller's value: no tool receives the
+    model's value. Before the removal 151 of 151 tools received at least one.
+    MUTATION: remove the removal loop in `assign_declared_identity` - red for every tool."""
+    if tool_name not in TOOL_CLASSES:
+        pytest.fail(f"{tool_name} no longer resolves to a tool class")
+    context, _expected = KWARGS_BASELINE[tool_name]
+    cls = TOOL_CLASSES[tool_name]
+    stub = _stub_for(cls)
+    schema = getattr(cls, "parameters", None) or {}
+    own = set(schema.get("properties") or {})
+    model_args = _required_args(schema)
+    model_args.update({k: v for k, v in _SENTINELS.items() if k not in own})
+    fake = _fake_agent({tool_name: stub}, thinking=(context == "thinking"))
+    with patch("vaf.core.trust.get_tool_policy", return_value="always"), \
+         patch("vaf.core.trust.is_trusted_dir", return_value=True):
+        result = Agent.execute_tool(fake, tool_name, model_args)
+    assert stub.seen is not None, f"{tool_name} never ran; dispatcher returned {result[:120]!r}"
+    leaked = {k: stub.seen[k] for k, v in _SENTINELS.items()
+              if k not in own and stub.seen.get(k) == v}
+    assert not leaked, f"{tool_name} received the model's identity values: {leaked}"
 
 
 def test_no_tool_appeared_that_the_baseline_does_not_know():

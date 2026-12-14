@@ -15046,17 +15046,9 @@ class Agent:
             # Debug: Log user scope for RAG troubleshooting (consolidated in rag.log)
             append_domain_log("rag", f"[Agent] {name} called with user_scope_id={scope_id}")
         if name == "ask_user":
-            # Both background runs must deliver to the RUNNING user's real scope/username: on a
-            # multi-user server a non-admin thinking run that left these blank fell back to the
-            # LOCAL ADMIN inside deliver_tracked_message — which, now that delivery goes to the
-            # configured main_messenger, would push that non-admin's private question to the
-            # admin's Telegram/WhatsApp/Discord. Inject the real scope/username in thinking mode
-            # AND automation; the handoff-bundle `_agent` is automation-only.
-            _au = getattr(self, "_run_kind", None) == "automation"
-            _th = getattr(self, "_run_kind", None) == "thinking"
-            if _au or _th:
-                tool_args["user_scope_id"] = getattr(self, "_current_user_scope_id", None)
-                tool_args["username"] = getattr(self, "_current_username", None) or "admin"
+            # The caller's scope and name arrive through the tool's identity_kwargs declaration,
+            # so a background question is delivered for the RUNNING account and never falls
+            # back to the local admin's messenger.
             # ALWAYS pass the live agent: the tool branches on the CALLER's
             # run kind itself (instance truth), so a thinking question can
             # never take the automation-handoff path because some other

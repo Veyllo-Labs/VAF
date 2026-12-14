@@ -167,7 +167,25 @@ def assign_declared_identity(tool: Any, args: dict, *, user_scope_id: str | None
 
     ASSIGNED, never defaulted. ``args`` starts out as whatever the MODEL produced, so a
     prompt-injected ``user_role="admin"`` is overwritten with the caller's real role rather
-    than honoured. Declaring nothing gets nothing - the safe direction.
+    than honoured.
+
+    REMOVED when not declared. An identity key the tool neither declares nor names as a
+    parameter of its own (``parameters.properties``) is taken out of ``args`` before the
+    assignment, so a tool that declares nothing receives nothing, whatever the model wrote.
+    Assigning alone left that half open: measured over every tool the chat lane reaches,
+    151 of 151 received a model-written identity key they did not declare, and four read
+    one. One of them was ``ask_user``, whose ``session_id`` from the model named the chat an
+    automation's question was written into, another account's included. A key the tool
+    lists as its own parameter stays the model's: an MCP tool or an embedder's tool whose
+    argument happens to be called ``username`` or ``session_id`` keeps working.
+
+    NAMED BOUNDARY: the plumbing keys (``_agent``, ``_session_id``, ``_session_workspace``,
+    ``hold``, ``hold_session``) are not identity keys and are not removed here; they are a
+    separate cascade set by name in the chat lane's ``before_dispatch`` hook, which runs after
+    this function and overwrites what it sets. The ones a model can still write that a tool
+    reads (``hold``, ``hold_session`` in the mail send tools) stay inside the caller's own
+    mail service, so a model value only mislabels the account's own draft, and ``hold=True``
+    only parks the mail.
 
     The nameless caller is resolved by ``resolve_caller_username``, which asks the SCOPE rather
     than substituting a name, and this line has now been wrong twice in opposite directions.
@@ -191,6 +209,13 @@ def assign_declared_identity(tool: Any, args: dict, *, user_scope_id: str | None
     """
     from vaf.core.config import resolve_caller_username
 
+    declared = tuple(getattr(tool, "identity_kwargs", ()) or ())
+    schema = getattr(tool, "parameters", None)
+    own = schema.get("properties") if isinstance(schema, dict) else None
+    own = own if isinstance(own, dict) else {}
+    for key in IDENTITY_KEYS:
+        if key not in declared and key not in own:
+            args.pop(key, None)
     available = {
         "user_scope_id": user_scope_id,
         "username": resolve_caller_username(username, user_scope_id),
@@ -198,7 +223,7 @@ def assign_declared_identity(tool: Any, args: dict, *, user_scope_id: str | None
         "session_id": session_id,
         "request_origin": request_origin,
     }
-    for key in (getattr(tool, "identity_kwargs", ()) or ()):
+    for key in declared:
         if key in available:
             args[key] = available[key]
     return args

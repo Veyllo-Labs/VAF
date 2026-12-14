@@ -15,6 +15,8 @@ class ThinkingDoneTool(BaseTool):
     category    = "automations"
     permission_level = "system"
     side_effect_class = "reversible"
+    # The fallback question is delivered and recorded for the caller's account.
+    identity_kwargs = ("user_scope_id", "username")
     description = (
         "Call this when you have finished this thinking pass. "
         "You may use multiple turns to work on todos, automations, and messages; when you are done, call thinking_done. "

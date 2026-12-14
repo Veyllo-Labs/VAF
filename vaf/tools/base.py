@@ -333,8 +333,9 @@ class BaseTool(ABC):
     # This is the only SUPPORTED way for a tool to learn who is calling it, and it
     # works the same for a tool you register yourself via Agent.add_tool() as for a
     # built-in one - the dispatcher reads this declaration, not a list of names it
-    # knows. A tool that touches per-user data and does NOT declare gets nothing,
-    # which is the safe direction.
+    # knows. A tool that does NOT declare a key gets nothing for it: the dispatcher
+    # removes an identity key the model wrote unless the tool declares it (assigned) or
+    # lists it in its own `parameters` (its own argument, left to the model).
     #
     # It is not the only way that EXISTS, and pretending otherwise would be a lie in
     # the one place an embedder looks. A handful of built-ins are handed the live

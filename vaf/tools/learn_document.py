@@ -302,7 +302,7 @@ async def ingest_document_knowledge(
 class LearnDocumentTool(BaseTool):
     name = "learn_document"
     category    = "memory"
-    identity_kwargs = ("user_scope_id", "user_role", "request_origin")
+    identity_kwargs = ("user_scope_id", "user_role", "request_origin", "session_id")
     file_access = "read"
     permission_level = "write"
     side_effect_class = "irreversible"

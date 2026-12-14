@@ -71,6 +71,10 @@ class AskUserTool(BaseTool):
     permission_level = "system"
     side_effect_class = "reversible"
     ends_turn = True
+    # A background question is recorded and delivered for the CALLER's account. Deliberately
+    # not "session_id": the anchor chat is chosen by the delivery (the account's newest web
+    # chat it owns), so no value of the run or the model can name another chat.
+    identity_kwargs = ("user_scope_id", "username")
     description = (
         "Ask the user ONE clean, user-facing question or concrete proposal and wait for the answer "
         "(e.g. 'Es wird heute heiss in Berlin (34 Grad). Soll ich dir eine Erinnerung "
@@ -132,10 +136,6 @@ class AskUserTool(BaseTool):
             "source_todo_id": {
                 "type": "string",
                 "description": "Optional: the id of the automation TODO this question is about; marked done on confirm.",
-            },
-            "user_scope_id": {
-                "type": "string",
-                "description": "Internal: user scope id injected by the framework. Leave blank.",
             },
         },
         "required": ["message"],
@@ -292,15 +292,14 @@ class AskUserTool(BaseTool):
             except Exception:
                 _history = None
 
-        # session_id left as injected (None for automations) -> deliver_handoff anchors to the user's
-        # latest real web session, so the question lands in the main chat where the reply is picked up.
+        # No chat is named: deliver_handoff anchors the question to the account's newest web chat
+        # it owns, where the reply is picked up. A scheduled run has no chat of its own.
         req = deliver_handoff(
             kwargs.get("user_scope_id"),
             message=message,
             proposed_action=kwargs.get("proposed_action"),
             details=kwargs.get("details"),
             history=_history,
-            session_id=kwargs.get("session_id"),
             username=kwargs.get("username"),
         )
         if not req:

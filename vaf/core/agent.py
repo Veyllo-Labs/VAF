@@ -14632,8 +14632,7 @@ class Agent:
         # whoever answers elsewhere: its gated calls are refused at once, with no question
         # opened and no dialog shown anywhere - a dialog pushed for a run nobody watches
         # reached every connected browser when the run had no chat.
-        _background = (getattr(self, "_run_kind", None) in Agent._BACKGROUND_RUN_KINDS
-                       or bool(getattr(self, "_background_run", False)))
+        _background = agent_events.runs_in_background(self)
         _responder = getattr(self, "_confirmation_responder", None)
         if _responder is None and sid and not self._noninteractive:
             from vaf.core.confirmation_store import wait_for_confirmation as _responder

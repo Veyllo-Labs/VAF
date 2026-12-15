@@ -55,6 +55,17 @@ adopt it early via `Platform.adopt_parent_cwd()` - a missing directory is a quie
 the child then starts in `$HOME` as before. The in-process workflow lane needs neither:
 it already runs in the caller's process and cwd.
 
+**A piped child's window and output lines are port events.** In the parent, the piped lane of
+`Platform.open_new_terminal` publishes the child's status lines (`subagent_update`: running,
+completed, an exit with an error) and each output line (`subagent_output_stream`) on the
+event port (`agent_events.publish`, the chat named explicitly); its stream thread runs in a
+copy of the spawning context, so the lines carry the spawning tool call's account and room
+turn, and a room turn's child without a chat still reaches the room's proven tenant. In the
+child, `vaf subagent run` publishes its completion and its error line and the research agent
+its progress, each as `subagent_update`; the child's web listener relays them to the parent
+like every live view. No sub-agent lane posts to the server by hand
+(`tests/test_agent_events.py::test_only_the_listener_posts_to_the_server`).
+
 **Leak protection for `VAF_IN_SUBAGENT_TERMINAL`:** the flag lives in the long-lived main
 process while a legacy in-process workflow step runs, and `coding_agent`/co. check it to decide
 "run inline" vs "spawn the async child". A step that raised used to skip the restore and leak

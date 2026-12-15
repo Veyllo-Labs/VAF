@@ -1,9 +1,19 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""The two editor tools publish their edit on the event port (`editor_apply_edit`, for the
+chat) and say what they did: the edit was sent, a web interface with the chat open applies it.
+"""
 from types import SimpleNamespace
 
+import pytest
+
+from vaf.core import agent_events
 from vaf.tools.document_viewer import ReplaceEditorSelectionTool, ReplaceEditorTextTool
+
+SENT_SELECTION = ("Sent the edit to this chat: VAF's web interface replaces the marked region "
+                  "in the Document Editor while the chat is open there; other interfaces show "
+                  "nothing.")
 
 
 class FakeSessionManager:
@@ -14,46 +24,34 @@ class FakeSessionManager:
         return self._session
 
 
-class FakeWebInterface:
-    def __init__(self):
-        self.calls = []
-
-    def emit_editor_apply_edit(self, session_id, selection_index, new_text, start=None, end=None):
-        self.calls.append(
-            {
-                "session_id": session_id,
-                "selection_index": selection_index,
-                "new_text": new_text,
-                "start": start,
-                "end": end,
-            }
-        )
-
-
-def test_replace_editor_selection_uses_runtime_selection_offsets(monkeypatch):
-    session = SimpleNamespace(runtime_state={"editor_selections": [{"start": 10, "end": 19}]})
-    fake_web = FakeWebInterface()
-
+@pytest.fixture
+def heard(monkeypatch):
+    """The events the port delivers, with no other listener (the web interface's included)."""
+    monkeypatch.setattr(agent_events, "_listeners", ())
+    events = []
+    agent_events.add_event_listener(events.append)
     monkeypatch.setattr("vaf.core.subagent_ipc.get_current_session_id", lambda: "sess-1")
-    monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: fake_web)
+    return events
+
+
+def _edits(events):
+    return [(e.type, e.data, e.session_id) for e in events]
+
+
+def test_replace_editor_selection_uses_runtime_selection_offsets(monkeypatch, heard):
+    """MUTATION: return the old "has been updated" text, or drop `start` from the data - red."""
+    session = SimpleNamespace(runtime_state={"editor_selections": [{"start": 10, "end": 19}]})
     monkeypatch.setattr("vaf.core.session.SessionManager", lambda: FakeSessionManager(session))
 
-    tool = ReplaceEditorSelectionTool()
-    result = tool.run(selection_index=0, new_text="new value")
+    result = ReplaceEditorSelectionTool().run(selection_index=0, new_text="new value")
 
-    assert result == "The marked region in the Document Editor has been updated with the new text."
-    assert fake_web.calls == [
-        {
-            "session_id": "sess-1",
-            "selection_index": 0,
-            "new_text": "new value",
-            "start": 10,
-            "end": 19,
-        }
-    ]
+    assert result == SENT_SELECTION
+    assert _edits(heard) == [("editor_apply_edit", {"selectionIndex": 0, "newText": "new value",
+                                                    "start": 10, "end": 19}, "sess-1")]
+    assert list(heard[0].data) == ["selectionIndex", "newText", "start", "end"]
 
 
-def test_replace_editor_text_replaces_first_matching_occurrence(monkeypatch):
+def test_replace_editor_text_replaces_first_matching_occurrence(monkeypatch, heard):
     session = SimpleNamespace(
         runtime_state={
             "editor_document": {
@@ -62,28 +60,19 @@ def test_replace_editor_text_replaces_first_matching_occurrence(monkeypatch):
             }
         }
     )
-    fake_web = FakeWebInterface()
-
-    monkeypatch.setattr("vaf.core.subagent_ipc.get_current_session_id", lambda: "sess-1")
-    monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: fake_web)
     monkeypatch.setattr("vaf.core.session.SessionManager", lambda: FakeSessionManager(session))
 
-    tool = ReplaceEditorTextTool()
-    result = tool.run(old_text="Target sentence.", new_text="Rewritten sentence.")
+    result = ReplaceEditorTextTool().run(old_text="Target sentence.", new_text="Rewritten sentence.")
 
-    assert "has been updated" in result
-    assert fake_web.calls == [
-        {
-            "session_id": "sess-1",
-            "selection_index": -1,
-            "new_text": "Rewritten sentence.",
-            "start": 17,
-            "end": 33,
-        }
-    ]
+    assert result == ("Sent the edit to this chat: VAF's web interface replaces the matching "
+                      'text "Target sentence." in the Document Editor while the chat is open '
+                      "there; other interfaces show nothing.")
+    assert _edits(heard) == [("editor_apply_edit", {"selectionIndex": -1,
+                                                    "newText": "Rewritten sentence.",
+                                                    "start": 17, "end": 33}, "sess-1")]
 
 
-def test_replace_editor_text_uses_occurrence_index(monkeypatch):
+def test_replace_editor_text_uses_occurrence_index(monkeypatch, heard):
     session = SimpleNamespace(
         runtime_state={
             "editor_document": {
@@ -92,27 +81,34 @@ def test_replace_editor_text_uses_occurrence_index(monkeypatch):
             }
         }
     )
-    fake_web = FakeWebInterface()
-
-    monkeypatch.setattr("vaf.core.subagent_ipc.get_current_session_id", lambda: "sess-1")
-    monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: fake_web)
     monkeypatch.setattr("vaf.core.session.SessionManager", lambda: FakeSessionManager(session))
 
-    tool = ReplaceEditorTextTool()
-    tool.run(old_text="Clause A.", new_text="Clause X.", occurrence_index=1)
+    ReplaceEditorTextTool().run(old_text="Clause A.", new_text="Clause X.", occurrence_index=1)
 
-    assert fake_web.calls[0]["start"] == 20
-    assert fake_web.calls[0]["end"] == 29
+    assert (heard[0].data["start"], heard[0].data["end"]) == (20, 29)
 
 
-def test_replace_editor_text_errors_when_text_not_found(monkeypatch):
+def test_replace_editor_text_errors_when_text_not_found(monkeypatch, heard):
     session = SimpleNamespace(runtime_state={"editor_document": {"name": "Draft", "content": "Alpha Beta"}})
-
-    monkeypatch.setattr("vaf.core.subagent_ipc.get_current_session_id", lambda: "sess-1")
     monkeypatch.setattr("vaf.core.session.SessionManager", lambda: FakeSessionManager(session))
-    monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: FakeWebInterface())
 
-    tool = ReplaceEditorTextTool()
-    result = tool.run(old_text="Gamma", new_text="Delta")
+    result = ReplaceEditorTextTool().run(old_text="Gamma", new_text="Delta")
 
     assert result == "Error: old_text was not found in the current editor document."
+    assert heard == []
+
+
+def test_the_refusals_are_unchanged_and_publish_nothing(monkeypatch, heard):
+    """No chat, a stale selection: the same errors as before, and no event."""
+    session = SimpleNamespace(runtime_state={"editor_selections": [{"start": 10, "end": 19}]})
+    monkeypatch.setattr("vaf.core.session.SessionManager", lambda: FakeSessionManager(session))
+
+    assert ReplaceEditorSelectionTool().run(selection_index=1, new_text="x") == (
+        "Error: The marked editor selection 1 is not available anymore. "
+        "Please mark the text again and retry.")
+    monkeypatch.setattr("vaf.core.subagent_ipc.get_current_session_id", lambda: None)
+    for tool, args in ((ReplaceEditorSelectionTool(), {"selection_index": 0, "new_text": "x"}),
+                       (ReplaceEditorTextTool(), {"old_text": "a", "new_text": "b"})):
+        assert tool.run(**args) == ("Error: No active session (replace in editor is only "
+                                    "available in the Web UI with an active chat session).")
+    assert heard == []

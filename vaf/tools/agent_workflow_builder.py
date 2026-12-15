@@ -933,17 +933,15 @@ class AgentWorkflowBuilderTool(BaseTool):
 
         workflow_id = f"tmp-{uuid.uuid4().hex[:8]}"
 
-        def _push(payload: dict) -> None:
-            """Send a WebSocket event; silently swallows all errors."""
+        from vaf.core.agent_events import publish
+
+        def _push(event_type: str, data: dict) -> None:
+            """One frame of the Workflow Runtime panel, for this chat, on the event port."""
             if not session_id:
                 return
-            try:
-                from vaf.core.web_interface import get_web_interface
-                get_web_interface()._push_session_update(session_id, payload)
-            except Exception:
-                pass
+            publish(None, event_type, data, session_id=session_id)
 
-        # Send workflow_start — this opens the VAFWorkflowRuntime panel
+        # Send workflow_start: this opens the VAFWorkflowRuntime panel
         ui_steps = [
             {
                 "id":     f"step-{idx + 1}",
@@ -953,8 +951,7 @@ class AgentWorkflowBuilderTool(BaseTool):
             }
             for idx, s in enumerate(steps)
         ]
-        _push({
-            "type":       "workflow_start",
+        _push("workflow_start", {
             "workflowId": workflow_id,
             "name":       name,
             "steps":      ui_steps,
@@ -964,16 +961,14 @@ class AgentWorkflowBuilderTool(BaseTool):
         _STATUS = {"start": "running", "success": "success", "error": "failed", "skip": "skipped"}
 
         def _ws_callback(event: str, step, current: int, total: int) -> None:
-            _push({
-                "type":     "workflow_update",
+            _push("workflow_update", {
                 "stepId":   f"step-{current}",
                 "status":   _STATUS.get(event, "running"),
                 "progress": int((current / total) * 100),
             })
             if event == "start":
                 label = step.description or step.tool
-                _push({
-                    "type":       "workflow_output_stream",
+                _push("workflow_output_stream", {
                     "workflowId": workflow_id,
                     "line":       f"\u2500\u2500\u2500 Step {current}/{total}: {label} [{step.tool}] \u2500\u2500\u2500",
                 })
@@ -984,34 +979,30 @@ class AgentWorkflowBuilderTool(BaseTool):
                 _preview = _raw[:2000] + ("\n\u2026[gek\u00fcrzt]" if len(_raw) > 2000 else "")
                 if _preview.strip():
                     for _line in _preview.splitlines():
-                        _push({
-                            "type":       "workflow_output_stream",
+                        _push("workflow_output_stream", {
                             "workflowId": workflow_id,
                             "line":       _line,
                         })
                 dur = getattr(step, "duration", 0)
-                _push({
-                    "type":       "workflow_output_stream",
+                _push("workflow_output_stream", {
                     "workflowId": workflow_id,
                     "line":       f"\u2713 Schritt {current}/{total} abgeschlossen ({dur:.1f}s)",
                 })
             elif event == "error":
                 err = getattr(step, "error", "") or ""
-                _push({
-                    "type":       "workflow_output_stream",
+                _push("workflow_output_stream", {
                     "workflowId": workflow_id,
                     "line":       f"\u2717 Schritt {current}/{total} fehlgeschlagen: {err[:300]}",
                 })
             elif event == "skip":
-                _push({
-                    "type":       "workflow_output_stream",
+                _push("workflow_output_stream", {
                     "workflowId": workflow_id,
                     "line":       f"\u2014 Schritt {current}/{total} \u00fcbersprungen",
                 })
 
         # ── Stdout / stderr wrapper ───────────────────────────────────────────
         def _send_wf_line(line: str) -> None:
-            _push({"type": "workflow_output_stream", "workflowId": workflow_id, "line": line})
+            _push("workflow_output_stream", {"workflowId": workflow_id, "line": line})
 
         # ── Execute ───────────────────────────────────────────────────────────
         engine = WorkflowEngine(
@@ -1116,11 +1107,12 @@ class AgentWorkflowBuilderTool(BaseTool):
             # writer). Paused is a valid non-final state (resolved on resume), so skip it.
             try:
                 if _wf_exc is not None:
-                    _push({"type": "workflow_done", "workflowId": workflow_id,
-                           "success": False, "error": str(_wf_exc)})
+                    _push("workflow_done", {"workflowId": workflow_id,
+                                            "success": False, "error": str(_wf_exc)})
                 elif result is not None and not getattr(result, "paused", False):
-                    _push({"type": "workflow_done", "workflowId": workflow_id,
-                           "success": bool(result.success), "error": str(result.error or "")})
+                    _push("workflow_done", {"workflowId": workflow_id,
+                                            "success": bool(result.success),
+                                            "error": str(result.error or "")})
             except Exception:
                 pass
 
@@ -1272,7 +1264,7 @@ class AgentWorkflowBuilderTool(BaseTool):
         # Notify the WebUI: refresh list + play a save-preview animation
         try:
             import time as _time
-            from vaf.core.web_interface import get_web_interface
+            from vaf.core.agent_events import publish
             agent = self._agent
             session_id = None
             if agent is not None:
@@ -1281,8 +1273,6 @@ class AgentWorkflowBuilderTool(BaseTool):
                     or getattr(agent, "_session_id", None)
                 )
             if session_id:
-                wi = get_web_interface()
-
                 # 1. Open the Workflow Runtime panel showing all steps as idle
                 ui_steps = [
                     {
@@ -1293,39 +1283,32 @@ class AgentWorkflowBuilderTool(BaseTool):
                     }
                     for idx, s in enumerate(normalised)
                 ]
-                wi._push_session_update(session_id, {
-                    "type":       "workflow_start",
+                publish(None, "workflow_start", {
                     "workflowId": workflow_id,
                     "name":       name,
                     "steps":      ui_steps,
-                })
+                }, session_id=session_id)
 
                 # 2. Console line
-                wi._push_session_update(session_id, {
-                    "type":       "workflow_output_stream",
+                publish(None, "workflow_output_stream", {
                     "workflowId": workflow_id,
                     "line":       f"✓ Saved: ~/.vaf/workflows/{workflow_id}.py",
-                })
+                }, session_id=session_id)
 
                 # 3. Animate each step to success in sequence
                 for idx in range(len(normalised)):
                     _time.sleep(0.28)
-                    wi._push_session_update(session_id, {
-                        "type":     "workflow_update",
+                    publish(None, "workflow_update", {
                         "stepId":   f"step-{idx + 1}",
                         "status":   "success",
                         "progress": 100,
-                    })
+                    }, session_id=session_id)
 
                 # 4. Refresh workflow list (panel auto-closes after 2.5 s via store)
-                wi._push_session_update(session_id, {
-                    "type": "workflow_created",
-                    "workflow_id": workflow_id,
-                })
-                wi._push_session_update(session_id, {
-                    "type": "workflows_list",
-                    "workflows": list_templates(),
-                })
+                publish(None, "workflow_created", {"workflow_id": workflow_id},
+                        session_id=session_id)
+                publish(None, "workflows_list", {"workflows": list_templates()},
+                        session_id=session_id)
         except Exception:
             pass
 

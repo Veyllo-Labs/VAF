@@ -42,6 +42,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   result VAF delivers to a chat (`subagent_output`) and the summary VAF writes into the chat
   when a sub-agent finishes. VAF's web interface receives them through that listener; what
   it shows is unchanged apart from the hidden password below.
+- An event listener now also hears the Workflow Runtime panel (a run's start, its steps, its
+  output lines and its end, and a saved workflow), the document panel (an attached document,
+  an edit in the Document Editor, the learning cursor) and a sub-agent's output lines. VAF's
+  web interface receives them through that listener, in the order they were sent.
 - An event listener now also hears a turn typed in VAF's terminal (`vaf run`, the terminal
   app): its state (the new `status_update`, `thinking` or `idle`), its text, its end and the
   context figures. It also hears an automation's result and a background thinking pass's
@@ -79,6 +83,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- A password you typed in a chat no longer shows in that chat's workflow output, in the text
+  of its attached documents or in an edit the agent sends to the Document Editor; it shows as
+  `[redacted]` there. The document stored with the chat keeps the text as written.
 - After a turn typed in the terminal (`vaf run`, the terminal app), the context bar of the
   web chat shows the real share of the context instead of 0 %, also with an API model. A
   turn in the classic terminal (`vaf run --classic`) no longer moves the context bar in

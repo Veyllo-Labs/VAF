@@ -117,9 +117,9 @@ Pass the full file path. The document appears in the right-hand Document Viewer 
         undefined-name gate caught it; no test did."""
 
         try:
+            from vaf.core.agent_events import publish
             from vaf.core.subagent_ipc import get_current_session_id
             from vaf.core.session import SessionManager
-            from vaf.core.web_interface import get_web_interface
             from vaf.tools.librarian import LibrarianTool
         except ImportError as e:
             return f"Error: Could not load dependencies: {e}"
@@ -181,14 +181,8 @@ Pass the full file path. The document appears in the right-hand Document Viewer 
             except Exception:
                 pass
 
-        try:
-            get_web_interface()._push_session_update(session_id, {
-                "type": "sidebar_documents_set",
-                "contents": sidebar,
-                "sessionId": session_id,
-            })
-        except Exception:
-            pass
+        # The chat's attachment list as stored; the event's copy is masked, the stored one not.
+        publish(None, "sidebar_documents_set", {"contents": sidebar}, session_id=session_id)
 
         return f"Document \"{name}\" has been opened in the Document Viewer (Anhänge). The user can see it in the right panel."
 
@@ -309,8 +303,8 @@ new_text: the exact text to put in place of the marked region."""
         selection_index = kwargs.get("selection_index", 0)
         new_text = kwargs.get("new_text") or ""
         try:
+            from vaf.core.agent_events import publish
             from vaf.core.subagent_ipc import get_current_session_id
-            from vaf.core.web_interface import get_web_interface
             from vaf.core.session import SessionManager
         except ImportError as e:
             return f"Error: Could not load dependencies: {e}"
@@ -341,14 +335,15 @@ new_text: the exact text to put in place of the marked region."""
                 "Please mark the text again and retry."
             )
 
-        try:
-            get_web_interface().emit_editor_apply_edit(
-                session_id, selection_index, new_text, start=start, end=end
-            )
-        except Exception as e:
-            return f"Error: Could not send edit to Web UI: {e}"
+        publish(None, "editor_apply_edit", {"selectionIndex": selection_index,
+                                            "newText": new_text, "start": start, "end": end},
+                session_id=session_id)
 
-        return "The marked region in the Document Editor has been updated with the new text."
+        # What was done is a message to the chat, not the edit itself: only a web interface
+        # with this chat open applies it.
+        return ("Sent the edit to this chat: VAF's web interface replaces the marked region "
+                "in the Document Editor while the chat is open there; other interfaces show "
+                "nothing.")
 
 
 class ReplaceEditorTextTool(BaseTool):
@@ -391,8 +386,8 @@ old_text must be an exact snippet from the current editor document. If it appear
         occurrence_index = kwargs.get("occurrence_index", 0)
 
         try:
+            from vaf.core.agent_events import publish
             from vaf.core.subagent_ipc import get_current_session_id
-            from vaf.core.web_interface import get_web_interface
             from vaf.core.session import SessionManager
         except ImportError as e:
             return f"Error: Could not load dependencies: {e}"
@@ -436,16 +431,11 @@ old_text must be an exact snippet from the current editor document. If it appear
         start = matches[occurrence_index]
         end = start + len(old_text)
 
-        try:
-            get_web_interface().emit_editor_apply_edit(
-                session_id,
-                selection_index=-1,
-                new_text=new_text,
-                start=start,
-                end=end,
-            )
-        except Exception as e:
-            return f"Error: Could not send edit to Web UI: {e}"
+        publish(None, "editor_apply_edit", {"selectionIndex": -1, "newText": new_text,
+                                            "start": start, "end": end},
+                session_id=session_id)
 
         preview = old_text if len(old_text) <= 120 else old_text[:117] + "..."
-        return f'The matching text in the Document Editor has been updated: "{preview}"'
+        return (f'Sent the edit to this chat: VAF\'s web interface replaces the matching text '
+                f'"{preview}" in the Document Editor while the chat is open there; other '
+                "interfaces show nothing.")

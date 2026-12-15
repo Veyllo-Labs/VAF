@@ -47,7 +47,12 @@ UI_TYPES = ("tool_update", "context_status", "context_checkpoint", "real_context
             "agent_message_update", "agent_message_append", "clear_last_assistant",
             "message_complete", "stats", "model_state",
             # The terminal's turn state.
-            "status_update")
+            "status_update",
+            # The session view commands: the Workflow Runtime panel, the document panel and a
+            # piped sub-agent's output lines.
+            "workflow_start", "workflow_update", "workflow_output_stream", "workflow_done",
+            "workflow_created", "workflows_list", "sidebar_documents_set", "editor_apply_edit",
+            "cursor_animation", "subagent_output_stream")
 
 
 @pytest.fixture(autouse=True)
@@ -550,37 +555,21 @@ _WEB_CALLS = ("emit_tool_update", "notify_file_created", "notify_document_create
               # The chat turn's display.
               "emit_agent_message", "emit_agent_message_append", "emit_clear_last_assistant",
               "emit_message_complete", "emit_stats",
+              # The document editor's edit.
+              "emit_editor_apply_edit",
               # A frame pushed to a chat by hand.
               "_push_session_update")
 
 # The calls above that stay outside the web modules, per file, shrink-only, with their reason.
 # The terminal (run.py) publishes its turn; its turn-end block still pushes the session list
-# through its own getter, which moves with the sessions. The direct pushes to a chat
-# (`_push_session_update`) of the agent (the router's tool-selection log line), the workflow
-# builder and executor, the document panel's sidebar and edits, and the learning banner of
-# attached knowledge move with those lanes; the headless runner has none left, and the
-# confirmation dialog reaches the web interface through the store's listener
-# (`vaf.add_confirmation_listener`). Whichever of
-# the two features that shorten this list lands second removes the rows the other one
-# already took out.
+# through its own getter, which moves with the sessions. The agent's one direct push to a chat
+# (`_push_session_update`) is the router's tool-selection log line, which moves with the
+# narration. The workflow panel, the document panel and the learning cursor publish their
+# frames; the headless runner has none left, and the confirmation dialog reaches the web
+# interface through the store's listener (`vaf.add_confirmation_listener`).
 _WEB_CALL_ALLOWED = {
     ("vaf/cli/cmd/run.py", "push_update_to_user"): 1,
     ("vaf/core/agent.py", "_push_session_update"): 1,
-    ("vaf/tools/agent_workflow_builder.py", "_push_session_update"): 6,
-    ("vaf/tools/cloud_storage.py", "_push_session_update"): 1,
-    ("vaf/tools/document_viewer.py", "_push_session_update"): 1,
-    ("vaf/tools/learn_attached_knowledge.py", "_push_session_update"): 1,
-    ("vaf/tools/workflow_executor.py", "_push_session_update"): 1,
-}
-
-# The hand-built `subagent_update` frames that still bypass the port, per file, shrink-only.
-# Each is a status line of a sub-agent's window built where its process has no agent event of
-# its own; they move to the port with the session view commands (the CLI's completion and
-# error lines, the parent's piped-child status, research's progress line).
-_FRAME_ALLOWED = {
-    ("vaf/cli/cmd/subagent.py", "subagent_update"): 2,
-    ("vaf/core/platform.py", "subagent_update"): 3,
-    ("vaf/tools/research_agent.py", "subagent_update"): 1,
 }
 
 
@@ -599,9 +588,12 @@ def test_the_ui_types_are_produced_only_through_the_port():
     "inbox_changed"} to vaf/api/inbox_routes.py, {"type": "coder_state"} to
     vaf/tools/librarian.py, a third subagent_update dict to vaf/cli/cmd/subagent.py, a call
     of emit_session_unread to vaf/core/automation.py, or a call of emit_message_complete to
-    a tool or to the headless runner, a `_push_session_update` call to the runner, or a
-    {"type": "subagent_output"} dict to a tool - red."""
-    offenders, allowed, frames = [], {}, {}
+    a tool or to the headless runner, a `_push_session_update` call to the runner, a
+    {"type": "subagent_output"} dict to a tool, {"type": "workflow_done"} to
+    vaf/cli/cmd/workflow.py, a subagent_update dict to vaf/cli/cmd/subagent.py, or a call of
+    emit_editor_apply_edit to vaf/tools/document_viewer.py - red. There is no exception for a
+    frame literal: every one of these types is built by the web listener alone."""
+    offenders, allowed = [], {}
     for path in (_engine_files() + sorted((ROOT / "vaf" / "cli").rglob("*.py"))
                  + sorted((ROOT / "vaf" / "api").rglob("*.py"))):
         rel = path.relative_to(ROOT).as_posix()
@@ -611,10 +603,7 @@ def test_the_ui_types_are_produced_only_through_the_port():
                 for key, value in zip(node.keys, node.values):
                     if (isinstance(key, ast.Constant) and key.value == "type"
                             and isinstance(value, ast.Constant) and value.value in UI_TYPES):
-                        if (rel, value.value) in _FRAME_ALLOWED:
-                            frames[(rel, value.value)] = frames.get((rel, value.value), 0) + 1
-                        else:
-                            offenders.append(f"{rel}:{node.lineno} {value.value}")
+                        offenders.append(f"{rel}:{node.lineno} {value.value}")
             elif isinstance(node, ast.Call):
                 func = node.func
                 name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
@@ -625,7 +614,65 @@ def test_the_ui_types_are_produced_only_through_the_port():
                         offenders.append(f"{rel}:{node.lineno} {name}")
     assert not offenders, offenders
     assert allowed == _WEB_CALL_ALLOWED, "an allowed call moved or went: update the allowlist"
-    assert frames == _FRAME_ALLOWED, "an allowed frame moved, went or grew: update the list"
+
+
+_RELAY_SENDS = frozenset({"post", "send", "relay"})
+# The only files that hand something to the server themselves: the web listener (its push
+# fallback, its file frames and the live views it relays), the port (a sub-agent child's
+# created-file record) and the IPC (the wake that a result is ready).
+_RELAY_CALLERS = frozenset({"vaf/core/web_interface.py", "vaf/core/agent_events.py",
+                            "vaf/core/subagent_ipc.py"})
+
+
+def _relay_calls(tree: ast.Module) -> list:
+    """The calls of `parent_relay`'s post, send and relay in one module: through a name
+    imported from it (aliases included) or through the module itself."""
+    names, mods = set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            if node.module == "vaf.core.parent_relay":
+                names |= {a.asname or a.name for a in node.names if a.name in _RELAY_SENDS}
+            elif node.module == "vaf.core":
+                mods |= {a.asname or a.name for a in node.names if a.name == "parent_relay"}
+        elif isinstance(node, ast.Import):
+            mods |= {a.asname or a.name for a in node.names
+                     if a.name == "vaf.core.parent_relay"}
+    calls = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name) and func.id in names:
+            calls.append(node.lineno)
+        elif (isinstance(func, ast.Attribute) and func.attr in _RELAY_SENDS
+              and ast.unparse(func.value) in mods):
+            calls.append(node.lineno)
+    return calls
+
+
+def test_only_the_listener_posts_to_the_server():
+    """What a browser shows reaches the server through the port's web listener: no tool, no
+    spawn and no CLI command posts a frame of its own (`parent_relay.post`, `send`,
+    `relay`). Outside the listener, the port and the IPC's wake nothing calls them.
+    MUTATION: put the completion post back into vaf/cli/cmd/subagent.py, or relay research's
+    progress line from vaf/tools/research_agent.py - red."""
+    offenders = []
+    for path in sorted((ROOT / "vaf").rglob("*.py")):
+        rel = path.relative_to(ROOT).as_posix()
+        if rel in _RELAY_CALLERS:
+            continue
+        for line in _relay_calls(ast.parse(path.read_bytes())):
+            offenders.append(f"{rel}:{line}")
+    assert not offenders, offenders
+    # The scan sees each kind of reach: the control, so a scan that finds nothing proves
+    # something.
+    probe = ast.parse("from vaf.core.parent_relay import post as p\n"
+                      "from vaf.core import parent_relay as pr\n"
+                      "import vaf.core.parent_relay\n"
+                      "p('/x', {}, timeout=1)\npr.relay({})\nvaf.core.parent_relay.send('/x', {})\n")
+    assert _relay_calls(probe) == [4, 5, 6]
+    for rel in _RELAY_CALLERS:
+        assert _relay_calls(ast.parse((ROOT / rel).read_bytes())), f"{rel} no longer sends"
 
 
 def test_publishing_imports_no_web_module():

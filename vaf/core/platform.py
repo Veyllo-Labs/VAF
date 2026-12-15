@@ -747,8 +747,9 @@ class Platform:
                     command=command,
                 )
                 try:
+                    import contextvars
+                    from vaf.core.agent_events import publish
                     from vaf.core.config import Config, subagent_provider_override
-                    from vaf.core.parent_relay import post as _post_to_server
                     session_id = _eff_session.strip()
                     task_id = _eff_task.strip()
                     agent_type = _eff_agent.strip()
@@ -759,20 +760,18 @@ class Platform:
                     except Exception:
                         _spawn_room = ""
 
-                    def _send_web_update(data: dict):
+                    def _send_web_update(event_type: str, data: dict):
                         # A room turn may spawn with NO session (the runner's
                         # room frame binds no chat) - measured live: this gate
                         # silently dropped the whole spawn feed of a room-
                         # ordered coder. The room is a full routing anchor of
-                        # its own, so either identity is enough to send.
+                        # its own, so either identity is enough to send. The
+                        # room travels in the event's stamp (the producing tool
+                        # call's room turn, the same binding as `_spawn_room`),
+                        # and the web listener routes the chat or that room.
                         if not session_id and not _spawn_room:
                             return
-                        if session_id:
-                            data["sessionId"] = session_id
-                        if _spawn_room:
-                            data["roomId"] = _spawn_room
-                        # The server's address and the swallowed failure are the relay's.
-                        _post_to_server("/api/subagent/stream", data, timeout=0.5)
+                        publish(None, event_type, data, session_id=session_id or None)
 
                     if session_id and (task_id or agent_type):
                         title = (agent_type or "Sub-Agent").replace("_", " ").title()
@@ -789,8 +788,7 @@ class Platform:
                             "status": "running",
                             "actions": []
                         }]
-                        _send_web_update({
-                            "type": "subagent_update",
+                        _send_web_update("subagent_update", {
                             "agentName": title,
                             "status": "Running sub-agent task...",
                             "presence": "online",
@@ -837,12 +835,13 @@ class Platform:
                         from vaf.core.web_ticker import ANSI_RE as _ansi_re, WebTicker
 
                         def _emit_web_line(line: str) -> None:
-                            _send_web_update({
-                                "type": "subagent_output_stream",
-                                "taskId": task_id or None,
-                                "agentType": agent_type or None,
-                                "line": line
-                            })
+                            # Each key only when known: the server's model dump dropped the
+                            # empty ones, and the listener pushes the frame as it is.
+                            data = {"taskId": task_id} if task_id else {}
+                            if agent_type:
+                                data["agentType"] = agent_type
+                            data["line"] = line
+                            _send_web_update("subagent_output_stream", data)
 
                         _ticker = WebTicker(_emit_web_line, dedup_window=200)
 
@@ -896,8 +895,7 @@ class Platform:
                             except Exception:
                                 pass
                             _agent_title = (agent_type or "Sub-Agent").replace("_", " ").title()
-                            _send_web_update({
-                                "type": "subagent_update",
+                            _send_web_update("subagent_update", {
                                 "agentName": _agent_title,
                                 "status": f"Process exited with error (code {proc.returncode})",
                                 "presence": "error",
@@ -911,8 +909,7 @@ class Platform:
                             })
                         else:
                             _agent_title = (agent_type or "Sub-Agent").replace("_", " ").title()
-                            _send_web_update({
-                                "type": "subagent_update",
+                            _send_web_update("subagent_update", {
                                 "agentName": _agent_title,
                                 "status": "Completed",
                                 "presence": "idle",
@@ -926,7 +923,12 @@ class Platform:
                             })
 
                     import threading
-                    threading.Thread(target=_stream_output, daemon=True).start()
+                    # In a copy of the spawning context: the output lines and the last status
+                    # line carry the spawning tool call's producer stamp (its account and its
+                    # room turn), as the first line does. A bare thread starts with an empty
+                    # context, and a room turn's lines without a chat would reach nobody.
+                    threading.Thread(target=contextvars.copy_context().run,
+                                     args=(_stream_output,), daemon=True).start()
                 except Exception as e:
                     logger.error(f"Error setting up sub-agent streaming: {e}")
                 return True

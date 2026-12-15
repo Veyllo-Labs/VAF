@@ -665,23 +665,6 @@ class WebInterfaceManager:
             "stats": stats
         })
 
-    def emit_editor_apply_edit(self, session_id: str, selection_index: int, new_text: str, start: int = None, end: int = None):
-        """
-        Ask the Web UI to replace the text at the given marked selection in the Document Editor.
-        If start/end are provided, the frontend replaces that character range; otherwise it uses selectionIndex.
-        """
-        if not session_id:
-            return
-        payload = {
-            "type": "editor_apply_edit",
-            "selectionIndex": selection_index,
-            "newText": new_text,
-        }
-        if start is not None and end is not None:
-            payload["start"] = start
-            payload["end"] = end
-        self._push_session_update(session_id, payload)
-
     # ═══════════════════════════════════════════════════════════════════════════
     # THREAD-SAFE BRIDGING
     # ═══════════════════════════════════════════════════════════════════════════
@@ -1198,7 +1181,9 @@ def _is_connect_failure(exc: BaseException) -> bool:
 # memory snippets, the learning banner, the unread mark and a held draft), the live views
 # of the sub-agents and the browsers (`progress.VAF_LIVE_VIEW_TYPES`), which a sub-agent child
 # relays to the server (`parent_relay.relay`), the output block of a sub-agent result the
-# runner's drain delivered (`subagent_output`), and the chat turn: its text per round, a
+# runner's drain delivered (`subagent_output`), the session view commands (the Workflow
+# Runtime panel, the document panel and a piped sub-agent's output lines,
+# `_VIEW_COMMAND_FRAMES`), and the chat turn: its text per round, a
 # standalone bubble, the retraction, the turn's end, the context figures, the local
 # model's state and the terminal's turn state, the drain's summary included. The type and
 # field names are the wire's own (vaf/core/agent_events.py), so the mapping adds routing and
@@ -1218,6 +1203,16 @@ _TURN_FRAMES = frozenset({"agent_message_update", "agent_message_append",
 # machine's own figures, for every connection.
 _CHAT_TEXT_FRAMES = frozenset({"agent_message_update", "agent_message_append",
                                "clear_last_assistant", "message_complete"})
+# What a chat's panels are told to show (vaf/core/agent_events.py, "session view commands"):
+# the Workflow Runtime panel, the document panel (the attachment list, an edit in the editor,
+# the learning cursor) and a piped sub-agent's output lines. An ordered stream (a workflow's
+# start, its steps, its lines, its end), so never relayed: the relay's two workers can swap two
+# posts. A process without the server loop reaches the server through
+# `_push_session_update`'s synchronous fallback, which keeps the order.
+_VIEW_COMMAND_FRAMES = frozenset({"workflow_start", "workflow_update", "workflow_output_stream",
+                                  "workflow_done", "workflow_created", "workflows_list",
+                                  "sidebar_documents_set", "editor_apply_edit",
+                                  "cursor_animation", "subagent_output_stream"})
 _AGENT_EVENT_FRAMES = frozenset({"tool_update", "context_status", "context_checkpoint",
                                  "real_context_payload", "cross_chat_hints",
                                  "file_created", "document_ready",
@@ -1225,7 +1220,8 @@ _AGENT_EVENT_FRAMES = frozenset({"tool_update", "context_status", "context_check
                                  "app_room_changed", "notification", "speaker_confirm_pending",
                                  "rag_results", "memory_learning", "session_unread",
                                  "outbound_held",
-                                 "subagent_output"}) | _LIVE_VIEW_FRAMES | _TURN_FRAMES
+                                 "subagent_output"}) | _LIVE_VIEW_FRAMES | _TURN_FRAMES | (
+                                     _VIEW_COMMAND_FRAMES)
 _FILE_FRAMES = ("file_created", "document_ready")
 # One account's frames: to that account's connections only, and nowhere without an account.
 _ACCOUNT_FRAMES = frozenset({"real_context_payload", "cross_chat_hints", "inbox_changed",
@@ -1237,14 +1233,20 @@ _ACCOUNT_FRAMES = frozenset({"real_context_payload", "cross_chat_hints", "inbox_
 # changes nothing and is sent as always; a frame or a step line without its content is not.
 # A retraction whose `round` was withheld retracts nothing: shown text is kept, never erased by
 # a guess at which bubble it meant. `message_complete` has no required field: it always closes
-# the turn, with no text when the masking withheld it.
+# the turn, with no text when the masking withheld it. A view command without its field would
+# do harm rather than nothing: an attachment list without `contents` clears the panel.
 _REQUIRED_FIELD = {"notification": "notification", "speaker_confirm_pending": "confirmId",
                    "rag_results": "sources", "memory_learning": "status",
                    "subagent_output": "output",
                    "browser_frame_update": "frame", "browser_step_update": "line",
                    "agent_message_update": "content", "agent_message_append": "content",
                    "clear_last_assistant": "round", "stats": "stats", "model_state": "loaded",
-                   "status_update": "status"}
+                   "status_update": "status",
+                   "workflow_start": "workflowId", "workflow_update": "stepId",
+                   "workflow_output_stream": "line", "workflow_done": "workflowId",
+                   "workflow_created": "workflow_id", "workflows_list": "workflows",
+                   "sidebar_documents_set": "contents", "editor_apply_edit": "newText",
+                   "cursor_animation": "phase", "subagent_output_stream": "line"}
 
 
 def _deliver_file_frame(web, payload: dict) -> None:
@@ -1311,6 +1313,15 @@ def _deliver_live_view(web, payload: dict, event) -> None:
         if session or room:
             relay(payload)
         return
+    _deliver_to_chat_or_room(web, payload, event)
+
+
+def _deliver_to_chat_or_room(web, payload: dict, event) -> None:
+    """``payload`` to the browsers of the event's chat, else of its room's proven tenant,
+    else to nobody: the local half of a live view, and the whole of a session view command.
+    The chat goes through ``_push_session_update`` (its room lanes, and without a server
+    loop its synchronous fallback to the server)."""
+    session = str(event.session_id or "").strip()
     if session:
         web._push_session_update(session, payload)
         return
@@ -1369,6 +1380,11 @@ def _deliver_frame(event_type: str, event) -> None:
         elif event_type in _LIVE_VIEW_FRAMES:
             # A state key `type` overrides the event's, as the views always sent it.
             _deliver_live_view(web, {"type": event_type, **data}, event)
+        elif event_type in _VIEW_COMMAND_FRAMES:
+            # Never relayed, also not from a sub-agent child: the commands are an ordered
+            # stream, and the relay's two workers may swap two posts. Without a server loop
+            # `_push_session_update` posts synchronously, in publish order.
+            _deliver_to_chat_or_room(web, {"type": event_type, **data}, event)
         elif event_type in _ACCOUNT_FRAMES:
             # The prompt X-ray, another chat's text, the lists a screen refetches, the bell,
             # the speaker question and the memory snippets: to the account's connections

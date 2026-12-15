@@ -3044,7 +3044,7 @@ already serves another turn.
 
 **What arrives.** Everything the event sink carries (`round_start`, `tool_start`,
 `tool_end`, `gate_required`, `gate_decision`, `gate_bypassed`, `llm_start`, `llm_end`,
-with the fields of [OBSERVABILITY.md](OBSERVABILITY.md)), and thirty-five events only a
+with the fields of [OBSERVABILITY.md](OBSERVABILITY.md)), and forty-five events only a
 UI wants, which the sink never receives:
 
 | type | `data` | when |
@@ -3067,7 +3067,7 @@ UI wants, which the sink never receives:
 | `session_unread` | none | the chat of `session_id` has a new message its person has not seen (an automation result, a thinking question, a held draft) |
 | `outbound_held` | none | a message of the chat of `session_id` waits for the person instead of being sent; `session_id` is None for one held during a room turn or a scheduled run |
 | `coder_state` | the coding agent's own view state (file tree, git, tasks, phases, diffs): opaque, not a stable schema | the coding agent's project changed (a run started, a file written, a task done, the final commit) |
-| `subagent_update` | `file`, `code` for the coding agent's live editor; the same type carries a sub-agent window's status line (`agentName`, `status`, `presence`, `provider`, `model`, `steps`) | the coding agent writes or reads a file, about three times a second at most; and VAF's chat runner shows the Sub-Agent window of the chat of `session_id`: a line per delivered result, then once a second the running tasks with their heartbeat, then completed and idle (those periodic lines name no account) |
+| `subagent_update` | `file`, `code` for the coding agent's live editor; the same type carries a sub-agent window's status line (`agentName`, `status`, `presence`, `provider`, `model`, `steps`) | the coding agent writes or reads a file, about three times a second at most; and VAF's chat runner shows the Sub-Agent window of the chat of `session_id`: a line per delivered result, then once a second the running tasks with their heartbeat, then completed and idle (those periodic lines name no account). The same window's lines also come from VAF's spawn in the parent of a piped sub-agent (running, completed, an exit with an error), from the research agent's progress, and from `vaf subagent run` (its completion and its error) |
 | `subagent_output` | `taskId`, `agentType`, `status` (`completed` \| `failed` \| `timeout`), `output` | VAF's chat runner delivered a finished sub-agent's result to the chat of `session_id`: its output (at most 8000 characters), the error, or a fixed line for a stop or a timeout |
 | `research_state` | the research agent's view state (outline, sections, sources): opaque | the research report grew (a plan, a section, a source) |
 | `document_state` | the document agent's view state (sections, placeholders): opaque | the document grew |
@@ -3084,13 +3084,26 @@ UI wants, which the sink never receives:
 | `stats` | `stats`: `used`, `total`, `percent` (0 to 100), `api`, and `input_tokens`, `output_tokens` of the last request | VAF's chat runner and VAF's terminal: the context figures before (without the two token counts) and after a turn of the chat of `session_id`; with neither chat nor account, the machine's figures when an agent starts and after a configuration change (then without the two token counts). The terminal sends none without a chat |
 | `model_state` | `loaded`, `persistent`, `provider` | VAF's chat runner loaded the local model for a turn; no chat and no account: the machine's state |
 | `status_update` | `status` | VAF's terminal: `thinking` when a turn of the chat of `session_id` starts, `idle` when it ends or fails. VAF's web interface sends none without a chat |
+| `workflow_start` | `workflowId`, `name`, `steps`: a list of `id`, `name`, `type`, `status` | a workflow run opens the Workflow Runtime panel of the chat of `session_id`, as does the preview of a workflow just saved; published by VAF's `execute_workflow` and `create_agent_workflow` tools and by `vaf workflow run` |
+| `workflow_update` | `stepId`, `status` (`running` \| `success` \| `failed` \| `skipped`), `progress` (0 to 100) | a step of that run changed |
+| `workflow_output_stream` | `workflowId`, `line` | an output line of that run: a step's marker, its result, its mirrored output |
+| `workflow_done` | `workflowId`, `success`, `error` | the run ended; none for a run that only paused for a sub-agent |
+| `workflow_created` | `workflow_id` | `create_agent_workflow` saved a workflow |
+| `workflows_list` | `workflows`: the saved workflows as VAF lists them | the list after that save |
+| `sidebar_documents_set` | `contents`: the chat's attachment list as stored (`name`, `content`, `path`, and `data` in base64 and `mimeType` when known) | `document_viewer` or `cloud_storage` added a document to the attachment panel of the chat of `session_id`; the list replaces the one shown |
+| `editor_apply_edit` | `selectionIndex` (-1 for a text found by `replace_editor_text`), `newText`, `start`, `end` | `replace_editor_selection` or `replace_editor_text`: replace that character range of the document open in the chat's editor |
+| `cursor_animation` | `phase` (`start` \| `end`), `total` on `start` | `learn_attached_knowledge` learns the chat's attachments: the reading cursor runs from `start` to `end` |
+| `subagent_output_stream` | `taskId`, `agentType` (each only when known), `line` | an output line of a piped VAF sub-agent, published by VAF's spawn in the parent; for a room turn that holds no chat, `session_id` is None and the stamp's `room_id` is the address |
 
 The type and field names are the web socket's own: VAF's web interface adds routing
 (`sessionId`, `roomId`, on `tool_update` a `timestamp` and a `turnId`, and on
 `agent_message_update`, `agent_message_append` and `message_complete` the `turnId` of the
 event's stamp) and nothing else, so the frame your browser would get is these fields under this type. The ten live views
 (`vaf.core.progress.VAF_LIVE_VIEW_TYPES`) are VAF's own agents' windows; their `data` is
-whatever that view shows and may change with the view. A VAF sub-agent runs in a process of
+whatever that view shows and may change with the view. The session view commands (the ten
+rows from `workflow_start` on) are masked like every event: a password the person typed in
+the chat arrives as `[redacted]` in a workflow line, in an attachment's text and in an edit's
+`newText`, while the attachment list stored in the session keeps the text as written. A VAF sub-agent runs in a process of
 its own and publishes its views there, so your listener hears the views of the agents that
 run in your process; a sub-agent child's views go to the VAF server on the same machine.
 
@@ -3211,9 +3224,10 @@ extra installed, the engine itself loads VAF's web interface during an ordinary 
 its listener then posts each announced file and document (path, title, chat) to
 `http://127.0.0.1:8001/api/workflow/update` (8005 with `local_network_tls_enabled`), so a VAF
 server running on the same machine receives it; without that extra, nothing of an
-announcement leaves the process. The same holds for `memory_learning` and the live views
-with a chat, which that listener posts to `/api/subagent/stream` when it has no browser of
-its own; the account events
+announcement leaves the process. The same holds for `memory_learning`, the live views with a
+chat, the Workflow Runtime and document panels' frames and a sub-agent's output lines, which
+that listener posts to `/api/subagent/stream` when it has no browser of its own (the panels'
+frames and the output lines synchronously, in the order they were published); the account events
 (`notification`, the change signals, the snippets) are sent only by the process that serves
 the browser, and never posted.
 
@@ -3245,8 +3259,7 @@ none of them, and the facade has no call to publish them yourself;
 `subagent_output`, the Sub-Agent window's status lines and the summary of a finished
 sub-agent come from that runner, which delivers sub-agent results to their chats; the
 facade has no call to deliver a result yourself. The log lines of the runner and the
-terminal, the terminal's session list and the document panel's pushes (the sidebar's
-document list, an edit applied in the editor) still travel on VAF's own web interface
+terminal and the terminal's session list still travel on VAF's own web interface
 (`vaf.core.web_interface`), which is not part of the facade; they move onto this stream one
 kind at a time. `on_token` is the model's text as it is
 generated, so a value the model repeats arrives there as written: the masking above is a
@@ -4280,7 +4293,7 @@ Stable public surface (safe to build on):
   `CoreAgent` - the stamped event stream. The promise: the nine fields of `AgentEvent` in
   their order, the delivery order (sink, the agent's listeners, the process's, each in the
   order added), a copy per listener, a raising listener skipped, `TypeError` for what
-  cannot be called synchronously, the sink never receiving the thirty-five UI types, and
+  cannot be called synchronously, the sink never receiving the forty-five UI types, and
   those types' names and fields as tabled in "Showing what the agent does in your own UI"
   (a live view's `data` is that view's own state and is not promised). The
   sink vocabulary's fields are OBSERVABILITY.md's. When an event is published within a

@@ -283,18 +283,16 @@ class ExecuteWorkflowTool(BaseTool):
             # registration and WebUI pushes all share it.
             _wf_log(wf_run_id, "SESSION_RESOLVED", session_id=str(session_id))
 
-            def _push(payload: dict) -> None:
+            from vaf.core.agent_events import publish
+
+            def _push(event_type: str, data: dict) -> None:
+                """One frame of the Workflow Runtime panel, for this chat, on the event port
+                (which never raises)."""
                 if not session_id:
-                    _wf_log(wf_run_id, "PUSH_SKIP_NO_SESSION",
-                            type=payload.get('type', '?'))
+                    _wf_log(wf_run_id, "PUSH_SKIP_NO_SESSION", type=event_type)
                     return
-                _ptype = payload.get('type', '?')
-                _wf_log(wf_run_id, "PUSH", type=_ptype)
-                try:
-                    from vaf.core.web_interface import get_web_interface
-                    get_web_interface()._push_session_update(session_id, payload)
-                except Exception as _push_err:
-                    _wf_log(wf_run_id, "PUSH_ERROR", type=_ptype, err=str(_push_err))
+                _wf_log(wf_run_id, "PUSH", type=event_type)
+                publish(None, event_type, data, session_id=session_id)
 
             # ── Variable validation (before workflow_start so no panel opens on error) ──
             if missing:
@@ -395,8 +393,7 @@ class ExecuteWorkflowTool(BaseTool):
                 for idx, s in enumerate(steps)
             ]
             _wf_log(wf_run_id, "PUSH_WORKFLOW_START", num_ui_steps=len(ui_steps))
-            _push({
-                "type":       "workflow_start",
+            _push("workflow_start", {
                 "workflowId": wf_id,
                 "name":       template["name"],
                 "steps":      ui_steps,
@@ -465,7 +462,7 @@ class ExecuteWorkflowTool(BaseTool):
                         msg = f"Schritt-Timeout: Nächster Schritt startete nicht in {_TIMEOUT_BETWEEN}s — breche ab..."
                         _wf_log(wf_run_id, "WATCHDOG_B",
                                 last_cb=_last_cb[0], elapsed_s=elapsed)
-                        _push({"type": "workflow_output_stream", "workflowId": wf_id, "line": f"⚠ {msg}"})
+                        _push("workflow_output_stream", {"workflowId": wf_id, "line": f"⚠ {msg}"})
                         _stop_event.set()
                         break
 
@@ -476,7 +473,7 @@ class ExecuteWorkflowTool(BaseTool):
                         msg = f"Step-Timeout: Kein Output in {int(_budget)}s - breche ab..."
                         _wf_log(wf_run_id, "WATCHDOG_A",
                                 last_cb=_last_cb[0], silent_s=elapsed)
-                        _push({"type": "workflow_output_stream", "workflowId": wf_id, "line": f"⚠ {msg}"})
+                        _push("workflow_output_stream", {"workflowId": wf_id, "line": f"⚠ {msg}"})
                         _stop_event.set()
                         break
 
@@ -494,16 +491,14 @@ class ExecuteWorkflowTool(BaseTool):
                         tool=getattr(step, 'tool', '?'),
                         duration=round(getattr(step, 'duration', 0), 2),
                         error=str(getattr(step, 'error', '') or '')[:120])
-                _push({
-                    "type":     "workflow_update",
+                _push("workflow_update", {
                     "stepId":   f"step-{current}",
                     "status":   _STATUS.get(event, "running"),
                     "progress": int((current / total) * 100),
                 })
                 if event == "start":
                     label = step.description or step.tool
-                    _push({
-                        "type":       "workflow_output_stream",
+                    _push("workflow_output_stream", {
                         "workflowId": wf_id,
                         "line":       f"─── Step {current}/{total}: {label} [{step.tool}] ───",
                     })
@@ -512,17 +507,19 @@ class ExecuteWorkflowTool(BaseTool):
                     _preview = _raw[:2000] + ("\n…[gekürzt]" if len(_raw) > 2000 else "")
                     if _preview.strip():
                         for _line in _preview.splitlines():
-                            _push({"type": "workflow_output_stream", "workflowId": wf_id, "line": _line})
+                            _push("workflow_output_stream", {"workflowId": wf_id, "line": _line})
                     dur = getattr(step, "duration", 0)
-                    _push({"type": "workflow_output_stream", "workflowId": wf_id,
-                           "line": f"✓ Schritt {current}/{total} abgeschlossen ({dur:.1f}s)"})
+                    _push("workflow_output_stream", {
+                        "workflowId": wf_id,
+                        "line": f"✓ Schritt {current}/{total} abgeschlossen ({dur:.1f}s)"})
                 elif event == "error":
                     err = getattr(step, "error", "") or ""
-                    _push({"type": "workflow_output_stream", "workflowId": wf_id,
-                           "line": f"✗ Schritt {current}/{total} fehlgeschlagen: {err[:300]}"})
+                    _push("workflow_output_stream", {
+                        "workflowId": wf_id,
+                        "line": f"✗ Schritt {current}/{total} fehlgeschlagen: {err[:300]}"})
 
             def _send_wf_line(line: str) -> None:
-                _push({"type": "workflow_output_stream", "workflowId": wf_id, "line": line})
+                _push("workflow_output_stream", {"workflowId": wf_id, "line": line})
 
             # ── Execute ───────────────────────────────────────────────────────
             # The saved-template lane is the one most people actually use, and it passed no
@@ -609,8 +606,8 @@ class ExecuteWorkflowTool(BaseTool):
                 if _exec_error[0] is not None:
                     _wf_log(wf_run_id, "PUSH_DONE_ERROR",
                             error=str(_exec_error[0])[:200])
-                    _push({"type": "workflow_done", "workflowId": wf_id,
-                           "success": False, "error": str(_exec_error[0])})
+                    _push("workflow_done", {"workflowId": wf_id,
+                                            "success": False, "error": str(_exec_error[0])})
                 elif _exec_result[0] is not None:
                     _r = _exec_result[0]
                     _wf_log(wf_run_id, "PUSH_DONE_RESULT",
@@ -622,16 +619,17 @@ class ExecuteWorkflowTool(BaseTool):
                         # panel paints that red, so the run must NOT be closed here: it stays
                         # open until the drain resumes it and a real terminal state arrives.
                         # Same rule the builder lane already follows.
-                        _push({"type": "workflow_output_stream", "workflowId": wf_id,
-                               "line": f"[paused] waiting for background helper "
-                                       f"[Task: {getattr(_r, 'waiting_for_task', '') or '?'}]"})
+                        _push("workflow_output_stream", {
+                            "workflowId": wf_id,
+                            "line": f"[paused] waiting for background helper "
+                                    f"[Task: {getattr(_r, 'waiting_for_task', '') or '?'}]"})
                     else:
-                        _push({"type": "workflow_done", "workflowId": wf_id,
-                               "success": _r.success, "error": _r.error or ""})
+                        _push("workflow_done", {"workflowId": wf_id,
+                                                "success": _r.success, "error": _r.error or ""})
                 else:
                     _wf_log(wf_run_id, "PUSH_DONE_UNKNOWN_STATE")
-                    _push({"type": "workflow_done", "workflowId": wf_id,
-                           "success": False, "error": "Unknown state"})
+                    _push("workflow_done", {"workflowId": wf_id,
+                                            "success": False, "error": "Unknown state"})
 
             if _exec_error[0] is not None:
                 return f"❌ Error executing workflow '{workflow_id}': {_exec_error[0]}"
@@ -682,8 +680,8 @@ class ExecuteWorkflowTool(BaseTool):
             _wf_log(wf_run_id if wf_id else "??", "OUTER_EXCEPTION",
                     ws_started=_ws_started, error=str(e)[:300])
             if _ws_started and wf_id:
-                _push({"type": "workflow_done", "workflowId": wf_id,
-                       "success": False, "error": str(e)})
+                _push("workflow_done", {"workflowId": wf_id,
+                                        "success": False, "error": str(e)})
             return f"❌ Error executing workflow: {str(e)}"
         finally:
             if _hb_stop is not None:

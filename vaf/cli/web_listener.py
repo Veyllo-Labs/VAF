@@ -5,7 +5,8 @@
 
 What the browser shows of an agent's work (tool cards, the context panels, the files and
 documents a tool announces with ``vaf.announce_file`` / ``vaf.announce_document``, the live
-views of the sub-agents and the browser) reaches it through the listener
+views of the sub-agents and the browser, the Workflow Runtime panel, the document panel and a
+piped sub-agent's output lines) reaches it through the listener
 ``vaf.core.web_interface`` registers when it is imported. The engine and
 its tools no longer import that module on their own, so every CLI lane that runs an agent or
 a tool installs it here before the first one runs: the interactive agent (``vaf run`` and the
@@ -14,8 +15,10 @@ background workflow (``vaf workflow run``) and the two commands that run automat
 (``vaf automation run`` and ``vaf automation start``, whose result bubble is an event too).
 Without it, a file a coder, research or document sub-agent writes would silently never reach
 the chat. Outside the server the listener posts each file to the server's
-/api/workflow/update, which delivers it there, and relays a live view to
-/api/subagent/stream; the file's record is written by ``announce_file`` itself.
+/api/workflow/update, which delivers it there, relays a live view to /api/subagent/stream,
+and posts the workflow and document panels' frames and a sub-agent's output lines to
+/api/subagent/stream synchronously, in publish order; the file's record is written by
+``announce_file`` itself.
 """
 import logging
 

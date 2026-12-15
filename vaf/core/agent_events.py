@@ -30,6 +30,24 @@ Two vocabularies, one delivery:
   sub-agent's output block for its chat, published by VAF's runner when it delivers the
   result). The sink never receives these: its vocabulary is a documented interface, and a
   full prompt per model call does not belong on a script's stdout.
+* The same ``publish`` carries the session view commands, what a chat's panels are told to
+  show. The Workflow Runtime panel: ``workflow_start`` (``workflowId``, ``name``, ``steps``),
+  ``workflow_update`` (``stepId``, ``status``, ``progress``), ``workflow_output_stream``
+  (``workflowId``, ``line``), ``workflow_done`` (``workflowId``, ``success``, ``error``), and
+  after a saved workflow ``workflow_created`` (``workflow_id``) and ``workflows_list``
+  (``workflows``); published by VAF's ``execute_workflow`` and ``create_agent_workflow``
+  tools and by ``vaf workflow run``. The document panel: ``sidebar_documents_set``
+  (``contents``: the chat's attachment list, as stored), ``editor_apply_edit``
+  (``selectionIndex``, ``newText``, ``start``, ``end``) and ``cursor_animation`` (``phase``,
+  ``total``); published by ``document_viewer``, ``cloud_storage``,
+  ``replace_editor_selection``, ``replace_editor_text`` and ``learn_attached_knowledge``.
+  ``subagent_output_stream`` (``taskId``, ``agentType``, ``line``, each only when known): a
+  piped sub-agent's output line, published by VAF's spawn in the parent, which also publishes
+  that child's ``subagent_update`` status lines; the research agent's progress and
+  ``vaf subagent run``'s completion and error lines are ``subagent_update`` too. Each is
+  published for an explicit chat, and without one nothing is published; only the spawn's
+  lines of a room turn that holds no chat go out with ``session_id`` None and the producer's
+  room.
 * The same ``publish`` carries a chat turn as a UI shows it: ``clear_last_assistant``
   (``round``: the engine takes back the reply of that generation round, None for the newest
   bubble; published by ``CoreAgent._clear_last_assistant_ui`` for the empty-response retry,

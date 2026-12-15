@@ -46,6 +46,17 @@ def _safe_print(*args, **kwargs):
         pass
 
 
+def _publish_window_line(session_id, task_id, agent_type, status, presence) -> None:
+    """One status line of the chat's Sub-Agent window (``subagent_update``) on the event port:
+    the web listener installed in this process relays it to the server. ``taskId`` only when
+    there is one, as the server's model dump left it."""
+    from vaf.core.agent_events import publish
+    data = {"taskId": task_id} if task_id else {}
+    data.update(agentName=(agent_type or "sub-agent").replace("_", " ").title(),
+                status=status, presence=presence)
+    publish(None, "subagent_update", data, session_id=session_id)
+
+
 @app.command(name="run")
 def run_subagent(
     agent_type: str = typer.Argument(..., help="Sub-agent type: coding_agent, librarian_agent, research_agent, document_agent, or browser_agent"),
@@ -254,25 +265,10 @@ def run_subagent(
         elif lg:
             lg.event("subagent_result_empty_or_none", ok=True, **summarize_result(result))
 
-        # Notify WebUI of successful completion
+        # The Sub-Agent window's last line, for the chat (the port's web listener relays it).
         if session_id:
-            try:
-                from vaf.core.parent_relay import post as _post_to_server
-                _title = (agent_type or "sub-agent").replace("_", " ").title()
-                _post_to_server(
-                    "/api/subagent/stream",
-                    {
-                        "type": "subagent_update",
-                        "sessionId": session_id,
-                        "taskId": task_id or None,
-                        "agentName": _title,
-                        "status": "Completed successfully",
-                        "presence": "idle",
-                    },
-                    timeout=1.0,
-                )
-            except Exception:
-                pass
+            _publish_window_line(session_id, task_id, agent_type,
+                                 "Completed successfully", "idle")
 
         success = True
             
@@ -295,25 +291,10 @@ def run_subagent(
             except Exception:
                 pass
         
-        # Notify WebUI immediately so the SubAgentWindow shows the error
+        # The Sub-Agent window shows the error at once.
         if session_id:
-            try:
-                from vaf.core.parent_relay import post as _post_to_server
-                _title = (agent_type or "sub-agent").replace("_", " ").title()
-                _post_to_server(
-                    "/api/subagent/stream",
-                    {
-                        "type": "subagent_update",
-                        "sessionId": session_id,
-                        "taskId": task_id or None,
-                        "agentName": _title,
-                        "status": f"ERROR: {error_msg[:120]}",
-                        "presence": "error",
-                    },
-                    timeout=1.0,
-                )
-            except Exception:
-                pass
+            _publish_window_line(session_id, task_id, agent_type,
+                                 f"ERROR: {error_msg[:120]}", "error")
 
         try:
             UI.error(f"Sub-agent execution failed: {error_msg}")

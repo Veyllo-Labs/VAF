@@ -671,9 +671,9 @@ def _action_show_in_viewer(username: str, account_id: str, provider: str, file_i
         }
 
         try:
+            from vaf.core.agent_events import publish
             from vaf.core.subagent_ipc import get_current_session_id
             from vaf.core.session import SessionManager
-            from vaf.core.web_interface import get_web_interface
         except ImportError as e:
             return f"Error: Could not load dependencies: {e}"
 
@@ -700,10 +700,8 @@ def _action_show_in_viewer(username: str, account_id: str, provider: str, file_i
         except Exception as e:
             return f"Error: Could not save to session: {e}"
 
-        try:
-            get_web_interface()._push_session_update(session_id, {"type": "sidebar_documents_set", "contents": sidebar, "sessionId": session_id})
-        except Exception:
-            pass
+        # The chat's attachment list as stored; the event's copy is masked, the stored one not.
+        publish(None, "sidebar_documents_set", {"contents": sidebar}, session_id=session_id)
 
         return f"Document '{meta.name}' has been opened in the Document Viewer (Anhänge). The user can see it in the right panel."
     except NotImplementedError:

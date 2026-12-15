@@ -120,9 +120,10 @@ def run_workflow(
     os.environ["VAF_IN_WORKFLOW_TERMINAL"] = "1"
     os.environ["VAF_IN_SUBAGENT_TERMINAL"] = "1"  # Prevents sub-agents from spawning more terminals
 
-    # The files and documents the workflow's tools announce reach the browser through the web
-    # interface's listener, which posts them to the server. Installed before the first step:
-    # no tool imports the module on its own.
+    # The files and documents the workflow's tools announce, and the Workflow Runtime panel's
+    # frames this command publishes, reach the browser through the web interface's listener,
+    # which posts them to the server. Installed before the first step: no tool imports the
+    # module on its own.
     from vaf.cli.web_listener import install_web_listener
     install_web_listener()
 
@@ -236,24 +237,19 @@ def run_workflow(
         session_id = os.environ.get("VAF_SESSION_ID")
         workflow_output_enabled = False
 
-        def send_web_update(data):
+        def send_web_update(event_type: str, data: dict):
+            # One frame of the Workflow Runtime panel, for this chat, on the event port. The
+            # web listener installed above posts it to the server synchronously and in
+            # publish order (this process has no server loop), never through the relay's
+            # pool, which could swap two frames.
             if not session_id: return
-            try:
-                # Add session ID to every update. TLS-aware base (Rule 2 single
-                # source): with local_network_tls_enabled the public 8001 port
-                # speaks HTTPS and a hardcoded plain-HTTP POST dies silently -
-                # the UI then never saw workflow_start and showed the SubAgent
-                # window instead of the Workflow Runtime (live incident).
-                from vaf.core.parent_relay import post
-                data["sessionId"] = session_id
-                post("/api/workflow/update", data, timeout=0.2)
-            except: pass
+            from vaf.core.agent_events import publish
+            publish(None, event_type, data, session_id=session_id)
 
         def send_web_line(line: str):
             if not session_id: return
             try:
-                send_web_update({
-                    "type": "workflow_output_stream",
+                send_web_update("workflow_output_stream", {
                     "workflowId": workflow_id,
                     "line": line
                 })
@@ -277,8 +273,7 @@ def run_workflow(
                     "type": "tool",
                     "status": "idle"
                 })
-            send_web_update({
-                "type": "workflow_start",
+            send_web_update("workflow_start", {
                 "workflowId": workflow_id,
                 "name": template['name'],
                 "steps": ui_steps
@@ -294,8 +289,7 @@ def run_workflow(
                 elif event == "error": status = "failed"
                 elif event == "skip": status = "skipped"
 
-                send_web_update({
-                    "type": "workflow_update",
+                send_web_update("workflow_update", {
                     "stepId": step_id,
                     "status": status,
                     "progress": int((current / total) * 100)
@@ -446,15 +440,13 @@ def run_workflow(
     # paints that red, which would report a crash for a run that is still going. The panel
     # stays open until the drain resumes the run and a real terminal state arrives.
     if session_id and not paused:
-        send_web_update({
-            "type": "workflow_done",
+        send_web_update("workflow_done", {
             "workflowId": workflow_id,
             "success": success,
             "error": "" if success else (final_summary or "Workflow failed")
         })
     elif session_id and paused:
-        send_web_update({
-            "type": "workflow_output_stream",
+        send_web_update("workflow_output_stream", {
             "workflowId": workflow_id,
             "line": "[paused] waiting for background helper",
         })

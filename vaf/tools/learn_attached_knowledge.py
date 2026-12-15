@@ -181,15 +181,8 @@ class LearnAttachedKnowledgeTool(BaseTool):
                     return agent._generate_for_compaction(prompt)
 
         def _emit_cursor(phase: str, **kw) -> None:
-            try:
-                from vaf.core.web_interface import get_web_interface
-                get_web_interface()._push_session_update(session_id, {
-                    "type": "cursor_animation",
-                    "phase": phase,
-                    **kw,
-                })
-            except Exception:
-                pass
+            from vaf.core.agent_events import publish
+            publish(None, "cursor_animation", {"phase": phase, **kw}, session_id=session_id)
 
         # Animate the whole learning duration: the document analysis below is the slow part, so emit
         # one "start" up front (and "end" at the very end). The front-end walks all rendered PDF pages

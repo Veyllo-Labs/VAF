@@ -54,6 +54,25 @@ def _progress_line(message: str) -> str:
     return f"[Research] {terminal_text(message)}"
 
 
+def _publish_progress(session_id: str, task_id: str, message: str, presence: str) -> None:
+    """One progress line of the chat's Sub-Agent window (``subagent_update``), on the event
+    port: the web listener pushes it in the server and relays it from a sub-agent child.
+    ``taskId`` only when known, as the server's model dump left it; a finished run (``idle``
+    with a task) also closes its step."""
+    from vaf.core.agent_events import publish
+    data = {"taskId": task_id} if task_id else {}
+    data.update(agentName="Research Agent", status=message, presence=presence)
+    if presence == "idle" and task_id:
+        data["steps"] = [{
+            "id": task_id,
+            "title": "Research Agent",
+            "description": "Completed",
+            "status": "completed",
+            "actions": [],
+        }]
+    publish(None, "subagent_update", data, session_id=session_id)
+
+
 @dataclass(frozen=True)
 class SectionSpec:
     title: str
@@ -784,27 +803,7 @@ class ResearchAgentTool(BaseTool):
             task_id = os.environ.get("VAF_TASK_ID", "").strip()
 
             if session_id:
-                try:
-                    payload = {
-                        "type": "subagent_update",
-                        "sessionId": session_id,
-                        "taskId": task_id or None,
-                        "agentName": "Research Agent",
-                        "status": message,
-                        "presence": presence,
-                    }
-                    if presence == "idle" and task_id:
-                        payload["steps"] = [{
-                            "id": task_id,
-                            "title": "Research Agent",
-                            "description": "Completed",
-                            "status": "completed",
-                            "actions": [],
-                        }]
-                    from vaf.core.parent_relay import post
-                    post("/api/subagent/stream", payload, timeout=0.4)
-                except Exception:
-                    pass
+                _publish_progress(session_id, task_id, message, presence)
             if _is_piped_subprocess:
                 try:
                     print(_progress_line(message), flush=True)

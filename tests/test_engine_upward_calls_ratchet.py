@@ -26,7 +26,8 @@ of from ``vaf``, is ``tests/test_facade_import_ratchet.py``: it matches by objec
 stands at 0.
 
 Before confirmations moved into the framework the counts were 114 calls in 23 importing
-files, 88 and 7; the move took them to 106 in 22, 87 and 7. Every later step of separating
+files, 88 and 7; the move took them to 106 in 22, 87 and 7. The workflow and document panels'
+frames moving onto the event port took the first to 86 in 17. Every later step of separating
 the UI from the framework lowers its entries in the same change.
 
 Named boundary: the CLI's own ``get_web_interface`` (``vaf/cli/cmd/run.py``) shadows the
@@ -55,11 +56,6 @@ _WEB_CALLS = {
     "vaf/core/headless_runner.py": 26,
     "vaf/core/memory_profiler.py": 1,
     "vaf/core/vllm_server.py": 1,
-    "vaf/tools/agent_workflow_builder.py": 8,
-    "vaf/tools/cloud_storage.py": 2,
-    "vaf/tools/document_viewer.py": 6,
-    "vaf/tools/learn_attached_knowledge.py": 2,
-    "vaf/tools/workflow_executor.py": 2,
     "vaf/tray.py": 3,
     "vaf/whare_wananga/runtime.py": 2,
 }
@@ -79,11 +75,6 @@ _WEB_IMPORTERS = frozenset({
     "vaf/core/headless_runner.py",
     "vaf/core/memory_profiler.py",
     "vaf/core/vllm_server.py",
-    "vaf/tools/agent_workflow_builder.py",
-    "vaf/tools/cloud_storage.py",
-    "vaf/tools/document_viewer.py",
-    "vaf/tools/learn_attached_knowledge.py",
-    "vaf/tools/workflow_executor.py",
     "vaf/tray.py",
     "vaf/whare_wananga/runtime.py",
 })

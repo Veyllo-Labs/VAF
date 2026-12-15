@@ -2864,6 +2864,11 @@ from pydantic import BaseModel, ConfigDict
 class WorkflowUpdate(BaseModel):
     """Everything a SUBPROCESS sends to /api/workflow/update, on its way to the browser.
 
+    Its callers are the web listener of a process without the server loop, for the files and
+    documents a tool announces and a created file's record. The workflow fields stay accepted;
+    no VAF producer posts them here any more (the Workflow Runtime panel's frames of
+    `vaf workflow` reach the browser through /api/subagent/stream, as events of the port).
+
     This model is a bottleneck the whole subprocess lane passes through, and an undeclared
     field is dropped here without a trace. That is the CLAUDE.md Rule-2 field-forwarding trap
     (it has already cost `diffs` and `activity` in page.tsx), and it bit again on 2026-07-20:
@@ -2874,7 +2879,8 @@ class WorkflowUpdate(BaseModel):
     Two defences, deliberately both:
       - every field a producer sends is DECLARED below, so the payload is documented and typed;
       - extra="allow" keeps an undeclared field from ever being silently dropped again.
-    tests/test_workflow_update_payload.py cross-checks the producers against this model.
+    tests/test_workflow_update_payload.py cross-checks the producers: the file record against
+    this model, the frames of `vaf workflow` against `SubAgentStreamUpdate`.
     """
     model_config = ConfigDict(extra="allow")
 
@@ -3000,7 +3006,9 @@ def _require_admin_caller(request: Request) -> dict:
 
 @app.post("/api/workflow/update")
 async def receive_workflow_update(update: WorkflowUpdate, _caller: dict = Depends(_require_admin_caller)):
-    """Receive workflow updates from external processes (like separate terminals).
+    """Receive the files and documents a process without the server loop announces (its web
+    listener posts them), and a created file's record. The workflow frames this endpoint was
+    named for come through /api/subagent/stream now; a post of one is still delivered.
 
     Admin only, which is what its callers are: sub-agent processes and `vaf workflow` post over
     loopback without a token, and the tokenless local caller is the local admin. An account's

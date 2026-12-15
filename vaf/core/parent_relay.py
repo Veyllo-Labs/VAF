@@ -4,10 +4,12 @@
 """The link from a VAF process to the VAF server on this machine.
 
 A sub-agent child, ``vaf workflow`` and the terminal have no browser of their own. What a
-browser should see of their work (a live view, a sub-agent's status line, the wake that tells
-the server a sub-agent's result is ready, a created file to record on its chat) travels to
-the server over loopback HTTP: ``/api/subagent/stream`` for the live views and the wake,
-``/api/workflow/update`` for files and workflow frames. This module owns that link: the
+browser should see of their work (a live view, a sub-agent's status line, the Workflow Runtime
+and document panels, the wake that tells the server a sub-agent's result is ready, a created
+file to record on its chat) travels to the server over loopback HTTP:
+``/api/subagent/stream`` for the live views, the panels and the wake, ``/api/workflow/update``
+for files and their records. Everything but the wake is an event on the port, which VAF's web
+listener posts; nothing else in VAF calls this module for a browser. This module owns that link: the
 address (``internal_api_base``), a synchronous ``post`` (``send`` when the caller needs the
 failure), a fire-and-forget ``relay``, and the one reading of a relayed event's address
 (``address``) that both ends share.

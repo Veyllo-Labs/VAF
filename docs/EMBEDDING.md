@@ -2415,11 +2415,16 @@ A tool that keeps state per conversation returns a state provider from
 switch (`load_session_context`, `new_session()`) restores the provider to its state at
 registration (for an `add_tool` tool: when the engine was built), then restores the
 target chat's own saved state. `restore_state` must REPLACE the whole state and raise when
-it fails, not merge into the old state or log and go on. The reset is checked: when
-`get_state()` after it does not equal the state at registration, or that state could
-not be read, the provider is left out of every save until a chat's own state is restored
-into it. That protects the saved files only: such a provider keeps its live state, so
-your tool reads the previous chat's state in the next chat until then.
+it fails, not merge into the old state or log and go on, and `get_state` must return the
+same plain, comparable data for the same state (no timestamps, counters or objects that
+compare by identity). Every reset and restore is checked: when `get_state()` afterwards
+does not equal the state just restored, cannot be compared, or the state at registration
+could not be read, the provider is left out of every save (with a warning naming it)
+until a later restore provably gives it a chat's own state. That protects the saved files
+only: such a provider keeps its live state, so your tool reads the previous chat's state
+in the next chat until then. Register the provider before the first chat (an `add_tool`
+tool always is): one registered mid-conversation takes that conversation's state as its
+starting state.
 
 Key declarative rules the runtime enforces:
 

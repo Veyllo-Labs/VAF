@@ -51,7 +51,12 @@ class StateProvider(ABC):
     def get_state(self) -> Dict[str, Any]:
         """
         Capture current runtime state as a serializable dictionary.
-        
+
+        Must return the same plain, comparable data for the same state: no timestamps,
+        counters or objects that compare by identity. After a restore the registry compares
+        this with the state it restored (``StateRegistry._holds``); a provider whose answer
+        differs, or cannot be compared, is held back and its state is not saved.
+
         Returns:
             Dictionary containing the current state. Must be JSON-serializable.
         """
@@ -292,7 +297,10 @@ class StateRegistry:
                 
                 # Restore
                 provider.restore_state(state)
-                self._unreset.discard(name)
+                if name in self._unreset and self._holds(name, provider, state):
+                    # A held-back provider is released only once it holds this chat's
+                    # own state: a merging or swallowing restore keeps the previous one.
+                    self._unreset.discard(name)
                 log.debug(f"Restored state to provider: {name}")
                 
                 # Notify listeners
@@ -313,37 +321,57 @@ class StateRegistry:
         then puts back what that chat saved.
 
         The reset is checked, not trusted: after ``restore_state(baseline)`` the provider's
-        ``get_state()`` must equal the baseline. A provider whose baseline could not be
-        taken, whose restore raises, or whose restore did not reproduce it (it merged into
-        the old state, or caught its own failure) is HELD BACK: left out of every capture
-        until a restore gives it a chat's own state, so no file receives another
-        conversation's state.
+        ``get_state()`` must equal the baseline (``_holds``). A provider whose baseline could
+        not be taken, whose restore raises, whose restore did not reproduce it (it merged
+        into the old state, or caught its own failure) or whose state cannot be compared is
+        HELD BACK: left out of every capture until a restore (``restore_snapshot``,
+        ``update_provider_state``) provably gives it a state of its own, checked the same
+        way. One provider's failure never stops the reset of the others. So the only state a
+        save captures is one the provider reported right after it was reset or restored to
+        exactly that state.
 
         NAMED BOUNDARY: holding back protects the saved files only. A held-back provider
         keeps its live state across the switch, so the tool reads the previous chat's state
         in the next chat until a chat's own snapshot is restored into it; the registry
         cannot clear a state the provider will not replace. A provider registered after the
         conversation began has that conversation's state as its baseline: register before
-        the first chat (vaf/core/state_providers/README.md).
+        the first chat (vaf/core/state_providers/README.md); that is the one case in which
+        a file can receive another conversation's state.
         """
         import copy
-        for name, provider in self._providers.items():
+        for name, provider in list(self._providers.items()):
             if name in keep:
                 continue
-            if name not in self._baselines:
-                self._unreset.add(name)
-                continue
-            baseline = self._baselines[name]
+            # Held back first, released only by a reset that provably worked: whatever goes
+            # wrong for this provider, it is held back and the loop goes on to the next.
+            self._unreset.add(name)
             try:
+                if name not in self._baselines:
+                    continue
+                baseline = self._baselines[name]
                 provider.restore_state(copy.deepcopy(baseline))
-                reproduced = provider.get_state() == baseline
+                if self._holds(name, provider, baseline):
+                    self._unreset.discard(name)
             except Exception as e:
-                reproduced = False
                 log.error(f"Failed to reset state provider '{name}': {e}")
-            if reproduced:
-                self._unreset.discard(name)
-            else:
-                self._unreset.add(name)
+
+    @staticmethod
+    def _holds(name: str, provider: StateProvider, state: Dict[str, Any]) -> bool:
+        """Does ``provider`` now report exactly ``state``? The check behind every release of
+        a held-back provider. The comparison and its truth value are both taken here, so a
+        state whose ``==`` raises or answers with something that is not a plain bool (an
+        array, a frame) counts as "no", never as an error that escapes the caller's loop."""
+        try:
+            same = bool(provider.get_state() == state)
+        except Exception as e:
+            log.warning(f"State provider '{name}' could not be compared after a restore "
+                        f"and is held back from saves: {e}")
+            return False
+        if not same:
+            log.warning(f"State provider '{name}' does not report the state it was restored "
+                        "to (its restore merged, or failed without raising, or its state is "
+                        "not plain comparable data) and is held back from saves")
+        return same
 
     def update_provider_state(self, name: str, state: Dict[str, Any]) -> None:
         """
@@ -367,8 +395,9 @@ class StateRegistry:
             # A held-back provider stays held back: it still holds another state.
             log.error(f"Failed to update state for provider '{name}': {e}")
             return
-        # Given a state of its own, as by restore_snapshot: it may be captured again.
-        self._unreset.discard(name)
+        # As in restore_snapshot: released only once it provably holds the state given.
+        if name in self._unreset and self._holds(name, provider, state):
+            self._unreset.discard(name)
         self._notify_listeners(name, state)
     
     def add_listener(self, callback: Callable[[str, Dict[str, Any]], None]) -> None:

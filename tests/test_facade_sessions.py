@@ -535,6 +535,95 @@ def test_an_update_releases_a_held_back_provider_only_when_it_succeeds():
     assert registry.capture_snapshot().providers["tool_x"]["state"] == {"notes": ["own"]}
 
 
+class _NoBool:
+    def __bool__(self):
+        raise ValueError("the truth value of this comparison is ambiguous")
+
+
+class _Arrayish:
+    """Compares like an array: `==` answers with something that has no truth value."""
+
+    def __eq__(self, other):
+        return _NoBool()
+
+    __hash__ = None
+
+
+class _ArrayishProvider(_NotesProvider):
+    def get_state(self):
+        return _Arrayish()
+
+    def restore_state(self, state):
+        pass
+
+
+def test_a_state_without_a_truth_value_holds_back_and_the_reset_goes_on(caplog):
+    """One provider's comparison that cannot be judged must not stop the reset of the
+    providers after it: the next one is still reset, and the first one is held back."""
+    from vaf.core.session_state import StateRegistry
+    registry = StateRegistry()
+    odd, plain = _ArrayishProvider(), _NotesProvider()
+    registry.register("tool_odd", odd)
+    registry.register("tool_plain", plain)
+    plain.notes = ["NOTE7Q of the first chat"]
+    with caplog.at_level("WARNING", logger="vaf.core.session_state"):
+        registry.reset_providers(keep=("context",))
+    assert plain.notes == []
+    captured = registry.capture_snapshot().providers
+    assert "tool_odd" not in captured and captured["tool_plain"]["state"] == {"notes": []}
+    assert any("tool_odd" in r.getMessage() for r in caplog.records)
+
+
+def test_an_update_to_a_state_without_a_truth_value_holds_back_and_does_not_raise():
+    """`update_provider_state` asks the same check outside any loop: a comparison without a
+    truth value is a "no" there too, never an exception for the caller."""
+    from vaf.core.session_state import StateRegistry
+    registry = StateRegistry()
+    odd = _ArrayishProvider()
+    registry.register("tool_odd", odd)
+    registry.reset_providers(keep=("context",))
+    registry.update_provider_state("tool_odd", {"notes": ["own"]})
+    assert "tool_odd" not in registry.capture_snapshot().providers
+
+
+def _snapshot(name, state):
+    from vaf.core.session_state import StateSnapshot
+    return StateSnapshot(providers={name: {"version": "1.0", "state": state}})
+
+
+@pytest.mark.parametrize("how", ["snapshot", "update"])
+def test_the_destinations_own_state_releases_only_a_provider_that_takes_it(how, caplog):
+    """The chat switched to has its OWN stored state for the provider. A merging or
+    swallowing provider still holds the previous chat's state after that restore, so it
+    stays held back; the plain provider takes the state and is saved again."""
+    from vaf.core.session_state import StateRegistry
+    registry = StateRegistry()
+    merging, swallowing, plain = _MergingProvider(), _SwallowingProvider(), _RaisesOnce()
+    registry.register("tool_merging", merging)
+    registry.register("tool_swallowing", swallowing)
+    registry.register("tool_plain", plain)
+    merging.extra["secret"] = "NOTE7Q of the first chat"
+    swallowing.notes = ["NOTE7Q of the first chat"]
+    swallowing.broken = True
+    plain.notes = ["NOTE7Q of the first chat"]
+    registry.reset_providers(keep=("context",))        # all three held back now
+
+    own = {"notes": ["the destination's own note"]}
+    with caplog.at_level("WARNING", logger="vaf.core.session_state"):
+        for name in ("tool_merging", "tool_swallowing", "tool_plain"):
+            if how == "snapshot":
+                registry.restore_snapshot(_snapshot(name, dict(own)))
+            else:
+                registry.update_provider_state(name, dict(own))
+    captured = registry.capture_snapshot().providers
+    assert "tool_merging" not in captured
+    assert "tool_swallowing" not in captured
+    assert captured["tool_plain"]["state"] == own
+    assert "NOTE7Q" not in str(captured)
+    named = " ".join(r.getMessage() for r in caplog.records)
+    assert "tool_merging" in named and "tool_swallowing" in named
+
+
 def test_a_merging_tool_writes_nothing_of_the_chat_left_into_the_next(store):
     """The same through the facade: a tool whose provider merges on restore."""
     from vaf.tools.base import BaseTool

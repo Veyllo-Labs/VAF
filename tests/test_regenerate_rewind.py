@@ -114,14 +114,16 @@ def test_a_live_agent_can_be_forced_to_reread_the_rewound_session():
     src = (_REPO / "vaf" / "core" / "agent.py").read_bytes().decode("utf-8")
     sig = re.search(r"def load_session_context\(self, session_id: str([^)]*)\)", src)
     assert sig and "force" in sig.group(1), "load_session_context lost its force parameter"
-    body = src.split("def load_session_context", 1)[1][:1200]
+    # The whole method, up to the next one: a fixed window broke when the docstring grew.
+    body = src.split("def load_session_context", 1)[1].split("\n    def ", 1)[0]
     assert "if not force and hasattr(self, 'current_session_id')" in body, \
         "the early return ignores force again - a rewind would be a no-op on the live history"
     runner = (_REPO / "vaf" / "core" / "headless_runner.py").read_bytes().decode("utf-8")
     assert 'force_reload=bool(task_meta_for_env.get("force_reload"))' in runner, \
         "the runner no longer honours force_reload, so the rewind never reaches the agent"
     binding = (_REPO / "vaf" / "core" / "turn_binding.py").read_bytes().decode("utf-8")
-    assert "load_session_context(binding.session_id, force=bool(binding.force_reload))" in binding, \
+    # The load also keeps the task's identity (keep_identity), so the call spans two lines.
+    assert "load_session_context(binding.session_id, force=bool(binding.force_reload)," in binding, \
         "the turn binding drops force_reload on the way to the load"
 
 

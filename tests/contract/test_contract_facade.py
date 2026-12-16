@@ -80,6 +80,7 @@ EXPORTED = [
     "fold_room_owners",
     "fold_room_tasks",
     "fold_room_votes",
+    "get_current_turn_id",
     "get_environment_manager",
     "inspect_upload",
     "install_thread_excepthook",
@@ -91,6 +92,7 @@ EXPORTED = [
     "is_vaf_state",
     "jail_allows",
     "joined_rooms",
+    "list_sessions",
     "list_standing_grants",
     "mark_trusted_dir",
     "markers",
@@ -116,9 +118,12 @@ EXPORTED = [
     "room_invitation",
     "run_project_git",
     "safe_entry_name",
+    "session_context",
     "set_account_allowlist_resolver",
     "set_account_directory_resolver",
     "set_confirmation_bypass_resolver",
+    "set_current_session_id",
+    "set_current_turn_id",
     "set_tool_policy",
     "stop_account_work",
     "stop_session",
@@ -176,6 +181,17 @@ def test_the_resolver_setter_is_the_engine_function_itself():
     assert vaf.set_confirmation_bypass_resolver is td.set_confirmation_bypass_resolver
     assert vaf.ToolCallOutcome is td.ToolCallOutcome
     assert vaf.advise_tools is td.advise_tools
+
+
+def test_the_session_names_are_the_engine_objects_themselves():
+    import vaf.core.session as session_mod  # re-export source named in EMBEDDING.md
+    import vaf.core.subagent_ipc as ipc  # re-export source named in EMBEDDING.md
+
+    assert vaf.list_sessions is session_mod.list_sessions
+    assert vaf.set_current_session_id is ipc.set_current_session_id
+    assert vaf.session_context is ipc.session_context
+    assert vaf.set_current_turn_id is ipc.set_current_turn_id
+    assert vaf.get_current_turn_id is ipc.get_current_turn_id
 
 
 def test_pdf_extraction_is_the_engine_function_itself():

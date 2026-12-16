@@ -132,8 +132,11 @@ for r in agent.last_turn.rounds:
 
 ### Stateful conversations
 
-One `Agent` instance keeps one conversation - repeated `run()` calls continue
-the same history. Create a new `Agent` for an independent conversation.
+One `Agent` instance is on one conversation at a time - repeated `run()` calls
+continue the same history. `new_session()` starts another stored conversation on
+the same agent, and `load_session_context(id)` switches to one you listed with
+`vaf.list_sessions` (see "Persistent conversations" below), so one agent can serve
+a chat list without paying the engine build per chat.
 
 ### One-shot completions
 
@@ -170,10 +173,53 @@ agent.run("What's my name?")        # remembers
 `save_session()` writes into VAF's standard session store (`~/.vaf/sessions/`)
 and is idempotent: later calls update the same session, so saving after every
 turn is fine. An unknown `session=` id raises `ValueError` at construction; with
-`user_scope` set, resuming another tenant's session is refused (legacy
-sessions without an owner are resumable and get stamped with your scope on
-the next save). Runnable version:
+`user_scope` set, resuming a session that is not that account's is refused. A
+session without an owner (one saved before accounts existed, or by an agent
+without `user_scope`) is the machine owner's: the machine owner's scope resumes it
+and stamps it on the next save, every other scope is refused. Runnable version:
 [examples/05_chatbot_with_memory.py](../examples/05_chatbot_with_memory.py).
+
+A chat list - list, switch, start, and the current id - on one agent:
+
+```python
+import vaf
+from vaf import Agent
+
+agent = Agent(config={"provider": "deepseek"}, user_scope=scope)
+for row in vaf.list_sessions(scope, limit=20):     # newest first
+    print(row["id"], row["name"], row["message_count"], row["updated_at"])
+
+agent.load_session_context(chosen_id)   # same ownership check as Agent(session=...)
+agent.run("Where were we?")
+agent.save_session()                    # updates chosen_id
+
+agent.new_session()                     # a new stored, empty chat, owned by scope
+print(agent.session_id)                 # the chat the agent is on now
+```
+
+- `vaf.list_sessions(user_scope=None, *, limit=50)` lists one account's
+  conversations, newest first: no rooms, no messenger chats, no thinking runs and
+  no hidden ones, and no other account's chats. A chat without an owner is listed
+  for the machine owner only. `None` is the machine owner, never every account.
+  `limit` counts after the filter, and `limit <= 0` gives `[]`. Each row is a dict
+  with `id`, `name`, `created_at`, `updated_at`, `model`, `message_count`, `summary`
+  and `metadata`.
+- `Agent.load_session_context(session_id)` (the same name as on the engine) moves
+  the agent onto another stored chat: its history, its context state and its working
+  memory. It accepts exactly the chats `Agent(session=...)` accepts, under the same
+  owner rule as the listing; otherwise `ValueError`, and the agent stays where it
+  was. With `user_scope` the identity stays the one the agent was built with; without
+  it the agent takes the chat's stored owner, as `Agent(session=...)` does. Before the
+  first `run()` it only records the id. Not while a `run()` of the same agent is in
+  progress on another thread.
+- `Agent.new_session()` stores a new, empty chat owned by your `user_scope`, moves
+  the agent onto it and returns its id; it builds the engine like `save_session()`.
+  The chat the agent leaves stays as it was last saved, so save it first.
+- `Agent.session_id` is the chat the agent is on: the one given with `session=`,
+  switched to, started with `new_session()` or created by the first `save_session()`;
+  `None` for a fresh conversation that was never saved. The first `save_session()`
+  creates the chat without moving the engine onto it (that would rebind the working
+  memory mid-conversation): call `new_session()` first when you want both.
 
 ### Async applications
 
@@ -1949,8 +1995,10 @@ Hard limits you must respect (they are architecture, not fine print):
   during tool calls, singletons, the working-context fallback directory).
   Run one OS process per tenant. VAF's own server runs one engine per worker
   and moves it between conversations and accounts only through its internal
-  turn binding (`vaf.core.turn_binding`); an embedder builds one `Agent` per
-  conversation, which the facade fixes at construction.
+  turn binding (`vaf.core.turn_binding`); a facade `Agent` fixes its account at
+  construction and moves between that account's conversations with
+  `load_session_context` and `new_session()`, which apply the same ownership
+  rule as `Agent(session=...)` and `vaf.list_sessions`.
 - **Standing grants are per user, not per machine**: `set_tool_policy(...,
   "allow")` and a trusted directory are stored under the caller's
   `user_scope_id` (`trust/<scope>.json` under the platform config dir, see
@@ -3034,11 +3082,11 @@ exchange and the tool call; the room while the agent runs a room turn; what the 
 was built for (`"chat"`, `"thinking"`, `"automation"` or None); and `background`, True
 for a run nobody is watching (a scheduled automation, a thinking pass). Any of them is
 None where nothing declared it, and for an embedded agent most are: `session_id` is set
-only for an agent built with `session=` (a resumed conversation; `save_session()` does
-not set it), so route by `user_scope_id` or by the agent the listener is attached to.
-`turn_id` is None unless your host declares the turn with
-`vaf.core.subagent_ipc.set_current_turn_id`, which is internal and not on the facade (see
-"Observability" below). `llm_start` and `llm_end` carry the stamp read when the model
+only while the agent is on a stored chat (built with `session=`, switched with
+`load_session_context`, or started with `new_session()`; the first `save_session()`
+creates a chat without moving the agent onto it), so route by `user_scope_id` or by the
+agent the listener is attached to. `turn_id` is None unless your host declares the turn
+with `vaf.set_current_turn_id` (see "Concurrency contract" below). `llm_start` and `llm_end` carry the stamp read when the model
 call started, also when the call ends on a worker after its deadline while the agent
 already serves another turn.
 
@@ -3964,17 +4012,21 @@ fine). `run()` blocks; `await run_async()` wraps it in a thread executor (see
 
 One corollary when you use SESSION-scoped features (sub-agents, per-session
 working memory): the current session lives in a per-thread `ContextVar`, and a
-value set on one thread is invisible to threads you start yourself. The thread
-that drives an agent must declare its session
-(`vaf.core.subagent_ipc.set_current_session_id`) - once at thread start, again
-on a session switch; for a one-off session-scoped call from a borrowed thread
-use the `session_context(sid)` context manager, which restores the thread's
-context exactly as it was. Skipping this quietly routes session-scoped writes
-into the legacy global store - VAF's own terminal app shipped that bug.
+value set on one thread is invisible to threads you start yourself. The facade
+handles its own case: `Agent.run()` declares the agent's chat for the turn on
+whatever thread runs it (a chatless agent declares none), and puts the thread's
+context back afterwards. A loop of your own around `CoreAgent` declares through
+`CoreAgent.load_session_context`, which declares the chat on the calling thread
+(once at thread start, and every switch is a load). Anything else that touches
+session-scoped state from a thread you own declares it with
+`vaf.set_current_session_id`; for a one-off session-scoped call from a borrowed
+thread use the `vaf.session_context(sid)` context manager, which restores the
+thread's context exactly as it was. Skipping this quietly routes session-scoped
+writes into the legacy global store - VAF's own terminal app shipped that bug, and
+the facade's own `run()` had it from a worker thread.
 
 If your front end renders one bubble per exchange, declare the TURN as well
-(`vaf.core.subagent_ipc.set_current_turn_id`, read back with
-`get_current_turn_id`). It is the same per-thread mechanism one level finer,
+(`vaf.set_current_turn_id`, read back with `vaf.get_current_turn_id`). It is the same per-thread mechanism one level finer,
 and it is what lets an event describe WHICH exchange produced it: `vaf.announce_file`
 stamps it automatically, so a file written from inside a
 tool can be attached to the answer of that turn instead of to whichever answer
@@ -4122,7 +4174,7 @@ the details.
 
 Stable public surface (safe to build on):
 
-- `from vaf import Agent` - the façade: `Agent(config=..., system_prompt=..., user_scope=..., session=...)`, `.run(prompt, on_token=...)`, `.run_async(...)`, `.complete(prompt, ...)`, `.add_tool(tool)`, `.set_tool_authorizer(fn)`, `.set_confirmation_responder(fn)`, `.set_allowed_tools(names)`, `.on_event(cb)`, `.add_event_listener(fn)`, `.remove_event_listener(fn)`, `.on_compaction(cb)`, `.save_session()`, `.last_turn`, `.core`.
+- `from vaf import Agent` - the façade: `Agent(config=..., system_prompt=..., user_scope=..., session=...)`, `.run(prompt, on_token=...)`, `.run_async(...)`, `.complete(prompt, ...)`, `.add_tool(tool)`, `.set_tool_authorizer(fn)`, `.set_confirmation_responder(fn)`, `.set_allowed_tools(names)`, `.on_event(cb)`, `.add_event_listener(fn)`, `.remove_event_listener(fn)`, `.on_compaction(cb)`, `.save_session()`, `.load_session_context(session_id)`, `.new_session()`, `.session_id`, `.last_turn`, `.core`.
 - `vaf.markers` - the special-return-value constants.
 - `vaf.CoreAgent` - the engine, for advanced embedding.
 - `CoreAgent.chat_step(user_input, ..., memory_context=...)` - the documented turn
@@ -4593,16 +4645,22 @@ Stable public surface (safe to build on):
 Everything else under `vaf.core.*` is internal and may change between releases.
 Two that are easy to mistake for surface because this page names them:
 `vaf.core.cross_chat` (the cross-chat retrieval) and `vaf.core.session.SessionManager`
-(including `iter_owned_sessions` / `list_owned`, the strict per-scope session walk).
-Both are engine-internal by design: VAF exposes no session enumeration on the
-façade, and no embedder has asked for one. If you need it, say so - the export is
-one lazy branch away, and it is not being added on speculation.
+(including `iter_owned_sessions` / `list_owned`, the strict per-scope session walk,
+`list_ui`, the rooms-and-chats list VAF's own surfaces draw, and plain `list()`, which
+shows a chat without an owner to every account). Both are engine-internal by design.
+The session enumeration an application needs is `vaf.list_sessions` (see "Persistent
+conversations"): an account's conversations under the facade's owner rule; rooms come
+from `vaf.joined_rooms` / `vaf.invited_rooms` / `vaf.unread_counts`.
+`vaf.core.subagent_ipc.get_current_session_id` stays internal too: read
+`Agent.session_id`, or the `session_id` an event carries.
 `vaf.ToolCaller`, `vaf.ToolCallOutcome`, `vaf.advise_tools`, `vaf.ToolRequest`, `vaf.set_account_allowlist_resolver`,
 `vaf.AgentEvent`, `vaf.add_event_listener`, `vaf.remove_event_listener`, `vaf.announce_file`,
 `vaf.announce_document`, `vaf.announce_change`, `vaf.extract_pdf_markdown`, `vaf.read_workbook`, `vaf.workbook_text`, `vaf.WorkbookModel`, `vaf.open_workbook`,
 `vaf.OfficeFileUnreadable`, `vaf.WorkbookStream`, `vaf.ReaderUnavailable`, `vaf.install_thread_excepthook`, `vaf.is_error_reply`,
 `vaf.strip_think_blocks`, `vaf.terminal_text`, `vaf.own_links_as_labels`, `vaf.TurnStatus`, `vaf.TurnRound`,
-`vaf.stored_turn_copy`, `vaf.returned_turn_copy` and `vaf.model_text` are the deliberate exceptions: they live in `vaf.core` but are re-exported on the façade, and the
+`vaf.stored_turn_copy`, `vaf.returned_turn_copy`, `vaf.model_text`, `vaf.list_sessions`,
+`vaf.set_current_session_id`, `vaf.session_context`, `vaf.set_current_turn_id` and
+`vaf.get_current_turn_id` are the deliberate exceptions: they live in `vaf.core` but are re-exported on the façade, and the
 façade names are the ones to import.
 VAF's own product (the web server, its routes, the CLI, the terminal app, the tray and the
 examples) follows the same rule: it imports every public name from `vaf` and never through

@@ -3,10 +3,10 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """Contract: the session/turn context API (docs/EMBEDDING.md, concurrency corollary).
 
-EMBEDDING.md's concurrency section names `set_current_session_id`,
-`session_context(sid)`, `set_current_turn_id` and `get_current_turn_id` at the
-`vaf.core.subagent_ipc` path - that deep path IS the documented contract here,
-deliberately not the facade. The documented semantics pinned in this file:
+EMBEDDING.md's concurrency section names `vaf.set_current_session_id`,
+`vaf.session_context(sid)`, `vaf.set_current_turn_id` and `vaf.get_current_turn_id`,
+the facade names of the `vaf.core.subagent_ipc` functions, imported from the facade
+here as an embedder does. The documented semantics pinned in this file:
 
 - The setters declare per CONTEXT (thread), never per process, and they SET
   only - they never restore. Told `None` is a remembered declaration, distinct
@@ -30,19 +30,12 @@ The autouse conftest fixture clears ambient `VAF_SESSION_ID` / `VAF_TURN_ID`.
 import contextvars
 import threading
 
-import vaf  # noqa: F401 - facade first; the context API below is documented BESIDE it
+from vaf import get_current_turn_id, session_context, set_current_session_id, set_current_turn_id
 
-# Documented path: EMBEDDING.md's concurrency corollary names these functions at
-# vaf.core.subagent_ipc explicitly. get_current_session_id is the getter that
-# same section implies for set_current_session_id/session_context (same module,
-# and the symmetric twin of the explicitly named get_current_turn_id).
-from vaf.core.subagent_ipc import (
-    get_current_session_id,
-    get_current_turn_id,
-    session_context,
-    set_current_session_id,
-    set_current_turn_id,
-)
+# get_current_session_id stays internal (docs/EMBEDDING.md: an embedder reads
+# Agent.session_id or the event stamp); it is the getter these tests observe the
+# setters through, by its engine path.
+from vaf.core.subagent_ipc import get_current_session_id
 
 
 def run_isolated(fn):

@@ -105,7 +105,10 @@ def test_list_ui_hides_channel_and_thinking_sessions(tmp_path, monkeypatch):
         {"id": "thinking_9", "name": "T", "metadata": {}},
         {"id": "ab12cd34", "name": "T2", "metadata": {"source": "thinking"}},
     ]
-    monkeypatch.setattr(mgr, "list", lambda limit=50, user_scope_id=None: rows)
+    # `list()` applies its `where` before the limit (list_conversations hands it the owner
+    # rule); the rows have no owner, so they are the machine owner's, which None names.
+    monkeypatch.setattr(mgr, "list", lambda limit=50, user_scope_id=None, where=None: [
+        r for r in rows if where is None or where(r["id"], r["metadata"])][:limit])
     assert [s["id"] for s in mgr.list_ui()] == ["green123456"]
 
 
@@ -169,17 +172,21 @@ def _bridge(monkeypatch, *, session=None, mgr_extra=None):
     )
     for k, v in (mgr_extra or {}).items():
         setattr(mgr, k, v)
+    # The engine's load declares the session on the calling thread
+    # (CoreAgent.load_session_context); the stand-in does the same through the patched
+    # declaration, so a switch shows up in set_ids exactly when the bridge loads.
     agent = SimpleNamespace(get_token_usage=lambda: (1, 2),
                             set_event_sink=lambda s: None,
                             shutdown=lambda: None,
-                            load_session_context=lambda sid: None)
+                            load_session_context=lambda sid, **kw: ipc_mod.set_current_session_id(sid))
     b = AgentBridge(agent, session, mgr, _Events())
     return b, events, calls, set_ids
 
 
 def test_a_runtime_switch_finally_stamps_the_ipc_session(monkeypatch):
     """Boot stamped it, the switch never did - the tasks line and the queue
-    drain kept answering for the PREVIOUS session."""
+    drain kept answering for the PREVIOUS session. The switch's engine load declares
+    it on the lane thread now, so the bridge needs no declaration of its own."""
     b, events, calls, set_ids = _bridge(monkeypatch)
     other = SimpleNamespace(id="ab12cd34", name="x",
                             messages=[{"role": "user", "content": "y",
@@ -394,7 +401,7 @@ def test_the_lane_thread_knows_its_session(monkeypatch):
     agent = SimpleNamespace(get_token_usage=lambda: (1, 2),
                             set_event_sink=lambda s: None,
                             shutdown=lambda: None,
-                            load_session_context=lambda sid: None)
+                            load_session_context=lambda sid, **kw: None)
 
     class _Ev:
         def __getattr__(self, name):
@@ -463,7 +470,7 @@ def test_shutdown_does_not_tell_the_callers_thread(monkeypatch):
     agent = SimpleNamespace(get_token_usage=lambda: (1, 2),
                             set_event_sink=lambda s: None,
                             shutdown=lambda: None,
-                            load_session_context=lambda sid: None)
+                            load_session_context=lambda sid, **kw: None)
 
     class _Ev:
         def __getattr__(self, name):

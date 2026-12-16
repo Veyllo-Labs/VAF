@@ -16,7 +16,7 @@ from datetime import datetime
 from rich.panel import Panel
 from vaf import CoreAgent as Agent
 from vaf.core.completion import split_control_head
-from vaf import returned_turn_copy, stored_turn_copy
+from vaf import list_sessions, returned_turn_copy, stored_turn_copy
 from vaf.markers import ASYNC_ACK
 from vaf.core.channel_ingress_policy import CHANNEL_TASK_SOURCES, MAIL_CHANNEL
 from vaf.core.channels import channel_label
@@ -102,6 +102,14 @@ def _make_cli_agent(verbose: bool = False, host_audio: bool = True, *,
     chat, so nothing else could answer. The lanes that bind a chat put their questions on
     the store of open questions instead (the TUI's gate screen and the web UI answer there),
     and ``vaf prompt`` is non-interactive and refuses.
+
+    NAMED BOUNDARY: the classic lane's session loads (eight sites in this module) keep the
+    LOADED session's identity, without ``keep_identity``. The terminal app (agent_bridge)
+    keeps the owner over every load; this lane does not, as before. Its agent is
+    owner-bound (``_identity_is_owner_bound`` below), its role stays the one bound here, and
+    the chats it creates have no owner, so the scope a load assigns is None, which every
+    scoped store reads as the local admin. Keeping the owner here would change memory and
+    file-jail scoping on this lane for a session another account owns, unmeasured.
     """
     # host_audio: the interactive CLI is the only lane with a human at this
     # machine's speakers; run_prompt (-p) passes False (machine/script lane).
@@ -1197,7 +1205,8 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
     # SESSION-BASED SUB-AGENT CLEANUP
     # ═══════════════════════════════════════════════════════════════
     # Set current session ID for sub-agent tracking and clean up stale tasks
-    from vaf.core.subagent_ipc import set_current_session_id, cleanup_other_sessions
+    from vaf import set_current_session_id
+    from vaf.core.subagent_ipc import cleanup_other_sessions
 
     set_current_session_id(current_session.id)
     cleanup_other_sessions()  # Remove active tasks from previous sessions
@@ -1269,22 +1278,6 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
         # Connect agent's state registry to session manager for automatic state sync
         if hasattr(agent, 'state_registry'):
             session_mgr.state_registry = agent.state_registry
-        
-        # CRITICAL FIX: Sync Agent's internal session ID with the User's Session ID
-        # The Agent generates a random UUID in __init__, but we want it to use the persistent session ID
-        # so that WebSocket updates (which use agent._session_id) match what the Frontend expects.
-        try:
-            # 1. Provide a way to use the existing session ID if possible
-            if hasattr(agent, '_session_id') and agent._session_id != current_session.id:
-                # Unregister the temporary random session ID
-                agent._unregister_session()
-                # Update to the real session ID
-                agent._session_id = current_session.id 
-                # Register the real session ID
-                agent._register_session()
-        except Exception as e:
-            if verbose:
-                tui.error(f"Failed to sync session ID: {e}")
         
         # Initialize backend (local or API)
         if agent.provider == "local":
@@ -1643,7 +1636,6 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                                 if cmd_type == "NEW_SESSION":
                                     current_session = session_mgr.new()
                                     session_mgr.save(current_session) # Save immediately so ID is valid
-                                    set_current_session_id(current_session.id)
                                     # Loaded, never init_chat: the agent must claim the chat whose history it
                                     # holds. A load of the chat it already claims returns early, so a claim
                                     # left on the previous chat ran that chat's next turn (another tab) on
@@ -1656,7 +1648,6 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                                     sid = cmd_parts[2].strip()
                                     try:
                                         current_session = session_mgr.load(sid)
-                                        set_current_session_id(current_session.id)
                                         # The agent rebuilds the chat's history from the store, as the runner's
                                         # command does (headless_runner._handle_command).
                                         agent.load_session_context(current_session.id)
@@ -1723,13 +1714,6 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                             current_session = session_mgr.new()
                             current_session.id = task.session_id
                             session_mgr.save(current_session)
-
-                        # CRITICAL: Sync agent session ID with current session
-                        # This ensures WebSocket updates go to the correct session
-                        if hasattr(agent, '_session_id') and agent._session_id != current_session.id:
-                            agent._unregister_session()
-                            agent._session_id = current_session.id
-                            agent._register_session()
 
                         # Normal Chat Input
                         user_input = raw_input
@@ -1800,7 +1784,6 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                                         if cmd_type == "NEW_SESSION":
                                             current_session = session_mgr.new()
                                             session_mgr.save(current_session)
-                                            set_current_session_id(current_session.id)
                                             # Loaded, never init_chat, as in the poll above.
                                             agent.load_session_context(current_session.id)
                                             tui.event("WebUI", "Started new session", style="success")
@@ -1811,7 +1794,6 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                                             sid = cmd_parts[2].strip()
                                             try:
                                                 current_session = session_mgr.load(sid)
-                                                set_current_session_id(current_session.id)
                                                 agent.load_session_context(current_session.id)
                                                 tui.event("WebUI", f"Switched to session: {current_session.name}", style="success")
                                             except Exception as e:
@@ -1870,12 +1852,6 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                                     current_session = session_mgr.new()
                                     current_session.id = task.session_id
                                     session_mgr.save(current_session)
-
-                                # CRITICAL: Sync agent session ID with current session
-                                if hasattr(agent, '_session_id') and agent._session_id != current_session.id:
-                                    agent._unregister_session()
-                                    agent._session_id = current_session.id
-                                    agent._register_session()
 
                                 user_input = raw_input
                                 tui.console.print(f"\n[bold green]Web UI Input:[/bold green] {_terminal_echo(user_input)}")
@@ -2091,8 +2067,9 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                 continue
             
             if user_input.lower() in ("h", "history"):
-                # Show session history
-                sessions = session_mgr.list(limit=10)
+                # Show session history: the owner's conversations, the list a chat is
+                # picked from (no messenger or background chats, no other account's).
+                sessions = list_sessions(limit=10)
                 if sessions:
                     tui.table(
                         headers=["ID", "Name", "Messages", "Updated"],
@@ -2343,8 +2320,8 @@ Messages: {status['messages']}
                 elif cmd in ("session", "sessions"):
                     # Session management
                     if not args:
-                        # List all sessions
-                        sessions = session_mgr.list(limit=20)
+                        # The owner's conversations (vaf.list_sessions).
+                        sessions = list_sessions(limit=20)
                         if not sessions:
                             tui.info("No saved sessions found.")
                         else:
@@ -2369,8 +2346,8 @@ Messages: {status['messages']}
                             tui.console.print(table)
                             tui.info(f"\nUse: /session <id> to load a session")
                     elif args[0] == "list":
-                        # Explicit list command
-                        sessions = session_mgr.list(limit=50)
+                        # Explicit list command; `vaf session list` is the store listing.
+                        sessions = list_sessions(limit=50)
                         if not sessions:
                             tui.info("No saved sessions found.")
                         else:

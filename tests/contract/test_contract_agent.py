@@ -144,9 +144,10 @@ def test_complete_pins_its_keyword_only_knobs_and_defaults():
 
 def test_the_documented_methods_exist_and_core_is_a_property():
     for name in ("add_tool", "on_event", "on_compaction", "set_tool_authorizer", "set_allowed_tools",
-                 "save_session"):
+                 "save_session", "load_session_context", "new_session"):
         assert callable(getattr(vaf.Agent, name)), f"Agent lost {name}()"
     assert isinstance(vaf.Agent.core, property)
+    assert isinstance(vaf.Agent.session_id, property)
 
 
 @pytest.mark.parametrize("bad_scope", ["not-a-uuid", "", 123])

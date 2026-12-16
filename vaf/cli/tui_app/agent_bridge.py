@@ -33,7 +33,6 @@ import threading
 import time
 from typing import Optional
 
-from vaf.core.identity_binding import bind_identity, resolve_owner_identity
 
 
 class _StreamSurface:
@@ -149,28 +148,6 @@ def _write_crash_log():
     return append_crash_log("vaf run, app lane", traceback.format_exc())
 
 
-def _bind_owner(agent) -> None:
-    """Bind the machine owner onto the agent. Two callers: boot, and every session load.
-
-    `load_session_context` assigns the identity stored in the session's own
-    metadata, so both places that load a session have to put the owner back.
-    This lane is single-user by construction - there is no tenant to distinguish
-    and no token to consult, so the configured local admin IS the caller.
-
-    Fail-closed on an unconfigured scope: bind NOTHING rather than a guess, and
-    keep the username COUPLED to the scope. Three stores decide account
-    ownership on the name alone, so the owner's name over a foreign scope would
-    reach the owner's credentials.
-    """
-    try:
-        identity = resolve_owner_identity()
-        if identity.scope is None:
-            return
-        bind_identity(agent, identity)
-    except Exception:
-        pass
-
-
 class AgentBridge:
     """Owns the agent lane; translates engine callbacks into UI events."""
 
@@ -224,7 +201,7 @@ class AgentBridge:
         loop-cap gave up.
         """
         try:
-            from vaf.core.subagent_ipc import set_current_session_id
+            from vaf import set_current_session_id
             set_current_session_id(str(self.session.id))
         except Exception:
             pass
@@ -659,16 +636,12 @@ class AgentBridge:
             if self._discard_if_untouched(previous):
                 self.events.system_note(
                     "the empty session you left was discarded")
-        # Boot set this and the runtime switch never did: every
-        # session-scoped IPC read (the tasks line, the queue drain) kept
-        # answering for the PREVIOUS session after a switch.
-        try:
-            from vaf.core.subagent_ipc import set_current_session_id
-            set_current_session_id(str(session.id))
-        except Exception:
-            pass
-        self.agent.load_session_context(session.id)
-        self._rebind_local_admin()
+        # The load declares the session on this (the lane's) thread, so every
+        # session-scoped IPC read (the tasks line, the queue drain) answers for
+        # the new one. keep_identity: this lane is single-user by construction,
+        # the machine owner bound at boot (_make_cli_agent) is the caller, and
+        # the load would otherwise hand the agent the session file's owner.
+        self.agent.load_session_context(session.id, keep_identity=True)
         self._emit("session_switched", session.id,
                    len(getattr(session, "messages", []) or []))
         # The transcript must FOLLOW the swap: without this the old
@@ -834,10 +807,6 @@ class AgentBridge:
             return True
         except Exception:
             return False
-
-    def _rebind_local_admin(self) -> None:
-        """Put the machine owner back after a session load overwrote the identity."""
-        _bind_owner(self.agent)
 
     def apply_provider_change(self, provider: str = "", model: str = "",
                               *, new_key: str = "") -> None:
@@ -1295,8 +1264,8 @@ class AgentBridge:
         try:
             from datetime import datetime
 
-            from vaf.core.subagent_ipc import (get_current_session_id, get_ipc,
-                                               session_context)
+            from vaf import session_context
+            from vaf.core.subagent_ipc import get_ipc
             ipc = get_ipc()
             # SCOPED, not a permanent stamp: this runs on whatever thread
             # polls (the app's tasks thread live, the caller's thread in
@@ -1344,12 +1313,8 @@ class AgentBridge:
         sessions stay in their dashboards, exactly as the web sidebar shows
         it - the two lists rendering different sets was the divergence."""
         try:
-            from vaf.core.config import get_local_admin_scope_id
-            try:
-                scope = str(get_local_admin_scope_id())
-            except Exception:
-                scope = None
-            return self.session_mgr.list_ui(limit=20, user_scope_id=scope)
+            # No scope: list_ui reads None as the machine owner, this lane's caller.
+            return self.session_mgr.list_ui(limit=20)
         except Exception:
             return []
 
@@ -1465,7 +1430,7 @@ class AgentBridge:
             # the env fallback for everything after). The shutdown path counts
             # active sessions, so it must know which one it is - for exactly
             # this block, and not a moment longer.
-            from vaf.core.subagent_ipc import session_context
+            from vaf import session_context
             with session_context(str(self.session.id)):
                 _finalize_body()
 
@@ -1555,7 +1520,8 @@ def boot_bridge(events, theme_key: str, session_id: Optional[str], verbose: bool
     )
     from vaf.cli.tui import TUI
     from vaf.core.session import SessionManager
-    from vaf.core.subagent_ipc import cleanup_other_sessions, set_current_session_id
+    from vaf import set_current_session_id
+    from vaf.core.subagent_ipc import cleanup_other_sessions
 
     _quiet_cli_http_logs()
     boot_tui = TUI(theme_key)
@@ -1647,16 +1613,6 @@ def boot_bridge(events, theme_key: str, session_id: Optional[str], verbose: bool
     except Exception:
         pass
 
-    # WebSocket session-id sync, verbatim from _run_modern's boot (the block
-    # that swaps the agent's temporary random session id for the real one).
-    try:
-        if hasattr(agent, "_session_id") and agent._session_id != session.id:
-            agent._unregister_session()
-            agent._session_id = session.id
-            agent._register_session()
-    except Exception:
-        pass
-
     # Backend init in the classic order (_run_modern's provider branch:
     # local downloads + loads + init_chat; API loads + init_chat; warmup
     # only when no API backend answered).
@@ -1721,11 +1677,9 @@ def boot_bridge(events, theme_key: str, session_id: Optional[str], verbose: bool
 
     # The COMPLETE session swap - never the hand-rolled replay loops that the
     # classic lane still carries (those drop tool_calls, images and identity).
-    agent.load_session_context(session.id)
-
-    # Re-bind the machine owner AFTER the swap: load_session_context overwrites
-    # the identity from the session's own metadata.
-    _bind_owner(agent)
+    # keep_identity: the machine owner _make_cli_agent bound stays the caller;
+    # the load alone would name the session file's owner.
+    agent.load_session_context(session.id, keep_identity=True)
 
     bridge = AgentBridge(agent, session, session_mgr, events)
     agent.set_event_sink(bridge.on_sink_event)

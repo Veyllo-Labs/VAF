@@ -152,8 +152,10 @@ def test_emit_message_pins_anchor_and_falls_back(monkeypatch, tmp_path):
 
     class _FakeSM:
         # The fallback is the newest web chat the account OWNS (the real owner rule, which
-        # `newest_web_chat` hands to `list` as `where`, applied before the limit).
+        # `newest_web_chat` asks through `list_conversations`, handed to `list` as `where`
+        # and applied before the limit).
         newest_web_chat = SessionManager.newest_web_chat
+        list_conversations = SessionManager.list_conversations
         def list(self, limit=50, user_scope_id=None, where=None):
             rows = [{"id": "latest", "metadata": {"user_scope_id": "u"}}]
             return [r for r in rows if where is None or where(r["id"], r["metadata"])][:limit]

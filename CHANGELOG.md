@@ -59,8 +59,20 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   library, plus `vaf.wait_for_confirmation`, `vaf.add_confirmation_listener`,
   `vaf.answer_confirmation` and `vaf.pending_confirmation` for a UI that answers later. VAF's
   web UI and terminal app now use the same functions.
+- Applications built on VAF can show a list of chats and move one agent between them:
+  `vaf.list_sessions` lists an account's conversations, `Agent.load_session_context` switches
+  to one with the same ownership check as `Agent(session=...)`, `Agent.new_session` starts a
+  stored chat and `Agent.session_id` names the current one. The thread declarations
+  `vaf.set_current_session_id`, `vaf.session_context`, `vaf.set_current_turn_id` and
+  `vaf.get_current_turn_id` are public, and `Agent.run` declares its own chat on the thread it
+  runs on.
 
 ### Changed
+
+- Library: a chat saved without an owner belongs to the machine owner. With a `user_scope`
+  other than the machine owner's, `Agent(session=...)` now refuses such a chat instead of
+  resuming it and taking it over on the next save; VAF's web interface already refused that
+  account opening it.
 
 - A sub-agent's output and its step descriptions in the Sub-Agent window now hide a
   password you typed in that chat as `[redacted]`, as the chat itself does. The same holds
@@ -87,6 +99,14 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   nothing, and saving a user in the user manager failed with "changed outside VAF" whenever
   the account already had tools, workflows or hands-off set. Both save again, and the switch
   now says when a save fails.
+- A chat that had just been left for a new one no longer loses its history on its next
+  message in the web app.
+- Accounts that are not administrators see and can stop their own background workers in the
+  supervisor view again.
+- Chats without an owner no longer appear in the chat list of an account that is not the
+  machine owner, where they could not be opened.
+- `vaf run` and `vaf chat` list your own conversations, without messenger and background
+  chats. `vaf session list` still lists every stored session.
 - A password you typed in a chat no longer shows in that chat's workflow output, in the
   extracted text of its attached documents or in an edit the agent sends to the Document
   Editor; it shows as `[redacted]` there, and the edit tools tell the agent when an edit shows

@@ -949,7 +949,9 @@ def chat_command(
                         path = manager.save(current_session)
                         tui.success(f"Session saved: {path}")
                     elif args and args[0] == "list":
-                        sessions = manager.list(limit=10)
+                        # The owner's conversations; `vaf session list` is the store listing.
+                        from vaf import list_sessions
+                        sessions = list_sessions(limit=10)
                         if sessions:
                             tui.list_items(
                                 [f"{s['id']} - {s['name']} ({s['message_count']} msgs)" for s in sessions],

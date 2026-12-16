@@ -764,8 +764,11 @@ set on one thread is invisible to independently started threads - each begins
 with a fresh context. Two forms, chosen by ownership:
 
 - **A thread you OWN** (a worker lane, a poll loop you started) declares its
-  session once with `set_current_session_id(...)` at thread start and re-declares
-  on a session switch. "Told `None`" is a declaration too, and it is remembered:
+  session once with `set_current_session_id(...)` at thread start. A switch through
+  `CoreAgent.load_session_context` declares the new session on the calling thread
+  itself, so the lanes that switch that way carry no declaration of their own, and the
+  facade's `Agent.run()` declares its chat for the turn on whatever thread runs it.
+  "Told `None`" is a declaration too, and it is remembered:
   the env fallback (`VAF_SESSION_ID`, the child-process case) fires only for a
   thread that was NEVER told.
 - **A thread you only BORROW** for one session-scoped read or write uses
@@ -773,6 +776,10 @@ with a fresh context. Two forms, chosen by ownership:
   EXACTLY as it was, including the never-told state, which a save-and-restore
   from outside cannot do (told-`None` and never-told answer differently, and
   `get_current_session_id()` cannot tell a caller which of the two it saw).
+
+Both are on the facade, for embedders: `vaf.set_current_session_id` and
+`vaf.session_context` (with `vaf.set_current_turn_id` / `vaf.get_current_turn_id` for the
+turn), the same objects as in `vaf.core.subagent_ipc`.
 
 The live failure this contract comes from: the terminal app's worker lane was
 never told its session, tools on it read `None`, working-memory writes landed
@@ -839,9 +846,15 @@ execution instead of returning the async marker for a run that never started
 (that inline fallback runs unregistered, like the lane's normal inline path -
 an accepted residual).
 
-**Automatic Cleanup:** When a new session starts, `cleanup_other_sessions()` is called
-automatically. This moves any active tasks from previous sessions to the results queue
-with status `timeout` and an appropriate error message.
+**Startup cleanup:** `cleanup_other_sessions()` runs at exactly two places, the startups
+of the two single-user terminal lanes: the classic `vaf run` loop and the terminal app's
+boot (`boot_bridge`). It moves any active tasks of every other session to the results
+queue with status `timeout` and an appropriate error message, drops their results and
+pending tasks, and drops other sessions' paused workflows. It never runs on a session
+switch (the terminal app's `session <id>`, a web chat switch, `vaf.Agent.load_session_context`
+or `new_session`): the queue is shared under the VAF home, so on a switch in a process that
+shares it with VAF's server it would end other chats' and other accounts' running work.
+The web server and the queue runner never call it.
 
 ---
 

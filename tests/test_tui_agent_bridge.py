@@ -602,7 +602,7 @@ def test_loading_a_session_uses_the_complete_swap(quiet_run_module):
     events = Recorder()
     agent = FakeAgent()
     swapped = []
-    agent.load_session_context = lambda sid: swapped.append(sid)
+    agent.load_session_context = lambda sid, **kw: swapped.append(sid)
 
     target = FakeSession()
     target.id = "target-session"
@@ -727,7 +727,7 @@ def test_switching_away_from_an_empty_session_discards_it(quiet_run_module):
                           list=lambda **k: [])
 
     agent = FakeAgent()
-    agent.load_session_context = lambda sid: None
+    agent.load_session_context = lambda sid, **kw: None
     bridge = AgentBridge(agent, FakeSession(), mgr, events)
 
     bridge.load_session("target-session")
@@ -748,7 +748,7 @@ def test_switching_away_from_a_used_session_keeps_it(quiet_run_module):
     current = FakeSession()
     current.messages = [SimpleNamespace(role="user", content="real work")]
     agent = FakeAgent()
-    agent.load_session_context = lambda sid: None
+    agent.load_session_context = lambda sid, **kw: None
     bridge = AgentBridge(agent, current, mgr, events)
 
     bridge.load_session("target-session")

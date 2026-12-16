@@ -92,7 +92,8 @@ def run_subagent(
     from vaf.core.config import Config
     from vaf.cli.ui import UI
     from vaf.core.platform import Platform
-    from vaf.core.subagent_ipc import get_ipc, set_current_session_id
+    from vaf import set_current_session_id
+    from vaf.core.subagent_ipc import get_ipc
     from vaf.core.subagent_debug import get_subagent_logger_from_env, summarize_result
     import traceback
 

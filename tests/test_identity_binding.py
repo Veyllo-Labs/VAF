@@ -290,60 +290,74 @@ def test_identity_is_bound_through_the_primitive_everywhere_else() -> None:
 
 # ── where the re-assert sits, which is the whole reason it is not a finally ───
 
-def _reassert_call_lines(path: Path) -> list:
+def _load_function(path: Path, name: str) -> ast.FunctionDef:
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    return [n.lineno for n in ast.walk(tree)
-            if isinstance(n, ast.Call)
-            and isinstance(n.func, ast.Name)
-            and n.func.id == "reassert_identity"]
-
-
-def _finally_spans(path: Path) -> list:
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    spans = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.Try) and node.finalbody:
-            spans.append((node.finalbody[0].lineno, node.finalbody[-1].end_lineno))
-    return spans
+        if isinstance(node, ast.FunctionDef) and node.name == name:
+            return node
+    raise AssertionError(f"{path.name} lost {name}()")
 
 
-@pytest.mark.parametrize("module", [
-    # The runner's three lanes re-assert through their turn binding.
-    "vaf/core/turn_binding.py",
-    "vaf/core/thinking_mode.py",
-    "vaf/framework.py",
-])
-def test_the_reassert_never_runs_from_a_finally(module: str) -> None:
+def _spans(nodes) -> list:
+    return [(n[0].lineno, n[-1].end_lineno) for n in nodes if n]
+
+
+def test_the_reassert_runs_on_the_success_path_of_the_load_only() -> None:
     """A failed session load must leave the identity the failure left standing.
 
-    Source-level because the headless loop body is ~1700 lines with no seam a
-    test can drive. This is also the property that decided the module ships two
-    functions instead of a context manager: a `with` would have to run its exit
-    on the exception path, which is exactly wrong here.
+    The re-assert lives in the engine's load (`keep_identity`), once for every lane.
+    Source-level: it must sit outside every ``finally`` (which would also run on the
+    failure path and overwrite the caller identity the failure gave back) and outside
+    every ``except`` handler. This is also the property that decided identity_binding
+    ships two functions instead of a context manager: a ``with`` would have to run its
+    exit on the exception path, which is exactly wrong here.
     """
-    path = ROOT / module
-    calls = _reassert_call_lines(path)
-    assert calls, f"{module} lost its identity re-assert after a session load"
-    for span_start, span_end in _finally_spans(path):
-        inside = [ln for ln in calls if span_start <= ln <= span_end]
-        assert not inside, (
-            f"{module}:{inside} re-asserts identity from a finally; a failed session "
-            "load would then be overwritten instead of left standing"
-        )
+    fn = _load_function(ROOT / "vaf" / "core" / "agent.py", "load_session_context")
+    calls = [n.lineno for n in ast.walk(fn)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+             and n.func.id == "reassert_identity"]
+    assert calls, "load_session_context lost its keep_identity re-assert"
+    for node in ast.walk(fn):
+        if not isinstance(node, ast.Try):
+            continue
+        for start, end in _spans([node.finalbody] + [h.body for h in node.handlers]):
+            inside = [ln for ln in calls if start <= ln <= end]
+            assert not inside, (
+                f"agent.py:{inside} re-asserts identity from a finally or an except; a "
+                "failed session load would then be overwritten instead of left standing"
+            )
 
 
-def test_every_session_load_that_owns_its_identity_reasserts_after_it() -> None:
-    """The gap this round closed: the thinking lane loaded the user's chat
+def _load_calls(path: Path) -> list:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return [n for n in ast.walk(tree)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "load_session_context"]
+
+
+@pytest.mark.parametrize("module, always", [
+    # The runner's turn binding and the thinking lane: the caller is always authoritative.
+    ("vaf/core/turn_binding.py", True),
+    ("vaf/core/thinking_mode.py", True),
+    # The facade: authoritative when the embedder asserted a scope.
+    ("vaf/framework.py", False),
+    # The terminal app: the machine owner, single-user by construction.
+    ("vaf/cli/tui_app/agent_bridge.py", True),
+])
+def test_every_session_load_that_owns_its_identity_keeps_it(module: str, always: bool) -> None:
+    """The gap an earlier round closed: the thinking lane loaded the user's chat
     session and never put its own identity back, so a session with no stored
-    username nulled it and the local-admin fallbacks below read the OWNER's
-    workspace into a tenant's prompt."""
-    src = (ROOT / "vaf" / "core" / "thinking_mode.py").read_text(encoding="utf-8")
-    lines = src.splitlines()
-    loads = [i for i, line in enumerate(lines) if "load_session_context(" in line]
-    assert loads, "the thinking lane no longer loads a chat session"
-    for index in loads:
-        window = "\n".join(lines[index:index + 10])
-        assert "reassert_identity(" in window, (
-            f"thinking_mode.py:{index + 1} loads a session without re-asserting the "
-            "run's identity afterwards"
+    username nulled it and the local-admin fallbacks read the OWNER's workspace into
+    a tenant's prompt. Every load in these lanes says ``keep_identity`` now; the
+    lanes that always own their identity say ``True``."""
+    calls = _load_calls(ROOT / module)
+    assert calls, f"{module} no longer loads a session"
+    for call in calls:
+        kw = {k.arg: k.value for k in call.keywords}
+        assert "keep_identity" in kw, (
+            f"{module}:{call.lineno} loads a session without keep_identity; the load "
+            "hands the agent the session file's owner"
         )
+        if always:
+            assert isinstance(kw["keep_identity"], ast.Constant) and \
+                kw["keep_identity"].value is True, f"{module}:{call.lineno}"

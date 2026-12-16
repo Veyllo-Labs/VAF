@@ -44,19 +44,17 @@ def _caller(request: Request) -> Dict[str, Any]:
 
 
 def _owned_session_ids(user_scope_id: Optional[str]) -> Set[str]:
-    """Chat-session ids owned by this scope (STRICT: sessions without a recorded
-    scope are admin-only, matching the WS ownership policy - the list() helper's
-    legacy-inclusion convenience is deliberately filtered back out here)."""
+    """Session ids this scope owns, messenger chats and thinking runs included, since a
+    sub-agent runs from those turns too. STRICT (`SessionManager.list_owned`): a session without
+    a recorded scope is nobody's here, matching the WS ownership policy that keeps it
+    admin-only; the admin keeps the unfiltered view in the route itself."""
     if not user_scope_id:
         return set()
     try:
         from vaf.core.session import SessionManager
-        rows = SessionManager().list(limit=500, user_scope_id=str(user_scope_id))
-        return {
-            str(r.get("id"))
-            for r in rows
-            if r.get("id") and str(r.get("user_scope_id") or "") == str(user_scope_id)
-        }
+        rows = SessionManager().list_owned(limit=500, user_scope_id=str(user_scope_id),
+                                           include_thinking=True)
+        return {str(r["id"]) for r in rows if r.get("id")}
     except Exception:
         return set()  # fail CLOSED: no ownership info -> a non-admin sees nothing
 

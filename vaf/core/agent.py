@@ -6781,7 +6781,8 @@ class Agent:
         except Exception:
             pass
 
-    def load_session_context(self, session_id: str, *, force: bool = False):
+    def load_session_context(self, session_id: str, *, force: bool = False,
+                             keep_identity: bool = False):
         """
         Swap the agent's context to a specific session.
         Prevents cross-contamination between TUI and Web UI.
@@ -6791,6 +6792,21 @@ class Agent:
         agent - a rewind, or an edit made out of band - because the in-memory
         history is otherwise authoritative and the agent would keep answering
         from the version the store no longer holds.
+
+        `keep_identity=True` keeps the identity the caller bound before the load. The
+        load names the SESSION's owner and account name (it has to: a switch into a chat
+        without an owner must not keep the previous chat's), which is right for a lane that
+        acts as whoever owns the chat and a clobber for a lane whose caller is
+        authoritative: a queued task, an embedder's `user_scope`, the thinking run, the
+        single-user terminal app. Such a lane binds its identity, then loads with
+        `keep_identity=True`; on the success path the caller's scope and account name are
+        put back, forward only (`identity_binding.reassert_identity`: a field the caller
+        left None keeps the session's, and the role is untouched because a load never
+        writes it). The system prompt the load builds still names the session's owner,
+        as it did when every such lane re-asserted by hand after the load; the next turn
+        builds its prompt from the kept identity. A failed load gives the caller's
+        identity back either way (below), and the early return (already on the session,
+        not forced) changes nothing.
         """
         from vaf.core.subagent_ipc import set_current_session_id
         from vaf.core.session import take_transcript_changed
@@ -6848,6 +6864,13 @@ class Agent:
                 self.prompt_manager.mpm = None
             self._current_user_scope_id, self._current_username = caller_identity
             raise
+        if keep_identity:
+            # On the success path only, outside the handler above: a failed load has
+            # already given the caller's identity back, and a `finally` here would write
+            # over what the failure left standing (identity_binding.reassert_identity).
+            from vaf.core.identity_binding import Identity, reassert_identity
+            reassert_identity(self, Identity(scope=caller_identity[0],
+                                             username=caller_identity[1]))
 
     def _enter_session(self, session_id: str, *, same_chat: bool) -> None:
         """The body of `load_session_context` once the target session is declared:
@@ -6884,9 +6907,10 @@ class Agent:
             # NAMED BOUNDARY - deliberately NOT routed through vaf/core/identity_binding.py.
             # This is not a binder, it is the CLOBBERER the re-assert half of that module
             # exists for: it answers "who owns this session", which is a different question
-            # from "who is calling". Every lane whose caller identity is authoritative calls
-            # reassert_identity() right after this returns (the facade, the thinking lane,
-            # the headless runner's turn binding, the TUI's owner rebind).
+            # from "who is calling". Every lane whose caller identity is authoritative loads
+            # with `keep_identity=True`, which re-asserts the caller's identity once this
+            # returns (the facade, the thinking lane, the headless runner's turn binding,
+            # the terminal app).
             meta = getattr(session, "metadata", None) or {}
             self._current_user_scope_id = meta.get("user_scope_id")
             self._current_username = meta.get("username")

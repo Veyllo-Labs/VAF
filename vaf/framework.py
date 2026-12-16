@@ -32,9 +32,11 @@ Design notes
   persisted per account in trust/<scope>.json under the platform config dir,
   e.g. ~/.config/vaf/ on Linux, and read back and revoked with `vaf.list_standing_grants` /
   `vaf.revoke_standing_grants`) when you want dangerous tools to run unattended.
-- Stateful across calls: one façade `Agent` keeps one conversation. Repeated
-  `run()` calls continue the same history (multi-turn). Create a new `Agent`
-  for an independent conversation.
+- Stateful across calls: one façade `Agent` is on one conversation at a time.
+  Repeated `run()` calls continue the same history (multi-turn).
+  `new_session()` starts another stored conversation, `load_session_context(id)`
+  switches to one of the account's (`vaf.list_sessions` lists them), and
+  `session_id` names the current one.
 """
 
 from __future__ import annotations
@@ -49,7 +51,6 @@ from typing import Any, Callable, Optional
 from vaf.core.agent import Agent as CoreAgent
 from vaf.core.identity_binding import (
     bind_identity,
-    reassert_identity,
     resolve_scope_identity,
 )
 
@@ -128,21 +129,35 @@ class Agent:
         # save_session() to resume that conversation on first use. Validated
         # EAGERLY (existence + tenant ownership) so a stale id fails at
         # construction, where callers expect ValueError - not mid-run.
-        self._session_id: Optional[str] = str(session) if session else None
-        if self._session_id:
-            from vaf.core.session import SessionManager
-
-            try:
-                loaded = SessionManager().load(self._session_id, restore_state=False)
-            except FileNotFoundError:
-                raise ValueError(f"session '{self._session_id}' not found") from None
-            if self._user_scope is not None:
-                owner = (loaded.metadata or {}).get("user_scope_id")
-                if owner and str(owner) != str(self._user_scope):
-                    raise ValueError("session belongs to a different user_scope")
+        self._session_id: Optional[str] = (
+            self._checked_session(session) if session else None)
         # Embedding-safe default: never block on a human. `setdefault` lets an
         # explicit `VAF_NONINTERACTIVE=0` from the caller take precedence.
         os.environ.setdefault("VAF_NONINTERACTIVE", "1")
+
+    def _checked_session(self, session_id) -> str:
+        """The stored chat this agent may be on, as text, or ValueError.
+
+        The one check behind ``Agent(session=...)`` and ``load_session_context``: the
+        session must exist, and with ``user_scope`` set it must be that account's under
+        the owner rule of ``vaf.list_sessions`` (``is_session_owner``: a chat without an
+        owner is the machine owner's). So the ids a listing hands out are exactly the ids
+        this accepts, and an ownerless chat is not one any account could take over with
+        its first ``save_session()``.
+        """
+        from vaf.core.session import SessionManager, is_session_owner
+
+        sid = str(session_id or "").strip()
+        if not sid:
+            raise ValueError("session '' not found")
+        try:
+            loaded = SessionManager().load(sid, restore_state=False, repoint=False)
+        except FileNotFoundError:
+            raise ValueError(f"session '{sid}' not found") from None
+        if self._user_scope is not None and not is_session_owner(
+                loaded.metadata, str(self._user_scope)):
+            raise ValueError("session belongs to a different user_scope")
+        return sid
 
     def _bind_identity(self, agent: "CoreAgent") -> None:
         """Bind the embedder's asserted identity onto the engine, resolved once.
@@ -232,22 +247,14 @@ class Agent:
                 self._bind_identity(agent)
             if self._session_id:
                 # Resume the persisted conversation (existence and tenant
-                # ownership were validated eagerly in __init__).
-                # load_session_context runs init_chat itself, replays the
-                # messages (tool-call linkage preserved) and rebinds identity
-                # from session metadata - so re-assert ours afterwards.
-                try:
-                    agent.load_session_context(self._session_id)
-                except FileNotFoundError:
-                    # Deleted between construction and first use.
-                    raise ValueError(
-                        f"session '{self._session_id}' not found"
-                    ) from None
-                if self._user_scope is not None:
-                    # Forward-only: the session may legitimately carry a name we
-                    # do not, and blanking it would hand the turn to the
-                    # local-admin fallback.
-                    reassert_identity(agent, self._identity)
+                # ownership were checked when the id was given).
+                # load_session_context runs init_chat itself and replays the
+                # messages (tool-call linkage preserved); keep_identity keeps
+                # the bound scope over the session's stored owner, forward only,
+                # so a name the session carries and we do not stays standing.
+                # A session deleted since then loads as a new, empty chat.
+                agent.load_session_context(
+                    self._session_id, keep_identity=self._user_scope is not None)
             else:
                 agent.init_chat()
             if self._event_cb is not None:
@@ -380,15 +387,85 @@ class Agent:
         if self._agent is not None:
             self._agent.set_compaction_hook(callback)
 
+    @property
+    def session_id(self) -> Optional[str]:
+        """The stored chat this agent is on: the one given with ``session=``, switched to
+        with ``load_session_context``, started with ``new_session()`` or created by the
+        first ``save_session()``. None for a fresh conversation that was never saved.
+        Reading it builds no engine."""
+        return self._session_id
+
+    def _new_stored_session(self, core: "CoreAgent", mgr):
+        """A new session record in the store's shape, owned by this agent's scope (None:
+        no owner, which is the machine owner's). The one create path of ``save_session()``
+        and ``new_session()``; the caller saves it."""
+        return mgr.new(
+            model=str(core.config.get("model", "")),
+            user_scope_id=str(self._user_scope) if self._user_scope else None,
+        )
+
+    def load_session_context(self, session_id: str) -> None:
+        """Move this agent onto another stored chat: its history, its context state and
+        its working memory. The same name as on the engine.
+
+        The chat must be one ``Agent(session=...)`` would accept: it exists, and with
+        ``user_scope`` set it belongs to that account (a chat without an owner is the
+        machine owner's, the rule ``vaf.list_sessions`` lists by). Otherwise ValueError,
+        and the agent stays where it was. With ``user_scope`` the identity stays the one
+        the agent was built with; without it the agent takes the chat's stored owner, as
+        ``Agent(session=...)`` does, so a previous chat's owner never carries over to a
+        chat without one. The engine declares the chat on the calling thread; ``run()``
+        declares it again on the thread it runs on. Before the first ``run()`` (no engine
+        yet) this only records the id, and the build loads it. Not while a ``run()`` of
+        this agent is in progress on another thread: one agent is one conversation at a
+        time (the concurrency contract, docs/EMBEDDING.md).
+        """
+        sid = self._checked_session(session_id)
+        if self._agent is not None:
+            self._load_into_engine(self._agent, sid)
+        self._session_id = sid
+
+    def _load_into_engine(self, core: "CoreAgent", sid: str) -> None:
+        """The engine load of a switch. A load that raises leaves the engine on no chat
+        with an empty history (it fails closed), so this agent then names no chat either:
+        still naming the chat it left, the next ``save_session()`` would write that empty
+        history over it."""
+        try:
+            core.load_session_context(sid, keep_identity=self._user_scope is not None)
+        except BaseException:
+            self._session_id = None
+            raise
+
+    def new_session(self) -> str:
+        """Start a new, empty stored chat owned by this agent's ``user_scope``, move the
+        agent onto it, and return its id. ``save_session()`` then updates that chat, and
+        ``vaf.list_sessions`` lists it first. The conversation the agent leaves stays in
+        the store as it was last saved; save it first to keep its latest turns.
+
+        Cost note: builds the engine (``.core``) like ``save_session()`` does.
+        """
+        from vaf.core.session import SessionManager
+
+        core = self.core
+        mgr = SessionManager()
+        session = self._new_stored_session(core, mgr)
+        mgr.save(session, sync_state=False)
+        self._load_into_engine(core, session.id)
+        self._session_id = session.id
+        return session.id
+
     def save_session(self) -> str:
         """Persist the current conversation; returns the session id.
 
         The first call creates the session (or updates the one passed via
-        ``session=``); later calls update it in place, so calling after every
-        turn is safe. Resume later with ``Agent(config=..., session=<id>)``.
-        Sessions live in the standard store (``~/.vaf/sessions/``); a bound
-        ``user_scope`` is stamped as the session owner (on create, and when
-        saving a legacy owner-less session).
+        ``session=``, switched to or started with ``new_session()``); later calls
+        update it in place, so calling after every turn is safe. Resume later with
+        ``Agent(config=..., session=<id>)``. Sessions live in the standard store
+        (``~/.vaf/sessions/``); a bound ``user_scope`` is stamped as the session
+        owner (on create, and when saving a legacy owner-less session, which only
+        the machine owner's scope can open). The first call creates the session
+        without moving the engine onto it: doing so would rebind the working memory
+        mid-conversation. Call ``new_session()`` first to have both.
         """
         from vaf.core.session import SessionManager
 
@@ -401,10 +478,7 @@ class Agent:
             except FileNotFoundError:
                 session = None
         if session is None:
-            session = mgr.new(
-                model=str(core.config.get("model", "")),
-                user_scope_id=str(self._user_scope) if self._user_scope else None,
-            )
+            session = self._new_stored_session(core, mgr)
         # Claim ownership of a legacy owner-less session so it stops being
         # listed to every tenant (create path stamps it via mgr.new above).
         if self._user_scope is not None and not (session.metadata or {}).get(
@@ -486,7 +560,16 @@ class Agent:
         # first call (username is cached).
         if self._user_scope is not None:
             self._bind_identity(core)
-        result = core.chat_step(prompt, stream_callback=_sink)
+        # Declare the chat on THIS thread for the turn: the chat lives in a per-thread
+        # context variable, and the thread that built or switched the agent is not always
+        # the one that runs it (run_async, a host's worker pool). Undeclared, the turn's
+        # session-scoped writes (working memory, sub-agent tasks) would go to the legacy
+        # global store. None is declared too, so a thread another agent ran on does not
+        # lend a chatless agent its chat. Scoped, not a permanent stamp: the thread is the
+        # host's, and session_context puts its context back exactly as it was afterwards.
+        from vaf.core.subagent_ipc import session_context
+        with session_context(getattr(core, "current_session_id", None)):
+            result = core.chat_step(prompt, stream_callback=_sink)
         result = result.strip() if isinstance(result, str) else ""
         # A bare ellipsis (or empty) is the core's status for a loop that ended
         # with no answer: whatever streamed is then the best text there is.

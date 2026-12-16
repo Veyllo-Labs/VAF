@@ -91,7 +91,7 @@ def _bridge(loaded_session):
     agent = SimpleNamespace(get_token_usage=lambda: (1, 2),
                             set_event_sink=lambda s: None,
                             shutdown=lambda: None,
-                            load_session_context=lambda sid: None)
+                            load_session_context=lambda sid, **kw: None)
     b = AgentBridge(agent, loaded_session,
                     SimpleNamespace(load=lambda sid: loaded_session),
                     _Events())

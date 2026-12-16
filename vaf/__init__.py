@@ -27,8 +27,10 @@ if TYPE_CHECKING:
     from .core.rate_window import RateWindow
     from .core.office_package import OfficeFileUnreadable, open_workbook
     from .core.pdf_extract import extract_pdf_markdown
-    from .core.session import (TurnRound, TurnStatus, model_text, returned_turn_copy,
-                               stored_turn_copy)
+    from .core.session import (TurnRound, TurnStatus, list_sessions, model_text,
+                               returned_turn_copy, stored_turn_copy)
+    from .core.subagent_ipc import (get_current_turn_id, session_context,
+                                    set_current_session_id, set_current_turn_id)
     from .core.revocation import (add_revocation_listener, remove_revocation_listener,
                                   restore_account, revoke_account, stop_account_work,
                                   stop_session)
@@ -86,12 +88,12 @@ __all__ = ["__version__", "Agent", "AgentEvent", "AuditFinding", "AuditReport", 
            "build_capability_addendum",
            "code_audit", "contained_path", "derive_peer_id", "describe_error",
            "describe_room_entry", "edit_workbook", "egress_session", "extract_pdf_markdown",
-           "fold_room_owners", "fold_room_tasks", "fold_room_votes", "get_environment_manager",
-           "inspect_upload",
+           "fold_room_owners", "fold_room_tasks", "fold_room_votes", "get_current_turn_id",
+           "get_environment_manager", "inspect_upload",
            "install_thread_excepthook", "invited_rooms", "is_error_reply", "is_host_config",
            "is_overlong_path", "is_remote_path", "is_vaf_state",
            "jail_allows", "joined_rooms",
-           "list_standing_grants", "mark_trusted_dir", "markers", "model_text",
+           "list_sessions", "list_standing_grants", "mark_trusted_dir", "markers", "model_text",
            "open_for_write", "open_workbook", "own_links_as_labels",
            "participant_key", "pending_confirmation", "project_dir_refusal", "queue_metrics",
            "read_workbook", "recalculate_workbook", "record_threat",
@@ -100,9 +102,10 @@ __all__ = ["__version__", "Agent", "AgentEvent", "AuditFinding", "AuditReport", 
            "resource_queue", "restore_account", "returned_turn_copy", "revoke_account",
            "revoke_standing_grants",
            "room_invitation",
-           "run_project_git", "safe_entry_name", "set_account_allowlist_resolver",
-           "set_account_directory_resolver",
-           "set_confirmation_bypass_resolver", "set_tool_policy", "stop_account_work",
+           "run_project_git", "safe_entry_name", "session_context",
+           "set_account_allowlist_resolver", "set_account_directory_resolver",
+           "set_confirmation_bypass_resolver", "set_current_session_id", "set_current_turn_id",
+           "set_tool_policy", "stop_account_work",
            "stop_session", "stored_turn_copy", "strip_think_blocks", "terminal_text",
            "unread_counts", "user_jail", "wait_for_confirmation", "workbook_text"]
 
@@ -299,6 +302,31 @@ def __getattr__(name):
         return {"TurnRound": TurnRound, "TurnStatus": TurnStatus, "model_text": model_text,
                 "returned_turn_copy": returned_turn_copy,
                 "stored_turn_copy": stored_turn_copy}[name]
+    if name == "list_sessions":
+        # One account's conversations, newest first: the list an application draws to pick
+        # a chat from, under the same owner rule `Agent(session=...)` and
+        # `Agent.load_session_context` check (a chat without an owner is the machine
+        # owner's). Exported because every surface of VAF's own that draws such a list - the
+        # web sidebar, the terminal app's panel, `vaf run`'s and `vaf chat`'s session lists -
+        # needs it, and a stranger had only the internal SessionManager, whose plain
+        # `list()` shows ownerless chats to every account. See docs/EMBEDDING.md.
+        from .core.session import list_sessions
+        return list_sessions
+    if name in ("set_current_session_id", "session_context", "set_current_turn_id",
+                "get_current_turn_id"):
+        # The per-thread declarations of which chat and which exchange this thread serves.
+        # A value declared on one thread is invisible to threads started elsewhere, and a
+        # host that drives agents from threads of its own (a worker pool, a borrowed thread
+        # for one session-scoped read) must declare them, or session-scoped writes go to the
+        # legacy global store and events carry no turn. Exported because docs/EMBEDDING.md
+        # obliges a stranger to call them and VAF's own CLI, terminal app and web interface
+        # import them at nine sites. The same objects as in vaf.core.subagent_ipc, no wrapper.
+        from .core.subagent_ipc import (get_current_turn_id, session_context,
+                                        set_current_session_id, set_current_turn_id)
+        return {"set_current_session_id": set_current_session_id,
+                "session_context": session_context,
+                "set_current_turn_id": set_current_turn_id,
+                "get_current_turn_id": get_current_turn_id}[name]
     if name == "ToolRequest":
         # What an authorizer is handed: the caller's identity, which is trustworthy, and the
         # model's arguments, which are not. Exported so an application can type-annotate its

@@ -74,7 +74,7 @@ def _current_turn_id() -> Optional[str]:
     happens to be newest when the event arrives.
     """
     try:
-        from vaf.core.subagent_ipc import get_current_turn_id
+        from vaf import get_current_turn_id
         return get_current_turn_id()
     except Exception:
         return None

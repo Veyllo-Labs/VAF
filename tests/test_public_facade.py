@@ -68,11 +68,11 @@ def test_facade_exports_exactly_the_documented_surface():
         "derive_peer_id", "describe_error", "describe_room_entry", "edit_workbook",
         "egress_session",
         "extract_pdf_markdown",
-        "fold_room_owners", "fold_room_tasks", "fold_room_votes", "get_environment_manager",
-        "inspect_upload",
+        "fold_room_owners", "fold_room_tasks", "fold_room_votes", "get_current_turn_id",
+        "get_environment_manager", "inspect_upload",
         "install_thread_excepthook", "invited_rooms", "is_error_reply", "is_host_config",
         "is_overlong_path", "is_remote_path", "is_vaf_state", "jail_allows", "joined_rooms",
-        "list_standing_grants", "mark_trusted_dir",
+        "list_sessions", "list_standing_grants", "mark_trusted_dir",
         "markers", "model_text", "open_for_write", "open_workbook", "own_links_as_labels",
         "participant_key", "pending_confirmation",
         "project_dir_refusal",
@@ -81,8 +81,9 @@ def test_facade_exports_exactly_the_documented_surface():
         "resource_queue",
         "restore_account", "returned_turn_copy", "revoke_account", "revoke_standing_grants",
         "room_invitation",
-        "run_project_git", "safe_entry_name", "set_account_allowlist_resolver",
-        "set_account_directory_resolver", "set_confirmation_bypass_resolver",
+        "run_project_git", "safe_entry_name", "session_context",
+        "set_account_allowlist_resolver", "set_account_directory_resolver",
+        "set_confirmation_bypass_resolver", "set_current_session_id", "set_current_turn_id",
         "set_tool_policy", "stop_account_work", "stop_session", "stored_turn_copy",
         "strip_think_blocks",
         "terminal_text", "unread_counts", "user_jail", "wait_for_confirmation",
@@ -880,7 +881,7 @@ def test_session_resume_loads_and_checks_ownership(monkeypatch, tmp_path):
             super().__init__(**kwargs)
             self.api_backend = object()
 
-        def load_session_context(self, session_id):
+        def load_session_context(self, session_id, **kwargs):
             loads.append(session_id)
 
     monkeypatch.setattr(fw, "CoreAgent", _LoadStub)

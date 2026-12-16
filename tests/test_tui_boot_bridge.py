@@ -44,8 +44,9 @@ class BootAgent:
     def init_chat(self):
         self.calls.append("init_chat")
 
-    def load_session_context(self, session_id):
+    def load_session_context(self, session_id, **kwargs):
         self.calls.append(("load_ctx", session_id))
+        self.load_kwargs = kwargs
 
     def set_event_sink(self, sink):
         self.sink = sink
@@ -101,7 +102,14 @@ def boot_env(monkeypatch):
 
     StubMgr.instances = []
     monkeypatch.setattr(session_mod, "SessionManager", StubMgr)
-    monkeypatch.setattr(run_mod, "_make_cli_agent", lambda verbose=False: agent)
+    def _make_cli_agent(verbose=False):
+        # The real lane binds the machine owner here, before any load; the boot keeps it
+        # over the session's stored owner with keep_identity.
+        from vaf.core.identity_binding import bind_identity, resolve_owner_identity
+        bind_identity(agent, resolve_owner_identity())
+        return agent
+
+    monkeypatch.setattr(run_mod, "_make_cli_agent", _make_cli_agent)
     monkeypatch.setattr(run_mod, "_quiet_cli_http_logs", lambda: None)
     monkeypatch.setattr(run_mod, "_warmup_model",
                         lambda tui: ipc_calls.append("warmup"))
@@ -173,10 +181,11 @@ def test_boot_wires_every_seam_in_the_classic_order(boot_env):
     assert boot_env.web.registered == [agent]
     assert mgr.state_registry == "REGISTRY-SENTINEL"
 
-    # WebSocket session-id swap ran (temporary id differed).
-    assert agent.calls.count("unregister") == 1
-    assert agent.calls.count("register") == 1
-    assert agent._session_id == "new-sess-1"
+    # No session-tracking swap: `_register_session` draws a fresh id and never took the
+    # chat's (test_facade_sessions.test_the_old_sync_block_never_set_the_chat), so the
+    # block that called it was dead and is gone.
+    assert "unregister" not in agent.calls and "register" not in agent.calls
+    assert agent._session_id == "tmp-random-id"
 
     # Backend init for an API provider: load + init, NO local-only steps
     # (BootAgent defines neither ensure_model_exists nor get_token_usage -
@@ -184,9 +193,10 @@ def test_boot_wires_every_seam_in_the_classic_order(boot_env):
     assert "load_model" in agent.calls and "init_chat" in agent.calls
     assert "warmup" not in boot_env.ipc
 
-    # The COMPLETE session swap, then the owner re-bind AFTER it.
+    # The COMPLETE session swap, keeping the owner bound before it.
     assert ("load_ctx", "new-sess-1") in agent.calls
     assert agent.calls.index(("load_ctx", "new-sess-1")) > agent.calls.index("init_chat")
+    assert agent.load_kwargs == {"keep_identity": True}
     # VERBATIM, not uuid.UUID(...). is_admin_identity compares this value against
     # the same config entry as plain text, so parsing it on this side only would
     # demote the machine owner wherever the entry is stored in another spelling.

@@ -36,7 +36,7 @@ class ScriptedModel:
     def init_chat(self):
         pass
 
-    def load_session_context(self, sid):
+    def load_session_context(self, sid, **kwargs):
         pass
 
     def shutdown(self):

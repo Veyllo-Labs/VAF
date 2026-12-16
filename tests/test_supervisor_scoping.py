@@ -89,3 +89,38 @@ def test_non_admin_can_cancel_own_unit(fake_ipc, monkeypatch):
     req = _req({"role": "user", "user_scope_id": "scope1", "username": "alice"})
     out = srv.supervisor_cancel(srv.CancelBody(task_id="t1"), req)
     assert out["ok"] is True and fake_ipc.failed == ["t1"]
+
+
+def test_supervisor_owned_ids_read_the_real_store(monkeypatch, tmp_path):
+    """The ownership filter itself, on a real store and without the mock above: it read the
+    owner from the row's top level, where `list()` rows carry none (it sits under
+    `metadata`), so a non-admin owned nothing and never saw or stopped a unit of their own.
+
+    MUTATION: restore the top-level `user_scope_id` read -> the empty set, red."""
+    import vaf.core.session as session_module
+    from vaf.core.session import Session, SessionManager
+
+    alice, bob = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d", "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    monkeypatch.setattr(session_module, "default_sessions_dir", lambda: sessions)
+    monkeypatch.setattr(session_module, "_manager", None)
+
+    def seed(sid, scope=None, source=None):
+        session = Session(id=sid, name=sid)
+        if scope:
+            session.metadata["user_scope_id"] = scope
+        if source:
+            session.metadata["source"] = source
+        session.add_message(role="user", content="hi")
+        SessionManager().save(session, sync_state=False)
+
+    seed("green123456", alice)                       # her web chat
+    seed("telegram_42", alice)                       # her messenger chat: sub-agents run there too
+    seed("thinking_ab12cd34_1", alice, "thinking")   # her thinking run
+    seed("red654321", bob)
+    seed("legacy-ab12cd34")                               # no owner: nobody's under the strict rule
+
+    assert srv._owned_session_ids(alice) == {"green123456", "telegram_42", "thinking_ab12cd34_1"}
+    assert srv._owned_session_ids(bob) == {"red654321"}
+    assert srv._owned_session_ids("") == set()

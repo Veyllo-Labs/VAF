@@ -886,14 +886,29 @@ def is_owned_web_chat(session_id: Optional[str], metadata: Optional[Dict[str, An
     channel, and it is not hidden from the list. Of this account: the owner rule every
     ownership reader of the harness applies (the web interface's `_session_owner_scope`), a
     chat without an owner is the local admin's and an account of None is the local admin, so
-    the admin's legacy chats are the admin's and nobody else's."""
-    from vaf.core.config import get_local_admin_scope_id
+    the admin's legacy chats are the admin's and nobody else's (`is_session_owner`)."""
     sid = str(session_id or "").strip()
     if not sid or sid.startswith(("thinking_",) + CHAT_SESSION_PREFIXES):
         return False
     meta = metadata if isinstance(metadata, dict) else {}
     if meta.get("source") in ("thinking",) + CHAT_CHANNELS or meta.get("hidden_from_list"):
         return False
+    return is_session_owner(meta, user_scope_id)
+
+
+def is_session_owner(metadata: Optional[Dict[str, Any]], user_scope_id: Optional[str]) -> bool:
+    """Does this stored session belong to this account? The owner half of `is_owned_web_chat`,
+    and the rule the facade checks before it resumes or switches to a chat
+    (`vaf.Agent(session=...)`, `Agent.load_session_context`).
+
+    An account of None or blank is the local admin; a session whose owner is missing or blank
+    is the local admin's, because a chat from before accounts existed can only be the machine
+    owner's. So a legacy chat is the admin's and nobody else's, and a listing that hands out
+    ids cannot hand another account a chat it could then claim. Scopes are compared as text,
+    never parsed (`SessionManager.iter_owned_sessions`). False when no account can be named
+    at all (no scope given and none configured)."""
+    from vaf.core.config import get_local_admin_scope_id
+    meta = metadata if isinstance(metadata, dict) else {}
     admin = str(get_local_admin_scope_id() or "").strip()
     account = str(user_scope_id or "").strip() or admin
     owner = str(meta.get("user_scope_id") or "").strip() or admin
@@ -1204,6 +1219,31 @@ class SessionManager:
         
         return sessions
 
+    def list_conversations(self, user_scope_id: Optional[str] = None,
+                           limit: int = 50) -> List[Dict]:
+        """The account's conversations, newest first: `list()`'s rows of the web chats this
+        account owns (`is_owned_web_chat`). The one listing behind every surface that shows
+        "my chats": the web sidebar and the terminal panel (`list_ui`), `vaf run`'s and
+        `vaf chat`'s session lists and the facade (`vaf.list_sessions`).
+
+        No messenger chat (its dashboard owns it), no thinking run, nothing hidden, and no
+        other account's chat. A chat without an owner is the machine owner's
+        (`is_session_owner`), so another account neither sees it nor could open it. None is
+        the machine owner, never every account. The rule is asked inside `list()`, before a
+        row counts toward `limit`, so newer rows of another kind cannot push the account's
+        own chats off the list. `[]` for `limit <= 0` or when no account can be named.
+        """
+        from vaf.core.config import get_local_admin_scope_id
+        account = (str(user_scope_id or "").strip()
+                   or str(get_local_admin_scope_id() or "").strip())
+        if not account or limit <= 0:
+            return []
+        # No `user_scope_id` for `list()`: its own scope filter reads an owner of spaces as
+        # another account, where the owner rule reads it as a missing owner. The owner rule
+        # is the one filter here.
+        return self.list(limit=limit,
+                         where=lambda sid, meta: is_owned_web_chat(sid, meta, account))
+
     def newest_web_chat(self, user_scope_id: Optional[str]) -> Optional[str]:
         """The id of the newest web chat the account owns (`is_owned_web_chat`), or None.
 
@@ -1211,13 +1251,9 @@ class SessionManager:
         automation's result, a thinking question, a handoff. So the message never lands in
         another account's chat. `list()` alone would not do: it shows the admin's ownerless
         legacy chats to every account, and its listing for None is every account's chats.
-        The owner rule is asked inside `list()`, before a row counts, so any number of newer
+        `list_conversations` asks the owner rule before a row counts, so any number of newer
         thinking, messenger or foreign rows cannot hide the account's own chat."""
-        from vaf.core.config import get_local_admin_scope_id
-        account = (str(user_scope_id or "").strip()
-                   or str(get_local_admin_scope_id() or "").strip())
-        rows = self.list(limit=1, user_scope_id=account or None,
-                         where=lambda sid, meta: is_owned_web_chat(sid, meta, account))
+        rows = self.list_conversations(user_scope_id, limit=1)
         return rows[0].get("id") if rows else None
 
     def owns_web_chat(self, session_id: Optional[str], user_scope_id: Optional[str]) -> bool:
@@ -1688,22 +1724,17 @@ class SessionManager:
     def list_ui(self, limit: int = 50, user_scope_id: str = None) -> List[Dict]:
         """The session list a CHAT SURFACE shows - one rule for every surface.
 
-        `list()` minus channel chats (their dashboards own them) and
-        thinking sessions (internal runs). The web sidebar and the terminal
-        app's panel both consume THIS, so what a session list shows cannot
-        diverge between surfaces again. The channel prefixes come from the
-        dispatch module's registry, not a local copy.
+        The account's rooms, then its conversations (`list_conversations`: no channel
+        chats, whose dashboards own them, no thinking runs, no other account's chats, and a
+        chat without an owner only for the machine owner, the same rule the open gate
+        applies). The web sidebar and the terminal app's panel both consume THIS, so what a
+        session list shows cannot diverge between surfaces again. None is the machine
+        owner, never every account.
         """
-        from vaf.core.tool_dispatch import CHANNEL_SESSION_PREFIXES
-        out = []
-        for s in self.list(limit=limit, user_scope_id=user_scope_id):
-            sid = str(s.get("id") or "")
-            if sid.startswith(CHANNEL_SESSION_PREFIXES):
-                continue
-            meta = s.get("metadata") or {}
-            if meta.get("source") == "thinking" or sid.startswith("thinking_"):
-                continue
-            out.append(s)
+        from vaf.core.config import get_local_admin_scope_id
+        account = (str(user_scope_id or "").strip()
+                   or str(get_local_admin_scope_id() or "").strip())
+        out = self.list_conversations(account, limit)
         # Agent rooms come FIRST, and the rule lives here rather than in each surface,
         # because this function's whole reason for existing is that a session list must
         # not diverge between the sidebar and the terminal panel again.
@@ -1723,7 +1754,7 @@ class SessionManager:
         # NAMED BOUNDARY: two hard-wired row sources (rooms, the Veyllo App room) and no
         # registry of pinned rows. Two sources are not N copies of one thing; a registry
         # becomes the fix when a third kind of row asks for the top of this list.
-        return _app_room_rows(user_scope_id) + _room_rows(user_scope_id) + out
+        return _app_room_rows(account or None) + _room_rows(account or None) + out
 
     def claim_unscoped(self, user_scope_id: str) -> int:
         """Stamp every session WITHOUT an owner scope as `user_scope_id`'s.
@@ -1888,8 +1919,9 @@ class SessionManager:
 
         THE STRICT OWNERSHIP RULE, and why it is not `list()`'s.
         `list()` filters leniently on purpose: a session with NO `user_scope_id`
-        is shown to every scope, because a pre-scoping session can only belong to
-        the machine owner and its NAME in a sidebar is harmless. Reading a
+        passes every scope's filter, and its callers that need ownership add it
+        (`list_conversations`, behind the sidebar and `vaf.list_sessions`, gives
+        an unowned chat to the machine owner only, `is_session_owner`). Reading a
         session's CONTENT is a different question, so this iterator answers the
         strict one: the caller's scope and the session's scope must both be
         non-empty and equal. An unowned session belongs to nobody here.
@@ -2157,8 +2189,8 @@ def session_access_allowed(
     `check_session_id` refuses, and neither creates anything from a missing id);
     `get_workflow_run_state` answers only for the session the connection is subscribed to,
     which the gate let it subscribe to; `_viewer_agent_workers` is a display filter that
-    fails closed. `supervisor_routes._owned_session_ids` filters by the caller's own scoped
-    session list. One channel route is sound on its own terms: Discord's history route is
+    fails closed. `supervisor_routes._owned_session_ids` is the caller's `list_owned`, the
+    strict per-scope walk. One channel route is sound on its own terms: Discord's history route is
     admin-only. The WhatsApp and Telegram history routes call this rule. WhatsApp's used to
     compare the id's "whatsapp_<username>_" prefix, which another account's chats match when
     its name extends the caller's; Telegram's admitted a chat id on any of the account's
@@ -2795,8 +2827,24 @@ def resolve_workspace_display_name(folder: Path, session_id: str, live_title: Op
     return str(session_id)
 
 
+def list_sessions(user_scope: Optional[str] = None, *, limit: int = 50) -> List[Dict]:
+    """One account's conversations, newest first: the list an application shows to pick a
+    chat from, and the ids `vaf.Agent(session=...)` and `Agent.load_session_context`
+    accept for that account.
+
+    No rooms, no messenger or thinking chats and no hidden ones. A chat without an owner is
+    the machine owner's (`is_session_owner`). None is the machine owner, never every
+    account. The scope is compared as text, not parsed (`iter_owned_sessions`). Each row is
+    a dict with ``id``, ``name``, ``created_at``, ``updated_at``, ``model``,
+    ``message_count``, ``summary`` and ``metadata``. ``limit`` counts the account's
+    conversations, after the filter; ``limit <= 0`` gives ``[]``.
+    """
+    return SessionManager().list_conversations(
+        None if user_scope is None else str(user_scope), int(limit))
+
+
 @session_app.command("list")
-def list_sessions(
+def list_sessions_command(
     limit: int = typer.Option(20, "--limit", "-n", help="Maximum sessions to show")
 ):
     """List all saved sessions."""

@@ -19,7 +19,6 @@ from typing import Optional, List, Any, Dict
 
 from vaf.core.identity_binding import (
     bind_identity,
-    reassert_identity,
     resolve_scope_identity,
 )
 from vaf.core.platform import Platform
@@ -3736,13 +3735,12 @@ def _thinking_pass(
 
             if chat_session_id:
                 try:
-                    agent.load_session_context(chat_session_id)
-                    # load_session_context assigns the session's stored identity
-                    # unconditionally, including None. A session with no username
-                    # stored would null ours, and the `or admin-name` fallbacks
-                    # below then read the OWNER's workspace into this tenant's
-                    # prompt. The run's own identity is authoritative.
-                    reassert_identity(agent, identity)
+                    # keep_identity: the load assigns the session's stored identity,
+                    # including None. A session with no username stored would null
+                    # ours, and the `or admin-name` fallbacks below then read the
+                    # OWNER's workspace into this tenant's prompt. The run's own
+                    # identity is authoritative.
+                    agent.load_session_context(chat_session_id, keep_identity=True)
                     logger.info("Thinking agent loaded chat session: %s", chat_session_id)
                 except Exception as e:
                     logger.debug("Could not load chat session %s for thinking: %s", chat_session_id, e)

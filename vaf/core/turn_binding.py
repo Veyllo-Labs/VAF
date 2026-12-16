@@ -53,7 +53,7 @@ pass, in a context of its own, so a runner lane's thread never sees one and has 
 THE ORDER inside `bind_turn` puts everything the prompt reads in place before the
 conversation's prompt is built: the account check (nothing has changed when it refuses), the
 identity and the markers, the context variables, then the conversation (a session load with
-the identity re-asserted on its success path, `identity_binding`'s rule, or a fresh
+`keep_identity=True`, which re-asserts the identity on its success path, or a fresh
 conversation of its own), and last the chat's project folder, which the load resets.
 
 FORWARD ONLY. Nothing is rolled back after a turn: the next `bind_turn` replaces every binding
@@ -63,13 +63,15 @@ the requesting agent, the room id) for the code that runs between two turns; the
 the source and the loaded conversation stay until the next bind. `identity_binding` ships no
 context manager for the same reason, and neither does this module.
 
-NAMED BOUNDARY: not on the public facade. The facade fixes its scope and session at
-construction (`vaf.Agent(user_scope=..., session=...)`) and never moves its engine between
-conversations, and an embedder who serves several conversations builds one `Agent` per
-conversation; N embedder lanes that move one engine between conversations: 0. A binding also
-requires a chat source, which makes `Agent._project_context_block` a runner lane, while the
-facade is a terminal lane by design. The export is one lazy `__getattr__` branch the day an
-embedder serves several conversations from one engine.
+NAMED BOUNDARY: not on the public facade. The facade fixes its scope at construction
+(`vaf.Agent(user_scope=...)`) and moves its engine between the account's conversations with
+`Agent.load_session_context` and `Agent.new_session`, which load with `keep_identity` after
+the constructor's ownership check; that is the session half of a binding, and the facade
+needs no other. A binding also requires a chat source, which makes
+`Agent._project_context_block` a runner lane, and it writes the turn markers (a Front Office
+set, a contact, a room turn) that only a lane serving other people's queued turns decides;
+the facade is a terminal lane by design and has neither. The export is one lazy
+`__getattr__` branch the day an embedder serves other people's queued turns from one engine.
 
 NAMED BOUNDARY: the CLI's own web mode. `vaf run --web` hosts the web server in the CLI
 process without the in-process runner, and the CLI loop takes the owner's queued browser
@@ -87,7 +89,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from vaf.core.identity_binding import Identity, bind_identity, reassert_identity
+from vaf.core.identity_binding import Identity, bind_identity
 
 __all__ = [
     "AGENT_STATE",
@@ -329,10 +331,11 @@ def bind_turn(agent: Any, binding: TurnBinding) -> None:
     set_current_conversation_id(binding.conversation)
 
     if binding.session_id is not None:
-        agent.load_session_context(binding.session_id, force=bool(binding.force_reload))
-        # The load names the SESSION's owner; the turn's identity is the caller's. On the
-        # success path only: a failed load fails closed with the caller's identity standing.
-        reassert_identity(agent, binding.identity)
+        # The load names the SESSION's owner; the turn's identity is the caller's, which
+        # `keep_identity` puts back on the success path (a failed load fails closed with the
+        # caller's identity standing).
+        agent.load_session_context(binding.session_id, force=bool(binding.force_reload),
+                                   keep_identity=True)
     else:
         # A conversation of its own: no chat is loaded and none is left standing, so this
         # agent's next load of any chat rebuilds it from the store.

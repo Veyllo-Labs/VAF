@@ -393,7 +393,7 @@ still runs a hidden tool, but never one outside the allowed set.
   `history[0]`).
 - `get_live_session_subagents()` - session-scoped, heartbeat-verified list of
   running sub-agents (use this, never process-global state).
-- `load_session_context(session_id, *, force=False)` - swap the agent onto a persisted
+- `load_session_context(session_id, *, force=False, keep_identity=False)` - swap the agent onto a persisted
   session: declares the session first (so the system prompt is built for its workspace
   and its working memory, never for the chat being left), starts from a clean context
   state and restores the session's own saved one when it has one, rebinds identity from
@@ -415,6 +415,14 @@ still runs a hidden tool, but never one outside the allowed set.
   rewind or any out-of-band edit of the stored transcript needs, because the
   in-memory history is otherwise authoritative and the agent would keep answering
   from a version the store no longer holds.
+  `keep_identity=True` keeps the identity the caller bound before the load: on the
+  success path the caller's scope and account name are put back over the session's
+  stored owner, forward only (a field the caller left None keeps the session's, and the
+  role is untouched because a load never writes it). Bind the caller's identity, then
+  load with `keep_identity=True`; that is what the queue runner's turn binding, the
+  thinking lane, the facade with a `user_scope` and the terminal app do. The system
+  prompt the load builds still names the session's owner; the next turn builds its
+  prompt from the kept identity.
 - Hot reload: `reload_builtin_tools()` (new in-tree files only),
   `reload_custom_tools()`, `reload_mcp_tools()`,
   `reload_api_backend(*, force=False)`.
@@ -523,9 +531,12 @@ binding attribute is written only by `bind_turn` / `end_turn`, by
 `vaf/core/identity_binding.py` (the identity, which the facade and the terminal lanes
 bind directly) and by the engine itself, never by hand (guarded by
 `tests/test_runner_turn_binding.py`). NAMED BOUNDARY: the module is internal, not on
-the facade, because the facade fixes its scope and session at construction and never
-moves its engine; an embedder serving several conversations builds one `Agent` per
-conversation. The ones an embedder meets (they are underscore-prefixed: subject to
+the facade. The facade fixes its scope at construction and moves its engine between the
+account's conversations with `Agent.load_session_context` and `Agent.new_session`, which
+check the chat's owner and load with `keep_identity`: the session half of a binding. A
+binding also needs a chat source and writes the turn markers (a Front Office set, a
+contact, a room turn) that only a lane serving other people's queued turns decides, and
+the facade is a terminal lane with neither. The ones an embedder meets (they are underscore-prefixed: subject to
 change, announced via changelog):
 
 | Attribute | Effect |
@@ -539,7 +550,7 @@ The first three are written through `vaf/core/identity_binding.py`, never by han
 `bind_identity(agent, identity)` writes all three unconditionally, so a field the new
 turn does not carry clears the previous one, and `reassert_identity(agent, identity)`
 writes only fields that carry a value, for the lanes whose caller identity outranks the
-session's after `load_session_context`. The scope is stored as supplied and never coerced
+session's after `load_session_context` (which calls it itself with `keep_identity=True`). The scope is stored as supplied and never coerced
 to `uuid.UUID` - see [platform/UUID.md](platform/UUID.md) for why.
 
 For multi-user servers, every scoped datum must key on the user scope - read

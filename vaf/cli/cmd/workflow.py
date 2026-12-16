@@ -87,7 +87,8 @@ def run_workflow(
     # This ensures the main agent knows we've started even if later imports fail
     ipc = None
     try:
-        from vaf.core.subagent_ipc import get_ipc, set_current_session_id
+        from vaf import set_current_session_id
+        from vaf.core.subagent_ipc import get_ipc
         session_id = os.environ.get("VAF_SESSION_ID", "").strip()
         if session_id:
             set_current_session_id(session_id)

@@ -29,10 +29,15 @@ encryption:
     agent.run("...")
     sid = agent.save_session()              # write
     agent = Agent(user_scope=<uuid>, session=sid)   # resume
+    vaf.list_sessions(<uuid>)               # that account's chats, newest first
+    agent.load_session_context(other_sid)   # switch, same ownership check
+    agent.new_session()                     # start another stored chat
 
-What is NOT on the facade is session ENUMERATION - listing and searching another
-scope's chats is exactly the operation multi-tenant code gets wrong, so it is not
-exported on speculation. If you need it, say so.
+The facade's listing is per account (`vaf.list_sessions`): listing another
+scope's chats is exactly the operation multi-tenant code gets wrong, so the
+facade lists one account's conversations only, under the same owner rule the
+switch checks. The plain `SessionManager.list()` used below is not that rule:
+it is the store's own listing.
 """
 import atexit
 import os

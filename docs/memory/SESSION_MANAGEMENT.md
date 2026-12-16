@@ -256,25 +256,35 @@ rename. The consistency contract across surfaces:
   swallow silently); the interactive lanes carry the same repair. Without
   it, "last writer wins" resurrects the old name over a web rename.
 - **`SessionManager.list_ui(limit, user_scope_id)` is the ONE surface list**:
-  `list()` minus channel chats (`telegram_`/`whatsapp_`/`discord_` - the
-  prefixes come from the dispatch registry) and thinking sessions. The web
-  sidebar and the terminal app's panel both consume it, so the two lists
-  cannot diverge again.
+  the account's rooms, then its conversations (`list_conversations`): no
+  channel chats (`telegram_`/`whatsapp_`/`discord_` and the other prefixes
+  of the channel registry, or a channel `source`), no thinking sessions,
+  nothing hidden, and only chats the account owns under `is_session_owner`
+  (a chat without an owner is the machine owner's). No scope is the machine
+  owner. The web sidebar and the terminal app's panel both consume it, so the
+  two lists cannot diverge again; `vaf run`'s and `vaf chat`'s session lists
+  and the facade's `vaf.list_sessions` read `list_conversations` too.
+  `vaf session list` stays the store listing (every stored session), beside
+  export and delete by id.
 
 The terminal app's create/rename/delete lives in the sessions panel (`n` /
 `r` / `d`) and the `/session new` / `/session rename <name>` words; deleting
 the live session is refused (switch first). A runtime session switch also
-stamps `set_current_session_id` now - boot always did, the switch never,
+declares the new session on the lane's thread (the engine's
+`load_session_context` does it) - boot always did, the switch once did not,
 so session-scoped IPC reads answered for the previous session.
 
-**Legacy unscoped sessions are claimed at boot.** The list's legacy rule
-shows sessions WITHOUT a `user_scope_id` to every user (while the ownership
+**Legacy unscoped sessions are claimed at boot.** The list's old legacy rule
+showed sessions WITHOUT a `user_scope_id` to every user (while the ownership
 gate treats them as admin-only for actions) - so pre-scoping session names
 leaked into other users' sidebars. `SessionManager.claim_unscoped(scope)`
 stamps them with the machine owner's scope, which is the only owner they can
 have (multi-user arrived WITH scoping); both the terminal app's boot and the
-web server's startup run it once, idempotently. The legacy visibility rule
-itself stays as a belt for odd cases.
+web server's startup run it once, idempotently. The chat lists no longer need
+it to stay correct: `list_conversations` gives an unscoped chat to the machine
+owner only (`is_session_owner`), as the gate does, and `vaf run` creates
+unscoped chats on every start. Plain `list()` keeps its lenient rule for its
+other callers.
 
 ## Session Storage Format
 

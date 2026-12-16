@@ -4710,10 +4710,13 @@ def _handle_command(cmd_str, agent, session_mgr):
         cmd_type = parts[1]
         
         if cmd_type == "NEW_SESSION":
-            # Agent/Session logic is handled by Web Server mostly, 
-            # but we might need to reset agent state
-            agent.init_chat()
-            
+            # Nothing to do on a worker. The web server creates and stores the new chat,
+            # and every task binds its own chat before it runs (bind_turn). A reset here
+            # (init_chat) emptied the history while the worker still claimed the chat it
+            # served last, so that chat's next task hit the load's early return and ran
+            # with no history.
+            pass
+
         elif cmd_type == "LOAD_SESSION" and len(parts) >= 3:
             sid = parts[2].strip()
             # Explicitly load the session context (history + runtime state)

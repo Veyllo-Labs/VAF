@@ -116,7 +116,7 @@ This is the contract. Treat it as a stable API.
 
 **Stable (safe to build on; changes are versioned and announced):**
 
-- `from vaf import Agent` - `Agent(config=...)`, `.run(prompt, on_token=...)`, `.run_async(...)`, `.complete(prompt, ...)`, `.add_tool(tool)`, `.on_event(cb)`, `.add_event_listener(fn)`, `.save_session()`, `.last_turn`, `.core`
+- `from vaf import Agent` - `Agent(config=...)`, `.run(prompt, on_token=...)`, `.run_async(...)`, `.complete(prompt, ...)`, `.add_tool(tool)`, `.on_event(cb)`, `.add_event_listener(fn)`, `.save_session()`, `.load_session_context(id)`, `.new_session()`, `.session_id`, `.last_turn`, `.core`; `vaf.list_sessions(scope)` lists an account's chats
 - `vaf.CoreAgent`
 - `BaseTool` and its declared attributes (`name`, `description`, `parameters`,
   `permission_level`, `side_effect_class`, `admin_only`, `channel_restrictions`,

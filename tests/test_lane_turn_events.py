@@ -446,11 +446,13 @@ def test_terminal_stats_are_the_runners(quiet_run_module, heard):
 
 class _Store:
     """The session store as the result delivery uses it, recording into `order`. Its rows
-    go through the real owner rule (`SessionManager.newest_web_chat`, whose `where` this
-    `list` applies before the limit, as the real one does); a store's own `list` narrows by
-    account first, this one hands every row over, as `list(None)` does."""
+    go through the real owner rule (`SessionManager.newest_web_chat` and the
+    `list_conversations` it asks, whose `where` this `list` applies before the limit, as
+    the real one does); a store's own `list` narrows by account first, this one hands
+    every row over, as `list(None)` does."""
 
     newest_web_chat = SessionManager.newest_web_chat
+    list_conversations = SessionManager.list_conversations
 
     def __init__(self, order, sessions=(), refuse=False):
         self.order, self.sessions, self.refuse = order, list(sessions), refuse

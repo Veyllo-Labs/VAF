@@ -25,7 +25,11 @@ grants nothing:
   thirteen places that write an account need no seal call each. The hook checks the
   OLD seal first: a tampered row is frozen, and a harmless write (a login time, an
   admin's edit) can never launder it. The only ways to re-establish one are the
-  trusted rewrites: the one-time adoption below and the terminal recovery.
+  trusted rewrites: the one-time adoption below and the terminal recovery. The OLD
+  values come from attribute history, so a writer assigns a NEW value to a sealed
+  column: a value changed in place (the loaded `permissions` dict) is read back as
+  the old one, and the hook refuses the write as changed outside VAF
+  (tests/test_account_permission_writes.py).
 - Rows that existed before the seal are sealed once, at the first start that has it
   (`adopt_once`, trust on first use). Whether that happened is recorded in the data
   keyring, not the database, so nulling the seals later does not re-open it.

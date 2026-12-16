@@ -1957,6 +1957,7 @@
       "memorySystemDesc": "RAG und Langzeitgedächtnis verwalten.",
       "confirmationBypassSelf": "Freihand-Modus für mein eigenes Konto",
       "confirmationBypassSelfDesc": "Der Agent überspringt den Werkzeug-Bestätigungsdialog für dich. Jeder übersprungene Dialog wird als gate_bypassed-Ereignis protokolliert. Standardmäßig aus.",
+      "confirmationBypassSaveFailed": "Der Freihand-Modus konnte nicht gespeichert werden.",
       "toolTurnCap": "Werkzeug-Schritte pro Anfrage (harter Stopp)",
       "toolTurnCapDesc": "Wie viele Werkzeug-Schritte eine Anfrage nutzen darf, bevor der Agent gestoppt wird. Standard 75, Minimum 5.",
       "browserPool": "Browser-Pool",

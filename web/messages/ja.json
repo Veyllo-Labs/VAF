@@ -1957,6 +1957,7 @@
       "memorySystemDesc": "RAGと長期記憶を管理します。",
       "confirmationBypassSelf": "自分のアカウントを確認なしモードにする",
       "confirmationBypassSelfDesc": "エージェントがツールの確認ダイアログを省略します。省略された確認はすべて「gate_bypassed」のイベントとして記録されます。デフォルトはオフです。",
+      "confirmationBypassSaveFailed": "確認なしモードを保存できませんでした。",
       "toolTurnCap": "1回のリクエストでのツール実行回数（上限）",
       "toolTurnCapDesc": "1回のリクエストで使えるツールの実行回数です。これを超えるとエージェントを止めます。デフォルトは75、最小は5です。",
       "browserPool": "ブラウザープール",

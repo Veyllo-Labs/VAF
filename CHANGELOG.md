@@ -83,6 +83,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- **Account permissions save again.** Turning off "Hands-off for my own account" did
+  nothing, and saving a user in the user manager failed with "changed outside VAF" whenever
+  the account already had tools, workflows or hands-off set. Both save again, and the switch
+  now says when a save fails.
 - A password you typed in a chat no longer shows in that chat's workflow output, in the
   extracted text of its attached documents or in an edit the agent sends to the Document
   Editor; it shows as `[redacted]` there, and the edit tools tell the agent when an edit shows

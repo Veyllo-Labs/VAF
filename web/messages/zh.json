@@ -1957,6 +1957,7 @@
       "memorySystemDesc": "管理 RAG 和长期记忆。",
       "confirmationBypassSelf": "我自己的账户启用免确认模式",
       "confirmationBypassSelfDesc": "智能体为你跳过工具确认对话框。每一次被跳过的对话框仍会记为一条 gate_bypassed 事件。默认关闭。",
+      "confirmationBypassSaveFailed": "无法保存免确认模式。",
       "toolTurnCap": "每轮的工具步数（硬性上限）",
       "toolTurnCapDesc": "一次请求最多能用多少个工具步骤，超过就停下智能体。默认 75，最少 5。",
       "browserPool": "浏览器池",

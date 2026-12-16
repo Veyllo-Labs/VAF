@@ -5835,11 +5835,21 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                                                 description={tAdvanced('confirmationBypassSelfDesc')}
                                                 checked={self.confirmation_bypass ?? false}
                                                 onChange={async (v: boolean) => {
-                                                    await fetch(`/api/users/${self.id}`, {
-                                                        method: 'PUT',
-                                                        headers: { 'Content-Type': 'application/json' },
-                                                        body: JSON.stringify({ confirmation_bypass: v }),
-                                                    });
+                                                    try {
+                                                        const res = await fetch(`/api/users/${self.id}`, {
+                                                            method: 'PUT',
+                                                            headers: { 'Content-Type': 'application/json' },
+                                                            body: JSON.stringify({ confirmation_bypass: v }),
+                                                        });
+                                                        if (!res.ok) {
+                                                            const err = await res.json().catch(() => ({}));
+                                                            const detail = typeof err?.detail === 'string' ? err.detail : '';
+                                                            alert(`${tAdvanced('confirmationBypassSaveFailed')} ${detail}`.trim());
+                                                        }
+                                                    } catch (error) {
+                                                        console.error('Error saving hands-off mode:', error);
+                                                        alert(tAdvanced('confirmationBypassSaveFailed'));
+                                                    }
                                                     loadUsers();
                                                 }}
                                             />

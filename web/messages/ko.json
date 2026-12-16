@@ -1957,6 +1957,7 @@
       "memorySystemDesc": "RAG와 장기 메모리를 관리해요.",
       "confirmationBypassSelf": "내 계정은 확인 없이 실행",
       "confirmationBypassSelfDesc": "에이전트가 도구 확인 창을 건너뛰어요. 건너뛴 확인은 모두 gate_bypassed 이벤트로 기록돼요. 기본은 꺼짐이에요.",
+      "confirmationBypassSaveFailed": "확인 없이 실행 설정을 저장하지 못했어요.",
       "toolTurnCap": "요청 한 번에 쓸 도구 실행 횟수(상한)",
       "toolTurnCapDesc": "요청 한 번에 쓸 수 있는 도구 실행 횟수예요. 넘으면 에이전트를 멈춰요. 기본은 75회, 최소는 5회예요.",
       "browserPool": "브라우저 풀",

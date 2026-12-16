@@ -1957,6 +1957,7 @@
       "memorySystemDesc": "Manage RAG and long-term memory.",
       "confirmationBypassSelf": "Hands-off for my own account",
       "confirmationBypassSelfDesc": "The agent skips the tool-confirmation dialog for you. Every skipped dialog is still recorded as a gate_bypassed event. Off by default.",
+      "confirmationBypassSaveFailed": "Hands-off mode could not be saved.",
       "toolTurnCap": "Tool steps per turn (hard stop)",
       "toolTurnCapDesc": "How many tool steps one request may use before the agent is stopped. Default 75, minimum 5.",
       "browserPool": "Browser pool",

@@ -508,8 +508,9 @@ async def update_user(user_id: str, data: UserUpdate, admin: Dict[str, Any] = De
             if data.is_active is not None:
                 user.is_active = data.is_active
 
-            # Update permissions
-            permissions = user.permissions or {}
+            # Update permissions. A copy, never the loaded dict: the account seal reads the OLD
+            # value from attribute history, so a dict changed in place looks changed outside VAF.
+            permissions = dict(user.permissions or {})
             if data.email is not None:
                 permissions["email"] = data.email
             if data.tools is not None:

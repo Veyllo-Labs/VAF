@@ -1957,6 +1957,7 @@
       "memorySystemDesc": "RAG ve uzun süreli belleği yönet.",
       "confirmationBypassSelf": "Kendi hesabım için müdahalesiz mod",
       "confirmationBypassSelfDesc": "Ajan, araç onay diyaloğunu senin için atlar. Atlanan her diyalog yine de gate_bypassed olayı olarak kaydedilir. Varsayılan olarak kapalıdır.",
+      "confirmationBypassSaveFailed": "Müdahalesiz mod kaydedilemedi.",
       "toolTurnCap": "Tur başına araç adımı (kesin durdurma)",
       "toolTurnCapDesc": "Ajan durdurulmadan önce bir isteğin kaç araç adımı kullanabileceği. Varsayılan 75, en az 5.",
       "browserPool": "Tarayıcı havuzu",

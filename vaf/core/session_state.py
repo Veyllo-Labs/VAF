@@ -61,7 +61,14 @@ class StateProvider(ABC):
     def restore_state(self, state: Dict[str, Any]) -> None:
         """
         Restore runtime state from a previously captured state dictionary.
-        
+
+        Must REPLACE the whole state, not merge into it, and must raise when it fails
+        rather than log and go on: a switch to another conversation restores the state the
+        provider had when it was registered (``StateRegistry.reset_providers``), and a merge
+        or a swallowed failure would leave the previous conversation's state live. The
+        registry checks the result against that state and holds a provider whose restore
+        did not reproduce it back from every save.
+
         Args:
             state: Dictionary containing serialized state to restore
         """
@@ -300,12 +307,24 @@ class StateRegistry:
 
         One agent serves conversation after conversation (a runner worker, a terminal
         switch, the facade's ``load_session_context`` and ``new_session``), and a provider's
-        state belongs to the conversation it was built in: kept across a switch, it is read
-        in the next chat and captured into that chat's file by the next save. The session
-        loader calls this before it restores the target chat's own snapshot, which then puts
-        back what that chat saved. A provider whose baseline could not be taken, or whose
-        restore of it fails, is left out of every capture until a restore gives it a chat's
-        own state: fail closed, never another conversation's state in a file.
+        state belongs to the conversation it was registered in: kept across a switch, it is
+        read in the next chat and captured into that chat's file by the next save. The
+        session loader calls this before it restores the target chat's own snapshot, which
+        then puts back what that chat saved.
+
+        The reset is checked, not trusted: after ``restore_state(baseline)`` the provider's
+        ``get_state()`` must equal the baseline. A provider whose baseline could not be
+        taken, whose restore raises, or whose restore did not reproduce it (it merged into
+        the old state, or caught its own failure) is HELD BACK: left out of every capture
+        until a restore gives it a chat's own state, so no file receives another
+        conversation's state.
+
+        NAMED BOUNDARY: holding back protects the saved files only. A held-back provider
+        keeps its live state across the switch, so the tool reads the previous chat's state
+        in the next chat until a chat's own snapshot is restored into it; the registry
+        cannot clear a state the provider will not replace. A provider registered after the
+        conversation began has that conversation's state as its baseline: register before
+        the first chat (vaf/core/state_providers/README.md).
         """
         import copy
         for name, provider in self._providers.items():
@@ -314,12 +333,17 @@ class StateRegistry:
             if name not in self._baselines:
                 self._unreset.add(name)
                 continue
+            baseline = self._baselines[name]
             try:
-                provider.restore_state(copy.deepcopy(self._baselines[name]))
-                self._unreset.discard(name)
+                provider.restore_state(copy.deepcopy(baseline))
+                reproduced = provider.get_state() == baseline
             except Exception as e:
-                self._unreset.add(name)
+                reproduced = False
                 log.error(f"Failed to reset state provider '{name}': {e}")
+            if reproduced:
+                self._unreset.discard(name)
+            else:
+                self._unreset.add(name)
 
     def update_provider_state(self, name: str, state: Dict[str, Any]) -> None:
         """
@@ -339,9 +363,13 @@ class StateRegistry:
         
         try:
             provider.restore_state(state)
-            self._notify_listeners(name, state)
         except Exception as e:
+            # A held-back provider stays held back: it still holds another state.
             log.error(f"Failed to update state for provider '{name}': {e}")
+            return
+        # Given a state of its own, as by restore_snapshot: it may be captured again.
+        self._unreset.discard(name)
+        self._notify_listeners(name, state)
     
     def add_listener(self, callback: Callable[[str, Dict[str, Any]], None]) -> None:
         """

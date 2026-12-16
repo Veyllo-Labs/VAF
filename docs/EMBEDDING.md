@@ -2412,11 +2412,14 @@ afterwards); a tool with an existing name wins (last write). Runnable version:
 A tool that keeps state per conversation returns a state provider from
 `create_state_provider()` (`get_state`, `restore_state`, `state_version`, as in
 `vaf/core/session_state.py`). `save_session()` stores its state with the chat, and a
-switch (`load_session_context`, `new_session()`) starts the provider again from its
-state when the agent was built, then restores the target chat's own saved state: one
-chat's tool state never reaches another chat or its file. A provider whose state cannot
-be read when it is registered, or restored later, is left out of every save until a
-chat's own state is restored into it.
+switch (`load_session_context`, `new_session()`) restores the provider to its state at
+registration (for an `add_tool` tool: when the engine was built), then restores the
+target chat's own saved state. `restore_state` must REPLACE the whole state and raise when
+it fails, not merge into the old state or log and go on. The reset is checked: when
+`get_state()` after it does not equal the state at registration, or that state could
+not be read, the provider is left out of every save until a chat's own state is restored
+into it. That protects the saved files only: such a provider keeps its live state, so
+your tool reads the previous chat's state in the next chat until then.
 
 Key declarative rules the runtime enforces:
 

@@ -53,32 +53,34 @@ def _owned_session_ids(user_scope_id: Optional[str], session_ids) -> Set[str]:
     their size cap would lose its own units' view and cancel). A chat archived while its
     unit runs has left the live store for the account's own archive directory
     (`SessionManager.archive_dir`), so the same gate is asked there too, with the same
-    exact owner check on the owner recorded in the file. Fails CLOSED: an id that cannot
-    be read or checked is not owned; the admin keeps the unfiltered view in the route
-    itself."""
+    exact owner check on the owner recorded in the file, but ONLY when the live store has
+    no file under that id. A live file decides alone: an archived id is free in the live
+    store and can be handed out again to another account, whose units then run on it, and
+    the archived copy must not make that account's units this one's. Fails CLOSED: an id
+    that cannot be read or checked is not owned; the admin keeps the unfiltered view in
+    the route itself."""
     if not user_scope_id:
         return set()
     scope = str(user_scope_id)
     try:
-        from vaf.core.session import SessionManager, session_access_allowed
-        stores = [SessionManager()]
-        archive = stores[0].archive_dir(scope)
-        if archive.is_dir():
-            # Only when it exists: a SessionManager creates its directory.
-            stores.append(SessionManager(storage_dir=str(archive)))
+        from vaf.core.session import (SessionManager, session_access_allowed,
+                                      session_file_paths)
+        live = SessionManager()
+        archive_dir = live.archive_dir(scope)
+        # Only when it exists: a SessionManager creates its directory.
+        archive = SessionManager(storage_dir=str(archive_dir)) if archive_dir.is_dir() else None
     except Exception:
         return set()  # fail CLOSED: no ownership info -> a non-admin sees nothing
     owned: Set[str] = set()
     for sid in {str(s) for s in session_ids if s}:
-        for store in stores:
-            try:
-                allowed, _ = session_access_allowed(
-                    store, sid, user_scope_id=scope, is_admin=False)
-            except Exception:
-                allowed = False
-            if allowed:
-                owned.add(sid)
-                break
+        try:
+            in_live = any(p.exists() for p in session_file_paths(live.storage_dir, sid))
+            store = live if in_live or archive is None else archive
+            allowed, _ = session_access_allowed(store, sid, user_scope_id=scope, is_admin=False)
+        except Exception:
+            allowed = False   # an id that names no file, or one that cannot be checked
+        if allowed:
+            owned.add(sid)
     return owned
 
 

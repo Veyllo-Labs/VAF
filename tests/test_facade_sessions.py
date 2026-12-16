@@ -424,6 +424,145 @@ def test_a_provider_without_a_baseline_is_held_back_until_restored():
     assert registry.capture_snapshot().providers["tool_late"]["state"] == {"notes": ["own"]}
 
 
+def _registry_with(provider, name="tool_x"):
+    from vaf.core.session_state import StateRegistry
+    registry = StateRegistry()
+    registry.register(name, provider)
+    return registry
+
+
+class _LiveListProvider(_NotesProvider):
+    """Hands out its live list and keeps the list it is given: aliasing both ways."""
+
+    def get_state(self):
+        return {"notes": self.notes}
+
+    def restore_state(self, state):
+        self.notes = state["notes"]
+
+
+def test_the_baseline_is_a_copy_at_registration_and_at_every_reset():
+    """A provider that shares its live objects must not move its own baseline: not through
+    the state it handed over at registration, nor through the state a reset handed it."""
+    provider = _LiveListProvider()
+    registry = _registry_with(provider)
+    provider.notes.append("NOTE7Q in the first chat")
+    registry.reset_providers(keep=("context",))
+    assert provider.notes == []
+    provider.notes.append("NOTE7Q in the second chat")
+    registry.reset_providers(keep=("context",))
+    assert provider.notes == []
+
+
+class _MergingProvider(_NotesProvider):
+    """A restore that merges into the old state (dict.update) instead of replacing it."""
+
+    def __init__(self):
+        super().__init__()
+        self.extra = {}
+
+    def get_state(self):
+        return {"notes": list(self.notes), **self.extra}
+
+    def restore_state(self, state):
+        self.notes = list(state.get("notes") or [])
+        self.extra.update({k: v for k, v in state.items() if k != "notes"})
+
+
+class _SwallowingProvider(_NotesProvider):
+    """A restore that catches and logs its own failure, as both in-tree providers do."""
+
+    broken = False
+
+    def restore_state(self, state):
+        try:
+            if self.broken:
+                raise RuntimeError("cannot restore")
+            super().restore_state(state)
+        except Exception:
+            pass
+
+
+def test_a_merging_restore_is_held_back_from_every_save():
+    provider = _MergingProvider()
+    registry = _registry_with(provider)
+    provider.extra["secret"] = "NOTE7Q of the first chat"
+    registry.reset_providers(keep=("context",))
+    assert "tool_x" not in registry.capture_snapshot().providers
+
+
+def test_a_swallowed_restore_failure_is_held_back_from_every_save():
+    provider = _SwallowingProvider()
+    registry = _registry_with(provider)
+    provider.notes = ["NOTE7Q of the first chat"]
+    provider.broken = True
+    registry.reset_providers(keep=("context",))
+    assert provider.notes == ["NOTE7Q of the first chat"]       # live: the named boundary
+    assert "tool_x" not in registry.capture_snapshot().providers
+
+
+class _RaisesOnce(_NotesProvider):
+    fail = True
+
+    def restore_state(self, state):
+        if self.fail:
+            self.fail = False
+            raise RuntimeError("cannot restore")
+        super().restore_state(state)
+
+
+def test_a_failed_baseline_restore_holds_back_until_a_snapshot_is_restored():
+    from vaf.core.session_state import StateSnapshot
+    provider = _RaisesOnce()
+    registry = _registry_with(provider)
+    provider.notes = ["NOTE7Q"]
+    registry.reset_providers(keep=("context",))
+    assert "tool_x" not in registry.capture_snapshot().providers
+    registry.restore_snapshot(StateSnapshot(providers={
+        "tool_x": {"version": "1.0", "state": {"notes": ["own"]}}}))
+    assert registry.capture_snapshot().providers["tool_x"]["state"] == {"notes": ["own"]}
+
+
+def test_an_update_releases_a_held_back_provider_only_when_it_succeeds():
+    provider = _RaisesOnce()
+    registry = _registry_with(provider)
+    provider.notes = ["NOTE7Q"]
+    registry.reset_providers(keep=("context",))           # the restore raises: held back
+    provider.fail = True
+    registry.update_provider_state("tool_x", {"notes": ["own"]})     # raises again
+    assert "tool_x" not in registry.capture_snapshot().providers
+    registry.update_provider_state("tool_x", {"notes": ["own"]})     # succeeds
+    assert registry.capture_snapshot().providers["tool_x"]["state"] == {"notes": ["own"]}
+
+
+def test_a_merging_tool_writes_nothing_of_the_chat_left_into_the_next(store):
+    """The same through the facade: a tool whose provider merges on restore."""
+    from vaf.tools.base import BaseTool
+
+    class _MergeTool(BaseTool):
+        name = "merge_tool"
+        description = "merges on restore"
+
+        def __init__(self):
+            super().__init__()
+            self.provider = _MergingProvider()
+
+        def create_state_provider(self):
+            return self.provider
+
+        def run(self, **kwargs):
+            return "ok"
+
+    tool = _MergeTool()
+    agent = _facade(session=ALICE_CHAT)
+    agent.add_tool(tool)
+    agent.core
+    tool.provider.extra["secret"] = "NOTE7Q of the first chat"
+    agent.load_session_context(BOB_CHAT)
+    agent.save_session()
+    assert "NOTE7Q" not in str(_stored_runtime_state(BOB_CHAT))
+
+
 # ── Agent.run declares its chat on the thread it runs on ─────────────────────────────
 
 def _run_on_a_new_thread(agent, declare=None):

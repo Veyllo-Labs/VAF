@@ -142,5 +142,13 @@ def test_supervisor_owned_ids_read_the_real_store(monkeypatch, tmp_path):
     seed("web-stray-chat", bob)
     assert SessionManager().archive("web-stray-chat", user_scope_id=alice)
     assert srv._owned_session_ids(alice, ["web-stray-chat"]) == set()
+    # An archived id is free in the live store and can be handed out again. Once Bob's live
+    # chat holds it, the live file decides: Alice's archived copy makes Bob's units hers
+    # neither for the view nor for cancel.
+    seed("web-reused-chat", alice)
+    assert SessionManager().archive("web-reused-chat", user_scope_id=alice)
+    seed("web-reused-chat", bob)
+    assert srv._owned_session_ids(alice, ["web-reused-chat"]) == set()
+    assert srv._owned_session_ids(bob, ["web-reused-chat"]) == {"web-reused-chat"}
     assert srv._owned_session_ids("", every) == set()
     assert srv._owned_session_ids(alice, []) == set()

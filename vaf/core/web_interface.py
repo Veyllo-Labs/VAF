@@ -899,7 +899,12 @@ class WebInterfaceManager:
                         loop
                     )
                 else:
-                    self._http_fallback_push(data)
+                    # Posted without the room: the endpoint resolves the same task route
+                    # and sends to the chat's owner. A room stamp would make it send to the
+                    # room's audience instead, which is another account when the chat's
+                    # task names a room that account hosts.
+                    self._http_fallback_push(
+                        {k: v for k, v in data.items() if k != 'roomId'})
                 return
             loop = self._get_dispatch_loop()
             if loop:

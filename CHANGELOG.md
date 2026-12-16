@@ -83,9 +83,13 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
-- A password you typed in a chat no longer shows in that chat's workflow output, in the text
-  of its attached documents or in an edit the agent sends to the Document Editor; it shows as
-  `[redacted]` there. The document stored with the chat keeps the text as written.
+- A password you typed in a chat no longer shows in that chat's workflow output, in the
+  extracted text of its attached documents or in an edit the agent sends to the Document
+  Editor; it shows as `[redacted]` there, and the edit tools tell the agent when an edit shows
+  that way. Not covered: a Word, PDF or spreadsheet file the panel draws from the original
+  file, the attachment list after a page reload, and a workflow that runs in the background in
+  a process of its own, which does not know what you typed. The document stored with the chat
+  keeps the text as written.
 - After a turn typed in the terminal (`vaf run`, the terminal app), the context bar of the
   web chat shows the real share of the context instead of 0 %, also with an API model. A
   turn in the classic terminal (`vaf run --classic`) no longer moves the context bar in

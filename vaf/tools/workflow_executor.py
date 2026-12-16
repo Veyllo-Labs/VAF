@@ -477,6 +477,9 @@ class ExecuteWorkflowTool(BaseTool):
                         _stop_event.set()
                         break
 
+            # Named boundary: a bare thread, so its warning carries no producer stamp. It names
+            # the chat, which is all VAF's web listener routes by; a listener added on the agent
+            # (agent.add_event_listener) does not hear it, a process listener does.
             threading.Thread(target=_watchdog_thread, daemon=True, name="wf-watchdog").start()
 
             def _ws_callback(event: str, step, current: int, total: int) -> None:

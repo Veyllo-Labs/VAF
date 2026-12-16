@@ -31,6 +31,24 @@ def _path_from_string(path_str: str) -> Path:
     return Path(s).resolve()
 
 
+def _sent_edit_answer(replaced: str, new_text: str, session_id: str) -> str:
+    """What an editor tool tells the model once it published its edit: the edit was sent, not
+    applied (only a web interface with the chat open applies it), and a credential of this
+    chat in the new text reaches the editor masked, as in every copy an observer of the chat
+    is given (`forget_secrets.hide`), so the person sees the mask and not the text."""
+    answer = (f"Sent the edit to the Document Editor of this chat. It replaces {replaced} "
+              "while the chat is open in VAF's web interface; other interfaces show nothing.")
+    try:
+        from vaf.core.forget_secrets import hide
+        masked = hide(new_text, session_id) != new_text
+    except Exception:
+        masked = False
+    if masked:
+        answer += (" The new text holds a credential of this chat, so the editor shows it "
+                   "masked ([redacted] or the stored credential's name), not as written.")
+    return answer
+
+
 class DocumentViewerTool(BaseTool):
     """
     Open a document in the Document Viewer panel (Anhänge list).
@@ -341,9 +359,7 @@ new_text: the exact text to put in place of the marked region."""
 
         # What was done is a message to the chat, not the edit itself: only a web interface
         # with this chat open applies it.
-        return ("Sent the edit to this chat: VAF's web interface replaces the marked region "
-                "in the Document Editor while the chat is open there; other interfaces show "
-                "nothing.")
+        return _sent_edit_answer("the marked region", new_text, session_id)
 
 
 class ReplaceEditorTextTool(BaseTool):
@@ -436,6 +452,4 @@ old_text must be an exact snippet from the current editor document. If it appear
                 session_id=session_id)
 
         preview = old_text if len(old_text) <= 120 else old_text[:117] + "..."
-        return (f'Sent the edit to this chat: VAF\'s web interface replaces the matching text '
-                f'"{preview}" in the Document Editor while the chat is open there; other '
-                "interfaces show nothing.")
+        return _sent_edit_answer(f'the matching text "{preview}"', new_text, session_id)

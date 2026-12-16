@@ -3086,7 +3086,7 @@ UI wants, which the sink never receives:
 | `status_update` | `status` | VAF's terminal: `thinking` when a turn of the chat of `session_id` starts, `idle` when it ends or fails. VAF's web interface sends none without a chat |
 | `workflow_start` | `workflowId`, `name`, `steps`: a list of `id`, `name`, `type`, `status` | a workflow run opens the Workflow Runtime panel of the chat of `session_id`, as does the preview of a workflow just saved; published by VAF's `execute_workflow` and `create_agent_workflow` tools and by `vaf workflow run` |
 | `workflow_update` | `stepId`, `status` (`running` \| `success` \| `failed` \| `skipped`), `progress` (0 to 100) | a step of that run changed |
-| `workflow_output_stream` | `workflowId`, `line` | an output line of that run: a step's marker, its result, its mirrored output |
+| `workflow_output_stream` | `workflowId`, `line` | an output line of that run: a step's marker, its result, its mirrored output. `execute_workflow`'s timeout warning comes from its watchdog thread: it names the chat and no account, turn or tool call, so a process listener hears it and an agent's own listener does not |
 | `workflow_done` | `workflowId`, `success`, `error` | the run ended; none for a run that only paused for a sub-agent |
 | `workflow_created` | `workflow_id` | `create_agent_workflow` saved a workflow |
 | `workflows_list` | `workflows`: the saved workflows as VAF lists them | the list after that save |
@@ -3101,9 +3101,14 @@ The type and field names are the web socket's own: VAF's web interface adds rout
 event's stamp) and nothing else, so the frame your browser would get is these fields under this type. The ten live views
 (`vaf.core.progress.VAF_LIVE_VIEW_TYPES`) are VAF's own agents' windows; their `data` is
 whatever that view shows and may change with the view. The session view commands (the ten
-rows from `workflow_start` on) are masked like every event: a password the person typed in
-the chat arrives as `[redacted]` in a workflow line, in an attachment's text and in an edit's
-`newText`, while the attachment list stored in the session keeps the text as written. A VAF sub-agent runs in a process of
+rows from `workflow_start` on) are masked like every event, in the process that publishes
+them: a password the person typed in the chat arrives as `[redacted]` in a workflow line, in
+an attachment's extracted text (`content`) and in an edit's `newText`. An attachment's `data`,
+the file's bytes in base64 from which a PDF, an Office file or a workbook is drawn, is not
+masked, and the attachment list stored in the session keeps the text as written. A process of
+its own, such as `vaf workflow run` or a sub-agent child, holds none of the values typed in the
+chat (the end of "A chat's credentials are hidden in every event" below), so the
+frames it publishes show them. A VAF sub-agent runs in a process of
 its own and publishes its views there, so your listener hears the views of the agents that
 run in your process; a sub-agent child's views go to the VAF server on the same machine.
 

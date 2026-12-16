@@ -11,8 +11,8 @@ import pytest
 from vaf.core import agent_events
 from vaf.tools.document_viewer import ReplaceEditorSelectionTool, ReplaceEditorTextTool
 
-SENT_SELECTION = ("Sent the edit to this chat: VAF's web interface replaces the marked region "
-                  "in the Document Editor while the chat is open there; other interfaces show "
+SENT_SELECTION = ("Sent the edit to the Document Editor of this chat. It replaces the marked "
+                  "region while the chat is open in VAF's web interface; other interfaces show "
                   "nothing.")
 
 
@@ -64,9 +64,9 @@ def test_replace_editor_text_replaces_first_matching_occurrence(monkeypatch, hea
 
     result = ReplaceEditorTextTool().run(old_text="Target sentence.", new_text="Rewritten sentence.")
 
-    assert result == ("Sent the edit to this chat: VAF's web interface replaces the matching "
-                      'text "Target sentence." in the Document Editor while the chat is open '
-                      "there; other interfaces show nothing.")
+    assert result == ("Sent the edit to the Document Editor of this chat. It replaces the "
+                      'matching text "Target sentence." while the chat is open in VAF\'s web '
+                      "interface; other interfaces show nothing.")
     assert _edits(heard) == [("editor_apply_edit", {"selectionIndex": -1,
                                                     "newText": "Rewritten sentence.",
                                                     "start": 17, "end": 33}, "sess-1")]
@@ -112,3 +112,26 @@ def test_the_refusals_are_unchanged_and_publish_nothing(monkeypatch, heard):
         assert tool.run(**args) == ("Error: No active session (replace in editor is only "
                                     "available in the Web UI with an active chat session).")
     assert heard == []
+
+
+def test_an_edit_holding_a_typed_credential_says_the_editor_masks_it(monkeypatch, heard):
+    """A password the person typed in the chat reaches the editor as `[redacted]` (the port
+    masks every observer's copy), so the answer tells the model the editor shows the mask and
+    not the text; an edit without one says nothing of it (the exact answers above).
+    MUTATION: drop the masked clause of `_sent_edit_answer` - red."""
+    import vaf.core.forget_secrets as fs
+    monkeypatch.setattr(fs, "_by_session", {})
+    monkeypatch.setattr(fs, "_held_by_session", {})
+    value = "Hunter2-geheim-2026"
+    assert fs.hold_typed("sess-1", f"Mein neues Passwort ist {value}, trag es ein")
+    session = SimpleNamespace(runtime_state={
+        "editor_selections": [{"start": 0, "end": 5}],
+        "editor_document": {"content": "Passwort: alt"}})
+    monkeypatch.setattr("vaf.core.session.SessionManager", lambda: FakeSessionManager(session))
+    note = (" The new text holds a credential of this chat, so the editor shows it masked "
+            "([redacted] or the stored credential's name), not as written.")
+    assert ReplaceEditorSelectionTool().run(selection_index=0,
+                                            new_text=f"Passwort: {value}") == SENT_SELECTION + note
+    assert ReplaceEditorTextTool().run(old_text="alt", new_text=value).endswith(
+        "other interfaces show nothing." + note)
+    assert [e.data["newText"] for e in heard] == ["Passwort: [redacted]", "[redacted]"]

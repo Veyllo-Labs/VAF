@@ -25,7 +25,7 @@ from types import SimpleNamespace
 import pytest
 
 import vaf.core.web_interface as web_interface
-from test_agent_events_web_sink import ALICE, CHAT_A, _agent, _take, web  # noqa: F401 (fixture)
+from test_agent_events_web_sink import ALICE, BOB, CHAT_A, _agent, _take, web  # noqa: F401 (fixture)
 from vaf.core import agent_events
 from vaf.core.web_server import SubAgentStreamUpdate, WorkflowUpdate
 
@@ -296,7 +296,7 @@ def test_the_sites_hand_their_chat_to_the_port_without_a_listener(world, monkeyp
     tools answer as they do with one. The control of the comparison above."""
     monkeypatch.setattr(agent_events, "_listeners", ())
     run_new, _ = _editor_selection(monkeypatch, world)
-    assert run_new().startswith("Sent the edit to this chat")
+    assert run_new().startswith("Sent the edit to the Document Editor of this chat")
 
 
 # ── every publish names its chat ──────────────────────────────────────────────────────
@@ -369,6 +369,23 @@ def test_a_view_command_hides_a_typed_credential(web, world, monkeypatch):
     assert store.session.runtime_state["sidebar_documents"][0]["content"] == f"Zugang: {value}"
 
 
+def test_a_padded_chat_id_is_masked_with_its_chat(web, monkeypatch):
+    """The listener strips the chat id before it delivers, so a padded id reaches the chat it
+    names; the masking looks the chat's held values up under the same stripped id.
+    MUTATION: drop the strip in `agent_events._hidden` - red (the line arrives unmasked)."""
+    import vaf.core.forget_secrets as fs
+    monkeypatch.setattr(fs, "_by_session", {})
+    monkeypatch.setattr(fs, "_held_by_session", {})
+    value = "hunter2-geheim-2026"
+    assert fs.hold_typed(CHAT_A, f"Mein FTP-Passwort ist {value}, speicher es bitte")
+    agent_events.publish(None, "workflow_output_stream",
+                         {"workflowId": "w", "line": f"login with {value}"},
+                         session_id=f"  {CHAT_A} ")
+    out = _take(web)
+    assert [json.loads(x)["line"] for x in out["a"]] == ["login with [redacted]"]
+    assert out["b"] == []
+
+
 # ── a process without the server loop: the CLI children ──────────────────────────────
 
 @pytest.fixture
@@ -403,6 +420,85 @@ def _workflow_runner_frames():
     frames += [("workflow_done", {"workflowId": "w1", "success": False, "error": "kaputt"}),
                ("workflow_done", {"workflowId": "w1", "success": True, "error": ""})]
     return frames
+
+
+@pytest.fixture
+def workflow_cli(monkeypatch):
+    """`vaf workflow run` driven for real around a fake engine: one step, every publish
+    recorded, nothing written, spawned or exited, and the process state it sets restored."""
+    import sys
+
+    import vaf.cli.cmd.workflow as wf_cli
+    for key in ("VAF_AGENT_TYPE", "VAF_IN_SUBAGENT_TERMINAL", "VAF_IN_WORKFLOW_TERMINAL"):
+        monkeypatch.setenv(key, "")
+    monkeypatch.delenv("VAF_PARENT_CWD", raising=False)
+    monkeypatch.setenv("VAF_SESSION_ID", "web-chat-w")
+    monkeypatch.setattr(sys, "stdout", sys.stdout)
+    monkeypatch.setattr(sys, "stderr", sys.stderr)
+    monkeypatch.setattr(wf_cli, "MirroredStdout", lambda stream, callback: stream)
+    ended = []
+    monkeypatch.setattr(wf_cli, "finish_terminal", lambda **kw: ended.append(kw))
+    monkeypatch.setattr("vaf.core.subagent_debug.get_subagent_logger_from_env",
+                        lambda *a, **k: None)
+    monkeypatch.setattr("vaf.core.subagent_ipc.set_current_session_id", lambda sid: None)
+    monkeypatch.setattr("vaf.cli.web_listener.install_web_listener", lambda: None)
+    monkeypatch.setattr("vaf.workflows.templates.get_template",
+                        lambda name: {"name": "Tagesbericht", "steps": [], "variables": {},
+                                      "defaults": {}})
+    monkeypatch.setattr("vaf.tools.agent_workflow_builder.agent_workflow_refusal",
+                        lambda *a: None)
+    step = SimpleNamespace(description="Wetter", tool="web_search", status=None,
+                           validate=False)
+    monkeypatch.setattr("vaf.workflows.engine.create_workflow", lambda template: [step])
+    monkeypatch.setattr("vaf.workflows.tool_overlay.workflow_primitives", lambda: {"t": 1})
+    monkeypatch.setattr("vaf.workflows.engine.identity_for_engine", lambda **k: {})
+    outcome = {}
+
+    class _Engine:
+        def __init__(self, tools, callback=None, **identity):
+            self.callback = callback
+
+        def execute(self, steps, variables=None):
+            self.callback("start", steps[0], 1, 1)
+            self.callback("success", steps[0], 1, 1)
+            return outcome["result"]
+
+    monkeypatch.setattr("vaf.workflows.engine.WorkflowEngine", _Engine)
+    published = []
+    monkeypatch.setattr(agent_events, "publish",
+                        lambda agent, event_type, data, **kw: published.append(
+                            (event_type, dict(data), kw)))
+
+    def run(result):
+        outcome["result"] = result
+        published.clear()
+        wf_cli.run_workflow(workflow_id="w1", variables="{}", task_id=None,
+                            no_auto_close=False, plan_from_task=False)
+        return list(published)
+
+    return SimpleNamespace(run=run, ended=ended)
+
+
+@pytest.mark.parametrize("success", [True, False])
+def test_the_workflow_runner_publishes_the_panel_frames(workflow_cli, success):
+    """`vaf workflow run`'s own `send_web_update` calls, as the run makes them: the start
+    with its steps, a step's updates and the end with `success` True or False and its
+    error, each for the chat, in this order. MUTATION: `"success": success or None` in
+    vaf/cli/cmd/workflow.py - red."""
+    result = SimpleNamespace(paused=False, success=success, error=None if success else "kaputt",
+                             final_output="fertig", outputs={})
+    published = workflow_cli.run(result)
+    chat = {"session_id": "web-chat-w"}
+    assert published == [
+        ("workflow_start", {"workflowId": "w1", "name": "Tagesbericht",
+                            "steps": [{"id": "step-1", "name": "Wetter", "type": "tool",
+                                       "status": "idle"}]}, chat),
+        ("workflow_update", {"stepId": "step-1", "status": "running", "progress": 100}, chat),
+        ("workflow_update", {"stepId": "step-1", "status": "success", "progress": 100}, chat),
+        ("workflow_done", {"workflowId": "w1", "success": success,
+                           "error": "" if success else "Workflow failed"}, chat)]
+    assert type(published[-1][1]["success"]) is bool
+    assert workflow_cli.ended[-1]["success"] is success
 
 
 def test_a_child_posts_its_workflow_frames_through_the_fallback(child):
@@ -445,6 +541,52 @@ def test_view_commands_keep_their_order_in_the_server(web, monkeypatch):
     got = [json.loads(x) for x in _take(web)["a"]]
     assert relayed == []
     assert [(f["type"], f.get("line")) for f in got] == [(t, d.get("line")) for t, d in frames]
+
+
+def test_a_child_reaches_the_same_account_as_the_server_on_a_task_route(web, monkeypatch):
+    """A chat whose task was ordered by a room hosted by ANOTHER account: inside the server a
+    view command reaches the chat's owner (the task route), and from a process without the
+    server loop (`vaf workflow run`) its post reaches the same owner through the real endpoint,
+    with every field the server would have sent, for each of the ten types. MUTATION: keep
+    `roomId` in the route branch's fallback post - red (the room's host gets it instead)."""
+    import asyncio
+
+    import vaf.core.web_server as ws_mod
+    route = lambda sid: (ROOM, ALICE) if sid == CHAT_A else None  # noqa: E731
+    monkeypatch.setattr(web, "room_route_for_session", route)
+    monkeypatch.setattr(web, "room_owner_scope", lambda rid: BOB if rid == ROOM else None)
+    monkeypatch.setattr(ws_mod, "manager", web)
+    monkeypatch.delenv("VAF_IN_SUBAGENT_TERMINAL", raising=False)
+    monkeypatch.delenv("VAF_ROOM_ID", raising=False)
+    in_server = {}
+    for event_type, data in _SAMPLE.items():
+        agent_events.publish(None, event_type, dict(data), session_id=CHAT_A)
+        out = _take(web)
+        assert out["b"] == [] and out["a"] and out["a2"], event_type
+        in_server[event_type] = json.loads(out["a"][0])
+
+    child_web = object.__new__(web_interface.WebInterfaceManager)
+    child_web.initialized = False
+    child_web.__init__()
+    child_web._server_loop = None
+    monkeypatch.setattr(child_web, "room_route_for_session", route)
+    monkeypatch.setattr(web_interface, "get_web_interface", lambda: child_web)
+    monkeypatch.setenv("VAF_IN_SUBAGENT_TERMINAL", "1")
+    web_interface.LOCAL_API_DOWN.reached(web_interface.internal_api_base())
+    posted = []
+
+    def to_endpoint(path, payload, timeout, base=None):
+        posted.append(payload)
+        asyncio.run(ws_mod.receive_subagent_stream(SubAgentStreamUpdate(**payload), _caller={}))
+
+    monkeypatch.setattr(web_interface, "send", to_endpoint)
+    for event_type, data in _SAMPLE.items():
+        agent_events.publish(None, event_type, dict(data), session_id=CHAT_A)
+        out = _take(web)
+        assert out["b"] == [], f"{event_type} reached the room's host, not the chat's owner"
+        assert [json.loads(x) for x in out["a"]] == [in_server[event_type]], event_type
+        assert len(out["a2"]) == 1, event_type
+    assert len(posted) == len(_SAMPLE)
 
 
 @pytest.mark.parametrize("task_id", ["t-1", ""])

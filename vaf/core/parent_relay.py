@@ -9,12 +9,13 @@ and document panels, the wake that tells the server a sub-agent's result is read
 file to record on its chat) travels to the server over loopback HTTP:
 ``/api/subagent/stream`` for the live views, the panels and the wake, ``/api/workflow/update``
 for files and their records. Everything but the wake is an event on the port, which VAF's web
-listener posts; nothing else in VAF calls this module for a browser. This module owns that link: the
-address (``internal_api_base``), a synchronous ``post`` (``send`` when the caller needs the
-failure), a fire-and-forget ``relay``, and the one reading of a relayed event's address
-(``address``) that both ends share.
-Whether the caller is such a child is ``vaf.core.processes.in_subagent_process``, read per
-call by the caller; it is not redefined here.
+listener posts; nothing else in VAF calls this module for a browser.
+
+This module owns that link: the address (``internal_api_base``), a synchronous ``post``
+(``send`` when the caller needs the failure), a fire-and-forget ``relay``, and the one reading
+of a relayed event's address (``address``) that both ends share. Whether the caller is such
+a child is ``vaf.core.processes.in_subagent_process``, read per call by the caller; it is not
+redefined here.
 
 Named boundary: the parent end is the web server's two endpoints, which deliver straight to
 the browsers and publish nothing on the server's own event port. Measured: no listener in

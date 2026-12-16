@@ -366,6 +366,10 @@ def _hidden(agent, data, session_id):
     cannot run, never the event unmasked."""
     try:
         from vaf.core.forget_secrets import hide
+        if isinstance(session_id, str):
+            # Stripped as VAF's web listener strips it before it delivers: a padded id reaches
+            # the chat it names, so that chat's held values are the ones to hide.
+            session_id = session_id.strip()
         if session_id is _UNSET or not session_id:
             session_id = getattr(agent, "current_session_id", None)
         return hide(data, session_id, agent=agent)

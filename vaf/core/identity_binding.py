@@ -94,6 +94,7 @@ defect this codebase has already paid for once.
 """
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional
 
@@ -145,6 +146,22 @@ class Identity:
     scope: Any
     username: Optional[str]
     role: Optional[str] = None
+
+
+def parse_user_scope(value: Any) -> uuid.UUID:
+    """An embedder's asserted ``user_scope``, validated at the facade boundary.
+
+    The one parse behind ``vaf.Agent(user_scope=...)`` and ``vaf.list_sessions``, so the two
+    accept the same scopes and compare them in the same canonical spelling. A value that is
+    not a UUID (blank, whitespace, padded, of another type) raises ``ValueError`` here,
+    loudly: it must never fall back to the machine owner's data, which is what a blank scope
+    means everywhere inside the engine. Not for the engine's own lanes: the configured local
+    admin scope is bound verbatim (``resolve_owner_identity``).
+    """
+    try:
+        return uuid.UUID(str(value))
+    except (ValueError, AttributeError, TypeError):
+        raise ValueError("user_scope must be a valid UUID string") from None
 
 
 def identity_from_metadata(meta: Optional[Mapping[str, Any]]) -> Identity:

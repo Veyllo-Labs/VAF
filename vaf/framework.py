@@ -51,6 +51,7 @@ from typing import Any, Callable, Optional
 from vaf.core.agent import Agent as CoreAgent
 from vaf.core.identity_binding import (
     bind_identity,
+    parse_user_scope,
     resolve_scope_identity,
 )
 
@@ -117,14 +118,7 @@ class Agent:
         # Resolved once (see _bind_identity); run() re-applies it every turn.
         self._identity = None
         if user_scope is not None:
-            import uuid as _uuid
-
-            try:
-                self._user_scope = _uuid.UUID(str(user_scope))
-            except (ValueError, AttributeError, TypeError):
-                raise ValueError(
-                    "user_scope must be a valid UUID string"
-                ) from None
+            self._user_scope = parse_user_scope(user_scope)
         # Persisted-conversation lane: pass a session id from a previous
         # save_session() to resume that conversation on first use. Validated
         # EAGERLY (existence + tenant ownership) so a stale id fails at
@@ -149,13 +143,16 @@ class Agent:
 
         sid = str(session_id or "").strip()
         if not sid:
-            raise ValueError("session '' not found")
+            raise ValueError("session id must not be empty")
         try:
             loaded = SessionManager().load(sid, restore_state=False, repoint=False)
         except FileNotFoundError:
             raise ValueError(f"session '{sid}' not found") from None
         if self._user_scope is not None and not is_session_owner(
                 loaded.metadata, str(self._user_scope)):
+            if not str((loaded.metadata or {}).get("user_scope_id") or "").strip():
+                raise ValueError("session has no owner; only the machine owner's "
+                                 "user_scope can open it")
             raise ValueError("session belongs to a different user_scope")
         return sid
 
@@ -461,16 +458,21 @@ class Agent:
         ``session=``, switched to or started with ``new_session()``); later calls
         update it in place, so calling after every turn is safe. Resume later with
         ``Agent(config=..., session=<id>)``. Sessions live in the standard store
-        (``~/.vaf/sessions/``); a bound ``user_scope`` is stamped as the session
-        owner (on create, and when saving a legacy owner-less session, which only
-        the machine owner's scope can open). The first call creates the session
+        (``~/.vaf/sessions/``), with the engine's context state (the compressed
+        summary, the goal), so a switch back to the chat restores it. A bound
+        ``user_scope`` is stamped as the session owner (on create, and when saving
+        a legacy owner-less session, which only the machine owner's scope can open). The first call creates the session
         without moving the engine onto it: doing so would rebind the working memory
         mid-conversation. Call ``new_session()`` first to have both.
         """
         from vaf.core.session import SessionManager
 
         core = self.core
-        mgr = SessionManager()
+        # With the engine's state registry: the save captures the live conversation's
+        # context state beside its history, the way the queue runner saves a chat. Without
+        # it a switch away and back restored nothing, and the summary of compressed turns
+        # was gone (the saved history holds only what survived the compression).
+        mgr = SessionManager(state_registry=getattr(core, "state_registry", None))
         session = None
         if self._session_id:
             try:
@@ -479,11 +481,12 @@ class Agent:
                 session = None
         if session is None:
             session = self._new_stored_session(core, mgr)
-        # Claim ownership of a legacy owner-less session so it stops being
-        # listed to every tenant (create path stamps it via mgr.new above).
-        if self._user_scope is not None and not (session.metadata or {}).get(
+        # Stamp a legacy owner-less session with the scope that opened it: only the
+        # machine owner's scope gets here (_checked_session), and the create path
+        # stamps it via mgr.new above.
+        if self._user_scope is not None and not str((session.metadata or {}).get(
             "user_scope_id"
-        ):
+        ) or "").strip():
             session.metadata["user_scope_id"] = str(self._user_scope)
         # Replace the stored transcript with the live history (idempotent
         # update semantics). The system prompt is rebuilt on load, never
@@ -502,7 +505,7 @@ class Agent:
             if m.get("images") is not None and "metadata" not in extra:
                 extra["metadata"] = {"images": m["images"]}
             session.add_message(role, m.get("content", ""), **extra)
-        mgr.save(session, sync_state=False)
+        mgr.save(session)
         self._session_id = session.id
         return session.id
 
@@ -553,13 +556,6 @@ class Agent:
             if on_token is not None:
                 on_token(s)
 
-        core = self.core
-        # Re-assert identity every turn: session loads rebind identity from
-        # session metadata unconditionally, so a bound scope must be
-        # re-applied (same pattern as the headless runner). Cheap after the
-        # first call (username is cached).
-        if self._user_scope is not None:
-            self._bind_identity(core)
         # Declare the chat on THIS thread for the turn: the chat lives in a per-thread
         # context variable, and the thread that built or switched the agent is not always
         # the one that runs it (run_async, a host's worker pool). Undeclared, the turn's
@@ -567,8 +563,20 @@ class Agent:
         # global store. None is declared too, so a thread another agent ran on does not
         # lend a chatless agent its chat. Scoped, not a permanent stamp: the thread is the
         # host's, and session_context puts its context back exactly as it was afterwards.
-        from vaf.core.subagent_ipc import session_context
-        with session_context(getattr(core, "current_session_id", None)):
+        # Entered BEFORE the engine is touched: the first run builds it, and the build's
+        # session load declares the chat on this thread for good; inside the scope that
+        # declaration ends with the turn too, so the host's own value comes back.
+        from vaf.core.subagent_ipc import session_context, set_current_session_id
+        with session_context(self._session_id):
+            core = self.core
+            # Re-assert identity every turn: session loads rebind identity from
+            # session metadata unconditionally, so a bound scope must be
+            # re-applied (same pattern as the headless runner). Cheap after the
+            # first call (username is cached).
+            if self._user_scope is not None:
+                self._bind_identity(core)
+            # The chat the engine is on, which the build or a failed load may have changed.
+            set_current_session_id(getattr(core, "current_session_id", None))
             result = core.chat_step(prompt, stream_callback=_sink)
         result = result.strip() if isinstance(result, str) else ""
         # A bare ellipsis (or empty) is the core's status for a loop that ended

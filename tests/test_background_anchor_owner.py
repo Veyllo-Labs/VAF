@@ -454,10 +454,11 @@ def _reference(sid, meta, account):
     if meta.get("hidden_from_list"):
         return False
 
-    def who(scope):
-        text = str(scope or "").strip()
-        return text if text else ADMIN
-    return who(meta.get("user_scope_id")) == who(account)
+    # The account is stripped; a stored owner that is not blank is taken exactly as stored,
+    # as the web's ownership gate compares it (a padded owner is nobody's there).
+    owner = str(meta.get("user_scope_id") or "")
+    owner = owner if owner.strip() else ADMIN
+    return owner == (str(account or "").strip() or ADMIN)
 
 
 def _old_newest_filter(meta, account):
@@ -498,11 +499,14 @@ def _check(draws, seed, monkeypatch):
         if got != _reference(sid, meta, account):
             mismatches.append((sid, meta, account, got))
             continue
-        # Where the old filter said yes, the new rule agrees, except for the two cases it now
-        # adds: a chat-channel or thinking id, and a hidden chat.
+        # Where the old filter said yes, the new rule agrees, except for the cases it now
+        # adds: a chat-channel or thinking id, a hidden chat, and an owner stored with
+        # padding, which the web's gate refuses its account.
+        _owner = str((meta or {}).get("user_scope_id") or "") if isinstance(meta, dict) else ""
         new_cases = (str(sid).strip().startswith(("thinking_",) + CHAT_SESSION_PREFIXES)
                      or not str(sid).strip()
-                     or (isinstance(meta, dict) and meta.get("hidden_from_list")))
+                     or (isinstance(meta, dict) and meta.get("hidden_from_list"))
+                     or (_owner.strip() and _owner != _owner.strip()))
         if _old_newest_filter(meta, account) and not new_cases and not got:
             mismatches.append(("old", sid, meta, account, got))
     return mismatches

@@ -200,21 +200,26 @@ print(agent.session_id)                 # the chat the agent is on now
 - `vaf.list_sessions(user_scope=None, *, limit=50)` lists one account's
   conversations, newest first: no rooms, no messenger chats, no thinking runs and
   no hidden ones, and no other account's chats. A chat without an owner is listed
-  for the machine owner only. `None` is the machine owner, never every account.
-  `limit` counts after the filter, and `limit <= 0` gives `[]`. Each row is a dict
+  for the machine owner only. Only `None` means the machine owner, never every
+  account: any other scope is validated as `Agent(user_scope=...)` validates it, so a
+  blank, whitespace or malformed scope raises `ValueError` rather than listing the
+  machine owner's chats. `limit` counts after the filter, and `limit <= 0` gives `[]`. Each row is a dict
   with `id`, `name`, `created_at`, `updated_at`, `model`, `message_count`, `summary`
   and `metadata`.
 - `Agent.load_session_context(session_id)` (the same name as on the engine) moves
   the agent onto another stored chat: its history, its context state and its working
   memory. It accepts exactly the chats `Agent(session=...)` accepts, under the same
-  owner rule as the listing; otherwise `ValueError`, and the agent stays where it
-  was. With `user_scope` the identity stays the one the agent was built with; without
+  owner rule as the listing; otherwise `ValueError` ("not found", "belongs to a
+  different user_scope", or "has no owner" for a chat only the machine owner's scope
+  can open), and the agent stays where it was. With `user_scope` the identity stays the one the agent was built with; without
   it the agent takes the chat's stored owner, as `Agent(session=...)` does. Before the
   first `run()` it only records the id. Not while a `run()` of the same agent is in
   progress on another thread.
 - `Agent.new_session()` stores a new, empty chat owned by your `user_scope`, moves
   the agent onto it and returns its id; it builds the engine like `save_session()`.
   The chat the agent leaves stays as it was last saved, so save it first.
+- `save_session()` stores the agent's context state (the compressed summary, the goal)
+  beside the history, so switching back to a saved chat restores both.
 - `Agent.session_id` is the chat the agent is on: the one given with `session=`,
   switched to, started with `new_session()` or created by the first `save_session()`;
   `None` for a fresh conversation that was never saved. The first `save_session()`
@@ -3086,9 +3091,9 @@ only while the agent is on a stored chat (built with `session=`, switched with
 `load_session_context`, or started with `new_session()`; the first `save_session()`
 creates a chat without moving the agent onto it), so route by `user_scope_id` or by the
 agent the listener is attached to. `turn_id` is None unless your host declares the turn
-with `vaf.set_current_turn_id` (see "Concurrency contract" below). `llm_start` and `llm_end` carry the stamp read when the model
-call started, also when the call ends on a worker after its deadline while the agent
-already serves another turn.
+with `vaf.set_current_turn_id` (see "Concurrency contract" below). `llm_start` and
+`llm_end` carry the stamp read when the model call started, also when the call ends on a
+worker after its deadline while the agent already serves another turn.
 
 **What arrives.** Everything the event sink carries (`round_start`, `tool_start`,
 `tool_end`, `gate_required`, `gate_decision`, `gate_bypassed`, `llm_start`, `llm_end`,
@@ -4004,8 +4009,8 @@ still runs, and stderr printing is preserved. VAF's own entry points install
 it on every lane; as a library it is opt-in, because a process-global hook is
 yours to decide.
 
-**Concurrency contract (short version):** one `Agent` is one conversation and
-is effectively single-threaded - drive it from one thread at a time. For
+**Concurrency contract (short version):** one `Agent` is one conversation at a
+time and is effectively single-threaded - drive it from one thread at a time. For
 parallelism, create multiple `Agent` instances (each in its own thread is
 fine). `run()` blocks; `await run_async()` wraps it in a thread executor (see
 [Async applications](#async-applications)) - there is no natively async engine.
@@ -4026,9 +4031,9 @@ writes into the legacy global store - VAF's own terminal app shipped that bug, a
 the facade's own `run()` had it from a worker thread.
 
 If your front end renders one bubble per exchange, declare the TURN as well
-(`vaf.set_current_turn_id`, read back with `vaf.get_current_turn_id`). It is the same per-thread mechanism one level finer,
-and it is what lets an event describe WHICH exchange produced it: `vaf.announce_file`
-stamps it automatically, so a file written from inside a
+(`vaf.set_current_turn_id`, read back with `vaf.get_current_turn_id`). It is the same
+per-thread mechanism one level finer, and it is what lets an event describe WHICH exchange
+produced it: `vaf.announce_file` stamps it automatically, so a file written from inside a
 tool can be attached to the answer of that turn instead of to whichever answer
 happens to be newest when the event arrives. It crosses a process boundary as
 `VAF_TURN_ID`, exactly like `VAF_SESSION_ID`, so work that finishes after its
@@ -4660,8 +4665,8 @@ from `vaf.joined_rooms` / `vaf.invited_rooms` / `vaf.unread_counts`.
 `vaf.strip_think_blocks`, `vaf.terminal_text`, `vaf.own_links_as_labels`, `vaf.TurnStatus`, `vaf.TurnRound`,
 `vaf.stored_turn_copy`, `vaf.returned_turn_copy`, `vaf.model_text`, `vaf.list_sessions`,
 `vaf.set_current_session_id`, `vaf.session_context`, `vaf.set_current_turn_id` and
-`vaf.get_current_turn_id` are the deliberate exceptions: they live in `vaf.core` but are re-exported on the façade, and the
-façade names are the ones to import.
+`vaf.get_current_turn_id` are the deliberate exceptions: they live in `vaf.core` but are
+re-exported on the façade, and the façade names are the ones to import.
 VAF's own product (the web server, its routes, the CLI, the terminal app, the tray and the
 examples) follows the same rule: it imports every public name from `vaf` and never through
 its internal module, and `tests/test_facade_import_ratchet.py` fails when it does. The

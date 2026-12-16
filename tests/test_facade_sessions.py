@@ -27,6 +27,7 @@ MUTATIONS, each turns the named tests red:
 - revert one CLI listing to `session_mgr.list(` -> test_cli_listings_read_the_facade_list.
 """
 import ast
+import contextvars
 import threading
 from pathlib import Path
 
@@ -160,7 +161,10 @@ def test_bind_turn_keeps_the_task_identity_on_a_foreign_chat(store, monkeypatch)
     monkeypatch.setattr(revocation, "account_stands", lambda scope: True)
     agent = _core()
     alice = Identity(scope=ALICE, username="alice", role="user")
-    bind_turn(agent, TurnBinding(identity=alice, source="web", session_id=BOB_CHAT))
+    # bind_turn declares the turn, the room and the conversation on this thread as well; a
+    # copied context keeps them from reaching the tests that run after this one.
+    contextvars.copy_context().run(
+        bind_turn, agent, TurnBinding(identity=alice, source="web", session_id=BOB_CHAT))
     assert agent.current_session_id == BOB_CHAT
     assert (agent._current_user_scope_id, agent._current_username) == (ALICE, "alice")
 
@@ -194,7 +198,8 @@ def test_facade_switch_moves_history_session_id_and_the_event_stamp(store):
     ("nope123", ALICE, "not found"),
     (BOB_CHAT, ALICE, "different user_scope"),
     # A chat without an owner is the machine owner's, not another account's.
-    (LEGACY_CHAT, ALICE, "different user_scope"),
+    (LEGACY_CHAT, ALICE, "has no owner"),
+    ("   ", ALICE, "must not be empty"),
 ])
 def test_facade_switch_refuses_and_changes_nothing(store, target, scope, match):
     agent = _facade(user_scope=scope, session=ALICE_CHAT)
@@ -208,7 +213,7 @@ def test_facade_switch_refuses_and_changes_nothing(store, target, scope, match):
 
 def test_the_constructor_applies_the_same_owner_rule(store):
     import vaf
-    with pytest.raises(ValueError, match="different user_scope"):
+    with pytest.raises(ValueError, match="has no owner"):
         vaf.Agent(config=dict(_CONFIG), user_scope=ALICE, session=LEGACY_CHAT)
     # The machine owner's scope resumes its own legacy chat.
     assert vaf.Agent(config=dict(_CONFIG), user_scope=ADMIN,
@@ -292,6 +297,23 @@ def test_new_session_creates_an_owned_chat_and_moves_onto_it(store):
     assert vaf.list_sessions(ALICE)[0]["id"] == sid
 
 
+def test_a_switch_back_restores_the_saved_context_state(store):
+    """`save_session()` keeps the engine's context state (the compressed summary, the goal)
+    beside the history, so leaving a chat and coming back restores it. Before, the facade
+    saved the history only: after a compression the summary of the older turns was gone."""
+    agent = _facade(user_scope=ALICE, session=ALICE_CHAT)
+    cm = agent.core.context_manager
+    cm.state.narrative_summary = "SUMMARY7Q of the first chat"
+    cm.intent.primary_goal = "GOAL7Q"
+    agent.save_session()
+    agent.new_session()
+    assert cm.state.narrative_summary != "SUMMARY7Q of the first chat"
+    agent.load_session_context(ALICE_CHAT)
+    cm = agent.core.context_manager
+    assert cm.state.narrative_summary == "SUMMARY7Q of the first chat"
+    assert cm.intent.primary_goal == "GOAL7Q"
+
+
 # ── Agent.run declares its chat on the thread it runs on ─────────────────────────────
 
 def _run_on_a_new_thread(agent, declare=None):
@@ -329,6 +351,66 @@ def test_run_declares_the_chat_on_its_thread(store):
     seen = _run_on_a_new_thread(chatless, declare=BOB_CHAT)
     assert seen["inside"] is None
     assert seen["after"] == BOB_CHAT
+
+
+def test_the_first_run_hands_a_borrowed_thread_its_own_chat_back(store, monkeypatch):
+    """The first `run()` builds the engine, and the build's load declares the agent's chat
+    on the calling thread for good. A thread the host lent, holding chat B, must hold B
+    again after the turn, not the agent's chat."""
+    from vaf.core.agent import Agent as EngineAgent
+    from vaf.core.subagent_ipc import get_current_session_id, set_current_session_id
+
+    seen = {}
+
+    def chat_step(self, prompt, stream_callback=None, **kw):
+        seen["inside"] = get_current_session_id()
+        return "ok"
+
+    monkeypatch.setattr(EngineAgent, "chat_step", chat_step)
+    agent = _facade(user_scope=ALICE, session=ALICE_CHAT)        # no engine yet
+
+    def worker():
+        set_current_session_id(BOB_CHAT)
+        agent.run("hi")
+        seen["after"] = get_current_session_id()
+
+    t = threading.Thread(target=worker)
+    t.start()
+    t.join(timeout=60)
+    assert not t.is_alive()
+    assert seen["inside"] == ALICE_CHAT
+    assert seen["after"] == BOB_CHAT
+
+
+# ── the terminal app's switch keeps the machine owner ────────────────────────────────
+
+def test_the_terminal_apps_switch_keeps_the_owner_on_a_foreign_chat(store):
+    """`session <id>` on a chat whose file names another owner: the agent moves onto it and
+    stays the machine owner bound at boot, for the next turn's memory and files."""
+    import time
+
+    from vaf.cli.tui_app.agent_bridge import AgentBridge
+    from vaf.core.session import SessionManager
+
+    class _Events:
+        def __getattr__(self, name):
+            return lambda *args: None
+
+    agent = _core()
+    bind_identity(agent, Identity(scope=ADMIN, username="admin"))
+    mgr = SessionManager()
+    agent.load_session_context(ALICE_CHAT, keep_identity=True)
+    bridge = AgentBridge(agent, mgr.load(ALICE_CHAT), mgr, _Events())
+    try:
+        bridge.load_session(BOB_CHAT)
+        deadline = time.monotonic() + 20
+        while agent.current_session_id != BOB_CHAT and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert agent.current_session_id == BOB_CHAT
+        assert any("BOB7Q private" in t for t in _texts(agent))
+        assert (agent._current_user_scope_id, agent._current_username) == (ADMIN, "admin")
+    finally:
+        bridge.shutdown()
 
 
 # ── the terminal lanes: dead and redundant session code is gone ──────────────────────

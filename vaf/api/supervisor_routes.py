@@ -43,20 +43,33 @@ def _caller(request: Request) -> Dict[str, Any]:
     return {"username": "admin", "role": "admin", "user_scope_id": str(get_local_admin_scope_id())}
 
 
-def _owned_session_ids(user_scope_id: Optional[str]) -> Set[str]:
-    """Session ids this scope owns, messenger chats and thinking runs included, since a
-    sub-agent runs from those turns too. STRICT (`SessionManager.list_owned`): a session without
-    a recorded scope is nobody's here, matching the WS ownership policy that keeps it
-    admin-only; the admin keeps the unfiltered view in the route itself."""
+def _owned_session_ids(user_scope_id: Optional[str], session_ids) -> Set[str]:
+    """Which of ``session_ids`` this scope owns: messenger chats and thinking runs too,
+    since a sub-agent runs from those turns as well. Each id is checked on its own by the
+    ownership gate every transport uses (`session.session_access_allowed`, non-admin):
+    the stored owner must be non-empty and equal to the scope, so a session without a
+    recorded scope is nobody's here and stays admin-only, as on the WebSocket. Asked per
+    unit rather than from a listing, because the bounded walks skip files (a chat above
+    their size cap would lose its own units' view and cancel). Fails CLOSED: an id that
+    cannot be read or checked is not owned; the admin keeps the unfiltered view in the
+    route itself."""
     if not user_scope_id:
         return set()
     try:
-        from vaf.core.session import SessionManager
-        rows = SessionManager().list_owned(limit=500, user_scope_id=str(user_scope_id),
-                                           include_thinking=True)
-        return {str(r["id"]) for r in rows if r.get("id")}
+        from vaf.core.session import SessionManager, session_access_allowed
+        manager = SessionManager()
     except Exception:
         return set()  # fail CLOSED: no ownership info -> a non-admin sees nothing
+    owned: Set[str] = set()
+    for sid in {str(s) for s in session_ids if s}:
+        try:
+            allowed, _ = session_access_allowed(
+                manager, sid, user_scope_id=str(user_scope_id), is_admin=False)
+        except Exception:
+            allowed = False
+        if allowed:
+            owned.add(sid)
+    return owned
 
 
 async def _usernames_for_sessions(session_ids: List[str]) -> Dict[str, str]:
@@ -105,7 +118,8 @@ async def supervisor_status(request: Request, session: Optional[str] = Query(Non
         return {"units": [], "error": describe_error(exc)}
 
     if not admin:
-        owned = _owned_session_ids(user.get("user_scope_id"))
+        owned = _owned_session_ids(user.get("user_scope_id"),
+                                   [getattr(t, "session_id", None) for t in tasks])
         tasks = [t for t in tasks if str(getattr(t, "session_id", "") or "") in owned]
 
     units = []
@@ -152,7 +166,8 @@ def supervisor_cancel(body: CancelBody, request: Request):
             target = next((t for t in _get_ipc().get_active_tasks() if t.task_id == task_id), None)
         except Exception:
             target = None
-        owned = _owned_session_ids(user.get("user_scope_id"))
+        owned = _owned_session_ids(user.get("user_scope_id"),
+                                   [getattr(target, "session_id", None)] if target else [])
         if target is None or str(getattr(target, "session_id", "") or "") not in owned:
             return {"ok": False, "error": "not permitted"}
     killed = 0

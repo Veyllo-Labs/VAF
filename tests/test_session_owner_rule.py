@@ -142,12 +142,38 @@ def test_a_blank_owner_is_the_machine_owners(store):
     assert SessionManager().newest_web_chat(None) == "empty-owner"
 
 
-def test_the_scope_is_compared_as_text(store):
-    """Not parsed: a padded spelling names the same account, another spelling does not."""
+@pytest.mark.parametrize("bad", ["", "   ", "\t", f"  {ALICE} ", "not-a-uuid", 123])
+def test_only_none_names_the_machine_owner(store, bad):
+    """A blank or malformed scope raises, as `vaf.Agent(user_scope=...)` does: answering it
+    with the machine owner's chats (names and first-message excerpts) is the fall-toward-
+    admin leak the facade refuses everywhere else."""
+    import vaf
+    _a_mixed_store(store)
+    with pytest.raises(ValueError, match="user_scope"):
+        vaf.list_sessions(bad)
+    with pytest.raises(ValueError, match="user_scope"):
+        vaf.Agent(user_scope=bad)
+
+
+def test_the_facade_scope_is_parsed_like_the_constructors(store):
+    """The same canonical spelling as `Agent(user_scope=...)`, which binds str(UUID)."""
     import vaf
     _seed(store, "alice-chat", scope=ALICE)
-    assert _ids(vaf.list_sessions(f"  {ALICE} ")) == ["alice-chat"]
-    assert vaf.list_sessions(ALICE.upper()) == []
+    assert _ids(vaf.list_sessions(ALICE.upper())) == ["alice-chat"]
+
+
+def test_a_padded_owner_is_nobodys_as_at_the_gate(store):
+    """The owner rule compares a stored owner exactly, as the web's ownership gate does: an
+    owner written with padding (only a hand-edited or restored file has one) is not the
+    account it resembles, in the list, in the facade and at the gate alike."""
+    import vaf
+    from vaf.core.session import SessionManager, is_session_owner, session_access_allowed
+    _seed(store, "padded-owner", scope=f"{ALICE} ")
+    assert vaf.list_sessions(ALICE) == []
+    assert not is_session_owner({"user_scope_id": f"{ALICE} "}, ALICE)
+    allowed, _ = session_access_allowed(SessionManager(), "padded-owner",
+                                        user_scope_id=ALICE, is_admin=False)
+    assert not allowed
 
 
 # ── list_ui: rooms, then the conversations ───────────────────────────────────────────
@@ -203,11 +229,12 @@ _ID_SHAPES = ("green123456", "web-default-ab12cd34", "thinking_ab12cd34_1") + tu
 
 
 def _reference_owner(meta, account, admin):
-    """The rule's words: an account of None or blank is the local admin; an owner that is
-    missing or blank is the local admin; the chat is the account's when both name the same
-    non-empty account."""
+    """The rule's words: an account of None or blank is the local admin, otherwise the
+    account stripped; an owner that is missing or blank is the local admin, otherwise the
+    owner exactly as stored, as the web's gate compares it."""
     acct = (account or "").strip() or admin
-    own = ((meta or {}).get("user_scope_id") or "").strip() or admin
+    own = (meta or {}).get("user_scope_id")
+    own = own if (own or "").strip() else admin
     return bool(acct) and acct == own
 
 

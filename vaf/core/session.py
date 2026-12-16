@@ -905,13 +905,19 @@ def is_session_owner(metadata: Optional[Dict[str, Any]], user_scope_id: Optional
     is the local admin's, because a chat from before accounts existed can only be the machine
     owner's. So a legacy chat is the admin's and nobody else's, and a listing that hands out
     ids cannot hand another account a chat it could then claim. Scopes are compared as text,
-    never parsed (`SessionManager.iter_owned_sessions`). False when no account can be named
-    at all (no scope given and none configured)."""
+    never parsed (`SessionManager.iter_owned_sessions`). The caller's account is stripped
+    (the lanes that ask hand over scopes from config and task metadata); a stored owner that
+    is not blank is compared EXACTLY, unstripped, as the web's ownership gate
+    (`session_access_allowed`) compares it, so an owner written with padding (only a
+    hand-edited or restored file has one) is nobody's here as it is there, and the facade
+    cannot open or list a chat the gate refuses. False when no account can be named at all
+    (no scope given and none configured)."""
     from vaf.core.config import get_local_admin_scope_id
     meta = metadata if isinstance(metadata, dict) else {}
     admin = str(get_local_admin_scope_id() or "").strip()
     account = str(user_scope_id or "").strip() or admin
-    owner = str(meta.get("user_scope_id") or "").strip() or admin
+    owner = str(meta.get("user_scope_id") or "")
+    owner = owner if owner.strip() else admin
     return bool(account) and owner == account
 
 
@@ -2189,9 +2195,9 @@ def session_access_allowed(
     `check_session_id` refuses, and neither creates anything from a missing id);
     `get_workflow_run_state` answers only for the session the connection is subscribed to,
     which the gate let it subscribe to; `_viewer_agent_workers` is a display filter that
-    fails closed. `supervisor_routes._owned_session_ids` is the caller's `list_owned`, the
-    strict per-scope walk. One channel route is sound on its own terms: Discord's history route is
-    admin-only. The WhatsApp and Telegram history routes call this rule. WhatsApp's used to
+    fails closed. One channel route is sound on its own terms: Discord's history route is
+    admin-only. The WhatsApp and Telegram history routes call this rule, and so does the
+    supervisor's unit filter (`supervisor_routes._owned_session_ids`), once per unit. WhatsApp's used to
     compare the id's "whatsapp_<username>_" prefix, which another account's chats match when
     its name extends the caller's; Telegram's admitted a chat id on any of the account's
     whitelist or relay entries, and a relay entry was the account's own claim, so one for
@@ -2833,14 +2839,18 @@ def list_sessions(user_scope: Optional[str] = None, *, limit: int = 50) -> List[
     accept for that account.
 
     No rooms, no messenger or thinking chats and no hidden ones. A chat without an owner is
-    the machine owner's (`is_session_owner`). None is the machine owner, never every
-    account. The scope is compared as text, not parsed (`iter_owned_sessions`). Each row is
-    a dict with ``id``, ``name``, ``created_at``, ``updated_at``, ``model``,
-    ``message_count``, ``summary`` and ``metadata``. ``limit`` counts the account's
-    conversations, after the filter; ``limit <= 0`` gives ``[]``.
+    the machine owner's (`is_session_owner`). Only None is the machine owner, never every
+    account: any other value is validated as `vaf.Agent(user_scope=...)` validates it
+    (`identity_binding.parse_user_scope`), so a blank, whitespace or malformed scope raises
+    ValueError instead of answering with the machine owner's chats, and the two accept the
+    same scopes in the same canonical spelling. Each row is a dict with ``id``, ``name``,
+    ``created_at``, ``updated_at``, ``model``, ``message_count``, ``summary`` and
+    ``metadata``. ``limit`` counts the account's conversations, after the filter;
+    ``limit <= 0`` gives ``[]``.
     """
-    return SessionManager().list_conversations(
-        None if user_scope is None else str(user_scope), int(limit))
+    from vaf.core.identity_binding import parse_user_scope
+    account = None if user_scope is None else str(parse_user_scope(user_scope))
+    return SessionManager().list_conversations(account, int(limit))
 
 
 @session_app.command("list")

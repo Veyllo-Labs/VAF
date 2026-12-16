@@ -42,7 +42,8 @@ def fake_ipc(monkeypatch):
     ipc = _FakeIpc([_Task("t1", "s1", "alice private prompt"), _Task("t2", "s2", "bob private prompt")])
     import vaf.core.subagent_ipc as ipc_mod
     monkeypatch.setattr(ipc_mod, "get_ipc", lambda: ipc)
-    monkeypatch.setattr(srv, "_owned_session_ids", lambda scope: {"s1"} if scope == "scope1" else set())
+    monkeypatch.setattr(srv, "_owned_session_ids",
+                        lambda scope, ids: {"s1"} & set(ids) if scope == "scope1" else set())
 
     async def no_names(_ids):
         return {}
@@ -92,11 +93,14 @@ def test_non_admin_can_cancel_own_unit(fake_ipc, monkeypatch):
 
 
 def test_supervisor_owned_ids_read_the_real_store(monkeypatch, tmp_path):
-    """The ownership filter itself, on a real store and without the mock above: it read the
+    """The ownership filter itself, on a real store and without the mock above. It read the
     owner from the row's top level, where `list()` rows carry none (it sits under
     `metadata`), so a non-admin owned nothing and never saw or stopped a unit of their own.
+    A listing would not do either: the bounded walks skip a chat file above their size cap,
+    so each unit's chat is checked on its own by the ownership gate.
 
-    MUTATION: restore the top-level `user_scope_id` read -> the empty set, red."""
+    MUTATIONS: restore the top-level `user_scope_id` read, or filter through `list_owned`
+    again -> red (the empty set; the large chat missing)."""
     import vaf.core.session as session_module
     from vaf.core.session import Session, SessionManager
 
@@ -106,21 +110,26 @@ def test_supervisor_owned_ids_read_the_real_store(monkeypatch, tmp_path):
     monkeypatch.setattr(session_module, "default_sessions_dir", lambda: sessions)
     monkeypatch.setattr(session_module, "_manager", None)
 
-    def seed(sid, scope=None, source=None):
+    def seed(sid, scope=None, source=None, text="hi"):
         session = Session(id=sid, name=sid)
         if scope:
             session.metadata["user_scope_id"] = scope
         if source:
             session.metadata["source"] = source
-        session.add_message(role="user", content="hi")
+        session.add_message(role="user", content=text)
         SessionManager().save(session, sync_state=False)
 
     seed("green123456", alice)                       # her web chat
     seed("telegram_42", alice)                       # her messenger chat: sub-agents run there too
     seed("thinking_ab12cd34_1", alice, "thinking")   # her thinking run
+    seed("web-large-chat", alice, text="x" * 2_100_000)   # above the bounded walks' size cap
     seed("red654321", bob)
-    seed("legacy-ab12cd34")                               # no owner: nobody's under the strict rule
+    seed("legacy-ab12cd34")                          # no owner: nobody's under the strict rule
 
-    assert srv._owned_session_ids(alice) == {"green123456", "telegram_42", "thinking_ab12cd34_1"}
-    assert srv._owned_session_ids(bob) == {"red654321"}
-    assert srv._owned_session_ids("") == set()
+    every = ["green123456", "telegram_42", "thinking_ab12cd34_1", "web-large-chat",
+             "red654321", "legacy-ab12cd34", "missing-chat", "../escape", None, ""]
+    assert srv._owned_session_ids(alice, every) == {
+        "green123456", "telegram_42", "thinking_ab12cd34_1", "web-large-chat"}
+    assert srv._owned_session_ids(bob, every) == {"red654321"}
+    assert srv._owned_session_ids("", every) == set()
+    assert srv._owned_session_ids(alice, []) == set()

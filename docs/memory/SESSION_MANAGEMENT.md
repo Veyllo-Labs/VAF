@@ -175,7 +175,7 @@ session store - bounced a fully-planned model until its loop-cap gave up.
 | Frontend Ref | `currentSessionIdRef` | Stable reference for WebSocket callbacks |
 | WebSocket Message | `data.sessionId` | Backend-specified session for each message |
 | Connection Manager | `manager.get_session_for_connection()` | Per-WebSocket connection mapping |
-| Agent Instance | `agent._session_id` | Agent's current context session |
+| Agent Instance | `agent.current_session_id` | The chat the agent is on, set by `load_session_context` (which also declares it on the calling thread). Not `agent._session_id`: that is the process-tracking id this agent writes into `active_sessions.txt`, never a chat id |
 | Session Manager | `current_session.id` | Active session being processed |
 
 ---
@@ -196,13 +196,16 @@ session store - bounced a fully-planned model until its loop-cap gave up.
 
 **Symptom:** Response appears in different session than expected.
 
-**Cause:** `agent._session_id` not synced after task queue processing.
+**Cause:** the agent was not moved onto the task's chat before its turn.
 
-**Fix:** After loading task from queue, sync agent session ID:
+**Fix:** move the agent with `load_session_context`, which sets `current_session_id` and
+declares the chat on the calling thread; the queue runner does it for every task through
+`bind_turn`:
 ```python
-agent._session_id = current_session.id
-agent._register_session()
+agent.load_session_context(current_session.id)
 ```
+Never write `agent._session_id`: it is the process-tracking id (`_register_session` draws a
+fresh one), not a chat id, so writing a chat id there changes nothing.
 
 ---
 

@@ -216,7 +216,9 @@ class StateRegistry:
             self._baselines[name] = copy.deepcopy(provider.get_state())
         except Exception as e:
             self._baselines.pop(name, None)
-            log.debug(f"No baseline state for provider '{name}': {e}")
+            # Held back from saves after every reset until a chat's own state is restored.
+            log.warning("No baseline state for provider '%s'; it is held back from saves "
+                        "after every reset: %s", name, _error_text(e))
         log.debug(f"Registered state provider: {name} (version {provider.state_version})")
     
     def unregister(self, name: str) -> None:
@@ -278,7 +280,7 @@ class StateRegistry:
                 }
                 log.debug(f"Captured state from provider: {name}")
             except Exception as e:
-                log.error(f"Failed to capture state from provider '{name}': {e}")
+                log.error("Failed to capture state from provider '%s': %s", name, _error_text(e))
                 # Continue with other providers
         
         return snapshot
@@ -454,7 +456,7 @@ class StateRegistry:
             try:
                 listener(provider_name, state)
             except Exception as e:
-                log.error(f"Error in state listener: {e}")
+                log.error("Error in state listener: %s", _error_text(e))
     
     def enable(self) -> None:
         """Enable state capture and restoration."""
@@ -501,7 +503,7 @@ class StateSerializer:
         try:
             return json.dumps(snapshot.to_dict(), indent=2, ensure_ascii=False, default=str)
         except Exception as e:
-            log.error(f"Failed to serialize state snapshot: {e}")
+            log.error("Failed to serialize state snapshot: %s", _error_text(e))
             # Return minimal snapshot on error
             return json.dumps({"timestamp": snapshot.timestamp, "providers": {}})
     
@@ -520,7 +522,7 @@ class StateSerializer:
             parsed = json.loads(data)
             return StateSnapshot.from_dict(parsed)
         except Exception as e:
-            log.error(f"Failed to deserialize state snapshot: {e}")
+            log.error("Failed to deserialize state snapshot: %s", _error_text(e))
             # Return empty snapshot on error
             return StateSnapshot()
     

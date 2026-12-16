@@ -398,7 +398,7 @@ def test_a_new_session_and_a_runner_switch_reset_tool_state(store):
     assert tool.provider.notes == []
 
 
-def test_a_provider_without_a_baseline_is_held_back_until_restored():
+def test_a_provider_without_a_baseline_is_held_back_until_restored(caplog):
     """Fail closed: a provider whose state could not be read when it was registered keeps
     the previous conversation's state after a reset, so no save captures it until a chat's
     own state is restored into it."""
@@ -414,7 +414,10 @@ def test_a_provider_without_a_baseline_is_held_back_until_restored():
 
     registry = StateRegistry()
     provider = _Late()
-    registry.register("tool_late", provider)
+    with caplog.at_level("WARNING", logger="vaf.core.session_state"):
+        registry.register("tool_late", provider)
+    assert any("tool_late" in r.getMessage() and "held back" in r.getMessage()
+               for r in caplog.records), "the provider without a baseline was held back silently"
     provider.ready = True
     provider.notes = ["NOTE7Q"]
     registry.reset_providers(keep=("context",))

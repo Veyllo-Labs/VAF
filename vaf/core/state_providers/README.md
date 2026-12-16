@@ -18,6 +18,8 @@ self.state_registry.register('context', ContextStateProvider(self.context_manage
 
 The `StateRegistry` is wired into the `SessionManager`, which captures a snapshot of every registered provider when a session is saved and restores it when the session is resumed.
 
+A provider's state belongs to one conversation. The registry keeps each provider's state from the moment it was registered as its baseline, and `StateRegistry.reset_providers` puts every provider but `context` back to it whenever the agent starts another conversation (`Agent._reset_chat_state`: a switch to another chat, `init_chat`, a failed load); the session load then restores the target chat's own snapshot. A provider whose baseline cannot be taken or restored is left out of every capture until a restore gives it a chat's own state, so no file ever receives another conversation's state.
+
 ## Development
 
 When adding a new state-persistence provider:

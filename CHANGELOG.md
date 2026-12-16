@@ -72,8 +72,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - Library: a chat saved without an owner belongs to the machine owner. With a `user_scope`
   other than the machine owner's, `Agent(session=...)` now refuses such a chat instead of
   resuming it and taking it over on the next save; VAF's web interface already refused that
-  account opening it. `save_session()` now also stores the agent's context state (the
-  compressed summary and the goal) with the chat.
+  account opening it.
+- Library: `save_session()` now also stores the agent's context state (the compressed
+  summary and the goal) and the state of your own tools' state providers with the chat;
+  switching to another chat starts them fresh and brings each chat's own state back.
 - A sub-agent's output and its step descriptions in the Sub-Agent window now hide a
   password you typed in that chat as `[redacted]`, as the chat itself does. The same holds
   for the summary VAF writes when a sub-agent finishes, also while it streams.
@@ -102,7 +104,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - After you start a new chat and go back to the previous one, VAF remembers that earlier
   conversation again.
 - Accounts that are not administrators see their own running sub-agents again, and can stop
-  them, also for a long chat.
+  them, including in a long or archived conversation.
 - Chats without an owner no longer appear in the chat list of an account that is not the
   machine owner, where they could not be opened.
 - `vaf run` and `vaf chat` list your own conversations, without messenger and background

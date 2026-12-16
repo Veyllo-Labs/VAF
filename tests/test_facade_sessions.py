@@ -314,6 +314,116 @@ def test_a_switch_back_restores_the_saved_context_state(store):
     assert cm.intent.primary_goal == "GOAL7Q"
 
 
+class _NotesProvider:
+    """A tool's own state provider (`BaseTool.create_state_provider`): notes per chat."""
+
+    state_version = "1.0"
+
+    def __init__(self):
+        self.notes = []
+
+    def get_state(self):
+        return {"notes": list(self.notes)}
+
+    def restore_state(self, state):
+        self.notes = list((state or {}).get("notes") or [])
+
+    def validate_state(self, state):
+        return isinstance(state, dict)
+
+    def migrate_state(self, state, from_version):
+        return state
+
+
+def _notes_tool():
+    from vaf.tools.base import BaseTool
+
+    class _NotesTool(BaseTool):
+        name = "notes_tool"
+        description = "keeps notes per chat"
+
+        def __init__(self):
+            super().__init__()
+            self.provider = _NotesProvider()
+
+        def create_state_provider(self):
+            return self.provider
+
+        def run(self, **kwargs):
+            return "ok"
+
+    return _NotesTool()
+
+
+def _stored_runtime_state(sid):
+    from vaf.core.session import SessionManager
+    return SessionManager().load(sid, restore_state=False).runtime_state or {}
+
+
+def test_a_switch_carries_no_tool_state_into_the_next_chat(store):
+    """A tool's own provider holds per-chat state too. A switch to another chat starts it
+    from its state when the agent was built, like the context state, and the chat's own
+    saved state comes back with the chat; nothing of the chat left reaches the next one or
+    its file. Here the trusted no-scope lane, which may enter another account's chat."""
+    tool = _notes_tool()
+    agent = _facade(session=ALICE_CHAT)
+    agent.add_tool(tool)
+    agent.core
+    tool.provider.notes = ["NOTE7Q about the first chat"]
+    agent.save_session()
+
+    agent.load_session_context(BOB_CHAT)
+    assert tool.provider.notes == [], "the tool state of the chat left came along"
+    agent.save_session()
+    stored = _stored_runtime_state(BOB_CHAT)
+    assert "NOTE7Q" not in str(stored), "the chat left's tool state was saved into this one"
+
+    agent.load_session_context(ALICE_CHAT)
+    assert tool.provider.notes == ["NOTE7Q about the first chat"]
+
+
+def test_a_new_session_and_a_runner_switch_reset_tool_state(store):
+    """The same for `new_session()` and for an engine moved by the runner's loads."""
+    tool = _notes_tool()
+    agent = _facade(user_scope=ALICE, session=ALICE_CHAT)
+    agent.add_tool(tool)
+    agent.core
+    tool.provider.notes = ["NOTE7Q"]
+    agent.new_session()
+    assert tool.provider.notes == []
+
+    core = agent.core
+    tool.provider.notes = ["NOTE7Q"]
+    core.load_session_context(ALICE_OTHER)
+    assert tool.provider.notes == []
+
+
+def test_a_provider_without_a_baseline_is_held_back_until_restored():
+    """Fail closed: a provider whose state could not be read when it was registered keeps
+    the previous conversation's state after a reset, so no save captures it until a chat's
+    own state is restored into it."""
+    from vaf.core.session_state import StateRegistry, StateSnapshot
+
+    class _Late(_NotesProvider):
+        ready = False
+
+        def get_state(self):
+            if not self.ready:
+                raise RuntimeError("not ready")
+            return super().get_state()
+
+    registry = StateRegistry()
+    provider = _Late()
+    registry.register("tool_late", provider)
+    provider.ready = True
+    provider.notes = ["NOTE7Q"]
+    registry.reset_providers(keep=("context",))
+    assert "tool_late" not in registry.capture_snapshot().providers
+    registry.restore_snapshot(StateSnapshot(providers={
+        "tool_late": {"version": "1.0", "state": {"notes": ["own"]}}}))
+    assert registry.capture_snapshot().providers["tool_late"]["state"] == {"notes": ["own"]}
+
+
 # ── Agent.run declares its chat on the thread it runs on ─────────────────────────────
 
 def _run_on_a_new_thread(agent, declare=None):
@@ -387,8 +497,6 @@ def test_the_first_run_hands_a_borrowed_thread_its_own_chat_back(store, monkeypa
 def test_the_terminal_apps_switch_keeps_the_owner_on_a_foreign_chat(store):
     """`session <id>` on a chat whose file names another owner: the agent moves onto it and
     stays the machine owner bound at boot, for the next turn's memory and files."""
-    import time
-
     from vaf.cli.tui_app.agent_bridge import AgentBridge
     from vaf.core.session import SessionManager
 
@@ -403,9 +511,11 @@ def test_the_terminal_apps_switch_keeps_the_owner_on_a_foreign_chat(store):
     bridge = AgentBridge(agent, mgr.load(ALICE_CHAT), mgr, _Events())
     try:
         bridge.load_session(BOB_CHAT)
-        deadline = time.monotonic() + 20
-        while agent.current_session_id != BOB_CHAT and time.monotonic() < deadline:
-            time.sleep(0.05)
+        # The lane is FIFO: a job submitted after the switch runs once the whole switch has
+        # (the history rebuilt, the identity kept), not merely once the chat is declared.
+        done = threading.Event()
+        bridge._submit(done.set)
+        assert done.wait(timeout=30), "the lane never finished the switch"
         assert agent.current_session_id == BOB_CHAT
         assert any("BOB7Q private" in t for t in _texts(agent))
         assert (agent._current_user_scope_id, agent._current_username) == (ADMIN, "admin")

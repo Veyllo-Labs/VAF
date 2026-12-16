@@ -50,25 +50,35 @@ def _owned_session_ids(user_scope_id: Optional[str], session_ids) -> Set[str]:
     the stored owner must be non-empty and equal to the scope, so a session without a
     recorded scope is nobody's here and stays admin-only, as on the WebSocket. Asked per
     unit rather than from a listing, because the bounded walks skip files (a chat above
-    their size cap would lose its own units' view and cancel). Fails CLOSED: an id that
-    cannot be read or checked is not owned; the admin keeps the unfiltered view in the
-    route itself."""
+    their size cap would lose its own units' view and cancel). A chat archived while its
+    unit runs has left the live store for the account's own archive directory
+    (`SessionManager.archive_dir`), so the same gate is asked there too, with the same
+    exact owner check on the owner recorded in the file. Fails CLOSED: an id that cannot
+    be read or checked is not owned; the admin keeps the unfiltered view in the route
+    itself."""
     if not user_scope_id:
         return set()
+    scope = str(user_scope_id)
     try:
         from vaf.core.session import SessionManager, session_access_allowed
-        manager = SessionManager()
+        stores = [SessionManager()]
+        archive = stores[0].archive_dir(scope)
+        if archive.is_dir():
+            # Only when it exists: a SessionManager creates its directory.
+            stores.append(SessionManager(storage_dir=str(archive)))
     except Exception:
         return set()  # fail CLOSED: no ownership info -> a non-admin sees nothing
     owned: Set[str] = set()
     for sid in {str(s) for s in session_ids if s}:
-        try:
-            allowed, _ = session_access_allowed(
-                manager, sid, user_scope_id=str(user_scope_id), is_admin=False)
-        except Exception:
-            allowed = False
-        if allowed:
-            owned.add(sid)
+        for store in stores:
+            try:
+                allowed, _ = session_access_allowed(
+                    store, sid, user_scope_id=scope, is_admin=False)
+            except Exception:
+                allowed = False
+            if allowed:
+                owned.add(sid)
+                break
     return owned
 
 

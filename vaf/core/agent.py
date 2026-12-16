@@ -6641,17 +6641,22 @@ class Agent:
 
         A no-op without a context manager (stub agents built with `Agent.__new__`).
 
-        NAMED BOUNDARY: only the `context` state provider is reset. The two others a real
-        agent registers hold nothing per chat: `tool_activity` has no writer anywhere in
-        the tree, and `python_sandbox` registers only for a tool named `python`, which
-        does not exist. A tool that registers its own provider through
-        `create_state_provider` (no in-tree implementer, documented nowhere) keeps its
-        state across a switch of a `CoreAgent`; the facade binds one session per agent
-        and never switches.
+        Every other state provider starts from its state when it was registered
+        (`StateRegistry.reset_providers`): a tool's own provider (`create_state_provider`,
+        the facade's `add_tool` and the entry-point tools) holds per-chat state too, and kept
+        across a switch it was read in the next chat and saved into that chat's file. The
+        session loader then restores the target chat's own snapshot over it. The `context`
+        provider is the context manager, reset in place above.
         """
         cm = getattr(self, "context_manager", None)
         if cm is not None:
             cm.reset_chat_state()
+        registry = getattr(self, "state_registry", None)
+        if registry is not None:
+            try:
+                registry.reset_providers(keep=("context",))
+            except Exception:
+                pass
         if hasattr(self, "_recent_tools"):
             self._recent_tools = {}
 

@@ -131,5 +131,16 @@ def test_supervisor_owned_ids_read_the_real_store(monkeypatch, tmp_path):
     assert srv._owned_session_ids(alice, every) == {
         "green123456", "telegram_42", "thinking_ab12cd34_1", "web-large-chat"}
     assert srv._owned_session_ids(bob, every) == {"red654321"}
+
+    # A chat archived while its unit runs stays its owner's, and only its owner's.
+    seed("web-archived-chat", alice)
+    assert SessionManager().archive("web-archived-chat", user_scope_id=alice)
+    assert srv._owned_session_ids(alice, ["web-archived-chat"]) == {"web-archived-chat"}
+    assert srv._owned_session_ids(bob, ["web-archived-chat"]) == set()
+    # A file of Bob's placed in Alice's archive directory is not hers: the gate reads the
+    # owner recorded in the file.
+    seed("web-stray-chat", bob)
+    assert SessionManager().archive("web-stray-chat", user_scope_id=alice)
+    assert srv._owned_session_ids(alice, ["web-stray-chat"]) == set()
     assert srv._owned_session_ids("", every) == set()
     assert srv._owned_session_ids(alice, []) == set()

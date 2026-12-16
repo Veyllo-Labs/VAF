@@ -461,9 +461,10 @@ class Agent:
         (``~/.vaf/sessions/``), with the engine's context state (the compressed
         summary, the goal), so a switch back to the chat restores it. A bound
         ``user_scope`` is stamped as the session owner (on create, and when saving
-        a legacy owner-less session, which only the machine owner's scope can open). The first call creates the session
-        without moving the engine onto it: doing so would rebind the working memory
-        mid-conversation. Call ``new_session()`` first to have both.
+        a legacy owner-less session, which only the machine owner's scope can
+        open). The first call creates the session without moving the engine onto
+        it: doing so would rebind the working memory mid-conversation. Call
+        ``new_session()`` first to have both.
         """
         from vaf.core.session import SessionManager
 

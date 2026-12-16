@@ -160,6 +160,11 @@ class StateRegistry:
         self._providers: Dict[str, StateProvider] = {}
         self._listeners: List[Callable[[str, Dict[str, Any]], None]] = []
         self._enabled = True
+        # Each provider's state when it was registered: what a fresh conversation starts
+        # from (reset_providers). A provider without one is held back from capture after a
+        # reset until a chat's own state restores it (_unreset).
+        self._baselines: Dict[str, Dict[str, Any]] = {}
+        self._unreset: set = set()
     
     def register(self, name: str, provider: StateProvider) -> None:
         """
@@ -173,6 +178,13 @@ class StateRegistry:
             log.warning(f"State provider '{name}' is already registered. Replacing.")
         
         self._providers[name] = provider
+        self._unreset.discard(name)
+        try:
+            import copy
+            self._baselines[name] = copy.deepcopy(provider.get_state())
+        except Exception as e:
+            self._baselines.pop(name, None)
+            log.debug(f"No baseline state for provider '{name}': {e}")
         log.debug(f"Registered state provider: {name} (version {provider.state_version})")
     
     def unregister(self, name: str) -> None:
@@ -184,6 +196,8 @@ class StateRegistry:
         """
         if name in self._providers:
             del self._providers[name]
+            self._baselines.pop(name, None)
+            self._unreset.discard(name)
             log.debug(f"Unregistered state provider: {name}")
     
     def get_provider(self, name: str) -> Optional[StateProvider]:
@@ -220,6 +234,9 @@ class StateRegistry:
         snapshot = StateSnapshot()
         
         for name, provider in self._providers.items():
+            if name in self._unreset:
+                # Still holds the previous conversation's state (reset_providers).
+                continue
             try:
                 state = provider.get_state()
                 snapshot.providers[name] = {
@@ -268,6 +285,7 @@ class StateRegistry:
                 
                 # Restore
                 provider.restore_state(state)
+                self._unreset.discard(name)
                 log.debug(f"Restored state to provider: {name}")
                 
                 # Notify listeners
@@ -277,6 +295,32 @@ class StateRegistry:
                 log.error(f"Failed to restore state to provider '{name}': {e}")
                 # Continue with other providers
     
+    def reset_providers(self, keep=()) -> None:
+        """Start every provider but those in ``keep`` from its state at registration.
+
+        One agent serves conversation after conversation (a runner worker, a terminal
+        switch, the facade's ``load_session_context`` and ``new_session``), and a provider's
+        state belongs to the conversation it was built in: kept across a switch, it is read
+        in the next chat and captured into that chat's file by the next save. The session
+        loader calls this before it restores the target chat's own snapshot, which then puts
+        back what that chat saved. A provider whose baseline could not be taken, or whose
+        restore of it fails, is left out of every capture until a restore gives it a chat's
+        own state: fail closed, never another conversation's state in a file.
+        """
+        import copy
+        for name, provider in self._providers.items():
+            if name in keep:
+                continue
+            if name not in self._baselines:
+                self._unreset.add(name)
+                continue
+            try:
+                provider.restore_state(copy.deepcopy(self._baselines[name]))
+                self._unreset.discard(name)
+            except Exception as e:
+                self._unreset.add(name)
+                log.error(f"Failed to reset state provider '{name}': {e}")
+
     def update_provider_state(self, name: str, state: Dict[str, Any]) -> None:
         """
         Update state for a specific provider and notify listeners.
@@ -343,6 +387,8 @@ class StateRegistry:
     def clear(self) -> None:
         """Clear all registered providers."""
         self._providers.clear()
+        self._baselines.clear()
+        self._unreset.clear()
         log.debug("Cleared all state providers")
 
 

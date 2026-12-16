@@ -201,20 +201,20 @@ print(agent.session_id)                 # the chat the agent is on now
   conversations, newest first: no rooms, no messenger chats, no thinking runs and
   no hidden ones, and no other account's chats. A chat without an owner is listed
   for the machine owner only. Only `None` means the machine owner, never every
-  account: any other scope is validated as `Agent(user_scope=...)` validates it, so a
-  blank, whitespace or malformed scope raises `ValueError` rather than listing the
-  machine owner's chats. `limit` counts after the filter, and `limit <= 0` gives `[]`. Each row is a dict
-  with `id`, `name`, `created_at`, `updated_at`, `model`, `message_count`, `summary`
-  and `metadata`.
+  account: any other scope is validated as `Agent(user_scope=...)` validates it, so
+  a blank, whitespace or malformed scope raises `ValueError` rather than listing the
+  machine owner's chats. `limit` counts after the filter, and `limit <= 0` gives
+  `[]`. Each row is a dict with `id`, `name`, `created_at`, `updated_at`, `model`,
+  `message_count`, `summary` and `metadata`.
 - `Agent.load_session_context(session_id)` (the same name as on the engine) moves
   the agent onto another stored chat: its history, its context state and its working
   memory. It accepts exactly the chats `Agent(session=...)` accepts, under the same
   owner rule as the listing; otherwise `ValueError` ("not found", "belongs to a
   different user_scope", or "has no owner" for a chat only the machine owner's scope
-  can open), and the agent stays where it was. With `user_scope` the identity stays the one the agent was built with; without
-  it the agent takes the chat's stored owner, as `Agent(session=...)` does. Before the
-  first `run()` it only records the id. Not while a `run()` of the same agent is in
-  progress on another thread.
+  can open), and the agent stays where it was. With `user_scope` the identity stays
+  the one the agent was built with; without it the agent takes the chat's stored
+  owner, as `Agent(session=...)` does. Before the first `run()` it only records the
+  id. Not while a `run()` of the same agent is in progress on another thread.
 - `Agent.new_session()` stores a new, empty chat owned by your `user_scope`, moves
   the agent onto it and returns its id; it builds the engine like `save_session()`.
   The chat the agent leaves stays as it was last saved, so save it first.
@@ -2408,6 +2408,15 @@ print(agent.run("What's the weather in Berlin?"))
 `add_tool()` must run before the engine is built (it raises `RuntimeError`
 afterwards); a tool with an existing name wins (last write). Runnable version:
 [examples/04_inline_tool.py](../examples/04_inline_tool.py).
+
+A tool that keeps state per conversation returns a state provider from
+`create_state_provider()` (`get_state`, `restore_state`, `state_version`, as in
+`vaf/core/session_state.py`). `save_session()` stores its state with the chat, and a
+switch (`load_session_context`, `new_session()`) starts the provider again from its
+state when the agent was built, then restores the target chat's own saved state: one
+chat's tool state never reaches another chat or its file. A provider whose state cannot
+be read when it is registered, or restored later, is left out of every save until a
+chat's own state is restored into it.
 
 Key declarative rules the runtime enforces:
 

@@ -624,6 +624,87 @@ def test_the_destinations_own_state_releases_only_a_provider_that_takes_it(how, 
     assert "tool_merging" in named and "tool_swallowing" in named
 
 
+class _EditsItsArgument(_NotesProvider):
+    """A restore that fills its ARGUMENT with the keys it held and keeps that dict: compared
+    with the same object afterwards, it would always agree."""
+
+    def __init__(self):
+        super().__init__()
+        self.data = {"notes": []}
+
+    def get_state(self):
+        return {k: list(v) if isinstance(v, list) else v for k, v in self.data.items()}
+
+    def restore_state(self, state):
+        for key, value in self.data.items():
+            state.setdefault(key, value)
+        self.data = state
+
+
+@pytest.mark.parametrize("how", ["snapshot", "update"])
+def test_a_restore_that_edits_its_argument_is_not_released(how):
+    from vaf.core.session_state import StateRegistry
+    registry = StateRegistry()
+    provider = _EditsItsArgument()
+    registry.register("tool_x", provider)
+    provider.data["secret"] = "NOTE7Q of the first chat"
+    registry.reset_providers(keep=("context",))        # keeps "secret": held back
+    own = {"notes": ["the destination's own note"]}
+    if how == "snapshot":
+        registry.restore_snapshot(_snapshot("tool_x", own))
+    else:
+        registry.update_provider_state("tool_x", own)
+    assert "tool_x" not in registry.capture_snapshot().providers
+    assert own == {"notes": ["the destination's own note"]}, "the caller's state was edited"
+
+
+class _BadStr(Exception):
+    def __str__(self):
+        raise RuntimeError("no text for this error")
+
+
+class _RaisesBadStr(_NotesProvider):
+    def restore_state(self, state):
+        raise _BadStr()
+
+
+def test_an_error_without_text_does_not_stop_the_reset():
+    """Logging the failure must not raise: the providers after it are still reset."""
+    from vaf.core.session_state import StateRegistry
+    registry = StateRegistry()
+    bad, plain = _RaisesBadStr(), _NotesProvider()
+    registry.register("tool_bad", bad)
+    registry.register("tool_plain", plain)
+    plain.notes = ["NOTE7Q of the first chat"]
+    registry.reset_providers(keep=("context",))
+    assert plain.notes == []
+    captured = registry.capture_snapshot().providers
+    assert "tool_bad" not in captured and captured["tool_plain"]["state"] == {"notes": []}
+
+
+class _Stop(BaseException):
+    pass
+
+
+class _StopsTheLoop(_NotesProvider):
+    def restore_state(self, state):
+        raise _Stop()
+
+
+def test_a_reset_that_is_cut_short_leaves_no_provider_released():
+    """Whatever stops the loop, a provider it never reached is held back, not saved with
+    the previous chat's state."""
+    from vaf.core.session_state import StateRegistry
+    registry = StateRegistry()
+    stopper, plain = _StopsTheLoop(), _NotesProvider()
+    registry.register("tool_stop", stopper)
+    registry.register("tool_plain", plain)
+    plain.notes = ["NOTE7Q of the first chat"]
+    with pytest.raises(_Stop):
+        registry.reset_providers(keep=("context",))
+    assert "NOTE7Q" not in str(registry.capture_snapshot().providers)
+
+
 def test_a_merging_tool_writes_nothing_of_the_chat_left_into_the_next(store):
     """The same through the facade: a tool whose provider merges on restore."""
     from vaf.tools.base import BaseTool

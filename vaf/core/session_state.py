@@ -14,10 +14,21 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, asdict
 from typing import Dict, Any, List, Optional, Callable
 from datetime import datetime
+import copy
 import logging
 import json
 
 log = logging.getLogger(__name__)
+
+
+def _error_text(exc: BaseException) -> str:
+    """An exception as log text that cannot raise: its ``str()``, or its type name when that
+    fails. The registry logs a provider's errors in the middle of loops that must reach
+    every provider, and a handler may format the message on the spot and raise there."""
+    try:
+        return str(exc)
+    except Exception:
+        return type(exc).__name__
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -30,6 +41,16 @@ class StateProvider(ABC):
     
     Tools implement this interface to expose their runtime state for persistence.
     The state must be serializable to JSON.
+
+    THE CONTRACT, which the per-conversation guarantee rests on: ``get_state`` returns
+    plain, deterministic, comparable data (the same state gives the same answer: no
+    timestamps, counters or objects that compare by identity), and ``restore_state``
+    replaces the whole state and raises when it fails. For a provider that keeps it, no
+    saved chat ever receives another conversation's state (``StateRegistry.reset_providers``).
+    NAMED BOUNDARY: a provider that breaks it is held back from saves wherever the registry
+    can detect the breach (a restore that raises, a state that does not compare equal
+    after a reset or after the restore that would release it); beyond that it is outside
+    the guarantee.
     
     Example:
         class MyToolStateProvider(StateProvider):
@@ -192,7 +213,6 @@ class StateRegistry:
         self._providers[name] = provider
         self._unreset.discard(name)
         try:
-            import copy
             self._baselines[name] = copy.deepcopy(provider.get_state())
         except Exception as e:
             self._baselines.pop(name, None)
@@ -295,8 +315,9 @@ class StateRegistry:
                     log.error(f"State validation failed for provider '{name}'. Skipping restoration.")
                     continue
                 
-                # Restore
-                provider.restore_state(state)
+                # Restore a copy, then compare with the untouched state: a restore that
+                # edits its argument must not make the compare agree with itself.
+                provider.restore_state(copy.deepcopy(state))
                 if name in self._unreset and self._holds(name, provider, state):
                     # A held-back provider is released only once it holds this chat's
                     # own state: a merging or swallowing restore keeps the previous one.
@@ -307,7 +328,8 @@ class StateRegistry:
                 self._notify_listeners(name, state)
                 
             except Exception as e:
-                log.error(f"Failed to restore state to provider '{name}': {e}")
+                # Text that cannot raise: a message whose str() raises must not escape here.
+                log.error("Failed to restore state to provider '%s': %s", name, _error_text(e))
                 # Continue with other providers
     
     def reset_providers(self, keep=()) -> None:
@@ -325,10 +347,14 @@ class StateRegistry:
         not be taken, whose restore raises, whose restore did not reproduce it (it merged
         into the old state, or caught its own failure) or whose state cannot be compared is
         HELD BACK: left out of every capture until a restore (``restore_snapshot``,
-        ``update_provider_state``) provably gives it a state of its own, checked the same
-        way. One provider's failure never stops the reset of the others. So the only state a
-        save captures is one the provider reported right after it was reset or restored to
-        exactly that state.
+        ``update_provider_state``) provably gives it a state of its own; there the compare
+        only decides whether a held-back provider is released, and a provider that is not
+        held back is restored as before. Every provider is held back before the first is
+        touched, so whatever stops the loop leaves none released with the old state. So a
+        save never captures the previous chat's state of a provider that keeps the
+        ``StateProvider`` contract. It does capture what is not checked: the ``context``
+        provider (reset in place by its context manager) and whatever a provider writes
+        itself during the new chat.
 
         NAMED BOUNDARY: holding back protects the saved files only. A held-back provider
         keeps its live state across the switch, so the tool reads the previous chat's state
@@ -338,13 +364,12 @@ class StateRegistry:
         the first chat (vaf/core/state_providers/README.md); that is the one case in which
         a file can receive another conversation's state.
         """
-        import copy
-        for name, provider in list(self._providers.items()):
-            if name in keep:
-                continue
-            # Held back first, released only by a reset that provably worked: whatever goes
-            # wrong for this provider, it is held back and the loop goes on to the next.
-            self._unreset.add(name)
+        providers = [(n, p) for n, p in self._providers.items() if n not in keep]
+        # Every one held back BEFORE any is touched, and released only by a reset that
+        # provably worked: whatever stops this loop, no provider it did not reach is left
+        # released with the previous conversation's state.
+        self._unreset.update(n for n, _ in providers)
+        for name, provider in providers:
             try:
                 if name not in self._baselines:
                     continue
@@ -353,7 +378,8 @@ class StateRegistry:
                 if self._holds(name, provider, baseline):
                     self._unreset.discard(name)
             except Exception as e:
-                log.error(f"Failed to reset state provider '{name}': {e}")
+                # Text that cannot raise: a message whose str() raises must not escape here.
+                log.error("Failed to reset state provider '%s': %s", name, _error_text(e))
 
     @staticmethod
     def _holds(name: str, provider: StateProvider, state: Dict[str, Any]) -> bool:
@@ -364,13 +390,13 @@ class StateRegistry:
         try:
             same = bool(provider.get_state() == state)
         except Exception as e:
-            log.warning(f"State provider '{name}' could not be compared after a restore "
-                        f"and is held back from saves: {e}")
+            log.warning("State provider '%s' could not be compared after a restore and "
+                        "is held back from saves: %s", name, _error_text(e))
             return False
         if not same:
-            log.warning(f"State provider '{name}' does not report the state it was restored "
+            log.warning("State provider '%s' does not report the state it was restored "
                         "to (its restore merged, or failed without raising, or its state is "
-                        "not plain comparable data) and is held back from saves")
+                        "not plain comparable data) and is held back from saves", name)
         return same
 
     def update_provider_state(self, name: str, state: Dict[str, Any]) -> None:
@@ -390,10 +416,11 @@ class StateRegistry:
             return
         
         try:
-            provider.restore_state(state)
+            # A copy, compared below with the untouched state (as in restore_snapshot).
+            provider.restore_state(copy.deepcopy(state))
         except Exception as e:
             # A held-back provider stays held back: it still holds another state.
-            log.error(f"Failed to update state for provider '{name}': {e}")
+            log.error("Failed to update state for provider '%s': %s", name, _error_text(e))
             return
         # As in restore_snapshot: released only once it provably holds the state given.
         if name in self._unreset and self._holds(name, provider, state):

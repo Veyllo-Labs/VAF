@@ -489,6 +489,43 @@ def test_the_other_workers_never_call_on_ready(world, monkeypatch):
     assert called == []
 
 
+def test_with_two_workers_configured_worker_one_still_registers_once(world, monkeypatch):
+    """The web server's helper starts the runner with its defaults (worker 1 of 1) and
+    `on_ready` only; with `parallel_main_workers` 2 that worker hands its agent over once and
+    starts worker 2 itself, without the hook.
+    MUTATION: skip on_ready when more workers are configured, or pass it to the spawned
+    workers - red."""
+    import threading
+
+    import vaf.core.headless_runner as hr
+    from vaf.core.config import Config
+    real_load = Config.load
+    monkeypatch.setattr(Config, "load", classmethod(lambda cls, *a, **k: {
+        **real_load(*a, **k), "provider": "local", "parallel_main_workers": 2,
+        "n_parallel": 2, "max_parallel_local_workers": 2}))
+    spawned, real_thread = [], threading.Thread
+
+    class _SpyThread(real_thread):
+        """Records a spawned agent loop instead of starting it; any other thread runs."""
+
+        def __init__(self, *a, target=None, kwargs=None, **kw):
+            self._recorded = target is hr.run_headless_agent
+            if self._recorded:
+                spawned.append(dict(kwargs or {}))
+            super().__init__(*a, target=target, kwargs=kwargs, **kw)
+
+        def start(self):
+            if not self._recorded:
+                super().start()
+
+    monkeypatch.setattr(threading, "Thread", _SpyThread)
+    registered = []
+    agent = world.make()
+    run = _run_loop(monkeypatch, agent, [], None, _Provider(), on_ready=registered.append)
+    assert registered == [agent]
+    assert spawned == [{"worker_id": 2, "total_workers": 2}], run.logs
+
+
 def test_the_web_servers_runner_helper_registers_the_control_agent(monkeypatch):
     """Every start of the runner goes through the web server's helper, which hands the
     manager's `register_agent` to the runner as its `on_ready`. MUTATION: start the thread
@@ -536,21 +573,47 @@ def _runner_spawns(tree) -> list:
 
 
 def test_the_tray_starts_the_runner_only_through_the_web_servers_helper():
-    """The tray's two starts (headless and desktop) call `_ensure_headless_agent_runner`, so
-    the runner's agent becomes the web UI's control agent there too; no hand-rolled thread.
-    MUTATION: restore one `threading.Thread(target=run_headless_agent, ...)` in vaf/tray.py
-    - red."""
+    """The tray's two starts (headless and desktop) go through `_start_agent_runner`, which
+    calls `_ensure_headless_agent_runner`, so the runner's agent becomes the web UI's control
+    agent there too; no hand-rolled thread.
+    MUTATION: restore one `threading.Thread(target=run_headless_agent, ...)` in vaf/tray.py,
+    or drop the call from one of the two starts - red."""
     import ast
     from pathlib import Path
     src = (Path(__file__).resolve().parents[1] / "vaf" / "tray.py").read_bytes()
     tree = ast.parse(src)
     assert _runner_spawns(tree) == []
-    helper_calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
-                    and getattr(n.func, "id", None) == "_ensure_headless_agent_runner"]
-    assert len(helper_calls) == 2
+    functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+
+    def _calls(node, name):
+        return [n for n in ast.walk(node) if isinstance(n, ast.Call)
+                and getattr(n.func, "id", None) == name]
+    assert len(_calls(tree, "_ensure_headless_agent_runner")) == 1
+    assert len(_calls(functions["_start_agent_runner"], "_ensure_headless_agent_runner")) == 1
+    for start in ("run_app", "run_headless"):
+        assert len(_calls(functions[start], "_start_agent_runner")) == 1, start
     # The scan sees the shape it refuses.
     assert _runner_spawns(ast.parse(
         "import threading\nthreading.Thread(target=run_headless_agent, daemon=True)\n")) == [2]
+
+
+def test_a_web_server_that_does_not_import_leaves_the_tray_standing(monkeypatch):
+    """A tray whose web server cannot be imported (a broken install, a missing extra) logs it
+    and goes on to its frontend and icon, as its uvicorn thread does: the runner start raises
+    nothing. MUTATION: drop the try around the import - red."""
+    import builtins
+
+    import vaf.tray as tray
+    real_import, logged = builtins.__import__, []
+
+    def _no_web_server(name, *a, **kw):
+        if name == "vaf.core.web_server":
+            raise ImportError("No module named 'fastapi'")
+        return real_import(name, *a, **kw)
+    monkeypatch.setattr(builtins, "__import__", _no_web_server)
+    monkeypatch.setattr(tray, "log", lambda component, msg: logged.append(msg))
+    tray._start_agent_runner()
+    assert any("Agent thread not started" in m and "fastapi" in m for m in logged), logged
 
 
 def _subagent(session_id, *, room_id=None, description="build the page", result=None):

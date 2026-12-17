@@ -557,6 +557,20 @@ def start_uvicorn(wait_for_db: bool = True):
         log("Tray", traceback.format_exc())
 
 
+def _start_agent_runner() -> None:
+    """The headless agent loop, through the web server's helper: one runner thread, and its
+    worker 1 agent becomes the web UI's control agent. A web server that does not import (a
+    broken install, a missing `vaf[server]` extra) is logged, and the tray goes on to its
+    frontend and its icon, as the uvicorn thread does with the same failure: under pythonw an
+    exception here would end the tray before anything showed why."""
+    try:
+        from vaf.core.web_server import _ensure_headless_agent_runner
+        _ensure_headless_agent_runner(origin="tray")
+    except Exception as e:
+        print(f"[Tray] Agent thread not started: {e}")
+        log("Tray", f"CRITICAL: Agent thread not started: {e}")
+
+
 def restart_backend_server():
     """Restart the backend uvicorn server with new network binding settings."""
     global uvicorn_server, uvicorn_loop, server_thread
@@ -1597,11 +1611,9 @@ def run_headless():
     t = threading.Thread(target=start_uvicorn, daemon=True)
     t.start()
     
-    # Start Headless Agent Loop (through the web server's helper: one runner thread, and its
-    # agent becomes the web UI's control agent)
+    # Start Headless Agent Loop
     print("[VAF] Starting Agent thread...")
-    from vaf.core.web_server import _ensure_headless_agent_runner
-    _ensure_headless_agent_runner(origin="tray")
+    _start_agent_runner()
     
     # Start Frontend
     def start_frontend_bg():
@@ -1695,12 +1707,10 @@ def run_app():
     t = threading.Thread(target=start_uvicorn, daemon=True)
     t.start()
 
-    # Start Headless Agent Loop (for Web UI processing), through the web server's helper: one
-    # runner thread, and its agent becomes the web UI's control agent
+    # Start Headless Agent Loop (for Web UI processing)
     print("[Tray] Starting Agent thread...")
     log("Tray", "Spawning Agent thread...")
-    from vaf.core.web_server import _ensure_headless_agent_runner
-    _ensure_headless_agent_runner(origin="tray")
+    _start_agent_runner()
 
     # Start Frontend (Next.js) automatically
     def start_frontend_bg():

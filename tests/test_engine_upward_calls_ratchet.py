@@ -79,13 +79,13 @@ _WEB_CALLS = {
     "vaf/api/mcp_routes.py": 1,
     "vaf/api/security_routes.py": 1,
     "vaf/cli/cmd/run.py": 3,
-    # 8, up from 3, and no new dependency: the tray used to IMPORT the module-global `app`,
+    # 7, up from 3, and no new dependency: the tray used to IMPORT the module-global `app`,
     # which this scan cannot count, and now builds each listener's instance by a counted call
-    # (`create_app()` for 8001, `create_app(AppSettings(...))` for 8005); and both of its
-    # starts of the chat runner call the web server's `_ensure_headless_agent_runner`, which
-    # registers the runner's agent with the web interface, a call the runner used to make
-    # itself.
-    "vaf/tray.py": 8,
+    # (`create_app()` for 8001, `create_app(AppSettings(...))` for 8005); and its two starts
+    # of the chat runner go through one call of the web server's
+    # `_ensure_headless_agent_runner` (`_start_agent_runner`), which registers the runner's
+    # agent with the web interface, a call the runner used to make itself.
+    "vaf/tray.py": 7,
 }
 _WEB_IMPORTERS = frozenset({
     "vaf/api/auth_routes.py",
@@ -253,16 +253,56 @@ def scan_engine_imports(package: str, root: Path = ROOT, *, skip_web: bool = Fal
     return found
 
 
+def _string(node):
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def _dynamically_imported(call: ast.Call) -> list:
+    """The modules a ``__import__(...)`` or ``importlib.import_module(...)`` call with a string
+    constant names: ``__import__``'s ``fromlist`` children count like ``from x import y``, and
+    a relative ``import_module`` name is resolved against its constant ``package``. Any other
+    call names none."""
+    func = call.func
+    name = func.id if isinstance(func, ast.Name) else (
+        func.attr if isinstance(func, ast.Attribute) else None)
+    if name not in ("__import__", "import_module") or not call.args:
+        return []
+    module = _string(call.args[0])
+    if module is None:
+        return []
+    keywords = {kw.arg: kw.value for kw in call.keywords if kw.arg}
+    if name == "import_module":
+        if module.startswith("."):
+            package = _string(call.args[1] if len(call.args) > 1 else keywords.get("package"))
+            if package is None:
+                return []
+            parts = package.split(".")
+            level = len(module) - len(module.lstrip("."))
+            base = parts[:len(parts) - (level - 1)] if level > 1 else parts
+            rest = module.lstrip(".")
+            module = ".".join(base + ([rest] if rest else []))
+        return [module]
+    fromlist = call.args[3] if len(call.args) > 3 else keywords.get("fromlist")
+    children = []
+    if isinstance(fromlist, (ast.List, ast.Tuple)):
+        children = [f"{module}.{s}" for s in map(_string, fromlist.elts) if s]
+    return [module, *children]
+
+
 def scan_engine_web_imports(root: Path = ROOT) -> list:
-    """``file:line`` of every import statement in the engine that names a web module: dotted,
-    relative (resolved), ``from vaf.core import web_interface`` and function-local alike. The
-    web modules themselves are left out."""
+    """``file:line`` of every import in the engine that names a web module: the statements
+    (dotted, relative and resolved, ``from vaf.core import web_interface``, function-local)
+    and the dynamic calls with a string constant (``__import__``, ``importlib.import_module``).
+    The web modules themselves are left out."""
     found = []
     for rel, tree in _engine_files(root):
         if rel in _WEB_FILES:
             continue
         for node in tree.imports:
             if any(_is_under(m, web) for m in _imported_modules(rel, node) for web in _WEB):
+                found.append(f"{rel}:{node.lineno}")
+        for node in tree.calls:
+            if any(_is_under(m, web) for m in _dynamically_imported(node) for web in _WEB):
                 found.append(f"{rel}:{node.lineno}")
     return sorted(found)
 
@@ -304,7 +344,8 @@ def test_the_engine_imports_no_web_module():
     (vaf/core/agent_events.py); what it needs from the web side arrives as a hook (the
     runner's `on_ready`, the Composer's `set_local_model_loader`).
     MUTATION: put `from vaf.core.web_interface import get_web_interface` inside a function
-    of vaf/core/backend.py - red."""
+    of vaf/core/backend.py, or a swallowed `__import__("vaf.core.web_server")` into
+    vaf/core/agent_events.py - red."""
     found = scan_engine_web_imports()
     assert found == [], ("the engine imports a web module; publish an event or take a hook "
                          f"instead: {found}")
@@ -330,8 +371,27 @@ def test_the_web_import_scan_sees_every_shape(tmp_path):
     (core / "clean.py").write_text("from vaf.core import web_ticker, agent_events\n")
     (tmp_path / "vaf" / "tools" / "tool.py").write_text(
         "def g():\n    import vaf.core.web_server\n")
+    # The dynamic shapes: a swallowed __import__, importlib by attribute, by name, relative to
+    # a constant package, and __import__ of the package with the module in its fromlist.
+    (core / "dynamic.py").write_text(
+        "import importlib\n"
+        "from importlib import import_module\n"
+        "def h():\n"
+        "    try:\n"
+        "        __import__('vaf.core.web_server')\n"
+        "    except Exception:\n"
+        "        pass\n"
+        "    importlib.import_module('vaf.core.web_interface')\n"
+        "    import_module('vaf.core.web_server')\n"
+        "    importlib.import_module('.web_interface', package='vaf.core')\n"
+        "    __import__('vaf.core', fromlist=['web_server'])\n"
+        "    importlib.import_module('vaf.core.web_ticker')\n"
+        "    importlib.import_module(name)\n"
+        "    __import__('vaf.core', fromlist=['agent_events'])\n")
     assert scan_engine_web_imports(tmp_path) == [
-        "vaf/core/dotted.py:1", "vaf/core/lazy.py:2", "vaf/core/package_child.py:1",
+        "vaf/core/dotted.py:1", "vaf/core/dynamic.py:10", "vaf/core/dynamic.py:11",
+        "vaf/core/dynamic.py:5", "vaf/core/dynamic.py:8", "vaf/core/dynamic.py:9",
+        "vaf/core/lazy.py:2", "vaf/core/package_child.py:1",
         "vaf/core/relative.py:1", "vaf/core/relative.py:2", "vaf/tools/tool.py:2"]
 
 

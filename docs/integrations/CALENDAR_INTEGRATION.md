@@ -53,8 +53,8 @@ boundaries and the wall clock a push sends.
 ## Sync
 
 The supervisor starts once per process from the web server's services lifespan (guarded,
-because a backend restart runs that lifespan again in the same process) and sweeps every calendar account of every
-scope on `calendar_sync_interval_minutes`. One account sync, in this order:
+because a backend restart runs that lifespan again in the same process) and sweeps every
+calendar account of every scope on `calendar_sync_interval_minutes`. One account sync, in this order:
 
 1. **Push.** Every row in `pending_push` or `pending_delete` for the account is written to
    the account's primary calendar (create, update, delete). A success stores `external_id`,

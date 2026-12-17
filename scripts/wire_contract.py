@@ -17,9 +17,9 @@ version number of its own (`info.version` reads "snapshot").
 
 openapi.json is FastAPI's own spec of an instance `vaf.core.web_server.create_app()` builds, in
 a child process on a scratch home: the routers mounted depend on the config (`memory_enabled`),
-so generating against the developer's real home would pin that developer's settings. Prose (the string `description`
-annotation of a schema, an operation, a parameter, a response) is dropped, so a docstring edit is
-not a wire change; data (`default`, `const`, `enum`, `example`, `examples`) is kept whole, even
+so generating against the developer's real home would pin that developer's settings. Prose
+(the string `description` annotation of a schema, an operation, a parameter, a response) is
+dropped, so a docstring edit is not a wire change; data (`default`, `const`, `enum`, `example`, `examples`) is kept whole, even
 when it holds a key named description.
 
 ws_types.json holds type names only, never a file path, so moving an emitter between modules

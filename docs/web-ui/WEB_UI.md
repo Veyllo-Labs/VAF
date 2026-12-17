@@ -24,15 +24,16 @@ The backend consists of two main components:
 
 `create_app(settings)` builds one FastAPI instance per listener; the module itself holds no
 instance. It mounts the routers of `ROUTER_TABLE` (a row that fails to import is logged and
-skipped), then the module's own `router`, adds the error handler and the middleware stack
-(`MIDDLEWARE_STACK`, see
+skipped; a row switched off by its setting, the memory routes under `memory_enabled`, is
+counted apart in the log's "mounted N of 32 route groups" line), then the module's own
+`router`, adds the error handler and the middleware stack (`MIDDLEWARE_STACK`, see
 [Middleware Execution Order](../setup/NETWORK_FEATURES.md#middleware-execution-order)), and
-gives the instance one lifespan in place of startup hooks. `AppSettings.starts_services` decides which instance starts the process's
-background services (schedulers, sync supervisors, bridges, the Veyllo App link, the
-one-time repairs): in TLS mode the tray's 8001 instance does and stops the app link when it
-ends, while the internal channel's 8005 instance only prepares the auth tables and waits for
-the one-time chat repair before it serves. `vaf run --web` serves one instance that starts
-them.
+gives the instance one lifespan in place of startup hooks. `AppSettings.starts_services`
+decides which instance starts the process's background services (schedulers, sync
+supervisors, bridges, the Veyllo App link, the one-time repairs): in TLS mode the tray's 8001
+instance does and stops the app link when it ends, while the internal channel's 8005 instance
+only prepares the auth tables and waits for the one-time chat repair before it serves.
+`vaf run --web` serves one instance that starts them.
 
 **Endpoints**:
 - `GET /`: Health check endpoint (includes the running `version`)

@@ -10,7 +10,8 @@ show the true URL and surface failures instead of pretending success.
 
 Shared in-process: in desktop mode the tray runs the backend (the instances `web_server.create_app`
 builds, which serve the network routes) and the HTTPS proxy in threads of the SAME process, so this
-module global is visible to both. In CLI/headless mode (no integrated proxy) it simply stays unset and callers fall back to config.
+module global is visible to both. In CLI/headless mode (no integrated proxy) it simply stays
+unset and callers fall back to config.
 """
 import threading
 from typing import Optional

@@ -255,8 +255,8 @@ def repair_context_copies_once() -> Optional[Dict[str, int]]:
 
     Once per process, and serialized twice over. The web startup (in every listener's
     lifespan, so the internal channel of the TLS mode waits as well), the headless runner
-    before its first task and every CLI start path call it; whichever comes first runs the pass and the
-    others wait for it. That keeps a turn's save off a chat between the pass's read and
+    before its first task and every CLI start path call it; whichever comes first runs the
+    pass and the others wait for it. That keeps a turn's save off a chat between the pass's read and
     its write: `SessionManager.save` takes no lock the pass could hold, so the pass has to
     be over before anything that saves chats starts. And the pass itself runs under
     `session.CHAT_REWRITE_LOCK`, which the claim of unscoped chats and the at-rest

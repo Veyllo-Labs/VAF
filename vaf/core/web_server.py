@@ -1833,9 +1833,11 @@ ROUTER_TABLE: "tuple[RouterRow, ...]" = (
 def _mount_routers(app: FastAPI, label: str) -> int:
     """Mount every ROUTER_TABLE row on `app`; return how many were mounted."""
     mounted = 0
+    switched_off = 0
     for row in ROUTER_TABLE:
         if row.when is not None and not Config.get(*row.when):
             log("WebServer", f"{row.label} routes not mounted: {row.when[0]} is off")
+            switched_off += 1
             continue
         try:
             module = importlib.import_module(row.module)
@@ -1845,7 +1847,10 @@ def _mount_routers(app: FastAPI, label: str) -> int:
             log("WebServer", f"{row.label} routes not available: {e}")
         except Exception as e:
             log("WebServer", f"Failed to mount {row.label} routes: {e}")
-    log("WebServer", f"{label}: mounted {mounted} of {len(ROUTER_TABLE)} router table rows")
+    # A row switched off by its setting is not a failure; the count says so apart, so that a
+    # short count without it points at a row that failed to mount.
+    off = f" ({switched_off} switched off)" if switched_off else ""
+    log("WebServer", f"{label}: mounted {mounted} of {len(ROUTER_TABLE)} route groups{off}")
     return mounted
 
 
@@ -2249,6 +2254,11 @@ async def _stop_process_services() -> None:
         from vaf.core.app_link import relay as app_link_relay
         app_link_relay.stop()
         app_link_bridge.stop()
+        # Said out loud: when the listener fails to bind (port 8001 taken), uvicorn runs the
+        # lifespan and then ends it, and in TLS mode the internal channel keeps serving the UI,
+        # so this line is the only sign of why a paired device no longer connects.
+        log("WebServer", "Veyllo App link stopped: the server that runs it has ended; "
+                         "the next start of the server starts it again")
     except Exception as e:
         log("WebServer", f"Veyllo App link manager not stopped cleanly: {e}")
 
@@ -2266,7 +2276,8 @@ async def _init_auth_db(spawn_retry: bool) -> None:
         log("WebServer", "Auth database tables initialized")
     except Exception as e:
         if not spawn_retry:
-            log("WebServer", f"Auth database not ready yet ({e}); the services listener retries in background")
+            log("WebServer", f"Auth database not ready yet ({e}); the main server retries in the "
+                             "background")
             return
         log("WebServer", f"Auth database not ready yet ({e}); retrying in background")
 
@@ -2337,7 +2348,18 @@ async def _wait_for_chat_repair() -> None:
     """Every listener waits for the one-time repair of the chats before it serves anything,
     and the services instance before it starts a scheduler. In TLS mode the internal channel
     does not run `run_once`; it would otherwise answer the web UI while that pass rewrites
-    the chats (vaf/core/at_rest_migration.py, repair_context_copies_once)."""
+    the chats (vaf/core/at_rest_migration.py, repair_context_copies_once).
+
+    NAMED BOUNDARY: the internal channel does not wait for `_run_one_time_repairs`, the
+    claim of chats without an owner scope among them. Until the services instance has run
+    that claim, the list's legacy rule (SessionManager.list) shows such a chat's name to
+    every account signed in through the internal channel; actions on it are admin-only
+    already. Only chats written before scope stamping existed carry no scope
+    (SessionManager.claim_unscoped), so the window is the first seconds of the first start
+    of an install upgraded from that time, or of a restored backup of one. Before one
+    instance per listener the same window existed: whichever lifespan lost the claim gate
+    served without waiting. Close it with a process-wide event the claim sets and this
+    step waits on, with a bounded timeout, if a scopeless chat is ever produced again."""
     try:
         from vaf.core.at_rest_migration import repair_context_copies_once
         await asyncio.to_thread(repair_context_copies_once)
@@ -2606,7 +2628,7 @@ def create_app(settings: Optional[AppSettings] = None) -> FastAPI:
     app = FastAPI(title="VAF Local Server", version=__version__, lifespan=_lifespan)
     app.state.settings = settings
     app.add_exception_handler(Exception, json_exception_handler)
-    _mount_routers(app, settings.label)
+    app.state.mounted_rows = _mount_routers(app, settings.label)
     app.include_router(router)
     install_middleware(app)
     return app
@@ -11642,11 +11664,11 @@ def mark_webui_process() -> None:
     minutes later a sub-agent spawn saw the flag unset and opened a real terminal window on
     the host desktop.
 
-    EVERY entry point that serves this app must call this. The desktop app does NOT go
+    EVERY entry point that serves the web UI must call this. The desktop app does NOT go
     through run_server: vaf/tray.py has its own start_uvicorn that builds its instances with
-    `create_app` and drives uvicorn itself, so putting the write in run_server alone left the fix inert on exactly
-    the path where the incident happened. tests/test_terminal_spawn_lifetime.py pins that
-    every uvicorn entry point calls this.
+    `create_app` and drives uvicorn itself, so putting the write in run_server alone left the
+    fix inert on exactly the path where the incident happened.
+    tests/test_terminal_spawn_lifetime.py pins that every uvicorn entry point calls this.
     """
     os.environ["VAF_WEBUI_ACTIVE"] = "1"
 

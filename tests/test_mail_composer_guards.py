@@ -403,22 +403,37 @@ def test_the_lane_imports_no_web_module():
     assert not {m for m in modules if m and m.startswith(("vaf.core.web_", "vaf.api"))}
 
 
+def test_importing_the_web_interface_registers_its_loader():
+    """In a fresh interpreter, where no earlier test can have set or restored the slot:
+    importing VAF's web interface registers its control-agent loader on the lane.
+    MUTATION: remove the registration line in web_interface - red."""
+    import os
+    import subprocess
+    import sys
+    code = ("from vaf.core import composer_lane\n"
+            "assert composer_lane._local_model_loader is None\n"
+            "from vaf.core import web_interface\n"
+            "assert composer_lane._local_model_loader is web_interface._load_control_model\n")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         env=dict(os.environ), timeout=120,
+                         cwd=str(pathlib.Path(__file__).resolve().parents[1]))
+    assert out.returncode == 0, out.stderr[-2000:]
+
+
 @pytest.mark.parametrize("provider, loaded", [("local", 1), ("deepseek", 0), (None, 0)])
-def test_the_web_interface_registers_a_loader_for_its_control_agent(monkeypatch, provider,
-                                                                    loaded):
-    """Importing VAF's web interface registers its loader: it asks the agent the server
-    registered to load the model, only when that agent runs the local provider, and does
-    nothing without an agent. MUTATION: remove the registration line, or drop the provider
-    check - red."""
+def test_the_control_agent_loader_loads_only_a_local_model(monkeypatch, provider, loaded):
+    """The web interface's loader asks the agent the server registered to load the model,
+    only when that agent runs the local provider, and does nothing without an agent.
+    MUTATION: drop the provider check - red."""
     from types import SimpleNamespace
 
     from vaf.core import web_interface
-    assert lane._local_model_loader is web_interface._load_control_model
     calls = []
     agent = None if provider is None else SimpleNamespace(
         provider=provider, load_model=lambda **kw: calls.append(kw))
     monkeypatch.setattr(web_interface, "get_web_interface",
                         lambda: SimpleNamespace(agent_instance=agent))
+    monkeypatch.setattr(lane, "_local_model_loader", web_interface._load_control_model)
     lane.ensure_local_model()
     assert calls == [{"skip_download_check": True}] * loaded
 

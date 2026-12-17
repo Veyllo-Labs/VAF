@@ -533,14 +533,22 @@ def test_no_moved_module_is_left_in_the_engine():
 
 def _old_path_patterns() -> list:
     """The forms an old path of a moved module takes, built from parts so that this file does
-    not match itself: dotted, slash or backslash (``vaf<sep>core<sep><name>``), an import from
-    the old package (one line, or a parenthesized list), and a path join (``"core" /
-    "<name>.py"``, ``"vaf/core", "<name>.py"``)."""
+    not match itself: dotted, slash or backslash, with or without the ``vaf`` in front
+    (``vaf<sep>core<sep><name>``, ``core/<name>.py``, a relative ``..core.<name>``), an import
+    from the old package (one line, or a parenthesized list), and a path join (``"core" /
+    "<name>.py"``, ``"vaf/core", "<name>.py"``). ``core`` must not follow a word character or
+    a hyphen, so ``hardcore/<name>`` is no hit; over the tracked tree the widened pattern had
+    no false hit when it was introduced.
+
+    Named boundary: a bare file name in a file tree (a ``web_server.py`` line indented under
+    a ``core/`` line) is not matched. Its old home is only in the indentation of lines further
+    up, and the bare names stay true wherever the tree is drawn under ``harness/``, so no
+    single-line pattern tells the stale tree from the true one."""
     names = "(?:" + "|".join(_MOVED) + ")"
     sep = r"[./\\]+"
     package = r"vaf\.core"
     return [
-        re.compile("vaf" + sep + "core" + sep + names + r"\b"),
+        re.compile(r"(?<![\w-])core" + sep + names + r"\b"),
         re.compile(r"from\s+" + package + r"\s+import\s+(?:\([^)]*|[^\n]*)\b" + names + r"\b"),
         re.compile(r"core[\"']\s*[/,]\s*[\"']" + names + r"\.py"),
     ]
@@ -567,13 +575,17 @@ def test_no_old_path_is_left():
 
 
 def test_the_old_path_patterns_see_every_form():
-    """Each form once, and the engine's own neighbours not. MUTATION: drop the parenthesized
-    branch of the import pattern - red."""
+    """Each form once, and the engine's own neighbours not. MUTATIONS: drop the parenthesized
+    branch of the import pattern - red; require the ``vaf`` in front of ``core`` again - red
+    on the bare forms; drop the look-behind - red on ``hardcore``."""
     parts = ("vaf", "core")
     hits = [
         ".".join(parts + ("live_view",)),
         "/".join(parts + ("web_server",)) + ".py",
         "\\".join(parts + ("desktop_window",)),
+        "/".join(parts[1:] + ("frontend_manager",)) + ".py",
+        "\\".join(parts[1:] + ("live_view",)) + ".py",
+        "from .." + ".".join(parts[1:] + ("web_interface",)) + " import x",
         "from " + ".".join(parts) + " import backend, web_interface",
         "from " + ".".join(parts) + " import (\n    backend,\n    frontend_manager,\n)",
         'ROOT / "vaf" / "' + parts[1] + '"\n    / "display_platform.py"',
@@ -581,6 +593,8 @@ def test_the_old_path_patterns_see_every_form():
     ]
     clean = [
         ".".join(parts + ("web_ticker",)),
+        "hard" + "/".join(parts[1:] + ("web_server",)) + ".py",
+        "my-" + "/".join(parts[1:] + ("web_server",)) + ".py",
         "vaf.harness.live_view",
         "vaf/harness/web_server.py",
         "from " + ".".join(parts) + " import backend\nweb_interface = None",

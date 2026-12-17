@@ -234,18 +234,13 @@ def _relearn(agent, tool: str, args: Any, error: str) -> None:
                 append_domain_log("backend", f"[WW-RELEARN] {tool}: +{len(added)} pitfall(s) from runtime surprise")
             except Exception:
                 pass
-            try:
-                # Visible half: learning events used to live only in the debug
-                # file, so the owner could not tell whether this system did
-                # anything at all. No session id on purpose - tool knowledge is
-                # global by design (the store is), and this thread has no turn.
-                from vaf.core.web_interface import get_web_interface
-                get_web_interface().log(
-                    f"Learned from a runtime error: {tool} gained {len(added)} new pitfall(s).",
-                    level="info", source="Whare Wananga",
-                )
-            except Exception:
-                pass
+            # Visible half: learning events used to live only in the debug file, so nobody
+            # could tell whether this system did anything at all. No chat of its own: tool
+            # knowledge is global by design (the store is), so the line carries what this
+            # thread declared, and on a thread with no turn it reaches the terminal only.
+            from vaf.core.narration import narrate
+            narrate("Whare Wananga",
+                    f"Learned from a runtime error: {tool} gained {len(added)} new pitfall(s).")
     except Exception:
         pass
     finally:

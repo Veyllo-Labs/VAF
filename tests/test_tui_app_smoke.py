@@ -21,6 +21,7 @@ from vaf.cli.tui_app.agent_bridge import AgentBridge
 from vaf.cli.tui_app.app import TuiEvents, VafApp
 from vaf.cli.tui_app.screens import GateScreen, PaletteScreen, SettingsScreen
 from vaf.cli.tui_app.widgets import AgentMessage, UserMessage
+from vaf.core import agent_events
 from vaf.core.session import TurnStatus
 
 
@@ -85,8 +86,6 @@ def smoke_app(monkeypatch, tmp_path):
 
     web = _FakeWeb()
     monkeypatch.setattr(run_mod, "get_web_interface", lambda: web)
-    monkeypatch.setattr(run_mod, "get_dated_log_path",
-                        lambda name, ext: tmp_path / f"{name}.{ext}")
     monkeypatch.setattr(run_mod, "_check_subagent_results", lambda tui, agent: [])
     monkeypatch.setattr(session_mod, "SessionManager",
                         type("M", (), {"__init__": lambda self, *a, **k: None,
@@ -241,7 +240,10 @@ def test_transcript_stays_chronological_across_interleaved_events(smoke_app):
 
     def _script(cb):
         cb("part one.")
-        bridge.on_console_event("Router", "tools selected", "info")
+        bridge.on_console_event(agent_events.AgentEvent(
+            "new_log", {"entry": {"timestamp": "2026-01-01T00:00:00", "source": "Router",
+                                  "message": "tools selected", "level": "info"}},
+            None, None, None, None, None, None, False))
         bridge.on_sink_event({"type": "tool_start", "tool": "web_search", "args": {}})
         bridge.on_sink_event({"type": "tool_end", "tool": "web_search",
                               "ok": True, "duration_ms": 100})

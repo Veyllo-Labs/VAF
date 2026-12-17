@@ -19,7 +19,7 @@ from vaf.core import model_roles as _model_roles
 from vaf.core.cost import blank_request_usage, cache_usage, cache_usage_from_openai
 from vaf.core.local_engine import reasoning_text
 from vaf.core.provider_registry import is_local_model_id, model_fits_provider, note_foreign_model
-from vaf.cli.ui import UI
+from vaf.core.narration import Narration as UI
 
 # Configure logging
 logger = logging.getLogger("vaf.api_backend")

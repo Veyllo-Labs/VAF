@@ -34,7 +34,10 @@ def room_home(app_link_home, monkeypatch):
     import vaf.core.web_interface as web_interface
     from vaf.core import agent_events, app_link
     monkeypatch.setattr(session_module, "_manager", None)
-    monkeypatch.setattr(agent_events, "_listeners", (web_interface._deliver_agent_event,))
+    from vaf.cli.tui import _print_narration
+    # The terminal printer stays: the `vaf devices` commands say what they did through it.
+    monkeypatch.setattr(agent_events, "_listeners",
+                        (web_interface._deliver_agent_event, _print_narration))
     pushes = []
     monkeypatch.setattr(web_interface, "get_web_interface", lambda: SimpleNamespace(
         push_update_to_user=lambda user, data: pushes.append((user, data)),

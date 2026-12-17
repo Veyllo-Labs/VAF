@@ -611,10 +611,12 @@ def test_an_own_link_with_a_bracketed_path_becomes_that_path():
 
 @pytest.fixture
 def ui_console(monkeypatch):
-    from vaf.cli.tui import UI
+    """`UI.console` on a buffer, with the narration printer the only listener of the port."""
+    from vaf.cli.tui import UI, _print_narration
+    from vaf.core import agent_events
     console = _console()
     monkeypatch.setattr(UI, "console", console)
-    monkeypatch.setattr(UI, "_console_sinks", [])
+    monkeypatch.setattr(agent_events, "_listeners", (_print_narration,))
     monkeypatch.setattr(UI, "_app_mode", False)
     monkeypatch.delenv("VAF_IN_WORKFLOW_TERMINAL", raising=False)
     monkeypatch.delenv("VAF_IN_SUBAGENT_TERMINAL", raising=False)
@@ -640,8 +642,9 @@ def _assert_as_written(out: str, message: str):
 
 
 def test_the_funnels_show_a_message_as_written(ui_console, tui_obj):
-    """MUTATION: drop `escape_markup` in `UI.event` - red; then in `TUI.event`; then in
-    `UI.notification` (and `TUI.notification`)."""
+    """MUTATION: drop `escape_markup` in the narration printer (`_print_narration`, which
+    prints `UI.event` and `TUI.event`) - red; then in `UI.notification` (and
+    `TUI.notification`)."""
     from vaf.cli.tui import UI
 
     for message in (HOSTILE, PARSEABLE):
@@ -661,12 +664,15 @@ def test_the_funnels_show_a_message_as_written(ui_console, tui_obj):
     assert set(_targets(_out(ui_console))) == {"file:///tmp/p"}
 
 
-def test_the_funnel_sinks_still_get_the_raw_message(ui_console):
-    """The sinks and the web log are not markup consumers: they get the message unchanged."""
-    from vaf.cli.tui import UI
+def test_the_funnel_sinks_still_get_the_raw_message(ui_console, monkeypatch):
+    """The other listeners (the web interface, the terminal app) are not markup consumers:
+    the narration line carries the message unchanged."""
+    from vaf.cli.tui import UI, _print_narration
+    from vaf.core import agent_events
 
     seen = []
-    UI.add_console_sink(lambda t, m, s: seen.append(m))
+    monkeypatch.setattr(agent_events, "_listeners",
+                        (_print_narration, lambda e: seen.append(e.data["entry"]["message"])))
     UI.warning(HOSTILE)
     assert seen == [HOSTILE]
 

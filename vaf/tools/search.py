@@ -14,7 +14,7 @@ from urllib.parse import quote_plus, unquote, parse_qs, urlparse
 
 from bs4 import BeautifulSoup
 
-from vaf.cli.ui import UI
+from vaf.core.narration import Narration as UI
 from vaf.core.config import Config
 from vaf.core.platform import Platform
 from vaf.tools.base import BaseTool

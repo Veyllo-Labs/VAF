@@ -537,10 +537,18 @@ class AgentBridge:
             except Exception:
                 pass
 
-    def on_console_event(self, type_name: str, message: str, style: str) -> None:
-        """Wired via UI.add_console_sink; the Router/Context/Memory narration."""
+    def on_console_event(self, event) -> None:
+        """A listener of the event port (`vaf.add_event_listener`, added by `run_tui`): the
+        Router/Context/Memory narration, one `new_log` line as an event note. Every other
+        event type is not this one's; never raises."""
         try:
-            self.events.event_note(str(type_name), str(message), str(style))
+            if getattr(event, "type", None) != "new_log":
+                return
+            entry = event.data.get("entry")
+            if not isinstance(entry, dict):
+                return
+            self.events.event_note(str(entry.get("source", "")), str(entry.get("message", "")),
+                                   str(entry.get("level", "info")))
         except Exception:
             pass
 

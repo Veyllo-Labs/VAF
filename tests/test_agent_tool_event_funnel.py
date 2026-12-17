@@ -8,8 +8,8 @@ These functions run DURING a session, not only at boot: the per-turn
 fires when the agent builds a tool mid-turn, and `reload_api_backend` runs on
 a provider switch from the settings screen. A raw `print()` from any of them
 lands under the terminal app's alternate screen and corrupts the display -
-the funnel routes the same line to the app's console sink instead (and to the
-plain styled console everywhere else, which also gains the web-log mirror).
+the funnel publishes the same line as narration (`new_log` on the event port), which the
+app shows as a listener and the terminal printer prints everywhere else.
 
 Boot-only and shutdown-only prints elsewhere in agent.py stay prints on
 purpose: boot runs before the app takes the screen, shutdown after it
@@ -53,26 +53,25 @@ def test_the_tool_loading_family_never_prints():
 
 @pytest.fixture
 def sink(monkeypatch):
-    """A registered console sink in app mode, with the web bridge stubbed so
-    the test never touches the live web-interface singleton."""
-    from vaf.cli.tui import UI
+    """The terminal app's view of narration: a listener of the event port that records each
+    `new_log` line as (source, message, level), in app mode, with the terminal printer the
+    only other listener (no web interface)."""
+    from vaf.cli.tui import UI, _print_narration
+    from vaf.core import agent_events
 
     monkeypatch.delenv("VAF_IN_WORKFLOW_TERMINAL", raising=False)
     monkeypatch.delenv("VAF_IN_SUBAGENT_TERMINAL", raising=False)
-    import vaf.core.web_interface as web_mod
-    monkeypatch.setattr(web_mod, "get_web_interface",
-                        lambda: SimpleNamespace(log=lambda *a, **k: None))
 
     events = []
 
-    def _sink(type_name, title, style):
-        events.append((type_name, title, style))
+    def _sink(event):
+        if event.type == "new_log":
+            entry = event.data["entry"]
+            events.append((entry["source"], entry["message"], entry["level"]))
 
-    UI.add_console_sink(_sink)
-    UI.set_app_mode(True)
+    monkeypatch.setattr(agent_events, "_listeners", (_print_narration, _sink))
+    monkeypatch.setattr(UI, "_app_mode", True)
     yield events
-    UI.set_app_mode(False)
-    UI.remove_console_sink(_sink)
 
 
 def test_a_broken_custom_registry_reaches_the_sink_not_stdout(sink, monkeypatch, capsys):

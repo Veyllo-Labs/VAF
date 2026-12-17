@@ -19,7 +19,7 @@ from datetime import datetime
 from typing import Dict, Any, List, Optional, Callable
 from enum import Enum
 
-from vaf.cli.ui import UI
+from vaf.core.narration import Narration as UI
 from vaf.core.channels import ALL_SEND_TOOLS
 
 _log = logging.getLogger(__name__)

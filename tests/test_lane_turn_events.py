@@ -79,15 +79,15 @@ def _getter_calls(tree) -> set:
 
 def test_the_lanes_call_no_web_module():
     """The automation and thinking lanes import nothing of the web interface, and the terminal
-    calls its getter only for what moves later: the agent's registration, the log lines and
-    the session list. MUTATION: put `get_web_interface().emit_stats(stats)` back into run.py,
+    calls its getter only for what moves later: the agent's registration and the session
+    list (its log lines are narration on the event port). MUTATION: put `get_web_interface().emit_stats(stats)` back into run.py,
     or the web import back into thinking_mode.py - red."""
     for path in (AUTOMATION_PY, THINKING_PY):
         tree = _tree(path)
         assert _web_imports(tree) == [], path.name
         assert "get_web_interface" not in {n.id for n in ast.walk(tree)
                                            if isinstance(n, ast.Name)}, path.name
-    assert _getter_calls(_tree(RUN_PY)) == {"register_agent", "log", "push_update_to_user"}
+    assert _getter_calls(_tree(RUN_PY)) == {"register_agent", "push_update_to_user"}
 
 
 def _publishes(tree) -> list:

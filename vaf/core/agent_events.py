@@ -73,6 +73,13 @@ Two vocabularies, one delivery:
   lanes) are all VAF's own. Nor is there a call to deliver a finished sub-agent's result:
   that is VAF's runner's (two hosts deliver results, the runner and the terminal, and they
   consume them differently).
+* The same ``publish`` carries VAF's narration (``vaf.core.narration``): ``new_log``
+  (``entry``: ``timestamp``, ``message``, ``level``, ``source``), one line of what VAF says
+  it is doing (the router, the context, the runner's steps, a tool's progress). It is
+  published through ``publish_declared``: inside a tool call as the producing agent's,
+  outside one stamped from the thread's turn declarations, so only the process's listeners
+  hear it there. VAF's terminal printer, its terminal app and its web interface are its
+  listeners.
 
 The vocabulary rule: an event's type and its ``data`` keys ARE the web socket's message type
 and payload fields, minus what the web interface adds for routing (``sessionId``, ``roomId``,
@@ -149,9 +156,8 @@ Rooms: VAF's web interface routes every frame it makes from an event by this sta
 and account, never by which agent the server registered, so with several chat workers one
 worker's room turn does not take another worker's frames. Named boundaries, so
 nobody looks for them here: what VAF's own code still sends to the web interface directly,
-without an event (the runner's and the terminal's log lines, the terminal's session list), still
-routes by the agent the server registered; and the sink and the stream-json lane keep the
-sink vocabulary only.
+without an event (the terminal's session list), still routes by the agent the server
+registered; and the sink and the stream-json lane keep the sink vocabulary only.
 Stdlib-only at import: ``vaf.core.subagent_ipc`` is imported when an event is stamped, never
 at import.
 """
@@ -469,6 +475,42 @@ def publish(agent, event_type: str, data: dict, *, session_id=_UNSET, user_scope
     try:
         stamp = _stamp(agent, session_id, user_scope_id, tool_call_id, turn_id, fields)
         snapshot = _copy(_hidden(agent, dict(data or {}), stamp[0]))
+    except Exception:
+        _log.debug("event %s not stamped", event_type, exc_info=True)
+        return
+    _deliver(listeners, str(event_type), snapshot, stamp)
+
+
+def _declared_fields() -> tuple:
+    """``_agent_fields`` as the publishing thread declared its turn, for an event no agent
+    produced: the chat (``subagent_ipc.get_current_session_id``), the account
+    (``log_helper.current_log_scope``), the room (``get_current_room_id``), and the kind of the
+    declared background run with whether one is declared."""
+    from vaf.core.log_helper import current_log_scope
+    from vaf.core.subagent_ipc import (get_current_background_run, get_current_room_id,
+                                       get_current_session_id)
+    run = get_current_background_run()
+    return (get_current_session_id(), current_log_scope() or None,
+            get_current_room_id() or None, getattr(run, "kind", None) if run else None,
+            run is not None)
+
+
+def publish_declared(event_type: str, data: dict, *, session_id=_UNSET) -> None:
+    """``publish`` for an event a thread states without an agent at hand (VAF's narration,
+    ``vaf.core.narration``). Inside a tool call it is ``publish(None, ...)``: the producing
+    agent's, heard by its listeners, with the stamp frozen when the call started. Outside one
+    the stamp is what the thread declared for its turn (``_declared_fields``) and only the
+    process's listeners hear it. An explicit ``session_id`` wins either way. Masked like every
+    event. Never raises; costs nothing when nobody listens."""
+    if _producer.get() is not None:
+        publish(None, event_type, data, session_id=session_id)
+        return
+    listeners = _listeners
+    if not listeners:
+        return
+    try:
+        stamp = _stamp(None, session_id, _UNSET, _UNSET, _UNSET, _declared_fields())
+        snapshot = _copy(_hidden(None, dict(data or {}), stamp[0]))
     except Exception:
         _log.debug("event %s not stamped", event_type, exc_info=True)
         return

@@ -119,30 +119,28 @@ def test_the_workflow_env_var_is_not_reused_as_the_app_switch():
 
 
 @pytest.mark.parametrize("mode", [True, False])
-def test_coder_narration_goes_to_the_transcript_in_app_mode(mode, capsys):
-    """In app mode the coder's simple-mode lines must reach the console sink
-    (which the app subscribes to), not stdout under the alternate screen."""
-    from vaf.cli.tui import UI
+def test_coder_narration_goes_to_the_transcript_in_app_mode(mode, capsys, monkeypatch):
+    """In app mode the coder's simple-mode lines must reach the app's listener of the event
+    port (narration, `new_log`), not stdout under the alternate screen."""
+    from vaf.cli.tui import UI, _print_narration
+    from vaf.core import agent_events
     from vaf.tools.coder import CoderTUI
 
     seen = []
-    before_mode, before_sinks = UI._app_mode, list(UI._console_sinks)
-    UI._console_sinks.clear()
-    try:
-        UI.add_console_sink(lambda t, m, s: seen.append((t, m)))
-        UI.set_app_mode(mode)
-        tui = CoderTUI.__new__(CoderTUI)
-        tui._say("wrote three files")
-        printed = capsys.readouterr().out
-        if mode:
-            assert seen == [("Coder", "wrote three files")]
-            assert "wrote three files" not in printed
-        else:
-            assert "[Coder] wrote three files" in printed
-    finally:
-        UI._app_mode = before_mode
-        UI._console_sinks.clear()
-        UI._console_sinks.extend(before_sinks)
+    monkeypatch.setattr(agent_events, "_listeners", (
+        _print_narration,
+        lambda e: seen.append((e.data["entry"]["source"], e.data["entry"]["message"]))))
+    monkeypatch.setattr(UI, "_app_mode", mode)
+    monkeypatch.delenv("VAF_IN_WORKFLOW_TERMINAL", raising=False)
+    monkeypatch.delenv("VAF_IN_SUBAGENT_TERMINAL", raising=False)
+    tui = CoderTUI.__new__(CoderTUI)
+    tui._say("wrote three files")
+    printed = capsys.readouterr().out
+    if mode:
+        assert seen == [("Coder", "wrote three files")]
+        assert "wrote three files" not in printed
+    else:
+        assert "[Coder] wrote three files" in printed
 
 
 # ── the two decisions that produce TOTAL SILENCE when they get it wrong ─────────────

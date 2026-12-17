@@ -12,7 +12,8 @@ import time
 from contextvars import ContextVar
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-# Throttle log pushes to WebUI so typing and UI stay responsive (max ~3 log updates/sec)
+# Throttle the narration lines (`new_log`) sent to the browsers so typing and the UI stay
+# responsive (at most about 3 lines a second; a line inside the window is not sent).
 LOG_PUSH_THROTTLE_SEC = 0.35
 
 # Session-scoped events that must ALSO reach the session's owner when no
@@ -141,7 +142,6 @@ class WebInterfaceManager:
         self.latest_state = {
             "status": "idle", # idle, thinking, tool_use
             "last_message": None,
-            "logs": [],
             "tasks": [],
             "system_metrics": {}
         }
@@ -532,26 +532,6 @@ class WebInterfaceManager:
         """Update agent status (idle, thinking, etc)."""
         self.latest_state["status"] = status
         self._push_session_update(session_id, {"type": "status_update", "status": status})
-
-    def log(self, message: str, level: str = "info", source: str = "system", session_id: str = None):
-        """
-        Add a log entry. Pushes to WebUI are throttled so the UI does not lag when many logs are emitted.
-        If session_id is provided, the log is only sent to clients viewing that session.
-        """
-        log_entry = {
-            "timestamp": __import__("datetime").datetime.now().isoformat(),
-            "message": message,
-            "level": level,
-            "source": source
-        }
-        self.latest_state["logs"].append(log_entry)
-        if len(self.latest_state["logs"]) > 1000:
-            self.latest_state["logs"].pop(0)
-
-        now = time.time()
-        if now - self._last_log_push_time >= LOG_PUSH_THROTTLE_SEC:
-            self._last_log_push_time = now
-            self._push_session_update(session_id, {"type": "new_log", "entry": log_entry})
 
     def set_tasks(self, tasks: List[Dict], session_id: str = None):
         """Update the list of active/pending tasks."""
@@ -1190,7 +1170,8 @@ def _is_connect_failure(exc: BaseException) -> bool:
 # Runtime panel, the document panel and a piped sub-agent's output lines,
 # `_VIEW_COMMAND_FRAMES`), and the chat turn: its text per round, a
 # standalone bubble, the retraction, the turn's end, the context figures, the local
-# model's state and the terminal's turn state, the drain's summary included. The type and
+# model's state and the terminal's turn state, the drain's summary included, and VAF's
+# narration lines for a chat's step list (`new_log`, vaf/core/narration.py). The type and
 # field names are the wire's own (vaf/core/agent_events.py), so the mapping adds routing and
 # nothing else. Every frame made here is routed by the event's stamp: a room turn is the
 # producing agent's (`_LISTENER_ROUTE`), never the agent the server registered. Registered
@@ -1225,7 +1206,7 @@ _AGENT_EVENT_FRAMES = frozenset({"tool_update", "context_status", "context_check
                                  "app_room_changed", "notification", "speaker_confirm_pending",
                                  "rag_results", "memory_learning", "session_unread",
                                  "outbound_held",
-                                 "subagent_output"}) | _LIVE_VIEW_FRAMES | _TURN_FRAMES | (
+                                 "subagent_output", "new_log"}) | _LIVE_VIEW_FRAMES | _TURN_FRAMES | (
                                      _VIEW_COMMAND_FRAMES)
 _FILE_FRAMES = ("file_created", "document_ready")
 # One account's frames: to that account's connections only, and nowhere without an account.
@@ -1242,7 +1223,7 @@ _ACCOUNT_FRAMES = frozenset({"real_context_payload", "cross_chat_hints", "inbox_
 # do harm rather than nothing: an attachment list without `contents` clears the panel.
 _REQUIRED_FIELD = {"notification": "notification", "speaker_confirm_pending": "confirmId",
                    "rag_results": "sources", "memory_learning": "status",
-                   "subagent_output": "output",
+                   "subagent_output": "output", "new_log": "entry",
                    "browser_frame_update": "frame", "browser_step_update": "line",
                    "agent_message_update": "content", "agent_message_append": "content",
                    "clear_last_assistant": "round", "stats": "stats", "model_state": "loaded",
@@ -1341,6 +1322,38 @@ def _deliver_to_chat_or_room(web, payload: dict, event) -> None:
         web.push_update_to_user(scope, dict(payload, roomId=room))
 
 
+def _deliver_log_line(web, data: dict, event) -> None:
+    """One narration line (``new_log``, ``vaf.core.narration``) to the step list of its chat,
+    else to the browsers of its room's proven tenant, else to every connection of its account,
+    else to nobody: a line names search queries, file names and tool output, so one that
+    belongs to no person is never broadcast. At most one line per ``LOG_PUSH_THROTTLE_SEC``
+    across the process; a line inside that window, and a line that reaches nobody, is not sent
+    and does not take the window. The chat goes through ``_push_session_update`` (its room
+    lanes, and in a process without the server loop the synchronous post to the server)."""
+    entry = data.get("entry")
+    if not isinstance(entry, dict):
+        return
+    now = time.time()
+    if now - web._last_log_push_time < LOG_PUSH_THROTTLE_SEC:
+        return
+    frame = {"type": "new_log", "entry": dict(entry)}
+    session = str(event.session_id or "").strip()
+    if session:
+        web._last_log_push_time = now
+        web._push_session_update(session, frame)
+        return
+    room = str(event.room_id or "").strip()
+    scope = web.room_audience(room) if room else None
+    if scope:
+        web._last_log_push_time = now
+        web.push_update_to_user(scope, dict(frame, roomId=room))
+        return
+    account = str(event.user_scope_id or "").strip()
+    if account:
+        web._last_log_push_time = now
+        web.push_update_to_user(account, frame)
+
+
 def _deliver_agent_event(event) -> None:
     """One agent event as the frame the browser expects; every other type is not this
     listener's (the confirmation dialog has its own lane). For the whole delivery the room
@@ -1382,6 +1395,8 @@ def _deliver_frame(event_type: str, event) -> None:
             return
         elif event_type in _REQUIRED_FIELD and _REQUIRED_FIELD[event_type] not in data:
             return
+        elif event_type == "new_log":
+            _deliver_log_line(web, data, event)
         elif event_type in _LIVE_VIEW_FRAMES:
             # A state key `type` overrides the event's, as the views always sent it.
             _deliver_live_view(web, {"type": event_type, **data}, event)

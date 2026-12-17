@@ -32,6 +32,7 @@ from vaf.core import model_health
 from vaf.core.platform import Platform
 from vaf.core.channels import ALL_SEND_TOOLS, CHANNEL_SEND_TOOLS, OWNER_SEND_TOOLS
 from vaf.core import agent_events
+from vaf.core.narration import narrate
 from vaf.core.log_helper import append_domain_log, get_dated_log_path, log_timeline_event
 from vaf.core.system_prompt import SystemPromptManager
 from vaf.core.last_interaction import get_last_interaction
@@ -1094,7 +1095,7 @@ def _resolve_template_variables(template: dict, variables: dict, route_input: st
     """
     # Lazy like every other UI/workflow reach in this module: the slim base
     # install imports vaf.core.agent without the CLI extras.
-    from vaf.cli.ui import UI
+    from vaf.core.narration import Narration as UI
     from vaf.workflows.selector import WorkflowSelector
 
     template_variables = template.get("variables", {})
@@ -1926,7 +1927,7 @@ class Agent:
                     new_backend = self._build_api_backend(new_provider)
                 except Exception as e:
                     if self.verbose:
-                        from vaf.cli.ui import UI
+                        from vaf.core.narration import Narration as UI
                         UI.event("Debug", f"reload_api_backend: cannot build '{new_provider}' backend: {e}", style="dim")
                     return False
                 self.provider = new_provider
@@ -2819,7 +2820,7 @@ class Agent:
         except Exception:
             pass
         try:
-            from vaf.cli.ui import UI
+            from vaf.core.narration import Narration as UI
             UI.event("Router", f"Added for this turn, advised by {producer}: {', '.join(added)}",
                      style="dim")
         except Exception:
@@ -3171,7 +3172,7 @@ class Agent:
             if self._plan_gate_blocks > int(Config.get("plan_gate_max_blocks", 3)):
                 self._plan_gate_blocks = 0
                 try:
-                    from vaf.cli.ui import UI
+                    from vaf.core.narration import Narration as UI
                     UI.event("System", f"Plan gate: proceeding without a plan after repeated blocks ('{name}').", style="warning")
                 except Exception:
                     pass
@@ -4304,7 +4305,7 @@ class Agent:
             # Return None and let caller handle it gracefully
             return None
 
-        from vaf.cli.ui import UI
+        from vaf.core.narration import Narration as UI
 
         # Tokenize ONLY with an already-present model. Do NOT trigger a download here - that is the
         # job of load_model() (which is provider-gated). Otherwise the very first get_token_usage()
@@ -5042,7 +5043,7 @@ class Agent:
                 try:
                     module = importlib.import_module(f"vaf.tools.{name}")
                 except Exception as e:
-                    from vaf.cli.ui import UI
+                    from vaf.core.narration import Narration as UI
                     if "github" in name.lower():
                         UI.event("Warning", f"GitHub tools module '{name}' failed to load (is PyGithub installed?): {e}", style="warning")
                     else:
@@ -5056,7 +5057,7 @@ class Agent:
                         try:
                             instance = obj()
                         except Exception as e:
-                            from vaf.cli.ui import UI
+                            from vaf.core.narration import Narration as UI
                             UI.event("Error", f"Failed to instantiate tool {getattr(obj, 'name', str(obj))}: {e}", style="error")
                             continue
                         
@@ -5181,7 +5182,7 @@ class Agent:
                         # Debug info (only if verbose)
                         # print(f"Loaded tool: {instance.name}")
             except Exception as e:
-                from vaf.cli.ui import UI
+                from vaf.core.narration import Narration as UI
                 UI.event("Error", f"Failed to load tool {name}: {e}", style="error")
                 pass # Still ignore for stability, but report error
         
@@ -5244,7 +5245,7 @@ class Agent:
                 load_custom_tool_class,
             )
         except Exception as exc:
-            from vaf.cli.ui import UI
+            from vaf.core.narration import Narration as UI
             UI.event("Warning", f"custom_tools_registry not available: {exc}", style="warning")
             return
 
@@ -5260,7 +5261,7 @@ class Agent:
                     continue
                 self.tools[instance.name] = instance
             except Exception as exc:
-                from vaf.cli.ui import UI
+                from vaf.core.narration import Narration as UI
                 UI.event("Error", f"Failed to load custom tool '{tool_name}': {exc}", style="error")
 
     def _load_entry_point_tools(self) -> None:
@@ -5284,7 +5285,7 @@ class Agent:
             from importlib.metadata import entry_points
             from vaf.tools.base import BaseTool
         except Exception as exc:
-            from vaf.cli.ui import UI
+            from vaf.core.narration import Narration as UI
             UI.event("Warning", f"entry-point tool discovery unavailable: {exc}", style="warning")
             return
 
@@ -5295,7 +5296,7 @@ class Agent:
             # The project floor is 3.10, but stay defensive on older interpreters.
             eps = entry_points().get("vaf.tools", [])
         except Exception as exc:
-            from vaf.cli.ui import UI
+            from vaf.core.narration import Narration as UI
             UI.event("Warning", f"could not query 'vaf.tools' entry points: {exc}", style="warning")
             return
 
@@ -5303,7 +5304,7 @@ class Agent:
             try:
                 cls = ep.load()
                 if not (isinstance(cls, type) and issubclass(cls, BaseTool)):
-                    from vaf.cli.ui import UI
+                    from vaf.core.narration import Narration as UI
                     UI.event("Warning", f"entry-point tool '{ep.name}' is not a BaseTool subclass; skipped", style="warning")
                     continue
                 instance = cls()
@@ -5312,7 +5313,7 @@ class Agent:
                     continue
                 self.tools[instance.name] = instance
             except Exception as exc:
-                from vaf.cli.ui import UI
+                from vaf.core.narration import Narration as UI
                 UI.event("Error", f"Failed to load entry-point tool '{getattr(ep, 'name', ep)}': {exc}", style="error")
 
     def _load_mcp_tools(self) -> None:
@@ -5331,7 +5332,7 @@ class Agent:
             tools, status = discover_mcp_tools(timeout_seconds=timeout)
             self._mcp_server_status = status
         except Exception as exc:
-            from vaf.cli.ui import UI
+            from vaf.core.narration import Narration as UI
             UI.event("Warning", f"MCP tool discovery skipped: {exc}", style="warning")
             return
         for name, instance in tools.items():
@@ -5375,7 +5376,7 @@ class Agent:
                 load_manifest,
             )
         except Exception as exc:
-            from vaf.cli.ui import UI
+            from vaf.core.narration import Narration as UI
             UI.event("Warning", f"reload_custom_tools: registry unavailable: {exc}", style="warning")
             return
 
@@ -5398,7 +5399,7 @@ class Agent:
                 except Exception:
                     pass
 
-        from vaf.cli.ui import UI
+        from vaf.core.narration import Narration as UI
         UI.event("Info", f"reload_custom_tools: active custom tools = {list(all_custom_names)}", style="dim")
 
     def reload_builtin_tools(self) -> None:
@@ -5468,12 +5469,12 @@ class Agent:
             try:
                 self.reload_builtin_tools()
             except Exception as exc:
-                from vaf.cli.ui import UI
+                from vaf.core.narration import Narration as UI
                 UI.event("Warning", f"refresh tools: built-in reload failed: {exc}", style="warning")
             try:
                 self.reload_custom_tools()
             except Exception as exc:
-                from vaf.cli.ui import UI
+                from vaf.core.narration import Narration as UI
                 UI.event("Warning", f"refresh tools: custom reload failed: {exc}", style="warning")
         except Exception:
             pass
@@ -5862,7 +5863,7 @@ class Agent:
                 temp_history = [{"role": "user", "content": stricter_prompt if attempt > 0 else prompt}]
                 content = self._run_validation_llm(temp_history, max_tokens=150)
             except Exception as e:
-                from vaf.cli.ui import UI
+                from vaf.core.narration import Narration as UI
                 UI.event("Debug", f"Sub-agent validation LLM call failed: {e}", style="dim")
                 return self._validate_subagent_result_heuristic(
                     user_intent, task_description, result, agent_type
@@ -5905,7 +5906,7 @@ class Agent:
             True if validation failed and a retry was instructed (caller should prompt agent to retry).
         """
         needs_retry = False
-        from vaf.cli.ui import UI
+        from vaf.core.narration import Narration as UI
         from vaf.core.subagent_ipc import get_ipc
         import re
 
@@ -6592,7 +6593,7 @@ class Agent:
         skips that), the ONE server started or reused through start_server, which hands the
         port over and waits for a vLLM that is still loading. The chat uses the server path
         either way; a start that did not succeed is retried by the chat's reconnect."""
-        from vaf.cli.ui import UI
+        from vaf.core.narration import Narration as UI
         n_ctx = max(self.config.get("n_ctx", 32768), 32768)
         self._apply_local_model_identity()
         self.server = ServerManager(skip_cleanup=True)
@@ -7750,7 +7751,7 @@ class Agent:
 
             return content.strip()
         except Exception as e:
-            from vaf.cli.ui import UI
+            from vaf.core.narration import Narration as UI
             UI.event("Debug", f"Summarization failed: {e}", style="dim")
             return ""
 
@@ -7929,7 +7930,7 @@ class Agent:
         ``include_tools=False`` counts the history without the tool schemas: for the calls a
         turn makes before its tools are routed (see ``_counted_tool_schemas``).
         """
-        from vaf.cli.ui import UI
+        from vaf.core.narration import Narration as UI
         from vaf.core.context import ContextManager, turn_anchor_index
         
         # Determine appropriate context limit
@@ -7975,10 +7976,8 @@ class Agent:
         if window_percent >= 1.0 and len(self.history) > 1:
             msg = f"CRITICAL OVERFLOW ({current_tokens_calc}/{max_tokens}). Emergency purge active!"
             UI.event("Context", msg, style="bold red")
-            try:
-                from vaf.core.web_interface import get_web_interface
-                get_web_interface().log("Context limit reached! Performing emergency cleanup...", level="warning", source="System", session_id=getattr(self, 'current_session_id', None))
-            except: pass
+            narrate("System", "Context limit reached! Performing emergency cleanup...", "warning",
+                    session_id=getattr(self, "current_session_id", None))
 
             # Absolute Minimum: System Prompt + the turn's request + LAST 6 messages (or as many
             # as available). The request is kept for the same reason the compression keeps it
@@ -8004,10 +8003,9 @@ class Agent:
             return
 
         # Notify WebUI about standard compression
-        try:
-            from vaf.core.web_interface import get_web_interface
-            get_web_interface().log(f"Context usage at {usage_percent:.0%} of the compression limit ({limit_tokens:,} tokens). Optimizing memory...", level="info", source="System", session_id=getattr(self, 'current_session_id', None))
-        except: pass
+        narrate("System", f"Context usage at {usage_percent:.0%} of the compression limit "
+                          f"({limit_tokens:,} tokens). Optimizing memory...",
+                session_id=getattr(self, "current_session_id", None))
 
         # LLM-based Summarization Logic
         # We want to summarize the "middle" chunk that is about to be compressed away.
@@ -8050,10 +8048,13 @@ class Agent:
         new_count = len(self.history)
 
         try:
-            from vaf.core.web_interface import get_web_interface
             new_tokens = cm.estimate_tokens(self.history)
-            get_web_interface().log(f"Context compressed: {old_count} -> {new_count} messages (~{new_tokens:,} tokens now). Older turns are summarized; /restore recovers the full history.", level="success", source="System", session_id=getattr(self, 'current_session_id', None))
-        except: pass
+            narrate("System", f"Context compressed: {old_count} -> {new_count} messages "
+                              f"(~{new_tokens:,} tokens now). Older turns are summarized; "
+                              "/restore recovers the full history.", "success",
+                    session_id=getattr(self, "current_session_id", None))
+        except Exception:
+            pass
 
         # Broadcast update to WebUI
         self._broadcast_context_status(include_tools=include_tools)
@@ -8161,7 +8162,7 @@ class Agent:
             pass
         if not force and not cm.should_compress(self.history):
             return False
-        from vaf.cli.ui import UI
+        from vaf.core.narration import Narration as UI
         old_count = len(self.history)
         UI.event("Context", f"Threshold reached ({cm.get_usage_percent(self.history):.0%}) - compressing...", style="warning")
         working_memory = None
@@ -8173,13 +8174,11 @@ class Agent:
         self.history = cm.compress(self.history, working_memory=working_memory)
         self._after_compaction(old_count)
         try:
-            from vaf.core.web_interface import get_web_interface
             new_tokens = cm.estimate_tokens(self.history)
-            get_web_interface().log(
-                f"Context compressed: {old_count} -> {len(self.history)} messages "
-                f"(~{new_tokens:,} tokens now). Older turns are summarized; /restore recovers the full history.",
-                level="success", source="System",
-                session_id=getattr(self, 'current_session_id', None))
+            narrate("System", f"Context compressed: {old_count} -> {len(self.history)} messages "
+                              f"(~{new_tokens:,} tokens now). Older turns are summarized; "
+                              "/restore recovers the full history.", "success",
+                    session_id=getattr(self, "current_session_id", None))
         except Exception:
             pass
         return True
@@ -8298,7 +8297,7 @@ class Agent:
     
     def restore_context(self) -> bool:
         """Restore full context from archive."""
-        from vaf.cli.ui import UI
+        from vaf.core.narration import Narration as UI
         from vaf.core.context import ContextManager
         
         if getattr(self, 'context_manager', None) is None:
@@ -8496,7 +8495,7 @@ class Agent:
             return temp
 
         except Exception as e:
-            from vaf.cli.ui import UI
+            from vaf.core.narration import Narration as UI
             UI.event("Debug", f"Intent Analysis Failed: {e}", style="dim")
             return 0.5  # Safe default
     
@@ -8668,7 +8667,7 @@ class Agent:
             return None
             
         except Exception as e:
-            from vaf.cli.ui import UI
+            from vaf.core.narration import Narration as UI
             UI.event("Debug", f"Workflow Analysis Failed: {e}", style="dim")
             return None
 
@@ -8690,7 +8689,7 @@ class Agent:
         Returns:
             Result string if workflow executed, None if no match
         """
-        from vaf.cli.ui import UI
+        from vaf.core.narration import Narration as UI
         import os
 
         route_input = route_input or user_input
@@ -8886,7 +8885,7 @@ class Agent:
             UI.event("Workflow", msg_brain_matched_ui.format(name=template['name']), style="bold cyan")
             
             # Extract variables using WorkflowSelector (pattern matching + fallback)
-            from vaf.cli.ui import UI
+            from vaf.core.narration import Narration as UI
             UI.event("Brain", msg_extracting, style="dim")
             
             # Use WorkflowSelector to extract variables - on the RAW message:
@@ -9266,7 +9265,7 @@ class Agent:
             # Workflows module not available
             return None
         except Exception as e:
-            from vaf.cli.ui import UI
+            from vaf.core.narration import Narration as UI
             UI.event("Debug", f"Workflow error: {e}", style="dim")
             return None
 
@@ -9765,11 +9764,6 @@ class Agent:
                         _timeout_msg = (f"Tool Router: Timeout nach {_ROUTER_TIMEOUT}s - falle zurück auf "
                                         "die Stichwort-Treffer, list_tools und search_tools")
                         UI.event("Router", _timeout_msg, style="yellow")
-                        try:
-                            from vaf.core.web_interface import get_web_interface as _gwi
-                            _gwi().log(_timeout_msg, level="warning", source="Router", session_id=getattr(self, "current_session_id", None))
-                        except Exception:
-                            pass
                         _fallback = [t for t in ("list_tools", "search_tools") if t in self.tools]
                         _chosen = _keyword_answer("router timeout")
                         return _chosen + [t for t in _fallback if t not in _chosen]
@@ -9854,7 +9848,7 @@ class Agent:
         one agent serves every chat), no riders, no cap, no safety net, no pins. The recency
         decay still runs and the turn's note pins are spent, so neither carries into a later
         turn without a set."""
-        from vaf.cli.ui import UI
+        from vaf.core.narration import Narration as UI
 
         # What a tool result advised lasts for the turn it was advised in: the new turn routes
         # fresh, and a tool the model actually used stays through the recency below.
@@ -10023,24 +10017,10 @@ class Agent:
             final_list = f"ALL ({len(actual_tools)})"
         elif core_subset:
             final_list = f"CORE ({len(actual_tools)})"
-        # Single display path: push to Web UI only (avoids duplicate with UI.event→log in Web)
+        # One line, only here: the router's own lines in _select_turn_tools name the selection,
+        # this one the set the turn runs with.
         if _emit_to_web_ui():
-            try:
-                from vaf.core.web_interface import get_web_interface
-                from vaf.core.subagent_ipc import get_current_session_id
-                from datetime import datetime
-                session_id = get_current_session_id()
-                get_web_interface()._push_session_update(session_id, {
-                    "type": "new_log",
-                    "entry": {
-                        "timestamp": datetime.now().isoformat(),
-                        "message": f"Final tools: {final_list}",
-                        "level": "info",
-                        "source": "Router"
-                    }
-                })
-            except Exception:
-                pass
+            narrate("Router", f"Final tools: {final_list}")
 
     def _validate_final_answer(self, draft: str, user_intent: str) -> bool:
         """
@@ -10840,7 +10820,7 @@ class Agent:
         housekeeping text ("resolve the open item, pass a note_id") on a node
         with no open item sent a run into a 12-turn retry loop.
         """
-        from vaf.cli.ui import UI
+        from vaf.core.narration import Narration as UI
         # An agent that holds no conversation starts one: a turn on an empty history would go
         # out without the system message (no identity, no rules, no Front Office block), since
         # the per-turn rebuild below only replaces one that is already there. That is the state
@@ -11539,13 +11519,7 @@ class Agent:
                       "re-running the turn once with a tool call...")
             UI.event("System", _event, style="warning")
             if _emit_to_web_ui():
-                try:
-                    from vaf.core.web_interface import get_web_interface
-                    from vaf.core.subagent_ipc import get_current_session_id
-                    get_web_interface().log(_event, level="warning", source="System",
-                                            session_id=get_current_session_id())
-                except Exception:
-                    pass
+                narrate("System", _event, "warning")
             kept_turn_answers.append(self._clean_reasoning(reply))
             _last_kept_is_final = False   # flagged: the re-run follows
             self.history.append({"role": "assistant", "content": reply})
@@ -11921,7 +11895,7 @@ class Agent:
                             
                             # Live Update (TUI)
                             if first_token:
-                                UI.event("Response", "", style="bold green", end="")
+                                UI.event("Response", "", style="bold green")
                                 first_token = False
                             
                             # Stream to WebUI / Host Callback
@@ -12040,13 +12014,7 @@ class Agent:
                                   f"asking the model once more...")
                         UI.event("System", _event, style="warning")
                         if _emit_to_web_ui():
-                            try:
-                                from vaf.core.web_interface import get_web_interface
-                                from vaf.core.subagent_ipc import get_current_session_id
-                                get_web_interface().log(_event, level="warning", source="System",
-                                                        session_id=get_current_session_id())
-                            except Exception:
-                                pass
+                            narrate("System", _event, "warning")
                         continue
                     if _round_failure:
                         if stream_callback and _round_failure not in full_response:
@@ -12807,17 +12775,10 @@ class Agent:
                             # twice by this guard and the user ended up reading the model's own
                             # English reasoning about the correction.
                             if _emit_to_web_ui():
-                                try:
-                                    from vaf.core.web_interface import get_web_interface
-                                    from vaf.core.subagent_ipc import get_current_session_id
-                                    get_web_interface().log(
-                                        f"Ungrounded tool-result claim detected (attempt {self._result_grounding_retries}) - "
-                                        "keeping the reply, correction follows...",
-                                        level="warning", source="System",
-                                        session_id=get_current_session_id(),
-                                    )
-                                except Exception:
-                                    pass
+                                narrate("System",
+                                        f"Ungrounded tool-result claim detected (attempt "
+                                        f"{self._result_grounding_retries}) - keeping the reply, "
+                                        "correction follows...", "warning")
                             # Validated as shown: a later round's buffer clear keeps it, so
                             # the answer the user read cannot vanish from the stored reply.
                             kept_turn_answers.append(self._clean_reasoning(full_content))
@@ -12858,16 +12819,9 @@ class Agent:
                         _ta_list = ", ".join(_await_labels)
                         UI.event("System", f"Note: sub-agent still running ({_ta_list}) — reply kept, completion pending.", style="warning")
                         if _emit_to_web_ui():
-                            try:
-                                from vaf.core.web_interface import get_web_interface
-                                from vaf.core.subagent_ipc import get_current_session_id
-                                _ta_sid = get_current_session_id()
-                                get_web_interface().log(
-                                    f"Note: sub-agent still running ({_ta_list}) — the delegated work is NOT finished yet; its result arrives automatically.",
-                                    level="info", source="System", session_id=_ta_sid,
-                                )
-                            except Exception:
-                                pass
+                            narrate("System", f"Note: sub-agent still running ({_ta_list}) - the "
+                                              "delegated work is NOT finished yet; its result "
+                                              "arrives automatically.")
                         # Note precedes the reply the normal flow appends right after — it
                         # exists for the NEXT request: no overall-completion claims until the
                         # sub-agent result actually arrived.
@@ -13443,7 +13397,7 @@ class Agent:
                                     "answer", "based on", "use", "should be", "according to"
                                 ])
                                 if is_followup:
-                                    from vaf.cli.ui import UI
+                                    from vaf.core.narration import Narration as UI
                                     # Show full message without truncation
                                     UI.event("( OO) Agent Chat", f"( OO) Main Agent → (OO ) Coding Agent: {tool_args_str}", style="green")
                             # No spinner, just run. The tool will print its own updates.
@@ -13670,16 +13624,13 @@ class Agent:
                                     # Visible half of the learning loop: these events
                                     # lived only in the debug file, so the owner could
                                     # not tell whether the system worked at all.
-                                    from vaf.core.web_interface import get_web_interface
                                     _ww_msg = (
                                         f"{function_name} failed on a KNOWN pitfall - re-fed the learned procedure."
                                         if _known else
                                         f"{function_name} failed with a novel error - re-fed know-how and queued a background re-learn."
                                     )
-                                    get_web_interface().log(
-                                        _ww_msg, level="info", source="Whare Wananga",
-                                        session_id=getattr(self, "_session_id", None),
-                                    )
+                                    narrate("Whare Wananga", _ww_msg,
+                                            session_id=getattr(self, "current_session_id", None))
                                 except Exception:
                                     pass
                     except Exception:
@@ -14054,18 +14005,8 @@ class Agent:
                 # Unconditional here, and that is the one place it is right: this branch only runs
                 # when nothing answer-shaped was produced, so there is no answer to lose.
                 if _emit_to_web_ui():
-                    try:
-                        from vaf.core.web_interface import get_web_interface
-                        from vaf.core.subagent_ipc import get_current_session_id
-                        session_id = get_current_session_id()
-                        get_web_interface().log(
-                            "Empty response detected. Applying snapshot and retry...",
-                            level="warning",
-                            source="System",
-                            session_id=session_id,
-                        )
-                    except Exception:
-                        pass
+                    narrate("System", "Empty response detected. Applying snapshot and retry...",
+                            "warning")
                 self._retract_streamed_reply(stream_callback, kept_turn_answers)
 
                 # First empty only: keep the turn, add the empty round (with its thinking) and a
@@ -14164,36 +14105,16 @@ class Agent:
                         api_empty_delay_retries += 1
                         UI.event("System", f"API returned empty repeatedly. Retrying in 3s ({api_empty_delay_retries}/{API_EMPTY_DELAY_RETRIES_MAX})...", style="warning")
                         if _emit_to_web_ui():
-                            try:
-                                from vaf.core.web_interface import get_web_interface
-                                from vaf.core.subagent_ipc import get_current_session_id
-                                session_id = get_current_session_id()
-                                get_web_interface().log(
-                                    f"API returned empty repeatedly. Retrying in 3s (attempt {api_empty_delay_retries}/{API_EMPTY_DELAY_RETRIES_MAX})...",
-                                    level="warning",
-                                    source="System",
-                                    session_id=session_id,
-                                )
-                            except Exception:
-                                pass
+                            narrate("System", f"API returned empty repeatedly. Retrying in 3s "
+                                              f"(attempt {api_empty_delay_retries}/"
+                                              f"{API_EMPTY_DELAY_RETRIES_MAX})...", "warning")
                         time.sleep(3)
                         empty_retry_count = 0
                         continue
                     # Max delay retries reached: emit as system log only (no assistant message)
                     fallback_msg = "API returned empty responses repeatedly. Please try again."
                     if _emit_to_web_ui():
-                        try:
-                            from vaf.core.web_interface import get_web_interface
-                            from vaf.core.subagent_ipc import get_current_session_id
-                            session_id = get_current_session_id()
-                            get_web_interface().log(
-                                fallback_msg,
-                                level="warning",
-                                source="System",
-                                session_id=session_id,
-                            )
-                        except Exception:
-                            pass
+                        narrate("System", fallback_msg, "warning")
                     # Signal to headless: do not emit as assistant message; UI already got new_log
                     return "[SYSTEM_LOG_ONLY]" + fallback_msg
                 
@@ -15226,20 +15147,13 @@ class Agent:
             # silent skip is how a hold that does not hold looks exactly like a hold that
             # does. Measured: the first live test sent because of an exception here, and the
             # only trace was in a log file the switch had turned off.
-            from vaf.cli.ui import UI as _UI
+            from vaf.core.narration import Narration as _UI
             _UI.event("System", f"Outward hold skipped ({_hold_exc}); the message was sent as before.",
                       style="warning")
             append_domain_log("backend", f"[OUTBOUND_HOLD] skipped: {_hold_exc}")
             if _emit_to_web_ui():
-                try:
-                    from vaf.core.subagent_ipc import get_current_session_id
-                    from vaf.core.web_interface import get_web_interface
-                    get_web_interface().log(
-                        f"The send guard could not park this message ({_hold_exc}); it was sent "
-                        "as before.", level="warning", source="System",
-                        session_id=get_current_session_id())
-                except Exception:
-                    pass
+                narrate("System", f"The send guard could not park this message ({_hold_exc}); "
+                                  "it was sent as before.", "warning")
         return None
 
     def _note_decided_drafts(self) -> None:
@@ -15764,7 +15678,7 @@ class Agent:
                 content = ""
                 # Deep fetch for top 2
                 if i < 2:
-                     from vaf.cli.ui import UI
+                     from vaf.core.narration import Narration as UI
                      UI.event("Deep Research", f"Reading {link[:30]}...", style="dim")
                      page_text = fetch_text(link)
                      if page_text:
@@ -16410,7 +16324,7 @@ class Agent:
                         )
                         msg["content"] = (system_note + "\n\n" + text).strip() if text else system_note
                         try:
-                            from vaf.cli.ui import UI as _UI
+                            from vaf.core.narration import Narration as _UI
                             _UI.warning(
                                 f"Vision not supported by {_model or _provider}. "
                                 f"Image stripped — configure a Vision Model in Settings or switch provider."
@@ -16568,13 +16482,11 @@ class Agent:
                         # triggers it - an owner who never sees this event cannot know
                         # their most-used tools stopped being covered (measured live:
                         # the queue sat undrained for 41 days).
-                        from vaf.core.web_interface import get_web_interface
-                        get_web_interface().log(
-                            f"Tool definition changed for {', '.join(sorted(_stale))} - learned know-how "
-                            "marked stale and queued for retraining (train from the Tools window, "
-                            "'vaf ww retrain --pending', or enable eager training).",
-                            level="warning", source="Whare Wananga",
-                        )
+                        narrate("Whare Wananga",
+                                f"Tool definition changed for {', '.join(sorted(_stale))} - "
+                                "learned know-how marked stale and queued for retraining (train "
+                                "from the Tools window, 'vaf ww retrain --pending', or enable "
+                                "eager training).", "warning")
                     except Exception:
                         pass
             except Exception:

@@ -130,15 +130,13 @@ class FakeWeb:
 @pytest.fixture()
 def quiet_run_module(monkeypatch, tmp_path):
     """Point the classic function's side channels at stubs: web mirror, the
-    stream-debug log, the session save, speech, and the real IPC drain."""
+    session save, speech, and the real IPC drain."""
     import vaf.cli.cmd.run as run_mod
     import vaf.core.session as session_mod
     import vaf.core.speech as speech_mod
 
     web = FakeWeb()
     monkeypatch.setattr(run_mod, "get_web_interface", lambda: web)
-    monkeypatch.setattr(run_mod, "get_dated_log_path",
-                        lambda name, ext: tmp_path / f"{name}.{ext}")
 
     saved = []
 
@@ -391,11 +389,66 @@ def test_round_start_reaches_the_app(quiet_run_module):
     assert [c for c in events.calls if c[0] == "agent_round"] == [("agent_round", (2,))]
 
 
+def _port_event(event_type, data):
+    from vaf.core import agent_events
+    return agent_events.AgentEvent(event_type, data, None, None, None, None, None, None, False)
+
+
 def test_console_sink_events_become_event_notes(quiet_run_module):
+    """A narration line of the event port (`new_log`) becomes an event note with its source,
+    message and level; any other event type is not the note's, and a broken one never
+    raises. MUTATION: drop the type check in `on_console_event` - red."""
     events = Recorder()
     bridge = _make_bridge(FakeAgent(), events)
-    bridge.on_console_event("Router", "3 tools selected", "info")
-    assert ("event_note", ("Router", "3 tools selected", "info")) in events.calls
+    bridge.on_console_event(_port_event("new_log", {"entry": {
+        "timestamp": "2026-01-01T00:00:00", "message": "3 tools selected", "level": "warning",
+        "source": "Router"}}))
+    bridge.on_console_event(_port_event("tool_update", {"entry": {
+        "message": "not narration", "source": "Tool", "level": "info"}}))
+    bridge.on_console_event(_port_event("new_log", {"entry": "broken"}))
+    bridge.on_console_event(None)
+    notes = [c for c in events.calls if c[0] == "event_note"]
+    assert notes == [("event_note", ("Router", "3 tools selected", "warning"))]
+
+
+def test_the_app_listens_on_the_port_and_leaves_it(monkeypatch):
+    """`run_tui` adds the bridge's narration listener to the event port before the app runs
+    and removes it on the way out, with app mode around the run. MUTATION: drop the
+    `remove_event_listener` in the `finally` - red."""
+    import vaf.cli.tui_app.app as app_mod
+    import vaf.cli.tui_app.agent_bridge as bridge_mod
+    from vaf.cli.tui import UI
+    from vaf.core import agent_events
+
+    monkeypatch.setattr(agent_events, "_listeners", ())
+    seen = {}
+
+    class _Bridge:
+        farewell = ""
+
+        def on_console_event(self, event):
+            pass
+
+        def shutdown(self):
+            pass
+
+    bridge = _Bridge()
+
+    class _App:
+        def __init__(self, *a, **k):
+            self._suggester = SimpleNamespace(flush=lambda: None)
+
+        def run(self):
+            seen["listening"] = bridge.on_console_event in agent_events._listeners
+            seen["app_mode"] = UI.app_mode_active()
+
+    monkeypatch.setattr(bridge_mod, "boot_bridge", lambda *a, **k: bridge)
+    monkeypatch.setattr(app_mod, "VafApp", _App)
+    monkeypatch.setattr(app_mod.TuiEvents, "bind", lambda self, app: None)
+    app_mod.run_tui()
+    assert seen == {"listening": True, "app_mode": True}
+    assert bridge.on_console_event not in agent_events._listeners
+    assert UI.app_mode_active() is False
 
 
 # ── the gate responder ──────────────────────────────────────────────────────────────
@@ -530,19 +583,16 @@ def test_quitting_mid_turn_never_blocks_process_exit():
     import time as _time
 
     probe = r'''
-import sys, time, tempfile
-from pathlib import Path
+import sys, time
 from types import SimpleNamespace
 import vaf.cli.cmd.run as rm
 import vaf.core.session as sm
 import vaf.core.speech as sp
 
-tmp = Path(tempfile.mkdtemp())
 class W:
     def resolve_gate(self, sid, d): return True
     def __getattr__(self, n): return lambda *a, **k: None
 rm.get_web_interface = lambda: W()
-rm.get_dated_log_path = lambda name, ext: tmp / f"{name}.{ext}"
 rm._check_subagent_results = lambda t, a: []
 sm.SessionManager = type("M", (), {"__init__": lambda s, *a, **k: None,
                                    "save": lambda s, x, **k: None,

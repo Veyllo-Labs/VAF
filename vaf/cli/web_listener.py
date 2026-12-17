@@ -5,8 +5,8 @@
 
 What the browser shows of an agent's work (tool cards, the context panels, the files and
 documents a tool announces with ``vaf.announce_file`` / ``vaf.announce_document``, the live
-views of the sub-agents and the browser, the Workflow Runtime panel, the document panel and a
-piped sub-agent's output lines) reaches it through the listener
+views of the sub-agents and the browser, the Workflow Runtime panel, the document panel, a
+piped sub-agent's output lines and VAF's narration lines) reaches it through the listener
 ``vaf.core.web_interface`` registers when it is imported. The engine and
 its tools no longer import that module on their own, so every CLI lane that runs an agent or
 a tool installs it here before the first one runs: the interactive agent (``vaf run`` and the

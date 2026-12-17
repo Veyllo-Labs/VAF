@@ -16,7 +16,7 @@ import re
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
-from vaf.cli.ui import UI
+from vaf.core.narration import Narration as UI
 from vaf.tools.base import BaseTool
 from vaf.tools.research_agent import ResearchAgentTool, _detect_language
 

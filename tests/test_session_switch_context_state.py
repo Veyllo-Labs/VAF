@@ -410,18 +410,23 @@ def test_a_chat_that_did_not_load_is_answered_as_failed(monkeypatch):
     timeline, the turn closed, and the usual failure reply on a messenger."""
     import vaf.core.headless_runner as hr
 
+    from vaf.core import agent_events
+
     seen = []
 
-    class _Web:
-        def log(self, text, **kw):
-            seen.append(("log", kw.get("level"), kw.get("session_id")))
+    def _narration(event):
+        if event.type == "new_log":
+            seen.append(("log", event.data["entry"]["level"], event.session_id))
 
+    class _Web:
         def emit_message_complete(self, content="", session_id=None):
             seen.append(("complete", content, session_id))
 
     monkeypatch.setattr(hr, "get_web_interface", lambda: _Web())
     # The turn's close reaches the browser through the web interface's listener of the port.
     monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: _Web())
+    # The error line is narration on the event port (`new_log`).
+    monkeypatch.setattr(agent_events, "_listeners", agent_events._listeners + (_narration,))
     monkeypatch.setattr(hr, "_send_turn_error_reply",
                         lambda task, error, contact=None: seen.append(("reply", task.session_id)))
     task = SimpleNamespace(session_id=CONTACT_SESSION, source="whatsapp", input_text="Hallo",

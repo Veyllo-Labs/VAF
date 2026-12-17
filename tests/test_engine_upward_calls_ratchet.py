@@ -27,8 +27,22 @@ stands at 0.
 
 Before confirmations moved into the framework the counts were 114 calls in 23 importing
 files, 88 and 7; the move took them to 106 in 22, 87 and 7. The workflow and document panels'
-frames moving onto the event port took the first to 86 in 17. Every later step of separating
-the UI from the framework lowers its entries in the same change.
+frames moving onto the event port took the first to 86 in 17. VAF's narration moving onto the
+port (``vaf.core.narration``: the engine's narration-only imports of ``vaf.cli.ui`` became
+``from vaf.core.narration import Narration as UI``, three unused ones went, and the web log
+lines became ``new_log`` events) took them to 18 in 14 files and 23. Every later step of
+separating the UI from the framework lowers its entries in the same change.
+
+The 23 engine imports of ``vaf.cli`` that remain, by what they still do:
+
+* terminal decoration of the engine (``UI.print`` in ``agent.py`` ``load_model`` and in
+  ``speech.py``; the ``UI.console.status`` spinners in ``agent.py`` (7) and
+  ``tools/automation.py``; ``autoclose.finish_terminal`` in ``core/automation.py``): 11 lines;
+* the sub-agent panels and their app-mode reads (``AnimatedHeader``, ``_StaticHeader``,
+  ``UI.live``, ``UI.app_mode_active``, ``ThemeManager``: ``tools/coder.py`` 5,
+  ``tools/librarian.py`` 3, ``tools/research_agent.py`` 3): 11 lines;
+* ``autosuggest_for`` in ``web_server.py``, which leaves with the web server's own split:
+  1 line.
 
 Named boundary: the CLI's own ``get_web_interface`` (``vaf/cli/cmd/run.py``) shadows the
 real one so a slim install degrades to a no-op; calls through it are not counted by (1). The
@@ -49,15 +63,12 @@ _WEB_CALLS = {
     "vaf/api/mcp_routes.py": 1,
     "vaf/api/security_routes.py": 1,
     "vaf/cli/cmd/run.py": 3,
-    "vaf/cli/tui.py": 12,
-    "vaf/core/agent.py": 32,
     "vaf/core/backend.py": 1,
     "vaf/core/composer_lane.py": 1,
-    "vaf/core/headless_runner.py": 26,
+    "vaf/core/headless_runner.py": 4,
     "vaf/core/memory_profiler.py": 1,
     "vaf/core/vllm_server.py": 1,
     "vaf/tray.py": 3,
-    "vaf/whare_wananga/runtime.py": 2,
 }
 _WEB_IMPORTERS = frozenset({
     "vaf/api/auth_routes.py",
@@ -67,38 +78,23 @@ _WEB_IMPORTERS = frozenset({
     "vaf/api/telegram_bridge.py",
     "vaf/api/user_routes.py",
     "vaf/cli/cmd/run.py",
-    "vaf/cli/tui.py",
     "vaf/cli/web_listener.py",
-    "vaf/core/agent.py",
     "vaf/core/backend.py",
     "vaf/core/composer_lane.py",
     "vaf/core/headless_runner.py",
     "vaf/core/memory_profiler.py",
     "vaf/core/vllm_server.py",
     "vaf/tray.py",
-    "vaf/whare_wananga/runtime.py",
 })
 _ENGINE_CLI_IMPORTS = {
-    "vaf/core/agent.py": 45,
-    "vaf/core/api_backend.py": 1,
-    "vaf/core/automation.py": 2,
-    "vaf/core/backend.py": 1,
-    "vaf/core/context.py": 1,
-    "vaf/core/provider_registry.py": 1,
-    "vaf/core/speech.py": 5,
-    "vaf/core/subagent_spawn.py": 1,
-    "vaf/core/vllm_server.py": 1,
+    "vaf/core/agent.py": 8,
+    "vaf/core/automation.py": 1,
+    "vaf/core/speech.py": 1,
     "vaf/core/web_server.py": 1,
-    "vaf/tools/automation.py": 8,
-    "vaf/tools/coder.py": 7,
-    "vaf/tools/coder_templates/__init__.py": 1,
-    "vaf/tools/document_agent.py": 1,
+    "vaf/tools/automation.py": 1,
+    "vaf/tools/coder.py": 5,
     "vaf/tools/librarian.py": 3,
-    "vaf/tools/mcp_client.py": 1,
-    "vaf/tools/repair_report.py": 1,
-    "vaf/tools/research_agent.py": 4,
-    "vaf/tools/search.py": 1,
-    "vaf/workflows/engine.py": 1,
+    "vaf/tools/research_agent.py": 3,
 }
 _ENGINE_API_IMPORTS = {
     "vaf/core/headless_runner.py": 3,
@@ -288,8 +284,8 @@ def test_the_baselines_only_shrink():
 
 def test_the_totals_are_the_ones_the_docstring_names_or_lower():
     """The frozen baselines add up to at most the post-move measurement."""
-    assert sum(_WEB_CALLS.values()) <= 106 and len(_WEB_IMPORTERS) <= 22
-    assert sum(_ENGINE_CLI_IMPORTS.values()) <= 87
+    assert sum(_WEB_CALLS.values()) <= 18 and len(_WEB_IMPORTERS) <= 14
+    assert sum(_ENGINE_CLI_IMPORTS.values()) <= 23
     assert sum(_ENGINE_API_IMPORTS.values()) <= 7
 
 

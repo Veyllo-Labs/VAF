@@ -14,7 +14,7 @@ import threading
 import time
 import requests
 from pathlib import Path
-from vaf.cli.ui import UI
+from vaf.core.narration import Narration as UI
 
 _log = logging.getLogger(__name__)
 from vaf.core.config import Config

@@ -248,8 +248,8 @@ def rocm_python() -> str:
 
 
 def _ui():
-    from vaf.cli.ui import UI
-    return UI
+    from vaf.core.narration import Narration
+    return Narration
 
 
 def base_dir() -> Path:

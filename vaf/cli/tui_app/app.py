@@ -1370,7 +1370,10 @@ def _exec_restart() -> None:
 def run_tui(message: str = None, theme: str = None, session_id: str = None,
             verbose: bool = False) -> None:
     """Boot the agent classically (plain terminal), then hand the screen to the
-    app; tear the sinks down in the reverse order on the way out."""
+    app; tear the listeners down in the reverse order on the way out. The app hears VAF's
+    narration as a listener of the event port (`new_log`), and app mode keeps the terminal
+    printer off the screen it owns."""
+    from vaf import add_event_listener, remove_event_listener
     from vaf.cli.tui import UI
     from vaf.cli.tui_app.agent_bridge import boot_bridge
 
@@ -1385,13 +1388,13 @@ def run_tui(message: str = None, theme: str = None, session_id: str = None,
 
     app = VafApp(bridge, theme_key=theme_key, initial_message=message)
     events.bind(app)
-    UI.add_console_sink(bridge.on_console_event)
+    add_event_listener(bridge.on_console_event)
     UI.set_app_mode(True)
     try:
         app.run()
     finally:
         UI.set_app_mode(False)
-        UI.remove_console_sink(bridge.on_console_event)
+        remove_event_listener(bridge.on_console_event)
         try:
             app._suggester.flush()      # the debounced save must not be lost
         except Exception:

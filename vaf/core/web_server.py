@@ -1699,12 +1699,13 @@ def _session_status_label(session_id) -> str:
     """Status text for an ACTIVE session's history_update.
 
     latest_state.status is process-global, so it may only be shown when the one
-    registered agent is provably on this session; any other busy session gets
-    the neutral label rather than another chat's status.
+    registered agent is provably on this session (its chat, ``current_session_id``;
+    ``_session_id`` is the agent's tracking id and never a chat's); any other busy
+    session gets the neutral label rather than another chat's status.
     """
     try:
         if (manager.agent_instance and
-                getattr(manager.agent_instance, "_session_id", None) == str(session_id)):
+                getattr(manager.agent_instance, "current_session_id", None) == str(session_id)):
             return manager.latest_state.get("status", "working")
     except Exception:
         pass

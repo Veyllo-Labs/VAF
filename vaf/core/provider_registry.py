@@ -524,7 +524,7 @@ def note_foreign_model(provider: str, model: str, source: str) -> bool:
     if source in _FOREIGN_FIX:
         msg += " " + _FOREIGN_FIX[source]
     try:
-        from vaf.cli.ui import UI
+        from vaf.core.narration import Narration as UI
 
         UI.event("Backend", msg, style="warning")
     except Exception:

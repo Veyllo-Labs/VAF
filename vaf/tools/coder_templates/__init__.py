@@ -383,7 +383,7 @@ Output ONLY the template type (e.g., "python_script", "website", "python_server"
                 
         except Exception as e:
             # If LLM call fails, return None (no fallback)
-            from vaf.cli.ui import UI
+            from vaf.core.narration import Narration as UI
             UI.event("Debug", f"LLM template detection failed: {e}", style="dim")
             decision_info = f"Warning: LLM call failed: {str(e)[:60]}\n"
             decision_info += "No template selected - will use web_deep_search and create from scratch"

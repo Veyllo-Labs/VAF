@@ -128,6 +128,7 @@ def _recorder(monkeypatch, loop=True):
         # The room the tests prove: ROOM_PROVEN has a tenant, any other room has none.
         room_audience=lambda room: ALICE if room == ROOM_PROVEN else None,
         _server_loop=object() if loop else None,
+        _last_log_push_time=0.0,
     )
     monkeypatch.setattr(web_interface, "get_web_interface", lambda: fake)
     monkeypatch.setattr("vaf.core.session.record_created_file",
@@ -152,9 +153,10 @@ _DOC = {"filePath": "/home/user/VAF_Projects/ab12cd34/web-chat-a/report.md",
         "title": "report.md", "openMode": "editor"}
 
 
-def test_the_sink_maps_exactly_forty_five_types(monkeypatch):
-    """The seventeen UI and signal types, a delivered sub-agent result's output block, the ten
-    live views, the seven of the chat turn and the ten session view commands.
+def test_the_sink_maps_exactly_forty_six_types(monkeypatch):
+    """The seventeen UI and signal types, a delivered sub-agent result's output block, the
+    narration line, the ten live views, the seven of the chat turn and the ten session view
+    commands.
     MUTATION: map any other type, remove one type from `_VIEW_COMMAND_FRAMES`, or send
     context_status with its keys reordered - red."""
     from vaf.core.progress import VAF_LIVE_VIEW_TYPES
@@ -169,8 +171,9 @@ def test_the_sink_maps_exactly_forty_five_types(monkeypatch):
         "cross_chat_hints", "file_created", "document_ready",
         "inbox_changed", "rooms_changed", "calendar_changed", "app_room_changed",
         "notification", "speaker_confirm_pending", "rag_results", "memory_learning",
-        "session_unread", "outbound_held", "subagent_output"}) | VAF_LIVE_VIEW_TYPES | turn | views
-    assert len(web_interface._AGENT_EVENT_FRAMES) == 45
+        "session_unread", "outbound_held", "subagent_output", "new_log"}) | (
+            VAF_LIVE_VIEW_TYPES | turn | views)
+    assert len(web_interface._AGENT_EVENT_FRAMES) == 46
     assert web_interface._ACCOUNT_FRAMES == frozenset({
         "real_context_payload", "cross_chat_hints", "inbox_changed", "rooms_changed",
         "calendar_changed", "app_room_changed", "notification", "speaker_confirm_pending",
@@ -996,3 +999,112 @@ def test_a_local_room_view_asks_the_room_once(web, local):
     assert out["b"] == [] and out["c"] == [], "a room view reached another account"
     assert len(out["a"]) == len(out["a2"]) == 1
     assert json.loads(out["a"][0])["roomId"] == ROOM_PROVEN
+
+
+# ── narration (new_log, vaf/core/narration.py) ──────────────────────────────────────
+
+_ENTRY = {"timestamp": "2026-01-01T10:00:00", "message": "RAG: 2 hit(s)", "level": "info",
+          "source": "System"}
+
+
+def _line(session_id=CHAT_A, user_scope_id=ALICE, room_id=None, entry=None):
+    return _event("new_log", {"entry": dict(entry or _ENTRY)}, session_id=session_id,
+                  user_scope_id=user_scope_id, room_id=room_id)
+
+
+def test_a_narration_line_reaches_its_chat_as_the_log_frame(web):
+    """The frame is the one `WebInterfaceManager.log` sent, key for key and in order:
+    `type`, `entry` (timestamp, message, level, source), `sessionId`; only the chat's
+    sockets get it. MUTATION: send the entry under another key - red."""
+    from vaf.core import subagent_ipc as ipc
+    from vaf.core.narration import narrate
+    web._last_log_push_time = 0.0
+    token = ipc._session_ctx.set(CHAT_A)
+    try:
+        narrate("System", "RAG: 2 hit(s)")
+    finally:
+        ipc._session_ctx.reset(token)
+    out = _take(web)
+    assert out["b"] == [] and out["a2"] == []
+    (raw,) = out["a"]
+    pairs = _pairs(raw)
+    assert [k for k, _ in pairs] == ["type", "entry", "sessionId"]
+    frame = json.loads(raw)
+    assert frame == {"type": "new_log", "entry": {
+        "timestamp": frame["entry"]["timestamp"], "message": "RAG: 2 hit(s)",
+        "level": "info", "source": "System"}, "sessionId": CHAT_A}
+    assert [k for k, _ in dict(pairs)["entry"]] == ["timestamp", "message", "level", "source"]
+
+
+def test_narration_lines_are_throttled(monkeypatch):
+    """Two lines inside `LOG_PUSH_THROTTLE_SEC` give one frame, and a line that reaches nobody
+    does not take the window. MUTATION: drop the throttle check - red."""
+    calls = _recorder(monkeypatch)
+    deliver = web_interface._deliver_agent_event
+    deliver(_line(session_id=None, user_scope_id=None))
+    deliver(_line())
+    deliver(_line(entry=dict(_ENTRY, message="second")))
+    assert [c[0] for c in calls] == ["_push_session_update"]
+    assert calls[0][2]["entry"]["message"] == "RAG: 2 hit(s)"
+
+
+def test_narration_routes_chat_then_room_then_account_then_nobody(monkeypatch):
+    """A line names search queries, file names and tool output: it goes to its chat, else its
+    room's proven tenant, else its account, else nowhere, and never to every connection.
+    MUTATION: send a line with no address through `push_update` - red; drop the account
+    lane - red."""
+    calls = _recorder(monkeypatch)
+    fake = web_interface.get_web_interface()
+    deliver = web_interface._deliver_agent_event
+    frame = {"type": "new_log", "entry": dict(_ENTRY)}
+    cases = [
+        (_line(), [("_push_session_update", CHAT_A, frame)]),
+        (_line(session_id=None, room_id=ROOM_PROVEN),
+         [("push_update_to_user", ALICE, dict(frame, roomId=ROOM_PROVEN))]),
+        (_line(session_id=None, user_scope_id=BOB, room_id="room-unproven"),
+         [("push_update_to_user", BOB, frame)]),
+        (_line(session_id=None, user_scope_id=BOB),
+         [("push_update_to_user", BOB, frame)]),
+        (_line(session_id=None, user_scope_id=None), []),
+        (_line(session_id="  ", user_scope_id="  ", room_id="  "), []),
+    ]
+    for event, expected in cases:
+        fake._last_log_push_time = 0.0
+        calls.clear()
+        deliver(event)
+        assert calls == expected, event
+    assert not [c for c in calls if c[0] in ("push_update", "broadcast")]
+
+
+def test_a_narration_line_without_its_entry_is_not_sent(monkeypatch):
+    """The masking withheld the event (empty data): nothing to show, nothing sent."""
+    calls = _recorder(monkeypatch)
+    web_interface._deliver_agent_event(_event("new_log", {}))
+    web_interface._deliver_agent_event(_event("new_log", {"entry": "x"}))
+    assert calls == []
+
+
+def test_a_line_follows_its_own_chat_not_the_registered_agents_room(web):
+    """While the server's registered agent runs a room turn of Alice, a line a thread
+    declares for chat B with Bob's account reaches chat B's subscribers, never Alice's
+    sockets. MUTATION: deliver `new_log` without setting `_LISTENER_ROUTE` - red."""
+    from vaf.core import log_helper
+    from vaf.core import subagent_ipc as ipc
+    from vaf.core.narration import narrate
+    web.agent_instance = SimpleNamespace(_room_turn={"room_id": ROOM_PROVEN},
+                                         _current_user_scope_id=ALICE)
+    web._last_log_push_time = 0.0
+    # Declared and then reset by token: a declared None would outlive the test and hide
+    # VAF_SESSION_ID from the next one.
+    tokens = [(ipc._session_ctx, ipc._session_ctx.set(CHAT_B)),
+              (ipc._room_ctx, ipc._room_ctx.set(None)),
+              (log_helper._log_scope_ctx, log_helper._log_scope_ctx.set(BOB))]
+    try:
+        narrate("System", "BOB7Q line")
+    finally:
+        for var, token in reversed(tokens):
+            var.reset(token)
+    out = _take(web)
+    assert out["a"] == [], "the line followed the registered agent's room to Alice"
+    assert len(out["b"]) == 1 and len(out["a2"]) == 1
+    assert "roomId" not in json.loads(out["b"][0])

@@ -196,7 +196,7 @@ def test_start_argv_and_env(config, monkeypatch, home):
 def test_a_model_that_cannot_fit_is_refused_before_a_launch(config, monkeypatch, home):
     _ready_to_launch(monkeypatch, home, free_mb=3000, total_mb=6144)
     errors = []
-    monkeypatch.setattr("vaf.cli.ui.UI.error", staticmethod(lambda t, *a, **k: errors.append(t)))
+    monkeypatch.setattr("vaf.core.narration.Narration.error", staticmethod(lambda t, *a, **k: errors.append(t)))
 
     def popen(*a, **kw):
         raise AssertionError("launched a model that does not fit")
@@ -514,7 +514,7 @@ def test_install_and_server_get_the_gpu_back(config, monkeypatch, home):
 
 
 def test_start_refuses_an_environment_of_the_earlier_recipe(config, monkeypatch, home):
-    from vaf.cli.ui import UI
+    from vaf.core.narration import Narration as UI
     _ready_to_launch(monkeypatch, home)
     monkeypatch.setattr(vs, "is_current", lambda: False)
     said = []
@@ -709,7 +709,7 @@ def test_a_taken_port_is_no_kv_failure(config, monkeypatch, home):
     monkeypatch.setattr(Platform, "terminate_process_group", staticmethod(lambda pgid, grace=1.0: None))
     monkeypatch.setattr(vs, "health_status", lambda port=8080, timeout=1.0: None)
     spawned, errors = [], []
-    monkeypatch.setattr("vaf.cli.ui.UI.error", staticmethod(lambda t, *a, **k: errors.append(t)))
+    monkeypatch.setattr("vaf.core.narration.Narration.error", staticmethod(lambda t, *a, **k: errors.append(t)))
 
     def popen(argv, stdout=None, **kw):
         spawned.append(argv[argv.index("--kv-cache-dtype") + 1])
@@ -931,7 +931,7 @@ def test_a_cuda_environment_is_rebuilt_on_rocm(config, monkeypatch, home, build,
 ])
 def test_start_refuses_the_other_backends_environment(config, monkeypatch, home, build,
                                                       other_version, other_tag):
-    from vaf.cli.ui import UI
+    from vaf.core.narration import Narration as UI
     monkeypatch.setattr(vs, "backend", lambda: build)
     _environment(other_version, other_tag)
     said = []

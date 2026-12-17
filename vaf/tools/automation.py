@@ -590,7 +590,7 @@ Use this when user wants to schedule recurring tasks or a one-time task at a clo
 
             # If workflow generation was skipped or failed, the task simply runs prompt-based.
             if not workflow_steps or len(workflow_steps) == 0:
-                from vaf.cli.ui import UI
+                from vaf.core.narration import Narration as UI
                 UI.event("Debug", "Automation will use prompt-based execution", style="dim")
             
             # Chat-only run (no file wanted): clear the format so the stored task reflects "no file"
@@ -684,7 +684,6 @@ Use this when user wants to schedule recurring tasks or a one-time task at a clo
                     # Small delay to ensure the response is sent first
                     time.sleep(0.5)
                     try:
-                        from vaf.cli.ui import UI
                         # Silent execution - don't show notifications in main terminal
                         # Always use new terminal - never block the current one!
                         result_msg = manager.run_task(task, new_terminal=True)
@@ -693,7 +692,6 @@ Use this when user wants to schedule recurring tasks or a one-time task at a clo
                         pass
                     except Exception as e2:
                         # Log error but don't fail the creation
-                        from vaf.cli.ui import UI
                         import traceback
                         # Only log to debug, don't show in main terminal
                         # (Silent execution - errors are silently ignored)
@@ -846,14 +844,14 @@ Return ONLY valid JSON array, no explanations, no markdown code blocks."""
             _wf_to = int(_CfgWf.get("workflow_generation_timeout_seconds", 90) or 90)
             content = self.query_llm(messages, max_tokens=1024, temperature=0.2, timeout=_wf_to)
             if not content:
-                from vaf.cli.ui import UI
+                from vaf.core.narration import Narration as UI
                 UI.event("Debug", "Workflow generation: empty LLM response, using prompt-based execution", style="dim")
                 return []
 
             # Robustly extract the first VALID JSON array (tolerates markdown / prose / trailing text)
             workflow_steps = _extract_first_json_array(content.strip())
             if not workflow_steps:
-                from vaf.cli.ui import UI
+                from vaf.core.narration import Narration as UI
                 UI.event("Debug", "Workflow generation: no valid JSON array in response, using prompt-based execution", style="dim")
                 return []
 
@@ -866,10 +864,10 @@ Return ONLY valid JSON array, no explanations, no markdown code blocks."""
                         step["args"] = {}
                     if "description" not in step:
                         step["description"] = f"Execute {step['tool']}"
-                from vaf.cli.ui import UI
+                from vaf.core.narration import Narration as UI
                 UI.event("Debug", f"Generated {len(workflow_steps)} workflow steps", style="dim")
                 return workflow_steps
-            from vaf.cli.ui import UI
+            from vaf.core.narration import Narration as UI
             UI.event("Debug", "Workflow generation: Empty or invalid workflow steps", style="dim")
             return []
             

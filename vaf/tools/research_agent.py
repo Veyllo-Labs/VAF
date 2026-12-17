@@ -582,7 +582,7 @@ class ResearchAgentTool(BaseTool):
 
     def _generate_title(self, raw_topic: str) -> str:
         """Extract a clean, professional title from a raw prompt."""
-        from vaf.cli.ui import UI
+        from vaf.core.narration import Narration as UI
 
         # Short, instruction-free topics ARE the title already — skip the LLM
         # call entirely (small models leak reasoning or echo the few-shot

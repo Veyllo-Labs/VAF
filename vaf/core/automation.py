@@ -2498,7 +2498,7 @@ vaf automation delete <id>   # Delete task
             msg = f"[SKIPPED] Automation '{task.name}' ({task.id}): its account has no access."
             append_domain_log_always("backend", msg)
             return msg
-        from vaf.cli.ui import UI
+        from vaf.core.narration import Narration as UI
         from vaf.core.platform import Platform
         from vaf.core.lock_manager import LockManager
         import sys

@@ -129,10 +129,10 @@ def test_a_lane_model_of_another_provider_rides_the_main_providers_own_model(mon
     main provider it names the old provider's model, which the new one refuses.
     MUTATION: delete the lane-model fit check in `_build_vaf_bridge`."""
     import vaf.core.provider_registry as pr
-    import vaf.cli.ui as ui_mod
+    from vaf.core.narration import Narration
     monkeypatch.setattr(pr, "_foreign_noted", set())
     events = []
-    monkeypatch.setattr(ui_mod.UI, "event", staticmethod(lambda *a, **kw: events.append(a)))
+    monkeypatch.setattr(Narration, "event", staticmethod(lambda *a, **kw: events.append(a)))
     from vaf.core.config import Config
     lane = {"browser_agent_model": "gpt-5.6-terra"}
     monkeypatch.setattr(Config, "load", classmethod(

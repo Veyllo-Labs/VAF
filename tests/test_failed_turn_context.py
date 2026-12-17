@@ -818,7 +818,6 @@ def test_the_cli_copy_of_an_answered_turn_reads_back_without_the_failure(
                           emit_stats=lambda *a, **k: None,
                           push_update_to_user=lambda *a, **k: None)
     monkeypatch.setattr(run_mod, "get_web_interface", lambda: web)
-    monkeypatch.setattr(run_mod, "get_dated_log_path", lambda name, ext: tmp_path / f"{name}.{ext}")
     monkeypatch.setattr(speech_mod, "get_speech_manager", lambda: SimpleNamespace(stop=lambda: None))
     monkeypatch.setattr(run_mod, "_check_subagent_results", lambda tui, agent: [])
     tui = SimpleNamespace(console=SimpleNamespace(print=lambda *a, **k: None),

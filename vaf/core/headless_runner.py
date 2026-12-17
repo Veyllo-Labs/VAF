@@ -35,6 +35,7 @@ from vaf.core.session import (ASKED_AT_KEY, TURN_ID_KEY, TURN_ROUNDS_KEY, Sessio
                               turn_context_messages_since_last_user)
 from vaf.core.tray_context import TrayContext
 from vaf.core import agent_events
+from vaf.core.narration import narrate
 from vaf.core.web_interface import get_web_interface
 from vaf.core.terminal_text import own_links_as_labels
 from vaf.core.platform import Platform
@@ -416,9 +417,8 @@ def answer_failed_load(task, error, contact=None) -> None:
     The turn's close is an event of no agent (the agent holds no chat to stamp it with), so the
     process's listeners hear it. Never raises."""
     try:
-        get_web_interface().log(
-            f"The chat could not be loaded for session {task.session_id}: {error}",
-            level="error", source="System", session_id=task.session_id)
+        narrate("System", f"The chat could not be loaded for session {task.session_id}: {error}",
+                "error", session_id=task.session_id)
     except Exception:
         pass
     try:
@@ -1965,7 +1965,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
             _lifecycle(f"Agent initialized and ready (worker={worker_id})")
             try:
                 if worker_id == 1:
-                    get_web_interface().log("Headless agent initialized and ready.", level="info", source="System")
+                    narrate("System", "Headless agent initialized and ready.")
                 # Send initial token stats so WebUI shows context usage immediately
                 stats = agent_events.context_stats(agent)
                 if worker_id == 1:
@@ -1979,7 +1979,7 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
             print(f"[Headless] Agent initialization failed: {e}")
             traceback.print_exc()
             try:
-                get_web_interface().log(f"Headless agent init failed: {e}", level="error", source="System")
+                narrate("System", f"Headless agent init failed: {e}", "error")
             except Exception:
                 pass
             time.sleep(2)
@@ -2551,7 +2551,8 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                         except Exception:
                             pass
                         try:
-                            get_web_interface().log("Model is loading, please wait...", level="info", source="System", session_id=task.session_id)
+                            narrate("System", "Model is loading, please wait...",
+                                    session_id=task.session_id)
                         except Exception:
                             pass
                         time.sleep(2)
@@ -2581,9 +2582,8 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                             os.path.basename(_main_path) if _main_path else "-",
                             get_loaded_model_id() or "-")
                         if _main_path and not _loaded_model_matches(_main_path):
-                            get_web_interface().log(
-                                "Switching the local model back for this task...",
-                                level="info", source="System", session_id=task.session_id)
+                            narrate("System", "Switching the local model back for this task...",
+                                    session_id=task.session_id)
                             ensure_local_model(_main_path, reason="main-agent task")
                     except Exception as _swap_e:
                         print(f"[Headless] main-model swap-back check failed: {_swap_e}")
@@ -2629,12 +2629,8 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                     except Exception:
                         pass
                     try:
-                        get_web_interface().log(
-                            f"Starting chat_step for session {task.session_id}...",
-                            level="info",
-                            source="System",
-                            session_id=task.session_id
-                        )
+                        narrate("System", f"Starting chat_step for session {task.session_id}...",
+                                session_id=task.session_id)
                     except Exception:
                         pass
                     # RAG: fetch memory context for this turn (sync helper)
@@ -2703,12 +2699,9 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                     try:
                         from vaf.memory.rag import count_sources as _count_sources
                         _rag_count = _count_sources(memory_context)
-                        get_web_interface().log(
-                            f"RAG: {_rag_count} hit(s) (included in system prompt for this turn).",
-                            level="info",
-                            source="System",
-                            session_id=task.session_id,
-                        )
+                        narrate("System",
+                                f"RAG: {_rag_count} hit(s) (included in system prompt for this turn).",
+                                session_id=task.session_id)
                     except Exception:
                         pass
 
@@ -3414,11 +3407,10 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                             _pending = _ipc.get_pending_results(session_id=task.session_id)
                             if not _active and not _pending:
                                 # No actual sub-agent registered → hallucination detected
-                                get_web_interface().log(
-                                    "Hallucination detected: agent claimed sub-agent is running "
-                                    "but no IPC task found. Injecting correction.",
-                                    level="warning", source="System", session_id=task.session_id
-                                )
+                                narrate("System",
+                                        "Hallucination detected: agent claimed sub-agent is running "
+                                        "but no IPC task found. Injecting correction.",
+                                        "warning", session_id=task.session_id)
                                 _correction = (
                                     "[SYSTEM CORRECTION] You just wrote that a sub-agent or the "
                                     "coding agent is working, but you never actually called the "
@@ -3430,10 +3422,9 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                                 # Skip correction if user already pressed stop
                                 if tq.should_stop(task.session_id):
                                     tq.clear_stop(task.session_id)
-                                    get_web_interface().log(
-                                        "Hallucination correction skipped — user requested stop.",
-                                        level="info", source="System", session_id=task.session_id
-                                    )
+                                    narrate("System",
+                                            "Hallucination correction skipped - user requested stop.",
+                                            session_id=task.session_id)
                                 else:
                                   agent.history.append({"role": "user", "content": _correction})
                                   _corr_parts = []
@@ -3904,18 +3895,10 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                     traceback.print_exc()
                     try:
                         tb = traceback.format_exc()
-                        get_web_interface().log(
-                            f"Chat_step failed for session {task.session_id}: {e}",
-                            level="error",
-                            source="System",
-                            session_id=task.session_id
-                        )
-                        get_web_interface().log(
-                            f"Traceback (chat_step):\n{tb}",
-                            level="error",
-                            source="System",
-                            session_id=task.session_id
-                        )
+                        narrate("System", f"Chat_step failed for session {task.session_id}: {e}",
+                                "error", session_id=task.session_id)
+                        narrate("System", f"Traceback (chat_step):\n{tb}", "error",
+                                session_id=task.session_id)
                     except Exception:
                         pass
                     try:

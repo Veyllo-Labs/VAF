@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional
 from datetime import datetime
 
 from vaf.tools.base import BaseTool
-from vaf.cli.ui import UI
+from vaf.core.narration import Narration as UI
 from vaf.core.progress import StatePublisher, resolve_ui_session_id, set_run_progress
 from vaf.core.document_formatting import (
     DocumentModel,

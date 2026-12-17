@@ -775,7 +775,7 @@ class ContextManager:
             preserve_tools: List of tool names whose results should be preserved
             working_memory: Optional working memory snapshot for resume-block enrichment
         """
-        from vaf.cli.ui import UI
+        from vaf.core.narration import Narration as UI
 
         if preserve_tools is None:
             preserve_tools = [

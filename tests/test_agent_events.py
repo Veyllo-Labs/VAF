@@ -52,7 +52,9 @@ UI_TYPES = ("tool_update", "context_status", "context_checkpoint", "real_context
             # piped sub-agent's output lines.
             "workflow_start", "workflow_update", "workflow_output_stream", "workflow_done",
             "workflow_created", "workflows_list", "sidebar_documents_set", "editor_apply_edit",
-            "cursor_animation", "subagent_output_stream")
+            "cursor_animation", "subagent_output_stream",
+            # VAF's narration (vaf/core/narration.py).
+            "new_log")
 
 
 @pytest.fixture(autouse=True)
@@ -562,14 +564,13 @@ _WEB_CALLS = ("emit_tool_update", "notify_file_created", "notify_document_create
 
 # The calls above that stay outside the web modules, per file, shrink-only, with their reason.
 # The terminal (run.py) publishes its turn; its turn-end block still pushes the session list
-# through its own getter, which moves with the sessions. The agent's one direct push to a chat
-# (`_push_session_update`) is the router's tool-selection log line, which moves with the
-# narration. The workflow panel, the document panel and the learning cursor publish their
-# frames; the headless runner has none left, and the confirmation dialog reaches the web
-# interface through the store's listener (`vaf.add_confirmation_listener`).
+# through its own getter, which moves with the sessions. The router's tool-selection line,
+# once the agent's one direct push to a chat, is narration now. The workflow panel, the
+# document panel and the learning cursor publish their frames; the headless runner has none
+# left, and the confirmation dialog reaches the web interface through the store's listener
+# (`vaf.add_confirmation_listener`).
 _WEB_CALL_ALLOWED = {
     ("vaf/cli/cmd/run.py", "push_update_to_user"): 1,
-    ("vaf/core/agent.py", "_push_session_update"): 1,
 }
 
 

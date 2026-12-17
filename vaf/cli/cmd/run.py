@@ -21,7 +21,7 @@ from vaf.markers import ASYNC_ACK
 from vaf.core.channel_ingress_policy import CHANNEL_TASK_SOURCES, MAIL_CHANNEL
 from vaf.core.channels import channel_label
 from vaf.cli.ui import UI
-from vaf.core.log_helper import append_crash_log, get_dated_log_path
+from vaf.core.log_helper import append_crash_log
 from vaf.core.terminal_text import TerminalConsole, escape_markup, terminal_json
 from vaf import own_links_as_labels, terminal_text
 from vaf.core import agent_events
@@ -901,7 +901,6 @@ def prompt_once(prompt: str, output_format: str = "text", session: str = None,
     `vaf run prompt` (scripting and subprocess integration, docs/OBSERVABILITY.md). Binds the
     local-admin identity like every other CLI lane (_make_cli_agent), never plays audio, and
     keeps the HTTP client logs out of the output."""
-    from vaf.cli.ui import UI
     from vaf.core.session import SessionManager
 
     # CLI-only: drop the noisy "INFO:httpx:HTTP Request ..." lines from the console.
@@ -914,11 +913,11 @@ def prompt_once(prompt: str, output_format: str = "text", session: str = None,
     os.environ["VAF_NONINTERACTIVE"] = "1"
 
     if fmt in ("json", "stream-json"):
-        UI.event = staticmethod(lambda *args, **kwargs: None)
-        UI.error = staticmethod(lambda *args, **kwargs: None)
-        UI.warning = staticmethod(lambda *args, **kwargs: None)
-        UI.success = staticmethod(lambda *args, **kwargs: None)
-        UI.info = staticmethod(lambda *args, **kwargs: None)
+        # Stdout carries the machine format alone: the narration printer, the one listener
+        # that writes VAF's narration there, stops listening for the rest of this process.
+        from vaf import remove_event_listener
+        from vaf.cli.tui import _print_narration
+        remove_event_listener(_print_narration)
 
     mgr = SessionManager()
     loaded_session = None
@@ -2610,10 +2609,9 @@ def _process_agent_message(agent, user_input: str, tui, session):
     session_id = session.id if session else None
     
     # The turn's display is published on the event port for its chat (the web interface is one
-    # listener); only the log lines still call the web interface directly.
-    web_iface = get_web_interface()
+    # listener). The person's input is not narrated: the browser shows it as their message,
+    # and a narration line would carry a credential the turn has not held for masking yet.
     agent_events.publish(agent, "status_update", {"status": "thinking"}, session_id=session_id)
-    web_iface.log(f"User: {user_input[:50]}...", level="info", source="user", session_id=session_id)
     
     # Delayed import to avoid circular dependencies
     try:
@@ -2661,15 +2659,6 @@ def _process_agent_message(agent, user_input: str, tui, session):
             return re.sub(r'^(\s*<think>[\s\S]*?</think>)?\s+', _cleanup_ws, _reply_web_copy(raw))
 
         clean_text = _browser_copy(current_full_text)
-
-        # DEBUG: Log to file what's being sent to WebUI (stream_debug_YYYY-MM-DD.txt)
-        try:
-            stream_log = get_dated_log_path("stream_debug", "txt")
-            stream_log.parent.mkdir(parents=True, exist_ok=True)
-            with open(stream_log, "a", encoding="utf-8") as f:
-                f.write(f"[CHUNK] text={repr(text[:30] if len(text)>30 else text)} | clean={repr(clean_text[:50] if len(clean_text)>50 else clean_text)} | will_emit={bool(clean_text and clean_text.strip())}\n")
-        except Exception:
-            pass
 
         # Force update to ensure frontend knows we are answering
         # Only emit if there is meaningful content (prevent empty bubbles)
@@ -2862,8 +2851,6 @@ def _process_agent_message(agent, user_input: str, tui, session):
         except Exception:
             pass # Don't crash chat if save fails
         
-        # Update Web Interface (with session scope)
-        web_iface.log("Response complete", level="info", source="system", session_id=session_id)
         agent_events.publish(agent, "status_update", {"status": "idle"}, session_id=session_id)
         # Clears Web UI "generating" / stop button (frontend listens for message_complete).
         agent_events.publish(agent, "message_complete", {"content": full_response_clean or ""},
@@ -2878,7 +2865,6 @@ def _process_agent_message(agent, user_input: str, tui, session):
         
     except Exception as e:
         tui.error(f"Agent error: {e}")
-        get_web_interface().log(f"Agent error: {e}", level="error", session_id=session_id)
         agent_events.publish(agent, "status_update", {"status": "idle"}, session_id=session_id)
         agent_events.publish(agent, "message_complete", {"content": ""}, session_id=session_id)
 

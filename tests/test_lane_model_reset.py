@@ -45,8 +45,8 @@ def _quiet(monkeypatch):
     monkeypatch.setattr(Config, "_lane_reset_logged", set())
     monkeypatch.setattr(Config, "_migration_logged", set())
     rec = SimpleNamespace(events=[], log=[])
-    import vaf.cli.ui as ui_mod
-    monkeypatch.setattr(ui_mod.UI, "event", staticmethod(lambda *a, **kw: rec.events.append(a)))
+    from vaf.core.narration import Narration
+    monkeypatch.setattr(Narration, "event", staticmethod(lambda *a, **kw: rec.events.append(a)))
     monkeypatch.setattr("vaf.core.log_helper.append_domain_log",
                         lambda *a, **kw: rec.log.append(a))
     monkeypatch.setattr(mc, "_today", lambda: __import__("datetime").date(2027, 6, 1))

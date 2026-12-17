@@ -1,0 +1,568 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""VAF's narration on the event port (vaf/core/narration.py): one `new_log` event per line,
+stamped from the producer or from what the thread declared, masked like every event, and
+printed by the terminal's listener (`vaf.cli.tui._print_narration`) byte for byte as the old
+`UI.event` printed it.
+
+The printer is checked against the OLD console branch itself, copied here verbatim as the
+reference (`_old_ui_event`), over seeded random draws: `VAF_FUZZ_DRAWS` raises the count
+outside the suite.
+"""
+import ast
+import io
+import os
+import random
+import re
+import subprocess
+import sys
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from vaf.core import agent_events
+from vaf.core import forget_secrets as fs
+from vaf.core import subagent_ipc as ipc
+from vaf.core import log_helper
+from vaf.core.log_helper import set_log_scope
+from vaf.core.narration import LEVELS, Narration, narrate
+from vaf.core.terminal_text import TerminalConsole, escape_markup
+
+ROOT = Path(__file__).resolve().parents[1]
+CHAT_A = "web-chat-a"
+CHAT_B = "web-chat-b"
+ALICE = "ab12cd34-0000-4000-8000-00000000000a"
+
+
+@pytest.fixture
+def heard(monkeypatch):
+    """A recording process listener as the only one; a clean thread declaration."""
+    seen = []
+    monkeypatch.setattr(agent_events, "_listeners", (seen.append,))
+    monkeypatch.delenv("VAF_SESSION_ID", raising=False)
+    monkeypatch.delenv("VAF_BACKGROUND_RUN", raising=False)
+    tokens = [(var, var.set(ipc._UNSET)) for var in
+              (ipc._session_ctx, ipc._turn_ctx, ipc._room_ctx, ipc._background_run_ctx)]
+    tokens.append((log_helper._log_scope_ctx, log_helper._log_scope_ctx.set("")))
+    yield seen
+    for var, token in reversed(tokens):
+        var.reset(token)
+
+
+def _lines(seen):
+    return [e for e in seen if e.type == "new_log"]
+
+
+# ── the module ─────────────────────────────────────────────────────────────────────
+
+def test_importing_narration_loads_no_terminal_and_no_web_stack():
+    """MUTATION: add `import rich` to vaf/core/narration.py - red."""
+    code = ("import sys, vaf.core.narration\n"
+            "bad = [m for m in sys.modules if m == 'rich' or m.startswith('rich.')\n"
+            "       or m == 'fastapi' or m.startswith('vaf.cli')]\n"
+            "print(','.join(sorted(bad)))\n")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         env=dict(os.environ), timeout=60, cwd=str(ROOT))
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "", f"narration loaded: {out.stdout.strip()}"
+
+
+def test_one_line_is_one_new_log_event_in_the_wire_vocabulary(heard):
+    """MUTATION: drop the level normalization - red; drop the strip of the source - red."""
+    narrate(" Router| ", "3 tools selected", "bold red")
+    narrate("Context", "summarized", "dim")
+    narrate("System", None)
+    first, second, third = _lines(heard)
+    assert len(heard) == 3
+    assert list(first.data) == ["entry"]
+    assert list(first.data["entry"]) == ["timestamp", "message", "level", "source"]
+    assert first.data["entry"]["source"] == "Router"
+    assert first.data["entry"]["level"] == "normal"
+    assert first.data["entry"]["message"] == "3 tools selected"
+    assert second.data["entry"]["level"] == "dim"
+    assert third.data["entry"]["message"] == "" and third.data["entry"]["level"] == "info"
+    assert LEVELS == {"info", "warning", "error", "success", "highlight", "dim", "normal"}
+
+
+def test_the_narration_class_is_the_call_shape(heard):
+    Narration.event("Router", "a", style="warning")
+    Narration.error("b")
+    Narration.success("c")
+    Narration.warning("d")
+    Narration.info("e")
+    got = [(e.data["entry"]["source"], e.data["entry"]["message"], e.data["entry"]["level"])
+           for e in _lines(heard)]
+    assert got == [("Router", "a", "warning"), ("Error", "b", "error"),
+                   ("Success", "c", "success"), ("Warning", "d", "warning"),
+                   ("Info", "e", "info")]
+
+
+# ── the stamp ──────────────────────────────────────────────────────────────────────
+
+def test_outside_a_tool_call_the_thread_declarations_stamp_it(heard):
+    """MUTATION: read the room as None in `_declared_fields` - red; publish with
+    `publish(None, ...)` alone outside a producer - red (an unstamped event)."""
+    agent_heard = []
+    agent = SimpleNamespace(current_session_id="agent-chat", _current_user_scope_id="other")
+    agent_events.add_agent_listener(agent, agent_heard.append)
+    ipc.set_current_session_id(CHAT_A)
+    ipc.set_current_turn_id("turn-1")
+    ipc.set_current_room_id("room-1")
+    ipc.set_current_background_run(ipc.BackgroundRun(kind="thinking"))
+    set_log_scope(ALICE)
+    narrate("Router", "x")
+    (event,) = _lines(heard)
+    assert (event.session_id, event.user_scope_id, event.turn_id, event.room_id,
+            event.run_kind, event.background) == (CHAT_A, ALICE, "turn-1", "room-1",
+                                                   "thinking", True)
+    assert agent_heard == [], "an agent's own listener heard an agentless line"
+
+
+def test_inside_a_tool_call_the_producer_stamps_it_frozen(heard):
+    """The producer's fields are the ones it had when the call started, and its listeners
+    hear the line too."""
+    agent_heard = []
+    agent = SimpleNamespace(current_session_id=CHAT_A, _current_user_scope_id=ALICE,
+                            _room_turn={"room_id": "room-9"}, _run_kind="chat")
+    agent_events.add_agent_listener(agent, agent_heard.append)
+    ipc.set_current_session_id("declared-elsewhere")
+    with agent_events.producing(agent):
+        agent.current_session_id = "moved-on"
+        agent._current_user_scope_id = "someone-else"
+        narrate("Tool", "step")
+    (event,) = _lines(heard)
+    assert (event.session_id, event.user_scope_id, event.room_id, event.run_kind,
+            event.background) == (CHAT_A, ALICE, "room-9", "chat", False)
+    assert [e.type for e in agent_heard] == ["new_log"]
+
+
+def test_an_explicit_session_wins_in_both_cases(heard):
+    ipc.set_current_session_id(CHAT_A)
+    narrate("System", "outside", session_id=CHAT_B)
+    agent = SimpleNamespace(current_session_id=CHAT_A, _current_user_scope_id=ALICE)
+    with agent_events.producing(agent):
+        narrate("System", "inside", session_id=CHAT_B)
+    assert [e.session_id for e in _lines(heard)] == [CHAT_B, CHAT_B]
+
+
+def test_nobody_listening_costs_no_stamp(monkeypatch):
+    monkeypatch.setattr(agent_events, "_listeners", ())
+    monkeypatch.setattr(agent_events, "_declared_fields",
+                        lambda: pytest.fail("stamped for nobody"))
+    narrate("Router", "x")
+
+
+# ── masking ────────────────────────────────────────────────────────────────────────
+
+def test_a_held_value_is_redacted_for_every_listener_the_printer_included(monkeypatch):
+    """MUTATION: skip `_hidden` in `publish_declared` - red."""
+    from vaf.cli import tui as tui_mod
+    monkeypatch.setattr(fs, "_held_by_session", {})
+    secret = "Qx7#tiger-Long99"
+    assert fs.hold_typed(CHAT_A, f"Mein Passwort ist {secret}")
+    console = _console()
+    seen = []
+    monkeypatch.setattr(tui_mod.UI, "console", console)
+    monkeypatch.setattr(tui_mod.UI, "_app_mode", False)
+    monkeypatch.delenv("VAF_IN_WORKFLOW_TERMINAL", raising=False)
+    monkeypatch.delenv("VAF_IN_SUBAGENT_TERMINAL", raising=False)
+    monkeypatch.setattr(agent_events, "_listeners", (seen.append, tui_mod._print_narration))
+    narrate("Web Search", f"query: {secret} please", session_id=CHAT_A)
+    (event,) = seen
+    assert secret not in event.data["entry"]["message"]
+    assert "[redacted]" in event.data["entry"]["message"]
+    printed = re.sub(r"\x1b\[[0-9;]*m", "", console.file.getvalue())
+    assert secret not in printed and "[redacted]" in printed
+
+
+# ── the printer ────────────────────────────────────────────────────────────────────
+
+def _console(buf=None):
+    from vaf.cli.tui import UI
+    return TerminalConsole(file=buf or io.StringIO(), width=200, color_system="truecolor",
+                           force_terminal=True, legacy_windows=False, theme=UI.theme)
+
+
+def _old_ui_event(console, type_name, title, style="info", end="\n"):
+    """The console branch of the old `UI.event`, verbatim (the reference)."""
+    color_map = {
+        "info": "cyan",
+        "warning": "yellow",
+        "error": "red",
+        "success": "green",
+        "highlight": "magenta",
+        "dim": "dim"
+    }
+    color = color_map.get(style, "white")
+    bar = f"[{color}]|[/{color}]"
+    type_str = f"[dim] {type_name:<7}[/dim]"
+    title_str = f"[{color}]{escape_markup(title)}[/{color}]"
+    console.print(f"{bar}{type_str} {title_str}", end=end)
+
+
+@pytest.fixture
+def printer(monkeypatch):
+    """The printer as the only listener, on a buffer console, with the screen free."""
+    from vaf.cli import tui as tui_mod
+    console = _console()
+    monkeypatch.setattr(tui_mod.UI, "console", console)
+    monkeypatch.setattr(tui_mod.UI, "_app_mode", False)
+    monkeypatch.delenv("VAF_IN_WORKFLOW_TERMINAL", raising=False)
+    monkeypatch.delenv("VAF_IN_SUBAGENT_TERMINAL", raising=False)
+    monkeypatch.setattr(agent_events, "_listeners", (tui_mod._print_narration,))
+    return console
+
+
+_PIECES = ("[", "]", "[/]", "[bold]", "[/bold]", "[link=file:///tmp/p]", "[/link]",
+           "[link=https://example.org]x[/link]", "\\", "\\[", ":smile:", ":CD:", "\x1b[31m",
+           "\x00", "\x07", "\x7f", "\x9b", "\u202e", "\u200b", "\n", "\r", "\t", "  ",
+           "Gr\u00fc\u00dfe", "\u6f22\u5b57", "\U0001F600", "a_b", "C:/p", "42.5s", "|")
+_STYLES = tuple(sorted(LEVELS)) + ("bold red", "cyan", "green", "yellow", "", "bold green",
+                                   "red", "white", "magenta", "not a style")
+_NAMES = ("Router", "Context", "System", "Debug", "Whare Wananga", "\u2713 Success", "Tool",
+          "Router Debug", "Agent", "Error", "x", "")
+
+
+def _draw(rng):
+    def text(n):
+        return "".join(rng.choice(_PIECES) if rng.random() < 0.4
+                       else chr(rng.choice((rng.randint(32, 126), rng.randint(160, 0x2FFF))))
+                       for _ in range(n))
+    name = rng.choice(_NAMES) if rng.random() < 0.6 else text(rng.randint(0, 6))
+    name = name.replace("|", "").strip()
+    title = text(rng.randint(0, 40))
+    style = rng.choice(_STYLES) if rng.random() < 0.8 else text(rng.randint(0, 5))
+    return name, title, style
+
+
+def test_the_printer_prints_byte_for_byte_what_ui_event_printed(printer):
+    """Differential fuzz against the old console branch, 300 seeded draws (seed 565);
+    `VAF_FUZZ_DRAWS` raises the count. MUTATION: print the source escaped, or map "normal"
+    to another colour - red."""
+    rng = random.Random(565)
+    draws = int(os.environ.get("VAF_FUZZ_DRAWS", "300"))
+    reference = _console()
+    mismatches = []
+    for i in range(draws):
+        name, title, style = _draw(rng)
+        printer.file.seek(0)
+        printer.file.truncate()
+        reference.file.seek(0)
+        reference.file.truncate()
+        try:
+            _old_ui_event(reference, name, title, style)
+        except Exception:
+            reference.file.seek(0)
+            reference.file.truncate()
+        narrate(name, title, style)
+        if printer.file.getvalue() != reference.file.getvalue():
+            mismatches.append((i, name, title, style))
+    assert mismatches == [], mismatches[:5]
+
+
+@pytest.mark.parametrize("var", ["VAF_IN_WORKFLOW_TERMINAL", "VAF_IN_SUBAGENT_TERMINAL"])
+def test_a_workflow_or_subagent_terminal_prints_nothing(printer, monkeypatch, var):
+    """MUTATION: drop the environment check in `_print_narration` - red."""
+    monkeypatch.setenv(var, "1")
+    narrate("Router", "ENV_PROBE")
+    assert printer.file.getvalue() == ""
+
+
+def test_app_mode_prints_nothing(printer, monkeypatch):
+    """MUTATION: drop the app-mode check in `_print_narration` - red."""
+    from vaf.cli import tui as tui_mod
+    monkeypatch.setattr(tui_mod.UI, "_app_mode", True)
+    narrate("Router", "APP_PROBE")
+    assert printer.file.getvalue() == ""
+
+
+def test_an_active_coder_panel_silences_the_printer(printer, monkeypatch):
+    """MUTATION: drop the coder check in `_print_narration` - red."""
+    fake = SimpleNamespace(CodingAgentTool=SimpleNamespace(_active_instance=object()))
+    monkeypatch.setitem(sys.modules, "vaf.tools.coder", fake)
+    narrate("Router", "CODER_PROBE")
+    assert printer.file.getvalue() == ""
+    fake.CodingAgentTool._active_instance = None
+    narrate("Router", "CODER_DONE_PROBE")
+    assert "CODER_DONE_PROBE" in printer.file.getvalue()
+
+
+def test_other_event_types_print_nothing(printer):
+    """MUTATION: drop the type check in `_print_narration` - red."""
+    from vaf.cli.tui import _print_narration
+    for event_type in ("tool_update", "status_update", "file_created"):
+        _print_narration(agent_events.AgentEvent(
+            event_type, {"entry": {"source": "X", "message": "TYPE_PROBE", "level": "info"}},
+            None, None, None, None, None, None, False))
+    _print_narration(agent_events.AgentEvent("new_log", {"entry": "broken"}, None, None,
+                                             None, None, None, None, False))
+    assert printer.file.getvalue() == ""
+
+
+def test_the_printer_is_registered_once_at_import():
+    """In a fresh interpreter, importing `vaf.cli.tui` (and the alias module) adds the printer
+    exactly once. MUTATION: remove the registration at the end of vaf/cli/tui.py - red."""
+    code = ("import vaf.cli.tui as t, vaf.cli.ui, importlib\n"
+            "from vaf.core import agent_events as e\n"
+            "print(e._listeners.count(t._print_narration))\n")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         env=dict(os.environ), timeout=60, cwd=str(ROOT))
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip().splitlines()[-1] == "1"
+
+
+def test_the_main_entry_imports_the_printer():
+    """`vaf.main.main()` imports the printer before it dispatches: every lane passes it.
+    MUTATION: drop the import - red."""
+    tree = ast.parse((ROOT / "vaf" / "main.py").read_bytes())
+    main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
+    imported = {alias.name for n in ast.walk(main) if isinstance(n, ast.Import)
+                for alias in n.names}
+    assert "vaf.cli.tui" in imported
+
+
+# ── the UI classes ─────────────────────────────────────────────────────────────────
+
+def test_the_terminal_ui_is_a_narration_with_no_printer_of_its_own():
+    """MUTATION: give `vaf.cli.tui.UI` its own `event` again - red."""
+    from vaf.cli.tui import UI
+    assert issubclass(UI, Narration)
+    for name in ("event", "error", "warning", "success", "info"):
+        assert name not in UI.__dict__, name
+    for path in sorted((ROOT / "vaf").rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        for word in ("_console_sinks", "add_console_sink", "remove_console_sink"):
+            assert word not in text, f"{path.relative_to(ROOT)} names {word}"
+
+
+def test_tui_event_delegates_to_the_one_funnel(monkeypatch):
+    from vaf.cli.tui import TUI, UI
+    seen = []
+    monkeypatch.setattr(UI, "event", staticmethod(lambda *a: seen.append(a)))
+    tui = TUI.__new__(TUI)
+    tui.event("Router", "x", "warning")
+    tui.success("ok")
+    assert seen == [("Router", "x", "warning"), ("\u2713 Success", "ok", "success")]
+
+
+@pytest.fixture
+def web_status(monkeypatch):
+    """A fresh web interface manager as THE manager; its process-wide status."""
+    import vaf.core.web_interface as web_interface
+    m = object.__new__(web_interface.WebInterfaceManager)
+    m.initialized = False
+    m.__init__()
+    calls = []
+    monkeypatch.setattr(m, "_push_session_update", lambda sid, data: calls.append(data))
+    monkeypatch.setattr(web_interface, "get_web_interface", lambda: m)
+    m.calls = calls
+    return m
+
+
+def test_the_spinner_narrates_once_and_leaves_the_status_alone(web_status, monkeypatch,
+                                                                heard):
+    """A turn set to "thinking" is still "thinking" after a spinner block: the spinner
+    publishes one `new_log` line and calls nothing on the web interface. MUTATION: re-add
+    `update_status("idle")` on the spinner's exit - red."""
+    from vaf.cli.themes import ThemeManager
+    from vaf.cli.tui import TUI
+    tui = TUI.__new__(TUI)
+    tui.theme_name = "vaf"
+    tui.theme = ThemeManager.get_theme("vaf")
+    tui.console = _console()
+    web_status.update_status("thinking", session_id=CHAT_A)
+    web_status.calls.clear()
+    with tui.spinner("[bold]Loading model...[/bold]"):
+        pass
+    assert web_status.latest_state["status"] == "thinking"
+    assert web_status.calls == []
+    assert [(e.type, e.data["entry"]["source"], e.data["entry"]["message"])
+            for e in heard] == [("new_log", "Agent", "Loading model...")]
+
+
+# ── the web log is gone ────────────────────────────────────────────────────────────
+
+def test_a_new_connection_gets_no_log_lines(web_status, monkeypatch):
+    """`state_full` carries no `logs`, and no narration line reaches a socket that just
+    connected. MUTATION: put the `logs` list back into `latest_state` and append to it in
+    the web listener - red."""
+    import asyncio
+    import json
+
+    import vaf.core.web_interface as web_interface
+    monkeypatch.setattr(agent_events, "_listeners", (web_interface._deliver_agent_event,))
+    narrate("user", "my password is hunter2...", session_id=CHAT_A)
+
+    class _Sock:
+        def __init__(self):
+            self.raw = []
+
+        async def accept(self):
+            pass
+
+        async def send_text(self, text):
+            self.raw.append(text)
+
+    sock = _Sock()
+    asyncio.run(web_status.connect(sock))
+    frames = [json.loads(t) for t in sock.raw]
+    (full,) = [f for f in frames if f["type"] == "state_full"]
+    assert "logs" not in full["data"]
+    assert "hunter2" not in "".join(sock.raw)
+    assert not hasattr(web_interface.WebInterfaceManager, "log")
+
+
+def _web_log_calls(tree):
+    """`.log(...)` on a `get_web_interface()` result or on a name assigned from one."""
+    getters = {"get_web_interface", "_gwi"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and "web_interface" in node.module:
+            getters |= {a.asname or a.name for a in node.names if a.name == "get_web_interface"}
+
+    def is_getter(call):
+        return isinstance(call, ast.Call) and (
+            (isinstance(call.func, ast.Name) and call.func.id in getters)
+            or (isinstance(call.func, ast.Attribute) and call.func.attr == "get_web_interface"))
+
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and is_getter(node.value):
+            names |= {t.id for t in node.targets if isinstance(t, ast.Name)}
+    found = []
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "log"
+                and (is_getter(node.func.value)
+                     or (isinstance(node.func.value, ast.Name) and node.func.value.id in names))):
+            found.append(node.lineno)
+    return found
+
+
+def test_nothing_in_vaf_logs_through_the_web_interface():
+    """MUTATION: add `get_web_interface().log("x")` to any file under vaf/ - red."""
+    offenders = []
+    for path in sorted((ROOT / "vaf").rglob("*.py")):
+        for line in _web_log_calls(ast.parse(path.read_bytes())):
+            offenders.append(f"{path.relative_to(ROOT)}:{line}")
+    assert offenders == []
+    probe = ast.parse("from vaf.core.web_interface import get_web_interface as g\n"
+                      "g().log('x')\nw = g()\nw.log('y')\n")
+    assert _web_log_calls(probe) == [2, 4]
+
+
+# ── the call sites ─────────────────────────────────────────────────────────────────
+
+def test_no_narration_in_the_agent_is_addressed_by_its_tracking_id():
+    """`_session_id` is the agent's tracking id, never a chat's. MUTATION: pass
+    `session_id=getattr(self, "_session_id", None)` at the Whare Wananga line again - red."""
+    tree = ast.parse((ROOT / "vaf" / "core" / "agent.py").read_bytes())
+    offenders = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        for kw in node.keywords:
+            if kw.arg != "session_id":
+                continue
+            for sub in ast.walk(kw.value):
+                if ((isinstance(sub, ast.Attribute) and sub.attr == "_session_id")
+                        or (isinstance(sub, ast.Constant) and sub.value == "_session_id")):
+                    offenders.append(node.lineno)
+    assert offenders == []
+
+
+def test_the_router_line_follows_the_web_gate(heard, monkeypatch):
+    """The turn's final tool set is one Router line, and none in a background run.
+    MUTATION: remove the `_emit_to_web_ui()` gate in `_publish_turn_tools` - red."""
+    import vaf.core.agent as agent_mod
+    agent = SimpleNamespace(_active_tools=["read_file", "web_search"], tools={})
+    monkeypatch.setattr(agent_mod, "_emit_to_web_ui", lambda: True)
+    agent_mod.Agent._publish_turn_tools(agent, core_subset=False)
+    monkeypatch.setattr(agent_mod, "_emit_to_web_ui", lambda: False)
+    agent_mod.Agent._publish_turn_tools(agent, core_subset=False)
+    assert [(e.data["entry"]["source"], e.data["entry"]["message"]) for e in _lines(heard)] == [
+        ("Router", "Final tools: read_file, web_search")]
+
+
+def test_the_busy_label_reads_the_registered_agents_chat(monkeypatch):
+    """MUTATION: compare `_session_id` again in `_session_status_label` - red."""
+    import vaf.core.web_server as web_server
+    agent = SimpleNamespace(current_session_id="c1", _session_id="uuid-tracking")
+    monkeypatch.setattr(web_server.manager, "agent_instance", agent)
+    monkeypatch.setitem(web_server.manager.latest_state, "status", "thinking")
+    assert web_server._session_status_label("c1") == "thinking"
+    assert web_server._session_status_label("c2") == "working"
+    assert web_server._session_status_label("uuid-tracking") == "working"
+
+
+def test_no_stream_debug_file_is_written_anywhere():
+    """MUTATION: put the stream_debug block back into `_process_agent_message` - red."""
+    offenders = [str(p.relative_to(ROOT)) for p in sorted((ROOT / "vaf").rglob("*.py"))
+                 if "stream_debug" in p.read_text(encoding="utf-8")]
+    assert offenders == []
+
+
+class _TurnAgent:
+    current_session_id = CHAT_A
+    history = []
+
+    def __init__(self, fail=False):
+        self.fail = fail
+
+    def chat_step(self, user_input, stream_callback=None, **kwargs):
+        if self.fail:
+            raise RuntimeError("provider down")
+        if stream_callback:
+            stream_callback("Gern geschehen.")
+        return "Gern geschehen."
+
+    def get_token_usage(self):
+        return 10, 100
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_a_terminal_turn_narrates_nothing_of_the_input(heard, monkeypatch, fail):
+    """The person's input is never a narration line: at that point of the turn no credential
+    in it is held for masking yet. MUTATION: re-add `narrate("user", f"User: {user_input[:50]}
+    ...")` at the start of `_process_agent_message` - red."""
+    import vaf.cli.cmd.run as run_mod
+    import vaf.core.speech as speech_mod
+    monkeypatch.setattr(speech_mod, "get_speech_manager",
+                        lambda: SimpleNamespace(stop=lambda: None))
+    monkeypatch.setattr(run_mod, "_check_subagent_results", lambda tui, agent: [])
+    monkeypatch.setattr(run_mod, "get_web_interface", lambda: SimpleNamespace(
+        push_update_to_user=lambda *a, **k: None))
+    monkeypatch.setattr("vaf.core.session.SessionManager", lambda *a, **k: SimpleNamespace(
+        save=lambda *a, **k: None, list_ui=lambda **k: []))
+    tui = SimpleNamespace(console=SimpleNamespace(print=lambda *a, **k: None),
+                          spinner=lambda *a, **k: nullcontext(), newline=lambda: None,
+                          error=lambda m: narrate("Error", m, "error"), primary="cyan")
+    session = SimpleNamespace(id=CHAT_A, metadata={}, messages=[],
+                              add_message=lambda *a, **k: None)
+    text = "Mein Passwort ist Qx7#tiger-Long99, bitte merken"
+    run_mod._process_agent_message(_TurnAgent(fail=fail), text, tui, session)
+    narrated = [e.data["entry"]["message"] for e in _lines(heard)]
+    assert not [m for m in narrated if "Qx7#tiger" in m or "Mein Passwort" in m], narrated
+    assert [e.type for e in heard if e.type == "status_update"], "the turn was not driven"
+
+
+def test_a_runtime_lesson_is_narrated_with_its_old_source(heard, monkeypatch):
+    """Whare Wananga's runtime re-learn publishes its line as narration: source, level and
+    text as the web log line had them, with no chat of its own. MUTATION: delete the
+    `narrate` call in `_relearn` - red."""
+    import vaf.whare_wananga.runtime as runtime
+    saved = []
+    rec = {"status": "confirmed", "tuatea": {"pitfalls": []}}
+    monkeypatch.setattr(runtime, "store", SimpleNamespace(
+        load=lambda tool: rec, save=saved.append,
+        is_duplicate_pitfall=lambda new, existing: False))
+    tool = SimpleNamespace(query_llm=lambda *a, **k: '{"pitfalls": ["Quote the path."]}')
+    runtime._relearn(SimpleNamespace(tools={"read_file": tool}), "read_file", {"p": 1},
+                     "No such file")
+    assert saved, "the lesson was not stored"
+    assert [(e.session_id, e.data["entry"]["source"], e.data["entry"]["level"],
+             e.data["entry"]["message"]) for e in _lines(heard)] == [
+        (None, "Whare Wananga", "info",
+         "Learned from a runtime error: read_file gained 1 new pitfall(s).")]

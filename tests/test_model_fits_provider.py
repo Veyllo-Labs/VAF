@@ -38,8 +38,8 @@ def _fresh_notes(monkeypatch):
     what would have been printed instead of printing it."""
     monkeypatch.setattr(pr, "_foreign_noted", set())
     events = []
-    import vaf.cli.ui as ui_mod
-    monkeypatch.setattr(ui_mod.UI, "event",
+    from vaf.core.narration import Narration
+    monkeypatch.setattr(Narration, "event",
                         staticmethod(lambda *a, **kw: events.append((a, kw))))
     return events
 

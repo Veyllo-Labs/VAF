@@ -1012,7 +1012,7 @@ $player.Close()
                         return audio_data
                         
                 except Exception as e:
-                    from vaf.cli.ui import UI
+                    from vaf.core.narration import Narration as UI
                     UI.event("Debug", f"Piper synthesis failed: {e}", style="dim")
                 finally:
                     piper_slot.__exit__(None, None, None)
@@ -1114,7 +1114,7 @@ $player.Close()
                             except: pass
                             return
                         except Exception as e:
-                            from vaf.cli.ui import UI
+                            from vaf.core.narration import Narration as UI
                             UI.event("Debug", f"Docker TTS play failed: {e}", style="dim")
                     # Fall through to system/piper
                 
@@ -1177,7 +1177,7 @@ $player.Close()
                             # else: Piper failed, silently fall through to system voice
                         except Exception as e:
                             # Piper error, silently fall through to system voice
-                            from vaf.cli.ui import UI
+                            from vaf.core.narration import Narration as UI
                             UI.event("Debug", f"Piper TTS failed: {e}", style="dim")
                             pass
 
@@ -1215,7 +1215,7 @@ $player.Close()
                 else:
                     # NO LOCAL TTS! pyttsx3 causes 1-4GB RAM explosion via Windows SAPI/comtypes
                     # User must use Docker TTS (speech_tts_engine=docker or chatterbox)
-                    from vaf.cli.ui import UI
+                    from vaf.core.narration import Narration as UI
                     UI.warning(tts_unavailable_message())
                     return
 

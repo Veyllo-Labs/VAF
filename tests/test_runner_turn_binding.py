@@ -1271,3 +1271,25 @@ def test_a_command_writes_no_chat_and_owns_none(world, monkeypatch, command, exi
     allowed, _ = session_access_allowed(SessionManager(), "system", user_scope_id=BOB_SCOPE,
                                         is_admin=False)
     assert allowed is False, "the command made its sender the owner of the system chat"
+
+
+def test_a_failed_turn_narrates_its_failure_for_its_own_chat(world, monkeypatch):
+    """The runner's lines are narration (`new_log` on the event port), each for the task's
+    chat: the start of the turn, the memory hits and, when `chat_step` raises, the failure.
+    MUTATION: delete the runner's "Chat_step failed" line, or address it to no chat - red."""
+    from vaf.core import agent_events
+    agent = world.make()
+    heard = []
+    monkeypatch.setattr(agent_events, "_listeners", agent_events._listeners + (heard.append,))
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("BOB7QBOOM provider down")
+
+    monkeypatch.setattr(agent, "chat_step", _boom)
+    _run_loop(monkeypatch, agent, [_task(BOB_SESSION, BOB, "Und morgen?")], None, _Provider())
+    lines = [(e.session_id, e.data["entry"]["source"], e.data["entry"]["level"],
+              e.data["entry"]["message"]) for e in heard if e.type == "new_log"]
+    assert (BOB_SESSION, "System", "error",
+            f"Chat_step failed for session {BOB_SESSION}: BOB7QBOOM provider down") in lines
+    assert (BOB_SESSION, "System", "info",
+            f"Starting chat_step for session {BOB_SESSION}...") in lines

@@ -74,16 +74,14 @@ def test_the_one_implementation_binds_the_local_admin():
 @pytest.fixture
 def fake_cli_agent(monkeypatch, tmp_path):
     """`prompt_once` on a real Agent whose provider streams a think block and an answer."""
-    import vaf.cli.ui as ui_mod
     from vaf.core.agent import Agent
     from vaf.core.platform import Platform
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
     monkeypatch.setenv("VAF_NONINTERACTIVE", "1")
-    # The machine formats silence the UI by assigning to the class: restored after the test.
-    for name in ("event", "error", "warning", "success", "info"):
-        monkeypatch.setattr(ui_mod.UI, name, getattr(ui_mod.UI, name))
+    # The machine formats take the narration printer off the event port; the conftest puts an
+    # import-time listener back after the test.
     monkeypatch.setattr(run_mod, "_cleanup_before_exit", lambda: None)
     a = Agent(register_signals=False, run_kind="chat",
               config_overrides={"provider": "deepseek", "api_key_deepseek": "sk-test"})

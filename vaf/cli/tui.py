@@ -40,6 +40,7 @@ from datetime import datetime
 
 from vaf.cli.themes import ThemeManager
 from vaf.core.terminal_text import TerminalConsole, escape_markup
+from vaf.core.narration import Narration
 from vaf import terminal_text
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -707,37 +708,11 @@ O))         O))       O))))))))
     # STATUS & EVENTS
     # ═══════════════════════════════════════════════════════════════════════════
     
-    def event(self, type_name: str, message: str, style: str = "info", end: str = "\n"):
-        """Print an event/status message. `message` is text, never markup: brackets in it
-        show as written."""
-        color_map = {
-            "info": self.primary,
-            "success": self.theme["success"],
-            "warning": self.theme["warning"],
-            "error": self.theme["error"],
-            "dim": self.muted,
-        }
-        color = color_map.get(style, self.primary)
-        
-        # Bar indicator
-        bar = f"[{color}]│[/{color}]"
-        type_str = f"[{self.muted}]{type_name:<10}[/{self.muted}]"
-        # The message is text: a page title or an exception body in it is shown as written.
-        msg_str = f"[{color}]{escape_markup(message)}[/{color}]"
-            
-        self.console.print(f"{bar} {type_str} {msg_str}", end=end)
-        
-        # Broadcast to Web UI (Centralized)
-        # Filter out "Tool" events to avoid duplication with Tool Cards
-        if type_name != "Tool":
-            try:
-                from vaf.core.web_interface import get_web_interface
-                from vaf.core.subagent_ipc import get_current_session_id
-                # Map TUI style to log level
-                level = style if style in ["info", "warning", "error", "success"] else "info"
-                get_web_interface().log(message, level=level, source=type_name, session_id=get_current_session_id())
-            except Exception:
-                pass
+    def event(self, type_name: str, message: str, style: str = "info"):
+        """One narration line (``UI.event``): published on the event port, printed by the
+        terminal printer (``_print_narration``) and shown by every other listener. `message`
+        is text, never markup."""
+        UI.event(type_name, message, style)
     
     def success(self, message: str):
         """Print success message."""
@@ -773,14 +748,15 @@ O))         O))       O))))))))
     # ═══════════════════════════════════════════════════════════════════════════
     
     def spinner(self, message: str = "Loading..."):
-        """Create a spinner context manager that also updates WebUI status."""
-        
-        # Inner context manager class to handle both Console status and WebUI events
+        """A console spinner that also narrates `message` once (source ``Agent``), so the
+        chat's step list shows it. It never sets the chat's status: the turn host publishes
+        ``status_update`` for the turn, and a reset here would end that state early."""
+
         class SpinnerContext:
             def __init__(self, tui, msg):
                 self.tui = tui
                 self.msg = msg
-                # Clean message for WebUI (remove rich markup)
+                # The narration line is text: the spinner's own markup is removed from it.
                 import re
                 self.clean_msg = re.sub(r'\[.*?\]', '', msg)
                 self.console_ctx = tui.console.status(
@@ -789,47 +765,13 @@ O))         O))       O))))))))
                 )
 
             def __enter__(self):
-                # 1. Start Console Spinner
                 self.console_ctx.__enter__()
-                
-                # 2. Emit "Thinking" status to WebUI
-                try:
-                    from vaf.core.web_interface import get_web_interface
-                    from vaf.core.subagent_ipc import get_current_session_id
-                    
-                    # We send a "log" so it appears in the step list
-                    # AND update status for the ghost loader
-                    get_web_interface().log(
-                        self.clean_msg, 
-                        level="info", 
-                        source="Agent", 
-                        session_id=get_current_session_id()
-                    )
-                    get_web_interface().update_status(
-                        self.clean_msg, 
-                        session_id=get_current_session_id()
-                    )
-                except:
-                    pass
+                from vaf.core.narration import narrate
+                narrate("Agent", self.clean_msg)
                 return self
 
             def __exit__(self, exc_type, exc_val, exc_tb):
-                # 1. Stop Console Spinner
                 self.console_ctx.__exit__(exc_type, exc_val, exc_tb)
-                
-                # 2. Reset WebUI status (optional, usually next log clears it)
-                # But good practice to clean up if we are done
-                try:
-                    from vaf.core.web_interface import get_web_interface
-                    from vaf.core.subagent_ipc import get_current_session_id
-                    # Only clear if we didn't error
-                    if not exc_type:
-                        get_web_interface().update_status(
-                            "idle", 
-                            session_id=get_current_session_id()
-                        )
-                except:
-                    pass
 
         return SpinnerContext(self, message)
     
@@ -1097,10 +1039,12 @@ class _NoopLive:
 # STATIC UI CLASS (Backward Compatibility)
 # ═══════════════════════════════════════════════════════════════════════════════
 
-class UI:
+class UI(Narration):
     """
     Static UI class for backward compatibility.
-    Wraps TUI methods in static interface used by existing code.
+    Wraps TUI methods in static interface used by existing code. The narration calls
+    (``event``, ``error``, ``warning``, ``success``, ``info``) are ``Narration``'s: they
+    publish on the event port, and this module's ``_print_narration`` prints them.
     """
     from rich.theme import Theme as RichTheme
     
@@ -1140,31 +1084,10 @@ class UI:
         sys.stdout.write("\033[2J\033[H")
         sys.stdout.flush()
 
-    # ── console sinks (the narration channel, made subscribable) ────────────────────
-    # A full-screen app (the Textual lane behind `vaf run`) needs the Router/Context/
-    # Memory narration that today only exists as console prints from UI.event's ~150
-    # engine call sites. Sinks make that ONE funnel subscribable instead of the
-    # monkeypatch the gateway documents on itself as "a hacky global patch". With no
-    # sink registered and app mode off - the state of every other lane, always - this
-    # path is behaviorally identical to before: an empty-list check and two falsy
-    # branches. Sinks receive (type_name, message, style); a raising sink is swallowed,
-    # the same polarity as the event-sink contract (a broken observer must not fail a
-    # run). App mode suppresses only the CONSOLE print (the app owns the terminal);
-    # the Web UI bridge below still runs, so web parity is untouched.
-    _console_sinks: list = []
+    # A full-screen app owns the terminal while this is on: the narration printer
+    # (`_print_narration`) prints nothing, and the app shows the lines itself as a listener of
+    # the event port.
     _app_mode: bool = False
-
-    @staticmethod
-    def add_console_sink(fn) -> None:
-        if callable(fn) and fn not in UI._console_sinks:
-            UI._console_sinks.append(fn)
-
-    @staticmethod
-    def remove_console_sink(fn) -> None:
-        try:
-            UI._console_sinks.remove(fn)
-        except ValueError:
-            pass
 
     @staticmethod
     def set_app_mode(active: bool) -> None:
@@ -1198,69 +1121,6 @@ class UI:
             return _NoopLive()
         from rich.live import Live
         return Live(renderable, **kwargs) if renderable is not None else Live(**kwargs)
-
-    @staticmethod
-    def event(type_name: str, title: str, style: str = "info", end: str = "\n"):
-        """Print event in OpenCode style. `title` is text, never markup: brackets in it show
-        as written (VAF's own file link, whose label is the path it opens, stays a link)."""
-        import os as _os
-
-        # In workflow/subagent context the Rich Console lock can block (background threads
-        # hold it); skip the console entirely and just push to Web UI via non-blocking path.
-        # This branch stays FIRST and sink-free: those are separate processes with no app.
-        if _os.environ.get("VAF_IN_WORKFLOW_TERMINAL") == "1" or \
-                _os.environ.get("VAF_IN_SUBAGENT_TERMINAL") == "1":
-            try:
-                from vaf.core.web_interface import get_web_interface
-                from vaf.core.subagent_ipc import get_current_session_id
-                clean_cat = type_name.replace("|", "").strip()
-                get_web_interface().log(title, level="info", source=clean_cat, session_id=get_current_session_id())
-            except Exception:
-                pass
-            return
-
-        for _sink in UI._console_sinks:
-            try:
-                _sink(type_name, title, style)
-            except Exception:
-                pass
-
-        # CRITICAL: Suppress Main Agent events if Coder TUI is active!
-        # This prevents debug messages from breaking the active TUI layout
-        try:
-            import sys
-            if 'vaf.tools.coder' in sys.modules:
-                from vaf.tools.coder import CodingAgentTool
-                if hasattr(CodingAgentTool, '_active_instance') and CodingAgentTool._active_instance is not None:
-                    return
-        except Exception:
-            pass
-
-        if not (UI._app_mode and UI._console_sinks):
-            color_map = {
-                "info": "cyan",
-                "warning": "yellow",
-                "error": "red",
-                "success": "green",
-                "highlight": "magenta",
-                "dim": "dim"
-            }
-            color = color_map.get(style, "white")
-            bar = f"[{color}]|[/{color}]"
-            type_str = f"[dim] {type_name:<7}[/dim]"
-            # The title is text: a page title, a search answer or an exception body in it is
-            # shown as written; the sinks and the web log above and below get it raw.
-            title_str = f"[{color}]{escape_markup(title)}[/{color}]"
-            UI.console.print(f"{bar}{type_str} {title_str}", end=end)
-
-        # BRIDGE TO WEB UI
-        try:
-            from vaf.core.web_interface import get_web_interface
-            from vaf.core.subagent_ipc import get_current_session_id
-            clean_cat = type_name.replace("|", "").strip()
-            get_web_interface().log(title, level="info", source=clean_cat, session_id=get_current_session_id())
-        except Exception:
-            pass
 
     @staticmethod
     def notification(message: str, style: str = "info"):
@@ -1366,22 +1226,6 @@ class UI:
             UI.console.print(text, style=style, justify="center")
         UI.console.print()
 
-    @staticmethod
-    def error(text: str):
-        UI.event("Error", text, style="error")
-
-    @staticmethod
-    def success(text: str):
-        UI.event("Success", text, style="success")
-
-    @staticmethod
-    def warning(text: str):
-        UI.event("Warning", text, style="warning")
-
-    @staticmethod
-    def info(text: str):
-        UI.event("Info", text, style="info")
-
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # SINGLETON INSTANCE
@@ -1396,3 +1240,52 @@ def get_tui(theme: str = None) -> TUI:
         _tui_instance = TUI(theme)
     return _tui_instance
 
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# THE NARRATION PRINTER
+# ═══════════════════════════════════════════════════════════════════════════════
+
+# A narration line's level as its terminal colour; "normal" (any style the caller named that is
+# not a level) is white, as an unknown style always printed.
+_NARRATION_COLORS = {"info": "cyan", "warning": "yellow", "error": "red", "success": "green",
+                     "highlight": "magenta", "dim": "dim", "normal": "white"}
+
+
+def _print_narration(event) -> None:
+    """The terminal's listener of the event port: one ``new_log`` line (``vaf.core.narration``)
+    as ``| Source  message`` on ``UI.console``, which the server's and the tray's stdout tee also
+    writes to the service log. Silent where the terminal is not free: in a workflow or sub-agent
+    terminal (read per line: the Rich console lock can be held there by a background thread,
+    and the web interface shows those lines), while a full-screen app owns the screen
+    (``UI.set_app_mode``; the app is a listener of its own), and while VAF's coder draws its
+    live panel. Every other event type is not this listener's."""
+    if getattr(event, "type", None) != "new_log":
+        return
+    entry = (getattr(event, "data", None) or {}).get("entry")
+    if not isinstance(entry, dict):
+        return
+    if (os.environ.get("VAF_IN_WORKFLOW_TERMINAL") == "1"
+            or os.environ.get("VAF_IN_SUBAGENT_TERMINAL") == "1"):
+        return
+    if UI._app_mode:
+        return
+    try:
+        if "vaf.tools.coder" in sys.modules:
+            from vaf.tools.coder import CodingAgentTool
+            if getattr(CodingAgentTool, "_active_instance", None) is not None:
+                return
+    except Exception:
+        pass
+    color = _NARRATION_COLORS.get(entry.get("level"), "white")
+    source = str(entry.get("source") or "")
+    # The message is text: a page title, a search answer or an exception body in it is shown as
+    # written (VAF's own file link, whose label is the path it opens, stays a link).
+    message = escape_markup(entry.get("message"))
+    UI.console.print(f"[{color}]|[/{color}][dim] {source:<7}[/dim] [{color}]{message}[/{color}]")
+
+
+# Once per process, at import: every VAF lane passes `vaf.main.main()`, which imports this
+# module, and an agent's tools import it through the sub-agent panels.
+from vaf import add_event_listener as _add_event_listener  # noqa: E402
+
+_add_event_listener(_print_narration)

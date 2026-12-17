@@ -1169,6 +1169,11 @@ def main():
     # sub-agent children, the frozen bundle).
     from vaf.core.terminal_text import install_terminal_logging
     install_terminal_logging()
+    # VAF's narration (the router, the context, the runner's steps) reaches this terminal, and
+    # in the server and the tray the service log their stdout is teed into, only through the
+    # printer `vaf.cli.tui` registers on the event port when it is imported. Imported here, at
+    # the one entry every lane passes, so no lane depends on which command happens to import it.
+    import vaf.cli.tui  # noqa: F401
     # Check if we are running in a Py2App bundle (Frozen)
     if getattr(sys, "frozen", False):
         tray_command()

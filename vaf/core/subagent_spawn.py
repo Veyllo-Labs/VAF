@@ -214,7 +214,7 @@ def spawn_subagent(
     be opened - the IPC task is already cancelled then, and the caller decides
     what a failed spawn means (most tools fall through to in-process execution).
     """
-    from vaf.cli.ui import UI
+    from vaf.core.narration import Narration as UI
     from vaf.core.config import subagent_provider_override
     from vaf.core.platform import Platform
     from vaf.core.subagent_ipc import get_current_session_id, get_ipc

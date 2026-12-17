@@ -71,7 +71,6 @@ from typing import Callable, Dict, Any, Optional, List
 from pathlib import Path
 
 from vaf.tools.base import BaseTool
-from vaf.cli.ui import UI
 
 # Seconds a stopped server gets between SIGTERM and SIGKILL.
 _STOP_GRACE = 2.0

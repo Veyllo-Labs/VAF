@@ -272,7 +272,7 @@ def test_unknown_family_refuses(config, monkeypatch, tmp_path):
     monkeypatch.setattr(vs, "is_installed", lambda: True)
     monkeypatch.setattr(vs, "is_current", lambda: True)
     monkeypatch.setattr(vs, "local_snapshot", lambda repo: str(tmp_path))
-    monkeypatch.setattr("vaf.cli.ui.UI.error", staticmethod(lambda text, *a, **kw: errors.append(text)))
+    monkeypatch.setattr("vaf.core.narration.Narration.error", staticmethod(lambda text, *a, **kw: errors.append(text)))
 
     def no_launch(*a, **kw):
         raise AssertionError("launched without a tool-call parser")

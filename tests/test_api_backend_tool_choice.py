@@ -167,10 +167,10 @@ _PRO_ENV = ("VAF_IN_WORKFLOW_TERMINAL", "VAF_IN_AUTOMATION", "VAF_COMPACTION_IN_
 def _quiet_notes(monkeypatch):
     """A process that has reported nothing yet; what it would print is recorded."""
     import vaf.core.provider_registry as pr
-    import vaf.cli.ui as ui_mod
+    from vaf.core.narration import Narration
     monkeypatch.setattr(pr, "_foreign_noted", set())
     events = []
-    monkeypatch.setattr(ui_mod.UI, "event", staticmethod(lambda *a, **kw: events.append(a)))
+    monkeypatch.setattr(Narration, "event", staticmethod(lambda *a, **kw: events.append(a)))
     return events
 
 

@@ -39,7 +39,6 @@ from vaf.core.progress import StatePublisher, resolve_ui_session_id, set_run_pro
 from vaf.core.terminal_text import TerminalConsole, escape_markup, file_link
 from vaf.cli.tui import AnimatedHeader
 
-from vaf.cli.ui import UI
 from vaf.tools.base import BaseTool
 from vaf.tools.filesystem import (
     REMOTE_PATH_REFUSAL, WriteFileTool, EditFileTool, ReadFileTool, ListFilesTool, MoveFileTool,
@@ -1040,10 +1039,10 @@ class CoderTUI:
 
         Two destinations, one decision: with the screen free this prints the
         plain `[Coder] ...` line a workflow terminal expects; with a full-screen
-        app owning the terminal it goes through `UI.event`, which the app is
-        already subscribed to (its console sink fans out BEFORE the coder-active
-        suppression), so the line lands in the transcript instead of on top of
-        the app's own rendering.
+        app owning the terminal it goes through `UI.event`, narration on the event
+        port, which the app listens to (only the terminal printer is silent while
+        the coder runs, the app's listener is not), so the line lands in the
+        transcript instead of on top of the app's own rendering.
         """
         text = str(text).strip()
         if not text:
@@ -4373,7 +4372,6 @@ Thumbs.db
         # ═══════════════════════════════════════════════════════════════════
         from vaf.core.config import Config, subagent_model_for, subagent_provider_override
         from vaf.core.platform import Platform
-        from vaf.cli.ui import UI
         
         # If already in sub-agent terminal, run normally
         if os.environ.get("VAF_IN_SUBAGENT_TERMINAL", "").strip() in ("1", "true", "yes"):

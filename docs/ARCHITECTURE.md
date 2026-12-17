@@ -93,8 +93,9 @@ the same framework.
 Lives in [vaf/harness/](../vaf/harness/__init__.py) (the web server, the web interface,
 the live chat record, the Next.js process, the desktop window and the display check) +
 `web/` (web UI), `vaf/cli/` (TUI), [vaf/tray.py](../vaf/tray.py) and
-[vaf/main.py](../vaf/main.py) (tray and entry point), `vaf/api/` (routes), and the
-integration modules.
+[vaf/main.py](../vaf/main.py) (tray and entry point), `vaf/api/` (routes and the
+messenger bridges, whose send halves live in the engine: `vaf/core/telegram_send.py`,
+`vaf/core/whatsapp_send.py`, `vaf/core/discord_send.py`), and the integration modules.
 
 ---
 
@@ -262,7 +263,7 @@ runner's control agent reaches the web interface by a hook the web server passes
 (`run_headless_agent(on_ready=...)`) and the Composer's model loader by a registration
 (`composer_lane.set_local_model_loader`), pinned at zero by
 `tests/test_engine_upward_calls_ratchet.py`. The engine imports nothing from `vaf.harness`,
-`vaf.tray` or `vaf.main` either: the same test reads every module under `vaf/` outside the
+`vaf.api`, `vaf.tray` or `vaf.main` either: the same test reads every module under `vaf/` outside the
 product (`vaf/harness`, `vaf/api`, `vaf/cli`, `vaf/tray.py`, `vaf/main.py`), the layers the
 engine imports such as `vaf/network` included, and holds that count at zero.
 

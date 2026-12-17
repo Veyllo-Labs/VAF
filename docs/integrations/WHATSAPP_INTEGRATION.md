@@ -187,7 +187,7 @@ stores the CALL, never an outbound message row, because a message row is a messa
 nobody has agreed to send, and the approval runs the tool again with the approving person's
 identity so the file jail and the bridge path stay the tool's own. What the send answered decides
 what becomes of the draft, read from the tool's own declaration (`SendWhatsAppTool.delivery_markers`,
-the bridge's words in `whatsapp_bridge.SENT_TEXTS` / `SEND_UNCONFIRMED`): sent uses it up; a
+the send entry's words in `whatsapp_send.SENT_TEXTS` / `SEND_UNCONFIRMED`): sent uses it up; a
 refusal leaves it waiting with the reason, sendable again; no delivery confirmation in time - or an
 approval that was stopped or ran past its budget, since it runs bounded - makes it **ambiguous**:
 the message may have left, so it is never sent again with one click, only dropped after a look at
@@ -268,7 +268,7 @@ account (the Discord bridge's `send_to_user`, reminders saved by older versions)
 admin's: it goes out only through the admin's own process, to the chat saved or registered
 under the admin's account or to the web UI, even where an ordinary account was registered under
 the name "admin", and a send without an account that names anybody else is refused
-(`config.messenger_lane_identity`; `send_whatsapp_with_confirmation` answers "a request
+(`config.messenger_lane_identity`; `whatsapp_send.send_with_confirmation` answers "a request
 without an account acts only for the local admin").
 
 #### Who starts and stops what
@@ -592,7 +592,7 @@ The mapping only tells the bridge which number that @lid represents; who is answ
 
 **Symptom:** The agent crashes mid-response; the error handler sends an error text, but it is TTS-synthesized in the contact's language and sent as a voice note.
 
-**Root cause:** The crash happened *before* the normal reply consumed `_voice_reply_pending` (the per-chat language flag set when a voice message is received). So the error-handler's text also gets TTS'd.
+**Root cause:** The crash happened *before* the normal reply consumed the pending voice reply (the per-chat language flag set when a voice message is received, held in `vaf.core.channel_reply`). So the error-handler's text also gets TTS'd.
 
 **Fix:** The error handler in `headless_runner.py` (`_send_turn_error_reply`) drops the pending voice reply for the affected chat (`_drop_pending_voice_reply`, Telegram's flag too) before it sends, so an error message always goes out as plain text. A contact never receives the error text at all. A failed Front Office turn is answered with a fixed sentence in the contact's language, as text. That holds whether the turn raised, handed the provider's failure back as its text (`[Error] ...`, `[API Error from ...]`, which the bridge used to read aloud after a voice note too) or was stopped by loop protection. Only the owner's own chat gets the error itself, and the agent does not read it back on the contact's next message. See [FRONT_OFFICE.md](../agents/FRONT_OFFICE.md#when-front-office-activates).
 
@@ -621,7 +621,7 @@ When a user sends a voice message:
 1. **Node (Baileys)**: Detects `audioMessage`, downloads content from `msg.message.audioMessage` via `downloadContentFromMessage` (PTT → .ogg, else .opus), writes to a temp file (e.g. `os.tmpdir()/vaf_wa_voice_*.ogg`), logs the download (`voice downloaded: <path> (<bytes> bytes)`), and emits a JSON line: `{ "type": "message", "body": "<voice>", "voice_path": "/path/to/file.ogg", "from": "<jid>", ... }`.
 2. **Python**: `_read_user_process()` receives the line; when `voice_path` is set and `body === "<voice>"`, it calls `_transcribe_voice_file(voice_path)`.
 3. **Transcription**: The file goes through the shared speech client (`vaf/core/speech_client.py`): the provider set in Settings first, the Whisper container only on the Full profile (`/asr`, or `/transcribe` on 404), with the MIME type from its extension (audio/ogg or audio/opus). It returns the text and the detected language.
-4. **Enqueue**: The transcribed text (or `<media:audio>` on failure) is enqueued as the user message. The detected language is stored in `_voice_reply_pending` so the agent reply can be sent as voice (TTS) in the same language.
+4. **Enqueue**: The transcribed text (or `<media:audio>` on failure) is enqueued as the user message. The detected language is stored in the pending voice reply table (`channel_reply.expect_voice_reply`, key `"<username>|<jid>"`) so the agent reply can be sent as voice (TTS) in the same language.
 
 ### Transcription Flow (Python)
 
@@ -641,7 +641,7 @@ def _transcribe_voice_file(voice_path: str) -> tuple[Optional[str], Optional[str
 
 ### Outgoing Voice (Auto-Reply)
 
-When the agent sends a reply and the user had previously sent a voice message, the bridge checks `_voice_reply_pending` for that chat. If a language is present:
+When the agent sends a reply and the user had previously sent a voice message, the bridge takes the pending voice reply for that chat (`channel_reply.take_voice_reply`). If a language is present:
 
 1. **TTS**: `_synthesize_voice_for_reply(text, lang)` calls `speech_client.synthesize(text, lang, want_format="ogg")`: the text-to-speech provider set in Settings first, the TTS container (`/synthesize`) only on the Full profile. The OGG (or WAV) bytes go to a temp file; the file size is logged on success, the reason on failure.
 2. **Queue**: The reply is put on `_outgoing_queue` as `(username, chat_jid, text, voice_path, None, None)` (no req_id for this path).
@@ -653,7 +653,7 @@ When the agent sends a reply and the user had previously sent a voice message, t
 When the agent calls `send_whatsapp(message="...", voice_lang="de")` (in `vaf/tools/send_whatsapp.py`):
 
 1. **TTS**: The tool calls its own `_synthesize_voice(text, lang)`, which goes through the same `speech_client.synthesize` lane.
-2. **Confirmation**: The tool calls `send_whatsapp_with_confirmation(..., voice_path=path, timeout=45)` so that the bridge can wait for Node’s `send_result` (req_id) and return a clear success or error message to the agent.
+2. **Confirmation**: The tool calls `whatsapp_send.send_with_confirmation(..., voice_path=path, timeout=45)` so that the bridge can wait for Node’s `send_result` (req_id) and return a clear success or error message to the agent.
 
 ### Language Detection
 
@@ -671,7 +671,7 @@ The speech-to-text lane (the provider, or Whisper on the Full profile) returns t
 
 1. **Node** emits a JSON line: `{ "type": "message", "from": "<jid>", "body": "...", "voice_path": "<path or omit>", "fromE164": "+49...", "selfChat": false, ... }`.
 2. **Python** (`_dispatch_bridge_event`): Drops `selfChat` messages first (the linked account is the agent), then anything that is not a person (`status@broadcast`, `@newsletter`, `@broadcast`, groups; the Node already filters these, Python once more) before the ingress decision, so such posts never become `REJECT` lines. Then resolves the sender against the registered main-user number (`explicit_pair`) and their own record in the contact book (`contact_allowed` / `contact_denied`), and asks `channel_ingress_policy.evaluate_ingress`, which admits everybody else exactly while Inbound is on (`front_office_open`). An unresolved `@lid` is refused before the policy is asked: no number, so nothing can match and nothing is enrolled. A rejected sender gets one `REJECT` line in `whatsapp_inbound_<date>.log` (written with debug logging off too, one per sender and throttle window) and no security event; the message is stored for the owner like an accepted one (same chat key, name and message id), and nothing runs on it.
-3. **Voice**: If `voice_path` is set and `body === "<voice>"`, Python transcribes the file and replaces `body` with the transcript (or `<media:audio>` on failure); stores language in `_voice_reply_pending` for TTS reply.
+3. **Voice**: If `voice_path` is set and `body === "<voice>"`, Python transcribes the file and replaces `body` with the transcript (or `<media:audio>` on failure); stores language in the pending voice reply table (`vaf.core.channel_reply`) for TTS reply.
 
 #### LID (Linked ID)
 
@@ -692,7 +692,7 @@ Outgoing items are tuples: `(username, chat_jid, text, voice_path, req_id, docum
 
 Node responds with `{ "type": "send_result", "req_id": "...", "success": true|false, "error": "..." }`. Python delivers this to the waiting caller (e.g. the `send_whatsapp` tool) via a per-request queue.
 
-A process without the bridge (the CLI, a sub-agent) reads `whatsapp_bridge_ipc/bridge_state.json` and, while it says running, writes its send as a request file into `whatsapp_bridge_ipc/requests/` and waits for the result file. The sender loop claims each request file with an exclusive create of `<name>.json.claim` beside it before it reads it (not a rename, which is no mutex on Windows), and unlinks the request before it drops the marker, so one request is sent once however many loops run; a loop whose run has ended claims nothing, and one whose run ended just as it claimed drops the marker and leaves the request for the next run. A request that cannot be read after the claim (on Windows another process may hold it) stays for the next pass. Named boundaries: a consumer that dies between the claim and the unlink leaves the marker and the request is never sent, and its sender's wait answers "No delivery confirmation", which is true, since nobody knows whether it left; a request whose unlink Windows refused after it was read keeps its marker, so it is never sent twice; `.claimed` files left by an older version are not read.
+Every sender goes through one entry, `vaf.core.whatsapp_send.send_with_confirmation`, which lives in the engine, not in the bridge. In the bridge's process the bridge's own sender (registered when `vaf.api.whatsapp_bridge` is imported) asks the reply rule and queues the message for the account's live Node. A process without the bridge (`vaf workflow`, `vaf automation start`, the terminal app) reads `whatsapp_bridge_ipc/bridge_state.json` and, while it says running, writes its send as a request file into `whatsapp_bridge_ipc/requests/` and waits for the result file. The request carries `allow_contact_send`, and the sender loop asks the reply rule (`_is_reply_allowed`) for every request file whose value is not exactly `true`, where the Node's LID map and the running accounts are known; a refusal is answered with the same sentence the in-process lane gives, and nothing reaches the Node. A request file without the key, written by an older version that asked the rule itself, is not checked again. The sender loop claims each request file with an exclusive create of `<name>.json.claim` beside it before it reads it (not a rename, which is no mutex on Windows), and unlinks the request before it drops the marker, so one request is sent once however many loops run; a loop whose run has ended claims nothing, and one whose run ended just as it claimed drops the marker and leaves the request for the next run. A request that cannot be read after the claim (on Windows another process may hold it) stays for the next pass. Named boundaries: a consumer that dies between the claim and the unlink leaves the marker and the request is never sent, and its sender's wait answers "No delivery confirmation", which is true, since nobody knows whether it left; a request whose unlink Windows refused after it was read keeps its marker, so it is never sent twice; `.claimed` files left by an older version are not read.
 
 ### Outbound Item and Node Command Reference
 

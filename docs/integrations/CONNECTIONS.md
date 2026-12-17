@@ -758,7 +758,12 @@ What a new channel still needs, because it differs per channel:
    `get_messaging_connections()` and its paired-endpoint count in the security perimeter
    (`security_routes.collect_channels_status`, which reads each channel's own config
    shape), then `bridge=True` in its row.
-2. A dispatch branch in `send_to_main_messenger` - this is all `send_to_user` needs.
+2. A dispatch branch in `send_to_main_messenger` - this is all `send_to_user` needs. The
+   channel's send half lives in the engine (`vaf/core/<platform>_send.py`, its reply hook in
+   `vaf/core/<platform>_reply.py`), never only in the bridge module: the engine imports
+   nothing from `vaf/api` (`tests/test_engine_upward_calls_ratchet.py`). Each sender needs a
+   lane that works outside the bridge's process (a Bot API call, the WhatsApp file lane),
+   which is what makes sends from a workflow, an automation and the terminal app work.
 3. Its tools (`send_<platform>` is named in the row; read/find/inbox as the channel
    supports them) and their rows in [TOOLS_CATALOG.md](../agents/TOOLS_CATALOG.md).
 4. Its ingress: the bridge hands `evaluate_ingress` the two things only it knows,

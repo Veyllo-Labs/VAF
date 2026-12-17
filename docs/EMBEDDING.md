@@ -3646,7 +3646,11 @@ re-measured when one does). What it is built from is reachable to you as engine 
 sized one-time codes of `vaf.core.channel_pairing`, a revocation listener as above, the
 plain-text answer on a chat's own channel (`vaf.core.channel_reply.reply_to_chat`), and
 `TaskQueue.drop_queued_tasks_for_session(session_id, where=...)` to drop only some of a chat's
-queued turns.
+queued turns. VAF's messenger senders are engine modules too, and none of them needs VAF's
+web server or is facade: `vaf.core.telegram_send.send_telegram_message` (the Bot API, from any
+process), `vaf.core.whatsapp_send.send_with_confirmation` (VAF's WhatsApp bridge, in its
+process or through the file lane from any other process of the same OS user),
+`vaf.core.discord_send.send_discord_dm` and `vaf.core.channel_reply.reply_to_chat`.
 
 ---
 

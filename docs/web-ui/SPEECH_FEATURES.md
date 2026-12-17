@@ -758,7 +758,7 @@ User Voice Message (OGA/Opus)
          │
          ▼
 ┌─────────────────────┐
-│ _send_voice_reply() │
+│ send_voice()        │
 │ - TTS with language │
 │ - OGG output        │
 │ - Send as voice msg │
@@ -789,15 +789,20 @@ answered with the vocabulary line `speech_busy_text` in the sender's language ("
 recognition is busy, send it again in a few minutes, or type"), not with "could not
 understand" (`_voice_note_text`).
 
-**Voice Reply (`_send_voice_reply`):**
+**Voice Reply (`vaf.core.telegram_send.send_voice`):**
+
+The send half lives in the engine; the bridge's sender thread calls it with the sender's
+scope it remembered when the voice note came in (`_voice_reply_scope` in the bridge), and the
+language comes from the pending voice reply table in `vaf.core.channel_reply`.
 
 ```python
 # Excerpt: the send through the Bot API and the error handling are left out.
-async def _send_voice_reply(bot_token: str, chat_id: str, text: str, language: str) -> bool:
+async def send_voice(bot_token: str, chat_id: str, text: str, language: str, *,
+                     user_key: Optional[str] = None) -> bool:
     from vaf.core import speech_client
-    user_key = _voice_reply_scope.get(str(chat_id))  # the sender's scope, set with the voice note
-    audio_data = speech_client.synthesize(text, language, want_format="ogg", user_key=user_key)
-    ...  # send audio_data as a voice note; no audio (failed or busy) sends the text
+    audio_data = speech_client.synthesize(text, language, want_format="ogg", user_key=user_key,
+                                          deadline_s=speech_client.WAIT_LIVE_S)
+    ...  # send audio_data as a voice note; no audio (failed or busy) and the bridge sends the text
 ```
 
 ### Language Detection

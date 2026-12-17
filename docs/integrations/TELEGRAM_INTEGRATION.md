@@ -35,7 +35,7 @@ Telegram User
 │  ├─ handle_document()       │  ◄── PDF, DOCX, etc. (extract → agent)
 │  ├─ handle_photo()          │  ◄── Placeholder (OCR/Vision planned)
 │  ├─ _transcribe_voice()     │  ◄── Whisper STT
-│  └─ _send_voice_reply()     │  ◄── TTS response
+│  └─ send_voice()            │  ◄── TTS response (vaf.core.telegram_send)
 └─────────────────────────────┘
      │
      ▼
@@ -127,7 +127,7 @@ In addition, any Telegram user whose ID is stored in a VAF user's **Contacts** a
 
 The agent can send you messages via Telegram (e.g. "send me the result via Telegram") using the `send_telegram` tool. Resolution (`messaging_connections.telegram_chat_id_of`) uses: (1) the stored chat (the one you last wrote from), only while it is one of your own paired Telegram ids, or (2) your first paired id. Your paired ids are the whitelist entries of your account, matched by scope alone; an entry or a lane without a scope is the local admin's, as the bot's lane switch reads it, and a username never decides. The relay whitelist and your contacts are never among them. The bridge offers the chat of every sender it admits, and the store keeps it only when it is one of your paired ids, so a contact, a relay contact, somebody the open Inbound answered or a group chat never becomes the place VAF reaches you. A stored chat that is not one of your paired ids (released versions stored every admitted sender's) is removed before anything is sent and recorded once as the security event `owner_endpoint_reset`.
 
-Proactive delivery now works in both the main VAF process and in background/subprocess runs such as scheduled automations. When the current process has the live Telegram bridge callback, `send_telegram` uses the normal in-process queue. When it does not, the tool falls back to a direct Telegram Bot API send using the configured bot token. This avoids false "sent" reports from background runs and makes delivery errors visible to the caller.
+Proactive delivery now works in both the main VAF process and in background/subprocess runs such as scheduled automations. When the current process has the live Telegram bridge callback, `send_telegram` uses the normal in-process queue. When it does not, the tool falls back to a direct Telegram Bot API send using the configured bot token (`vaf.core.telegram_send.send_telegram_message`). The Bot API calls live in the engine, not in the bridge: the bridge's sender thread posts through the same module (`post_text`, `post_document`, `send_voice`), so a process without the bridge, and an application built on VAF, sends with nothing from `vaf.api` loaded. The two senders differ on purpose in one point: the bridge sends the text when a document or a voice reply fails, because a person is waiting for the answer; `send_telegram_message` returns the failure, because the tool reports to the agent what happened. This avoids false "sent" reports from background runs and makes delivery errors visible to the caller.
 
 ---
 
@@ -177,11 +177,14 @@ async def _transcribe_voice(bot_token: str, file_id: str) -> tuple[Optional[str]
 ### Voice Reply Flow
 
 ```python
-# Excerpt: the send through the Bot API and the error handling are left out.
-async def _send_voice_reply(bot_token: str, chat_id: str, text: str, language: str) -> bool:
+# vaf/core/telegram_send.py (excerpt: the send through the Bot API and the error handling
+# are left out). user_key is the sender's scope, which the bridge remembers per chat.
+async def send_voice(bot_token: str, chat_id: str, text: str, language: str, *,
+                     user_key: Optional[str] = None) -> bool:
     from vaf.core import speech_client
     # The text-to-speech provider first; the TTS container only on the Full profile.
-    audio_data = speech_client.synthesize(text, language, want_format="ogg")
+    audio_data = speech_client.synthesize(text, language, want_format="ogg", user_key=user_key,
+                                          deadline_s=speech_client.WAIT_LIVE_S)
     ...  # send audio_data as a voice note
 ```
 
@@ -262,25 +265,24 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 ## Response Queue
 
-VAF uses an async response queue to handle message sending:
+VAF uses a response queue and one sender thread to handle message sending. The thread posts
+through the engine's sender, `vaf.core.telegram_send`, and falls back to text when a document
+or a voice reply fails. A chat whose person sent a voice note is answered aloud: the pending
+voice reply is the shared table in `vaf.core.channel_reply` (key: the chat id), which the
+runner clears when a failed turn answers in text.
 
 ```python
-async def _sender_loop():
-    """Background loop that sends responses to Telegram."""
-
+# Simplified from vaf/api/telegram_bridge.py
+def _sender_loop(bot_token: str):
     while True:
-        item = await response_queue.get()
-
-        chat_id = item["chat_id"]
-        text = item["text"]
-        voice_lang = item.get("voice_lang")
-
-        if voice_lang:
-            # Send as voice message
-            await _send_voice_reply(bot_token, chat_id, text, voice_lang)
-        else:
-            # Send as text message
-            await bot.send_message(chat_id=chat_id, text=text)
+        chat_id, text, voice_lang, file_path = _outgoing_queue.get()
+        if file_path and telegram_send.post_document(bot_token, chat_id, text, file_path)[0]:
+            continue
+        voice_lang = voice_lang or take_voice_reply("telegram", chat_id)
+        if voice_lang and telegram_send.send_voice_blocking(
+                bot_token, chat_id, text, voice_lang, user_key=_voice_reply_scope.get(chat_id)):
+            continue
+        telegram_send.post_text(bot_token, chat_id, text)
 ```
 
 ### Response Item Structure
@@ -301,7 +303,7 @@ When the user asks for a document (e.g. "Send me the contract") via Telegram, th
 send_telegram(message="Here is your contract", file_path="/path/to/invoice.pdf")
 ```
 
-The Telegram bridge sends the file via `sendDocument` API with the message as caption. Supports PDF, DOCX, and other document types. In background/subprocess runs, the same result is achieved through the direct Bot API fallback.
+The Telegram bridge sends the file via `sendDocument` API with the message as caption (`telegram_send.post_document`). Supports PDF, DOCX, and other document types. In background/subprocess runs, the same result is achieved through the direct Bot API fallback.
 
 ### Proactive Voice Delivery
 
@@ -311,7 +313,7 @@ When the user asks for a voice message via Telegram (e.g. "send it as voice via 
 send_telegram(message="Here is the summary", voice_lang="de")
 ```
 
-The bridge synthesizes audio via TTS and sends it as a Telegram voice message. In background/subprocess runs, `send_telegram` can also send the voice message directly through the Bot API path if no in-process bridge callback is available.
+The bridge synthesizes audio via TTS and sends it as a Telegram voice message. In background/subprocess runs, `send_telegram` can also send the voice message directly through the Bot API path (`telegram_send.send_telegram_message`) if no in-process bridge callback is available.
 
 **Path resolution:** The `file_path` argument supports:
 - Absolute paths (e.g. `C:\Users\...\Downloads\file.pdf`)

@@ -257,32 +257,70 @@ def _string(node):
     return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
 
-def _dynamically_imported(call: ast.Call) -> list:
+def _argument(call: ast.Call, position: int, keyword: str):
+    """The call's argument at ``position``, or else the one passed as ``keyword``."""
+    if len(call.args) > position:
+        return call.args[position]
+    return next((kw.value for kw in call.keywords if kw.arg == keyword), None)
+
+
+def _own_package(rel: str) -> str:
+    parts = _modname(rel).split(".")
+    return ".".join(parts if rel.endswith("__init__.py") else parts[:-1])
+
+
+def _relative(package: str, level: int, rest: str) -> str:
+    parts = package.split(".")
+    base = parts[:len(parts) - (level - 1)] if level > 1 else parts
+    return ".".join(base + ([rest] if rest else []))
+
+
+def _dynamically_imported(rel: str, call: ast.Call) -> list:
     """The modules a ``__import__(...)`` or ``importlib.import_module(...)`` call with a string
-    constant names: ``__import__``'s ``fromlist`` children count like ``from x import y``, and
-    a relative ``import_module`` name is resolved against its constant ``package``. Any other
-    call names none."""
+    constant names, the name passed positionally or as ``name=``: ``__import__``'s
+    ``fromlist`` children count like ``from x import y``, a relative ``import_module`` name is
+    resolved against its constant ``package``, and a relative ``__import__`` (a constant
+    ``level`` above 0) against the ``__package__`` of its globals when they are a dict literal
+    naming one as a constant, or the file's own package when they are ``globals()``.
+    Named boundary: a call whose name, package, level or globals is not a constant of those
+    shapes (a variable, a computed string, a globals dict built elsewhere) names none here;
+    such a call cannot be told apart from an import of something else without running it,
+    and none exists in the engine. Any other call names none."""
     func = call.func
     name = func.id if isinstance(func, ast.Name) else (
         func.attr if isinstance(func, ast.Attribute) else None)
-    if name not in ("__import__", "import_module") or not call.args:
+    if name not in ("__import__", "import_module"):
         return []
-    module = _string(call.args[0])
+    module = _string(_argument(call, 0, "name"))
     if module is None:
         return []
-    keywords = {kw.arg: kw.value for kw in call.keywords if kw.arg}
     if name == "import_module":
         if module.startswith("."):
-            package = _string(call.args[1] if len(call.args) > 1 else keywords.get("package"))
+            package = _string(_argument(call, 1, "package"))
             if package is None:
                 return []
-            parts = package.split(".")
             level = len(module) - len(module.lstrip("."))
-            base = parts[:len(parts) - (level - 1)] if level > 1 else parts
-            rest = module.lstrip(".")
-            module = ".".join(base + ([rest] if rest else []))
+            module = _relative(package, level, module.lstrip("."))
         return [module]
-    fromlist = call.args[3] if len(call.args) > 3 else keywords.get("fromlist")
+    level_node = _argument(call, 4, "level")
+    level = 0
+    if level_node is not None:
+        if not (isinstance(level_node, ast.Constant) and type(level_node.value) is int):
+            return []
+        level = level_node.value
+    if level > 0:
+        scope = _argument(call, 1, "globals")
+        package = None
+        if isinstance(scope, ast.Dict):
+            package = next((_string(v) for k, v in zip(scope.keys, scope.values)
+                            if _string(k) == "__package__"), None)
+        elif (isinstance(scope, ast.Call) and isinstance(scope.func, ast.Name)
+              and scope.func.id == "globals" and not scope.args):
+            package = _own_package(rel)
+        if not package:
+            return []
+        module = _relative(package, level, module)
+    fromlist = _argument(call, 3, "fromlist")
     children = []
     if isinstance(fromlist, (ast.List, ast.Tuple)):
         children = [f"{module}.{s}" for s in map(_string, fromlist.elts) if s]
@@ -302,7 +340,7 @@ def scan_engine_web_imports(root: Path = ROOT) -> list:
             if any(_is_under(m, web) for m in _imported_modules(rel, node) for web in _WEB):
                 found.append(f"{rel}:{node.lineno}")
         for node in tree.calls:
-            if any(_is_under(m, web) for m in _dynamically_imported(node) for web in _WEB):
+            if any(_is_under(m, web) for m in _dynamically_imported(rel, node) for web in _WEB):
                 found.append(f"{rel}:{node.lineno}")
     return sorted(found)
 
@@ -355,7 +393,9 @@ def test_the_engine_imports_no_web_module():
 
 def test_the_web_import_scan_sees_every_shape(tmp_path):
     """Each way to import a web module, once, in a miniature tree, and the web modules'
-    own imports of each other not counted."""
+    own imports of each other not counted. MUTATION: read only the positional name - red
+    (lines 15-17); drop the relative __import__ resolution - red (lines 18-20); resolve a
+    globals() call no longer - red (line 19)."""
     core = tmp_path / "vaf" / "core"
     (tmp_path / "vaf" / "tools").mkdir(parents=True)
     core.mkdir(parents=True)
@@ -372,7 +412,10 @@ def test_the_web_import_scan_sees_every_shape(tmp_path):
     (tmp_path / "vaf" / "tools" / "tool.py").write_text(
         "def g():\n    import vaf.core.web_server\n")
     # The dynamic shapes: a swallowed __import__, importlib by attribute, by name, relative to
-    # a constant package, and __import__ of the package with the module in its fromlist.
+    # a constant package, __import__ of the package with the module in its fromlist, the
+    # module passed as `name=`, and a relative __import__ against a literal `__package__`
+    # or the file's own globals(); a package, globals or level that is no constant is not
+    # resolved (the named boundary).
     (core / "dynamic.py").write_text(
         "import importlib\n"
         "from importlib import import_module\n"
@@ -387,9 +430,21 @@ def test_the_web_import_scan_sees_every_shape(tmp_path):
         "    __import__('vaf.core', fromlist=['web_server'])\n"
         "    importlib.import_module('vaf.core.web_ticker')\n"
         "    importlib.import_module(name)\n"
-        "    __import__('vaf.core', fromlist=['agent_events'])\n")
+        "    __import__('vaf.core', fromlist=['agent_events'])\n"
+        "    importlib.import_module(name='vaf.core.web_server')\n"
+        "    __import__(name='vaf.core.web_interface')\n"
+        "    importlib.import_module(name='.web_server', package='vaf.core')\n"
+        "    __import__('web_server', {'__package__': 'vaf.core'}, fromlist=['*'], level=1)\n"
+        "    __import__('web_interface', globals(), None, ['x'], 1)\n"
+        "    __import__('', {'__package__': 'vaf.core.sub'}, None, ['web_server'], 2)\n"
+        "    __import__('web_server', {'__package__': pkg}, fromlist=['*'], level=1)\n"
+        "    __import__('web_server', scope, fromlist=['*'], level=1)\n"
+        "    __import__('web_server', globals(), fromlist=['*'], level=n)\n"
+        "    importlib.import_module(name=name)\n")
     assert scan_engine_web_imports(tmp_path) == [
         "vaf/core/dotted.py:1", "vaf/core/dynamic.py:10", "vaf/core/dynamic.py:11",
+        "vaf/core/dynamic.py:15", "vaf/core/dynamic.py:16", "vaf/core/dynamic.py:17",
+        "vaf/core/dynamic.py:18", "vaf/core/dynamic.py:19", "vaf/core/dynamic.py:20",
         "vaf/core/dynamic.py:5", "vaf/core/dynamic.py:8", "vaf/core/dynamic.py:9",
         "vaf/core/lazy.py:2", "vaf/core/package_child.py:1",
         "vaf/core/relative.py:1", "vaf/core/relative.py:2", "vaf/tools/tool.py:2"]

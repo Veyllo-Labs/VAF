@@ -212,6 +212,22 @@ def test_an_agent_turn_runs_on_base_only(tmp_path):
     assert report == {"LOADED": "", "TRIED": ""}, f"an embedded turn reached the web layer: {report}"
 
 
+def test_the_product_package_imports_nothing_heavy():
+    """`vaf.harness` holds VAF's web server next to modules an embedder's process may touch
+    (the live chat record), so importing the package and that module must not pull in the
+    server extra. MUTATION: `import fastapi` in vaf/harness/__init__.py - red."""
+    result = _run_with_blocker(
+        "import sys\n"
+        "import vaf.harness, vaf.harness.live_view\n"
+        "loaded = sorted(m for m in sys.modules\n"
+        "                if m.split('.')[0] in ('fastapi', 'starlette', 'uvicorn'))\n"
+        "print('LOADED=' + ','.join(loaded))\n",
+        forbidden=FORBIDDEN_MODULES + ("starlette",),
+    )
+    assert result.returncode == 0, f"stdout: {result.stdout}\nstderr: {result.stderr[-3000:]}"
+    assert "LOADED=\n" in result.stdout, result.stdout
+
+
 def test_cli_version_works_on_base_only():
     """`vaf --version` must exit 0 without any extras installed.
 

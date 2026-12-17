@@ -7,7 +7,9 @@ Five places read ``VAF_WEB_UI_PORT`` with a fallback of 3000 while nothing in th
 set it, so a frontend that had moved to 3001 (because 3000 was taken) got every OAuth return
 sent to a port nothing listened on. The frontend already records the port it really bound;
 this pins that the record wins, that the config answers while no frontend runs, and that no
-sixth hand copy of the env read appears.
+sixth hand copy of the env read appears, and that the frontend's own manager reads its record
+through the same path (``binding.frontend_port_file``), so the network layer needs no import of
+VAF's product package to find it.
 """
 import re
 from pathlib import Path
@@ -24,7 +26,7 @@ REPO = Path(__file__).resolve().parents[1]
 @pytest.fixture
 def port_file(tmp_path, monkeypatch):
     path = tmp_path / "web_port"
-    monkeypatch.setattr(FrontendManager, "get_port_file", lambda self: str(path))
+    monkeypatch.setattr(binding, "frontend_port_file", lambda: str(path))
     monkeypatch.delenv("VAF_WEB_UI_PORT", raising=False)
     return path
 
@@ -63,6 +65,20 @@ def test_the_env_override_still_wins(port_file, monkeypatch):
     assert binding.frontend_port() == 4000
     monkeypatch.setenv("VAF_WEB_UI_PORT", "junk")
     assert binding.frontend_port() == 3001
+
+
+def test_the_manager_and_the_reader_share_one_record(port_file, monkeypatch):
+    """The frontend writes its port where ``frontend_port`` reads it: the manager's path and
+    its own read come from the network layer. MUTATION: let ``FrontendManager.get_port_file``
+    or ``get_active_port`` read ``~/.vaf/web_port`` by itself again - red."""
+    _config(monkeypatch, 3000)
+    manager = FrontendManager()
+    assert manager.get_port_file() == str(port_file)
+    assert manager.get_active_port() is None
+    port_file.write_text("3002")
+    assert manager.get_active_port() == binding.frontend_port() == 3002
+    port_file.write_text("not a port")
+    assert manager.get_active_port() is None and binding.frontend_port() == 3000
 
 
 def test_the_oauth_return_address_follows_the_real_port(port_file, monkeypatch):

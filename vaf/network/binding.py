@@ -1069,11 +1069,41 @@ def _port_or(value, default: int) -> int:
     return port if 0 < port < 65536 else default
 
 
+def frontend_port_file() -> str:
+    """The file the running Web UI (Next.js) records the port it really bound in.
+
+    The frontend process writes it on start and removes it on stop; ``FrontendManager`` in
+    VAF's product layer reads and writes it through this path, and so does
+    ``frontend_port`` below, which is why the path lives here and not in that layer.
+    """
+    import os
+
+    return os.path.join(os.path.expanduser("~"), ".vaf", "web_port")
+
+
+def recorded_frontend_port(path: Optional[str] = None) -> Optional[int]:
+    """The port in the frontend's record (``frontend_port_file`` unless ``path`` is given), or
+    None when there is no record or it holds anything but digits. Never raises: a record that
+    cannot be read is the same as none."""
+    import os
+
+    try:
+        port_file = path or frontend_port_file()
+        if os.path.exists(port_file):
+            with open(port_file, "r") as f:
+                content = f.read().strip()
+                if content.isdigit():
+                    return int(content)
+    except Exception:
+        pass
+    return None
+
+
 def frontend_port() -> int:
     """The port the Web UI (Next.js) actually serves on - the one answer every reader uses.
 
     The frontend moves to the next free port when the configured one is taken and writes the
-    port it really bound to a file (``FrontendManager.get_active_port``, removed again on stop).
+    port it really bound to a file (``recorded_frontend_port``, removed again on stop).
     That file is the truth while the frontend runs; the config value answers before it starts
     and after it stopped. ``VAF_WEB_UI_PORT``, when set, overrides both. It used to be read in
     five places with a hardcoded fallback of 3000 and was set nowhere, so a frontend that had
@@ -1084,11 +1114,7 @@ def frontend_port() -> int:
     override = _port_or(os.environ.get("VAF_WEB_UI_PORT"), 0)
     if override:
         return override
-    try:
-        from vaf.harness.frontend_manager import FrontendManager
-        active = _port_or(FrontendManager().get_active_port(), 0)
-    except Exception:
-        active = 0
+    active = _port_or(recorded_frontend_port(), 0)
     if active:
         return active
     from vaf.core.config import Config

@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from vaf.core.config import Config
 from vaf.core.log_helper import get_dated_log_path, is_debug_logging_enabled
+from vaf.network import binding
 
 class FrontendManager:
     """Manages the lifecycle of the Next.js Frontend."""
@@ -67,7 +68,7 @@ class FrontendManager:
         return os.path.join(base_dir, "web")
 
     def get_port_file(self):
-        return os.path.join(os.path.expanduser("~"), ".vaf", "web_port")
+        return binding.frontend_port_file()
 
     def is_port_in_use(self, port):
         for host in ['127.0.0.1', 'localhost']:
@@ -81,16 +82,7 @@ class FrontendManager:
         return False
 
     def get_active_port(self):
-        try:
-            port_file = self.get_port_file()
-            if os.path.exists(port_file):
-                with open(port_file, "r") as f:
-                    content = f.read().strip()
-                    if content.isdigit():
-                        return int(content)
-        except:
-            pass
-        return None
+        return binding.recorded_frontend_port(self.get_port_file())
 
     def _kill_process_on_port(self, port):
         """Find and kill process using a specific port on Windows."""

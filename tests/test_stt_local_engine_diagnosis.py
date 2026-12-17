@@ -88,6 +88,60 @@ def test_unloading_says_whether_a_model_was_there(monkeypatch):
     assert speech_client.unload_whisper_model() is False
 
 
+def _fake_faster_whisper(monkeypatch, model):
+    """faster_whisper as a module whose WhisperModel builds ``model``, nothing downloaded."""
+    import importlib
+    from types import SimpleNamespace
+
+    real = importlib.import_module
+    fake = SimpleNamespace(WhisperModel=lambda *a, **kw: model)
+    monkeypatch.setattr(importlib, "import_module",
+                        lambda name, *a, **kw: fake if name == "faster_whisper"
+                        else real(name, *a, **kw))
+
+
+def test_the_model_lines_reach_the_startup_trace(monkeypatch):
+    """The load, its memory figures and the unload are written to the startup trace, where
+    they were read when the web server held the model, not to a logger nobody prints.
+    MUTATION: log the three lines through the module logger only - red."""
+    import vaf.startup_logger as startup_logger
+    traced = []
+    monkeypatch.setattr(startup_logger, "log", lambda component, msg: traced.append(msg))
+    _fake_faster_whisper(monkeypatch, object())
+    speech_client.get_whisper_model()
+    assert speech_client.unload_whisper_model() is True
+    assert [m.split(" - ")[0].split(" (")[0] for m in traced] == [
+        "Loading WhisperModel", "WhisperModel", "WhisperModel unloaded"], traced
+    assert "Memory before:" in traced[0] and "Memory after:" in traced[1]
+
+
+def test_a_cleanup_after_the_load_does_not_take_the_callers_model(monkeypatch):
+    """An emergency cleanup that clears the model the moment the loading call lets go of
+    the lock leaves that call holding the model it loaded, never None: its transcription
+    would raise AttributeError on None.
+    MUTATION: return the global (a second read) instead of the held reference - red."""
+    loaded = object()
+    _fake_faster_whisper(monkeypatch, loaded)
+
+    class _CleanupOnRelease:
+        """The model lock, with an emergency cleanup that runs right after its release."""
+
+        def __init__(self):
+            import threading
+            self._lock = threading.Lock()
+
+        def __enter__(self):
+            self._lock.acquire()
+
+        def __exit__(self, *exc):
+            self._lock.release()
+            monkeypatch.setattr(speech_client, "_whisper_model", None)
+            return False
+
+    monkeypatch.setattr(speech_client, "_whisper_model_lock", _CleanupOnRelease())
+    assert speech_client.get_whisper_model() is loaded
+
+
 @pytest.mark.parametrize("unloaded, line", [(True, "  - Unloaded Whisper model"),
                                             (False, "  - Whisper model not loaded (skipped)")])
 def test_the_emergency_cleanup_frees_the_model_through_the_speech_client(monkeypatch, unloaded,

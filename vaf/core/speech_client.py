@@ -299,12 +299,30 @@ def _rss_mb() -> float:
         return 0.0
 
 
+def _trace(message: str) -> None:
+    """One line of the model's life where its readers look: the startup trace (and the
+    console with Debug Logs on), as when the web server held the model, and this module's
+    logger."""
+    logger.info(message)
+    try:
+        from vaf.startup_logger import log
+        log("Speech", message)
+    except Exception:
+        pass
+
+
 def get_whisper_model():
-    """Get or lazily load the Whisper STT model (singleton)."""
+    """Get or lazily load the Whisper STT model (singleton).
+
+    Returns the reference it read or loaded, never a second read of the global: an emergency
+    cleanup (``unload_whisper_model``) may clear the global at any moment, and the caller's
+    transcription keeps the model it was handed."""
     global _whisper_model
-    if _whisper_model is None:
+    model = _whisper_model
+    if model is None:
         with _whisper_model_lock:
-            if _whisper_model is None:  # Double-check
+            model = _whisper_model
+            if model is None:  # Double-check
                 model_size = Config.get("speech_stt_whisper_model", "base")
                 # ONLY the faster-whisper import may raise ImportError out of
                 # here: the caller turns that into "local STT is not usable",
@@ -326,17 +344,18 @@ def get_whisper_model():
                     ) from exc
 
                 mem_before = _rss_mb()
-                logger.info("Loading WhisperModel (%s, CPU, int8) - Memory before: %.0fMB",
-                            model_size, mem_before)
-                _whisper_model = WhisperModel(model_size, device="cpu", compute_type="int8")
+                _trace(f"Loading WhisperModel ({model_size}, CPU, int8) - "
+                       f"Memory before: {mem_before:.0f}MB")
+                model = WhisperModel(model_size, device="cpu", compute_type="int8")
+                _whisper_model = model
                 mem_after = _rss_mb()
-                logger.info("WhisperModel (%s) loaded - Memory after: %.0fMB (delta: %.0fMB)",
-                            model_size, mem_after, mem_after - mem_before)
+                _trace(f"WhisperModel ({model_size}) loaded - Memory after: {mem_after:.0f}MB "
+                       f"(delta: {mem_after - mem_before:.0f}MB)")
 
                 # Log to file (consolidated in memory.log)
                 from vaf.core.log_helper import append_domain_log
                 append_domain_log("memory", f"[WHISPER] WhisperModel({model_size}): {mem_before:.0f}MB -> {mem_after:.0f}MB (delta: {mem_after-mem_before:.0f}MB)")
-    return _whisper_model
+    return model
 
 
 def unload_whisper_model() -> bool:
@@ -349,7 +368,7 @@ def unload_whisper_model() -> bool:
         _whisper_model = None
     import gc
     gc.collect()
-    logger.info("WhisperModel unloaded")
+    _trace("WhisperModel unloaded")
     return True
 
 

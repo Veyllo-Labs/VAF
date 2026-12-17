@@ -3160,8 +3160,8 @@ UI wants, which the sink never receives:
 | `stats` | `stats`: `used`, `total`, `percent` (0 to 100), `api`, and `input_tokens`, `output_tokens` of the last request | VAF's chat runner and VAF's terminal: the context figures before (without the two token counts) and after a turn of the chat of `session_id`; with neither chat nor account, the machine's figures when an agent starts and after a configuration change (then without the two token counts). The terminal sends none without a chat |
 | `model_state` | `loaded`, `persistent`, `provider` | VAF's chat runner loaded the local model for a turn; no chat and no account: the machine's state |
 | `model_download_progress` | `repo_id`, `progress_pct`, `bytes_done`, `bytes_total`, `speed_str` | VAF's download of a local model (a GGUF, or a model for its vLLM engine) is running: twice a second while bytes arrive. No chat and no account: the machine's, like `model_state` |
-| `model_download_done` | `success`, and `models` (the GGUF files now in the models folder) after a GGUF download | that download ended, also when it failed or was cancelled; no chat and no account |
-| `turn_left_queue` | `turnId` | VAF's chat runner is done with a turn of the chat of `session_id`, on every way it leaves the queue (its end, a refusal, a failed load, a stop). The one event here that is no web socket frame: VAF's web interface clears that turn from the chat's live record and sends nothing |
+| `model_download_done` | `success`, and `models` (the GGUF files now in the models folder) after a GGUF download | that download ended, also when it failed or was cancelled; no chat and no account. Always after the download's last progress event: when a listener still holds that one, the end follows on a thread of its own once it is delivered |
+| `turn_left_queue` | `turnId` | VAF's chat runner is done with a turn of the chat of `session_id`, on every way it leaves the queue (its end, a refusal, a failed load, a stop). Its stamp names that chat and the turn (`turn_id`), never an account or a room. The one event here that is no web socket frame: VAF's web interface clears that turn from the chat's live record and sends nothing |
 | `status_update` | `status` | VAF's terminal: `thinking` when a turn of the chat of `session_id` starts, `idle` when it ends or fails. VAF's web interface sends none without a chat |
 | `workflow_start` | `workflowId`, `name`, `steps`: a list of `id`, `name`, `type`, `status` | a workflow run opens the Workflow Runtime panel of the chat of `session_id`, as does the preview of a workflow just saved; published by VAF's `execute_workflow` and `create_agent_workflow` tools and by `vaf workflow run` |
 | `workflow_update` | `stepId`, `status` (`running` \| `success` \| `failed` \| `skipped`), `progress` (0 to 100) | a step of that run changed |
@@ -3304,17 +3304,17 @@ process, or, for a VAF sub-agent, in the VAF server its process relays the recor
 opens VAF's session store on disk in your process (`~/.vaf/sessions`, created when it is
 missing), also when you use VAF only as a library. An id the session store does not know
 (your own chat's) records nothing, so keep your own list if you show files again after a
-reload. VAF's web interface shows the file as a chip, or opens
-the document. The engine never loads VAF's web interface: an agent you run yourself
-imports none of the web stack, also with the `vaf[server]` extra installed, and nothing of
-an announcement leaves your process. Only where VAF's own lanes installed that listener
-(VAF's server, its terminal and the CLI commands that run tools,
-`vaf/cli/web_listener.py`) does it post each announced file and document (path, title,
-chat) to `http://127.0.0.1:8001/api/workflow/update` (8005 with
-`local_network_tls_enabled`), so a VAF server running on the same machine receives it. The same holds for `memory_learning`, the live views with a
-chat, the Workflow Runtime and document panels' frames and a sub-agent's output lines, which
-that listener posts to `/api/subagent/stream` when it has no browser of its own (the panels'
-frames and the output lines synchronously, in the order they were published); the account events
+reload. VAF's web interface shows the file as a chip, or opens the document. The engine
+never loads VAF's web interface: an agent you run yourself imports none of the web stack,
+also with the `vaf[server]` extra installed, and nothing of an announcement leaves your
+process. Only where VAF's own lanes installed that listener (VAF's server, its terminal and
+the CLI commands that run tools, `vaf/cli/web_listener.py`) does it post each announced file
+and document (path, title, chat) to `http://127.0.0.1:8001/api/workflow/update` (8005 with
+`local_network_tls_enabled`), so a VAF server running on the same machine receives it. The
+same holds for `memory_learning`, the live views with a chat, the Workflow Runtime and
+document panels' frames and a sub-agent's output lines, which that listener posts to
+`/api/subagent/stream` when it has no browser of its own (the panels' frames and the output
+lines synchronously, in the order they were published); the account events
 (`notification`, the change signals, the snippets) are sent only by the process that serves
 the browser, and never posted.
 

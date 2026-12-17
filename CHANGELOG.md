@@ -68,8 +68,7 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   runs on.
 - Applications built on VAF see VAF's model downloads on the event stream
   (`model_download_progress`, `model_download_done`), the same frames VAF's own download
-  banner shows. The engine no longer calls VAF's web interface at all, so an agent you run
-  yourself never loads the web stack.
+  banner shows. Running an agent from your own code no longer pulls in VAF's web interface.
 
 ### Changed
 

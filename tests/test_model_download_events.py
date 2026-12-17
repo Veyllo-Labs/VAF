@@ -98,6 +98,51 @@ def test_a_download_a_tool_call_started_stays_the_machines(heard):
         ("model_download_done", None, None)]
 
 
+def test_the_end_follows_a_progress_event_a_listener_still_holds(monkeypatch):
+    """A listener that holds a progress event past the progress thread's stop wait: the
+    download returns at once (the stop stays bounded), and the end reaches the listeners
+    after that progress event, never before it, still heard by the agent that started the
+    download. MUTATION: publish the end without waiting for the progress thread - red;
+    publish it outside the caller's context - red."""
+    from types import SimpleNamespace
+    monkeypatch.setattr(agent_events, "_listeners", ())
+    real = mds.start_download_progress
+    monkeypatch.setattr(mds, "start_download_progress",
+                        lambda: real(poll_seconds=0.01, stop_timeout=0.05))
+    holding, release, after = threading.Event(), threading.Event(), []
+
+    def _slow(event):
+        if event.type == "model_download_progress" and not holding.is_set():
+            holding.set()
+            release.wait(5)
+    agent_events.add_event_listener(_slow)
+    agent_events.add_event_listener(
+        lambda e: after.append(e.type) if e.type.startswith("model_download_") else None)
+    own = []
+    agent = SimpleNamespace(current_session_id=None, _current_user_scope_id=None,
+                            _event_listeners=(own.append,))
+    try:
+        started = time.monotonic()
+        with agent_events.producing(agent):
+            with mds.downloading("a/b", "b") as outcome:
+                MODEL_DOWNLOAD.update(1, 2)
+                assert holding.wait(2), "no progress event reached the listener"
+                outcome["success"] = True
+        assert time.monotonic() - started < 2.0, "the download waited for the listener"
+        assert "model_download_done" not in after
+        release.set()
+        assert _wait_for(lambda: "model_download_done" in after)
+        assert after[-1] == "model_download_done" and after.count("model_download_done") == 1
+        assert "model_download_progress" in after
+        assert [e.type for e in own] == ["model_download_done"]
+    finally:
+        release.set()
+        MODEL_DOWNLOAD.finish()
+        _wait_for(lambda: not [t for t in threading.enumerate()
+                               if t.name in ("model-download-broadcast", "model-download-done")
+                               and t.is_alive()])
+
+
 def test_the_end_is_published_when_the_extra_fails(heard):
     """The extra is optional; the event that closes the banner is not.
     MUTATION: let a raising done_extra skip the publish - red."""

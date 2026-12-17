@@ -963,7 +963,14 @@ def _stopper(thread, stop_evt, timeout: float = 2.0):
     next check), so a caller that stops it could not rely on it being gone (measured: the
     test guard against leaked product loops caught it under a slower environment). The loop's
     wait wakes at once and its push does not block, so the join is short; never from the
-    loop's own thread."""
+    loop's own thread.
+
+    Named boundary, why the engine's download loop does not use this one: the maintenance
+    broadcast is its only caller, and it belongs to the web interface. The download's
+    progress loop (``model_download_state.start_download_progress``) has a stop of its own
+    with a different contract: it returns the thread still inside a publish, so the download
+    can publish its end after that event (``downloading``). One shared helper would be earned
+    by a third broadcast loop in the engine; today there is none."""
     import threading
 
     def stop() -> None:

@@ -21,6 +21,7 @@ download at the same time; this object is only the in-process coordination/progr
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import threading
 import time
 from typing import Callable, Optional
@@ -130,15 +131,19 @@ class _ModelDownloadState:
 MODEL_DOWNLOAD = _ModelDownloadState()
 
 
-def start_download_progress(poll_seconds: float = 0.5) -> Callable[[], None]:
+def start_download_progress(poll_seconds: float = 0.5,
+                            stop_timeout: float = 2.0) -> Callable[[], Optional[threading.Thread]]:
     """Publish the current download's progress every ``poll_seconds`` as a
     ``model_download_progress`` event (``repo_id``, ``progress_pct``, ``bytes_done``,
     ``bytes_total``, ``speed_str``) while :data:`MODEL_DOWNLOAD` is active, from a daemon
     thread, because the download itself blocks its own thread (hf_hub_download). Machine
     level: no chat and no account in the stamp, and the thread starts bare, so only the
-    process's listeners hear it. Returns ``stop()``, which sets the loop's event AND waits for the thread
-    to end: setting the event alone left the thread alive for a moment (inside a publish, or
-    before its next check), so a caller that stops it could not rely on it being gone."""
+    process's listeners hear it. Returns ``stop()``, which sets the loop's event AND waits for the
+    thread to end, at most ``stop_timeout`` seconds: setting the event alone left the thread
+    alive for a moment (inside a publish, or before its next check), so a caller that stops it
+    could not rely on it being gone. ``stop()`` returns None once the thread has ended, else
+    the thread itself, still inside a publish (a listener that holds its event longer than the
+    wait): whatever must come after the last progress event waits for that thread."""
     from vaf.core import agent_events
 
     stop_evt = threading.Event()
@@ -165,10 +170,12 @@ def start_download_progress(poll_seconds: float = 0.5) -> Callable[[], None]:
     thread = threading.Thread(target=_loop, daemon=True, name="model-download-broadcast")
     thread.start()
 
-    def stop() -> None:
+    def stop() -> Optional[threading.Thread]:
         stop_evt.set()
-        if thread is not threading.current_thread():
-            thread.join(2.0)
+        if thread is threading.current_thread():
+            return None
+        thread.join(stop_timeout)
+        return thread if thread.is_alive() else None
 
     return stop
 
@@ -183,7 +190,11 @@ def downloading(repo: str, filename: str, done_extra: Optional[Callable[[], dict
     ``outcome["success"]`` on the yielded dict; ``done_extra`` adds what its own download
     changed (the GGUF download sends the new model list; a vLLM model sends none, and a page
     keeps its GGUF list for a frame without ``models``). A raising ``done_extra`` still
-    publishes ``{"success": ...}``: the extra is optional, the end is not."""
+    publishes ``{"success": ...}``: the extra is optional, the end is not. The end comes after
+    the last progress event, also when a listener held that one past the progress thread's
+    stop wait: then the end is published once that thread is done, from a thread of its own
+    in this thread's context (the same listeners hear it), and the download returns
+    without waiting for it."""
     from vaf.core import agent_events
 
     outcome = {"success": False}
@@ -196,9 +207,10 @@ def downloading(repo: str, filename: str, done_extra: Optional[Callable[[], dict
         yield outcome
     finally:
         MODEL_DOWNLOAD.finish()
+        in_flight = None
         if stop is not None:
             try:
-                stop()
+                in_flight = stop()
             except Exception:
                 pass
         done = {"success": bool(outcome.get("success"))}
@@ -207,8 +219,24 @@ def downloading(repo: str, filename: str, done_extra: Optional[Callable[[], dict
                 done.update(done_extra() or {})
             except Exception:
                 pass
-        agent_events.publish(None, "model_download_done", done, session_id=None,
-                             user_scope_id=None)
+
+        def _publish_done() -> None:
+            agent_events.publish(None, "model_download_done", done, session_id=None,
+                                 user_scope_id=None)
+
+        if isinstance(in_flight, threading.Thread) and in_flight.is_alive():
+            # Delivery is synchronous and in order, so a progress event still in a listener
+            # would reach the listeners after this one: the end waits for it.
+            context = contextvars.copy_context()
+
+            def _after_progress() -> None:
+                in_flight.join()
+                context.run(_publish_done)
+
+            threading.Thread(target=_after_progress, daemon=True,
+                             name="model-download-done").start()
+        else:
+            _publish_done()
 
 
 def make_state_tqdm(should_abort=None):

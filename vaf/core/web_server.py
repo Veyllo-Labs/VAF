@@ -2351,15 +2351,16 @@ async def _wait_for_chat_repair() -> None:
     the chats (vaf/core/at_rest_migration.py, repair_context_copies_once).
 
     NAMED BOUNDARY: the internal channel does not wait for `_run_one_time_repairs`, the
-    claim of chats without an owner scope among them. Until the services instance has run
-    that claim, the list's legacy rule (SessionManager.list) shows such a chat's name to
-    every account signed in through the internal channel; actions on it are admin-only
-    already. Only chats written before scope stamping existed carry no scope
-    (SessionManager.claim_unscoped), so the window is the first seconds of the first start
-    of an install upgraded from that time, or of a restored backup of one. Before one
-    instance per listener the same window existed: whichever lifespan lost the claim gate
-    served without waiting. Close it with a process-wide event the claim sets and this
-    step waits on, with a bounded timeout, if a scopeless chat is ever produced again."""
+    claim of chats without an owner scope among them, and exposes nothing meanwhile. Every
+    chat list a user sees (SessionManager.list_ui, list_conversations) applies
+    `is_session_owner`, which gives a chat without an owner to the machine owner alone,
+    before the claim as after it, and the open gate (`session_access_allowed`) admits no
+    other account to it either. The claim only writes that owner into the files
+    (SessionManager.claim_unscoped): a data repair, not an isolation fix. Only the raw
+    `SessionManager.list(user_scope_id=...)` still shows a scopeless chat to every account,
+    and its one route caller, /api/workspaces, titles only the caller's own project
+    directories. A list surface built on that raw rule would need this step to wait for the
+    claim, through a process-wide event the claim sets."""
     try:
         from vaf.core.at_rest_migration import repair_context_copies_once
         await asyncio.to_thread(repair_context_copies_once)

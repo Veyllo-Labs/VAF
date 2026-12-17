@@ -538,7 +538,9 @@ def _old_path_patterns() -> list:
     from the old package (one line, or a parenthesized list), and a path join (``"core" /
     "<name>.py"``, ``"vaf/core", "<name>.py"``). ``core`` must not follow a word character or
     a hyphen, so ``hardcore/<name>`` is no hit; over the tracked tree the widened pattern had
-    no false hit when it was introduced.
+    no false hit when it was introduced. A dot may precede ``core``, so an attribute chain such
+    as ``self.core.<name>`` matches too; no tracked file has that form, and one that appears
+    fails here by name instead of passing unseen.
 
     Named boundary: a bare file name in a file tree (a ``web_server.py`` line indented under
     a ``core/`` line) is not matched. Its old home is only in the indentation of lines further

@@ -39,23 +39,26 @@ the product already imports internally turns this guard red in that same commit.
 therefore converts its product importers in the same change: the framework gains the name and
 the product starts using it at once, in one step.
 
-NAMED BOUNDARIES. The counts below were measured when this guard's count went to 0. They are
-sizes, not ratchets: they grow with the code and with the facade, and nothing pins them. A
-re-count with ``scan_tree`` after the web modules moved into ``vaf/harness`` gave 486 in 179
-files for the engine, 17 and 15 for the two engine-directory entries, 1279 in 312 files for
-``tests/**`` and 48 for ``tests/contract/**``.
+NAMED BOUNDARIES. The counts are sizes, not ratchets: they grow with the code and with the
+facade, and nothing pins them. The figures in parentheses below were taken when this guard's
+count went to 0 and count shape (a) only, the engine's including the two engine-directory
+entries. Counted with ``scan`` (both shapes, duplicate hits removed), the same areas hold: the
+engine 454 imports in 172 files, ``headless_runner.py`` 17, ``app_link/*`` 15 in 6 files (486
+in 179 together); ``tests/**`` outside ``tests/contract`` 1279 in 312 files;
+``tests/contract/**`` 48 in 11 files. Moving the web modules into ``vaf/harness`` changed none
+of these counts: the web modules lay outside these areas before the move and after it.
 
 - The engine (``vaf/core/**``, ``vaf/tools``, ``vaf/memory``, ``vaf/workflows``,
-  ``vaf/cloud``, ``vaf/auth``, ``vaf/whare_wananga``, ``vaf/framework.py``): 445 imports in
-  172 files, deliberately internal. The facade is built ON the engine, and an engine module
+  ``vaf/cloud``, ``vaf/auth``, ``vaf/whare_wananga``, ``vaf/framework.py``; 445 in 171
+  files), deliberately internal. The facade is built ON the engine, and an engine module
   that imports from ``vaf`` closes a cycle through the facade's own lazy loader. Probe:
   ``vaf/core/a2a/room.py`` taking ``StoreError`` from ``vaf`` made both ``vaf.Room`` and
   ``import vaf.core.a2a.room`` fail with "cannot import name 'BOOKKEEPING_KINDS' from
   partially initialized module". ``from vaf import __version__`` is the one safe form there,
   because ``__version__`` is bound eagerly.
-- ``vaf/core/headless_runner.py`` (15) and ``vaf/core/app_link/*`` (9): they sit in the
-  engine directory and the engine imports them. When they move into a product package, this
-  guard's scope covers them and forces their conversion in that same move.
+- ``vaf/core/headless_runner.py`` (15) and ``vaf/core/app_link/*`` (9 in 4 files): they sit
+  in the engine directory and the engine imports them. When they move into a product package,
+  this guard's scope covers them and forces their conversion in that same move.
 - ``tests/**`` (625 in 251 files): a test pins the module it tests, by its own path.
 - ``tests/contract/**`` (3): two pin ``vaf.CoreAgent is vaf.core.agent.Agent`` and one saves
   and restores a resolver through a getter that is not on the facade.

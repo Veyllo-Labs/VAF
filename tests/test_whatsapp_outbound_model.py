@@ -22,6 +22,7 @@ from types import SimpleNamespace
 import pytest
 
 from vaf.api import whatsapp_bridge as wa
+from vaf.core import whatsapp_send
 from vaf.core import channel_message_store as store
 from vaf.core import node_runtime
 from vaf.core import whatsapp_auth
@@ -1201,25 +1202,25 @@ def test_the_owner_origin_travels_through_both_send_paths(isolated, monkeypatch,
     monkeypatch.setattr(wa, "_scope_by_user", {"alice": SCOPE})
     monkeypatch.setattr(wa, "_bridge_thread", SimpleNamespace(is_alive=lambda: True))
     monkeypatch.setattr(wa, "_pending_sends", {})
-    out = wa.send_whatsapp_with_confirmation("alice", "491700000051@s.whatsapp.net", "hi",
-                                             timeout=0.05, allow_contact_send=True, origin="owner",
-                                             user_scope_id=SCOPE)
+    out = whatsapp_send.send_with_confirmation("alice", "491700000051@s.whatsapp.net", "hi",
+                                               timeout=0.05, allow_contact_send=True, origin="owner",
+                                               user_scope_id=SCOPE)
     item = q.get_nowait()
     assert len(item) == 9 and item[7] == "owner" and item[2] == "hi"
     assert "No delivery confirmation" in out                    # nobody answered the fake process
     # the external path: the request file carries origin, and the dequeue hands it back
     monkeypatch.setattr(wa, "_outgoing_queue", None)
     monkeypatch.setattr(wa, "_processes", {})
-    wa._write_json_atomic(wa._ipc_state_path(), {"running": True, "usernames": ["alice"], "updated_at": time.time()})
-    monkeypatch.setattr(wa, "_wait_for_external_send_result", lambda *a, **k: "Message sent via WhatsApp.")
-    assert wa.send_whatsapp_with_confirmation("alice", "491700000051@s.whatsapp.net", "hi",
-                                              allow_contact_send=True, origin="owner",
-                                              user_scope_id=SCOPE).startswith("Message sent")
+    whatsapp_send.write_json_atomic(whatsapp_send.ipc_state_path(), {"running": True, "usernames": ["alice"], "updated_at": time.time()})
+    monkeypatch.setattr(whatsapp_send, "wait_for_external_send_result", lambda *a, **k: "Message sent via WhatsApp.")
+    assert whatsapp_send.send_with_confirmation("alice", "491700000051@s.whatsapp.net", "hi",
+                                                allow_contact_send=True, origin="owner",
+                                                user_scope_id=SCOPE).startswith("Message sent")
     dequeued = wa._dequeue_external_send_request()
     assert dequeued is not None and dequeued[7] == "owner" and dequeued[0] == "alice"
     # an agent send carries no origin on either path
-    wa.send_whatsapp_with_confirmation("alice", "491700000051@s.whatsapp.net", "hi", allow_contact_send=True,
-                                       user_scope_id=SCOPE)
+    whatsapp_send.send_with_confirmation("alice", "491700000051@s.whatsapp.net", "hi", allow_contact_send=True,
+                                         user_scope_id=SCOPE)
     assert wa._dequeue_external_send_request()[7] is None
 
 

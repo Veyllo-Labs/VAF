@@ -214,16 +214,14 @@ def test_a_contact_is_never_sent_a_failed_turns_text(delivered, channel, final_t
 def test_a_failed_turn_after_a_voice_note_is_not_read_out(delivered):
     """The bridge reads a reply aloud while a voice note is pending for that chat; the fixed
     sentence goes out as text. MUTATION: drop the pop in `_send_turn_error_reply` - red."""
-    from vaf.api import whatsapp_bridge as wb
+    from vaf.core import channel_reply as cr
     key = "alice|" + _CHANNEL_META["whatsapp"]["whatsapp_chat_jid"]
-    with wb._voice_reply_lock:
-        wb._voice_reply_pending[key] = "de"
+    cr.expect_voice_reply("whatsapp", key, "de")
     try:
         hr._deliver_channel_reply(_delivery_task("whatsapp", from_contact=True), _FAILED_TURNS[1])
-        assert key not in wb._voice_reply_pending
+        assert ("whatsapp", key) not in cr._voice_reply_pending
     finally:
-        with wb._voice_reply_lock:
-            wb._voice_reply_pending.pop(key, None)
+        cr.drop_voice_reply("whatsapp", key)
 
 
 @pytest.mark.parametrize("channel", sorted(_CHANNEL_META) + ["email"])
@@ -456,16 +454,14 @@ def test_the_drain_stores_a_marked_failure_and_falls_back_on_an_unmarked_one():
 def test_a_failed_turn_after_a_telegram_voice_note_is_not_read_out(delivered):
     """Telegram's sender reads a reply aloud while a voice note is pending for that chat,
     like WhatsApp's. MUTATION: drop the telegram branch of `_drop_pending_voice_reply` - red."""
-    from vaf.api import telegram_bridge as tb
+    from vaf.core import channel_reply as cr
     key = _CHANNEL_META["telegram"]["telegram_chat_id"]
-    with tb._voice_reply_lock:
-        tb._voice_reply_pending[key] = "de"
+    cr.expect_voice_reply("telegram", key, "de")
     try:
         hr._deliver_channel_reply(_delivery_task("telegram", from_contact=True), _FAILED_TURNS[1])
-        assert key not in tb._voice_reply_pending
+        assert ("telegram", key) not in cr._voice_reply_pending
     finally:
-        with tb._voice_reply_lock:
-            tb._voice_reply_pending.pop(key, None)
+        cr.drop_voice_reply("telegram", key)
 
 
 def test_a_contact_gets_the_answer_a_later_failure_followed(delivered):

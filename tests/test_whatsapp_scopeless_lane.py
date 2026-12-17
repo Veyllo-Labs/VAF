@@ -30,6 +30,7 @@ from types import SimpleNamespace
 import pytest
 
 from vaf.api import whatsapp_bridge as wa
+from vaf.core import whatsapp_send
 from vaf.core import messaging_connections as mc
 from vaf.core import whatsapp_reply
 from vaf.core.channel_ingress_policy import set_front_office
@@ -81,8 +82,8 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr("vaf.core.config.scope_id_for_username",
                         lambda name: {"dana": ADM, "admin": B, "alice": ALI}.get(str(name or "").lower()))
     ipc = []
-    monkeypatch.setattr(wa, "_read_bridge_state", lambda: {"running": True, "usernames": ["dana", "admin"]})
-    monkeypatch.setattr(wa, "_write_json_atomic", lambda path, data: ipc.append(data))
+    monkeypatch.setattr(whatsapp_send, "read_bridge_state", lambda: {"running": True, "usernames": ["dana", "admin"]})
+    monkeypatch.setattr(whatsapp_send, "write_json_atomic", lambda path, data: ipc.append(data))
     completed = {}
     monkeypatch.setattr(wa, "_complete_send_request",
                         lambda req_id, ok, err=None, **k: completed.__setitem__(req_id, (ok, err)))
@@ -96,8 +97,8 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(mc, "_record_outbound",
                         lambda channel, endpoint, text, uname, scope, *a, **k: mirrored.append((endpoint, uname, scope)))
     # The confirmation path waits for Node's answer, which a fake process never gives.
-    real_confirm = wa.send_whatsapp_with_confirmation
-    monkeypatch.setattr(wa, "send_whatsapp_with_confirmation",
+    real_confirm = whatsapp_send.send_with_confirmation
+    monkeypatch.setattr(whatsapp_send, "send_with_confirmation",
                         lambda *a, **k: real_confirm(*a, **{**k, "timeout": 0.05}))
 
     def whitelist(*entries):
@@ -270,7 +271,7 @@ def _reply(world, name):
 
 
 def _confirm(world, name):
-    out = wa.send_whatsapp_with_confirmation(name, DANA_JID, "note")
+    out = whatsapp_send.send_with_confirmation(name, DANA_JID, "note")
     return out, [(q[0], q[8]) for q in list(wa._outgoing_queue.queue)]
 
 
@@ -298,7 +299,7 @@ ENTRIES = {"reply": _reply, "confirmation": _confirm, "tool-default": _tool(Fals
 def test_scopeless_bridge_sends_go_through_the_admins_process(world, entry):
     """Each entry converts on its own: the queued item already carries the admin's scope and
     name. MUTATION: remove the helper from `_enqueue_reply`, from
-    `send_whatsapp_with_confirmation` or from the sender loop -> that entry's row goes red (a
+    `whatsapp_send.send_with_confirmation` or from the sender loop -> that entry's row goes red (a
     queued item without the scope, or B's process writing)."""
     _, queued = ENTRIES[entry](world, "admin")
     if entry != "sender-loop":
@@ -317,14 +318,14 @@ def test_scopeless_bridge_sends_naming_anybody_else_are_refused(world, entry, na
     out, queued = ENTRIES[entry](world, name)
     if entry == "sender-loop":
         world.drain()
-        assert world.completed == {"rq": (False, wa.NO_ACCOUNT_FOR_REQUEST)}
+        assert world.completed == {"rq": (False, whatsapp_send.NO_ACCOUNT_FOR_REQUEST)}
     else:
         assert queued == [], "queued"
         world.drain()
     if entry == "reply":
         assert out is False
     elif entry in ("confirmation", "tool-to-phone"):
-        assert out == wa.NO_ACCOUNT_FOR_REQUEST
+        assert out == whatsapp_send.NO_ACCOUNT_FOR_REQUEST
     elif entry == "tool-default":
         assert "No main-user WhatsApp number" in out
     assert world.ipc == [], "wrote a request file"

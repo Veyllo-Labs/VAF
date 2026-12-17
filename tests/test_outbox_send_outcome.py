@@ -63,7 +63,7 @@ def _approve(entry_id, tool):
 def test_the_tools_markers_are_the_bridges_own_words():
     """The bridge says it, the tool declares how to read it: one drifting from the other
     would read every delivery as a failure. MUTATION: reword a bridge text."""
-    from vaf.api.whatsapp_bridge import SEND_UNCONFIRMED, SENT_TEXTS
+    from vaf.core.whatsapp_send import SEND_UNCONFIRMED, SENT_TEXTS
     sent = SendWhatsAppTool.delivery_markers["sent"]
     for text in SENT_TEXTS:
         assert text.lower().startswith(sent), text
@@ -72,7 +72,7 @@ def test_the_tools_markers_are_the_bridges_own_words():
 
 def test_a_send_the_bridge_did_not_confirm_is_ambiguous_and_never_repeated(scratch):
     """MUTATION: read "unconfirmed" as a failure, and the second click sends it again."""
-    from vaf.api.whatsapp_bridge import SEND_UNCONFIRMED
+    from vaf.core.whatsapp_send import SEND_UNCONFIRMED
     entry_id = _park()
     tool = _Send(SEND_UNCONFIRMED)
     first = _approve(entry_id, tool)

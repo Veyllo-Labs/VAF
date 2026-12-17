@@ -32,6 +32,7 @@ from pathlib import Path
 import pytest
 
 from vaf.api import whatsapp_bridge as wa
+from vaf.core import whatsapp_send
 from vaf.core.config import Config
 from vaf.core.platform import Platform
 
@@ -977,8 +978,8 @@ def test_a_send_while_the_bridge_is_down_answers_at_once(world, monkeypatch):
         wa._scope_by_user["alice"] = ALICE_SCOPE
     assert not wa.is_bridge_running()
     began = time.monotonic()
-    out = wa.send_whatsapp_with_confirmation("alice", "491700000042@s.whatsapp.net", "hi",
-                                             timeout=3.0, user_scope_id=ALICE_SCOPE)
+    out = whatsapp_send.send_with_confirmation("alice", "491700000042@s.whatsapp.net", "hi",
+                                               timeout=3.0, user_scope_id=ALICE_SCOPE)
     assert time.monotonic() - began < 1.0
     assert out.startswith("WhatsApp bridge is not running."), out
 
@@ -1102,7 +1103,7 @@ def test_a_crashed_bridge_thread_ends_its_run(world, monkeypatch, where):
     wa._bridge_thread.join(timeout=5)
     assert not wa.is_bridge_running()
 
-    assert wa._read_bridge_state()["running"] is False
+    assert whatsapp_send.read_bridge_state()["running"] is False
     assert run_stop.is_set()
     spawned = list(world.spawned)
     assert [p.name for p in spawned] == ([] if where == "before_spawn" else ["admin"])
@@ -1124,7 +1125,7 @@ def test_a_crashed_bridge_thread_ends_its_run(world, monkeypatch, where):
     _stop_and_join()
     new_sender.join(timeout=2.5)
     assert not new_sender.is_alive()
-    assert wa._read_bridge_state()["running"] is False
+    assert whatsapp_send.read_bridge_state()["running"] is False
 
 
 def test_a_bridge_with_nobody_to_run_ends_its_run(world, monkeypatch):
@@ -1149,7 +1150,7 @@ def test_a_bridge_with_nobody_to_run_ends_its_run(world, monkeypatch):
     for _ in range(200):
         assert wa.start_bridge(only="nobody")
         wa._bridge_thread.join(timeout=5)
-        stale += wa._read_bridge_state()["running"] is not False
+        stale += whatsapp_send.read_bridge_state()["running"] is not False
     assert stale == 0, f"{stale} of 200 starts left the state file at running"
     assert world.wait_for(lambda: not any(t.is_alive() for _, t, _s in world.loops), timeout=5)
 
@@ -1373,8 +1374,8 @@ def test_a_send_after_a_crash_answers_not_running_at_once(world, monkeypatch):
     assert wa.start_bridge()
     wa._bridge_thread.join(timeout=5)
     began = time.monotonic()
-    out = wa.send_whatsapp_with_confirmation("alice", "491700000042@s.whatsapp.net", "hi",
-                                             timeout=3.0, user_scope_id=ALICE_SCOPE)
+    out = whatsapp_send.send_with_confirmation("alice", "491700000042@s.whatsapp.net", "hi",
+                                               timeout=3.0, user_scope_id=ALICE_SCOPE)
     assert time.monotonic() - began < 1.0
     assert out.startswith("WhatsApp bridge is not running."), out
 
@@ -1388,13 +1389,13 @@ def test_a_send_for_a_survivor_says_its_process_has_not_ended(world, monkeypatch
     monkeypatch.setattr(wa, "_is_reply_allowed", lambda *a, **k: True)
     survivor = _survivor_after_restart(world)
     try:
-        out = wa.send_whatsapp_with_confirmation("alice", "491700000042@s.whatsapp.net", "hi",
-                                                 timeout=3.0, user_scope_id=ALICE_SCOPE)
+        out = whatsapp_send.send_with_confirmation("alice", "491700000042@s.whatsapp.net", "hi",
+                                                   timeout=3.0, user_scope_id=ALICE_SCOPE)
         assert wa.PREVIOUS_NOT_ENDED in out and wa.NO_PROCESS_FOR_ACCOUNT not in out, out
         assert survivor.stdin.getvalue() == ""
         # Under another account's scope the survivor is not that account's: no word about it.
-        out = wa.send_whatsapp_with_confirmation("alice", "491700000042@s.whatsapp.net", "hi",
-                                                 timeout=3.0, user_scope_id=BOB_SCOPE)
+        out = whatsapp_send.send_with_confirmation("alice", "491700000042@s.whatsapp.net", "hi",
+                                                   timeout=3.0, user_scope_id=BOB_SCOPE)
         assert wa.NO_PROCESS_FOR_ACCOUNT in out and wa.PREVIOUS_NOT_ENDED not in out, out
     finally:
         survivor.returncode = -9
@@ -1530,7 +1531,7 @@ def test_a_bridge_thread_that_cannot_start_rolls_the_run_back(world, monkeypatch
     monkeypatch.setattr(threading.Thread, "start", start)
     assert wa.start_bridge() is False
     monkeypatch.setattr(threading.Thread, "start", real_start)
-    assert wa._read_bridge_state()["running"] is False
+    assert whatsapp_send.read_bridge_state()["running"] is False
     assert wa._bridge_stop.is_set() and not wa._spawns_open and wa._bridge_thread is None
     assert waiting.done.is_set() and (waiting.ok, waiting.message) == (False, wa.START_FAILED)
     sender = wa._sender_thread
@@ -1588,7 +1589,7 @@ def test_stopping_a_dead_survivor_after_the_run_says_not_running(world, monkeypa
     assert wa._processes.get("alice") is survivor
     survivor.returncode = -9
     assert wa.stop_account("alice", ALICE_SCOPE) is True
-    assert wa._read_bridge_state()["running"] is False
+    assert whatsapp_send.read_bridge_state()["running"] is False
 
 
 def test_a_survivor_alone_is_not_the_fallback_process(world, monkeypatch):
@@ -1603,7 +1604,7 @@ def test_a_survivor_alone_is_not_the_fallback_process(world, monkeypatch):
     try:
         assert wa.restart_bridge() is True
         assert list(wa._processes) == ["alice"] and wa._processes["alice"] is survivor
-        out = wa.send_whatsapp_with_confirmation("alice", JID, "hi", timeout=3.0, user_scope_id=ALICE_SCOPE)
+        out = whatsapp_send.send_with_confirmation("alice", JID, "hi", timeout=3.0, user_scope_id=ALICE_SCOPE)
         assert survivor.stdin.getvalue() == ""
         assert wa.PREVIOUS_NOT_ENDED in out, out
     finally:

@@ -30,6 +30,7 @@ import pytest
 from fastapi import HTTPException
 
 from vaf.api import whatsapp_bridge as wa
+from vaf.core import whatsapp_send
 from vaf.core import messaging_connections as mc
 from vaf.core.config import Config
 from vaf.core.platform import Platform
@@ -111,15 +112,15 @@ def test_a_confirmed_send_carries_its_scope_on_both_paths(world, monkeypatch):
     results = {}
     monkeypatch.setattr(wa, "_complete_send_request", lambda req_id, ok, err=None, **k: results.__setitem__(req_id, (ok, err)))
     monkeypatch.setattr(wa, "_pending_sends", {})
-    out = wa.send_whatsapp_with_confirmation("admin", ADMIN_JID, "hi", timeout=0.05, allow_contact_send=True,
-                                             user_scope_id=ADMIN_SCOPE)
+    out = whatsapp_send.send_with_confirmation("admin", ADMIN_JID, "hi", timeout=0.05, allow_contact_send=True,
+                                               user_scope_id=ADMIN_SCOPE)
     assert "No delivery confirmation" in out
     assert wa._outgoing_queue.get_nowait()[8] == ADMIN_SCOPE
 
     monkeypatch.setattr(wa, "_outgoing_queue", None)
-    monkeypatch.setattr(wa, "_read_bridge_state", lambda: {"running": True, "usernames": ["admin"]})
-    monkeypatch.setattr(wa, "_wait_for_external_send_result", lambda *a, **k: "Message sent via WhatsApp.")
-    wa.send_whatsapp_with_confirmation("admin", ADMIN_JID, "hi", allow_contact_send=True, user_scope_id=ALICE_SCOPE)
+    monkeypatch.setattr(whatsapp_send, "read_bridge_state", lambda: {"running": True, "usernames": ["admin"]})
+    monkeypatch.setattr(whatsapp_send, "wait_for_external_send_result", lambda *a, **k: "Message sent via WhatsApp.")
+    whatsapp_send.send_with_confirmation("admin", ADMIN_JID, "hi", allow_contact_send=True, user_scope_id=ALICE_SCOPE)
     item = wa._dequeue_external_send_request()
     assert item[8] == ALICE_SCOPE
     monkeypatch.setattr(wa, "_outgoing_queue", queue.Queue())
@@ -177,8 +178,8 @@ def test_the_reply_check_of_a_confirmed_send_reads_the_requests_scope(world):
         {"phone_number": "+4917000000002", "user_scope_id": ALICE_SCOPE, "vaf_username": "alice"})
     assert wa._is_reply_allowed("admin", "4917000000002@s.whatsapp.net", user_scope_id=ALICE_SCOPE) is True
     wa._pending_sends.clear()
-    out = wa.send_whatsapp_with_confirmation("admin", "4917000000002@s.whatsapp.net", "hi", timeout=0.05,
-                                             user_scope_id=ALICE_SCOPE)
+    out = whatsapp_send.send_with_confirmation("admin", "4917000000002@s.whatsapp.net", "hi", timeout=0.05,
+                                               user_scope_id=ALICE_SCOPE)
     assert "Cannot send" not in out
 
 
@@ -188,7 +189,7 @@ def test_the_send_tool_called_without_a_name_acts_as_its_scope(world, monkeypatc
     Config.get("whatsapp_config")["whitelist"].append(
         {"phone_number": "+4917000000002", "user_scope_id": ALICE_SCOPE, "vaf_username": "alice"})
     seen = []
-    monkeypatch.setattr(wa, "send_whatsapp_with_confirmation",
+    monkeypatch.setattr(whatsapp_send, "send_with_confirmation",
                         lambda username, chat_jid, text, **k: seen.append((username, chat_jid, k.get("user_scope_id")))
                         or "Message sent via WhatsApp.")
     assert SendWhatsAppTool().run(message="hi", user_scope_id=ALICE_SCOPE) == "Message sent via WhatsApp."

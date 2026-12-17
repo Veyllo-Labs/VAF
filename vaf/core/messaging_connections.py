@@ -1141,17 +1141,17 @@ def send_to_main_messenger(
                     delivered = bool(send_whatsapp_reply(uname, jid, text, user_scope_id=user_scope_id))
                     if delivered and attach:
                         try:
-                            from vaf.api.whatsapp_bridge import send_whatsapp_with_confirmation
-                            send_whatsapp_with_confirmation(
+                            from vaf.core.whatsapp_send import send_with_confirmation
+                            send_with_confirmation(
                                 uname, jid, caption, document_path=attach, user_scope_id=user_scope_id
                             )
                         except Exception:
                             pass
                 else:
-                    # Attachment-only: the bridge returns a prose result string, never raises the
+                    # Attachment-only: the send returns a prose result string, never raises the
                     # outcome - only its three "... sent via WhatsApp." forms count as success.
-                    from vaf.api.whatsapp_bridge import send_whatsapp_with_confirmation
-                    _wa_result = send_whatsapp_with_confirmation(
+                    from vaf.core.whatsapp_send import send_with_confirmation
+                    _wa_result = send_with_confirmation(
                         uname, jid, caption, document_path=attach, user_scope_id=user_scope_id
                     )
                     delivered = "sent via whatsapp" in str(_wa_result or "").lower()

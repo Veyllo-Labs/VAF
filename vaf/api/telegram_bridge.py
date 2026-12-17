@@ -13,11 +13,9 @@ so TTS responses can be sent back in the same language.
 import asyncio
 import base64
 import functools
-import html
 import logging
 import os
 import queue
-import re
 import tempfile
 import threading
 import time
@@ -37,6 +35,8 @@ for _noisy in ("httpx", "httpcore"):
 from vaf.core.config import Config
 from vaf.core.channel_secrets import channel_secret
 from vaf.core.channel_ingress_policy import evaluate_ingress, should_log_unauthorized
+from vaf.core import telegram_send
+from vaf.core.channel_reply import expect_voice_reply, take_voice_reply
 from vaf.core.task_queue import TaskQueue
 from vaf.core.telegram_reply import set_telegram_reply_callback
 from vaf.core.tray_context import TrayContext
@@ -154,50 +154,6 @@ def _store_telegram_message(username, chat_id, body, direction, content_type="te
         )
     except Exception:
         pass
-
-
-def _to_telegram_html(text: str) -> str:
-    """
-    Convert a small Markdown-like subset to Telegram HTML.
-    Supported: **bold**, `inline code`, [label](https://url), and fenced code blocks.
-    """
-    if not text:
-        return ""
-    escaped = html.escape(text, quote=False)
-
-    # Fenced code blocks first so inner markers are not transformed.
-    escaped = re.sub(
-        r"```([\s\S]*?)```",
-        lambda m: f"<pre>{m.group(1).strip()}</pre>",
-        escaped,
-    )
-    # Inline links (http/https only).
-    escaped = re.sub(
-        r"\[([^\]]+)\]\((https?://[^\s)]+)\)",
-        lambda m: f'<a href="{m.group(2)}">{m.group(1)}</a>',
-        escaped,
-    )
-    # Inline code.
-    escaped = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", escaped)
-    # Bold with double-asterisk.
-    escaped = re.sub(r"\*\*([^\n*][^*]*?)\*\*", r"<b>\1</b>", escaped)
-    return escaped
-
-
-def _telegram_text_payload(chat_id: str, text: str) -> Dict[str, Any]:
-    """Build sendMessage payload; prefer formatted HTML when markdown markers are present."""
-    raw = str(text or "")[:4096]
-    if any(marker in raw for marker in ("**", "`", "[", "```")):
-        return {"chat_id": chat_id, "text": _to_telegram_html(raw), "parse_mode": "HTML"}
-    return {"chat_id": chat_id, "text": raw}
-
-
-def _telegram_caption_data(chat_id: str, caption: str) -> Dict[str, Any]:
-    """Build sendDocument data with optional HTML parse mode."""
-    raw = str(caption or "")[:1024]
-    if any(marker in raw for marker in ("**", "`", "[", "```")):
-        return {"chat_id": chat_id, "caption": _to_telegram_html(raw), "parse_mode": "HTML"}
-    return {"chat_id": chat_id, "caption": raw}
 
 
 def _drop_unauthorized_telegram(
@@ -499,82 +455,6 @@ async def _voice_note_text(message: Any, bot_token: str, file_id: str,
     return text, language
 
 
-async def _send_voice_reply(bot_token: str, chat_id: str, text: str, language: str) -> bool:
-    """
-    Synthesize TTS audio and send as voice message to Telegram.
-    Returns True on success.
-    """
-    try:
-        # 1. Synthesize via the shared speech client (OGG preferred; the client
-        #    already tries container-side and local ffmpeg conversion).
-        # The person the reply waits for in the TTS queue; busy or failed audio is None
-        # and the caller sends the text instead.
-        from vaf.core import speech_client
-        with _voice_reply_lock:
-            user_key = _voice_reply_scope.get(str(chat_id))
-        # One sender thread serves every chat: a short wait, then the caller sends the text.
-        audio_data = speech_client.synthesize(text, language, want_format="ogg",
-                                              user_key=user_key,
-                                              deadline_s=speech_client.WAIT_LIVE_S)
-
-        if not audio_data:
-            logger.warning("TTS returned no audio")
-            return False
-
-        if audio_data[:4] == b"OggS":
-            ogg_data = audio_data
-        elif audio_data[:4] == b"RIFF":
-            # Client could not convert (no ffmpeg): send the WAV as a document.
-            with tempfile.NamedTemporaryFile(prefix="vaf_", suffix=".wav", delete=False) as wav_file:
-                wav_file.write(audio_data)
-                wav_path = wav_file.name
-            try:
-                return await _send_audio_as_document(bot_token, chat_id, wav_path)
-            finally:
-                try:
-                    os.unlink(wav_path)
-                except Exception:
-                    pass
-        else:
-            logger.warning(f"TTS returned unknown format: {audio_data[:10]}")
-            return False
-
-        # 2. Send voice message to Telegram
-        send_url = f"https://api.telegram.org/bot{bot_token}/sendVoice"
-
-        # Create temp file for upload
-        with tempfile.NamedTemporaryFile(prefix="vaf_", suffix=".ogg", delete=False) as ogg_file:
-            ogg_file.write(ogg_data)
-            ogg_path = ogg_file.name
-
-        try:
-            with open(ogg_path, "rb") as f:
-                resp = await asyncio.to_thread(
-                    requests.post,
-                    send_url,
-                    data={"chat_id": chat_id},
-                    files={"voice": ("response.ogg", f, "audio/ogg")},
-                    timeout=30,
-                )
-
-            if not resp.ok:
-                logger.warning(f"Failed to send voice: {resp.status_code} - {resp.text[:200]}")
-                return False
-
-            logger.info(f"Voice reply sent to chat {chat_id}")
-            return True
-
-        finally:
-            try:
-                os.unlink(ogg_path)
-            except Exception:
-                pass
-
-    except Exception as e:
-        logger.exception(f"Voice reply error: {e}")
-        return False
-
-
 async def _download_telegram_file(bot_token: str, file_id: str, suffix: str = "") -> Optional[str]:
     """
     Download a file from Telegram by file_id. Returns path to temp file or None on error.
@@ -625,29 +505,11 @@ def _extract_document_text(temp_path: str, *, user_scope_id) -> str:
         return f"[ERROR] Could not extract text from document: {e}"
 
 
-async def _send_audio_as_document(bot_token: str, chat_id: str, audio_path: str) -> bool:
-    """Fallback: send audio as document if voice conversion fails."""
-    try:
-        send_url = f"https://api.telegram.org/bot{bot_token}/sendDocument"
-        with open(audio_path, "rb") as audio_file:
-            resp = await asyncio.to_thread(
-                requests.post,
-                send_url,
-                data={"chat_id": chat_id},
-                files={"document": ("response.wav", audio_file, "audio/wav")},
-                timeout=30,
-            )
-        return resp.ok
-    except Exception:
-        return False
-
-
-# Track which chats expect voice replies (set when user sends voice, cleared after reply)
-_voice_reply_pending: Dict[str, str] = {}  # chat_id -> detected_language
+# Which chats expect a voice reply is the shared table in `channel_reply` (key: chat_id).
 # chat_id -> the sender's scope, the key a voice reply waits under in the TTS queue. One
 # entry per authorized chat that ever sent a voice note: bounded by the allowlist.
 _voice_reply_scope: Dict[str, str] = {}
-_voice_reply_lock = threading.Lock()
+_voice_reply_scope_lock = threading.Lock()
 
 
 def _ensure_sender_thread(bot_token: str) -> bool:
@@ -674,117 +536,11 @@ def _ensure_sender_thread(bot_token: str) -> bool:
     return True
 
 
-def send_telegram_message_direct(
-    chat_id: str,
-    text: str,
-    *,
-    voice_lang: Optional[str] = None,
-    file_path: Optional[str] = None,
-) -> tuple[bool, str]:
-    """
-    Send a Telegram message directly via Bot API without relying on the in-process
-    bridge callback. This is used by background/subprocess tools that do not share
-    the main process callback registry.
-    """
-    telegram_config = Config.get("telegram_config") or {}
-    if not isinstance(telegram_config, dict):
-        return False, "telegram_config missing or invalid"
-
-    bot_token = channel_secret("telegram")
-    if not bot_token:
-        return False, "telegram bot token missing"
-
-    if not chat_id or not text:
-        return False, "chat_id and text are required"
-
-    url_message = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-    url_document = f"https://api.telegram.org/bot{bot_token}/sendDocument"
-
-    try:
-        if file_path and os.path.isfile(file_path):
-            with open(file_path, "rb") as doc_file:
-                data = _telegram_caption_data(chat_id, text)
-                resp = requests.post(
-                    url_document,
-                    data=data,
-                    files={"document": (os.path.basename(file_path), doc_file)},
-                    timeout=30,
-                )
-            if (not resp.ok) and ("parse entities" in (resp.text or "").lower() or "can't parse" in (resp.text or "").lower()):
-                with open(file_path, "rb") as doc_file:
-                    resp = requests.post(
-                        url_document,
-                        data={"chat_id": chat_id, "caption": str(text or "")[:1024]},
-                        files={"document": (os.path.basename(file_path), doc_file)},
-                        timeout=30,
-                    )
-            if resp.ok:
-                try:
-                    from vaf.core.log_helper import log_telegram_reply
-
-                    log_telegram_reply(f"DIRECT document ok chat_id={chat_id} file={os.path.basename(file_path)}")
-                except Exception:
-                    pass
-                return True, ""
-            try:
-                from vaf.core.log_helper import log_telegram_reply
-
-                log_telegram_reply(f"DIRECT failed chat_id={chat_id} status={resp.status_code} body={resp.text[:200]}")
-            except Exception:
-                pass
-            return False, f"Telegram sendDocument failed: {resp.status_code} {resp.text[:200]}"
-
-        if voice_lang:
-            loop = asyncio.new_event_loop()
-            try:
-                success = loop.run_until_complete(_send_voice_reply(bot_token, chat_id, text, voice_lang))
-            finally:
-                loop.close()
-            if success:
-                try:
-                    from vaf.core.log_helper import log_telegram_reply
-
-                    log_telegram_reply(f"DIRECT voice ok chat_id={chat_id} lang={voice_lang}")
-                except Exception:
-                    pass
-                return True, ""
-            return False, "Telegram sendVoice failed"
-
-        payload = _telegram_text_payload(chat_id, text)
-        resp = requests.post(url_message, json=payload, timeout=10)
-        if (not resp.ok) and ("parse entities" in (resp.text or "").lower() or "can't parse" in (resp.text or "").lower()):
-            payload = {"chat_id": chat_id, "text": str(text or "")[:4096]}
-            resp = requests.post(url_message, json=payload, timeout=10)
-        if resp.ok:
-            try:
-                from vaf.core.log_helper import log_telegram_reply
-
-                log_telegram_reply(f"DIRECT ok chat_id={chat_id}")
-            except Exception:
-                pass
-            return True, ""
-        try:
-            from vaf.core.log_helper import log_telegram_reply
-
-            log_telegram_reply(f"DIRECT failed chat_id={chat_id} status={resp.status_code} body={resp.text[:200]}")
-        except Exception:
-            pass
-        return False, f"Telegram sendMessage failed: {resp.status_code} {resp.text[:200]}"
-    except Exception as e:
-        try:
-            from vaf.core.log_helper import log_telegram_reply
-
-            log_telegram_reply(f"DIRECT error {type(e).__name__}: {e}")
-        except Exception:
-            pass
-        return False, str(e)
-
-
 def _sender_loop(bot_token: str):
-    """Run in a thread: read (chat_id, text, voice_lang?, file_path?) from _outgoing_queue and POST to Telegram."""
+    """Run in a thread: read (chat_id, text, voice_lang?, file_path?) from _outgoing_queue and
+    POST to Telegram through the engine's sender (`vaf.core.telegram_send`). A document or a
+    voice reply that fails is sent as text instead: the person gets the answer either way."""
     global _outgoing_queue
-    url_message = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-    url_document = f"https://api.telegram.org/bot{bot_token}/sendDocument"
     while True:
         try:
             item = _outgoing_queue.get(timeout=1.0)
@@ -807,49 +563,30 @@ def _sender_loop(bot_token: str):
 
             # 1. Document: send file with caption (file_path takes precedence)
             if file_path and os.path.isfile(file_path):
-                try:
-                    with open(file_path, "rb") as doc_file:
-                        doc_data = _telegram_caption_data(chat_id, text)
-                        resp = requests.post(
-                            url_document,
-                            data=doc_data,
-                            files={"document": (os.path.basename(file_path), doc_file)},
-                            timeout=30,
-                        )
-                    if (not resp.ok) and ("parse entities" in (resp.text or "").lower() or "can't parse" in (resp.text or "").lower()):
-                        # Fallback: retry without parse mode/caption formatting.
-                        with open(file_path, "rb") as doc_file:
-                            resp = requests.post(
-                                url_document,
-                                data={"chat_id": chat_id, "caption": str(text or "")[:1024]},
-                                files={"document": (os.path.basename(file_path), doc_file)},
-                                timeout=30,
-                            )
-                    if resp.ok:
-                        try:
-                            from vaf.core.log_helper import log_telegram_reply
-                            log_telegram_reply(f"SENDER document ok chat_id={chat_id} file={os.path.basename(file_path)}")
-                        except Exception:
-                            pass
-                        continue
-                    logger.warning("Telegram sendDocument failed: %s %s", resp.status_code, resp.text[:200])
-                except Exception as e:
-                    logger.warning("Telegram document send error: %s, falling back to text", e)
+                ok, error = telegram_send.post_document(bot_token, chat_id, text, file_path)
+                if ok:
+                    try:
+                        from vaf.core.log_helper import log_telegram_reply
+                        log_telegram_reply(f"SENDER document ok chat_id={chat_id} file={os.path.basename(file_path)}")
+                    except Exception:
+                        pass
+                    continue
+                logger.warning("Telegram sendDocument failed, falling back to text: %s", error)
 
             # 2. Voice: send as voice message (if user sent voice)
             send_voice = bool(voice_lang)
             if not send_voice:
-                with _voice_reply_lock:
-                    if chat_id in _voice_reply_pending:
-                        voice_lang = _voice_reply_pending.pop(chat_id)
-                        send_voice = True
+                pending_lang = take_voice_reply("telegram", str(chat_id))
+                if pending_lang:
+                    voice_lang = pending_lang
+                    send_voice = True
 
             if send_voice and voice_lang:
                 try:
-                    import asyncio
-                    loop = asyncio.new_event_loop()
-                    success = loop.run_until_complete(_send_voice_reply(bot_token, chat_id, text, voice_lang))
-                    loop.close()
+                    with _voice_reply_scope_lock:
+                        user_key = _voice_reply_scope.get(str(chat_id))
+                    success = telegram_send.send_voice_blocking(bot_token, chat_id, text, voice_lang,
+                                                                user_key=user_key)
                     if success:
                         try:
                             from vaf.core.log_helper import log_telegram_reply
@@ -861,17 +598,12 @@ def _sender_loop(bot_token: str):
                     logger.warning("Voice reply failed, falling back to text: %s", e)
 
             # 3. Text: send as plain message
-            payload = _telegram_text_payload(chat_id, text)
-            resp = requests.post(url_message, json=payload, timeout=10)
-            if (not resp.ok) and ("parse entities" in (resp.text or "").lower() or "can't parse" in (resp.text or "").lower()):
-                # Fallback: retry without parse mode/formatting.
-                payload = {"chat_id": chat_id, "text": str(text or "")[:4096]}
-                resp = requests.post(url_message, json=payload, timeout=10)
-            if not resp.ok:
-                logger.warning("Telegram sendMessage failed: %s %s", resp.status_code, resp.text)
+            ok, error = telegram_send.post_text(bot_token, chat_id, text)
+            if not ok:
+                logger.warning("Telegram sendMessage failed: %s", error)
                 try:
                     from vaf.core.log_helper import log_telegram_reply
-                    log_telegram_reply(f"SENDER failed chat_id={chat_id} status={resp.status_code} body={resp.text[:200]}")
+                    log_telegram_reply(f"SENDER failed chat_id={chat_id} {error}")
                 except Exception:
                     pass
             else:
@@ -999,9 +731,9 @@ def _run_bot():
 
         # If this was a voice message, register for voice reply
         if voice_lang:
-            with _voice_reply_lock:
-                _voice_reply_pending[chat_id] = voice_lang
-                if user_scope_id:
+            expect_voice_reply("telegram", str(chat_id), voice_lang)
+            if user_scope_id:
+                with _voice_reply_scope_lock:
                     _voice_reply_scope[str(chat_id)] = str(user_scope_id)
             logger.info(f"Voice message from chat {chat_id}, will reply in {voice_lang}")
 

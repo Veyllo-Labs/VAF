@@ -8,6 +8,7 @@ import time
 from types import ModuleType
 
 from vaf.api import whatsapp_bridge as wa
+from vaf.core import whatsapp_send
 from vaf.core.platform import Platform
 from vaf.tools.send_whatsapp import SendWhatsAppTool
 
@@ -25,8 +26,8 @@ def test_send_whatsapp_uses_external_ipc_when_local_bridge_state_is_missing(monk
     monkeypatch.setattr(wa, "_processes", {})
     monkeypatch.setattr(wa, "_is_reply_allowed", lambda *args, **kwargs: True)
 
-    wa._write_json_atomic(
-        wa._ipc_state_path(),
+    whatsapp_send.write_json_atomic(
+        whatsapp_send.ipc_state_path(),
         {"running": True, "usernames": ["admin"], "updated_at": time.time()},
     )
 
@@ -35,14 +36,14 @@ def test_send_whatsapp_uses_external_ipc_when_local_bridge_state_is_missing(monk
     def simulate_main_bridge():
         deadline = time.time() + 2
         while time.time() < deadline:
-            request_files = sorted(wa._ipc_requests_dir().glob("*.json"))
+            request_files = sorted(whatsapp_send.ipc_requests_dir().glob("*.json"))
             if request_files:
                 request_path = request_files[0]
                 payload = json.loads(request_path.read_text(encoding="utf-8"))
                 request_path.unlink(missing_ok=True)
                 captured.update(payload)
-                wa._write_json_atomic(
-                    wa._ipc_results_dir() / f"{payload['req_id']}.json",
+                whatsapp_send.write_json_atomic(
+                    whatsapp_send.ipc_results_dir() / f"{payload['req_id']}.json",
                     {"success": True, "error": "", "updated_at": time.time()},
                 )
                 return
@@ -52,7 +53,7 @@ def test_send_whatsapp_uses_external_ipc_when_local_bridge_state_is_missing(monk
     worker = threading.Thread(target=simulate_main_bridge, daemon=True)
     worker.start()
 
-    result = wa.send_whatsapp_with_confirmation(
+    result = whatsapp_send.send_with_confirmation(
         "admin",
         "491761234567@s.whatsapp.net",
         "Hallo aus dem Hintergrund",
@@ -73,7 +74,7 @@ def test_send_whatsapp_tool_relies_on_bridge_helper_not_local_process_state(monk
         lambda user_scope_id, username: "491761234567@s.whatsapp.net",
     )
     monkeypatch.setattr(
-        "vaf.api.whatsapp_bridge.send_whatsapp_with_confirmation",
+        "vaf.core.whatsapp_send.send_with_confirmation",
         lambda username, chat_jid, text, **kwargs: "Message sent via WhatsApp.",
     )
 
@@ -104,7 +105,7 @@ def _front_office_stubs(monkeypatch, sent):
         lambda user_scope_id, username: "491761234567@s.whatsapp.net",
     )
     monkeypatch.setattr(
-        "vaf.api.whatsapp_bridge.send_whatsapp_with_confirmation",
+        "vaf.core.whatsapp_send.send_with_confirmation",
         lambda username, chat_jid, text, **kwargs: sent.append(chat_jid) or "Message sent via WhatsApp.",
     )
     _install_fake_module(monkeypatch, "vaf.core.outbound_sanitizer", sanitize_outgoing_message=lambda text: text)

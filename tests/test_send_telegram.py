@@ -4,7 +4,7 @@
 import sys
 from types import ModuleType, SimpleNamespace
 
-from vaf.api import telegram_bridge
+from vaf.core import telegram_send
 from vaf.core.config import Config
 from vaf.tools.send_telegram import SendTelegramTool
 
@@ -31,7 +31,7 @@ def test_send_telegram_uses_direct_fallback_without_bridge_callback(monkeypatch)
         lambda user_scope_id, username: "12345",
     )
     monkeypatch.setattr("vaf.core.telegram_reply.has_telegram_reply_callback", lambda: False)
-    monkeypatch.setattr("vaf.api.telegram_bridge.send_telegram_message_direct", fake_direct)
+    monkeypatch.setattr("vaf.core.telegram_send.send_telegram_message", fake_direct)
 
     _install_fake_module(
         monkeypatch,
@@ -83,7 +83,7 @@ def test_send_telegram_uses_direct_fallback_without_bridge_callback(monkeypatch)
     }
 
 
-def test_send_telegram_message_direct_posts_to_bot_api(monkeypatch):
+def test_send_telegram_message_posts_to_bot_api(monkeypatch):
     monkeypatch.setattr(
         Config,
         "get",
@@ -112,10 +112,10 @@ def test_send_telegram_message_direct_posts_to_bot_api(monkeypatch):
         )
         return SimpleNamespace(ok=True, status_code=200, text="OK")
 
-    monkeypatch.setattr(telegram_bridge.requests, "post", fake_post)
+    monkeypatch.setattr(telegram_send.requests, "post", fake_post)
     _install_fake_module(monkeypatch, "vaf.core.log_helper", log_telegram_reply=lambda message: None)
 
-    ok, error = telegram_bridge.send_telegram_message_direct("999", "Testnachricht")
+    ok, error = telegram_send.send_telegram_message("999", "Testnachricht")
 
     assert ok is True
     assert error == ""
@@ -128,3 +128,31 @@ def test_send_telegram_message_direct_posts_to_bot_api(monkeypatch):
             "timeout": 10,
         }
     ]
+
+
+def test_send_telegram_uses_the_bridge_callback_when_one_is_registered(monkeypatch):
+    """In the bridge's process the reply goes through its queue (`send_telegram_reply`), never
+    the direct Bot API post. MUTATION: swap the callback branch - red."""
+    replies = []
+
+    def no_direct(*args, **kwargs):
+        raise AssertionError("posted to the Bot API although the bridge runs here")
+
+    monkeypatch.setattr(
+        "vaf.core.messaging_connections.get_telegram_chat_id",
+        lambda user_scope_id, username: "12345",
+    )
+    monkeypatch.setattr("vaf.core.telegram_reply.has_telegram_reply_callback", lambda: True)
+    monkeypatch.setattr(
+        "vaf.core.telegram_reply.send_telegram_reply",
+        lambda chat_id, text, **kwargs: replies.append((chat_id, text, kwargs)) or True,
+    )
+    monkeypatch.setattr("vaf.core.telegram_send.send_telegram_message", no_direct)
+    _install_fake_module(monkeypatch, "vaf.core.outbound_sanitizer", sanitize_outgoing_message=lambda text: text)
+    _install_fake_module(monkeypatch, "vaf.core.session", SessionManager=None, Session=None)
+    _install_fake_module(monkeypatch, "vaf.core.user_notifications", append_notification=lambda *a, **k: None)
+
+    result = SendTelegramTool().run(message="Hallo", user_scope_id="scope-1", username="admin")
+
+    assert result == "Message sent to the user via Telegram."
+    assert replies == [("12345", "Hallo", {"voice_lang": None, "file_path": None})]

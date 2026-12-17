@@ -33,6 +33,7 @@ import pytest
 
 import windows_file_semantics
 from vaf.api import whatsapp_bridge as wa
+from vaf.core import whatsapp_send
 from vaf.core.platform import Platform
 
 # A rename's hold between its open and its move, in the emulated Windows mode.
@@ -42,8 +43,8 @@ RENAME_PAUSES = (0.0, 0.0002, 0.001)
 @pytest.fixture
 def ipc(tmp_path, monkeypatch):
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
-    wa._ensure_ipc_dirs()
-    return wa._ipc_requests_dir()
+    whatsapp_send.ensure_ipc_dirs()
+    return whatsapp_send.ipc_requests_dir()
 
 
 def _seeded_pause(seed):
@@ -69,8 +70,8 @@ def mode(request, tmp_path, monkeypatch):
 
 
 def _write_request(req_id):
-    """A request file as `send_whatsapp_with_confirmation` writes it (temp name, then replace)."""
-    wa._write_json_atomic(wa._ipc_requests_dir() / f"{time.time_ns()}_{req_id}.json", {
+    """A request file as `whatsapp_send.send_with_confirmation` writes it (temp name, then replace)."""
+    whatsapp_send.write_json_atomic(whatsapp_send.ipc_requests_dir() / f"{time.time_ns()}_{req_id}.json", {
         "req_id": req_id, "username": "alice", "chat_jid": "491700000042@s.whatsapp.net",
         "text": "hi", "voice_path": "", "document_path": "", "response_path": "",
         "origin": "", "user_scope_id": "ab12cd34-0000-4000-8000-000000000001",
@@ -308,7 +309,7 @@ def test_a_request_that_cannot_be_read_yet_waits_for_the_next_pass(ipc, tmp_path
         release.wait(10)
     seam = windows_file_semantics.install(monkeypatch, tmp_path, pause=hold)
     result = tmp_path / "data" / "result.json"
-    wa._write_json_atomic(ipc / "0000000000000000001_r1.json", {
+    whatsapp_send.write_json_atomic(ipc / "0000000000000000001_r1.json", {
         "req_id": "r1", "username": "alice", "chat_jid": "491700000042@s.whatsapp.net",
         "text": "hi", "response_path": str(result)})
     (found,) = ipc.glob("*.json")

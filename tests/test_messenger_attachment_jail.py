@@ -81,7 +81,7 @@ def _telegram_seams(monkeypatch, calls):
         lambda user_scope_id, username: "12345",
     )
     monkeypatch.setattr("vaf.core.telegram_reply.has_telegram_reply_callback", lambda: False)
-    monkeypatch.setattr("vaf.api.telegram_bridge.send_telegram_message_direct", fake_direct)
+    monkeypatch.setattr("vaf.core.telegram_send.send_telegram_message", fake_direct)
     _install_fake_module(monkeypatch, "vaf.core.outbound_sanitizer",
                          sanitize_outgoing_message=lambda text: text)
 
@@ -182,7 +182,7 @@ def test_whatsapp_passes_the_link_path_not_its_target(monkeypatch, tmp_path):
         "vaf.core.messaging_connections.get_whatsapp_chat_jid",
         lambda user_scope_id, username: "491761234567@s.whatsapp.net",
     )
-    monkeypatch.setattr("vaf.api.whatsapp_bridge.send_whatsapp_with_confirmation", fake_send)
+    monkeypatch.setattr("vaf.core.whatsapp_send.send_with_confirmation", fake_send)
     _install_fake_module(monkeypatch, "vaf.core.outbound_sanitizer",
                          sanitize_outgoing_message=lambda text: text)
     _install_fake_module(monkeypatch, "vaf.core.user_notifications",

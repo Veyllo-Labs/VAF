@@ -384,7 +384,8 @@ def test_a_busy_whatsapp_voice_reply_goes_out_as_text_without_a_second_wait(monk
     monkeypatch.setattr(sc, "synthesize", busy)
     monkeypatch.setattr(wa, "_is_reply_allowed", lambda *a, **kw: True)
     monkeypatch.setattr(wa, "_outgoing_queue", out)
-    monkeypatch.setitem(wa._voice_reply_pending, "tenant|123@s.whatsapp.net", "de")
+    from vaf.core import channel_reply
+    monkeypatch.setitem(channel_reply._voice_reply_pending, ("whatsapp", "tenant|123@s.whatsapp.net"), "de")
     assert wa._enqueue_reply("tenant", "123@s.whatsapp.net", "Hallo!", user_scope_id="wa-scope-1")
     assert calls == ["de"]
     assert out.get_nowait() == ("tenant", "123@s.whatsapp.net", "Hallo!", None, None, None, None, None, "wa-scope-1")
@@ -404,11 +405,11 @@ def test_local_tts_counts_no_cloud_request(monkeypatch):
 def test_telegram_voice_reply_waits_briefly_on_the_one_sender_thread(monkeypatch):
     """Every Telegram chat is sent by one thread: a voice reply waits at most WAIT_LIVE_S
     for a TTS slot, then the caller sends the text. MUTATION: the 180 s default - red."""
-    import vaf.api.telegram_bridge as tg
+    from vaf.core import telegram_send
     seen = {}
     monkeypatch.setattr(sc, "synthesize", lambda text, lang, **kw: seen.update(kw) or None)
-    monkeypatch.setitem(tg._voice_reply_scope, "77", "tenant-scope-1")
-    assert asyncio.run(tg._send_voice_reply("token", "77", "Hallo", "de")) is False
+    assert asyncio.run(telegram_send.send_voice("token", "77", "Hallo", "de",
+                                                user_key="tenant-scope-1")) is False
     assert seen["deadline_s"] == sc.WAIT_LIVE_S and seen["user_key"] == "tenant-scope-1"
 
 

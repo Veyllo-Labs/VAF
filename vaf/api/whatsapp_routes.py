@@ -1805,8 +1805,9 @@ async def send_whatsapp_message(request: Request, body: SendRequest):
     starts talking to someone nobody allowed."""
     import asyncio
 
-    from vaf.api.whatsapp_bridge import is_bridge_running, send_whatsapp_with_confirmation
+    from vaf.api.whatsapp_bridge import is_bridge_running
     from vaf.core.contacts_store import whatsapp_send_jid
+    from vaf.core.whatsapp_send import send_with_confirmation
 
     cid = (body.chat_id or "").strip()
     text = (body.text or "").strip()
@@ -1823,7 +1824,7 @@ async def send_whatsapp_message(request: Request, body: SendRequest):
         raise HTTPException(status_code=400, detail="chat_id is not a phone number or chat address")
     user_info = get_current_vaf_user(request)
     result = await asyncio.to_thread(
-        send_whatsapp_with_confirmation, user_info["username"], chat_jid, text,
+        send_with_confirmation, user_info["username"], chat_jid, text,
         allow_contact_send=True, origin="owner", user_scope_id=user_info["user_scope_id"])
     if not str(result).startswith("Message sent"):
         raise HTTPException(status_code=502, detail=str(result))

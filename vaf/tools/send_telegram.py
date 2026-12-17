@@ -95,7 +95,7 @@ class SendTelegramTool(BaseTool):
         try:
             from vaf.core.messaging_connections import get_telegram_chat_id
             from vaf.core.telegram_reply import has_telegram_reply_callback, send_telegram_reply
-            from vaf.api.telegram_bridge import send_telegram_message_direct
+            from vaf.core.telegram_send import send_telegram_message
         except ImportError as e:
             return f"Telegram send unavailable: {e}"
 
@@ -122,7 +122,7 @@ class SendTelegramTool(BaseTool):
 
         voice_lang = (kwargs.get("voice_lang") or "").strip()
         if not has_telegram_reply_callback():
-            ok, error = send_telegram_message_direct(
+            ok, error = send_telegram_message(
                 chat_id,
                 out[:4096],
                 voice_lang=voice_lang[:2].lower() if voice_lang else None,

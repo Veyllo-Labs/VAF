@@ -214,14 +214,14 @@ def _sweep_votes(room, host, human_peers, now: float) -> None:
 def _front_office_chat_ref(metadata, username):
     """Which conversation a Front Office turn belongs to, in the message store's terms, so the
     agent's question to the person can be recorded on that chat (the inbox's "waits for you,
-    the agent asked"). Read off the task metadata the bridges already carry; an unresolved
-    WhatsApp @lid has no store key and gives None."""
+    the agent asked"). Read off the task metadata the bridges already carry. A WhatsApp turn
+    carries the key its ingress stored the message under (``whatsapp_chat_id``), so the mark
+    lands on that very chat; an unresolved @lid has no store key and gives None."""
     meta = metadata or {}
     try:
         jid = str(meta.get("whatsapp_chat_jid") or "").strip()
         if jid:
-            from vaf.api.whatsapp_bridge import _jid_to_chat_id
-            key = _jid_to_chat_id((username or "").strip() or "admin", jid)
+            key = str(meta.get("whatsapp_chat_id") or "").strip()
             return {"channel": "whatsapp", "chat_id": key} if key else None
         tg = str(meta.get("telegram_chat_id") or "").strip()
         if tg:
@@ -366,16 +366,11 @@ def _drop_pending_voice_reply(source, meta: dict) -> None:
     WhatsApp by user and JID; Discord has no voice reply). A failed turn's sentence goes out
     as text, also after a voice note. Never raises."""
     try:
+        from vaf.core.channel_reply import drop_voice_reply
         if source == "telegram" and meta.get("telegram_chat_id"):
-            from vaf.api.telegram_bridge import _voice_reply_lock, _voice_reply_pending
-            key = str(meta["telegram_chat_id"])
+            drop_voice_reply("telegram", str(meta["telegram_chat_id"]))
         elif source == "whatsapp" and meta.get("whatsapp_chat_jid"):
-            from vaf.api.whatsapp_bridge import _voice_reply_lock, _voice_reply_pending
-            key = f"{meta.get('username') or 'admin'}|{meta['whatsapp_chat_jid']}"
-        else:
-            return
-        with _voice_reply_lock:
-            _voice_reply_pending.pop(key, None)
+            drop_voice_reply("whatsapp", f"{meta.get('username') or 'admin'}|{meta['whatsapp_chat_jid']}")
     except Exception:
         pass
 

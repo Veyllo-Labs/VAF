@@ -161,6 +161,7 @@ def test_a_provider_failure_is_an_error_frame_not_an_empty_draft(composer, monke
 @pytest.fixture
 def sender(monkeypatch):
     import vaf.api.whatsapp_bridge as wa
+    from vaf.core import whatsapp_send
     seen = {}
     monkeypatch.setattr(wa, "is_bridge_running", lambda: True)
 
@@ -168,7 +169,7 @@ def sender(monkeypatch):
         seen.update(username=username, chat_jid=chat_jid, text=text, **kw)
         return seen.get("_answer", "Message sent via WhatsApp.")
 
-    monkeypatch.setattr(wa, "send_whatsapp_with_confirmation", _send)
+    monkeypatch.setattr(whatsapp_send, "send_with_confirmation", _send)
     return seen
 
 

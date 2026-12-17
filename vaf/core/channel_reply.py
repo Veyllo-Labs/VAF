@@ -21,10 +21,18 @@ session's WhatsApp jid, and hands the Veyllo App its streamed reply's end, none 
 plain-text answer does. ``CHAT_ADDRESS_KEYS`` is a per-channel table on purpose (each bridge
 sets its own key); a channel added later needs a row there or its own branch, and becomes a
 registry field (the address key) once a sixth channel comes.
+
+The pending voice reply: a chat whose person sent a voice note is answered aloud next time,
+in the language the note was in. ONE table for both messengers that read replies aloud
+(``expect_voice_reply``, ``take_voice_reply``, ``drop_voice_reply``), keyed by channel and the
+bridge's own chat key: Telegram's ``chat_id``, WhatsApp's ``"<username>|<jid>"``. The bridges
+set and take an entry; the runner drops it when a failed turn answers in text, without
+importing a bridge.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+import threading
+from typing import Any, Dict, Optional, Tuple
 
 # The metadata key that addresses each channel's chat, in the order a turn without a known
 # source is matched (the order the drain has always tried them in).
@@ -79,3 +87,28 @@ def reply_to_chat(source: Optional[str], meta: Optional[Dict[str, Any]], text: s
         from vaf.core.app_link import bridge
         return bridge.send_text(meta, text)
     return False
+
+
+# (channel, chat key) -> the language of the voice note the next reply answers. An entry per
+# chat that sent a voice note and has not been answered yet: bounded by the chats that may
+# write in at all.
+_voice_reply_pending: Dict[Tuple[str, str], str] = {}
+_voice_reply_lock = threading.Lock()
+
+
+def expect_voice_reply(channel: str, key: str, lang: str) -> None:
+    """The next reply on ``channel`` to the chat ``key`` goes out as a voice message in
+    ``lang`` (the last voice note wins)."""
+    with _voice_reply_lock:
+        _voice_reply_pending[(str(channel), str(key))] = str(lang)
+
+
+def take_voice_reply(channel: str, key: str) -> Optional[str]:
+    """The pending voice reply's language for this chat, consumed, or None."""
+    with _voice_reply_lock:
+        return _voice_reply_pending.pop((str(channel), str(key)), None)
+
+
+def drop_voice_reply(channel: str, key: str) -> None:
+    """Make the next reply to this chat a text again."""
+    take_voice_reply(channel, key)

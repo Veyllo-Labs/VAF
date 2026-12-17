@@ -1,0 +1,514 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""The messenger send halves live in the engine, and the bridges send through them.
+
+`vaf.core.telegram_send` posts to the Bot API, `vaf.core.whatsapp_send` is the WhatsApp send
+entry with its file lane, and `vaf.core.channel_reply` holds the one pending-voice-reply
+table; the engine imports nothing from `vaf.api` (tests/test_engine_upward_calls_ratchet.py).
+These tests pin the lanes a send takes:
+
+- the Telegram bridge's sender loop posts only through `telegram_send`, and still falls back
+  to text when a document or a voice reply fails, while `send_telegram_message` returns the
+  failure;
+- the WhatsApp bridge registers its in-process sender when it is imported; with a live Node
+  a send stays in the process, without one it becomes a request file;
+- a request file is checked against the reply rule by the bridge's sender loop unless it
+  carries `allow_contact_send: true` or no key at all (a file from an older producer);
+- the send tools and the main-messenger delivery work in a process that cannot import
+  `vaf.api` at all;
+- the WhatsApp ingress hands the runner the chat's store key.
+
+No test reaches a real Bot API, Node process or network: every send is faked."""
+import ast
+import io
+import json
+import os
+import queue
+import random
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from vaf.api import telegram_bridge as tg
+from vaf.api import whatsapp_bridge as wa
+from vaf.core import channel_reply, telegram_send, whatsapp_send
+from vaf.core.config import Config
+from vaf.core.platform import Platform
+
+ROOT = Path(__file__).resolve().parents[1]
+ADMIN_SCOPE = "ab12cd34-0000-4000-8000-0000000000aa"
+JID = "491700000042@s.whatsapp.net"
+
+
+def _no_network(*args, **kwargs):
+    raise AssertionError(f"a test reached the network: {args[:1]}")
+
+
+# -- Telegram -------------------------------------------------------------------------------
+
+@pytest.fixture
+def tg_posts(monkeypatch):
+    """The engine's three Telegram posts, recorded; a real post anywhere fails the test."""
+    calls = []
+    outcome = {"text": (True, ""), "document": (True, ""), "voice": True}
+    monkeypatch.setattr(telegram_send.requests, "post", _no_network)
+    monkeypatch.setattr(telegram_send, "post_text",
+                        lambda token, chat, text: calls.append(("text", chat, text)) or outcome["text"])
+    monkeypatch.setattr(telegram_send, "post_document",
+                        lambda token, chat, caption, path: calls.append(("document", chat, caption, path))
+                        or outcome["document"])
+
+    async def fake_voice(token, chat, text, lang, *, user_key=None):
+        calls.append(("voice", chat, lang, user_key))
+        return outcome["voice"]
+
+    monkeypatch.setattr(telegram_send, "send_voice", fake_voice)
+    return SimpleNamespace(calls=calls, outcome=outcome)
+
+
+def _run_telegram_loop(monkeypatch, *items):
+    q = queue.Queue()
+    for item in items:
+        q.put(item)
+    q.put(None)
+    monkeypatch.setattr(tg, "_outgoing_queue", q)
+    tg._sender_loop("token")
+
+
+def test_telegram_bridge_posts_through_the_engine(monkeypatch, tmp_path, tg_posts):
+    """MUTATION: inline a `requests.post(url_message, ...)` back into the loop - red (the
+    recorder misses the text, and the source check finds the post)."""
+    doc = tmp_path / "invoice.pdf"
+    doc.write_bytes(b"%PDF-1.4")
+    _run_telegram_loop(monkeypatch, ("77", "hello"), ("77", "here it is", None, str(doc)))
+    assert tg_posts.calls == [("text", "77", "hello"), ("document", "77", "here it is", str(doc))]
+
+    tree = ast.parse((ROOT / "vaf" / "api" / "telegram_bridge.py").read_bytes())
+    loop = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_sender_loop")
+    posts = [ast.unparse(n) for n in ast.walk(loop) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Attribute) and n.func.attr == "post"
+             and ast.unparse(n.func.value) == "requests"]
+    assert posts == [], "the sender loop posts to Telegram by itself"
+    texts = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    assert not [t for t in texts if "/sendMessage" in t or "/sendDocument" in t], \
+        "the bridge builds a sendMessage or sendDocument URL of its own"
+
+
+def test_the_bridge_falls_back_to_text_and_the_direct_send_does_not(monkeypatch, tmp_path, tg_posts):
+    """The sender loop answers a person who asked something, so a failed document or voice
+    reply still goes out as text; `send_telegram_message` is a tool's send and returns the
+    failure. MUTATION: drop the loop's fallback, or add one to `send_telegram_message` - red."""
+    doc = tmp_path / "invoice.pdf"
+    doc.write_bytes(b"%PDF-1.4")
+    tg_posts.outcome.update(document=(False, "x"), voice=False)
+    _run_telegram_loop(monkeypatch, ("77", "caption", None, str(doc)), ("78", "spoken", "de"))
+    assert tg_posts.calls == [("document", "77", "caption", str(doc)), ("text", "77", "caption"),
+                              ("voice", "78", "de", None), ("text", "78", "spoken")]
+
+    tg_posts.calls.clear()
+    monkeypatch.setattr("vaf.core.channel_secrets.channel_secret", lambda name: "token")
+    monkeypatch.setattr(Config, "get", classmethod(lambda cls, key, default=None: {} if key == "telegram_config"
+                                                   else default))
+    ok, error = telegram_send.send_telegram_message("77", "caption", file_path=str(doc))
+    assert ok is False and error == "Telegram sendDocument failed: x"
+    ok, error = telegram_send.send_telegram_message("78", "spoken", voice_lang="de")
+    assert ok is False and error == "Telegram sendVoice failed"
+    assert [c[0] for c in tg_posts.calls] == ["document", "voice"], "the direct send fell back to text"
+
+
+def test_a_pending_voice_reply_is_read_aloud_with_the_senders_scope(monkeypatch, tg_posts):
+    """A voice note sets the shared table, the bridge's next reply to that chat consumes it and
+    waits in the TTS queue as the sender's scope. MUTATION: take the entry under another key,
+    or stop passing the bridge's scope as `user_key` - red."""
+    monkeypatch.setitem(tg._voice_reply_scope, "77", "tenant-scope-1")
+    channel_reply.expect_voice_reply("telegram", "77", "de")
+    try:
+        _run_telegram_loop(monkeypatch, ("77", "answer"))
+    finally:
+        channel_reply.drop_voice_reply("telegram", "77")
+    assert tg_posts.calls == [("voice", "77", "de", "tenant-scope-1")]
+    assert ("telegram", "77") not in channel_reply._voice_reply_pending
+
+
+def test_post_text_retries_refused_markup_as_plain_text(monkeypatch):
+    """The parse-entities retry moved with the post: one copy for both senders."""
+    sent = []
+
+    def fake_post(url, json=None, data=None, files=None, timeout=None):
+        sent.append(json)
+        if len(sent) == 1:
+            return SimpleNamespace(ok=False, status_code=400, text="Bad Request: can't parse entities")
+        return SimpleNamespace(ok=True, status_code=200, text="OK")
+
+    monkeypatch.setattr(telegram_send.requests, "post", fake_post)
+    assert telegram_send.post_text("token", "77", "**bold") == (True, "")
+    assert sent == [{"chat_id": "77", "text": "**bold", "parse_mode": "HTML"},
+                    {"chat_id": "77", "text": "**bold"}]
+    monkeypatch.setattr(telegram_send.requests, "post",
+                        lambda url, **kw: SimpleNamespace(ok=False, status_code=403, text="Forbidden" * 40))
+    ok, error = telegram_send.post_text("token", "77", "plain")
+    assert ok is False and error == "403 " + ("Forbidden" * 40)[:200]
+
+
+# -- the pending voice reply ----------------------------------------------------------------
+
+_REMOVED_TELEGRAM = ("send_telegram_message_direct", "_to_telegram_html", "_telegram_text_payload",
+                     "_telegram_caption_data", "_send_voice_reply", "_send_audio_as_document",
+                     "_voice_reply_pending", "_voice_reply_lock")
+_REMOVED_WHATSAPP = ("send_whatsapp_with_confirmation", "_ipc_base_dir", "_ipc_requests_dir",
+                     "_ipc_results_dir", "_ipc_state_path", "_ensure_ipc_dirs", "_write_json_atomic",
+                     "_read_bridge_state", "_wait_for_external_send_result", "_sent_text", "SENT_TEXTS",
+                     "SEND_UNCONFIRMED", "NO_ACCOUNT_FOR_REQUEST", "_voice_reply_pending",
+                     "_voice_reply_lock")
+
+
+def test_the_whatsapp_ingress_flush_sets_the_shared_table(monkeypatch):
+    """MUTATION: leave a dict of its own in the bridge and write there - red."""
+    added = []
+    monkeypatch.setattr(wa, "TaskQueue", lambda: SimpleNamespace(add=lambda **kw: added.append(kw)))
+    key = f"alice|{JID}"
+    monkeypatch.setitem(wa._wa_pending, key, {
+        "session_id": "s", "username": "alice", "from_jid": JID, "body": "hallo", "parts": 1,
+        "voice_lang": "tr", "metadata": {}, "timer": None})
+    try:
+        wa._wa_flush(key)
+        assert channel_reply._voice_reply_pending.get(("whatsapp", key)) == "tr"
+    finally:
+        channel_reply.drop_voice_reply("whatsapp", key)
+    assert len(added) == 1
+
+
+# -- the WhatsApp entry and its two lanes ---------------------------------------------------
+
+def test_bridge_registers_its_sender():
+    """Importing the bridge registers its in-process sender, and none of the moved names is
+    left in either bridge (no alias). MUTATION: delete the registration line; leave an alias
+    `send_whatsapp_with_confirmation = ...` - red."""
+    assert whatsapp_send._in_process_sender is wa._send_in_process
+    assert [n for n in _REMOVED_WHATSAPP if hasattr(wa, n)] == []
+    assert [n for n in _REMOVED_TELEGRAM if hasattr(tg, n)] == []
+
+
+@pytest.fixture
+def admin_node(monkeypatch, tmp_path):
+    """The admin's Node runs in this process (its stdin recorded), a bridge runs, and every
+    chat may be answered unless a test says otherwise."""
+    state = {"local_admin_scope_id": ADMIN_SCOPE, "local_admin_username": "admin",
+             "whatsapp_config": {"enabled": True}}
+    monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
+    monkeypatch.setattr(Config, "APP_DIR", tmp_path / "app")
+    monkeypatch.setattr(Config, "get", classmethod(lambda cls, key, default=None: state.get(key, default)))
+    monkeypatch.setattr("vaf.core.config.scope_id_for_username",
+                        lambda name: ADMIN_SCOPE if str(name or "") == "admin" else None)
+    written = io.StringIO()
+    monkeypatch.setattr(wa, "_processes", {"admin": SimpleNamespace(stdin=written, poll=lambda: None)})
+    monkeypatch.setattr(wa, "_scope_by_user", {"admin": ADMIN_SCOPE})
+    monkeypatch.setattr(wa, "_bridge_thread", SimpleNamespace(is_alive=lambda: True))
+    monkeypatch.setattr(wa, "_outgoing_queue", queue.Queue())
+    monkeypatch.setattr(wa, "_pending_sends", {})
+    monkeypatch.setattr(wa, "_external_pending_results", {})
+    monkeypatch.setattr(wa, "_lid_mappings", {})
+    monkeypatch.setattr(wa, "_append_chat_activity", lambda *a, **k: None)
+    asked = []
+
+    def reply_rule(username, chat_jid, user_scope_id=None):
+        asked.append((username, chat_jid, user_scope_id))
+        return rule["allowed"]
+
+    rule = {"allowed": True}
+    monkeypatch.setattr(wa, "_is_reply_allowed", reply_rule)
+    whatsapp_send.write_json_atomic(whatsapp_send.ipc_state_path(),
+                                    {"running": True, "usernames": ["admin"], "updated_at": time.time()})
+    return SimpleNamespace(written=written, asked=asked, rule=rule)
+
+
+def _requests():
+    whatsapp_send.ensure_ipc_dirs()
+    return sorted(whatsapp_send.ipc_requests_dir().glob("*.json"))
+
+
+def _sent_to_node(node):
+    return [json.loads(line) for line in node.written.getvalue().splitlines()]
+
+
+def test_a_live_node_in_this_process_takes_the_send_without_a_file(admin_node):
+    """MUTATION: return None from `_send_in_process` unconditionally - a file appears - red."""
+    out = whatsapp_send.send_with_confirmation("admin", JID, "hi", timeout=0.05, user_scope_id=ADMIN_SCOPE)
+    assert out == whatsapp_send.SEND_UNCONFIRMED, "nobody answered for the fake Node"
+    item = wa._outgoing_queue.get_nowait()
+    assert item[:3] == ("admin", JID, "hi") and item[8] == ADMIN_SCOPE
+    assert _requests() == []
+
+
+def _consume_one(seen, success=True, error=""):
+    """Play the bridge's consumer once: take the request file, answer it."""
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        found = _requests()
+        if found:
+            data = json.loads(found[0].read_bytes())
+            found[0].unlink()
+            seen.append(data)
+            whatsapp_send.write_json_atomic(Path(data["response_path"]),
+                                            {"success": success, "error": error, "updated_at": time.time()})
+            return
+        time.sleep(0.02)
+
+
+@pytest.mark.parametrize("allow_contact_send", [False, True])
+def test_without_a_registered_sender_the_send_becomes_a_request_file(admin_node, monkeypatch,
+                                                                     allow_contact_send):
+    """A process without the bridge (no sender registered) writes the request the running
+    bridge consumes, with the scope, the name and whether the reply rule applies. MUTATION:
+    drop `user_scope_id` or `allow_contact_send` from the request - red."""
+    monkeypatch.setattr(whatsapp_send, "_in_process_sender", None)
+    seen = []
+    consumer = threading.Thread(target=_consume_one, args=(seen,), daemon=True)
+    consumer.start()
+    out = whatsapp_send.send_with_confirmation("admin", JID, "hi", timeout=5.0, user_scope_id=ADMIN_SCOPE,
+                                               allow_contact_send=allow_contact_send)
+    consumer.join(5)
+    assert out == "Message sent via WhatsApp."
+    assert [(d["username"], d["user_scope_id"], d["allow_contact_send"]) for d in seen] == [
+        ("admin", ADMIN_SCOPE, allow_contact_send)]
+    assert wa._outgoing_queue.empty() and admin_node.asked == [], "the producer asked the rule itself"
+
+
+# -- the reply rule on a request file -------------------------------------------------------
+
+_ABSENT = object()
+
+
+def _file_request_pass(node, value, req_id):
+    """Write one request file carrying `allow_contact_send` = `value` (or no key), run one
+    sender-loop pass over it, and return (whether the rule was asked, the result file, what
+    the Node was told)."""
+    response = whatsapp_send.ipc_results_dir() / f"{req_id}.json"
+    request = {"req_id": req_id, "username": "admin", "chat_jid": JID, "text": "hi",
+               "voice_path": "", "document_path": "", "response_path": str(response),
+               "origin": "", "user_scope_id": ADMIN_SCOPE}
+    if value is not _ABSENT:
+        request["allow_contact_send"] = value
+    whatsapp_send.ensure_ipc_dirs()
+    (whatsapp_send.ipc_requests_dir() / f"{time.time_ns()}_{req_id}.json").write_text(
+        json.dumps(request), encoding="utf-8")
+    item = wa._dequeue_external_send_request()
+    assert item is not None
+    q = queue.Queue()
+    q.put(item)
+    q.put(None)
+    node.asked.clear()
+    node.written.seek(0)
+    node.written.truncate()
+    wa._sender_loop(q, threading.Event())
+    result = json.loads(response.read_bytes()) if response.exists() else None
+    return bool(node.asked), result, _sent_to_node(node)
+
+
+@pytest.mark.parametrize("value", [_ABSENT, True, False, "no", 0, None, 1, "true"],
+                         ids=["absent", "true", "false", "no", "zero", "null", "one", "string-true"])
+def test_file_request_reply_gate(admin_node, value):
+    """The bridge asks the reply rule for a request file unless it says exactly `true` or has
+    no key (an older producer checked); a refusal reaches the caller word for word, and nothing
+    reaches the Node. MUTATION: treat any truthy value as allowed ("no" passes); check legacy
+    files; prefix the refusal - red."""
+    admin_node.rule["allowed"] = False
+    asked, result, to_node = _file_request_pass(admin_node, value, "rq")
+    if value is _ABSENT or value is True:
+        assert not asked and result is None
+        assert [c["text"] for c in to_node] == ["hi"]
+        return
+    assert asked and to_node == []
+    assert result["success"] is False and result["error"] == whatsapp_send.REPLY_NOT_ALLOWED
+    # The caller's wait hands the refusal back as it is, without the delivery-failure prefix.
+    whatsapp_send.write_json_atomic(whatsapp_send.ipc_results_dir() / "again.json", result)
+    assert whatsapp_send.wait_for_external_send_result(
+        whatsapp_send.ipc_results_dir() / "again.json", timeout=1.0) == whatsapp_send.REPLY_NOT_ALLOWED
+
+
+def test_an_allowed_file_request_is_checked_and_sent(admin_node):
+    admin_node.rule["allowed"] = True
+    asked, result, to_node = _file_request_pass(admin_node, False, "ok")
+    assert asked and result is None and [c["text"] for c in to_node] == ["hi"]
+
+
+def _draw(rng):
+    kind = rng.randrange(8)
+    if kind == 0:
+        return _ABSENT
+    if kind == 1:
+        return rng.choice([True, False])
+    if kind == 2:
+        return rng.randint(-3, 3)
+    if kind == 3:
+        return rng.choice([0.0, 1.0, -1.5, 2.5])
+    if kind == 4:
+        return rng.choice(["", "true", "True", "false", "yes", "1", " true", "no"])
+    if kind == 5:
+        return None
+    if kind == 6:
+        return rng.choice([[], [True], [1, 2]])
+    return rng.choice([{}, {"a": True}, {"allow": 1}])
+
+
+def test_the_reply_gate_fuzzed(admin_node):
+    """Seeded draw over JSON values (and a missing key), one sender-loop pass each. Oracle:
+    the rule is asked unless the key is absent or the value is exactly `true`."""
+    rng = random.Random(635)
+    admin_node.rule["allowed"] = False
+    mismatches = []
+    for n in range(300):
+        value = _draw(rng)
+        asked, result, to_node = _file_request_pass(admin_node, value, f"f{n}")
+        expected = not (value is _ABSENT or value is True)
+        refused = bool(result) and result.get("error") == whatsapp_send.REPLY_NOT_ALLOWED
+        if asked != expected or refused != expected or bool(to_node) == expected:
+            mismatches.append((n, value, asked, result, to_node))
+    assert mismatches == []
+
+
+# -- a process that cannot import vaf.api ---------------------------------------------------
+
+_CHILD = textwrap.dedent('''
+    import importlib.abc, json, sys
+    from pathlib import Path
+
+    class _NoProduct(importlib.abc.MetaPathFinder):
+        def find_spec(self, name, path=None, target=None):
+            if name == "vaf.api" or name.startswith("vaf.api."):
+                raise ImportError("vaf.api is not importable in this process")
+            return None
+
+    sys.meta_path.insert(0, _NoProduct())
+    data_dir = Path(sys.argv[1])
+
+    import requests
+    posted = []
+
+    def fake_post(url, json=None, data=None, files=None, timeout=None):
+        posted.append(url.split("/")[-1])
+        return type("R", (), {"ok": True, "status_code": 200, "text": "OK"})()
+
+    requests.post = fake_post
+    from vaf.core.platform import Platform
+    Platform.data_dir = staticmethod(lambda: data_dir)
+    import vaf.core.channel_secrets as secrets
+    secrets.channel_secret = lambda name: "token"
+    import vaf.core.messaging_connections as mc
+    mc.get_telegram_chat_id = lambda scope, user: "12345"
+    mc.get_whatsapp_chat_jid = lambda scope, user: "491700000042@s.whatsapp.net"
+    mc.get_messaging_connections = lambda **kw: {"main_messenger": "whatsapp"}
+
+    from vaf.tools.send_telegram import SendTelegramTool
+    from vaf.tools.send_whatsapp import SendWhatsAppTool
+    scope = "ab12cd34-0000-4000-8000-000000000001"
+    out = {
+        "telegram": SendTelegramTool().run(message="hello", username="alice", user_scope_id=scope),
+        "whatsapp": SendWhatsAppTool().run(message="hello", username="alice", user_scope_id=scope),
+    }
+    attachment = data_dir / "report.txt"
+    attachment.write_text("x")
+    out["main"] = list(mc.send_to_main_messenger(scope, "alice", "", file_path=str(attachment), record=False))
+    out["posted"] = posted
+    out["api_loaded"] = sorted(m for m in sys.modules if m == "vaf.api" or m.startswith("vaf.api."))
+    print("RESULT " + json.dumps(out))
+''')
+
+
+def test_engine_sends_without_vaf_api(tmp_path):
+    """The send tools and the main-messenger delivery run in a process where `vaf.api` cannot
+    be imported: Telegram reaches the (faked) Bot API, WhatsApp writes request files that this
+    test answers as the bridge would. The child's home and XDG directories are scratch ones.
+    MUTATION: a function-local `from vaf.api.whatsapp_bridge import ...` in
+    `SendWhatsAppTool.run` (the child answers "WhatsApp send unavailable") - red."""
+    home = tmp_path / "home"
+    data = tmp_path / "data"
+    for d in (home, data):
+        d.mkdir()
+    env = dict(os.environ)
+    env.update(HOME=str(home), USERPROFILE=str(home), XDG_CONFIG_HOME=str(home / ".config"),
+               XDG_DATA_HOME=str(home / ".local" / "share"), XDG_CACHE_HOME=str(home / ".cache"),
+               PYTHONPATH=str(ROOT), PYTHON_KEYRING_BACKEND="keyring.backends.fail.Keyring")
+    ipc = data / "whatsapp_bridge_ipc"
+    (ipc / "requests").mkdir(parents=True)
+    (ipc / "results").mkdir()
+    (ipc / "bridge_state.json").write_text(json.dumps({"running": True, "usernames": ["alice"],
+                                                       "updated_at": time.time()}), encoding="utf-8")
+    child = subprocess.Popen([sys.executable, "-c", _CHILD, str(data)], env=env, cwd=str(tmp_path),
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    seen = []
+    deadline = time.time() + 120
+    try:
+        while child.poll() is None and time.time() < deadline:
+            for found in sorted((ipc / "requests").glob("*.json")):
+                request = json.loads(found.read_bytes())
+                found.unlink()
+                seen.append(request)
+                (Path(request["response_path"])).write_text(
+                    json.dumps({"success": True, "error": ""}), encoding="utf-8")
+            time.sleep(0.05)
+    finally:
+        if child.poll() is None:
+            child.kill()
+        stdout, stderr = child.communicate(timeout=10)
+    line = next((ln for ln in stdout.splitlines() if ln.startswith("RESULT ")), None)
+    assert line is not None, stderr[-2000:]
+    out = json.loads(line[len("RESULT "):])
+    assert out["api_loaded"] == []
+    assert out["telegram"] == "Message sent to the user via Telegram."
+    assert out["posted"] == ["sendMessage"]
+    assert out["whatsapp"] == "Message sent via WhatsApp."
+    assert out["main"] == [True, "whatsapp"]
+    assert [(r["username"], r["document_path"] != "") for r in seen] == [("alice", False), ("alice", True)]
+
+
+# -- the Front Office chat key --------------------------------------------------------------
+
+FO_SCOPE = "11111111-2222-3333-4444-555555555555"
+
+
+@pytest.fixture
+def open_inbound(monkeypatch, tmp_path):
+    from vaf.core import channel_message_store as store
+    from vaf.core.channel_ingress_policy import set_front_office
+    monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
+    cfg = {"whatsapp_config": {"enabled": True}, "local_admin_scope_id": FO_SCOPE,
+           "local_admin_username": "alice",
+           "channel_ingress_policy": set_front_office(None, True, "whatsapp", now=1)}
+    monkeypatch.setattr(Config, "get", classmethod(lambda cls, key, default=None: cfg.get(key, default)))
+    monkeypatch.setattr(Config, "load", classmethod(
+        lambda cls: {k: (dict(v) if isinstance(v, dict) else v) for k, v in cfg.items()}))
+    monkeypatch.setattr(Config, "save", classmethod(lambda cls, c: cfg.update(c)))
+    monkeypatch.setattr(wa, "_append_chat_activity", lambda *a, **k: None)
+    monkeypatch.setattr(wa, "_wa_flush", lambda key: None)
+    import vaf.core.security_events as sec
+    monkeypatch.setattr(sec, "log_security_event", lambda kind, **f: None)
+    monkeypatch.setattr("vaf.core.agent_events.announce_change", lambda scope, signal: None)
+    store._reset_announce_state()
+    yield
+    with wa._wa_pending_lock:
+        for key in [k for k in wa._wa_pending if k.startswith("alice|")]:
+            rec = wa._wa_pending.pop(key)
+            if rec.get("timer") is not None:
+                rec["timer"].cancel()
+
+
+def test_the_ingress_hands_the_runner_the_chats_store_key(open_inbound):
+    """MUTATION: drop the metadata line in the ingress; read `whatsapp_chat_jid` in the runner
+    instead of the key - red."""
+    from vaf.core.headless_runner import _front_office_chat_ref
+    wa._dispatch_bridge_event("alice", FO_SCOPE, "message", {"from": JID, "body": "hallo",
+                                                             "ts": int(time.time()),
+                                                             "message_id": "P1", "content_type": "text"})
+    meta = wa._wa_pending[f"alice|{JID}"]["metadata"]
+    assert meta["whatsapp_chat_id"] == "+491700000042" and meta["whatsapp_chat_jid"] == JID
+    assert _front_office_chat_ref(meta, "alice") == {"channel": "whatsapp", "chat_id": "+491700000042"}
+    # An unresolved @lid has no store key, and the runner records nothing.
+    assert _front_office_chat_ref({"whatsapp_chat_jid": "123456789012345@lid"}, "alice") is None

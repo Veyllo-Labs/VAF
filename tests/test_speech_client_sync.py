@@ -33,9 +33,10 @@ def _src(module) -> str:
 def test_no_direct_speech_endpoints_outside_client():
     import vaf.api.telegram_bridge as tg
     import vaf.api.whatsapp_bridge as wa
+    import vaf.core.telegram_send as tgs
     import vaf.tools.send_whatsapp as swa
 
-    for mod in (tg, wa, swa):
+    for mod in (tg, tgs, wa, swa):
         src = _src(mod)
         assert "/asr" not in src, f"{mod.__name__} bypasses speech_client (found /asr)"
         assert "/synthesize" not in src, f"{mod.__name__} bypasses speech_client (found /synthesize)"

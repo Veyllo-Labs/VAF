@@ -829,10 +829,10 @@ def test_the_tool_refuses_a_number_that_is_not_digits(monkeypatch):
 
     Every lane reaches the tool, unattended automations included, and the bridge would dial
     ``49176123456799`` for ``+491761234567 ext 99``."""
-    from vaf.api import whatsapp_bridge as wa
+    from vaf.core import whatsapp_send
     from vaf.tools.send_whatsapp import SendWhatsAppTool
     sent = []
-    monkeypatch.setattr(wa, "send_whatsapp_with_confirmation",
+    monkeypatch.setattr(whatsapp_send, "send_with_confirmation",
                         lambda *a, **k: sent.append((a, k)) or {"success": True})
     for number in ("+491761234567 ext 99", "+49176123456٧", "+49\u00a0176 1234567"):
         out = SendWhatsAppTool().run(to_phone=number, message="x", username="alice",

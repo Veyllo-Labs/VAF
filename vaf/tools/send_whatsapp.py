@@ -32,7 +32,7 @@ class SendWhatsAppTool(BaseTool):
     # What a result says became of the message, for a draft the outward hold sends again
     # (vaf/core/outbound_hold.py): "sent" uses the draft up, "unconfirmed" leaves it
     # ambiguous because it may have left, anything else is a failure and the draft waits.
-    # Lower-case prefixes of the bridge's own words (whatsapp_bridge.SENT_TEXTS and
+    # Lower-case prefixes of the send entry's own words (whatsapp_send.SENT_TEXTS and
     # SEND_UNCONFIRMED), kept in step by tests/test_outbox_send_outcome.py.
     delivery_markers = {
         "sent": ("message sent via whatsapp", "voice message sent via whatsapp",
@@ -91,10 +91,8 @@ class SendWhatsAppTool(BaseTool):
 
         try:
             from vaf.core.messaging_connections import get_whatsapp_chat_jid
-            from vaf.api.whatsapp_bridge import (
-                send_whatsapp_with_confirmation,
-                _phone_digits_canonical,
-            )
+            from vaf.core.whatsapp_send import send_with_confirmation
+            from vaf.core.contacts_store import phone_digits_canonical
             from vaf.core.contacts_store import whatsapp_send_jid
         except ImportError as e:
             return f"WhatsApp send unavailable: {e}"
@@ -125,10 +123,10 @@ class SendWhatsAppTool(BaseTool):
                 # The same JID, or the same non-empty number. A LID (and a group) canonicalises
                 # to "", so comparing digits alone would let every LID-mapped number pass as
                 # the owner whenever the owner's own endpoint is a LID.
-                owner_digits = _phone_digits_canonical(owner_jid or "")
+                owner_digits = phone_digits_canonical(owner_jid or "")
                 same_owner = bool(owner_jid) and (
                     owner_jid == chat_jid
-                    or (bool(owner_digits) and owner_digits == _phone_digits_canonical(chat_jid))
+                    or (bool(owner_digits) and owner_digits == phone_digits_canonical(chat_jid))
                 )
                 if not same_owner:
                     return (
@@ -199,7 +197,7 @@ class SendWhatsAppTool(BaseTool):
 
         try:
             # Voice/document use longer timeout in bridge (TTS + upload)
-            result = send_whatsapp_with_confirmation(
+            result = send_with_confirmation(
                 username, chat_jid, out,
                 voice_path=voice_path,
                 document_path=document_path,

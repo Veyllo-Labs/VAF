@@ -82,10 +82,11 @@ from vaf.core.messaging_connections import (
     channel_enabled_for_scope, save_whatsapp_chat_jid, whatsapp_session_id,
 )
 from vaf import describe_error
-from vaf.core.platform import Platform
 from vaf.core.task_queue import TaskQueue
 from vaf.core.whatsapp_auth import get_linked_phone, get_whatsapp_auth_dir, linked_usernames
 from vaf.core.whatsapp_reply import set_whatsapp_reply_callback
+from vaf.core import whatsapp_send
+from vaf.core.channel_reply import expect_voice_reply, take_voice_reply
 from vaf.core.whatsapp_send import chunk_whatsapp_text
 
 logger = logging.getLogger("vaf.api.whatsapp_bridge")
@@ -216,9 +217,6 @@ _terminating = 0
 COLD_START_TIMEOUT = 60.0
 # What a send answers when the account has no Node process of its own (see _process_for).
 NO_PROCESS_FOR_ACCOUNT = "No WhatsApp process runs for this account. Link WhatsApp in Settings, Connections."
-# What a send answers when it carries no scope and names somebody other than the local admin
-# (`config.messenger_lane_identity`): no account can be told, so nothing is sent.
-NO_ACCOUNT_FOR_REQUEST = "WhatsApp: Cannot send - a request without an account acts only for the local admin."
 _outgoing_queue: Optional[queue.Queue] = None
 # username -> user_scope_id of every running process, so the sender loop stores outbound
 # rows in the same per-scope store the inbound lane writes to.
@@ -251,10 +249,6 @@ _connection_status: Dict[str, bool] = {}
 _connection_events: Dict[str, threading.Event] = {}
 _connection_lock = threading.Lock()
 
-# Reply with voice when user sent voice (like Telegram)
-_voice_reply_pending: Dict[str, str] = {}  # "username|chat_jid" -> voice_lang
-_voice_reply_lock = threading.Lock()
-
 # Send confirmation: req_id -> queue that receives (success, error)
 _pending_sends: Dict[str, queue.Queue] = {}
 _pending_sends_lock = threading.Lock()
@@ -284,38 +278,6 @@ WA_DEBOUNCE_SECONDS = 7
 # card), so it is its own round; what must not happen is a new caller treating it as a door.
 
 
-def _ipc_base_dir() -> Path:
-    return Platform.data_dir() / "whatsapp_bridge_ipc"
-
-
-def _ipc_requests_dir() -> Path:
-    return _ipc_base_dir() / "requests"
-
-
-def _ipc_results_dir() -> Path:
-    return _ipc_base_dir() / "results"
-
-
-def _ipc_state_path() -> Path:
-    return _ipc_base_dir() / "bridge_state.json"
-
-
-def _ensure_ipc_dirs() -> None:
-    _ipc_requests_dir().mkdir(parents=True, exist_ok=True)
-    _ipc_results_dir().mkdir(parents=True, exist_ok=True)
-
-
-def _write_json_atomic(path: Path, data: Dict[str, Any]) -> None:
-    """The IPC files (bridge state, requests, results) through the store writer: temp file,
-    fsync, and a replace that retries a transient Windows sharing violation. A bare replace of
-    `bridge_state.json` failed there whenever a process without the bridge was reading it, and
-    `_write_bridge_state` swallows the error, so the file could keep saying `running: true`
-    after the run ended. Created 0600: request files carry message text. The temp name
-    (`.tmp-*.part`) matches neither `*.json` glob of a consumer."""
-    from vaf.core.secure_store import atomic_write_bytes
-    atomic_write_bytes(path, json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
-
-
 def _write_bridge_state(running: bool) -> None:
     """What processes without the bridge (CLI, sub-agents) read before they queue a send.
 
@@ -327,11 +289,11 @@ def _write_bridge_state(running: bool) -> None:
     starts with nobody to run left the file at `running: true`, and every send from outside
     then waited its full timeout."""
     try:
-        _ensure_ipc_dirs()
+        whatsapp_send.ensure_ipc_dirs()
         with _process_lock:
             usernames = sorted(_processes.keys())
-        _write_json_atomic(
-            _ipc_state_path(),
+        whatsapp_send.write_json_atomic(
+            whatsapp_send.ipc_state_path(),
             {
                 "running": bool(running),
                 "usernames": usernames,
@@ -342,31 +304,11 @@ def _write_bridge_state(running: bool) -> None:
         pass
 
 
-def _read_bridge_state() -> Dict[str, Any]:
-    try:
-        path = _ipc_state_path()
-        if not path.exists():
-            return {"running": False, "usernames": []}
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            return {"running": False, "usernames": []}
-        usernames = data.get("usernames") or []
-        if not isinstance(usernames, list):
-            usernames = []
-        return {
-            "running": bool(data.get("running")),
-            "usernames": [str(u).strip() for u in usernames if str(u).strip()],
-            "updated_at": float(data.get("updated_at") or 0.0),
-        }
-    except Exception:
-        return {"running": False, "usernames": []}
-
-
 def _write_external_send_result(response_path: Optional[Path], success: bool, error: Optional[str] = None) -> None:
     if response_path is None:
         return
     try:
-        _write_json_atomic(
+        whatsapp_send.write_json_atomic(
             response_path,
             {
                 "success": bool(success),
@@ -472,10 +414,14 @@ def _dequeue_external_send_request(stop: Optional[threading.Event] = None) -> Op
     aged out: each of these cases leaves its marker (and, unless it was unlinked, its request)
     in the folder for good, and costs one refused exclusive create per poll. `.claimed` files
     left by the rename claim of an older version are not read (they were never delivered then
-    either)."""
+    either).
+
+    The item's tenth element says whether the sender loop must ask the reply rule
+    (`_needs_reply_check`): the producer cannot, since the rule needs this process's LID map
+    and running scopes."""
     try:
-        _ensure_ipc_dirs()
-        for found in sorted(_ipc_requests_dir().glob("*.json")):
+        whatsapp_send.ensure_ipc_dirs()
+        for found in sorted(whatsapp_send.ipc_requests_dir().glob("*.json")):
             marker = _claim_request_file(found)
             if marker is None:
                 continue
@@ -518,60 +464,21 @@ def _dequeue_external_send_request(stop: Optional[threading.Event] = None) -> Op
                 Path(response_path_str) if response_path_str else None,
                 str(data.get("origin") or "").strip() or None,
                 str(data.get("user_scope_id") or "").strip() or None,
+                _needs_reply_check(data),
             )
     except Exception:
         return None
     return None
 
 
-# What a send answers, in one place for both send paths below. The outward hold reads the
-# outcome from these words (`SendWhatsAppTool.delivery_markers`, pinned to them by
-# tests/test_outbox_send_outcome.py): SENT consumes a draft, UNCONFIRMED makes it ambiguous,
-# because the message may or may not have left - a second click could deliver it twice.
-SENT_TEXTS = ("Message sent via WhatsApp.", "Voice message sent via WhatsApp.",
-              "Document sent via WhatsApp.")
-SEND_UNCONFIRMED = (
-    "No delivery confirmation from the WhatsApp bridge within the time limit. "
-    "If the message appeared in WhatsApp, it was delivered; otherwise check Settings → "
-    "Connections → WhatsApp (bridge running, linked)."
-)
-
-
-def _sent_text(voice_path: Optional[str], document_path: Optional[str]) -> str:
-    if document_path:
-        return SENT_TEXTS[2]
-    if voice_path:
-        return SENT_TEXTS[1]
-    return SENT_TEXTS[0]
-
-
-def _wait_for_external_send_result(
-    response_path: Path,
-    *,
-    timeout: float,
-    voice_path: Optional[str] = None,
-    document_path: Optional[str] = None,
-) -> str:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if response_path.exists():
-            try:
-                data = json.loads(response_path.read_text(encoding="utf-8"))
-            except Exception as e:
-                try:
-                    response_path.unlink(missing_ok=True)
-                except Exception:
-                    pass
-                return f"WhatsApp could not deliver the message: Invalid IPC result: {e}"
-            try:
-                response_path.unlink(missing_ok=True)
-            except Exception:
-                pass
-            if bool(data.get("success")):
-                return _sent_text(voice_path, document_path)
-            return f"WhatsApp could not deliver the message: {data.get('error', '')}"
-        time.sleep(0.1)
-    return SEND_UNCONFIRMED
+def _needs_reply_check(request: Dict[str, Any]) -> bool:
+    """Whether a request file's send must pass the reply rule here. Not for a file without
+    `allow_contact_send` (written by an older producer, which asked the rule itself), and not
+    for the JSON `true` (an explicit recipient, `send_whatsapp(to_phone=...)`); every other
+    value is checked, a malformed one included, so a broken file fails closed."""
+    if "allow_contact_send" not in request:
+        return False
+    return request["allow_contact_send"] is not True
 
 
 def _wa_bridge_path() -> Path:
@@ -1352,10 +1259,11 @@ def _refuse_after_stop(req_id: Optional[str], response_path: Optional[Path], use
 
 def _sender_loop(q: Optional[queue.Queue] = None, stop: Optional[threading.Event] = None) -> None:
     """Read (username, chat_jid, text, voice_path?, req_id?, document_path?, response_path?, origin?,
-    user_scope_id?) from the queue and write to that user's Node stdin. `origin` is "owner" when
+    user_scope_id?, check_reply?) from the queue and write to that user's Node stdin. `origin` is "owner" when
     the person sent the message from the dashboard; the stored row then carries OWNER_SENDER so
     the reply window does not count it as the agent writing. `user_scope_id` is the scope the
-    request was made for; only that scope's process takes it.
+    request was made for; only that scope's process takes it. `check_reply` is True for a request
+    file whose send must pass the reply rule here (`_needs_reply_check`).
 
     One loop per bridge run: `q` and `stop` are that run's queue and stop (`start_bridge`;
     without them, the ones current at entry). It ends on None or, between items, once its run
@@ -1399,10 +1307,21 @@ def _sender_loop(q: Optional[queue.Queue] = None, stop: Optional[threading.Event
                 if ident is None:
                     logger.warning("WhatsApp: refused a send without an account for %r", username)
                     if req_id:
-                        _complete_send_request(req_id, False, NO_ACCOUNT_FOR_REQUEST,
+                        _complete_send_request(req_id, False, whatsapp_send.NO_ACCOUNT_FOR_REQUEST,
                                                response_path=response_path)
                     continue
                 item_scope, username = str(ident[0]), ident[1]
+            check_reply = item[9] if len(item) >= 10 else False
+            if check_reply and not _is_reply_allowed(username, chat_jid, user_scope_id=item_scope):
+                # A request file from a process without the bridge: the rule is asked here,
+                # where the Node's LID map and the running scopes are known, and nothing
+                # reaches the Node.
+                logger.warning("WhatsApp: blocked a queued send to JID %s for user %s (not owner, "
+                               "contact or open conversation)", chat_jid, username)
+                if req_id:
+                    _complete_send_request(req_id, False, whatsapp_send.REPLY_NOT_ALLOWED,
+                                           response_path=response_path)
+                continue
             _, proc = _process_for(username, item_scope)
             if stop.is_set():
                 # The run has ended (an item queued ahead of the shutdown's None, or one
@@ -1603,8 +1522,7 @@ def _enqueue_reply(username: str, chat_jid: str, text: str, voice_path: Optional
         return False
     # If no voice_path but user sent voice, try to synthesize TTS (like Telegram)
     if not voice_path and text:
-        with _voice_reply_lock:
-            lang = _voice_reply_pending.pop(f"{username}|{chat_jid}", None)
+        lang = take_voice_reply("whatsapp", f"{username}|{chat_jid}")
         if lang:
             from vaf import QueueBusy
             try:
@@ -1643,87 +1561,32 @@ def _enqueue_reply(username: str, chat_jid: str, text: str, voice_path: Optional
     return False
 
 
-def send_whatsapp_with_confirmation(
+def _send_in_process(
     username: str,
     chat_jid: str,
     text: str,
+    *,
     voice_path: Optional[str] = None,
     document_path: Optional[str] = None,
     timeout: float = 15.0,
     allow_contact_send: bool = False,
     origin: Optional[str] = None,
     user_scope_id: Optional[str] = None,
-) -> str:
-    """
-    Send a WhatsApp message (text, voice, or document) and wait for delivery confirmation from the Node bridge.
-    Returns a success message or an error string for the agent to report.
-    When allow_contact_send is True, the recipient may be any phone/JID (e.g. a contact); otherwise only whitelisted.
-    origin="owner" marks a message the person sent from the dashboard: it is stored under
-    OWNER_SENDER and opens no reply window (the agent did not write to that number).
-    user_scope_id, when given, is the scope the send is made for: only that scope's process
-    sends it (`_process_for`), on both the in-process and the file-IPC path. Without one the
-    send is the local admin's under the admin's own scope and name, or, naming anybody else,
-    refused with NO_ACCOUNT_FOR_REQUEST (`config.messenger_lane_identity`).
-    """
-    ident = messenger_lane_identity(user_scope_id, username)
-    if ident is None:
-        logger.warning("WhatsApp: refused a send without an account for %r", username)
-        return NO_ACCOUNT_FOR_REQUEST
-    user_scope_id, username = ident
-    # Voice/document need more time (TTS synthesis, file upload)
-    if voice_path or document_path:
-        timeout = max(timeout, 45.0)
+) -> Optional[str]:
+    """The in-process lane of `whatsapp_send.send_with_confirmation`, registered at import.
+
+    The account is already resolved (`config.messenger_lane_identity`). A chat the reply rule
+    refuses answers REPLY_NOT_ALLOWED unless `allow_contact_send`. With a live Node of that
+    account in this process, the message goes on the bridge's queue and the Node's answer is
+    waited for; without one this returns None and the send takes the file lane, whose state
+    says at once whether a bridge runs elsewhere."""
     if not allow_contact_send and not _is_reply_allowed(username, chat_jid, user_scope_id=user_scope_id):
-        return (
-            "WhatsApp: Cannot send - this number is neither the registered main-user number, "
-            "a contact who can reach the assistant, nor an open conversation. "
-            "Register the number in Settings → Connections → WhatsApp, or address a contact with to_phone."
-        )
+        return whatsapp_send.REPLY_NOT_ALLOWED
     scope = str(user_scope_id or "").strip() or None
     _, proc = _process_for(username, scope)
-    # While this process's bridge is down, nothing would read the Node's answer: the send
-    # takes the file path, whose state says at once that the bridge is not running.
-    use_external_ipc = not proc or proc.poll() is not None or not is_bridge_running()
-    if use_external_ipc:
-        state = _read_bridge_state()
-        if not state.get("running"):
-            return (
-                "WhatsApp bridge is not running. Start it in Settings → Connections → WhatsApp (click Start)."
-            )
-        usernames = [str(u).strip() for u in (state.get("usernames") or []) if str(u).strip()]
-        uname = (username or "").strip() or "admin"
-        if usernames and uname not in usernames and len(usernames) != 1:
-            return (
-                "WhatsApp process for this user is not running. "
-                "Try: Settings → Connections → WhatsApp → Stop, then Start. "
-                "Ensure WhatsApp is linked (QR scanned) and your number is in the whitelist."
-            )
-        req_id = str(uuid.uuid4())
-        response_path = _ipc_results_dir() / f"{req_id}.json"
-        request_path = _ipc_requests_dir() / f"{time.time_ns()}_{req_id}.json"
-        try:
-            _write_json_atomic(
-                request_path,
-                {
-                    "req_id": req_id,
-                    "username": uname,
-                    "chat_jid": chat_jid,
-                    "text": text or "",
-                    "voice_path": str(voice_path or ""),
-                    "document_path": str(document_path or ""),
-                    "response_path": str(response_path),
-                    "origin": str(origin or ""),
-                    "user_scope_id": str(scope or ""),
-                },
-            )
-        except Exception as e:
-            return f"Failed to enqueue WhatsApp message for bridge delivery: {e}"
-        return _wait_for_external_send_result(
-            response_path,
-            timeout=timeout,
-            voice_path=voice_path,
-            document_path=document_path,
-        )
+    # While this process's bridge is down, nothing would read the Node's answer.
+    if not proc or proc.poll() is not None or not is_bridge_running():
+        return None
     req_id = str(uuid.uuid4())
     result_queue: queue.Queue = queue.Queue()
     with _pending_sends_lock:
@@ -1737,12 +1600,19 @@ def send_whatsapp_with_confirmation(
     try:
         success, error = result_queue.get(timeout=timeout)
         if success:
-            return _sent_text(voice_path, document_path)
+            return whatsapp_send.sent_text(voice_path, document_path)
         return f"WhatsApp could not deliver the message: {error}"
     except queue.Empty:
         with _pending_sends_lock:
             _pending_sends.pop(req_id, None)
-        return SEND_UNCONFIRMED
+        return whatsapp_send.SEND_UNCONFIRMED
+
+
+# Deliberate: registered when the module is imported, not when a run starts. Whether a send
+# stays in this process is decided per call from the bridge's own state (a live Node for the
+# account, a running bridge), as it was before the send entry moved into the engine; a
+# registration tied to a run would add a second state that can disagree with it.
+whatsapp_send.set_in_process_sender(_send_in_process)
 
 
 def _read_user_process(
@@ -1821,8 +1691,7 @@ def _wa_flush(pending_key: str) -> None:
 
     # Set voice_reply_pending for the *final* combined message (last voice_lang wins)
     if voice_lang:
-        with _voice_reply_lock:
-            _voice_reply_pending[f"{username}|{from_jid}"] = voice_lang
+        expect_voice_reply("whatsapp", f"{username}|{from_jid}", voice_lang)
 
     tq = TaskQueue()
     tq.add(
@@ -2471,6 +2340,11 @@ def _dispatch_bridge_event(username: str, user_scope_id: str, typ: str, obj: Dic
                     "whatsapp_chat_jid": from_jid,
                     "ingress_reason": policy_reason,
                 }
+                if chat_id.startswith("+"):
+                    # The store key this message was just stored under, so the runner marks
+                    # the same chat (`headless_runner._front_office_chat_ref`) without asking
+                    # the bridge to resolve the JID again. An unresolved @lid has none.
+                    metadata["whatsapp_chat_id"] = chat_id
                 if from_contact:
                     metadata["from_contact"] = True
                     metadata["chat_label"] = _chat_label(chat_id, str(obj.get("pushName") or ""), username, user_scope_id)
@@ -2971,7 +2845,7 @@ def _start_bridge(only: Optional[str] = None, *, recover: Optional["_RunOutcome"
         run_stop = threading.Event()
         run_queue: queue.Queue = queue.Queue()
         run_outcome = _RunOutcome()
-        _ensure_ipc_dirs()
+        whatsapp_send.ensure_ipc_dirs()
         if recover is not None:
             # Who is runnable now, not when the pass looked: a switch turned off or an account
             # unlinked during the preflight takes its member out (a change after the

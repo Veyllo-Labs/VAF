@@ -189,21 +189,22 @@ def test_the_whatsapp_bridge_state_waits_out_a_reader_on_windows(tmp_path, monke
     run ended, silently (`_write_bridge_state` swallows the error), and every send from
     outside then waited its full timeout.
 
-    MUTATION: a bare `tmp_path.replace(path)` back in `whatsapp_bridge._write_json_atomic` -
+    MUTATION: a bare `tmp_path.replace(path)` back in `whatsapp_send.write_json_atomic` -
     red."""
     from vaf.api import whatsapp_bridge as wa
+    from vaf.core import whatsapp_send
     from vaf.core.platform import Platform
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
     seam = windows_file_semantics.install(monkeypatch, tmp_path)
     windows_file_semantics.retry_like_windows(monkeypatch)
     wa._write_bridge_state(True)
-    assert json.loads(wa._ipc_state_path().read_bytes())["running"] is True
-    reader = windows_file_semantics.hold_until_the_first_retry(monkeypatch, wa._ipc_state_path())
+    assert json.loads(whatsapp_send.ipc_state_path().read_bytes())["running"] is True
+    reader = windows_file_semantics.hold_until_the_first_retry(monkeypatch, whatsapp_send.ipc_state_path())
 
     wa._write_bridge_state(False)
 
     reader.join(10)
-    assert json.loads(wa._ipc_state_path().read_bytes())["running"] is False
+    assert json.loads(whatsapp_send.ipc_state_path().read_bytes())["running"] is False
     assert seam.refusals >= 1, "the reader never stood in the writer's way"
 
 

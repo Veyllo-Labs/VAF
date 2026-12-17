@@ -172,12 +172,12 @@ def test_send_to_main_messenger_forwards_file_whatsapp(monkeypatch, tmp_path):
     monkeypatch.setattr(mc, "get_whatsapp_chat_jid", lambda *a, **k: "jid@s.whatsapp.net")
     monkeypatch.setattr(wr, "send_whatsapp_reply", lambda user, jid, text, **kw: True)
     captured = {}
-    fake_bridge = types.ModuleType("vaf.api.whatsapp_bridge")
+    fake_sender = types.ModuleType("vaf.core.whatsapp_send")
     def _swc(username, jid, text, document_path=None, **kw):
         captured["document_path"] = document_path
         return "sent"
-    fake_bridge.send_whatsapp_with_confirmation = _swc
-    monkeypatch.setitem(sys.modules, "vaf.api.whatsapp_bridge", fake_bridge)
+    fake_sender.send_with_confirmation = _swc
+    monkeypatch.setitem(sys.modules, "vaf.core.whatsapp_send", fake_sender)
     ok, ch = mc.send_to_main_messenger("scope", "user", "Body", file_path=str(f))
     assert ok is True and ch == "whatsapp"
     assert captured.get("document_path") == str(f)           # WhatsApp uses the document-capable path
@@ -310,12 +310,12 @@ def test_send_to_main_messenger_attachment_only_whatsapp(monkeypatch, tmp_path):
     monkeypatch.setattr(wr, "send_whatsapp_reply",
                         lambda user, jid, text, **kw: (text_sends.append(text), True)[1])
     captured = {}
-    fake_bridge = types.ModuleType("vaf.api.whatsapp_bridge")
+    fake_sender = types.ModuleType("vaf.core.whatsapp_send")
     def _swc(username, jid, text, document_path=None, **kw):
         captured.update(text=text, document_path=document_path)
         return "Document sent via WhatsApp."
-    fake_bridge.send_whatsapp_with_confirmation = _swc
-    monkeypatch.setitem(sys.modules, "vaf.api.whatsapp_bridge", fake_bridge)
+    fake_sender.send_with_confirmation = _swc
+    monkeypatch.setitem(sys.modules, "vaf.core.whatsapp_send", fake_sender)
     ok, ch = mc.send_to_main_messenger("scope", "user", "", file_path=str(f))
     assert ok is True and ch == "whatsapp"
     assert text_sends == []                                  # no separate text message
@@ -328,11 +328,11 @@ def test_send_to_main_messenger_whatsapp_error_string_is_failure(monkeypatch, tm
     f.write_text("x")
     monkeypatch.setattr(mc, "get_messaging_connections", lambda **k: {"main_messenger": "whatsapp"})
     monkeypatch.setattr(mc, "get_whatsapp_chat_jid", lambda *a, **k: "jid@s.whatsapp.net")
-    fake_bridge = types.ModuleType("vaf.api.whatsapp_bridge")
-    fake_bridge.send_whatsapp_with_confirmation = (
+    fake_sender = types.ModuleType("vaf.core.whatsapp_send")
+    fake_sender.send_with_confirmation = (
         lambda *a, **k: "WhatsApp could not deliver the message: timeout")
-    monkeypatch.setitem(sys.modules, "vaf.api.whatsapp_bridge", fake_bridge)
-    # the bridge reports outcomes as prose strings - an error string is NOT a delivery
+    monkeypatch.setitem(sys.modules, "vaf.core.whatsapp_send", fake_sender)
+    # the send reports outcomes as prose strings - an error string is NOT a delivery
     assert mc.send_to_main_messenger("scope", "user", "", file_path=str(f)) == (False, None)
 
 

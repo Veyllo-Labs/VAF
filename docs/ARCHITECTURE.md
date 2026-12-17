@@ -90,10 +90,11 @@ messenger integrations, automations, and the memory dashboard. It is one
 harness - a reference build - and a third party could build a different one on
 the same framework.
 
-Lives in `vaf/cli/` (TUI), [vaf/harness/web_server.py](../vaf/harness/web_server.py) +
-`web/` (web UI), [vaf/tray.py](../vaf/tray.py) +
-[desktop_window.py](../vaf/harness/desktop_window.py) (desktop), `vaf/api/`
-(routes), and the integration modules.
+Lives in [vaf/harness/](../vaf/harness/__init__.py) (the web server, the web interface,
+the live chat record, the Next.js process, the desktop window and the display check) +
+`web/` (web UI), `vaf/cli/` (TUI), [vaf/tray.py](../vaf/tray.py) and
+[vaf/main.py](../vaf/main.py) (tray and entry point), `vaf/api/` (routes), and the
+integration modules.
 
 ---
 
@@ -190,14 +191,17 @@ The authoritative list is `vaf.__all__` plus that page; this one is a summary.
 **Internal (may change between releases; do not depend on it from outside):**
 
 - everything else under `vaf.core.*` (including `chat_step` internals,
-  `_clean_reasoning`, context/compaction internals, sub-agent IPC, web server).
+  `_clean_reasoning`, context/compaction internals, sub-agent IPC).
   Every name `vaf.__all__` re-exports from `vaf.core` (for example `CoreAgent`,
   `ToolCaller`, `VoiceTurnEngine`, `read_workbook`, `contained_path`, `Room`, `AgentEvent`,
   `describe_error`, `terminal_text`) is a deliberate exception - import it from `vaf`,
-  not from `vaf.core`. VAF's own product layer (the web server, `vaf/api`, `vaf/cli`,
+  not from `vaf.core`. VAF's own product layer (`vaf/harness`, `vaf/api`, `vaf/cli`,
   `vaf/main.py`, the tray and the examples) follows this rule;
   `tests/test_facade_import_ratchet.py` fails when it reaches a public name through its
   internal module.
+- everything under `vaf.harness.*`, VAF's product layer (the web server, the web interface,
+  the live chat record, the frontend process, the desktop window and the display check):
+  the engine never imports it, and an application of your own builds its own instead.
 - private methods and attributes (leading underscore)
 
 **What "stable" means during the alpha.** VAF is currently a `0.1.0aN`
@@ -257,7 +261,10 @@ listener. The engine calls and imports the web interface and the web server nowh
 runner's control agent reaches the web interface by a hook the web server passes
 (`run_headless_agent(on_ready=...)`) and the Composer's model loader by a registration
 (`composer_lane.set_local_model_loader`), pinned at zero by
-`tests/test_engine_upward_calls_ratchet.py`.
+`tests/test_engine_upward_calls_ratchet.py`. The engine imports nothing from `vaf.harness`,
+`vaf.tray` or `vaf.main` either: the same test reads every module under `vaf/` outside the
+product (`vaf/harness`, `vaf/api`, `vaf/cli`, `vaf/tray.py`, `vaf/main.py`), the layers the
+engine imports such as `vaf/network` included, and holds that count at zero.
 
 ---
 

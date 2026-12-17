@@ -10,8 +10,9 @@ This is the main Python package for the Veyllo Agentic Framework (VAF). It conta
 - **auth/**: User authentication and authorization - crypto, database, middleware, models, and rate limiting.
 - **cli/**: Implementation of the Terminal User Interface (TUI), themes, and command-line commands.
 - **cloud/**: Cloud storage providers (Google Drive, Dropbox, iCloud) and the credential-cloud abstraction.
-- **core/**: The heart of the framework, handling LLM management, context, persistence, and the gateway server.
+- **core/**: The heart of the framework, handling LLM management, context, and persistence.
 - **github/**: GitHub integration - OAuth, activity, and credential handling.
+- **harness/**: VAF's own product layer built on the framework: the web server, the web interface, the live chat record, the Next.js process manager, the desktop window, and the display check. The engine never imports it.
 - **media/**: Static assets (icons, logos, sounds) bundled with the app.
 - **memory/**: Long-term memory and RAG - vector database, attachment RAG, crypto, and caching.
 - **models/**: Local cache directory for downloaded machine-learning models.

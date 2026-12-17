@@ -6,11 +6,8 @@ The `vaf.core` module contains the fundamental building blocks of the Veyllo Age
 
 - **agent.py**: The primary agent class that orchestrates tool use, planning, and response generation.
 - **agent_events.py**: The event port: every event of an agent (the sink's vocabulary and the UI events such as tool cards, the context gauge and the files and documents a tool announces with `announce_file` / `announce_document`, and the account and chat signals: `announce_change` for a changed inbox, room list, calendar or Veyllo App room, the notifications, memory snippets, learning banner, unread marks and held drafts, and the live views of the sub-agents and the browsers), stamped with chat, account, turn and step, delivered to per-agent and process-wide listeners (`vaf.add_event_listener`). `announce_file` also records the file on its chat. The web interface is one listener.
-- **gateway.py**: The FastAPI-based gateway server for multi-client access (Web UI, Discord, etc.).
 - **context.py**: Implements Cursor-style context management, compression, and token tracking.
 - **backend.py**: Manages local LLM servers (e.g., llama-server) with GPU acceleration detection.
-- **web_server.py**: WebSocket API server for the WebUI.
-- **web_interface.py**: Session-scoped broadcast manager for WebUI updates.
 - **headless_runner.py**: Headless agent loop used by the tray app.
 - **system_prompt.py**: The dynamic prompt router that loads context modules on-demand.
 - **snapshot.py**: Handles the Git-based undo and state tracking system.
@@ -18,6 +15,8 @@ The `vaf.core` module contains the fundamental building blocks of the Veyllo Age
 - **confirmation_store.py**: The open "allow this tool?" questions, one per chat, answered from any surface through `vaf.answer_confirmation`.
 - **subagent_ipc.py**: Sub-agent IPC and result coordination.
 - **parent_relay.py**: The link from a sub-agent child, `vaf workflow` or the terminal to the VAF server on this machine: its address (`internal_api_base`), a synchronous `post` and the fire-and-forget `relay` that carries the live views, the result wake and a created file's record.
+
+VAF's web server, web interface and desktop shell are not here: they are VAF's product and live in `vaf/harness/` (see [vaf/harness/__init__.py](../harness/__init__.py)). No module in this directory imports them.
 
 ## Usage
 
@@ -32,7 +31,7 @@ VAF follows a modular architecture where the `CoreAgent` in `agent.py` interacts
 
 ## Dependencies
 
-- **FastAPI/Uvicorn**: For the gateway server.
+- **FastAPI/Uvicorn**: Not used by the engine; the web server in `vaf/harness/` and the routes in `vaf/api/` need them (the `server` extra).
 - **Pydantic**: For data validation and the communication protocol.
 
 Hardware acceleration is detected by `gpu_detection.py`, which probes the system via subprocess (e.g. `nvidia-smi` for NVIDIA, `rocm-smi` or Windows PowerShell/WMI for AMD) without requiring an extra Python package. The result is consumed by `backend.py` to choose a default model.

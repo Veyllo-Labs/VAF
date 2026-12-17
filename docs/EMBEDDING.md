@@ -4681,6 +4681,8 @@ Stable public surface (safe to build on):
 - The `vaf.tools` entry-point group.
 
 Everything else under `vaf.core.*` is internal and may change between releases.
+`vaf.harness.*` (VAF's web server, web interface and desktop shell) is VAF's product, not
+framework surface: the engine never imports it, and your own application has no reason to.
 Two that are easy to mistake for surface because this page names them:
 `vaf.core.cross_chat` (the cross-chat retrieval) and `vaf.core.session.SessionManager`
 (including `iter_owned_sessions` / `list_owned`, the strict per-scope session walk,

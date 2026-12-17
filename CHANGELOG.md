@@ -82,6 +82,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   initialized") no longer appears in whichever web chat happens to be open; it shows in the
   terminal and the service log only.
 - The debug file `stream_debug_*.txt` is no longer written.
+- VAF's own web server, web interface, live chat record, frontend process manager, desktop
+  window and display check moved from `vaf.core` into a package of their own,
+  `vaf.harness`, apart from the framework; the engine imports nothing from it. Code that
+  imported one of them (`web_server`, `web_interface`, `live_view`, `frontend_manager`,
+  `desktop_window`, `display_platform`; none of them was ever public API) imports it from
+  `vaf.harness` under the same name.
 - Library: applications built on VAF hear VAF's status lines (the router, the context, the
   runner's steps) as `new_log` events on `vaf.add_event_listener`; VAF's terminal, its
   terminal app and its web interface are listeners of the same event.

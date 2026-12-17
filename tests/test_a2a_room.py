@@ -2111,7 +2111,7 @@ def test_the_agent_tool_and_the_browser_both_carry_the_reference(tmp_path, monke
     row = [r for r in room.transcript() if r["kind"] == "say"][-1]
     assert row["files"] == [{"path": "draft.md"}], "the escape must not ride along"
 
-    source = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    source = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     # Anchored on the transcript BUILDER: the invitee's door answers with the same
     # message type and an empty list, and sits above it in the file.
     builder = source.split("async def _send_room_transcript", 1)[1]

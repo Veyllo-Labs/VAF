@@ -162,7 +162,7 @@ def test_delete_removes_empty_workspace_and_writes_no_label(hermetic_home, tmp_p
 # ── workspace search (names + text-file contents, bounded) ────────────────────
 
 def _search_ws(tmp_path, q, **kw):
-    from vaf.core.web_server import _search_one_workspace
+    from vaf.harness.web_server import _search_one_workspace
     return _search_one_workspace(tmp_path, q, **kw)
 
 
@@ -268,7 +268,7 @@ def test_search_wide_empty_tree_is_bounded_not_hung(tmp_path):
 
 def test_search_budget_exhausted_stops_immediately(tmp_path):
     """#3: an exhausted whole-request budget (files/entries/deadline) halts the walk."""
-    from vaf.core.web_server import _SearchBudget
+    from vaf.harness.web_server import _SearchBudget
     import time as _t
     ws = tmp_path / "ws"
     ws.mkdir()

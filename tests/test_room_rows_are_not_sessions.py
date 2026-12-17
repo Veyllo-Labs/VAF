@@ -92,7 +92,7 @@ def test_mark_all_read_moves_the_persons_cursor_like_opening_the_room(rooms):
     with pytest.raises(ValueError, match="unknown room"):
         mark_conversation("alice", SCOPE, "room", "room-visible-not-mine", done=True)
     # The room view reads through the same primitive, not a copy of the cursor block.
-    source = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    source = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     assert "if acting and room.mark_read(acting):" in source
     assert source.count("set_cursor(") == 0, "the cursor moves through Room.mark_read only"
 
@@ -223,7 +223,7 @@ def test_the_browser_payload_carries_what_a_room_row_is(rooms):
     conversation with a strange name.
     """
     from vaf.core.session import SessionManager, _room_rows
-    from vaf.core.web_server import session_list_payload
+    from vaf.harness.web_server import session_list_payload
 
     payload = session_list_payload(_room_rows(SCOPE))
 
@@ -240,7 +240,7 @@ def test_the_browser_payload_carries_what_a_room_row_is(rooms):
 def test_an_ordinary_conversation_keeps_the_keys_it_always_had():
     """The room fields are additive. A chat row that lost or renamed a key would break
     a sidebar that has nothing to do with rooms."""
-    from vaf.core.web_server import session_list_payload
+    from vaf.harness.web_server import session_list_payload
 
     payload = session_list_payload([{
         "id": "chat-1", "name": "an ordinary chat", "updated_at": "2026-01-01",
@@ -273,7 +273,7 @@ def test_there_is_exactly_one_projection_left(rooms):
     assert copies == ["vaf/core/session.py"], (
         f"a session list is being built by hand again: {copies}")
 
-    source = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    source = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     assert source.count("session_list_payload(web_sessions)") >= 7, (
         "a call site stopped going through the one projection")
 
@@ -517,7 +517,7 @@ def test_the_browser_acts_on_the_human_lane_and_not_a_lane_of_its_own():
     from vaf.core.a2a.room import PARTICIPANT_LANES
 
     assert "web" not in PARTICIPANT_LANES
-    source = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    source = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     block = source.split('elif type in ("room_say",')[1].split("elif type == \"load_session\"")[0]
     assert 'participant_key("cli", user_scope_id)' in block
 
@@ -529,7 +529,7 @@ def test_writing_and_closing_answer_from_the_store():
     would drift from the transcript the moment anybody else wrote at the same time,
     and the drift would be invisible until somebody compared two screens.
     """
-    source = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    source = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     block = source.split('elif type in ("room_say",')[1].split("elif type == \"load_session\"")[0]
 
     assert "_send_room_transcript" in block
@@ -587,7 +587,7 @@ def test_the_payload_marks_the_peers_that_cannot_be_removed():
     for itself would be a second answer to a question the room already answers, and it
     is the answer that keeps somebody from being locked out of their own room.
     """
-    source = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    source = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     block = source.split("async def _send_room_transcript")[1].split("\ndef ")[0]
 
     assert '"protected": peer in hosts' in block
@@ -600,7 +600,7 @@ def test_renaming_a_room_changes_the_manifest_and_never_becomes_a_message():
     A topic is a property of the room, not something somebody said. As a frame it would
     appear in the transcript as a line nobody wrote, and every reader would render it.
     """
-    source = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    source = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     block = source.split('elif type == "rename_room":')[1].split("else:")[0]
 
     assert "update_manifest(topic=" in block
@@ -694,7 +694,7 @@ def test_the_abilities_come_from_the_table_that_enforces_them():
     it would keep promising something the room refuses, and the reader would only find
     out by watching it fail.
     """
-    source = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    source = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     block = source.split("async def _send_room_transcript")[1].split("\ndef ")[0]
 
     assert '"can": sorted(CAPABILITIES.get(record["role"], ()))' in block
@@ -707,7 +707,7 @@ def test_the_viewer_is_identified_by_the_lane_it_acts_on():
     CLI lane. Asking about the wrong one is why the remove buttons stayed hidden from
     the host of their own room.
     """
-    source = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    source = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     block = source.split("async def _send_room_transcript")[1].split("\ndef ")[0]
 
     assert 'derive_peer_id(participant_key("cli", user_scope_id)' in block
@@ -774,7 +774,7 @@ def test_closing_or_renaming_pushes_a_fresh_sidebar():
     push the sidebar, and it broadcasts rather than replies, because the same person
     may have the app open twice.
     """
-    source = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    source = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     block = source.split('elif type in ("room_say",')[1] \
                   .split('elif type == "load_session"')[0]
 
@@ -995,7 +995,7 @@ def test_the_browser_corrects_a_lane_name_to_the_account_name():
     transcript builder, which every room command answers through, and the command
     branch must NOT grow a second copy that would drift from it.
     """
-    source = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    source = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     builder = source.split("async def _send_room_transcript")[1].split("\ndef ")[0]
 
     assert "room.introduce(healed, display=wanted_name)" in builder
@@ -1032,7 +1032,7 @@ def test_looking_at_a_room_heals_a_lane_literal_name(tmp_path, monkeypatch):
     stale = derive_peer_id(key, "room-heal")
     room.join(display="terminal", scope_id="scope-a", peer_id=stale)
 
-    from vaf.core.web_server import _send_room_transcript
+    from vaf.harness.web_server import _send_room_transcript
 
     class _WS:
         def __init__(self):
@@ -1073,7 +1073,7 @@ def test_the_heal_never_writes_someone_elses_name(tmp_path, monkeypatch):
     stale = derive_peer_id(key, "room-heal2")
     room.join(display="terminal", scope_id="scope-b", peer_id=stale)
 
-    from vaf.core.web_server import _send_room_transcript
+    from vaf.harness.web_server import _send_room_transcript
 
     class _WS:
         async def send_json(self, payload):
@@ -1100,8 +1100,8 @@ def test_reading_is_a_receipt_and_only_keys_or_turn_compose(tmp_path, monkeypatc
     import asyncio
     import time as time_mod
 
-    import vaf.core.web_server as web_server_mod
-    from vaf.core.web_server import _send_room_transcript
+    import vaf.harness.web_server as web_server_mod
+    from vaf.harness.web_server import _send_room_transcript
 
     monkeypatch.setattr(store_mod, "rooms_root",
                         lambda base=None: Path(base) if base else tmp_path)
@@ -1172,7 +1172,7 @@ def test_the_agents_running_room_turn_is_the_precise_signal(tmp_path, monkeypatc
     guest = room.join(display="Codex", scope_id=None, peer_id="p-codex")
     room.say(guest, "Nobel?")
 
-    import vaf.core.web_server as web_server_mod
+    import vaf.harness.web_server as web_server_mod
 
     class _Agent:
         _room_turn = {"room_id": "room-turnsig", "mode": "assist"}
@@ -1235,7 +1235,7 @@ def test_the_payload_names_the_viewers_own_agent_and_nobody_else(tmp_path, monke
     room.join(display="Nobel", scope_id="scope-a", peer_id=agent_peer)
     room.join(display="Codex", scope_id=None, peer_id="p-codex")
 
-    from vaf.core.web_server import _send_room_transcript
+    from vaf.harness.web_server import _send_room_transcript
 
     class _WS:
         def __init__(self):
@@ -1289,7 +1289,7 @@ def test_the_badge_counts_what_the_person_has_not_seen_and_looking_clears_it(tmp
 
     assert _room_rows(SCOPE)[0]["unread"] == 1
 
-    from vaf.core.web_server import _send_room_transcript
+    from vaf.harness.web_server import _send_room_transcript
 
     class _WS:
         async def send_json(self, payload):
@@ -1348,7 +1348,7 @@ def test_the_task_board_travels_with_the_transcript(tmp_path, monkeypatch):
     room.ingest({"kind": "report", "reply_to": ask.id,
                  "body": {"status": "working"}}, identity=nobel)
 
-    from vaf.core.web_server import _send_room_transcript
+    from vaf.harness.web_server import _send_room_transcript
 
     class _WS:
         def __init__(self):
@@ -1396,7 +1396,7 @@ def test_the_mode_switch_reaches_only_the_viewers_own_agent(tmp_path, monkeypatc
 
     # And the payload carries the decision to the panel that shows it.
     import asyncio
-    from vaf.core.web_server import _send_room_transcript
+    from vaf.harness.web_server import _send_room_transcript
 
     class _WS:
         def __init__(self):
@@ -1419,8 +1419,8 @@ def test_worker_cards_show_only_the_viewers_own_workers(monkeypatch):
     filter softens. A task is shown only when its session PROVABLY belongs to
     the viewer; no session id means no card, whoever is asking.
     """
-    import vaf.core.web_server as ws_mod
-    from vaf.core.web_server import _viewer_agent_workers
+    import vaf.harness.web_server as ws_mod
+    from vaf.harness.web_server import _viewer_agent_workers
 
     class _Task:
         def __init__(self, sid, desc):
@@ -1470,7 +1470,7 @@ def test_a_room_turns_live_feed_travels_per_user_with_the_room_stamp(monkeypatch
     the WebInterface is a singleton, and patching anywhere else has bitten this
     suite before.
     """
-    import vaf.core.web_interface as wi_mod
+    import vaf.harness.web_interface as wi_mod
     wi = wi_mod.get_web_interface()
 
     class _Agent:
@@ -1719,8 +1719,8 @@ def test_a_subprocess_workers_bridge_events_reach_the_room_watcher(monkeypatch):
     """
     import asyncio
 
-    import vaf.core.web_interface as wi_mod
-    import vaf.core.web_server as ws_mod
+    import vaf.harness.web_interface as wi_mod
+    import vaf.harness.web_server as ws_mod
 
     wi = wi_mod.get_web_interface()
     watcher, foreign, plain = _wire_room_task_world(monkeypatch, wi)
@@ -1749,8 +1749,8 @@ def test_a_bridge_event_without_a_room_task_keeps_the_session_lane(monkeypatch):
     """
     import asyncio
 
-    import vaf.core.web_interface as wi_mod
-    import vaf.core.web_server as ws_mod
+    import vaf.harness.web_interface as wi_mod
+    import vaf.harness.web_server as ws_mod
 
     wi = wi_mod.get_web_interface()
     watcher, foreign, plain = _wire_room_task_world(monkeypatch, wi)
@@ -1782,8 +1782,8 @@ def test_a_sessionless_room_event_reaches_the_rooms_tenant(monkeypatch):
     """
     import asyncio
 
-    import vaf.core.web_interface as wi_mod
-    import vaf.core.web_server as ws_mod
+    import vaf.harness.web_interface as wi_mod
+    import vaf.harness.web_server as ws_mod
 
     wi = wi_mod.get_web_interface()
     watcher, foreign, plain = _wire_room_task_world(monkeypatch, wi)
@@ -1829,8 +1829,8 @@ def test_a_blank_stamp_is_no_address_at_the_endpoint(monkeypatch):
     a stamped post without a usable address fall through to manager.broadcast - red."""
     import asyncio
 
-    import vaf.core.web_interface as wi_mod
-    import vaf.core.web_server as ws_mod
+    import vaf.harness.web_interface as wi_mod
+    import vaf.harness.web_server as ws_mod
 
     wi = wi_mod.get_web_interface()
     watcher, foreign, plain = _wire_room_task_world(monkeypatch, wi)
@@ -1864,7 +1864,7 @@ def test_the_in_process_lane_falls_back_to_the_task_room_after_the_turn(monkeypa
     source: with no marker up, _push_session_update resolves the room from the
     active task and routes per user, same as the bridge.
     """
-    import vaf.core.web_interface as wi_mod
+    import vaf.harness.web_interface as wi_mod
 
     wi = wi_mod.get_web_interface()
     watcher, foreign, plain = _wire_room_task_world(monkeypatch, wi)
@@ -1905,7 +1905,7 @@ def test_progress_travels_to_the_browser_and_draws_the_dots():
     vanishes without a word. And the card must draw what the worker SAID: three
     dots at two-thirds is this surface guessing, "3 of 5" is a fact.
     """
-    server = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    server = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     # The WHOLE block, not a fixed window: a slice long enough today is a slice that
     # silently stops covering the field the moment a line is added above it, and this
     # guard exists precisely because fields go missing unnoticed.
@@ -1938,8 +1938,8 @@ def test_a_room_turn_reports_to_the_account_that_is_running_it(monkeypatch):
     """
     import asyncio
 
-    import vaf.core.web_interface as wi_mod
-    import vaf.core.web_server as ws_mod
+    import vaf.harness.web_interface as wi_mod
+    import vaf.harness.web_server as ws_mod
 
     wi = wi_mod.get_web_interface()
     watcher, foreign, plain = _wire_room_task_world(monkeypatch, wi)

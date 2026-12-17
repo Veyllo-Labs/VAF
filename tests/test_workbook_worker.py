@@ -1276,7 +1276,7 @@ def _ledger(tmp_path) -> Path:
 
 
 def _readers(target, monkeypatch):
-    from vaf.core.web_server import _xlsx_to_html
+    from vaf.harness.web_server import _xlsx_to_html
     from vaf.tools import filesystem
     from vaf.tools.librarian import LibrarianTool
     monkeypatch.setattr(filesystem, "is_safe_path",
@@ -1344,7 +1344,7 @@ def test_the_html_view_passes_the_scope_and_closes_the_stream(tmp_path, monkeypa
 
     monkeypatch.setattr(office_package, "open_workbook", opener)
     monkeypatch.setattr(WorkbookStream, "close", close)
-    from vaf.core import web_server
+    from vaf.harness import web_server
     web_server._xlsx_to_html(target, queue_key="scope-ab12cd34")
     assert keys == ["scope-ab12cd34"] and len(closed) == 1
 
@@ -1356,7 +1356,7 @@ def test_upload_preview_converts_off_the_loop(tmp_path, monkeypatch):
     import asyncio
     import base64
 
-    from vaf.core import web_server
+    from vaf.harness import web_server
     monkeypatch.setattr(web_server, "_office_to_pdf_via_gotenberg", lambda *a, **k: None)
     monkeypatch.setattr(web_server, "_docx_to_pdf_via_libreoffice", lambda *a, **k: None)
     monkeypatch.setattr("vaf.tools.librarian.LibrarianTool._read_file",

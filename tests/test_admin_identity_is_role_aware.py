@@ -205,7 +205,7 @@ def test_the_project_file_gates_use_the_shared_definition():
     Then one copy, which still knew only the account folder. Now none: ``_allowed_file_path``
     asks ``caller_is_admin`` and ``jail_allows``. Pinned as source because reconstructing the
     comparison inline is exactly how they drifted."""
-    import vaf.core.web_server as ws_mod
+    import vaf.harness.web_server as ws_mod
 
     src = Path(ws_mod.__file__).read_text(encoding="utf-8")
     # The uid8 prefix comparison - the expression unique to a hand-rolled ownership gate.

@@ -26,7 +26,7 @@ from collections import deque
 from datetime import date as _date, datetime as _datetime
 log("WebServer", "Basic imports done")
 
-from vaf.core.web_interface import get_web_interface
+from vaf.harness.web_interface import get_web_interface
 from vaf.core.parent_relay import FILE_RECORD, address
 from vaf.core.session import (CREATED_FILES_KEY, TURN_ID_KEY, TURN_ROUNDS_KEY, SessionManager, Session,
                               default_session_id)
@@ -2261,7 +2261,7 @@ async def _run_one_time_repairs() -> None:
     # Progress lane for machine-level maintenance jobs (re-embed today):
     # polls the shared state, frames go out only while a job is active.
     try:
-        from vaf.core.web_interface import start_maintenance_broadcast
+        from vaf.harness.web_interface import start_maintenance_broadcast
         start_maintenance_broadcast()
     except Exception as e:
         log("WebServer", f"Maintenance broadcast not started: {e}")
@@ -6681,13 +6681,13 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                 elif type == "get_maintenance_status":
                     # Late-joiner snapshot: a client connecting mid-job has
                     # missed every pushed maintenance_progress frame.
-                    from vaf.core.web_interface import maintenance_snapshot_frame
+                    from vaf.harness.web_interface import maintenance_snapshot_frame
                     await websocket.send_json(maintenance_snapshot_frame())
 
                 elif type == "get_models":
                     # Scan models directory for .gguf files
                     # Use absolute path based on project root (parent of 'vaf' package)
-                    # core/web_server.py -> core/ -> vaf/ -> VAF/ -> VAF/models
+                    # harness/web_server.py -> harness/ -> vaf/ -> VAF/ -> VAF/models
                     project_root = Path(__file__).parent.parent.parent
                     models_dir = project_root / "models"
                     # print(f"[DEBUG] Looking for models in: {models_dir}")
@@ -7701,7 +7701,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                        on_wait=_chat_wait_sender(asyncio.get_running_loop(),
                                                                  session_id))
                         # The prompt of a turn that is not stored yet, for a view that opens
-                        # the chat before the turn ends (vaf/core/live_view.py).
+                        # the chat before the turn ends (vaf/harness/live_view.py).
                         try:
                             from datetime import datetime as _dt_prompt
                             _prompt = {"role": "user", "content": typed_content,

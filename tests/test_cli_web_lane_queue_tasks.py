@@ -213,10 +213,10 @@ def modern_lane(monkeypatch, tmp_path):
 
     # The web block, for the server gate: a recorded server start, never the real one, whose
     # startup starts the bridges and the product loops.
-    fake_server = types.ModuleType("vaf.core.web_server")
+    fake_server = types.ModuleType("vaf.harness.web_server")
     fake_server.start_background_server = lambda **k: rec["server_starts"].append(k)
-    monkeypatch.setitem(sys.modules, "vaf.core.web_server", fake_server)
-    from vaf.core.frontend_manager import FrontendManager
+    monkeypatch.setitem(sys.modules, "vaf.harness.web_server", fake_server)
+    from vaf.harness.frontend_manager import FrontendManager
     monkeypatch.setattr(FrontendManager, "start_frontend", lambda self, *a, **k: None)
     import vaf.core.instance as instance_mod
     monkeypatch.setattr(instance_mod, "find_service", lambda: None)
@@ -699,7 +699,7 @@ def _ws_commands(monkeypatch, tmp_path, frames):
     import vaf.auth.permissions as permissions
     import vaf.core.session as session_mod
     import vaf.core.task_queue as tq_mod
-    import vaf.core.web_server as real_server
+    import vaf.harness.web_server as real_server
 
     sessions_dir = tmp_path / "ws-sessions"
     sessions_dir.mkdir()

@@ -57,7 +57,7 @@ def _vaf_files():
 
 def test_the_web_members_are_gone():
     """MUTATION: keep emit_agent_state as an alias on the manager - red."""
-    import vaf.core.web_interface as web_interface
+    import vaf.harness.web_interface as web_interface
     left = [n for n in _GONE if hasattr(web_interface, n)
             or hasattr(web_interface.WebInterfaceManager, n)]
     assert left == []
@@ -104,9 +104,9 @@ def test_the_producers_do_not_import_the_web_module(rel):
     red."""
     tree = ast.parse((ROOT / rel).read_text(encoding="utf-8"))
     imports = [node.lineno for node in ast.walk(tree)
-               if (isinstance(node, ast.ImportFrom) and node.module == "vaf.core.web_interface")
+               if (isinstance(node, ast.ImportFrom) and node.module == "vaf.harness.web_interface")
                or (isinstance(node, ast.Import)
-                   and any(a.name == "vaf.core.web_interface" for a in node.names))]
+                   and any(a.name == "vaf.harness.web_interface" for a in node.names))]
     assert imports == []
 
 

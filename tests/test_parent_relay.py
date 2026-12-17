@@ -123,7 +123,7 @@ def test_imports_no_web_stack():
     code = ("import sys\n"
             "import vaf.core.parent_relay as r\n"
             "assert callable(r.relay) and r.FILE_RECORD == 'file_record'\n"
-            "bad = [m for m in ('vaf.core.web_interface', 'fastapi', 'requests')\n"
+            "bad = [m for m in ('vaf.harness.web_interface', 'fastapi', 'requests')\n"
             "       if m in sys.modules]\n"
             "print(','.join(bad))\n")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,

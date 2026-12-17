@@ -56,7 +56,7 @@ flowchart TD
   - Imports `.docx` into the native model.
 - `vaf/core/docx_export.py`
   - Exports the native model back to `.docx`.
-- `vaf/core/web_server.py`
+- `vaf/harness/web_server.py`
   - Exposes the native editor endpoints:
   - `GET /api/file/docx-model`
   - `POST /api/file/save-docx-native`

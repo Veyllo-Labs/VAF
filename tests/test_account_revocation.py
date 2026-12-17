@@ -173,7 +173,7 @@ def test_the_socket_handshake_asks_the_same_question():
     the network one and the localhost-only one (local network off), which requires a token
     too and kept a demoted admin's role. MUTATION: drop the check from either lane."""
     from pathlib import Path
-    src = (Path(__file__).resolve().parents[1] / "vaf" / "core" / "web_server.py").read_text(
+    src = (Path(__file__).resolve().parents[1] / "vaf" / "harness" / "web_server.py").read_text(
         encoding="utf-8")
     handshake = src[src.index("async def websocket_endpoint"):]
     handshake = handshake[:handshake.index("elif type == ")]

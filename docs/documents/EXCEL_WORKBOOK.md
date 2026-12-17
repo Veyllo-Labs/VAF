@@ -845,7 +845,7 @@ in [WEB_UI.md](../web-ui/WEB_UI.md), section 7b; this section is its contract wi
 grid editor (next section) is the same grid with cells to type into.
 
 **The route.** `GET /api/file/xlsx-model?path=...&sheet=...&first_row=...&locale=...`
-(`vaf/core/web_server.py`):
+(`vaf/harness/web_server.py`):
 
 1. `_allowed_file_path(path, request)`, the one decision every file route asks (served
    roots, then the account's jail, then existence);
@@ -1043,7 +1043,7 @@ are mirrored from this module's `_LOCALES` (`decimal`, `group`, `builtins[14]`) 
 `LOCALE_INPUT`; `tests/test_spreadsheet_editor_web.py` fails when the two drift. An unknown
 language types as English, as `resolve_locale` renders it.
 
-**The save route** (`POST /api/file/save-xlsx`, `vaf/core/web_server.py`), in order:
+**The save route** (`POST /api/file/save-xlsx`, `vaf/harness/web_server.py`), in order:
 
 1. The raw body, at most 512 KB (`XLSX_SAVE_MAX_BODY`), counted as bytes before any JSON is
    parsed, by its declared length and as it streams in (413 `too_large`). 200 rows of 100

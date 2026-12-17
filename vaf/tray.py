@@ -31,7 +31,7 @@ _hide_gpu()
 _DISPLAY_PLATFORM_STATUS = ""
 if sys.platform == "linux":
     # stdlib-only module, and vaf/core/__init__.py is empty - no import cascade here.
-    from vaf.core.display_platform import force_x11 as _force_x11
+    from vaf.harness.display_platform import force_x11 as _force_x11
     _DISPLAY_PLATFORM_STATUS = _force_x11()
     # Disable DMA-buf renderer — causes GBM buffer errors under XWayland with many GPU drivers.
     # Compositing stays enabled so CSS animations and custom cursors render correctly.
@@ -377,7 +377,7 @@ def start_uvicorn(wait_for_db: bool = True):
         # The web server is imported lazily here (not at module level) so that
         # `import vaf.tray` does not pull in fastapi/uvicorn/web_server. Only the
         # tray path, which actually serves it, needs it.
-        from vaf.core.web_server import AppSettings, create_app, mark_webui_process
+        from vaf.harness.web_server import AppSettings, create_app, mark_webui_process
 
         # This process serves the web UI, so its sub-agents must run PIPED into the browser
         # panel rather than opening host terminal windows. This path does NOT go through
@@ -564,7 +564,7 @@ def _start_agent_runner() -> None:
     frontend and its icon, as the uvicorn thread does with the same failure: under pythonw an
     exception here would end the tray before anything showed why."""
     try:
-        from vaf.core.web_server import _ensure_headless_agent_runner
+        from vaf.harness.web_server import _ensure_headless_agent_runner
         _ensure_headless_agent_runner(origin="tray")
     except Exception as e:
         print(f"[Tray] Agent thread not started: {e}")
@@ -667,7 +667,7 @@ def _do_network_restart(key, value):
 
     # Restart Frontend (Next.js). start_frontend() blocks until the port is listening again.
     try:
-        from vaf.core.frontend_manager import FrontendManager
+        from vaf.harness.frontend_manager import FrontendManager
         fm = FrontendManager()
 
         def fe_logger(m, style):
@@ -701,7 +701,7 @@ def _do_network_restart(key, value):
     # Frontend is listening again → bring the webview back to the live app. The frontend's own reconnect
     # overlay covers any brief window before the freshly-restarted backend finishes coming up.
     try:
-        from vaf.core import desktop_window
+        from vaf.harness import desktop_window
         desktop_window.navigate("http://127.0.0.1:3000")
     except Exception:
         pass
@@ -865,7 +865,7 @@ def _work_in_flight():
         # still leave one behind, and this term is uniquely dangerous: unlike the others it
         # can be permanently true, which would pin the model forever and silently switch off
         # idle unloading altogether. Found in review before it shipped.
-        from vaf.core.web_server import _VOICE_CALLS, manager as _ws_manager
+        from vaf.harness.web_server import _VOICE_CALLS, manager as _ws_manager
     except Exception:
         # No call registry in this build: not an error, just nothing to report.
         _VOICE_CALLS = _ws_manager = None
@@ -961,7 +961,7 @@ def check_activity_loop(update_icon_callback):
 
     def emit_model_state():
         try:
-            from vaf.core.web_interface import get_web_interface
+            from vaf.harness.web_interface import get_web_interface
             provider = Config.get("provider", "local")
             loaded_for_ui = tray_context.model_loaded if provider == "local" else True
             get_web_interface().push_update({
@@ -1158,7 +1158,7 @@ def open_webui(icon_or_item=None, item=None):
     """Show the VAF desktop window (or bring it to the front if already open)."""
     logger.info("[Tray] open_webui called")
     try:
-        from vaf.core import desktop_window as _dw
+        from vaf.harness import desktop_window as _dw
         _dw.show()
         return
     except Exception as e:
@@ -1363,7 +1363,7 @@ def quit_app(icon=None, item=None):
 
     # Stop Web UI (Next.js)
     try:
-        from vaf.core.frontend_manager import FrontendManager
+        from vaf.harness.frontend_manager import FrontendManager
         FrontendManager().stop_frontend()
     except Exception as e:
         print(f"Error stopping frontend: {e}")
@@ -1385,7 +1385,7 @@ def quit_app(icon=None, item=None):
 
     # Close the desktop window (causes webview.start() to return on main thread)
     try:
-        from vaf.core import desktop_window as _dw
+        from vaf.harness import desktop_window as _dw
         _dw.destroy()
     except Exception:
         pass
@@ -1618,7 +1618,7 @@ def run_headless():
     # Start Frontend
     def start_frontend_bg():
         print("[VAF] Starting Frontend manager...")
-        from vaf.core.frontend_manager import FrontendManager
+        from vaf.harness.frontend_manager import FrontendManager
         port = FrontendManager().start_frontend()
         if port:
             print(f"[VAF] Frontend started on port {port}")
@@ -1716,7 +1716,7 @@ def run_app():
     def start_frontend_bg():
         print("[Tray] Starting Frontend manager...")
         log("Tray", "Starting Frontend Manager...")
-        from vaf.core.frontend_manager import FrontendManager
+        from vaf.harness.frontend_manager import FrontendManager
         auto_open = Config.get("web_ui_enabled", True)
         port = FrontendManager().start_frontend(log_callback=lambda msg, style: log("Frontend", msg))
         if not port:
@@ -1755,7 +1755,7 @@ def run_app():
                 # the desktop window itself displays. Matches the restart path (desktop_window.navigate).
                 actual_url = f"http://127.0.0.1:{port}"
                 try:
-                    from vaf.core import desktop_window as _dw
+                    from vaf.harness import desktop_window as _dw
                     _dw.navigate(actual_url)
                     _dw.show()
                     log("Tray", f"Desktop window navigated to {actual_url}")
@@ -1846,7 +1846,7 @@ def run_app():
     except Exception:
         _splash_html = None
     try:
-        from vaf.core import desktop_window as _dw
+        from vaf.harness import desktop_window as _dw
         _dw.init(_startup_url, title="VAF", html=_splash_html)
         _tray_startup_log("pywebview window created, starting GUI loop")
         log("Tray", "Starting pywebview GUI loop (main thread)")

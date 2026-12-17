@@ -101,7 +101,7 @@ def test_no_route_can_drop_or_recreate_the_schema():
     assert not [r.path for r in memory_router.routes if r.path.rstrip("/").endswith("/init")]
     root = Path(__file__).resolve().parents[1] / "vaf"
     callers = []
-    for f in list(root.rglob("*routes*.py")) + [root / "core" / "web_server.py"]:
+    for f in list(root.rglob("*routes*.py")) + [root / "harness" / "web_server.py"]:
         for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", "")) in (
                     "init_db", "init_db_sync"):

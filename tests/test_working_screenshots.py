@@ -55,7 +55,7 @@ def sent(monkeypatch):
     """What the browser gets for an announced file: the web listener alone on the port, in
     the server process, with the manager's push recorded."""
     from vaf.core import agent_events
-    from vaf.core import web_interface as wi
+    from vaf.harness import web_interface as wi
 
     monkeypatch.setattr(agent_events, "_listeners", (wi._deliver_agent_event,))
     out = []
@@ -103,7 +103,7 @@ def test_only_a_known_purpose_is_sent(sent):
 def test_the_subprocess_lane_sends_the_same_fields(monkeypatch):
     """Without a server loop the event is POSTed to /api/workflow/update: same dict."""
     from vaf.core import agent_events
-    from vaf.core import web_interface as wi
+    from vaf.harness import web_interface as wi
 
     monkeypatch.setattr(agent_events, "_listeners", (wi._deliver_agent_event,))
     w = wi.get_web_interface()
@@ -117,7 +117,7 @@ def test_the_subprocess_lane_sends_the_same_fields(monkeypatch):
 
 
 def test_the_subprocess_lane_keeps_both_fields():
-    from vaf.core.web_server import WorkflowUpdate
+    from vaf.harness.web_server import WorkflowUpdate
 
     data = WorkflowUpdate(type="file_created", sessionId="s1", filePath="/tmp/a.png",
                           purpose="check", toolId="c1").dict(exclude_none=True)

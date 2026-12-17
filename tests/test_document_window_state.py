@@ -67,7 +67,7 @@ def test_resolve_placeholders_empty_when_none():
 def test_emit_document_state_payload_shape(monkeypatch):
     """The document view, published on the port, reaches its chat as `document_state`."""
     from types import SimpleNamespace
-    import vaf.core.web_interface as wi_mod
+    import vaf.harness.web_interface as wi_mod
     from vaf.core import agent_events
     from vaf.core.progress import StatePublisher
     captured = {}

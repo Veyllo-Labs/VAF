@@ -53,7 +53,7 @@ def test_both_main_entry_points_scrub_at_birth():
     The tray and the standalone server are the two ways the main process is
     born; a scrub in only one leaves the other lane open to the same relapse.
     """
-    server_src = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    server_src = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     server_head = server_src.split("def run_server(", 1)[1][:600]
     assert "scrub_inherited_subagent_env()" in server_head, (
         "run_server no longer scrubs inherited child markers")

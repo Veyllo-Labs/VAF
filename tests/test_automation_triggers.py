@@ -342,7 +342,7 @@ def test_the_agents_tool_creates_an_event_task(world, monkeypatch):
 
 def test_the_browser_lane_accepts_a_trigger_and_shows_the_rule():
     """Source guards for the rebuild that has dropped fields twice."""
-    server = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    server = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     assert server.count('"schedule": task.schedule_label') >= 1
     assert 'read_trigger(cmd.get("trigger"))' in server
     settings = (ROOT / "web" / "components" / "SettingsModal.tsx").read_text(encoding="utf-8")
@@ -401,7 +401,7 @@ def test_update_carries_a_trigger_and_refuses_an_event_task_with_none(world, mon
 def test_the_browser_applies_a_trigger_after_the_clock_fields():
     """Source guard: the trigger block sits after the field loop, so a frequency or
     time sent beside it cannot put a clock back on the task."""
-    server = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    server = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     update = server.split('"type": "update_automation_result", "ok": False, "error": "Automation not found"', 1)[1]
     loop = update.index('for key in ("name", "description", "prompt", "frequency", "time", "weekday", "day", "enabled")')
     trigger = update.index('update_params.update(trigger=_trigger, frequency="on_event", time="")')

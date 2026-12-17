@@ -448,7 +448,7 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 /* ⚠️ PERF / ANTI-LEAK RULE for continuously-running (infinite) animations ⚠️
    This app runs in QtWebEngine with the GPU IN-PROCESS. There, a continuously
    *repainting* animation leaks GPU tile/texture memory into the renderer process
-   (RSS climbed to 7 GB once — see vaf/core/desktop_window.py leak notes).
+   (RSS climbed to 7 GB once - see vaf/harness/desktop_window.py leak notes).
    So for ANYTHING that animates forever (idle avatars, pulses, spinners, the cursor):
      ✅ animate ONLY `transform` and `opacity`  → compositor-only, NO repaint, no leak
      ❌ never continuously animate `border-radius`, `filter`/`blur`, `box-shadow`,

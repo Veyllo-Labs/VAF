@@ -226,7 +226,7 @@ VAF wrote (`file_link`) appears there as the path it opens (`own_links_as_labels
 `vaf/core/terminal_text.py`), the same rule a web chat's own reply, the messenger replies and
 the Veyllo App follow; any other link stays as written, its address visible. A chat reloaded
 in the browser shows that copy unchanged too: the web server's transcript projection
-(`_stored_reply_text` in `vaf/core/web_server.py`) keeps every bracket of a stored reply. Before,
+(`_stored_reply_text` in `vaf/harness/web_server.py`) keeps every bracket of a stored reply. Before,
 this copy deleted every `[...]` group and turned a bracket holding "dim" into hidden
 reasoning; chats saved before the change keep what they lost, because the file does not
 hold the deleted text. Reasoning is folded only where the model marked it: the engine

@@ -801,7 +801,7 @@ def test_the_connection_test_runs_off_the_event_loop():
     runs on a worker thread, not on the loop every connection shares."""
     import re
     from pathlib import Path
-    source = (Path(__file__).resolve().parents[1] / "vaf" / "core" / "web_server.py").read_text(
+    source = (Path(__file__).resolve().parents[1] / "vaf" / "harness" / "web_server.py").read_text(
         encoding="utf-8")
     assert re.search(r"await asyncio\.to_thread\(\s*probe_mcp_server,", source)
     assert "probe_mcp_server(" not in source, "the connection test is called on the loop"

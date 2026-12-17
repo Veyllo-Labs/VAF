@@ -1787,7 +1787,7 @@ def test_only_the_stream_viewer_may_be_framed():
     no header at all - the viewer travels the same front door as the UI framing
     it, so a foreign embedder is still refused.
     """
-    from vaf.core.web_server import _SecurityHeadersMiddleware as M
+    from vaf.harness.web_server import _SecurityHeadersMiddleware as M
 
     assert M._FRAMEABLE_PREFIX == "/api/browser-vnc/"
     frameable = ["/api/browser-vnc/t/abc/index.html", "/api/browser-vnc/t/abc/assets/x.js"]

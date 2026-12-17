@@ -58,7 +58,7 @@ def chat(tmp_path, monkeypatch):
 
 
 def _post(scope=TENANT, **body):
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
     return asyncio.run(ws.save_file_as_xlsx(_request(scope, json.dumps(body).encode())))
 
 
@@ -270,7 +270,7 @@ def test_tool_uses_the_shared_rule():
     assert "not is_chat_attachment(real, user_scope_id=scope)" in src
     assert "workspace_copy_path(real, real_workspace)" in src
     assert '"attachments"' not in src
-    server = (ROOT / "vaf/core/web_server.py").read_text(encoding="utf-8")
+    server = (ROOT / "vaf/harness/web_server.py").read_text(encoding="utf-8")
     route = server[server.index('@router.post("/api/file/save-xlsx")'):
                    server.index('@router.post("/api/file/save-pptx")')]
     assert "chat_attachment_workspace(target, session_id, user_scope_id=scope)" in route

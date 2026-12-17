@@ -23,7 +23,7 @@ from types import SimpleNamespace
 import pytest
 
 REPO = Path(__file__).resolve().parents[1]
-SCANNED = ("vaf/tools", "vaf/core", "vaf/workflows")
+SCANNED = ("vaf/tools", "vaf/core", "vaf/workflows", "vaf/harness")
 
 # `vaf/cli/tui.py` is the factory's own home - it is the one place allowed to
 # build a real Live. Everything else asks it.

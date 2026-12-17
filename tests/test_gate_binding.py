@@ -123,7 +123,7 @@ def test_a_tab_that_opens_the_chat_later_sees_the_open_question(store):
     store.open_gate(SESSION, {"type": "gate_required", "tool": "host_bash", "args_preview": "ls"})
     shown = store.pending_confirmation(SESSION)
     assert shown["type"] == "gate_required" and shown["sessionId"] == SESSION and shown["gate_id"]
-    src = (Path(__file__).resolve().parents[1] / "vaf" / "core" / "web_server.py").read_text(
+    src = (Path(__file__).resolve().parents[1] / "vaf" / "harness" / "web_server.py").read_text(
         encoding="utf-8")
     load = src[src.index('elif type == "load_session":'):src.index('elif type == "delete_session":')]
     assert "from vaf import pending_confirmation as _pending_confirmation" in load

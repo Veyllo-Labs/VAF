@@ -85,7 +85,7 @@ Named boundaries, each with the measurement that supports it:
   cost to another at one turn per round per band.
 - The browser agent's runs wait in one queue per browser container
   (``browser:<container>``, in vaf/tools/browser_agent.py) and the document preview in
-  ``gotenberg`` (vaf/core/web_server.py; Gotenberg converts one document at a time,
+  ``gotenberg`` (vaf/harness/web_server.py; Gotenberg converts one document at a time,
   measured 0.20 / 0.39 / 0.59 s for three at once against 0.21 s alone). A per-user
   browser instance's queue is unlisted: its name is a scope hash. Per process, like every
   queue here: a spawned browser child does not share its parent's queue, and across

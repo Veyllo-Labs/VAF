@@ -67,7 +67,7 @@ def test_the_context_answers_told_first_and_the_fork_second():
 
 def test_a_created_file_carries_the_turn_it_came_from(monkeypatch):
     from vaf.core import agent_events
-    from vaf.core import web_interface as wi
+    from vaf.harness import web_interface as wi
 
     sent = []
     # The web listener alone: what the browser gets for an announced file.
@@ -93,7 +93,7 @@ def test_a_created_file_carries_the_turn_it_came_from(monkeypatch):
 
 def test_the_answer_carries_the_same_turn(monkeypatch):
     """A file can only find its answer if BOTH sides carry the address."""
-    from vaf.core import web_interface as wi
+    from vaf.harness import web_interface as wi
 
     sent = []
     w = wi.get_web_interface()
@@ -116,7 +116,7 @@ def test_the_coder_subprocess_inherits_the_turn():
 def test_the_upload_is_announced_after_its_turn_exists():
     """Announcing first is exactly what put an uploaded image under the
     previous answer: at that moment its own turn did not exist yet."""
-    import vaf.core.web_server as web_server
+    import vaf.harness.web_server as web_server
 
     src = inspect.getsource(web_server.websocket_endpoint)
     add_at = src.find("_task = tq.add(")

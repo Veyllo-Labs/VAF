@@ -157,7 +157,7 @@ def test_every_close_code_the_door_sends_has_a_sentence():
     with no sentence surfaces as a bare number on a stranger's terminal."""
     import re
 
-    source = (Path(__file__).resolve().parents[1] / "vaf" / "core" / "web_server.py"
+    source = (Path(__file__).resolve().parents[1] / "vaf" / "harness" / "web_server.py"
               ).read_text(encoding="utf-8")
     endpoint = source.split("async def a2a_room_endpoint")[1].split("\nasync def ")[0]
     sent = {int(c) for c in re.findall(r"close\(code=(\d{4})", endpoint)}
@@ -348,7 +348,7 @@ def test_the_server_answers_a_wire_join_with_the_same_packet():
     that matters is one line.
     """
     from pathlib import Path
-    src = (Path(__file__).resolve().parents[1] / "vaf" / "core"
+    src = (Path(__file__).resolve().parents[1] / "vaf" / "harness"
            / "web_server.py").read_text(encoding="utf-8")
     block = src.split('"kind": "welcome"', 1)[1][:900]
     # In a thread since the lease-leak fix: the welcome scans the store, and the

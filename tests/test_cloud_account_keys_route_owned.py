@@ -77,7 +77,7 @@ def test_save_lanes_drop_cloud_account_keys(stored, user):
     assert stored["cloud_config_by_user"] == BY_USER
     assert stored["tts_auto_speak"] is True
 
-    from vaf.core import web_server
+    from vaf.harness import web_server
     source = inspect.getsource(web_server)
     lane = source[source.index('elif type == "save_config":'):]
     lane = lane[:lane.index("Config.split_connection_toggles")]

@@ -188,7 +188,7 @@ def test_an_unknown_room_and_a_traversing_one_refuse_differently(rooms):
 # ── what the route must never inherit ──────────────────────────────────────
 
 def _route_source() -> str:
-    source = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    source = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     return source.split("async def a2a_room_endpoint")[1].split("\nasync def ")[0]
 
 
@@ -231,7 +231,7 @@ def test_the_route_reads_the_credential_from_the_query_string():
 
 
 def _full_route_signature() -> str:
-    source = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    source = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     start = source.index('@router.websocket("/ws/a2a/{room_id}")')
     return source[start:start + 400]
 
@@ -331,7 +331,7 @@ def test_the_webui_handshake_demands_an_access_token_and_a_loopback_localhost():
     The socket now asks binding.is_localhost, the HTTP middleware's definition, and
     refuses anything but an access token. MUTATION: put either back - red.
     """
-    source = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    source = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     handshake = source.split("async def websocket_endpoint")[1].split("\n@router.")[0]
 
     assert 'payload = jwt.decode(token, secret, algorithms=["HS256"])' in handshake
@@ -415,7 +415,7 @@ def test_a_verifier_that_asks_for_the_client_is_told_who_it_is(monkeypatch):
 
     monkeypatch.setattr(wire_mod, "_verifier", lambda credential: {"user_scope_id": "scope-2"})
     assert resolve_account("t", client_ip="192.168.7.7")["user_scope_id"] == "scope-2"
-    src = (Path(__file__).resolve().parents[1] / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    src = (Path(__file__).resolve().parents[1] / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     assert 'await asyncio.to_thread(admit, room, credential or "", client_ip=client_ip)' in src
 
 
@@ -474,7 +474,7 @@ def test_the_route_answers_a_renew_before_the_store():
     intercept must sit BEFORE the submit so the verb never touches the store,
     and a lapsed lease answers not_writer instead of being silently re-taken.
     """
-    source = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    source = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     start = source.index('@router.websocket("/ws/a2a/{room_id}")')
     route = source[start:start + 12000]
     assert '== "renew"' in route and "hub.renew" in route
@@ -502,7 +502,7 @@ def test_the_route_cannot_leak_a_lease_between_attach_and_the_loop():
     accept must NOT do is come after a refusal, and that is pinned separately in
     tests/test_a2a_socket_refusal.py.
     """
-    source = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    source = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     start = source.index('@router.websocket("/ws/a2a/{room_id}")')
     route = source[start:start + 14000]
     attach_at = route.index("hub.attach")

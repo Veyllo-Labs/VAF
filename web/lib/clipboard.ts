@@ -19,7 +19,7 @@
  *
  * The desktop window (QtWebEngine) does support the async API: clipboard access
  * is enabled and the crashing permission slot replaced in
- * `vaf/core/desktop_window.py`. That fix is Qt-only, so the fallback stays
+ * `vaf/harness/desktop_window.py`. That fix is Qt-only, so the fallback stays
  * load-bearing for every other host.
  */
 export async function copyText(text: string): Promise<boolean> {

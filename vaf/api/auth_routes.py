@@ -99,7 +99,7 @@ def close_account_sockets(user_scope_id: str) -> None:
     if not user_scope_id:
         return
     try:
-        from vaf.core.web_interface import WebInterfaceManager
+        from vaf.harness.web_interface import WebInterfaceManager
         WebInterfaceManager().close_account_connections(user_scope_id)
     except Exception as e:
         logger.debug("Closing the account's sockets failed: %s", e)
@@ -111,7 +111,7 @@ def close_session_sockets(token: str = "", *, token_hash: str = "") -> None:
     if not token and not token_hash:
         return
     try:
-        from vaf.core.web_interface import WebInterfaceManager
+        from vaf.harness.web_interface import WebInterfaceManager
         WebInterfaceManager().close_session_connections(token_hash or token_hash_for_db(token))
     except Exception as e:
         logger.debug("Closing the session's sockets failed: %s", e)

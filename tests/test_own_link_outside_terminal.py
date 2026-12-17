@@ -22,7 +22,7 @@ import pytest
 
 import vaf
 from vaf.core import headless_runner as hr
-from vaf.core import web_interface as wi_mod
+from vaf.harness import web_interface as wi_mod
 from vaf.core.session import TurnRound, TurnStatus
 from vaf.core.terminal_text import file_link
 
@@ -254,7 +254,7 @@ def test_a_stored_automation_result_holds_the_path(monkeypatch):
 
     import vaf.core.automation as auto
     import vaf.core.session as session_mod
-    import vaf.core.web_interface as wifc
+    import vaf.harness.web_interface as wifc
 
     text, shown = OWN_CASES["route"]
     stored, shown_live, messenger, notes = [], [], [], []
@@ -286,7 +286,7 @@ def test_a_stored_background_question_holds_the_path(monkeypatch):
 
     import vaf.core.session as session_mod
     import vaf.core.thinking_mode as tm
-    import vaf.core.web_interface as wifc
+    import vaf.harness.web_interface as wifc
 
     text, shown = OWN_CASES["posix"]
     stored = []

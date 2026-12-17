@@ -173,7 +173,7 @@ def test_every_token_reader_asks_the_same_question():
     MUTATION: inline the old check in either place - red."""
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]
-    src = (root / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    src = (root / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     handshake = src[src.index("async def websocket_endpoint"):]
     handshake = handshake[:handshake.index("elif type == ")]
     assert handshake.count("if not second_factor_done(payload):") == 1

@@ -245,7 +245,7 @@ def test_callers_during_a_slow_check_wait_for_the_one_collection(monkeypatch):
 
 def _public_app():
     from vaf.auth.middleware import AuthMiddleware
-    from vaf.core import web_server
+    from vaf.harness import web_server
     async def _route(request):
         return await web_server.installation_health()
 

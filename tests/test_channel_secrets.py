@@ -392,7 +392,7 @@ def test_both_save_paths_say_who_is_saving():
     assert inspect.signature(absorb_config_keys).parameters["is_admin"].default is inspect.Parameter.empty
     repo = Path(__file__).resolve().parent.parent
     routes = (repo / "vaf" / "api" / "config_routes.py").read_text(encoding="utf-8")
-    ws = (repo / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    ws = (repo / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     assert "is_admin = caller_is_admin(request)" in routes
     assert "absorb_config_keys(body, is_admin=is_admin)" in routes
     assert "absorb_config_keys(new_config, is_admin=is_admin)" in ws

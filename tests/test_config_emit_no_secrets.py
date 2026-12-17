@@ -211,7 +211,7 @@ def test_the_websocket_config_path_routes_through_the_same_funnel():
     import ast
     from pathlib import Path
 
-    src = (Path(__file__).resolve().parents[1] / "vaf" / "core" / "web_server.py").read_bytes()
+    src = (Path(__file__).resolve().parents[1] / "vaf" / "harness" / "web_server.py").read_bytes()
     calls = [
         n for n in ast.walk(ast.parse(src))
         if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "config_for_user"

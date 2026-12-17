@@ -8,7 +8,7 @@
  * The server is the truth for a chat's view. `history_update` brings the stored transcript
  * (with the prompt of a running turn and the files of every answer), and the `live_replay`
  * right behind it brings what the running turn and its workers did while this browser was
- * looking at another chat (vaf/core/live_view.py). What the browser kept of the chat is only
+ * looking at another chat (vaf/harness/live_view.py). What the browser kept of the chat is only
  * a first picture for the moment before that arrives: it never adds a row the server did not
  * send, except its own system log lines, and a kept "generating" flag never outvotes the
  * server's "not active" (one short window after a LOCAL send aside, the enqueue race).

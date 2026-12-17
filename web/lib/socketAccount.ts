@@ -6,7 +6,7 @@
  * Which account a chat socket belongs to, decided from the socket itself.
  *
  * The server's first frame on every connect is `auth_state` with `accountId`, the account its
- * ownership checks use (vaf/core/web_server.py). A page remembers the account of its FIRST
+ * ownership checks use (vaf/harness/web_server.py). A page remembers the account of its FIRST
  * connect. A later connect (a reconnect after a restart or a network drop) with the same
  * account goes on as before. With another account, or without an account after one that had
  * one, the page reloads before it applies any other frame: everything it shows and keeps

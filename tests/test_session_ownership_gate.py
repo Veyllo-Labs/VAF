@@ -13,7 +13,7 @@ These tests pin the shared gate `_ws_session_owner_ok`:
 """
 import pathlib
 import tempfile
-import vaf.core.web_server as ws
+import vaf.harness.web_server as ws
 import vaf.core.config as cfg
 
 ADMIN = "admin-scope-0000-0000-0000-000000000001"

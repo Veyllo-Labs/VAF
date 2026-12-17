@@ -2439,7 +2439,7 @@ def test_the_readers_go_through_the_opener(tmp_path, monkeypatch):
     """The editor's HTML is unchanged, and every load of the three readers is handed bytes:
     the HTML view one streamed load, each of the two file readers one ``read`` load and one
     read-only pass for the cached value of its formula."""
-    from vaf.core.web_server import _xlsx_to_html
+    from vaf.harness.web_server import _xlsx_to_html
     from vaf.core.workbook_model import TEXT_FRAMING
     from vaf.tools import filesystem
     from vaf.tools.librarian import LibrarianTool
@@ -2479,7 +2479,7 @@ def test_the_loss_report_no_longer_judges_a_workbook(tmp_path):
     """A workbook is saved by the grid editor through `edit_workbook`, which measures what
     the save loses on the save itself (`WorkbookEdit.lost`): the HTML loss report has no
     workbook branch, so it opens nothing for one. MUTATION: keep the xlsx branch - red."""
-    from vaf.core.web_server import _office_loss_report
+    from vaf.harness.web_server import _office_loss_report
 
     target = _write(tmp_path, _small())
     assert _office_loss_report(target) == []

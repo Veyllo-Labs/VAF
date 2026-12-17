@@ -4,7 +4,7 @@
 """One server instance per test process, for the tests that only send requests through it.
 
 Not a test module: tests import it (`from server_app import shared_app`), like auth_harness.
-`vaf.core.web_server.create_app()` returns a new instance on every call, and under the
+`vaf.harness.web_server.create_app()` returns a new instance on every call, and under the
 fastapi of requirements.lock (0.136.3) a build copies every route of the router table, about
 0.18 s measured (0.8 ms on 0.138, which keeps a reference instead); the request tests would
 build about 180 of them in one run. A test about an instance itself (the factory, its
@@ -22,7 +22,7 @@ import functools
 
 
 def _build():
-    from vaf.core.web_server import ROUTER_TABLE, create_app
+    from vaf.harness.web_server import ROUTER_TABLE, create_app
     app = create_app()
     assert app.state.mounted_rows == len(ROUTER_TABLE), (
         f"the shared server instance mounted {app.state.mounted_rows} of {len(ROUTER_TABLE)} "

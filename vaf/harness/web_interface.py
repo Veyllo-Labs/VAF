@@ -166,10 +166,10 @@ class WebInterfaceManager:
         except Exception:
             pass
         # What each chat is doing right now, for a browser that comes back to it: every
-        # session-scoped event is recorded where it is delivered (vaf/core/live_view.py).
+        # session-scoped event is recorded where it is delivered (vaf/harness/live_view.py).
         # The record is stamped with the chat's owner when it is created, and a forgotten
         # credential is replaced in it like in every other place the chat is kept.
-        from vaf.core.live_view import LiveViewLedger
+        from vaf.harness.live_view import LiveViewLedger
         self.live_view = LiveViewLedger(owner_of=self._session_owner_scope)
         try:
             from vaf.core.forget_secrets import add_listener as _add_forget_listener

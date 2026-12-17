@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from vaf.core.config import Config
-from vaf.core.frontend_manager import FrontendManager
+from vaf.harness.frontend_manager import FrontendManager
 from vaf.network import binding
 
 REPO = Path(__file__).resolve().parents[1]

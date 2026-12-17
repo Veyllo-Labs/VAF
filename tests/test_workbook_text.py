@@ -467,7 +467,7 @@ def test_librarian_and_upload_use_the_primitive(tmp_path, monkeypatch):
     import asyncio
     import base64
 
-    from vaf.core import web_server
+    from vaf.harness import web_server
     small = _write(tmp_path, _five_sheets(), "five.xlsx")
     assert _librarian(small) == _read_file(small)
     invoice = _librarian(_write(tmp_path, _invoice(2_000), "invoice.xlsx"))
@@ -490,7 +490,7 @@ def test_the_chat_upload_reads_off_the_event_loop(tmp_path, monkeypatch):
     import base64
     import threading
 
-    from vaf.core import web_server
+    from vaf.harness import web_server
     from vaf.tools.librarian import LibrarianTool
     threads = []
     monkeypatch.setattr(LibrarianTool, "_read_file",

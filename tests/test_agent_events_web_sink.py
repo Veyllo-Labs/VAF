@@ -19,11 +19,11 @@ from types import SimpleNamespace
 
 import pytest
 
-import vaf.core.web_interface as web_interface
+import vaf.harness.web_interface as web_interface
 # Imported here, before any fixture patches get_web_interface: the server module binds its
 # `manager` to the manager singleton at its first import, and a first import inside a test
 # that replaced the getter would bind it to that test's fake for every later test.
-import vaf.core.web_server as web_server
+import vaf.harness.web_server as web_server
 from vaf.core import agent_events
 
 CHAT_A = "web-chat-a"

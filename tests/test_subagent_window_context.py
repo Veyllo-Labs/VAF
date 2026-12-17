@@ -27,7 +27,7 @@ import pytest
 
 _REPO = Path(__file__).resolve().parents[1]
 _RUNNER = _REPO / "vaf" / "core" / "headless_runner.py"
-_SERVER = _REPO / "vaf" / "core" / "web_server.py"
+_SERVER = _REPO / "vaf" / "harness" / "web_server.py"
 _PAGE = _REPO / "web" / "app" / "page.tsx"
 
 _KINDS = ("coder", "research", "document", "librarian")
@@ -391,7 +391,7 @@ def _mkdir(tmp_path, monkeypatch, name, subpath=""):
     subpath jail and the name validation under test stay the product's own."""
     import asyncio
     from types import SimpleNamespace
-    import vaf.core.web_server as ws
+    import vaf.harness.web_server as ws
     monkeypatch.setattr(ws, "_resolve_session_workspace", lambda *a, **k: str(tmp_path))
     req = ws.WorkspaceMkdirRequest(sessionId="s", subpath=subpath, name=name)
     return asyncio.run(ws.create_session_workspace_folder(req, SimpleNamespace(client=None)))
@@ -480,7 +480,7 @@ def test_the_one_file_opener_is_a_real_dependency_of_its_caller():
 
 
 def _ws_module():
-    import vaf.core.web_server as ws
+    import vaf.harness.web_server as ws
     return ws
 
 

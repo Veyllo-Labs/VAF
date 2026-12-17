@@ -242,7 +242,7 @@ An Excel workbook (.xlsx, .xlsm) opens in the spreadsheet editor; to change it y
     # refusal was the bug.
     #
     # What that means for anyone editing the endpoint: this tool's safety lives in
-    # `vaf/core/web_server.py`, in a file nobody would connect to it. Widening that
+    # `vaf/harness/web_server.py`, in a file nobody would connect to it. Widening that
     # allowlist - `Platform.home()` above all - turns this from harmless into a leak.
     # Pinned by tests/test_api_file_allowed_roots.py, which exists for that reason.
     def run(self, **kwargs) -> str:

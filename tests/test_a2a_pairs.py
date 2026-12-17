@@ -203,7 +203,7 @@ def test_a_person_joins_a_room_under_their_own_name():
     says who belongs to whom, because the room then asserts, with its own authority,
     that the admin is somebody else's user.
     """
-    src = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    src = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     block = src.split("Speaking for themselves makes them a member too", 1)[1][:1400]
     assert "resolve_caller_username(" in block, (
         "a person joins under a name that is not theirs")

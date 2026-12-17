@@ -312,11 +312,11 @@ def test_a_zero_argument_clear_gets_the_old_buffer(make, monkeypatch):
 def test_retraction_names_its_round(make, monkeypatch):
     """The empty-response retry takes back its own round's bubble and nothing else."""
     from vaf.core.agent import Agent
-    from vaf.core.web_interface import WebInterfaceManager
+    from vaf.harness.web_interface import WebInterfaceManager
     agent = make("api")
     sent = []
     web = SimpleNamespace(emit_clear_last_assistant=lambda sid, round=None: sent.append((sid, round)))
-    monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: web)
+    monkeypatch.setattr("vaf.harness.web_interface.get_web_interface", lambda: web)
     agent._turn_rounds = [{"round": 1, "tool_call_ids": ("c1",), "answer": False},
                           {"round": 2, "tool_call_ids": (), "answer": False}]
     Agent._clear_last_assistant_ui(agent, SESSION)
@@ -500,7 +500,7 @@ def _run_one_turn(monkeypatch, world, text, provider, keep_grounding=False, stop
     monkeypatch.setattr(hr, "TaskQueue", lambda: queue)
     # The turn's frames, and the turn leaving the queue, arrive through the web interface's
     # listener of the event port.
-    monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: web)
+    monkeypatch.setattr("vaf.harness.web_interface.get_web_interface", lambda: web)
     monkeypatch.setattr(hr, "_WORKER_THREADS", {})
     monkeypatch.setattr(hr, "append_domain_log_always", lambda domain, msg: logs.append(msg))
     monkeypatch.setattr(Platform, "stop_webui_subagent_processes", staticmethod(lambda **k: 0))
@@ -533,7 +533,7 @@ def test_runner_streams_and_stores_a_turn_per_round(runner_world, monkeypatch):
     two rounds; the stored answer keeps the content it always had and adds the rounds; the
     runner never takes the agent's sink and its round listener comes off again; the
     projection of the stored chat shows the round-1 text above the tool card."""
-    from vaf.core.web_server import _history_projection
+    from vaf.harness.web_server import _history_projection
     from vaf.core.session import SessionManager
     calls = []
 
@@ -756,7 +756,7 @@ _TURN = [
 
 
 def test_projection_interleaves_rounds_and_tools():
-    from vaf.core.web_server import _history_projection
+    from vaf.harness.web_server import _history_projection
     out = _history_projection(_session(_TURN), SESSION)
     assert [(e["role"], e.get("round"), e.get("roundAnswer"), e.get("toolId")) for e in out] == [
         ("user", None, None, None),
@@ -774,7 +774,7 @@ def test_projection_interleaves_rounds_and_tools():
 def test_projection_without_a_stored_tool_keeps_the_round():
     """A round whose call is not in the store (the turn-end squash keeps a summary) is shown
     without its card; a tool no round names stays where it was stored."""
-    from vaf.core.web_server import _history_projection
+    from vaf.harness.web_server import _history_projection
     turn = [dict(m) for m in _TURN]
     turn[2] = {"role": "tool", "content": "other", "tool_call_id": "x9", "name": "web_search",
                "timestamp": "2026-11-03T10:00:01"}
@@ -790,7 +790,7 @@ def test_projection_survives_malformed_rounds():
     `OverflowError` from `_round_timestamp` - red on the direct call; drop the range check
     in `_round_number` - red (10**15 ms overflows the date); read `tool_call_ids` without
     the shape check - red (an int is not iterable)."""
-    from vaf.core.web_server import _history_projection, _round_timestamp
+    from vaf.harness.web_server import _history_projection, _round_timestamp
     assert _round_timestamp("2026-11-03T10:00:02", 10**15) == "2026-11-03T10:00:02"
     turn = [dict(m) for m in _TURN]
     turn[3] = dict(turn[3], metadata={"rounds": [
@@ -808,7 +808,7 @@ def test_projection_survives_malformed_rounds():
 
 def test_projection_falls_back_to_the_stored_order(monkeypatch):
     """MUTATION: call `_expand_turn_rounds` without the guard - red."""
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
 
     def boom(out, aux):
         raise RuntimeError("unexpected shape")
@@ -819,7 +819,7 @@ def test_projection_falls_back_to_the_stored_order(monkeypatch):
 
 def test_projection_legacy_unchanged():
     """A chat stored before rounds existed projects exactly as before."""
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
     legacy = [dict(m) for m in _TURN]
     legacy[3] = {k: v for k, v in legacy[3].items() if k != "metadata"}
     out = ws._history_projection(_session(legacy), SESSION)

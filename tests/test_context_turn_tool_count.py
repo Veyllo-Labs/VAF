@@ -126,7 +126,7 @@ def test_the_count_before_routing_ignores_the_providers_last_figure(server_agent
 
 def test_the_broadcast_counts_the_tools_the_call_counts(server_agent, monkeypatch):
     import vaf.core.agent as agent_module
-    import vaf.core.web_interface as web_interface
+    import vaf.harness.web_interface as web_interface
 
     sent = []
 
@@ -249,7 +249,7 @@ def test_the_count_reads_the_array_the_request_sends(server_agent):
 def test_the_broadcast_does_not_restore_the_saved_snapshot(server_agent, monkeypatch, tmp_path):
     import vaf.core.agent as agent_module
     import vaf.core.session as session_module
-    import vaf.core.web_interface as web_interface
+    import vaf.harness.web_interface as web_interface
     from vaf.core.session import Session, SessionManager
     from vaf.core.session_state import StateRegistry
 

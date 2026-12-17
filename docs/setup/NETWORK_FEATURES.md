@@ -50,7 +50,7 @@ A tokenless request from this machine is the owner (the desktop window, internal
 
 Named boundaries: a browser that sends no fetch metadata (Safari before 16.4) is judged on `Origin` and `Host` alone, so its plain cross-site GET passes. GET navigations from other pages pass, as they do for `SameSite=Lax` cookies, so a GET must not change state (an OAuth callback is protected by its `state`). The API serves no other web origin, even with a token. Another operating-system user on the same machine can reach the backend without a browser; that is the existing boundary of the tokenless localhost trust and not something an origin check can see.
 
-Implementation: `ForeignOriginGuard` in `vaf/auth/middleware.py`, the decision in `foreign_request_reason` (`vaf/network/binding.py`), registered unconditionally in `vaf/core/web_server.py`. Pinned by `tests/test_foreign_origin_guard.py`.
+Implementation: `ForeignOriginGuard` in `vaf/auth/middleware.py`, the decision in `foreign_request_reason` (`vaf/network/binding.py`), registered unconditionally in `vaf/harness/web_server.py`. Pinned by `tests/test_foreign_origin_guard.py`.
 
 ### The HTTPS door holds
 
@@ -243,7 +243,7 @@ All HTTP responses include security headers to protect against common web attack
 | `Permissions-Policy` | `camera=(), microphone=(), geolocation=()` | Disables browser APIs |
 | `Strict-Transport-Security` | `max-age=31536000` | HSTS: only when TLS is active, and the year only for a dialled DNS name that is neither `localhost` nor this machine's own (see below) |
 
-Implementation: `_SecurityHeadersMiddleware` in `vaf/core/web_server.py`
+Implementation: `_SecurityHeadersMiddleware` in `vaf/harness/web_server.py`
 
 That table covers the backend's API responses. The PAGES the integrated HTTPS proxy relays from the frontend carried none of it (measured: `/login` through the proxy had no frame protection and no HSTS), so the proxy adds its own set to every frontend response, each header only when the frontend did not set it (`PAGE_SECURITY_HEADERS` in `vaf/network/https_proxy.py`):
 
@@ -263,7 +263,7 @@ HSTS is scoped by the host the browser dialled (`hsts_for_host` in `vaf/network/
 
 ### Middleware Execution Order
 
-Requests pass through middleware from outermost to innermost. The stack is one constant, `MIDDLEWARE_STACK` in `vaf/core/web_server.py`, written outermost first; `install_middleware` adds it to every instance `create_app` builds, in reverse, because Starlette puts the middleware added LAST outermost. `tests/test_network_mode_layers.py` pins the exact list on `user_middleware` of each kind of instance (the one that starts the process services and the internal channel's), written out in the test rather than read from the constant:
+Requests pass through middleware from outermost to innermost. The stack is one constant, `MIDDLEWARE_STACK` in `vaf/harness/web_server.py`, written outermost first; `install_middleware` adds it to every instance `create_app` builds, in reverse, because Starlette puts the middleware added LAST outermost. `tests/test_network_mode_layers.py` pins the exact list on `user_middleware` of each kind of instance (the one that starts the process services and the internal channel's), written out in the test rather than read from the constant:
 
 ```
 Request -> SecurityHeaders -> ForeignOriginGuard -> NetworkModeLayers -> OwnOriginCORSMiddleware -> Route Handler
@@ -278,7 +278,7 @@ Admission comes before the sign-in check, so a client outside the admitted netwo
 
 Why per request: the three network layers used to be added when the backend module was imported, and only when Local Network was on at that moment. The tray served a settings toggle by starting a new uvicorn on the SAME app, so a VAF started with Local Network off and switched on later ran the HTTPS proxy in front of an app without them (measured: a client the proxy relayed from `203.0.113.9` got `GET /api/config` with every key, the admin-only `/api/network/remote-access` and the account list, 200, as the local admin) until a full restart. The tray now builds a new instance with `create_app` on every restart, and the choice stays per request all the same, because the setting also changes under an instance that keeps serving. And "off" means this machine only, not "no checks": the proxy outlives the switch by the frontend's restart (the tray restarts the frontend first and stops the proxy after it), `vaf run --web` keeps its `0.0.0.0` bind for its whole run, and a `config.json` that does not parse reads as the defaults; in each case a device that needed a sign-in a moment before would otherwise reach the local admin's route floors. The cost is one config read per request, about 0.15 ms.
 
-Around all of them, the outermost error handler (`json_exception_handler` in `vaf/core/web_server.py`) answers an `HTTPException` with its own status and detail, and any other unhandled exception with 500 and `vaf.describe_error`'s text: an operating-system error gives the operating system's words for its errno, never the absolute path its own text quotes. It logs the traceback with the request's path and never its query, which carries an A2A seat.
+Around all of them, the outermost error handler (`json_exception_handler` in `vaf/harness/web_server.py`) answers an `HTTPException` with its own status and detail, and any other unhandled exception with 500 and `vaf.describe_error`'s text: an operating-system error gives the operating system's words for its errno, never the absolute path its own text quotes. It logs the traceback with the request's path and never its query, which carries an A2A seat.
 
 ### Security Event Log
 
@@ -820,7 +820,7 @@ CORS admits exactly one origin: the Web UI on this machine, `http://` on `localh
 
 This replaced one static regex that admitted every `localhost` and RFC 1918 origin with credentials, in every mode. A page from any of those addresses, open in a browser on the VAF machine, could read the owner's answers. LAN browsers never needed it: they reach the API same-origin through the proxy.
 
-Implementation: `OwnOriginCORSMiddleware` in `vaf/auth/middleware.py`, registered in `vaf/core/web_server.py`
+Implementation: `OwnOriginCORSMiddleware` in `vaf/auth/middleware.py`, registered in `vaf/harness/web_server.py`
 
 ---
 

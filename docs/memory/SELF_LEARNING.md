@@ -65,7 +65,7 @@ For active Web UI work with attached documents, VAF uses a **separate ephemeral 
 
 **Effect over time:** During active sessions, large attachments are handled via snippet retrieval (not full prepend), reducing token pressure. Important knowledge can be promoted intentionally into durable memory as `knowledge` nodes.
 
-**Implementation:** `vaf/memory/attachment_rag.py`, `vaf/core/web_server.py`, `vaf/core/headless_runner.py`, `vaf/tools/learn_attached_knowledge.py`, `vaf/memory/rag.py` (lane separation), memory graph type mapping in `vaf/memory/graph.py` and `web/components/memory/MemoryGraph.tsx`.
+**Implementation:** `vaf/memory/attachment_rag.py`, `vaf/harness/web_server.py`, `vaf/core/headless_runner.py`, `vaf/tools/learn_attached_knowledge.py`, `vaf/memory/rag.py` (lane separation), memory graph type mapping in `vaf/memory/graph.py` and `web/components/memory/MemoryGraph.tsx`.
 
 ---
 

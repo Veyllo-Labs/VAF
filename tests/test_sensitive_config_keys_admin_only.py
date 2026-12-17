@@ -196,7 +196,8 @@ def test_one_table_of_route_owned_keys_and_one_strip():
     import inspect
 
     from vaf.api import config_routes
-    from vaf.core import local_engine, web_server
+    from vaf.core import local_engine
+    from vaf.harness import web_server
     from vaf.network import ssl_utils
 
     for key in (*local_engine.ENGINE_KEYS, *ssl_utils.CERTIFICATE_KEYS, "inference_profile",

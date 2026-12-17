@@ -183,7 +183,7 @@ def test_save_lanes_drop_engine_keys(monkeypatch):
     import inspect
 
     from vaf.api import config_routes
-    from vaf.core import web_server
+    from vaf.harness import web_server
     from vaf.core.config import Config
     state = {"local_engine": "vllm", "vllm_model": "Qwen/Qwen3-8B-AWQ", "server_mode": False}
     monkeypatch.setattr(Config, "load", classmethod(lambda cls: dict(state)))
@@ -207,7 +207,7 @@ def test_ws_cancel_admin_only(monkeypatch):
     not start (the automatic GGUF, a vLLM model) only for an admin."""
     import threading
 
-    from vaf.core import web_server
+    from vaf.harness import web_server
     from vaf.core.model_download_state import MODEL_DOWNLOAD
     event = threading.Event()
     monkeypatch.setitem(web_server._active_model_download_cancels, 101, event)
@@ -308,7 +308,7 @@ def test_ws_cancel_call_site_asks_the_shared_admin_rule():
     a hand-rolled copy (a constant there would keep every behaviour test green)."""
     import inspect
 
-    from vaf.core import web_server
+    from vaf.harness import web_server
     source = inspect.getsource(web_server)
     lane = source[source.index('elif type == "cancel_model_download":'):]
     lane = lane[:lane.index("elif type ==", 10)]

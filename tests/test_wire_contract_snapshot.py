@@ -41,7 +41,7 @@ spec = importlib.util.spec_from_file_location("wire_contract", sys.argv[1])
 wire = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wire)
 built = wire.build()
-imported = "vaf.core.web_server" in sys.modules
+imported = "vaf.harness.web_server" in sys.modules
 wire.build = lambda root=wire.ROOT: built
 out = io.StringIO()
 with contextlib.redirect_stdout(out):
@@ -118,7 +118,7 @@ def test_the_four_sockets(built, tmp_path):
         "/api/app-link", "/api/browser-vnc/t/{ticket}/websockify", "/ws", "/ws/a2a/{room_id}"]
     root = _tree(tmp_path)
     assert wire.extract_websocket_paths(root) == ["/ws", "/ws/a2a/{room_id}"]
-    _edit(root, "vaf/core/web_server.py", '@router.websocket("/ws")\n',
+    _edit(root, "vaf/harness/web_server.py", '@router.websocket("/ws")\n',
           '@router.websocket("/wss")\n')
     with pytest.raises(wire.ExtractorError, match="no longer understands"):
         wire.extract_websocket_paths(root)
@@ -159,7 +159,7 @@ def test_the_child_runs_on_a_scratch_home(tmp_path):
 
 def test_the_generator_never_imports_the_app_itself(fresh):
     """The build ran in a fresh interpreter, and `--check` on the committed tree said so in
-    one line. MUTATION: import vaf.core.web_server in build() - red."""
+    one line. MUTATION: import vaf.harness.web_server in build() - red."""
     assert fresh["imported"] is False
     assert fresh["code"] == 0, fresh["out"]
     assert fresh["out"] == f"wire contract unchanged, digest {wire.digest(fresh['built'])}\n"
@@ -365,8 +365,8 @@ ws.addEventListener("message", (ev) => {
 
 def _tree(root: Path) -> Path:
     files = {
-        "vaf/core/web_server.py": _WEB_SERVER,
-        "vaf/core/web_interface.py": _WEB_INTERFACE,
+        "vaf/harness/web_server.py": _WEB_SERVER,
+        "vaf/harness/web_interface.py": _WEB_INTERFACE,
         "vaf/core/voice.py": _CORE,
         "vaf/vendor/lib.py": 'X = "enrol_done"\n',
         "web/app/page.tsx": _PAGE,
@@ -405,11 +405,11 @@ def test_c2s_from_the_handler(tmp_path, case):
     """MUTATION: drop ast.In from the accepted operators - the tuple case goes red."""
     root = _tree(tmp_path)
     if case == "branch":
-        _edit(root, "vaf/core/web_server.py", '            if type != "get_b":',
+        _edit(root, "vaf/harness/web_server.py", '            if type != "get_b":',
               '            pass\n        elif type == "x_new":\n            if type != "x_new":')
         assert "x_new" in wire.extract_client_to_server(root)
     else:
-        _edit(root, "vaf/core/web_server.py", '("get_a", "get_b")', '("get_a", "get_b", "get_t")')
+        _edit(root, "vaf/harness/web_server.py", '("get_a", "get_b")', '("get_a", "get_b", "get_t")')
         assert {"get_a", "get_b", "get_t"} <= set(wire.extract_client_to_server(root))
     # Another socket's comparisons are not this protocol.
     assert "not_this_socket" not in wire.extract_client_to_server(root)
@@ -432,7 +432,7 @@ def test_a_negative_dispatch_is_refused(tmp_path, form):
            "not_in": '            pass\n        elif type not in ("ignored_c", "ignored_d"):',
            "elif_after_branch": '            pass\n        elif type != "get_a":',
            "else_branch": '            pass\n        else:\n            if type != "get_a":'}[form]
-    _edit(root, "vaf/core/web_server.py", old, new)
+    _edit(root, "vaf/harness/web_server.py", old, new)
     with pytest.raises(wire.ExtractorError, match="compares `type` negatively with"):
         wire.extract_client_to_server(root)
 
@@ -440,11 +440,11 @@ def test_a_negative_dispatch_is_refused(tmp_path, form):
 def test_a_renamed_dispatch_variable_raises(tmp_path):
     """MUTATION: return [] when the anchor is missing - red."""
     root = _tree(tmp_path)
-    _edit(root, "vaf/core/web_server.py", 'type = cmd.get("type")', 'kind = cmd.get("type")')
-    with pytest.raises(wire.ExtractorError, match="no longer understands vaf/core/web_server.py"):
+    _edit(root, "vaf/harness/web_server.py", 'type = cmd.get("type")', 'kind = cmd.get("type")')
+    with pytest.raises(wire.ExtractorError, match="no longer understands vaf/harness/web_server.py"):
         wire.extract_client_to_server(root)
     root2 = _tree(tmp_path / "second")
-    _edit(root2, "vaf/core/web_server.py", "async def websocket_endpoint", "async def endpoint")
+    _edit(root2, "vaf/harness/web_server.py", "async def websocket_endpoint", "async def endpoint")
     with pytest.raises(wire.ExtractorError, match="no longer understands"):
         wire.extract_client_to_server(root2)
 
@@ -497,14 +497,14 @@ def test_a_move_between_modules_changes_nothing(tmp_path):
     root = _tree(tmp_path)
     before = wire.build_ws_types(root)
     _edit(root, "vaf/core/voice.py", '    emit("tts_state")\n', "")
-    _edit(root, "vaf/core/web_interface.py", '    return {"type": "auth_state"}',
+    _edit(root, "vaf/harness/web_interface.py", '    return {"type": "auth_state"}',
           '    send({"type": "tts_state"})\n    return {"type": "auth_state"}')
     assert wire.build_ws_types(root) == before
 
 
 def test_an_unhandled_new_frame_is_reported(tmp_path):
     root = _tree(tmp_path)
-    _edit(root, "vaf/core/web_server.py", '{"type": "message_complete"}',
+    _edit(root, "vaf/harness/web_server.py", '{"type": "message_complete"}',
           '{"type": "message_complete"}); await websocket.send_json({"type": "y_new"}')
     assert "y_new" in wire.build_ws_types(root)["server_to_client"]["sent_without_a_handler"]
 
@@ -554,7 +554,7 @@ def test_the_listener_scan_grows_linearly():
 def test_a_crlf_checkout_reads_the_same(tmp_path):
     root = _tree(tmp_path)
     before = wire.build_ws_types(root)
-    for rel in ("vaf/core/web_server.py", "vaf/core/web_interface.py", "web/app/page.tsx",
+    for rel in ("vaf/harness/web_server.py", "vaf/harness/web_interface.py", "web/app/page.tsx",
                 "web/components/VoiceCallLayer.tsx", "web/components/VoiceEnrollmentCall.tsx"):
         path = root / rel
         path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))

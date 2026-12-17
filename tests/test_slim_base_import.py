@@ -138,13 +138,12 @@ def test_a_confirmation_is_answered_without_the_server_extra():
     """The store of open questions is the framework's: without fastapi/uvicorn a question
     opened on one thread is answered from another through the facade, and loading the store
     loads neither web module. The terminal app's confirmations used to be cancelled at once
-    here, because the store lived in the web module. MUTATION: import vaf.core.web_interface
-    at the top of confirmation_store.py - red."""
+    here, because the store lived in the web module. MUTATION: import vaf.harness.web_interface
+    (or any other module of vaf.harness) at the top of confirmation_store.py - red."""
     result = _run_with_blocker(
         "import sys, threading, time\n"
         "import vaf.core.confirmation_store\n"
-        "assert 'vaf.core.web_interface' not in sys.modules\n"
-        "assert 'vaf.core.web_server' not in sys.modules\n"
+        "assert not [m for m in sys.modules if m.split('.')[:2] == ['vaf', 'harness']]\n"
         "import vaf\n"
         "box = {}\n"
         "t = threading.Thread(target=lambda: box.update(answer=vaf.wait_for_confirmation(\n"
@@ -156,24 +155,26 @@ def test_a_confirmation_is_answered_without_the_server_extra():
         "gid = vaf.pending_confirmation('slim-chat')['gate_id']\n"
         "assert vaf.answer_confirmation('slim-chat', 'allow_once', gate_id=gid)\n"
         "t.join(5)\n"
-        "assert 'vaf.core.web_interface' not in sys.modules\n"
+        "assert not [m for m in sys.modules if m.split('.')[:2] == ['vaf', 'harness']]\n"
         "print('CONFIRM_OK', box.get('answer'))\n"
     )
     assert result.returncode == 0, f"stdout: {result.stdout}\nstderr: {result.stderr}"
     assert "CONFIRM_OK allow_once" in result.stdout
 
 
-# What an embedded turn must not load: the server extra, VAF's web layer and its product shells.
-_TURN_MUST_NOT_LOAD = ("fastapi", "uvicorn", "starlette", "vaf.core.web_server",
-                       "vaf.core.web_interface", "vaf.api", "vaf.tray", "vaf.main")
+# What an embedded turn must not load: the server extra, VAF's product package (its web layer
+# and desktop shell) and its other product shells. Prefix-matched, so the package covers every
+# module in it.
+_TURN_MUST_NOT_LOAD = ("fastapi", "uvicorn", "starlette", "vaf.harness", "vaf.api", "vaf.tray",
+                       "vaf.main")
 
 
 def test_an_agent_turn_runs_on_base_only(tmp_path):
     """A whole `Agent.run` turn, with a scripted model and no network, runs on the base
     install: every extras-only package and starlette blocked, and afterwards none of the web
-    stack, VAF's web modules, `vaf.api` or VAF's product shells was loaded, nor even tried
+    stack, `vaf.harness`, `vaf.api` or VAF's other product shells was loaded, nor even tried
     (a recorder notes every import attempt, so an optional import that swallowed the blocked
-    package is caught too). MUTATION: `import vaf.core.web_interface` at the top of
+    package is caught too). MUTATION: `import vaf.harness.web_interface` at the top of
     vaf/core/agent_events.py, or a lazy `import vaf.api.whatsapp_bridge` in `Agent.run` -
     red."""
     result = _run_with_blocker(
@@ -325,13 +326,13 @@ def test_the_blocked_desktop_set_is_what_a_server_leaves_out():
 def test_the_headless_service_path_imports_without_the_desktop_packages():
     """What the server's unit runs (`vaf.main tray` under VAF_NATIVE_WRAPPER=1) and the
     lanes behind the web UI import with every desktop package hidden. MUTATION: a
-    module-level `import webview` in vaf/core/web_server.py, or `import
+    module-level `import webview` in vaf/harness/web_server.py, or `import
     speech_recognition` at the top of vaf/core/speech.py - red."""
     result = _run_with_blocker(
         "import vaf.main\n"
         "import vaf.tray\n"
         "assert vaf.tray.pystray is None, 'the headless tray must not load pystray'\n"
-        "import vaf.core.web_server\n"
+        "import vaf.harness.web_server\n"
         "import vaf.core.headless_runner\n"
         "import vaf.core.speech as speech\n"
         "assert speech._lazy_load_sr() is None, 'the terminal microphone must report absent'\n"

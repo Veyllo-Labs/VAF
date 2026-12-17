@@ -24,7 +24,7 @@ from vaf.core.task_queue import TaskQueue
 from server_app import shared_app
 
 ROOT = Path(__file__).resolve().parents[1]
-WEB_SERVER = ROOT / "vaf" / "core" / "web_server.py"
+WEB_SERVER = ROOT / "vaf" / "harness" / "web_server.py"
 PAGE = ROOT / "web" / "app" / "page.tsx"
 SCOPE = "ab12cd34-0000-4000-8000-000000000001"
 OTHER = "ab12cd34-0000-4000-8000-000000000002"
@@ -51,7 +51,7 @@ def _bob(monkeypatch, tmp_path, *, exchange=False):
     import vaf.auth.permissions as permissions
     import vaf.core.session as session_mod
     import vaf.core.task_queue as tq_mod
-    import vaf.core.web_server as real_server
+    import vaf.harness.web_server as real_server
 
     sessions_dir = tmp_path / "ws-sessions"
     sessions_dir.mkdir()
@@ -253,7 +253,7 @@ def test_the_forget_refresh_stays_with_the_chat(monkeypatch, tmp_path):
     import asyncio
 
     import vaf.core.session as session_mod
-    import vaf.core.web_server as server
+    import vaf.harness.web_server as server
 
     mgr = session_mod.SessionManager(storage_dir=str(tmp_path))
     s = mgr.new(name="Bobs Chat", user_scope_id=SCOPE)
@@ -299,7 +299,7 @@ def test_the_speech_sender_is_unchanged():
     MUTATION: change the default throttle - the second place goes too, red."""
     import asyncio
 
-    import vaf.core.web_server as server
+    import vaf.harness.web_server as server
     from vaf.core.fair_queue import WaitInfo
 
     loop = asyncio.new_event_loop()
@@ -411,7 +411,7 @@ def test_the_line_beyond_the_counted_places_is_true(ahead, _fresh_queue):
     """19, 20 and 21 turns ahead: 19 is counted exactly; 20 and 21 both arrive as
     PLACES_COUNTED + 1 with `more`, and the page says "at least {position - 1} ahead",
     which holds for both. MUTATION: the old "more than {count}" wording - red at 20 ahead."""
-    import vaf.core.web_server as server
+    import vaf.harness.web_server as server
     from vaf.core.task_queue import PLACES_COUNTED
 
     tq = _fresh_queue

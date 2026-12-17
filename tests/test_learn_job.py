@@ -437,7 +437,7 @@ def test_learn_ws_handler_gates_ownership_and_path():
     """The button's WS handler must gate on session ownership, resolve the
     persisted file itself (a client-supplied path is never trusted), refuse a
     running duplicate, and answer deny frames instead of silence."""
-    src = Path("vaf/core/web_server.py").read_text(encoding="utf-8")
+    src = Path("vaf/harness/web_server.py").read_text(encoding="utf-8")
     i = src.index('elif type == "learn_document_start"')
     block = src[i:i + 6000]
     assert "_ws_session_owner_ok(websocket, session_id)" in block

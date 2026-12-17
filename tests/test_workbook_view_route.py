@@ -179,7 +179,7 @@ def _request(scope_id, role="user"):
 
 
 def _call(request, path, **kw):
-    from vaf.core.web_server import get_file_xlsx_model
+    from vaf.harness.web_server import get_file_xlsx_model
     params = {"sheet": None, "first_row": 1, "locale": None, "calculate": "on"}
     params.update(kw)
     return asyncio.run(get_file_xlsx_model(request, path=path, **params))
@@ -323,7 +323,8 @@ def _upload(name, data):
 
 @pytest.fixture
 def converters(tmp_path, monkeypatch):
-    from vaf.core import session, web_server
+    from vaf.core import session
+    from vaf.harness import web_server
     calls = []
     monkeypatch.setattr(web_server, "_office_to_pdf_via_gotenberg",
                         lambda *a, **k: calls.append("gotenberg"))
@@ -340,7 +341,7 @@ def converters(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("name", ["book.xlsx", "macro.xlsm"])
 def test_a_workbook_attached_with_a_session_is_not_converted(converters, name):
-    from vaf.core.web_server import process_files_to_sidebar_list
+    from vaf.harness.web_server import process_files_to_sidebar_list
     data = _cash_book()
     (entry,) = asyncio.run(process_files_to_sidebar_list(_upload(name, data), session_id="s1",
                                                          user_scope_id=OWNER))
@@ -353,7 +354,7 @@ def test_a_workbook_attached_with_a_session_is_not_converted(converters, name):
 
 
 def test_a_workbook_without_a_session_keeps_the_preview(converters):
-    from vaf.core.web_server import process_files_to_sidebar_list
+    from vaf.harness.web_server import process_files_to_sidebar_list
     (entry,) = asyncio.run(process_files_to_sidebar_list(_upload("book.xlsx", _cash_book()),
                                                      user_scope_id=None))
     assert converters == ["gotenberg", "xlsx_html"]
@@ -363,7 +364,7 @@ def test_a_workbook_without_a_session_keeps_the_preview(converters):
 
 def test_a_docx_with_a_session_still_converts(converters, tmp_path):
     docx = pytest.importorskip("docx")
-    from vaf.core.web_server import process_files_to_sidebar_list
+    from vaf.harness.web_server import process_files_to_sidebar_list
     target = tmp_path / "letter.docx"
     docx.Document().save(target)
     asyncio.run(process_files_to_sidebar_list(_upload("letter.docx", target.read_bytes()),

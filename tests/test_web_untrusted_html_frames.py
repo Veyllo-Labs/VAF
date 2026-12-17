@@ -214,7 +214,7 @@ def test_the_desktop_pdf_page_runs_no_script():
     """render_pdf loads the editor's HTML as a FRESH document with a file:/// base: what sat
     inert in the sandboxed editor frame would run there, with file access (measured in
     QtWebEngine: an onerror attribute ran with JavaScript on, not with it off)."""
-    src = (REPO / "vaf/core/desktop_window.py").read_text(encoding="utf-8")
+    src = (REPO / "vaf/harness/desktop_window.py").read_text(encoding="utf-8")
     render = src.split("def render(self, html, mode, name):", 1)[1].split("_pdf_renderer = _PdfRenderer()", 1)[0]
     js_off = render.find("WebAttribute.JavascriptEnabled, False")
     assert js_off != -1, "the offscreen PDF page runs JavaScript"

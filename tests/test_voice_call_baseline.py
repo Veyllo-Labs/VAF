@@ -4,7 +4,7 @@
 """Frozen record of what the voice-call WebSocket branch SENDS and WRITES, per outcome.
 
 The voice turn pipeline is about to move out of the ~1100-line branch in
-vaf/core/web_server.py into a core engine object. That is a large move of code with
+vaf/harness/web_server.py into a core engine object. That is a large move of code with
 side effects, and "nothing changed" is worthless as a claim - this file is the
 measurement it has to survive (the same method as tests/test_dispatch_*_baseline.py,
 taken for the same reason: a refactor of this size cannot be reviewed by reading it).
@@ -116,7 +116,7 @@ def voice_env(monkeypatch, tmp_path):
     """Everything the handler consults, pinned - the context is part of the
     measurement (house lesson: an unpinned Config once made a baseline a fact
     about one laptop instead of about the code)."""
-    import vaf.core.web_server as ws
+    import vaf.harness.web_server as ws
     import vaf.auth.crypto as crypto
     import vaf.core.speech_client as speech_client
     import vaf.core.voice_agent as va

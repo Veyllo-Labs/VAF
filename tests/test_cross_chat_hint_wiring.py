@@ -74,7 +74,7 @@ def _no_emit(monkeypatch):
     Patching `get_web_interface` itself passes alone and fails in the full suite,
     because the singleton is already built by then.
     """
-    from vaf.core.web_interface import get_web_interface
+    from vaf.harness.web_interface import get_web_interface
     pushed = []
     monkeypatch.setattr(get_web_interface(), "push_update_to_user",
                         lambda scope, data: pushed.append((scope, data)))

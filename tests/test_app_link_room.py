@@ -31,7 +31,7 @@ def room_home(app_link_home, monkeypatch):
     """The link's home, a session store of the test's own, and the pushes to the browser
     captured per account: through the port and VAF's web listener, as in the server."""
     import vaf.core.session as session_module
-    import vaf.core.web_interface as web_interface
+    import vaf.harness.web_interface as web_interface
     from vaf.core import agent_events, app_link
     monkeypatch.setattr(session_module, "_manager", None)
     from vaf.cli.tui import _print_narration

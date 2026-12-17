@@ -52,7 +52,7 @@ def _open(path, session, **kwargs):
     """Drive the tool the way the chat lane does, and report what reached the session."""
     with patch("vaf.core.subagent_ipc.get_current_session_id", return_value="probe-session"), \
          patch("vaf.core.session.SessionManager") as mgr, \
-         patch("vaf.core.web_interface.get_web_interface"):
+         patch("vaf.harness.web_interface.get_web_interface"):
         mgr.return_value.load.return_value = session
         result = DocumentViewerTool().run(path=str(path), **kwargs)
 

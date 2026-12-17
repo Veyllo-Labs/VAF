@@ -596,7 +596,7 @@ def test_every_interactive_lane_runs_the_at_rest_migration():
     lanes = {
         "modern / classic CLI (vaf run)": root / "vaf/cli/cmd/run.py",
         "the default TUI app lane": root / "vaf/cli/tui_app/agent_bridge.py",
-        "web and tray startup": root / "vaf/core/web_server.py",
+        "web and tray startup": root / "vaf/harness/web_server.py",
     }
     missing = [name for name, path in lanes.items()
                if "at_rest_migration import run_once" not in path.read_text(encoding="utf-8")]

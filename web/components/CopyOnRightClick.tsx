@@ -31,7 +31,7 @@ export default function CopyOnRightClick() {
       // the selection IS the payload, so there is nothing to hand the async API that
       // it could copy more faithfully. (The permission request this once avoided no
       // longer crashes the desktop window: clipboard access is enabled and the Qt
-      // handler replaced in vaf/core/desktop_window.py. Buttons that copy text they
+      // handler replaced in vaf/harness/desktop_window.py. Buttons that copy text they
       // hold themselves go through lib/clipboard.ts instead.)
       let copied = false;
       try { copied = document.execCommand('copy'); } catch { copied = false; }

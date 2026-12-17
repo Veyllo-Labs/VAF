@@ -261,7 +261,7 @@ def test_the_door_carries_no_messages(base):
     """
     import asyncio
     from vaf.core.session import _room_rows
-    from vaf.core.web_server import _send_room_door
+    from vaf.harness.web_server import _send_room_door
 
     room, host = _shared_room(base)
     room.say(host, "the secret plan")
@@ -289,7 +289,7 @@ def test_the_door_carries_no_messages(base):
 
 def test_the_transcript_carries_the_invitations_and_who_may_invite(base):
     import asyncio
-    from vaf.core.web_server import _send_room_transcript
+    from vaf.harness.web_server import _send_room_transcript
 
     room, host = _shared_room(base)
     row = room.invite_account(host, GUEST, display="bob")
@@ -323,7 +323,7 @@ def test_every_membership_check_in_the_web_server_skips_the_door():
     invitee speak, read the task record or open the shared folder. Only `open_room`
     and the door's own answer may read the raw rows.
     """
-    source = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    source = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     raw_uses = [line for line in source.splitlines()
                 if "_room_rows(user_scope_id)" in line and "member_room_ids" not in line]
     # open_room (needs the row), the door's own answer, the transcript builder's row
@@ -344,7 +344,7 @@ def test_the_browser_mints_invitations_off_the_event_loop():
     voice feed use waits for the lookups. MUTATIONS: call invitation() directly again -
     red; run them on the default executor (None) again - red."""
     import re
-    source = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    source = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     branches = source.split('elif type == "room_invite_agent":')[1].split(
         "# The panel repaints from the store")[0]
     assert re.search(r"run_in_executor\(\s*_room_invite_pool\(\),\s*lambda: invitation\(room",
@@ -352,7 +352,7 @@ def test_the_browser_mints_invitations_off_the_event_loop():
     assert re.search(r"run_in_executor\(\s*_room_invite_pool\(\), invitation_text, room, record\)",
                      branches)
     assert not re.search(r"=\s*invitation(_text)?\(", branches)
-    from vaf.core import web_server
+    from vaf.harness import web_server
     from vaf.core.bounded_run import DaemonPool
     assert isinstance(web_server._room_invite_pool(), DaemonPool)
 

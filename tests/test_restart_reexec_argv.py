@@ -232,7 +232,7 @@ def _app_restart(monkeypatch):
     """Run the full-screen app's restart with os.execl recorded; (calls, errors)."""
     from vaf.cli.tui_app import app as app_mod
     from vaf.cli.ui import UI
-    from vaf.core.frontend_manager import FrontendManager
+    from vaf.harness.frontend_manager import FrontendManager
 
     stops = []
     monkeypatch.setattr(FrontendManager, "stop_frontend",
@@ -377,7 +377,7 @@ def main():
             "package_dir_on_path": here in [os.path.abspath(p or ".") for p in sys.path],
         }))
         return
-    from vaf.core.frontend_manager import FrontendManager
+    from vaf.harness.frontend_manager import FrontendManager
     FrontendManager.stop_frontend = lambda self, *a, **k: None
     calls = []
 

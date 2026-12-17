@@ -815,7 +815,7 @@ def test_watch_only_is_enforced_by_the_relay_not_by_the_viewer():
     check lives in a closure inside the websocket route."""
     from pathlib import Path
     src = (Path(__file__).resolve().parent.parent
-           / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+           / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     route = src.split('@router.websocket("/api/browser-vnc/t/{ticket}/websockify")', 1)[1]
     route = route.split("\n@router.", 1)[0]
     assert "watch_only = isinstance(" in route and "AgentStream" in route
@@ -1100,7 +1100,7 @@ def test_every_resolve_caller_names_the_strict_refusal():
     for rel in ("vaf/core/browser_interactive.py",
                 "vaf/tools/browser_agent.py",
                 "vaf/core/browser_render.py",
-                "vaf/core/web_server.py"):
+                "vaf/harness/web_server.py"):
         src = (root / rel).read_text(encoding="utf-8")
         assert "PoolExhausted" in src, f"{rel} lost its strict-pool handling"
 

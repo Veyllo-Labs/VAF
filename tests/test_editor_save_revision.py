@@ -45,7 +45,7 @@ def _conflict(fn, body_cls, **body):
 
 
 def test_the_file_route_names_the_revision(tree):
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
     own = tree["own"]
     response = asyncio.run(ws.get_file(_request(TENANT), str(own)))
     assert response.headers["X-VAF-Revision"] == _rev(own)
@@ -53,7 +53,7 @@ def test_the_file_route_names_the_revision(tree):
 
 def test_a_file_changed_since_it_was_opened_is_not_overwritten(tree):
     """MUTATION: drop the comparison in write_if_revision."""
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
     own = tree["own"]
     opened = _rev(own)
     own.write_text("the agent's edit", encoding="utf-8")
@@ -64,14 +64,14 @@ def test_a_file_changed_since_it_was_opened_is_not_overwritten(tree):
 
 
 def test_a_save_that_names_no_revision_does_not_overwrite_an_existing_file(tree):
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
     detail = _conflict(ws.save_file, ws.FileSaveRequest, path=str(tree["own"]), content="mine")
     assert detail["code"] == "conflict"
     assert tree["own"].read_text(encoding="utf-8") == "x"
 
 
 def test_the_right_revision_saves_and_answers_the_new_one(tree):
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
     own = tree["own"]
     out = _save(ws.save_file, ws.FileSaveRequest, path=str(own), content="mine",
                 base_revision=_rev(own))
@@ -82,7 +82,7 @@ def test_the_right_revision_saves_and_answers_the_new_one(tree):
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
 def test_a_save_keeps_the_files_mode(tree):
     """A document is not a secret. MUTATION: write it with the stores' 0600 default."""
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
     own = tree["own"]
     os.chmod(own, 0o640)
     _save(ws.save_file, ws.FileSaveRequest, path=str(own), content="mine", base_revision=_rev(own))
@@ -91,7 +91,7 @@ def test_a_save_keeps_the_files_mode(tree):
 
 def test_markdown_is_written_verbatim_unless_the_editor_says_it_sends_html(tree):
     """MUTATION: sniff the content for tags again."""
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
     own = tree["own"]
     raw = "| a | b |\n|---|---|\n\n<table><tr><td>kept as written</td></tr></table>\n"
     _save(ws.save_file, ws.FileSaveRequest, path=str(own), content=raw, base_revision=_rev(own))
@@ -105,7 +105,7 @@ def test_a_word_document_with_content_the_editor_cannot_hold_goes_to_a_copy(tree
     pytest.importorskip("docx")
     from docx import Document
 
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
     original = tree["own"].with_name("letter.docx")
     plain = io.BytesIO()
     doc = Document()
@@ -127,7 +127,7 @@ def test_a_word_document_with_content_the_editor_cannot_hold_goes_to_a_copy(tree
 
 
 def test_the_dead_html_to_docx_route_is_gone():
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
     assert "/api/file/save-docx" not in shared_app().openapi()["paths"]
 
 
@@ -279,7 +279,7 @@ def test_opening_and_saving_an_office_file_leave_the_event_loop_free(tree, monke
     loop a large one held every other request. MUTATION: call them directly in the routes."""
     import time
 
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
     monkeypatch.setattr(ws, "_office_loss_report",
                         lambda target: time.sleep(0.5) or [])
     monkeypatch.setattr(ws, "_pptx_to_html", lambda target: "<h2>Slide 1</h2>")
@@ -383,7 +383,7 @@ def test_the_document_editor_words_no_reader_failure_its_routes_cannot_send():
     it, and the save outcome carries the route's code in `refusal` only. A status alone never
     decides the words: a missing extra is a 503 with its own sentence. MUTATION: put the
     reader's 503 into /api/file/as-html - red; keep the dead load branch - red."""
-    server = _src("vaf/core/web_server.py")
+    server = _src("vaf/harness/web_server.py")
     for decorator in ('@router.get("/api/file")', '@router.get("/api/file/as-html")',
                       '@router.post("/api/file/save")', '@router.post("/api/file/save-pptx")'):
         assert "_reader_unavailable" not in _route(server, decorator), decorator

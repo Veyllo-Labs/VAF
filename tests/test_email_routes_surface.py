@@ -56,7 +56,7 @@ def test_the_auto_sync_loop_is_gone_from_the_web_server():
     second time into the legacy store."""
     import pathlib
     src = (pathlib.Path(__file__).resolve().parents[1]
-           / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+           / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     assert "_email_auto_sync_loop" not in src
     assert "run_auto_sync_all_accounts" not in src
     assert "MailSyncSupervisor" in src        # the remaining sync lane stays

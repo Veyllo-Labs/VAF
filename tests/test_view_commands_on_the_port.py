@@ -24,10 +24,10 @@ from types import SimpleNamespace
 
 import pytest
 
-import vaf.core.web_interface as web_interface
+import vaf.harness.web_interface as web_interface
 from test_agent_events_web_sink import ALICE, BOB, CHAT_A, _agent, _take, web  # noqa: F401 (fixture)
 from vaf.core import agent_events
-from vaf.core.web_server import SubAgentStreamUpdate, WorkflowUpdate
+from vaf.harness.web_server import SubAgentStreamUpdate, WorkflowUpdate
 
 ROOT = Path(__file__).resolve().parents[1]
 ROOM = "room-9"
@@ -551,7 +551,7 @@ def test_a_child_reaches_the_same_account_as_the_server_on_a_task_route(web, mon
     `roomId` in the route branch's fallback post - red (the room's host gets it instead)."""
     import asyncio
 
-    import vaf.core.web_server as ws_mod
+    import vaf.harness.web_server as ws_mod
     route = lambda sid: (ROOM, ALICE) if sid == CHAT_A else None  # noqa: E731
     monkeypatch.setattr(web, "room_route_for_session", route)
     monkeypatch.setattr(web, "room_owner_scope", lambda rid: BOB if rid == ROOM else None)

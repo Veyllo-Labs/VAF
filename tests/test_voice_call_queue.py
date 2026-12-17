@@ -444,7 +444,7 @@ class _StreamSocket:
 def test_the_read_ahead_stops_at_its_byte_budget():
     """A waiting turn parks at most a few MiB of frames, not 32 frames of up to 200 MiB.
     MUTATION: drop the byte check - red."""
-    import vaf.core.web_server as ws_mod
+    import vaf.harness.web_server as ws_mod
     sock = _StreamSocket(1024 * 1024)
     rx = ws_mod._ReadAhead(sock)
 
@@ -461,7 +461,7 @@ def test_the_read_ahead_stops_at_its_byte_budget():
 def test_the_read_ahead_stops_when_the_wait_is_over():
     """The grant clears `armed`: the rest of the turn (its LLM step) reads nothing ahead.
     MUTATION: keep reading once anything was buffered - red."""
-    import vaf.core.web_server as ws_mod
+    import vaf.harness.web_server as ws_mod
     sock = _StreamSocket(10, every=0.02)
     rx = ws_mod._ReadAhead(sock)
 
@@ -477,7 +477,7 @@ def test_the_read_ahead_stops_when_the_wait_is_over():
 
 def test_the_grant_disarms_the_read_ahead():
     """MUTATION: arm on every report, the grant included - red."""
-    import vaf.core.web_server as ws_mod
+    import vaf.harness.web_server as ws_mod
 
     class _Sock:
         async def send_json(self, payload):
@@ -561,7 +561,7 @@ def test_the_dictation_place_is_outside_the_clipping_form():
 def test_the_read_ahead_budget_counts_bytes_not_characters():
     """A frame of 3-byte characters weighs three times its len(). MUTATION: count
     characters (about 12 MiB parked instead of 4) - red."""
-    import vaf.core.web_server as ws_mod
+    import vaf.harness.web_server as ws_mod
     sock = _StreamSocket(1)
     sock_frame = "€" * (512 * 1024)        # 1.5 MiB as UTF-8, 0.5 M characters
 

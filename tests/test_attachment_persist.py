@@ -34,7 +34,7 @@ def rig(tmp_path, monkeypatch):
 
 
 def _process(files, session="sess-1", scope="deadbeef-0000"):
-    from vaf.core.web_server import process_files_to_sidebar_list
+    from vaf.harness.web_server import process_files_to_sidebar_list
     return asyncio.run(process_files_to_sidebar_list(files, session_id=session,
                                                      user_scope_id=scope))
 

@@ -127,7 +127,7 @@ def init(url: str, title: str = "VAF", width: int | None = None, height: int | N
         # QT_QPA_PLATFORM must MATCH. Shared with vaf/tray.py (which normally runs first, at
         # process start) so the two copies cannot drift; this call is the fallback for a
         # window opened without the tray entry point. VAF_ALLOW_WAYLAND=1 opts out.
-        from vaf.core.display_platform import force_x11 as _force_x11
+        from vaf.harness.display_platform import force_x11 as _force_x11
         _log.info("[DesktopWindow] display platform: %s", _force_x11())
         # Ensure system typelib path is visible to the venv's PyGObject
         _typelib = "/usr/lib64/girepository-1.0:/usr/lib/girepository-1.0"

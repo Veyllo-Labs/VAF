@@ -1814,7 +1814,7 @@ class _TurnEndingQueue:
     whichever exit calls `task_done` (the normal end, a revoked account, a failed load, a
     refused or dropped turn), synchronously and before the queue's own `task_done`. VAF's web
     interface hears it and clears the turn from the chat's live record
-    (`vaf/core/live_view.py`). Before this, only the normal end did, and the other exits left
+    (`vaf/harness/live_view.py`). Before this, only the normal end did, and the other exits left
     the prompt on record, where a later turn of the chat showed it as an unanswered message.
 
     It remembers the task `get` handed out, because several exits call `task_done()` without

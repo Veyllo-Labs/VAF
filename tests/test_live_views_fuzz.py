@@ -41,7 +41,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import vaf.core.web_interface as web_interface
+import vaf.harness.web_interface as web_interface
 from vaf.core import agent_events
 from vaf.core.processes import in_subagent_process
 from vaf.core.progress import VAF_LIVE_VIEW_TYPES
@@ -114,7 +114,7 @@ class _Endpoint:
 def lane(monkeypatch):
     import asyncio
 
-    import vaf.core.web_server as ws_mod
+    import vaf.harness.web_server as ws_mod
     calls, reached = [], []
     monkeypatch.setattr(ws_mod, "manager", _Endpoint(reached))
     monkeypatch.setattr(ws_mod, "append_domain_log", lambda *a, **k: None)

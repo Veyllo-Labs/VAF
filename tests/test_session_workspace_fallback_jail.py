@@ -18,7 +18,7 @@ import shutil
 import pytest
 
 import vaf.api.config_routes as config_routes
-import vaf.core.web_server as ws
+import vaf.harness.web_server as ws
 import vaf.tools.filesystem as fs
 from vaf.core.headless_runner import _chat_project_paths
 from vaf.core.session import SessionManager, get_user_projects_root

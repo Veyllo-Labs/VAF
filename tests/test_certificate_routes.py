@@ -199,7 +199,7 @@ def test_the_ca_download_never_reads_the_private_key(home, monkeypatch):
 
     from cryptography.hazmat.primitives import serialization
 
-    import vaf.core.web_server as web_server
+    import vaf.harness.web_server as web_server
     payload, _key = _upload()
     _client().put("/api/network/certificate", json=payload)
     served = ssl_utils.served_certificate()
@@ -319,7 +319,7 @@ def test_generic_saves_cannot_set_the_certificate(tmp_path, monkeypatch):
 def test_both_save_lanes_pass_the_filter():
     """AC 17: the WebSocket save_config and PATCH /api/config both drop the keys, next to
     the inference-profile filter."""
-    web = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    web = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     lane = web[web.index('elif type == "save_config":'):]
     lane = lane[:lane.index("Config.save(merged)")]
     assert "Config.without_route_owned_keys(new_config, stored=existing)" in lane

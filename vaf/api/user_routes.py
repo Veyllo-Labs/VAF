@@ -278,7 +278,7 @@ async def list_users(_: Dict[str, Any] = Depends(require_admin)):
         # trust session that never went through password login).
         online_scopes = set()
         try:
-            from vaf.core.web_server import manager as _wsmgr
+            from vaf.harness.web_server import manager as _wsmgr
             for _conn in list(getattr(_wsmgr, "active_connections", []) or []):
                 try:
                     _sc = _wsmgr.get_connection_user(_conn)

@@ -164,7 +164,7 @@ def test_a_reloaded_chat_shows_an_abandoned_call_as_unknown():
     assert abort_kind(f"{STOPPED_PREFIX} 'x' was cancelled") == "stopped"
     assert abort_kind(f"{TIMEOUT_PREFIX} 'x' did not finish") == "timeout"
     assert abort_kind("Message sent via WhatsApp.") is None
-    from vaf.core.web_server import _history_projection
+    from vaf.harness.web_server import _history_projection
     session = SimpleNamespace(messages=[
         {"role": "tool", "content": f"{STOPPED_PREFIX} 'host_bash' was cancelled", "name": "host_bash",
          "tool_call_id": "c1"},

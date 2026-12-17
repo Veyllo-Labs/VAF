@@ -1085,7 +1085,7 @@ def frontend_port() -> int:
     if override:
         return override
     try:
-        from vaf.core.frontend_manager import FrontendManager
+        from vaf.harness.frontend_manager import FrontendManager
         active = _port_or(FrontendManager().get_active_port(), 0)
     except Exception:
         active = 0

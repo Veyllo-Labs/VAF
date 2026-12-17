@@ -212,7 +212,7 @@ def test_the_door_closes_a_foreign_websocket_before_accept(events):
 
 @pytest.fixture(scope="module")
 def real_app():
-    from vaf.core.web_server import create_app
+    from vaf.harness.web_server import create_app
     return create_app()
 
 

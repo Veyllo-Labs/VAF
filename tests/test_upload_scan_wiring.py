@@ -50,7 +50,7 @@ def _b64(data: bytes) -> str:
 # ── lane 1: web chat file funnel ─────────────────────────────────────────────
 
 def test_web_chat_file_funnel_refuses_and_says_so():
-    from vaf.core.web_server import process_uploaded_files
+    from vaf.harness.web_server import process_uploaded_files
     out = asyncio.run(process_uploaded_files(
         [{"name": "payload.sh", "data": _b64(PAYLOAD), "mimeType": "text/plain"}],
         user_scope_id=None))
@@ -59,7 +59,7 @@ def test_web_chat_file_funnel_refuses_and_says_so():
 
 
 def test_web_chat_file_funnel_still_reads_clean_files():
-    from vaf.core.web_server import process_uploaded_files
+    from vaf.harness.web_server import process_uploaded_files
     out = asyncio.run(process_uploaded_files(
         [{"name": "list.txt", "data": _b64(CLEAN), "mimeType": "text/plain"}],
         user_scope_id=None))
@@ -70,7 +70,7 @@ def test_web_chat_file_funnel_still_reads_clean_files():
 # ── lane 2: sidebar documents ────────────────────────────────────────────────
 
 def test_sidebar_document_lane_refuses_without_persisting():
-    from vaf.core.web_server import process_files_to_sidebar_list
+    from vaf.harness.web_server import process_files_to_sidebar_list
     entries = asyncio.run(process_files_to_sidebar_list(
         [{"name": "payload.sh", "data": _b64(PAYLOAD), "mimeType": "text/plain"}],
         user_scope_id=None))
@@ -82,7 +82,7 @@ def test_sidebar_document_lane_refuses_without_persisting():
 def test_sidebar_document_lane_carries_the_advisory_note():
     """Advisory findings WARN. The file is delivered, with a note attached, because
     the person who attached it is the one who can judge whether it is expected."""
-    from vaf.core.web_server import process_files_to_sidebar_list
+    from vaf.harness.web_server import process_files_to_sidebar_list
     suspicious = b"import os\nos.system('rm -rf /tmp/x')\n"
     entries = asyncio.run(process_files_to_sidebar_list(
         [{"name": "tool.py", "data": _b64(suspicious), "mimeType": "text/plain"}],
@@ -98,7 +98,7 @@ def test_blocked_image_is_dropped_not_kept_inline(tmp_path, monkeypatch):
     """The loop's usual failure fallback is 'keep the inline base64'. For a REFUSED
     image that fallback would hand the exact bytes to the vision model, so a block
     must drop the entry instead."""
-    import vaf.core.web_server as ws
+    import vaf.harness.web_server as ws
     monkeypatch.setattr("vaf.core.session.get_session_attachments_dir",
                         lambda *a, **k: tmp_path)
     images = [{"data": _b64(PAYLOAD), "mime_type": "image/png", "name": "evil.png"},
@@ -110,7 +110,7 @@ def test_blocked_image_is_dropped_not_kept_inline(tmp_path, monkeypatch):
 # ── lane 4: workspace upload ─────────────────────────────────────────────────
 
 def test_workspace_upload_endpoint_refuses_with_403(tmp_path, monkeypatch):
-    import vaf.core.web_server as ws
+    import vaf.harness.web_server as ws
     monkeypatch.setattr(ws, "_resolve_session_workspace", lambda *a, **k: str(tmp_path))
     monkeypatch.setattr(ws, "_resolve_workspace_subdir", lambda root, sub: str(tmp_path))
     monkeypatch.setattr(ws, "_requester_name", lambda request: "admin")
@@ -123,7 +123,7 @@ def test_workspace_upload_endpoint_refuses_with_403(tmp_path, monkeypatch):
 
 
 def test_workspace_upload_endpoint_still_accepts_clean_files(tmp_path, monkeypatch):
-    import vaf.core.web_server as ws
+    import vaf.harness.web_server as ws
     monkeypatch.setattr(ws, "_resolve_session_workspace", lambda *a, **k: str(tmp_path))
     monkeypatch.setattr(ws, "_resolve_workspace_subdir", lambda root, sub: str(tmp_path))
     monkeypatch.setattr(ws, "_requester_name", lambda request: "admin")
@@ -137,7 +137,7 @@ def test_workspace_upload_endpoint_still_accepts_clean_files(tmp_path, monkeypat
 # ── lane 5: A2A room shared folder ───────────────────────────────────────────
 
 def test_a2a_room_push_refuses_before_touching_the_workspace(monkeypatch):
-    import vaf.core.web_server as ws
+    import vaf.harness.web_server as ws
 
     def _must_not_run(*a, **k):
         raise AssertionError("the workspace was touched despite a refusal")

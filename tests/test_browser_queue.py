@@ -339,7 +339,7 @@ def test_health_shows_the_shared_browser_and_the_preview(rig, monkeypatch):
     pooled browser's queue never shows. MUTATION: register the preview queue unlisted
     - red."""
     from vaf.core import health
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
 
     monkeypatch.setattr(ba, "BROWSER_WAIT_S", 0.2)
     rig["start"]("A1", "scope-a", hold=True)

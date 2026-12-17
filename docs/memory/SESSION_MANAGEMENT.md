@@ -54,7 +54,7 @@ ws.send(JSON.stringify({
 ### 2. Backend Processing
 
 ```python
-# vaf/core/web_server.py
+# vaf/harness/web_server.py
 # Priority: explicit message sessionId > connection sessionId > user-scoped fallback.
 requested_session_id = cmd.get("sessionId")
 connection_session_id = manager.get_session_for_connection(websocket)
@@ -112,7 +112,7 @@ As a result, the agent’s context (history + ContextManager) is switched to the
 ### 4. Agent → Frontend (Broadcasting Updates)
 
 ```python
-# vaf/core/web_interface.py
+# vaf/harness/web_interface.py
 def _push_session_update(self, session_id: str, data: dict):
     if session_id:
         data['sessionId'] = session_id  # Tag message with session
@@ -342,7 +342,7 @@ Example of a tool turn as stored:
 
 ### Session Workspace (`project_path`)
 
-`project_path` is the **stable workspace root** for a chat session. It is set automatically on the first `file_created` event for that session (in `vaf/core/web_server.py`) and never overwritten afterward. This gives the session a permanent home directory even if the user creates multiple projects within the same chat.
+`project_path` is the **stable workspace root** for a chat session. It is set automatically on the first `file_created` event for that session (in `vaf/harness/web_server.py`) and never overwritten afterward. This gives the session a permanent home directory even if the user creates multiple projects within the same chat.
 
 Rules:
 - Only set for paths inside `~/Documents/VAF_Projects/` - temporary files and one-off outputs are excluded.
@@ -369,7 +369,7 @@ Sessions created before this feature was introduced have `project_path = ""` and
 Enable debug logging:
 
 ```python
-# vaf/core/web_interface.py (line 208)
+# vaf/harness/web_interface.py (line 208)
 print(f"[WebUI] Update: {data.get('type')} (sess: {session_id})")
 ```
 
@@ -385,8 +385,8 @@ console.log(`[FILTER] Rejecting ${data.type}: backend=${data.sessionId}, fronten
 | File | Responsibility |
 |------|----------------|
 | `vaf/core/session.py` | Session data model, SessionManager class |
-| `vaf/core/web_server.py` | WebSocket server, message routing |
-| `vaf/core/web_interface.py` | Agent → WebUI broadcast manager |
+| `vaf/harness/web_server.py` | WebSocket server, message routing |
+| `vaf/harness/web_interface.py` | Agent → WebUI broadcast manager |
 | `vaf/cli/cmd/run.py` | CLI loop, task queue processing |
 | `vaf/core/task_queue.py` | Queue policy, fairness, per-session in-flight guard |
 | `web/app/page.tsx` | Frontend state, session filtering |

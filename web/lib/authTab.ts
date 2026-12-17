@@ -18,7 +18,7 @@
  * before it leaves this origin, which is what `noopener` did: the service's page cannot reach
  * back into VAF's.
  *
- * The desktop window is the exception: its shell (`vaf/core/desktop_window.py`, pywebview)
+ * The desktop window is the exception: its shell (`vaf/harness/desktop_window.py`, pywebview)
  * hands an external address to the system browser and has no popup blocker, while a blank
  * placeholder would open an empty system-browser window. There the address is opened once it
  * is known, as before.

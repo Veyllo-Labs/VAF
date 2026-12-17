@@ -44,7 +44,7 @@ from pathlib import Path
 
 import pytest
 
-WEB_SERVER = Path(__file__).resolve().parents[1] / "vaf" / "core" / "web_server.py"
+WEB_SERVER = Path(__file__).resolve().parents[1] / "vaf" / "harness" / "web_server.py"
 
 # The branches that take a client-supplied sessionId. Frozen: a new one must either gate or be
 # added here deliberately.
@@ -174,7 +174,7 @@ def test_an_unreadable_session_is_denied_even_with_allow_missing():
     import tempfile
     from unittest.mock import MagicMock, patch
 
-    import vaf.core.web_server as w
+    import vaf.harness.web_server as w
 
     scope = "deadbeef-0000-0000-0000-000000000000"
     with tempfile.TemporaryDirectory() as td:
@@ -221,7 +221,7 @@ def test_doubt_about_the_file_resolves_to_deny():
     """
     from unittest.mock import MagicMock, patch
 
-    import vaf.core.web_server as w
+    import vaf.harness.web_server as w
 
     scope = "deadbeef-0000-0000-0000-000000000000"
     ws = MagicMock()

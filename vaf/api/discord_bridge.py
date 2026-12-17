@@ -155,7 +155,7 @@ async def _enqueue_discord_image(message, attachment, session_id, caption, extra
         return False           # never encoded, never persisted, never sent to vision
     attached_images = [{"data": _b64.b64encode(raw).decode("ascii"), "mime_type": mime, "name": name}]
     try:
-        from vaf.core.web_server import _persist_attached_images_to_files
+        from vaf.harness.web_server import _persist_attached_images_to_files
         attached_images = await _aio.to_thread(_persist_attached_images_to_files, attached_images, session_id, None)
     except Exception as e:
         logger.warning("discord image persist failed, keeping inline: %s", e)

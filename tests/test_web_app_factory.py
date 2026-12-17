@@ -4,7 +4,7 @@
 """`create_app(settings)`: one server instance per listener, the router table, one lifespan.
 
 The backend used to be one module-global FastAPI app, built as a side effect of importing
-`vaf.core.web_server`, and every listener served that same object. In TLS mode the tray runs
+`vaf.harness.web_server`, and every listener served that same object. In TLS mode the tray runs
 two uvicorn servers (8001 and the internal 8005 channel), and each ran the app's startup
 hooks: two cloud sync loops, two WhatsApp reconnectors, and the internal channel's shutdown
 stopped the Veyllo App link for the whole process. Now each listener gets its own instance,
@@ -26,11 +26,11 @@ from pathlib import Path
 
 import pytest
 
-from vaf.core import web_server as ws
+from vaf.harness import web_server as ws
 from vaf.core.config import Config
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVER = ROOT / "vaf" / "core" / "web_server.py"
+SERVER = ROOT / "vaf" / "harness" / "web_server.py"
 LOCAL = ("127.0.0.1", 50000)
 
 
@@ -203,7 +203,7 @@ def test_one_time_repairs_run_once_per_process(monkeypatch):
     The real repairs step, with what it reaches stubbed.
     MUTATION: remove the `_legacy_claim_done` check - red."""
     import vaf.core.at_rest_migration as at_rest
-    import vaf.core.web_interface as web_interface
+    import vaf.harness.web_interface as web_interface
     import vaf.memory.reembed as reembed
 
     calls = []
@@ -476,8 +476,8 @@ config.Config.get = classmethod(get)
 import vaf.network.ssl_utils as ssl_utils
 calls = []
 ssl_utils.ensure_ssl_certificates = lambda *a, **k: calls.append(1) or (None, None)
-import vaf.core.web_server
-print("CALLS", len(calls), hasattr(vaf.core.web_server, "app"))
+import vaf.harness.web_server
+print("CALLS", len(calls), hasattr(vaf.harness.web_server, "app"))
 """
 
 

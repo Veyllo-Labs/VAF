@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-import vaf.core.web_interface as wi_mod
+import vaf.harness.web_interface as wi_mod
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -126,7 +126,7 @@ def test_the_push_lane_routes_terminal_events_through_the_owner_lane(monkeypatch
 def test_the_http_fallback_lane_takes_the_same_decision():
     """The second producer of the session lane must not carry its own copy of
     the rule: it calls the one method the push lane calls."""
-    src = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    src = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     i = src.index('"/api/subagent/stream"')
     # The whole route, up to the next route: a window of fixed length cut it off as it grew.
     block = src[i:src.index("\n@router.", i)]

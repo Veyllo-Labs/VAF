@@ -8,7 +8,7 @@ whatever happened to be on `http://127.0.0.1:3000`.
 
 ## The problem it fixes (the `:3000` flash edge case)
 
-The desktop window (`vaf/core/desktop_window.py`) is created on the **main
+The desktop window (`vaf/harness/desktop_window.py`) is created on the **main
 thread** during startup, while the Next.js frontend boots in a **background
 thread** (`vaf/tray.py` → `start_frontend_bg`). Previously the window was
 created pointing at a hardcoded startup URL:
@@ -106,7 +106,7 @@ centred instead of being dragged by the body's breathing transform.
 | File | Change |
 |---|---|
 | `vaf/media/splash.html` | **new** - self-contained splash (inline CSS only, no external assets, no JS) |
-| `vaf/core/desktop_window.py` | `init()` gains an optional `html` param; `create_window` uses `html=` when provided |
+| `vaf/harness/desktop_window.py` | `init()` gains an optional `html` param; `create_window` uses `html=` when provided |
 | `vaf/tray.py` | loads `splash.html` and passes it to `init(..., html=...)` on startup |
 
 ## Constraints / notes

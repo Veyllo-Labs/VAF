@@ -114,7 +114,7 @@ def test_list_ui_hides_channel_and_thinking_sessions(tmp_path, monkeypatch):
 
 def test_the_web_sidebar_reads_the_same_engine_list():
     from pathlib import Path
-    import vaf.core.web_server as ws
+    import vaf.harness.web_server as ws
 
     src = Path(ws.__file__).read_text(encoding="utf-8")
     assert "def _web_ui_sessions" not in src, (

@@ -22,7 +22,7 @@ use the conventions already in this codebase:
 import ast
 from pathlib import Path
 
-_ROOTS = ("vaf/api", "vaf/core")
+_ROOTS = ("vaf/api", "vaf/core", "vaf/harness")
 _BLOCKING_MODULES = {"httpx", "requests"}
 _BLOCKING_ATTRS = {"get", "post", "put", "patch", "delete", "head", "request"}
 

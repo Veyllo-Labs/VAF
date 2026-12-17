@@ -128,7 +128,7 @@ def test_the_backend_scopes_its_hsts_the_same_way():
     for host in ("192.168.1.5", "192.168.1.5.", "[::1]:8443", "", None, "."):
         assert hsts_for_host(host) is None, host
     from pathlib import Path
-    src = (Path(__file__).resolve().parents[1] / "vaf" / "core" / "web_server.py").read_text(
+    src = (Path(__file__).resolve().parents[1] / "vaf" / "harness" / "web_server.py").read_text(
         encoding="utf-8")
     assert "max-age=31536000; includeSubDomains" not in src
     assert "hsts_for_host(request.headers.get(\"x-forwarded-host\")" in src

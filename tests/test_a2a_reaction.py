@@ -227,7 +227,7 @@ def test_the_browser_lane_carries_the_target_and_can_react():
     draw a reaction only as a line of its own - the message it exists to replace -
     and the command lane accepts `room_react` on the person's own lane.
     """
-    server = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    server = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     assert '"reply_to": e.get("reply_to")' in server, "the projection drops the target"
     assert '"room_react"' in server and "room.react(identity" in server
     page = (ROOT / "web" / "app" / "page.tsx").read_text(encoding="utf-8")

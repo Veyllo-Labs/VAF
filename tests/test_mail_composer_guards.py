@@ -400,7 +400,7 @@ def test_the_lane_imports_no_web_module():
     modules = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
     modules |= {a.name for node in ast.walk(tree) if isinstance(node, ast.Import)
                 for a in node.names}
-    assert not {m for m in modules if m and m.startswith(("vaf.core.web_", "vaf.api"))}
+    assert not {m for m in modules if m and m.startswith(("vaf.harness", "vaf.api"))}
 
 
 def test_importing_the_web_interface_registers_its_loader():
@@ -412,7 +412,7 @@ def test_importing_the_web_interface_registers_its_loader():
     import sys
     code = ("from vaf.core import composer_lane\n"
             "assert composer_lane._local_model_loader is None\n"
-            "from vaf.core import web_interface\n"
+            "from vaf.harness import web_interface\n"
             "assert composer_lane._local_model_loader is web_interface._load_control_model\n")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                          env=dict(os.environ), timeout=120,
@@ -427,7 +427,7 @@ def test_the_control_agent_loader_loads_only_a_local_model(monkeypatch, provider
     MUTATION: drop the provider check - red."""
     from types import SimpleNamespace
 
-    from vaf.core import web_interface
+    from vaf.harness import web_interface
     calls = []
     agent = None if provider is None else SimpleNamespace(
         provider=provider, load_model=lambda **kw: calls.append(kw))

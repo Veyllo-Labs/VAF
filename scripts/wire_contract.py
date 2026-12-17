@@ -15,7 +15,7 @@ message type cannot change without a changelog line that says so. The snapshot r
 code does today, mismatches included; it is not the versioned protocol, and it carries no
 version number of its own (`info.version` reads "snapshot").
 
-openapi.json is FastAPI's own spec of an instance `vaf.core.web_server.create_app()` builds, in
+openapi.json is FastAPI's own spec of an instance `vaf.harness.web_server.create_app()` builds, in
 a child process on a scratch home: the routers mounted depend on the config (`memory_enabled`),
 so generating against the developer's real home would pin that developer's settings. Prose
 (the string `description` annotation of a schema, an operation, a parameter, a response) is
@@ -24,7 +24,7 @@ dropped, so a docstring edit is not a wire change; data (`default`, `const`, `en
 
 ws_types.json holds type names only, never a file path, so moving an emitter between modules
 does not churn it:
-- client_to_server: the types `websocket_endpoint` in vaf/core/web_server.py dispatches on,
+- client_to_server: the types `websocket_endpoint` in vaf/harness/web_server.py dispatches on,
   `type == "x"` or `type in (...)` against `type = cmd.get("type")`. A negative comparison
   (`type != "x"`) dispatches nothing new: it is accepted only inside a branch that already
   compared `type` with the same names, and raises anywhere else, because `elif type != "x"`
@@ -87,8 +87,8 @@ SOCKET_CONSUMERS = frozenset({
     "web/components/VoiceEnrollmentCall.tsx",
 })
 WEB_SOURCE_DIRS = ("app", "components", "lib", "hooks")
-WEB_MODULES = ("vaf/core/web_server.py", "vaf/core/web_interface.py")
-HANDLER_FILE = "vaf/core/web_server.py"
+WEB_MODULES = ("vaf/harness/web_server.py", "vaf/harness/web_interface.py")
+HANDLER_FILE = "vaf/harness/web_server.py"
 HANDLER_NAME = "websocket_endpoint"
 
 # Every VAF_* variable is removed from the child's environment except these. Several of them
@@ -438,7 +438,7 @@ def _emit_openapi(outfile: str) -> int:
     if ROOT.resolve() not in origin.parents:
         print(f"vaf was imported from {origin}, not from {ROOT}", file=sys.stderr)
         return 2
-    from vaf.core.web_server import create_app
+    from vaf.harness.web_server import create_app
     Path(outfile).write_bytes(json.dumps(create_app().openapi(), sort_keys=True).encode("utf-8"))
     return 0
 

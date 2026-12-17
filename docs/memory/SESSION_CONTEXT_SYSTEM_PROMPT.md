@@ -23,7 +23,7 @@ After each user message is fully processed (after `chat_step` returns), the head
 - **About what:** a short preview of the user message (single line, max 80 characters, whitespace normalized).
 - **In which chat:** the session id (`""` in a record written before chats were recorded).
 
-That record is written to a JSON file in the platform data directory (see [Storage](#storage)). It has a second writer: the web server records a web message the moment it arrives (`vaf/core/web_server.py`, for thinking mode's idle detection), so the record a web turn reads can be that very turn's own message. The record is per PERSON, not per chat, which is why the chat is on it (next section).
+That record is written to a JSON file in the platform data directory (see [Storage](#storage)). It has a second writer: the web server records a web message the moment it arrives (`vaf/harness/web_server.py`, for thinking mode's idle detection), so the record a web turn reads can be that very turn's own message. The record is per PERSON, not per chat, which is why the chat is on it (next section).
 
 ### 2. Setting the current channel
 

@@ -41,7 +41,7 @@ WHAT THIS FILE CAN SEE, measured rather than asserted. It reads tool classes und
                    `is_safe_path`        vaf/tools/filesystem.py          <- seen
                    `contained_path`      vaf/core/thinking_workspace.py   <- not seen
                    automation runner     vaf/core/automation.py           <- not seen (no check)
-                   `/api/file` allowlist vaf/core/web_server.py           <- not seen
+                   `/api/file` allowlist vaf/harness/web_server.py           <- not seen
 
 That asymmetry cuts BOTH ways, and it is why `CONTAINED_ELSEWHERE` exists as its own set. The
 guard cannot see a hole that opens after the path leaves a tool - `create_automation` hands a

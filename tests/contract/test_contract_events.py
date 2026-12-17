@@ -198,7 +198,7 @@ def test_the_file_announcers_are_on_the_facade(tmp_path):
             "vaf.announce_file('chat-1', 'a.png')\n"
             "vaf.announce_document('chat-1', 'a.md')\n"
             "assert [e.type for e in heard] == ['file_created', 'document_ready'], heard\n"
-            "print(','.join(m for m in ('vaf.core.agent', 'vaf.core.web_interface', 'fastapi')\n"
+            "print(','.join(m for m in ('vaf.core.agent', 'vaf.harness.web_interface', 'fastapi')\n"
             "               if m in sys.modules))\n")
     env = dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path))
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
@@ -371,7 +371,7 @@ def test_announce_change_is_on_the_facade(tmp_path):
             "vaf.announce_change('account-1', 'rooms_changed')\n"
             "assert [(e.type, e.user_scope_id) for e in heard] == "
             "[('rooms_changed', 'account-1')], heard\n"
-            "print(','.join(m for m in ('vaf.core.agent', 'vaf.core.web_interface', 'fastapi')\n"
+            "print(','.join(m for m in ('vaf.core.agent', 'vaf.harness.web_interface', 'fastapi')\n"
             "               if m in sys.modules))\n")
     env = dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path))
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,

@@ -137,7 +137,7 @@ def test_the_section_is_mounted_and_reads_its_strings():
     act = section[section.index("const act = async"):section.index("const stale = ")]
     assert "void loadNow.current();" in act and "void load();" not in act
     assert "useEffect(() => { loadNow.current = load; }, [load]);" in section
-    from vaf.core.web_server import ROUTER_TABLE
+    from vaf.harness.web_server import ROUTER_TABLE
     assert "vaf.api.sandbox_routes" in [row.module for row in ROUTER_TABLE]
 
 

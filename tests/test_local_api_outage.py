@@ -3,7 +3,7 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """A process without a web server stops dialing the local API for every event.
 
-The push fallback (vaf/core/web_interface.py) runs inline for every session event when no
+The push fallback (vaf/harness/web_interface.py) runs inline for every session event when no
 server loop is known, and the CLI heartbeat (vaf/cli/cmd/run.py) posts every few seconds.
 On Windows a connect to the closed port costs about 0.5 to 2 s each. After a failed
 connect both answer from vaf.core.outage.OutageMemory for a pause instead. These tests
@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 import requests
 
-from vaf.core import web_interface
+from vaf.harness import web_interface
 from vaf.core.outage import OutageMemory
 
 
@@ -269,7 +269,7 @@ print(hidden, alive, len(posts))
 
 
 def test_the_heartbeat_ends_quietly_on_a_slim_install(tmp_path):
-    """Without the [server] extra there is no fastapi, so vaf.core.web_interface cannot be
+    """Without the [server] extra there is no fastapi, so vaf.harness.web_interface cannot be
     imported and no local API runs: the heartbeat ends at once instead of dying with an
     uncaught ModuleNotFoundError in its thread. fastapi is hidden the way
     scripts/hostile_env.py hides optional packages, in a child interpreter.

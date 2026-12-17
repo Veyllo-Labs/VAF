@@ -130,7 +130,7 @@ _ROLE_COMPARISONS_THAT_ARE_NOT_THE_RULE = {
     ("vaf/api/auth_routes.py", 'LocalUser.role == "admin"'): "a query over account rows",
     ("vaf/api/user_routes.py", 'LocalUser.role == "admin"'): "a query over account rows",
     ("vaf/auth/user_admin.py", 'LocalUser.role == "admin"'): "a query over account rows",
-    ("vaf/core/web_server.py", 'u.role != "admin"'): "listing account rows, not the caller",
+    ("vaf/harness/web_server.py", 'u.role != "admin"'): "listing account rows, not the caller",
     ("vaf/api/user_routes.py", '(target_role or "").lower() == "admin"'):
         "the TARGET account's stored role (last-admin protection), not the caller's rights",
     ("vaf/api/user_routes.py", 'str(new_role).lower() != "admin"'):
@@ -138,7 +138,7 @@ _ROLE_COMPARISONS_THAT_ARE_NOT_THE_RULE = {
     ("vaf/api/auth_routes.py", 'user.role != "admin"'):
         "the localhost 2FA exemption: an authentication exemption decides on the stored role "
         "alone and is never widened by a scope match",
-    ("vaf/core/web_server.py", 'payload.get("role") != "admin"'):
+    ("vaf/harness/web_server.py", 'payload.get("role") != "admin"'):
         "the same localhost 2FA exemption on the WebSocket",
     ("vaf/tools/automation.py", '(user_role or "").strip().lower() == "admin"'):
         "the role half on its own: the local-admin scope is answered by the branch before it, "

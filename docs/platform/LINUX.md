@@ -24,7 +24,7 @@ duplicate the install steps.
   `sys_platform == "linux"` (see also the `desktop` extra in
   [pyproject.toml](../../pyproject.toml)). PySide6 (LGPLv3) is chosen over PyQt6 (GPLv3) so
   the Qt binding stays dynamically linked / user-replaceable;
-  `vaf/core/desktop_window.py` sets `QT_API=pyside6` so both VAF and pywebview's
+  `vaf/harness/desktop_window.py` sets `QT_API=pyside6` so both VAF and pywebview's
   Qt backend select PySide6. PySide6 bundles Qt WebEngine, so no separate
   Chromium is required.
 - **System tray.** The tray icon uses `pystray` (same library as Windows/macOS),
@@ -63,7 +63,7 @@ Qt desktop window; a bare `vaf` / `run_vaf.sh` with no arguments defaults to the
 ## Platform-specific behavior & fixes
 
 - **Qt window forced onto X11/XWayland.** Both `vaf/tray.py` and
-  `vaf/core/desktop_window.py` call `vaf/core/display_platform.py` `force_x11()`,
+  `vaf/harness/desktop_window.py` call `vaf/harness/display_platform.py` `force_x11()`,
   which sets `GDK_BACKEND=x11` (GTK/pystray) and `QT_QPA_PLATFORM=xcb` (Qt
   WebEngine) - always as a PAIR, since a mismatch is itself a GLX/EGL conflict.
   Native Wayland causes GTK protocol errors and an EGL/GLX conflict that makes
@@ -114,7 +114,7 @@ Qt desktop window; a bare `vaf` / `run_vaf.sh` with no arguments defaults to the
   otherwise starts (see [SYSTEM_TRAY.md](./SYSTEM_TRAY.md)). On NVIDIA hosts the driver's threaded
   optimizations are additionally disabled for the process
   (`__GL_THREADED_OPTIMIZATIONS=0`, opt-out by exporting the variable; applied
-  via `nvidia_gl_workarounds()` in `vaf/core/display_platform.py` and logged in
+  via `nvidia_gl_workarounds()` in `vaf/harness/display_platform.py` and logged in
   the `display platform: ...` line). Details in the Host-Process Crash Notes of
   [SYSTEM_TRAY.md](./SYSTEM_TRAY.md).
 - **Native Save/Print dialogs parented to the window.** On X11 a parentless

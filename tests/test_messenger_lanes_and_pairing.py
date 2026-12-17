@@ -139,7 +139,7 @@ def test_both_save_paths_run_the_one_step():
     from pathlib import Path
     repo = Path(__file__).resolve().parent.parent
     routes = (repo / "vaf" / "api" / "config_routes.py").read_text(encoding="utf-8")
-    ws = (repo / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    ws = (repo / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     for src in (routes, ws):
         assert "Config.split_connection_toggles(" in src
         assert "extract_connection_toggles_for_scope" not in src, "a second hand copy of the non-admin half"

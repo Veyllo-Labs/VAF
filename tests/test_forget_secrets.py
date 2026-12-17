@@ -191,7 +191,7 @@ def test_the_argument_never_reaches_a_log_or_the_event_stream(agent, monkeypatch
     import vaf.core.log_helper as log_helper
     monkeypatch.setattr(agent_mod, "log_timeline_event", lambda *a, **k: seen.append(_blob(k)))
     monkeypatch.setattr(log_helper, "log_tool_use", lambda *a, **k: seen.append(_blob(k)))
-    from vaf.core.web_interface import get_web_interface
+    from vaf.harness.web_interface import get_web_interface
     wi = get_web_interface()
     monkeypatch.setattr(wi, "emit_tool_update", lambda *a, **k: seen.append(_blob([a, k])))
     # A request without the value: a typed one is hidden by the hold as well, and this
@@ -265,7 +265,7 @@ def test_an_unstored_value_stays_hidden_from_observers_next_turn(agent, monkeypa
 def test_a_sink_alone_hears_it_hidden(agent, monkeypatch):
     """No listener at all, only the agent's sink: the model repeats the typed value through a
     tool, and `tool_start` reaches the sink with it hidden."""
-    import vaf.core.web_interface  # noqa: F401  # adds its listener on import: before the reset
+    import vaf.harness.web_interface  # noqa: F401  # adds its listener on import: before the reset
     from vaf.core import agent_events
     monkeypatch.setattr(agent_events, "_listeners", ())
     assert agent_events._listeners_of(agent) == (), "the port's path without a listener"
@@ -297,7 +297,7 @@ def test_the_arrival_record_runs_off_the_event_loop():
     account's connections."""
     import ast
     from pathlib import Path
-    src = (Path(__file__).resolve().parents[1] / "vaf" / "core" / "web_server.py").read_text(
+    src = (Path(__file__).resolve().parents[1] / "vaf" / "harness" / "web_server.py").read_text(
         encoding="utf-8")
     tree = ast.parse(src)
     direct, handed = [], []
@@ -334,7 +334,7 @@ def test_the_arrival_record_runs_off_the_event_loop():
 def test_the_web_stream_hides_the_chat_s_values(monkeypatch):
     """`agent_message_update` reaches every tab of the chat: the chat's held and forgotten
     values are hidden in it, another chat's are not touched."""
-    from vaf.core.web_interface import get_web_interface
+    from vaf.harness.web_interface import get_web_interface
     wi = get_web_interface()
     pushed = []
     monkeypatch.setattr(wi, "_push_session_update", lambda sid, payload: pushed.append((sid, payload)))
@@ -618,7 +618,7 @@ def test_telegram_deletes_the_message_that_carried_it(monkeypatch):
 
 def test_the_web_chat_reloads_after_the_scrubbed_save():
     from pathlib import Path
-    src = (Path(__file__).resolve().parents[1] / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    src = (Path(__file__).resolve().parents[1] / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     assert "_add_forget_listener(_refresh_after_forget)" in src
     assert '"type": "context_checkpoint"' in src.split("def _refresh_after_forget", 1)[1][:1500]
 

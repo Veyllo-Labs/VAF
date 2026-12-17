@@ -1077,7 +1077,7 @@ def _run_bot():
         # folder and replaces inline base64 with a {name, mime_type, path} entry (falls back to
         # inline base64 on any failure, so vision never breaks).
         try:
-            from vaf.core.web_server import _persist_attached_images_to_files
+            from vaf.harness.web_server import _persist_attached_images_to_files
             loop = asyncio.get_event_loop()
             attached_images = await loop.run_in_executor(
                 None, _persist_attached_images_to_files, attached_images, session_id, user_scope_id

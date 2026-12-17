@@ -354,7 +354,7 @@ def test_tui_event_delegates_to_the_one_funnel(monkeypatch):
 @pytest.fixture
 def web_status(monkeypatch):
     """A fresh web interface manager as THE manager; its process-wide status."""
-    import vaf.core.web_interface as web_interface
+    import vaf.harness.web_interface as web_interface
     m = object.__new__(web_interface.WebInterfaceManager)
     m.initialized = False
     m.__init__()
@@ -395,7 +395,7 @@ def test_a_new_connection_gets_no_log_lines(web_status, monkeypatch):
     import asyncio
     import json
 
-    import vaf.core.web_interface as web_interface
+    import vaf.harness.web_interface as web_interface
     monkeypatch.setattr(agent_events, "_listeners", (web_interface._deliver_agent_event,))
     narrate("user", "my password is hunter2...", session_id=CHAT_A)
 
@@ -451,7 +451,7 @@ def test_nothing_in_vaf_logs_through_the_web_interface():
         for line in _web_log_calls(ast.parse(path.read_bytes())):
             offenders.append(f"{path.relative_to(ROOT).as_posix()}:{line}")
     assert offenders == []
-    probe = ast.parse("from vaf.core.web_interface import get_web_interface as g\n"
+    probe = ast.parse("from vaf.harness.web_interface import get_web_interface as g\n"
                       "g().log('x')\nw = g()\nw.log('y')\n")
     assert _web_log_calls(probe) == [2, 4]
 
@@ -491,7 +491,7 @@ def test_the_router_line_follows_the_web_gate(heard, monkeypatch):
 
 def test_the_busy_label_reads_the_registered_agents_chat(monkeypatch):
     """MUTATION: compare `_session_id` again in `_session_status_label` - red."""
-    import vaf.core.web_server as web_server
+    import vaf.harness.web_server as web_server
     agent = SimpleNamespace(current_session_id="c1", _session_id="uuid-tracking")
     monkeypatch.setattr(web_server.manager, "agent_instance", agent)
     monkeypatch.setitem(web_server.manager.latest_state, "status", "thinking")

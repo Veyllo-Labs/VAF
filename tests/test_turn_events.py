@@ -23,7 +23,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import vaf.core.web_interface as web_interface
+import vaf.harness.web_interface as web_interface
 from app_link_client import link
 from app_link_env import SCOPE_A, SCOPE_B, app_link_home, open_app_turn  # noqa: F401  (fixture)
 from test_agent_events_web_sink import (ALICE, BOB, CHAT_A, _add_bob_elsewhere, _Sock, _take,
@@ -861,7 +861,7 @@ def test_the_route_ends_with_the_delivery(rooms):
 
 # ── the Veyllo App link as a listener ───────────────────────────────────────────
 
-@pytest.mark.parametrize("module, name", [("vaf.core.web_interface", "_deliver_agent_event"),
+@pytest.mark.parametrize("module, name", [("vaf.harness.web_interface", "_deliver_agent_event"),
                                           ("vaf.core.app_link.bridge", "_on_agent_event")])
 def test_importing_the_module_registers_its_listener(module, name):
     """In a fresh interpreter, where no test fixture can put a listener back: importing the

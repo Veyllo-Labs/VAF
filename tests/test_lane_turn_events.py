@@ -20,7 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import vaf.core.web_interface as web_interface
+import vaf.harness.web_interface as web_interface
 from test_agent_events_web_sink import ALICE, BOB, CHAT_A, CHAT_B, _take, web  # noqa: F401
 from test_proactive_bubbles_stand_alone import _emit_sites
 from test_tui_agent_bridge import FakeWeb, quiet_run_module  # noqa: F401  (fixture)
@@ -49,13 +49,14 @@ def _web_imports(tree) -> list:
     out = []
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module in (
-                "vaf.core.web_interface", "vaf.core.web_server"):
+                "vaf.harness.web_interface", "vaf.harness.web_server"):
             out.append(node.lineno)
-        elif isinstance(node, ast.ImportFrom) and node.module == "vaf.core" and any(
+        elif isinstance(node, ast.ImportFrom) and node.module == "vaf.harness" and any(
                 a.name in ("web_interface", "web_server") for a in node.names):
             out.append(node.lineno)
         elif isinstance(node, ast.Import) and any(
-                a.name in ("vaf.core.web_interface", "vaf.core.web_server") for a in node.names):
+                a.name in ("vaf.harness.web_interface", "vaf.harness.web_server")
+                for a in node.names):
             out.append(node.lineno)
     return out
 

@@ -12,7 +12,7 @@ from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from server_app import shared_app
-from vaf.core.web_server import manager
+from vaf.harness.web_server import manager
 
 app = shared_app()
 

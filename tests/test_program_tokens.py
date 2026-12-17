@@ -36,7 +36,7 @@ def test_own_sessions_list_and_end(h, monkeypatch):
     end-others ends every other one, closing the account's sockets. MUTATION: let DELETE end
     another account's row; end the presenting session in end-others - red."""
     from vaf.core import config as config_module
-    from vaf.core.web_interface import WebInterfaceManager
+    from vaf.harness.web_interface import WebInterfaceManager
     closed_accounts, closed_sessions = [], []
     monkeypatch.setattr(WebInterfaceManager, "close_account_connections",
                         lambda self, scope: closed_accounts.append(scope))

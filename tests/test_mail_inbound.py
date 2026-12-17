@@ -561,7 +561,7 @@ def test_the_runner_and_the_prompt_know_the_mail_lane():
     from vaf.core.system_prompt import SystemPromptManager
     mgr = SystemPromptManager(tools=[], model_name="Local", agent_instance=None, username="alice")
     assert mgr._format_channel("email") == "E-Mail"
-    server = (REPO / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    server = (REPO / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     assert "_on_new_mail(_mail_inbound.handle_new_mail)" in server
 
 

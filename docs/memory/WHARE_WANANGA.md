@@ -175,7 +175,7 @@ that shell.
 Two NAMED BOUNDARIES, so neither is re-opened by accident:
 
 - **No top-level facade export.** `vaf/__init__.py` is deliberately not touched. The only
-  consumer is `vaf/core/web_server.py`, which already imports the subpackage directly, so a
+  consumer is `vaf/harness/web_server.py`, which already imports the subpackage directly, so a
   re-export would add an adapter rather than delete one.
 - **The CLI is deliberately not wired to `active_runs()`.** A separate shell's job table is
   always empty (see the caveat above), so a `vaf ww` command reporting "nothing is training"

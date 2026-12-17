@@ -889,7 +889,7 @@ def test_one_soffice_lookup():
         if 'which("soffice")' in text or 'which("libreoffice")' in text:
             hits.append(path.relative_to(REPO).as_posix())
     assert hits == ["vaf/core/workbook_recalc.py"]
-    source = (REPO / "vaf/core/web_server.py").read_text(encoding="utf-8")
+    source = (REPO / "vaf/harness/web_server.py").read_text(encoding="utf-8")
     body = source[source.index("def _docx_to_pdf_via_libreoffice"):]
     assert "find_soffice()" in body[:1200]
 
@@ -1149,7 +1149,7 @@ def test_run_soffice_scratch_failure_is_a_reason(monkeypatch):
 def test_the_document_preview_uses_the_runner(tmp_path, monkeypatch):
     """The docx preview's fallback runs the LibreOffice it finds through `run_soffice`, with
     the allowlisted environment, never directly. MUTATION: call subprocess directly - red."""
-    from vaf.core import web_server
+    from vaf.harness import web_server
     seen = []
     monkeypatch.setattr(workbook_recalc, "find_soffice", lambda: "/opt/lo/soffice")
     monkeypatch.setattr(workbook_recalc, "run_soffice",
@@ -1705,7 +1705,7 @@ def test_windows_outside_a_worker_holds_the_child_in_a_job(tmp_path, monkeypatch
 def test_the_document_preview_waits_for_a_turn(tmp_path, monkeypatch):
     """The preview's LibreOffice shares the recalculation's turns; without one it falls back
     as without LibreOffice and starts nothing. MUTATION: no gate - red."""
-    from vaf.core import web_server
+    from vaf.harness import web_server
     monkeypatch.setattr(workbook_recalc, "RECALC_WAIT_S", 0.2)
     monkeypatch.setattr(workbook_recalc, "_slots", workbook_recalc.threading.BoundedSemaphore(2))
     monkeypatch.setattr(workbook_recalc, "find_soffice", lambda: "/opt/lo/soffice")

@@ -34,7 +34,7 @@ class _Rejected:
 @pytest.fixture
 def agent(monkeypatch, tmp_path):
     import vaf.core.vision_infer as vision_infer
-    from vaf.core import web_interface
+    from vaf.harness import web_interface
     monkeypatch.setattr(vision_infer, "vision_available", lambda: False)
     monkeypatch.setattr(web_interface.get_web_interface(), "_http_fallback_push", lambda data: None)
     a = make_agent(monkeypatch, tmp_path)

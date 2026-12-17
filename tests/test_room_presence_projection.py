@@ -14,8 +14,8 @@ message a peer took.
 import ast
 from pathlib import Path
 
-import vaf.core.web_server as ws_mod
-from vaf.core.web_server import ROOM_KEYS_TYPING_WINDOW_S, derive_room_presence
+import vaf.harness.web_server as ws_mod
+from vaf.harness.web_server import ROOM_KEYS_TYPING_WINDOW_S, derive_room_presence
 
 MEMBERS = {
     "p-reader1": {"display": "Reader"},

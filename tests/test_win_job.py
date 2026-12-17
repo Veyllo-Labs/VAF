@@ -170,7 +170,7 @@ def test_terminate_assign_and_close(kernel32):
 
 # ---- the two old sites, call for call -----------------------------------------------------
 
-# Recorded against this fake from vaf/core/frontend_manager.py before it moved onto win_job:
+# Recorded against this fake from vaf/harness/frontend_manager.py before it moved onto win_job:
 # a named job, kill-on-close in a 144-byte structure, then the process by a handle opened
 # for it, which is closed again.
 _FRONTEND_BEFORE = [
@@ -188,7 +188,7 @@ class _BareFrontend:
     frontend."""
 
     def __new__(cls):
-        from vaf.core.frontend_manager import FrontendManager
+        from vaf.harness.frontend_manager import FrontendManager
 
         class Bare(FrontendManager):
             def __new__(inner):
@@ -204,7 +204,7 @@ class _BareFrontend:
 def test_the_frontend_calls_what_it_called_before(kernel32, monkeypatch):
     """MUTATION: drop kill_on_close in frontend_manager - red; assign by the Popen handle
     instead of the opened one - red."""
-    from vaf.core import frontend_manager
+    from vaf.harness import frontend_manager
 
     monkeypatch.setattr(frontend_manager.platform, "system", lambda: "Windows")
     monkeypatch.setattr(frontend_manager.os, "getpid", lambda: 4321)

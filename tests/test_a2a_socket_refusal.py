@@ -28,7 +28,7 @@ is the ORDER, and the order is the whole fix.
 import inspect
 import re
 
-import vaf.core.web_server as web_server
+import vaf.harness.web_server as web_server
 
 
 def _endpoint_source() -> str:

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""Linux display-server guard (vaf/core/display_platform.py) contract tests.
+"""Linux display-server guard (vaf/harness/display_platform.py) contract tests.
 
 The guard exists because Qt WebEngine on NATIVE Wayland hits an EGL/GLX conflict and can
 deadlock the Chromium compositor against the Qt scene graph (live incident 2026-07-20:
@@ -13,7 +13,7 @@ QT_QPA_PLATFORM=wayland, so the guard silently did nothing on exactly the system
 protects. Qt and GTK must always be switched TOGETHER (a mismatch is itself a GLX/EGL
 conflict).
 """
-from vaf.core.display_platform import (
+from vaf.harness.display_platform import (
     ALLOW_WAYLAND_ENV,
     GL_THREADED_OPT_ENV,
     force_x11,
@@ -197,7 +197,7 @@ def test_nvidia_gl_workaround_never_raises():
 def test_force_x11_carries_the_gl_decision_in_its_status(monkeypatch):
     """force_x11 is the single logged choke point; the GL decision must ride along."""
     monkeypatch.setattr(
-        "vaf.core.display_platform.nvidia_gl_workarounds",
+        "vaf.harness.display_platform.nvidia_gl_workarounds",
         lambda env, nvidia_present=None: f"{GL_THREADED_OPT_ENV}=0",
     )
     status = force_x11({}, "linux")

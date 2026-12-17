@@ -141,7 +141,7 @@ def agent(monkeypatch, tmp_path):
     # falls back to HTTP on 127.0.0.1:8001 without a server loop. The fuzz runs 40 turns in
     # one test, so each refusal adds up. Neither is what these tests are about.
     import vaf.core.vision_infer as vision_infer
-    from vaf.core import web_interface
+    from vaf.harness import web_interface
     monkeypatch.setattr(vision_infer, "vision_available", lambda: False)
     monkeypatch.setattr(web_interface.get_web_interface(), "_http_fallback_push",
                         lambda data: None)

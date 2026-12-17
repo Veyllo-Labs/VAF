@@ -173,7 +173,7 @@ def test_every_uvicorn_entry_point_declares_the_process_serves_a_web_ui():
     and drives uvicorn itself, so putting the declaration only in run_server left the fix
     inert on exactly the path where the incident happened."""
     offenders = []
-    for rel in ("vaf/core/web_server.py", "vaf/tray.py"):
+    for rel in ("vaf/harness/web_server.py", "vaf/tray.py"):
         src = _source(rel)
         if "uvicorn" not in src:
             continue
@@ -229,7 +229,7 @@ def test_spawn_mode_can_be_decided_per_spawn():
 def test_the_webui_flag_is_not_cleared_when_a_browser_disconnects():
     """It means "this process serves a web UI", not "a browser is attached right now". The
     old meaning let a transient socket drop change process-wide spawn behaviour."""
-    src = _source("vaf/core/web_server.py")
+    src = _source("vaf/harness/web_server.py")
     assert 'os.environ.pop("VAF_WEBUI_ACTIVE"' not in src
     assert 'os.environ["VAF_WEBUI_ACTIVE"] = "1"' in src
 

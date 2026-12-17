@@ -124,7 +124,7 @@ def _ws(monkeypatch, *, role, scope, frames, seen=None, probe=None):
     from starlette.testclient import TestClient
 
     import vaf.auth.crypto as crypto
-    import vaf.core.web_server as web_server
+    import vaf.harness.web_server as web_server
     from server_app import shared_app
     app = shared_app()
 
@@ -661,7 +661,7 @@ def _ws_branch_violations(source: str) -> tuple:
 
 def test_ws_automation_branches_ask_the_rule():
     """MUTATION: drop `AutomationAccess` from the `delete_automation` branch."""
-    source = (_REPO / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    source = (_REPO / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     bad, seen = _ws_branch_violations(source)
     assert bad == []
     assert {"get_automations", "create_automation", "update_automation",
@@ -2408,7 +2408,7 @@ def test_a_locked_account_does_not_delay_another_account(store, workspaces, monk
     let `_decide_handoff` wait for the lock inside the worker (one call, no `lock_timeout`)."""
     import asyncio
 
-    import vaf.core.web_server as web_server
+    import vaf.harness.web_server as web_server
 
     ws = workspaces
     tw = ws.tw
@@ -2474,7 +2474,7 @@ def test_one_account_flooding_decisions_does_not_delay_another(store, monkeypatc
     import asyncio
 
     import vaf.core.thinking_workspace as tw
-    import vaf.core.web_server as web_server
+    import vaf.harness.web_server as web_server
     from vaf.core.bounded_run import DaemonPool
 
     assert isinstance(web_server._handoff_decision_pool(), DaemonPool)
@@ -2619,7 +2619,7 @@ def test_a_waiting_decision_retries_every_50_ms(store, monkeypatch):
     import asyncio
 
     import vaf.core.thinking_workspace as tw
-    import vaf.core.web_server as web_server
+    import vaf.harness.web_server as web_server
 
     monkeypatch.setattr(tw, "_DECISION_LOCK_TIMEOUT_S", 1.0)
     attempts = []
@@ -2642,7 +2642,7 @@ def test_the_machine_owners_aliases_are_one_account(store, monkeypatch):
     import asyncio
 
     import vaf.core.thinking_workspace as tw
-    import vaf.core.web_server as web_server
+    import vaf.harness.web_server as web_server
 
     running, release = threading.Event(), threading.Event()
 

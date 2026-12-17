@@ -446,7 +446,7 @@ def test_the_call_lane_has_one_engine_door():
     import pathlib
     import re
 
-    src = pathlib.Path(__file__).resolve().parent.parent / "vaf" / "core" / "web_server.py"
+    src = pathlib.Path(__file__).resolve().parent.parent / "vaf" / "harness" / "web_server.py"
     text = src.read_text(encoding="utf-8")
     # Anchor on the door's FIRST type, not the whole tuple: the tuple legitimately
     # grows when a message type is added (it gained chunk/reset when the streaming

@@ -23,7 +23,7 @@ from pathlib import Path
 from vaf.core.session import Message, Session, truncate_to_last_user_turn
 
 _REPO = Path(__file__).resolve().parents[1]
-_WEB_SERVER = _REPO / "vaf" / "core" / "web_server.py"
+_WEB_SERVER = _REPO / "vaf" / "harness" / "web_server.py"
 
 
 def _turn_with_tools() -> Session:

@@ -18,7 +18,7 @@ function desktopApi(): DesktopApi | undefined {
  * In the desktop window the host's own Save dialog is the only good answer:
  * QtWebEngine's download path is brittle there (a parentless dialog can open
  * behind the window), which is why `save_text_as` exists in
- * `vaf/core/desktop_window.py`. In a browser the anchor is the only answer.
+ * `vaf/harness/desktop_window.py`. In a browser the anchor is the only answer.
  *
  * Three details that are not decoration:
  * - The bridge's RESULT decides, not its presence. A bridge that answers

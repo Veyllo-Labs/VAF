@@ -4,7 +4,7 @@
 """The sign-in doors in process, the way an attacker meets them.
 
 The real `vaf.api.auth_routes` router (and the user admin routes) behind the real
-`NetworkModeLayers` with Local Network on, the layer vaf/core/web_server.py registers: the
+`NetworkModeLayers` with Local Network on, the layer vaf/harness/web_server.py registers: the
 sign-in check, the admission check and the rate limit, in that order. The accounts and sessions are
 `LocalUser` / `UserSession` on an in-memory SQLite behind a thin async wrapper, so the
 seal's mapper hook and every query run as they do against PostgreSQL. A fixed JWT secret

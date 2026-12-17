@@ -73,7 +73,7 @@ from types import SimpleNamespace
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-SCOPE = (["vaf/core/web_server.py", "vaf/memory/routes.py"]
+SCOPE = (["vaf/harness/web_server.py", "vaf/memory/routes.py"]
          + sorted(Path(p).relative_to(ROOT).as_posix()
                   for p in glob.glob(str(ROOT / "vaf" / "api" / "*_routes.py"))))
 
@@ -492,7 +492,7 @@ def _run(coro):
 def test_the_global_handler_answers_the_os_reason_and_logs_the_traceback(tmp_path, caplog):
     """MUTATIONS: answer `str(exc)` (the path is in the body); drop `exc_info` (no traceback
     in the log); log `str(request.url)` (the seat is in the log)."""
-    from vaf.core import web_server
+    from vaf.harness import web_server
 
     assert web_server.create_app().exception_handlers[Exception] is web_server.json_exception_handler
     target = str(tmp_path / ("b" * 256))
@@ -525,7 +525,7 @@ def test_the_global_handler_answers_the_os_reason_and_logs_the_traceback(tmp_pat
 def test_the_global_handler_keeps_an_http_exceptions_answer():
     from fastapi import HTTPException
 
-    from vaf.core import web_server
+    from vaf.harness import web_server
 
     response = _run(web_server.json_exception_handler(
         _request(), HTTPException(status_code=404, detail="no such file in this workspace")))
@@ -539,7 +539,7 @@ def test_a_path_the_os_cannot_look_at_is_not_found(tmp_path, monkeypatch):
     """MUTATION: drop the `try` around `is_file`; the OSError escapes with the path in it."""
     from fastapi import HTTPException
 
-    from vaf.core import web_server
+    from vaf.harness import web_server
     from vaf.core.platform import Platform
 
     root = (tmp_path / "docs").resolve()
@@ -570,7 +570,7 @@ def test_a_path_the_os_cannot_look_at_is_not_found(tmp_path, monkeypatch):
 
 @pytest.fixture()
 def workspace(tmp_path, monkeypatch):
-    from vaf.core import web_server
+    from vaf.harness import web_server
 
     root = tmp_path / "ws-ab12cd34"
     root.mkdir()
@@ -601,7 +601,7 @@ def _detail_of(coro):
 
 def test_the_workspace_routes_answer_the_reason_without_the_path(workspace, monkeypatch):
     """MUTATION: put `{e}` back into the Write, Create or Delete answer; its assert goes red."""
-    from vaf.core import web_server
+    from vaf.harness import web_server
 
     with monkeypatch.context() as patch:
         patch.setattr(web_server, "open", _too_long, raising=False)
@@ -811,8 +811,8 @@ def test_an_uploaded_office_file_of_the_wrong_type_names_no_temporary_path(tmp_p
     import base64
     import tempfile
 
-    from vaf.core import web_server
-    from vaf.core.web_server import process_files_to_sidebar_list, process_uploaded_files
+    from vaf.harness import web_server
+    from vaf.harness.web_server import process_files_to_sidebar_list, process_uploaded_files
 
     # The sidebar lane also asks for a preview (the Gotenberg service, then LibreOffice as a
     # subprocess); neither belongs in this test.
@@ -859,7 +859,8 @@ def test_an_office_file_that_cannot_be_read_is_named_without_its_path(tmp_path, 
     import base64
     import tempfile
 
-    from vaf.core import office_package, web_server
+    from vaf.core import office_package
+    from vaf.harness import web_server
     from vaf.tools import filesystem
     # Imported before is_safe_path is patched below: the librarian binds it at its own import,
     # and a first import inside the patch kept the stand-in for every later test.

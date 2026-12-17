@@ -204,7 +204,7 @@ def test_a_check_in_is_not_drawn_as_a_message():
     bubble it would put words in a member's mouth that no member wrote - and it
     would do so once an hour, forever.
     """
-    src = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    src = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     # Anchored on the transcript BUILDER: the invitee's door answers with the same
     # message type and an empty list, and sits above it in the file.
     builder = src.split("async def _send_room_transcript", 1)[1]
@@ -241,7 +241,7 @@ def test_the_browser_can_see_and_cast_a_vote():
     own room, and without `mine` the card cannot show what they already chose -
     so they vote twice and wonder why nothing changed.
     """
-    server = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    server = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     assert '"votes": [' in server, "the room payload carries no votes"
     assert '"mine": next((b["choice"]' in server, (
         "the card cannot tell the viewer what they already voted for")
@@ -340,7 +340,7 @@ def test_the_room_shows_the_person_what_it_is_for():
     field was in the payload and on no surface, which is the same class of defect
     as a field the frontend drops on the way through.
     """
-    server = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    server = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     assert '"mission": str(room.manifest.get("mission")' in server
 
     page = (ROOT / "web" / "app" / "page.tsx").read_text(encoding="utf-8")
@@ -384,7 +384,7 @@ def test_running_work_is_visible_without_scrolling():
     # WHO, not only what. The server already sends the resolved label; the first
     # version of this strip rendered the title alone, and in a room with several
     # agents the name is the half you cannot infer from the other one.
-    server = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    server = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     assert '"assignee": t["assignee_label"]' in server, "the name never reaches the browser"
     strip = page.split("function RoomWorkDock", 1)[1].split("function ", 1)[0]
     assert "{task.assignee}" in strip, "the strip says what is running but not who is on it"
@@ -437,7 +437,7 @@ def test_the_members_panel_says_who_belongs_to_whom():
     handle instead of reading a claim. A card saying "I speak for Ana" must never
     become this badge.
     """
-    server = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    server = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     assert '"kind": (pairs.get(peer) or {}).get("kind") or "unknown"' in server, (
         "the pairing never reaches the browser")
     assert '"partnerLabel": (pairs.get(peer) or {}).get("partner_label")' in server
@@ -511,7 +511,7 @@ def test_the_surfaces_count_only_what_has_been_heard_from():
     That is what the screen showed: a strip and a panel full of work nobody was doing,
     which makes the one line that IS running impossible to find.
     """
-    server = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    server = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     assert '"quiet": bool(t.get("quiet"))' in server, "the browser cannot tell them apart"
     assert '"silentFor": float(t.get("silent_for_s") or 0.0)' in server
 
@@ -631,7 +631,7 @@ def test_finished_work_is_counted_before_it_is_stacked():
     work, and finished work is counted rather than stacked. Neither hides anything -
     the whole record is one click away, and complete in the transcript.
     """
-    server = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    server = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     assert "for t in _room_board(room)" in server, "the board is capped blindly again"
     board = server.split("def _room_board(", 1)[1].split("\ndef ", 1)[0]
     assert "open_work[:open_cap] + finished[:done_cap]" in board, (
@@ -661,7 +661,7 @@ def test_the_record_is_a_place_of_its_own_and_is_fetched_when_asked_for():
     The record must NOT ride in the room payload: that is polled every three seconds,
     and a room that has run for a month would pay for its whole history on every tick.
     """
-    server = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    server = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     assert 'elif type == "room_task_history":' in server, (
         "there is no way to ask for the record")
     assert '"type": "room_task_history"' in server
@@ -738,7 +738,7 @@ def test_asking_for_the_record_neither_needs_nor_creates_membership():
     person into the room when they are not a member yet, which is right for speaking
     and wrong for looking: opening a record must not make anybody a member of anything.
     """
-    server = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    server = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     assert 'elif type == "room_task_history":' in server
 
     # Its own branch, not inside the acting block: the acting block starts at the

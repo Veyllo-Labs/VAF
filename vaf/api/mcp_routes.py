@@ -95,7 +95,7 @@ def _load_tools_if_missing(server: str) -> None:
     """The first account to sign in is the first moment the server's tools can be listed at
     all: discover them then, in the background, instead of at the next restart."""
     try:
-        from vaf.core.web_interface import get_web_interface
+        from vaf.harness.web_interface import get_web_interface
         agent = getattr(get_web_interface(), "agent_instance", None)
         status = getattr(agent, "_mcp_server_status", {}) or {}
         if agent is None or not hasattr(agent, "reload_mcp_tools") or (status.get(server) or {}).get("connected"):

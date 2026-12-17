@@ -409,7 +409,7 @@ def _run_loop(monkeypatch, agent, tasks, on_empty, provider, web=None, **runner)
     web, logs, state = web or _Web(), [], {"idle": 0, "error": False}
     monkeypatch.setattr(hr, "Agent", lambda *a, **k: agent)
     monkeypatch.setattr(hr, "TaskQueue", lambda: queue)
-    monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: web)
+    monkeypatch.setattr("vaf.harness.web_interface.get_web_interface", lambda: web)
     monkeypatch.setattr(hr, "_WORKER_THREADS", {})
     monkeypatch.setattr(hr, "append_domain_log_always", lambda domain, msg: logs.append(msg))
     # Never this machine's processes, profiler or chat files.
@@ -532,7 +532,7 @@ def test_the_web_servers_runner_helper_registers_the_control_agent(monkeypatch):
     without the kwargs - red."""
     import threading
 
-    import vaf.core.web_server as web_server
+    import vaf.harness.web_server as web_server
     started = []
 
     class _Thread:
@@ -607,7 +607,7 @@ def test_a_web_server_that_does_not_import_leaves_the_tray_standing(monkeypatch)
     real_import, logged = builtins.__import__, []
 
     def _no_web_server(name, *a, **kw):
-        if name == "vaf.core.web_server":
+        if name == "vaf.harness.web_server":
             raise ImportError("No module named 'fastapi'")
         return real_import(name, *a, **kw)
     monkeypatch.setattr(builtins, "__import__", _no_web_server)
@@ -931,7 +931,7 @@ _DRAIN_TYPES = ("subagent_update", "subagent_output", "agent_message_update", "m
 def _heard(monkeypatch, *extra):
     """The web interface's listener and a collector (plus `extra`) as the process's listeners;
     returns what the collector heard."""
-    import vaf.core.web_interface as web_interface
+    import vaf.harness.web_interface as web_interface
     from vaf.core import agent_events
     heard = []
     monkeypatch.setattr(agent_events, "_listeners",

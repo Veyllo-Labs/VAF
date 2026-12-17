@@ -111,7 +111,7 @@ FRONTEND_ORIGIN = "http://127.0.0.1:3000"
 
 # Headers every PAGE relayed from the frontend carries, each added only when the frontend did
 # not set it (a page that sets its own keeps it). The backend's API responses have their own
-# table (_SecurityHeadersMiddleware in vaf/core/web_server.py); pages had none at all, so the
+# table (_SecurityHeadersMiddleware in vaf/harness/web_server.py); pages had none at all, so the
 # login and the app could be framed by any site and carried no HSTS. Deliberately different
 # from the backend's table:
 # - no Permissions-Policy: the backend's microphone=() would switch off the web UI's own

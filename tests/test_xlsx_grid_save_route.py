@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""The grid editor's save, POST /api/file/save-xlsx (vaf/core/web_server.py).
+"""The grid editor's save, POST /api/file/save-xlsx (vaf/harness/web_server.py).
 
 The route used to rebuild a NEW workbook from the editor's HTML tables, so every style,
 number format, formula, merge and sheet name was lost, and every styled workbook went to a
@@ -61,7 +61,7 @@ def _request(scope, raw: bytes, role="user", declared=True):
 
 
 def _post(scope=TENANT, **body):
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
     return asyncio.run(ws.save_file_as_xlsx(_request(scope, json.dumps(body).encode())))
 
 
@@ -112,7 +112,7 @@ def test_grid_save_keeps_styles_formulas_names(tree):
     answer names the new revision, and the next model load carries it. MUTATION: rebuild the
     workbook from the values (the old `_render_xlsx` lane) - red; drop the revision header
     of the model route - red."""
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
     book = _book(tree)
     out = _post(path=str(book), operations=_EDITS, base_revision=_rev(book))
     assert out["redirected"] is False and Path(out["path"]) == book
@@ -360,7 +360,7 @@ def test_a_body_over_the_cap_is_refused_before_it_is_parsed(tree, monkeypatch):
     """Counted on the raw bytes, by the declared length and as it streams in. MUTATION:
     measure the decoded body - red (the escapes decode to a fraction of their size);
     drop the streamed count - red (the undeclared body)."""
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
     book = _book(tree)
     before = book.read_bytes()
     parsed = []
@@ -380,7 +380,7 @@ def test_a_body_over_the_cap_is_refused_before_it_is_parsed(tree, monkeypatch):
 
 
 def test_a_body_that_is_no_grid_save_is_refused(tree):
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
     for raw in (b"not json", b'{"path": 3}', b'{"path": "x.xlsx"}'):
         with pytest.raises(HTTPException) as refused:
             asyncio.run(ws.save_file_as_xlsx(_request(TENANT, raw)))
@@ -393,7 +393,7 @@ def test_one_save_per_account_at_a_time(tree, monkeypatch):
     account's save runs; the slot is free again afterwards, after a failure too.
     MUTATION: drop the slot - red; keep it after a refusal - red."""
     import threading
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
     from vaf.core import workbook_edit
     real = workbook_edit.edit_workbook
     book = _book(tree)
@@ -432,7 +432,7 @@ def test_one_save_per_account_at_a_time(tree, monkeypatch):
 def test_the_save_runs_off_the_event_loop(tree, monkeypatch):
     """The precheck, the operation check and the worker request run in a worker thread.
     MUTATION: call the save body on the loop - red."""
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
     from vaf.core import workbook_edit
     book = _book(tree)
     monkeypatch.setattr(workbook_edit, "edit_workbook",
@@ -461,7 +461,7 @@ def test_the_save_runs_off_the_event_loop(tree, monkeypatch):
 # ---- AC 8: the lossy HTML lane is gone --------------------------------------------------------
 
 def test_as_html_refuses_xlsx(tree):
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
     book = _book(tree)
     with pytest.raises(HTTPException) as refused:
         asyncio.run(ws.get_file_as_html(_request(TENANT, b""), str(book)))
@@ -485,7 +485,7 @@ def test_lossy_lane_deleted():
     assert hits == []
     worker = (ROOT / "vaf/core/workbook_worker.py").read_text(encoding="utf-8")
     assert 'op == "loss"' not in worker
-    server = (ROOT / "vaf/core/web_server.py").read_text(encoding="utf-8")
+    server = (ROOT / "vaf/harness/web_server.py").read_text(encoding="utf-8")
     report = server[server.index("def _office_loss_report"):server.index("REVISION_HEADER =")]
     assert '".xlsx"' not in report and "workbook_model" not in report
 
@@ -495,7 +495,7 @@ def test_the_slot_is_held_until_the_save_itself_ends(tree, monkeypatch):
     account's slot until that thread ends, so no second save of the account runs beside it.
     MUTATION: release the slot when the request ends - red."""
     import threading
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
     from vaf.core import workbook_edit
     real = workbook_edit.edit_workbook
     book = _book(tree)
@@ -533,7 +533,7 @@ def test_the_parse_and_the_chat_check_run_off_the_loop(tree, monkeypatch):
     """The JSON parse of up to 512 KB and the chat's ownership check (a load of the chat's
     file) run in the worker thread, behind the account's slot, never on the event loop: the
     loop never stalls for the parse's 0.5 s. MUTATION: parse in the handler again - red."""
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
     book = _book(tree)
     real = ws.FileSaveXlsxRequest.model_validate_json.__func__
 

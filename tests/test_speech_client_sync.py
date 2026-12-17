@@ -44,7 +44,7 @@ def test_no_direct_speech_endpoints_outside_client():
 
 
 def test_web_server_process_audio_uses_client():
-    import vaf.core.web_server as ws
+    import vaf.harness.web_server as ws
 
     src = _src(ws)
     start = src.index('"process_audio"')
@@ -307,7 +307,7 @@ def test_tts_lang_for_follows_reply_language(monkeypatch):
     """The call TTS speaks a model reply in ITS OWN language when the lane can voice
     it (Docker voice installed / cloud multilingual), else falls back to the call
     language - never a mid-call voice download."""
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
 
     class _SM:
         def __init__(self, speaks):

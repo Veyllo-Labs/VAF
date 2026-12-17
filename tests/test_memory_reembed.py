@@ -375,7 +375,7 @@ def test_every_start_lane_runs_the_embedding_model_reconcile():
     lanes = {
         "modern / classic CLI (vaf run)": root / "vaf/cli/cmd/run.py",
         "the default TUI app lane": root / "vaf/cli/tui_app/agent_bridge.py",
-        "web and tray startup": root / "vaf/core/web_server.py",
+        "web and tray startup": root / "vaf/harness/web_server.py",
     }
     needle = "reembed import ensure_embedding_model_current"
     missing = [name for name, path in lanes.items()

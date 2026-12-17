@@ -103,7 +103,7 @@ def test_one_writer_for_workflow_files():
     writers = sorted(path.relative_to(_REPO).as_posix() for path in (_REPO / "vaf").rglob("*.py")
                      if built.search(path.read_text(encoding="utf-8")))
     assert writers == ["vaf/workflows/templates.py"], f"hand-built workflow file writers: {writers}"
-    server = (_REPO / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    server = (_REPO / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     assert server.count("write_workflow_file(") == 2
     # No writer puts the name (or any model text) into a header line.
     assert 'f"Workflow: {name}"' not in (_REPO / "vaf" / "tools" / "agent_workflow_builder.py").read_text(encoding="utf-8")

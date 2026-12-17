@@ -240,7 +240,7 @@ def test_on_new_mail_registers_an_observer_once_per_process():
 
 
 def test_web_server_starts_both_supervisors_through_the_guard():
-    src = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    src = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     assert "asyncio.create_task(MailSyncSupervisor().run())" not in src, "the bare start ran twice under TLS"
     assert "_mail_sup = MailSyncSupervisor()" in src and "start_supervisor(_mail_sup)" in src
     assert "_mail_sup.on_change(" in src, "a changed sweep must reach the browser (inbox_changed)"

@@ -216,7 +216,7 @@ so any waiter unblocks.
 ## Stopping work (`stop_session`, `revoke_account`)
 
 The Stop button is one framework function, `vaf.core.revocation.stop_session(session_id)`
-(the WebSocket handler in `vaf/core/web_server.py` calls it; it is on the facade as
+(the WebSocket handler in `vaf/harness/web_server.py` calls it; it is on the facade as
 `vaf.stop_session`):
 
 1. `TaskQueue.request_stop(session_id)` - sets a stop flag that the in-process bounded waits and the

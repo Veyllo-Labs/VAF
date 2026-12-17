@@ -63,7 +63,7 @@ reads each with its own tool.
 NAMED BOUNDARY: the working memory under the launch directory (``<cwd>/.vaf/main``) is
 per-session scratch state that the garbage collector removes by age; it is not a root
 here. Neither is the desktop window's browser storage (``.vaf_webview`` beside the code,
-vaf/core/desktop_window.py): the window's size and the web login, which signing in again
+vaf/harness/desktop_window.py): the window's size and the web login, which signing in again
 recreates. The list itself is not on the facade: the stores are VAF's own; an embedder's
 application keeps its own, and no embedder has asked for a shared registry. One question
 over it is: `is_vaf_state` (``vaf.is_vaf_state``), which every surface that writes a file on
@@ -209,7 +209,7 @@ STORES: Tuple[Store, ...] = (
     _s("vaf", "service.pid", RUNTIME, "vaf/cli/cmd/service.py"),
     _s("vaf", "server.pid", RUNTIME, "vaf/core/backend.py"),
     _s("vaf", "vllm.pid", RUNTIME, "vaf/core/vllm_server.py"),
-    _s("vaf", "web_port", RUNTIME, "vaf/core/frontend_manager.py"),
+    _s("vaf", "web_port", RUNTIME, "vaf/harness/frontend_manager.py"),
     _s("vaf", "sandbox_env_image.lock", RUNTIME, "vaf/core/environment_image.py"),
     _s("vaf", "browser_jar", RUNTIME, "vaf/core/browser_jar.py",
        "whose state the shared browser holds and who holds it, bound to the container's start"),

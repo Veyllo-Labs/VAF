@@ -165,7 +165,7 @@ def test_the_husk_sweep_does_not_repoint_the_current_session(mgr):
 # ── the surfaces that can remove a chat ───────────────────────────────────
 
 def _ws_branch(name: str) -> str:
-    src = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    src = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     block = src[src.index(f'elif type == "{name}"'):]
     return block[:block.index("elif type ==", 20)]
 
@@ -232,4 +232,4 @@ def test_the_browser_asks_instead_of_deciding():
     # filter drops events stamped with a session that is not the open one, and
     # the chat being deleted usually is not.
     assert '"id": sid, "deleted": False, "needsConfirm": True' in (
-        (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8"))
+        (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8"))

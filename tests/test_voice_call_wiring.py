@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-import vaf.core.web_server as ws
+import vaf.harness.web_server as ws
 
 
 def _voice_block_source() -> str:

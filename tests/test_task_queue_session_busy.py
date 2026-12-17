@@ -4,7 +4,7 @@
 """is_busy_for_session() answers "is a turn running or queued in THIS chat".
 
 MEASURED BEFORE BUILDING (2026-08-20, on the live code). The web server answered
-this question TWICE by hand (vaf/core/web_server.py, the two history_update
+this question TWICE by hand (vaf/harness/web_server.py, the two history_update
 `is_active` sites), both from process-global state: `manager.agent_instance` is
 the ONE registered agent (headless worker 1) and `manager.latest_state["status"]`
 is a single field any worker overwrites. With parallel_main_workers > 1 that
@@ -120,7 +120,7 @@ def test_web_server_history_update_consumes_the_primitive() -> None:
     the per-session answer degrades to process-global state again and the fix
     reverts silently while every unit test above stays green.
     """
-    src = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    src = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
 
     assert "def _session_is_active" in src
     assert "is_busy_for_session" in src, (

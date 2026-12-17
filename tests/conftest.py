@@ -23,7 +23,7 @@ the dashboard's "threats blocked today" counter lie.
 So the six store axes (`ISOLATED_ENV_AXES`) and, on a developer machine, HOME are
 redirected when this file is IMPORTED, before collection and before any vaf module loads,
 into one `vaf-test-*` root that is removed at exit. A session fixture is too late, for
-three measured reasons: importing `vaf.core.web_server` at collection appends startup-trace
+three measured reasons: importing `vaf.harness.web_server` at collection appends startup-trace
 lines to the caller's XDG data dir; `Config.APP_DIR` and the context archive freeze
 `Path.home()` on first import; and a sampled third of the suite projected to about 970
 tests that write `~/.vaf` (the sub-agent queue a running app's runner drains, the
@@ -321,7 +321,7 @@ def _isolated_config_and_kek(tmp_path_factory):
     # leave those singletons pointing at the developer's store.
     def _repoint_existing_managers(target):
         import sys
-        for mod_name, attr in (("vaf.core.web_server", "session_mgr"),
+        for mod_name, attr in (("vaf.harness.web_server", "session_mgr"),
                                ("vaf.core.session", "_manager")):
             mod = sys.modules.get(mod_name)
             existing = getattr(mod, attr, None) if mod else None
@@ -436,7 +436,7 @@ def _no_remembered_vllm_start():
 def _no_remembered_outage():
     """No test sees a local API outage another test remembered, and none leaves one behind.
 
-    The local API's outage memory (`vaf.core.web_interface.LOCAL_API_DOWN`) lives for the
+    The local API's outage memory (`vaf.harness.web_interface.LOCAL_API_DOWN`) lives for the
     process. One refused push in an earlier test paused every later push for ten seconds,
     so a test that expects a dial saw none, and a test that marks the API down hid the next
     test's dials. Only when the module is loaded: importing it here would cost every test.
@@ -450,7 +450,7 @@ def _no_remembered_outage():
     import sys as _sys
 
     def _forget():
-        memory = getattr(_sys.modules.get("vaf.core.web_interface"), "LOCAL_API_DOWN", None)
+        memory = getattr(_sys.modules.get("vaf.harness.web_interface"), "LOCAL_API_DOWN", None)
         if memory is not None and hasattr(memory, "forget"):
             memory.forget()
 
@@ -461,7 +461,7 @@ def _no_remembered_outage():
 
 # The listeners of the event port that a module registers once, at its import: VAF's web
 # interface, the Veyllo App link and the terminal's narration printer.
-_IMPORT_TIME_LISTENERS = (("vaf.core.web_interface", "_deliver_agent_event"),
+_IMPORT_TIME_LISTENERS = (("vaf.harness.web_interface", "_deliver_agent_event"),
                           ("vaf.core.app_link.bridge", "_on_agent_event"),
                           ("vaf.cli.tui", "_print_narration"))
 
@@ -845,7 +845,7 @@ _PRODUCT_LOOPS = (
     ("vaf.core.thinking_mode", "_background_loop"),
     ("vaf.core.automation", "scheduler_loop"),
     ("vaf.skills.rescan", "_loop"),
-    ("vaf.core.web_interface", "start_maintenance_broadcast.<locals>._loop"),
+    ("vaf.harness.web_interface", "start_maintenance_broadcast.<locals>._loop"),
     ("vaf.whare_wananga.eager", "_run_scanner"),
     ("vaf.core.backup_schedule", "_loop"),
     ("vaf.network.connection_tracker", "cleanup_loop"),

@@ -666,7 +666,7 @@ def test_the_three_local_senders_ask_the_room_and_none_resolves_by_hand():
     senders = [
         ROOT / "vaf" / "tools" / "room_tools.py",
         ROOT / "vaf" / "cli" / "cmd" / "a2a.py",
-        ROOT / "vaf" / "core" / "web_server.py",
+        ROOT / "vaf" / "harness" / "web_server.py",
     ]
     for path in senders:
         source = path.read_text(encoding="utf-8")

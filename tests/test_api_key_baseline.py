@@ -230,7 +230,7 @@ CALLERS = {
 # goes on using the old one.
 WRITE_SITES = {
     "vaf/api/config_routes.py",      # HTTP config update -> absorb_config_keys
-    "vaf/core/web_server.py",        # WebSocket config update -> absorb_config_keys
+    "vaf/harness/web_server.py",        # WebSocket config update -> absorb_config_keys
     # The key typed in `vaf settings` and in the terminal app's key field -> set_api_key,
     # inside the provider switch both share.
     "vaf/core/provider_switch.py",

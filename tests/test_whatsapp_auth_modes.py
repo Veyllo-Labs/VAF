@@ -173,7 +173,7 @@ def test_every_linked_account_is_protected_at_startup_whatever_the_switch_says(t
 
 
 def test_the_server_runs_the_startup_pass_before_the_switch_decides():
-    src = (REPO / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    src = (REPO / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     sweep = src.index("harden_linked_auth_dirs()")
     # The auto-start asks nobody's switch itself (`start_bridge` starts whoever is linked and
     # switched on), so the pass runs before it, and no switch check stands in between.

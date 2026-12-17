@@ -343,7 +343,7 @@ _OLD = ("notify_user_signal", "notify_rooms_changed", "notify_calendar_changed",
 
 
 def test_the_web_functions_are_gone():
-    import vaf.core.web_interface as web_interface
+    import vaf.harness.web_interface as web_interface
     for name in _OLD + ("announce_room_invitation",):
         assert not hasattr(web_interface, name), name
     assert not hasattr(web_interface.WebInterfaceManager, "emit_session_unread")
@@ -360,7 +360,7 @@ def test_the_web_functions_are_gone():
                 named.append(f"{rel}:{getattr(node, 'lineno', 0)}")
             elif isinstance(node, ast.FunctionDef) and node.name == "announce_room_invitation":
                 invitation_defs.append(rel)
-            elif (isinstance(node, ast.ImportFrom) and node.module == "vaf.core.web_interface"
+            elif (isinstance(node, ast.ImportFrom) and node.module == "vaf.harness.web_interface"
                   and any(a.name == "announce_room_invitation" for a in node.names)):
                 named.append(f"{rel}:{node.lineno}")
     assert named == []
@@ -401,7 +401,7 @@ def test_the_invitation_lives_in_user_notifications(monkeypatch, tmp_path):
 _SITES = {
     "vaf/api/inbox_routes.py": ("vaf", {("announce_change", "inbox_changed"): 2}),
     "vaf/api/mail_routes.py": ("vaf", {("announce_change", "inbox_changed"): 3}),
-    "vaf/core/web_server.py": ("vaf", {("announce_change", "inbox_changed"): 1,
+    "vaf/harness/web_server.py": ("vaf", {("announce_change", "inbox_changed"): 1,
                                        ("announce_change", "calendar_changed"): 1,
                                        ("announce_change", "rooms_changed"): 2}),
     "vaf/core/channel_message_store.py": ("vaf.core.agent_events",
@@ -440,7 +440,7 @@ _DATA_KEYS = {
     ("vaf/core/agent.py", "outbound_held"): [[]],
     ("vaf/core/agent.py", "session_unread"): [[]],
 }
-_INVITERS = ("vaf/tools/room_tools.py", "vaf/cli/cmd/a2a.py", "vaf/core/web_server.py")
+_INVITERS = ("vaf/tools/room_tools.py", "vaf/cli/cmd/a2a.py", "vaf/harness/web_server.py")
 
 
 def _type_arg(call):
@@ -500,7 +500,7 @@ _ACCOUNTS = {
     "vaf/api/mail_routes.py": ["announce_change inbox_changed | _scope_of(_user)",
                                "announce_change inbox_changed | scope",
                                "announce_change inbox_changed | scope"],
-    "vaf/core/web_server.py": [
+    "vaf/harness/web_server.py": [
         "announce_change calendar_changed | scope",
         "announce_change inbox_changed | scope",
         "announce_change rooms_changed | owner_tenant(room.manifest.get('owner_scope'))",
@@ -599,7 +599,7 @@ def test_the_speaker_question_goes_to_its_account():
 @pytest.fixture
 def loopless(monkeypatch):
     """A real manager in a process without a server loop, and VAF's web listener on the port."""
-    import vaf.core.web_interface as web_interface
+    import vaf.harness.web_interface as web_interface
     m = object.__new__(web_interface.WebInterfaceManager)
     m.initialized = False
     m.__init__()

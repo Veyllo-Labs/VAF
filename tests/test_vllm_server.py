@@ -792,7 +792,7 @@ def test_ensure_model_broadcasts_and_closes(config, monkeypatch, home):
     `ensure_model` - red."""
     import huggingface_hub
 
-    from vaf.core import web_interface
+    from vaf.harness import web_interface
     from vaf.core.model_download_state import MODEL_DOWNLOAD
     streams, pushed = [], []
 
@@ -823,7 +823,7 @@ def test_ensure_model_reports_only_its_own_cancel(config, monkeypatch, home, rai
     profile guard's InterruptedError or a network error is a failure, not a cancel."""
     import huggingface_hub
 
-    from vaf.core import web_interface
+    from vaf.harness import web_interface
     from vaf.core.model_download_state import DownloadCancelled
     monkeypatch.setattr("vaf.core.model_download_state.start_download_progress",
                         lambda: (lambda: None))

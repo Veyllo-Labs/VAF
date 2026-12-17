@@ -90,7 +90,7 @@ def world(app_link_home, agent_world, monkeypatch):
     open questions stubbed (every call to them recorded: a question opened or waited on, a
     dialog pushed), and the room's change notices recorded."""
     import vaf.core.session as session_module
-    import vaf.core.web_interface as web_interface
+    import vaf.harness.web_interface as web_interface
     from vaf.core import confirmation_store, tool_dispatch
     from vaf.core.app_link import room
     bridge.reset()

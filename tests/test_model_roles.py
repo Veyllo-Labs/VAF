@@ -452,7 +452,7 @@ _EXEMPT = {
     "vaf/core/config.py",
     "vaf/core/inference_profile.py",   # conflicts: reads ROLES (test below)
     "vaf/core/local_engine.py",        # conflicts: the vLLM rules
-    "vaf/core/web_server.py",          # the voice GGUF prefetch on save
+    "vaf/harness/web_server.py",          # the voice GGUF prefetch on save
     "vaf/api/config_routes.py",
     "vaf/cli/cmd/setup.py",            # onboarding WRITES vision_provider
 }

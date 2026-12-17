@@ -12,7 +12,7 @@ mic after the user's first legitimate STT use. Camera is denied because the host
 bundle only declares NSMicrophoneUsageDescription (touching a TCC resource
 without its usage description gets the process killed by macOS).
 """
-from vaf.core.desktop_window import (
+from vaf.harness.desktop_window import (
     _media_capture_decision,
     _WK_MEDIA_CAPTURE_MICROPHONE,
 )

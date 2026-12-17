@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""The per-chat live record (`vaf/core/live_view.py`), on its own.
+"""The per-chat live record (`vaf/harness/live_view.py`), on its own.
 
 A browser receives nothing about a chat it switched away from; the record is what lets the
 server show that chat as it is when the person comes back. What has to hold: a streamed round
@@ -11,8 +11,8 @@ every bound holds, and two chats never share an entry.
 """
 import json
 
-from vaf.core import live_view as lv
-from vaf.core.live_view import LiveViewLedger
+from vaf.harness import live_view as lv
+from vaf.harness.live_view import LiveViewLedger
 
 
 class _Clock:

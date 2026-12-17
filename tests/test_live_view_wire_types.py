@@ -29,7 +29,7 @@ from vaf.core.progress import VAF_LIVE_VIEW_TYPES
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = ROOT / "web" / "app" / "page.tsx"
-INTERFACE = ROOT / "vaf" / "core" / "web_interface.py"
+INTERFACE = ROOT / "vaf" / "harness" / "web_interface.py"
 
 
 @functools.lru_cache(maxsize=1)
@@ -106,7 +106,7 @@ def test_the_set_is_complete_for_what_the_publishers_produce() -> None:
 def test_the_web_listener_maps_exactly_the_declared_set() -> None:
     """The web listener's live views ARE the declared set, imported, not copied: a second
     list would be a second place to forget a view."""
-    from vaf.core import web_interface
+    from vaf.harness import web_interface
 
     assert web_interface._LIVE_VIEW_FRAMES is VAF_LIVE_VIEW_TYPES
     assert VAF_LIVE_VIEW_TYPES <= web_interface._AGENT_EVENT_FRAMES

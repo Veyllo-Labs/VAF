@@ -28,7 +28,7 @@ MUTATIONS, each turns the named test red:
 - keep the producer in a module global -> test_two_threads_two_agents;
 - publish without ``_hidden`` -> test_a_held_credential_is_hidden_in_the_path;
 - keep ``notify_file_created`` as an alias -> test_the_web_functions_are_gone;
-- bring back one ``from vaf.core.web_interface import notify_file_created`` ->
+- bring back one ``from vaf.harness.web_interface import notify_file_created`` ->
   test_no_engine_file_imports_the_old_announcers;
 - delete the install call in subagent.py -> test_the_cli_lanes_install_it_first.
 """
@@ -444,7 +444,7 @@ def _vaf_trees():
 
 
 def test_the_web_functions_are_gone():
-    import vaf.core.web_interface as web_interface
+    import vaf.harness.web_interface as web_interface
     for name in _OLD + ("FILE_PURPOSES",):
         assert not hasattr(web_interface, name), name
     named, purposes = [], []
@@ -481,7 +481,7 @@ _SITES = {
     "vaf/tools/research_agent.py": ("vaf.core.agent_events", {"announce_document": 2}),
     "vaf/core/headless_runner.py": ("vaf.core.agent_events", {"announce_document": 1}),
     "vaf/cli/cmd/workflow.py": ("vaf", {"announce_document": 1}),
-    "vaf/core/web_server.py": ("vaf", {"announce_file": 2}),
+    "vaf/harness/web_server.py": ("vaf", {"announce_file": 2}),
 }
 
 
@@ -499,7 +499,7 @@ def test_no_engine_file_imports_the_old_announcers():
                 names = {a.name for a in node.names}
                 if node.module == module:
                     imported |= names & {"announce_file", "announce_document"}
-                if node.module == "vaf.core.web_interface" and names & set(_OLD):
+                if node.module == "vaf.harness.web_interface" and names & set(_OLD):
                     web_imports.append(node.lineno)
         assert calls == expected, (rel, calls)
         assert imported == set(expected), (rel, imported)
@@ -514,11 +514,11 @@ def test_install_web_listener_registers_the_sink(tmp_path):
         "import sys\n"
         "from vaf.cli.web_listener import install_web_listener\n"
         "import vaf.tools.filesystem, vaf.tools.coder, vaf.cli.cmd.subagent\n"
-        "assert 'vaf.core.web_interface' not in sys.modules, 'loaded before the install'\n"
+        "assert 'vaf.harness.web_interface' not in sys.modules, 'loaded before the install'\n"
         "install_web_listener()\n"
-        "installed = 'vaf.core.web_interface' in sys.modules\n"
+        "installed = 'vaf.harness.web_interface' in sys.modules\n"
         "from vaf.core import agent_events\n"
-        "import vaf.core.web_interface as wi\n"
+        "import vaf.harness.web_interface as wi\n"
         "print(installed, agent_events._listeners.count(wi._deliver_agent_event))\n")
     env = dict(os.environ)
     for key in ("HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
@@ -539,7 +539,7 @@ def test_a_slim_install_has_nothing_to_install(monkeypatch, caplog):
     for error, warned in ((ModuleNotFoundError("No module named 'fastapi'"), False),
                           (ImportError("cannot import name 'x'"), True)):
         def fake_import(name, *a, _error=error, **k):
-            if name == "vaf.core.web_interface":
+            if name == "vaf.harness.web_interface":
                 raise _error
             return real_import(name, *a, **k)
 
@@ -568,7 +568,7 @@ def test_the_cli_lanes_install_it_first():
     factory = _function("vaf/cli/cmd/run.py", "_make_cli_agent")
     assert _call_lines(factory, "install_web_listener")
     imports = [a.name for n in ast.walk(factory) if isinstance(n, ast.Import) for a in n.names]
-    assert "vaf.core.web_interface" not in imports, "run.py keeps its own copy of the install"
+    assert "vaf.harness.web_interface" not in imports, "run.py keeps its own copy of the install"
 
     sub = _function("vaf/cli/cmd/subagent.py", "run_subagent")
     install = _call_lines(sub, "install_web_listener")

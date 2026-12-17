@@ -87,7 +87,7 @@ def test_the_dispatcher_still_refuses_through_the_same_primitive(resolver_slot):
 def test_all_three_tools_list_producers_filter_by_account():
     """Three places send `tools_list`; a filter on two of them is a hole, because
     the client keeps whichever arrived last."""
-    src = (_REPO / "vaf" / "core" / "web_server.py").read_bytes().decode("utf-8")
+    src = (_REPO / "vaf" / "harness" / "web_server.py").read_bytes().decode("utf-8")
     producers = [m.start() for m in re.finditer(r'"type":\s*"tools_list"', src)]
     assert len(producers) >= 3, f"expected at least 3 tools_list senders, found {len(producers)}"
     # The CALL, not the definition. Checking only that the helper exists nearby
@@ -106,7 +106,7 @@ def test_all_three_tools_list_producers_filter_by_account():
 
 def test_the_listing_filters_fail_closed():
     # A crashed resolver must not turn a restricted account into a full menu.
-    src = (_REPO / "vaf" / "core" / "web_server.py").read_bytes().decode("utf-8")
+    src = (_REPO / "vaf" / "harness" / "web_server.py").read_bytes().decode("utf-8")
     for fn in ("_gt_account_allows", "_oc_allows"):
         # Fixed window, not a blank-line split: a docstring contains blank lines,
         # so splitting on one truncates the body and the check passes on nothing.

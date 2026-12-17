@@ -120,7 +120,7 @@ def test_attachments_dirs_are_isolated_per_user(monkeypatch, tmp_path):
 
 def test_persist_attached_images_writes_file_not_base64(monkeypatch, tmp_path):
     import vaf.core.session as sess_mod
-    from vaf.core.web_server import _persist_attached_images_to_files
+    from vaf.harness.web_server import _persist_attached_images_to_files
     monkeypatch.setattr(sess_mod, "get_session_attachments_dir", lambda sid, uid, create=True: tmp_path)
     out = _persist_attached_images_to_files(
         [{"data": "UE5HREFUQQ==", "mime_type": "image/png", "name": "shot.png"}], "s1", "uid")
@@ -132,7 +132,7 @@ def test_persist_attached_images_writes_file_not_base64(monkeypatch, tmp_path):
 
 def test_persist_keeps_non_image_as_is(monkeypatch, tmp_path):
     import vaf.core.session as sess_mod
-    from vaf.core.web_server import _persist_attached_images_to_files
+    from vaf.harness.web_server import _persist_attached_images_to_files
     monkeypatch.setattr(sess_mod, "get_session_attachments_dir", lambda sid, uid, create=True: tmp_path)
     entry = {"data": "QUJD", "mime_type": "application/pdf", "name": "doc.pdf"}
     out = _persist_attached_images_to_files([entry], "s1", "uid")
@@ -143,7 +143,7 @@ def test_persist_uses_mime_extension_not_filename(monkeypatch, tmp_path):
     # Hardening: a crafted name (evil.svg) with mime image/png must be written with a .png
     # extension (derived from the validated mime), so /api/file serves an image Content-Type.
     import vaf.core.session as sess_mod
-    from vaf.core.web_server import _persist_attached_images_to_files
+    from vaf.harness.web_server import _persist_attached_images_to_files
     monkeypatch.setattr(sess_mod, "get_session_attachments_dir", lambda sid, uid, create=True: tmp_path)
     out = _persist_attached_images_to_files(
         [{"data": "QUJD", "mime_type": "image/png", "name": "evil.svg"}], "s1", "uid")
@@ -154,7 +154,7 @@ def test_persist_uses_mime_extension_not_filename(monkeypatch, tmp_path):
 def test_persist_unique_filenames_no_collision(monkeypatch, tmp_path):
     # Two same-named images in the same second must not overwrite each other.
     import vaf.core.session as sess_mod
-    from vaf.core.web_server import _persist_attached_images_to_files
+    from vaf.harness.web_server import _persist_attached_images_to_files
     from pathlib import Path
     monkeypatch.setattr(sess_mod, "get_session_attachments_dir", lambda sid, uid, create=True: tmp_path)
     p1 = _persist_attached_images_to_files([{"data": "QUJD", "mime_type": "image/png", "name": "image.png"}], "s", "u")[0]["path"]

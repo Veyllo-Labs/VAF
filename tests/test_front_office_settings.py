@@ -132,7 +132,7 @@ def test_mail_is_a_front_office_channel_because_the_answering_lane_subscribes_to
     nothing."""
     lane = REPO / "vaf" / "mail" / "inbound.py"
     assert lane.exists() and "def handle_new_mail" in lane.read_text(encoding="utf-8")
-    server = (REPO / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    server = (REPO / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     assert "on_new_mail(" in server and "inbound.handle_new_mail" in server
 
 
@@ -330,7 +330,7 @@ def test_the_write_is_behind_the_admin_dependency():
 
 
 def test_the_router_is_mounted():
-    from vaf.core import web_server
+    from vaf.harness import web_server
     assert "vaf.api.front_office_routes" in [row.module for row in web_server.ROUTER_TABLE]
     assert [p for p in shared_app().openapi()["paths"] if p.startswith("/api/front-office")]
 

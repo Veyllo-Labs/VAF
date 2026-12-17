@@ -548,7 +548,7 @@ def test_both_microphone_lanes_ask_the_resolver(monkeypatch):
     import inspect
 
     import vaf.core.speech as speech
-    import vaf.core.web_server as web_server
+    import vaf.harness.web_server as web_server
 
     web_src = inspect.getsource(web_server.websocket_endpoint)
     assert "resolve_stt_engine()" in web_src, "web mic stopped asking the resolver"

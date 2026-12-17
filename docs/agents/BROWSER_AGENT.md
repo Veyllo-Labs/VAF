@@ -696,7 +696,7 @@ clients: there VAF's web listener **relays each frame over HTTP** (off-thread, n
 `vaf.core.parent_relay.relay`) to the main process's `POST /api/subagent/stream` whenever
 `VAF_IN_SUBAGENT_TERMINAL` is set. The generic endpoint then sends the `browser_frame_update` to the
 session's WebSocket, which the WebUI already handles. Every live view reaches that decision through the
-one branch `_deliver_live_view` in `vaf/core/web_interface.py`; the lane is re-read from
+one branch `_deliver_live_view` in `vaf/harness/web_interface.py`; the lane is re-read from
 `VAF_IN_SUBAGENT_TERMINAL` on **every** event and never cached, because the workflow CLI sets and the
 headless runner clears that variable inside a live process. A run without a chat sends its frames only
 to a proven room, never to every connection. So the path is: child screenshot loop → port → web
@@ -1620,7 +1620,7 @@ its own user is routed to it.
 | [vaf/core/browser_render.py](../../vaf/core/browser_render.py) | `render_page()` - the single-look probe behind `render_check` (navigate, observe, screenshot, park) |
 | [vaf/core/browser_jar.py](../../vaf/core/browser_jar.py) | The shared browser's cross-process record: whose state its profile holds, and who holds it now (see [Handover scrub depth](#handover-scrub-depth)) |
 | [vaf/tools/render_check.py](../../vaf/tools/render_check.py) | `render_check` tool face for the main agent and the coder (see [render_check](#render_check-the-single-look-probe)) |
-| [vaf/core/web_interface.py](../../vaf/core/web_interface.py) | `_deliver_live_view()` - the web listener's branch for the browser's frames, steps and state: WebSocket push in-process; **relayed to the main process (`vaf/core/parent_relay.py`) when running in a sub-agent subprocess** |
+| [vaf/harness/web_interface.py](../../vaf/harness/web_interface.py) | `_deliver_live_view()` - the web listener's branch for the browser's frames, steps and state: WebSocket push in-process; **relayed to the main process (`vaf/core/parent_relay.py`) when running in a sub-agent subprocess** |
 | [web/components/SubAgentWindow.tsx](../../web/components/SubAgentWindow.tsx) | Live viewport panel (URL bar + screenshot) - standalone runs |
 | [web/components/BrowserLiveTile.tsx](../../web/components/BrowserLiveTile.tsx) | Tiled live view left of the Workflow Runtime window (browser-in-workflow) |
 | [web/app/page.tsx](../../web/app/page.tsx) | `browser_frame_update` handler, `subAgentState.browserFrame/browserUrl`, tile mount, the chat's browser button (`toggleBrowserWindow`) |

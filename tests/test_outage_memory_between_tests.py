@@ -21,7 +21,7 @@ _STORE_KEY = "postgresql://outage-memory-pair.invalid/vaf"
 
 
 def test_a_leaves_the_local_api_marked_down():
-    from vaf.core import web_interface
+    from vaf.harness import web_interface
 
     key = web_interface.internal_api_base()
     web_interface.LOCAL_API_DOWN.failed(key)
@@ -31,7 +31,7 @@ def test_a_leaves_the_local_api_marked_down():
 
 def test_b_the_next_test_sees_the_local_api_up():
     """MUTATION: drop the LOCAL_API_DOWN forget from the fixture - red."""
-    from vaf.core import web_interface
+    from vaf.harness import web_interface
 
     key = _LEFT.pop("api", None) or web_interface.internal_api_base()
     assert not web_interface.LOCAL_API_DOWN.is_down(key)

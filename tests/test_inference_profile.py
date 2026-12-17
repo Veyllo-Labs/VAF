@@ -365,7 +365,7 @@ def test_a_refused_turn_is_stored_so_a_reload_keeps_it(tmp_path, monkeypatch):
         emit_agent_message=lambda role, content, session_id=None, **k: emitted.append(content),
         emit_message_complete=lambda content=None, session_id=None: emitted.append("done"))
     # The refusal reaches the browser through the web interface's listener of the event port.
-    monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: web)
+    monkeypatch.setattr("vaf.harness.web_interface.get_web_interface", lambda: web)
     mgr = SessionManager(storage_dir=str(tmp_path))
     task = types.SimpleNamespace(session_id="green123456", input_text="  hello  ",
                                  metadata={"username": "alice", "user_scope_id": "ab12cd34"})
@@ -416,7 +416,8 @@ def test_every_model_download_lane_passes_the_profile_guard():
     import inspect
 
     from vaf.cli.cmd import settings
-    from vaf.core import backend, web_server
+    from vaf.core import backend
+    from vaf.harness import web_server
     for source in (inspect.getsource(backend.ensure_model_available),
                    inspect.getsource(settings.download_model_flow)):
         assert "make_state_tqdm(inference_profile.download_guard())" in source
@@ -509,7 +510,7 @@ def test_a_settings_save_never_carries_the_profile(monkeypatch):
     import inspect
 
     from vaf.api import config_routes
-    from vaf.core import web_server
+    from vaf.harness import web_server
     from vaf.core.config import Config
     state = {"inference_profile": "api", "server_mode": False}
     monkeypatch.setattr(Config, "load", classmethod(lambda cls: dict(state)))
@@ -547,7 +548,7 @@ def test_a_messenger_turn_without_a_backend_gets_no_reply(tmp_path, monkeypatch)
     from vaf.core.session import SessionManager
     logged, emitted = [], []
     monkeypatch.setattr(hr, "append_domain_log_always", lambda domain, line: logged.append(line))
-    monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: types.SimpleNamespace(
+    monkeypatch.setattr("vaf.harness.web_interface.get_web_interface", lambda: types.SimpleNamespace(
         emit_agent_message=lambda *a, **k: emitted.append(a),
         emit_message_complete=lambda *a, **k: emitted.append(k)))
     mgr = SessionManager(storage_dir=str(tmp_path))

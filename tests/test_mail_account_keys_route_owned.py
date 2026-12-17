@@ -226,7 +226,7 @@ def test_a_non_admin_reads_only_their_own_switches():
 def test_both_lanes_strip_the_mail_lists_before_the_shared_step():
     """By source as well, so a lane that moves the call behind the merge is caught."""
     from vaf.api import config_routes
-    from vaf.core import web_server
+    from vaf.harness import web_server
 
     patch_src = inspect.getsource(config_routes.patch_config)
     assert "Config.without_route_owned_keys(" in patch_src

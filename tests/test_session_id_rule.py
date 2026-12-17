@@ -332,7 +332,7 @@ class _Connection:
 
 
 def test_bob_cannot_reach_the_owners_working_memory_through_a_variant_id(tmp_path, monkeypatch):
-    import vaf.core.web_server as ws
+    import vaf.harness.web_server as ws
 
     sm = SessionManager(storage_dir=str(tmp_path / "sessions"))
     owned = Session(id="red654321", name="owner's chat")
@@ -362,9 +362,9 @@ def test_bob_cannot_reach_the_owners_working_memory_through_a_variant_id(tmp_pat
 # ── one default-chat recipe, one colour list ───────────────────────────────────────────────
 
 def test_the_web_server_has_no_hand_copy_of_the_default_chat_id():
-    text = (_REPO / "vaf" / "core" / "web_server.py").read_bytes().decode("utf-8")
+    text = (_REPO / "vaf" / "harness" / "web_server.py").read_bytes().decode("utf-8")
     assert 'f"web-default-' not in text, (
-        "vaf/core/web_server.py builds the default chat id by hand again; "
+        "vaf/harness/web_server.py builds the default chat id by hand again; "
         "call vaf.core.session.default_session_id")
 
 

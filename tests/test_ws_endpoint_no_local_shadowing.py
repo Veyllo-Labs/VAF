@@ -18,7 +18,7 @@ have their own scope) for an import of a name the module binds at top level.
 import ast
 from pathlib import Path
 
-_SOURCE = Path(__file__).resolve().parent.parent / "vaf" / "core" / "web_server.py"
+_SOURCE = Path(__file__).resolve().parent.parent / "vaf" / "harness" / "web_server.py"
 
 
 def _bound(alias: ast.alias) -> str:

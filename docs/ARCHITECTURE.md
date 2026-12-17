@@ -90,9 +90,9 @@ messenger integrations, automations, and the memory dashboard. It is one
 harness - a reference build - and a third party could build a different one on
 the same framework.
 
-Lives in `vaf/cli/` (TUI), [vaf/core/web_server.py](../vaf/core/web_server.py) +
+Lives in `vaf/cli/` (TUI), [vaf/harness/web_server.py](../vaf/harness/web_server.py) +
 `web/` (web UI), [vaf/tray.py](../vaf/tray.py) +
-[desktop_window.py](../vaf/core/desktop_window.py) (desktop), `vaf/api/`
+[desktop_window.py](../vaf/harness/desktop_window.py) (desktop), `vaf/api/`
 (routes), and the integration modules.
 
 ---

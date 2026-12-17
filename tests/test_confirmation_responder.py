@@ -131,7 +131,7 @@ def _answer_when_open(store, session_id, decision="allow_once"):
 
 def test_the_web_module_keeps_no_gate():
     """MUTATION: re-add a `resolve_gate` wrapper on WebInterfaceManager - red."""
-    from vaf.core.web_interface import WebInterfaceManager, get_web_interface
+    from vaf.harness.web_interface import WebInterfaceManager, get_web_interface
     web = get_web_interface()
     for name in ("_pending_gates", "_gate_lock", "open_gate", "wait_gate", "resolve_gate",
                  "pending_gate", "cancel_gate"):
@@ -336,7 +336,7 @@ def browsers(monkeypatch):
     manager is a singleton; a class patch is shadowed by an instance attribute)."""
     import asyncio
 
-    from vaf.core.web_interface import get_web_interface
+    from vaf.harness.web_interface import get_web_interface
     web = get_web_interface()
     loop = asyncio.new_event_loop()
     runner = threading.Thread(target=loop.run_forever, daemon=True)
@@ -633,7 +633,7 @@ def test_the_web_listens_once(world, browsers, monkeypatch):
     """Two constructions of the web manager register one listener, and it delivers only to
     the question's own chat. MUTATION: drop the dedupe in add_confirmation_listener - red."""
     from vaf.core import confirmation_store
-    from vaf.core.web_interface import WebInterfaceManager, get_web_interface
+    from vaf.harness.web_interface import WebInterfaceManager, get_web_interface
     web = get_web_interface()
     live_loop = web._server_loop
     # A fresh registration as a new process would make it, done twice.
@@ -660,7 +660,7 @@ def test_a_question_reaches_only_its_own_chat_during_another_workers_room_turn(w
     another account while this chat asks. The session push reroutes by that agent's room and
     account, so the question went to that account. MUTATION: deliver through
     `_push_session_update` again - red."""
-    from vaf.core.web_interface import get_web_interface
+    from vaf.harness.web_interface import get_web_interface
     web = get_web_interface()
     monkeypatch.setattr(web, "agent_instance", SimpleNamespace(
         _room_turn={"room_id": "room-of-another-worker"},

@@ -99,7 +99,7 @@ def _arm(monkeypatch, reply='MEMORY: "Alice prefers to be called Ali." [preferen
     monkeypatch.setattr(rag, "_trim_telegram_history_after_compaction", lambda **kw: None)
     refreshed = []
     monkeypatch.setattr(rag, "refresh_user_profile_summary", lambda scope: refreshed.append(scope))
-    import vaf.core.web_interface as wi
+    import vaf.harness.web_interface as wi
     monkeypatch.setattr(wi, "get_web_interface", lambda: SimpleNamespace(_push_session_update=lambda *a, **k: None))
     return _Agent(reply), saved, refreshed
 

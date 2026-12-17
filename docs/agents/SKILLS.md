@@ -466,7 +466,7 @@ Components: `web/components/settings/SkillsEditor.tsx`,
 | `vaf/tools/use_skill.py` | On-demand delivery tool. |
 | `vaf/tools/{list,read,create,update,delete}_skill.py` | Per-user self-service skill-management tools (owner-isolated). |
 | `vaf/core/agent.py` | Unified router, `[SKILL SUGGESTION]` injection, `use_skill` pinning, scope injection, self-service skill-tool gating. |
-| `vaf/core/web_server.py` | WebSocket handlers and `_broadcast_skills_update`. |
+| `vaf/harness/web_server.py` | WebSocket handlers and `_broadcast_skills_update`. |
 | `web/components/settings/SkillsEditor.tsx` | Create/edit/upload editor. |
 
 ---

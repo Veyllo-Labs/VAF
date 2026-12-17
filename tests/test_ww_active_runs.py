@@ -18,7 +18,7 @@ import asyncio
 
 import pytest
 
-import vaf.core.web_server as ws
+import vaf.harness.web_server as ws
 import vaf.whare_wananga.jobs as jobs
 
 

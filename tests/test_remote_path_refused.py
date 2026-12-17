@@ -3,7 +3,7 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """The file lanes refuse a network share or a device path while it is still text
 (`vaf.is_remote_path`, `vaf/core/path_jail.py`): asked first by `_allowed_file_path` in
-`vaf/core/web_server.py`, by the file tools' screen `is_safe_path`, and by the two tools that touch
+`vaf/harness/web_server.py`, by the file tools' screen `is_safe_path`, and by the two tools that touch
 their path before that screen (`codesearch`, `download_file`). The coding agent's lanes too:
 `git_add_commit`'s files, the folder of the git and project notes tools, and the loop's own
 checks on a file tool's path.
@@ -132,7 +132,7 @@ def _admin_request():
 
 def test_the_file_lane_refuses_before_it_resolves(monkeypatch):
     """Even the most permissive caller (an admin) is refused, and the path is never resolved."""
-    import vaf.core.web_server as ws
+    import vaf.harness.web_server as ws
     from vaf.core.platform import Platform
 
     resolved = []
@@ -145,7 +145,7 @@ def test_the_file_lane_refuses_before_it_resolves(monkeypatch):
 
 
 def _allowed_file_path_source():
-    src = _source(ROOT / "vaf" / "core" / "web_server.py")
+    src = _source(ROOT / "vaf" / "harness" / "web_server.py")
     body = src[src.index("def _allowed_file_path("):]
     return body[:re.search(r"\n(?=\S)", body[1:]).start() + 1]
 
@@ -159,7 +159,7 @@ def test_the_check_comes_before_any_resolve():
 
 # Who may call Platform.normalize_path, a resolve that reaches out on Windows: the file lane,
 # behind its own refusal, and the trust store, which resolves the process's own working folder.
-_NORMALIZE_CALLERS = {"vaf/core/web_server.py": 1, "vaf/core/trust.py": 1}
+_NORMALIZE_CALLERS = {"vaf/harness/web_server.py": 1, "vaf/core/trust.py": 1}
 
 
 def test_normalize_path_has_no_new_caller():

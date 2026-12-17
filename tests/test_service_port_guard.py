@@ -267,7 +267,7 @@ def test_the_push_fallback_and_the_heartbeat_reach_nothing(monkeypatch):
     import requests
 
     import vaf.cli.cmd.run as run_mod
-    from vaf.core import web_interface
+    from vaf.harness import web_interface
     from vaf.core.outage import OutageMemory
 
     server, port = _listener()

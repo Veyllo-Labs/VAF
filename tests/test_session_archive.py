@@ -95,7 +95,7 @@ def test_the_delete_handler_archives_before_deleting():
     import pathlib
     import re
 
-    src = pathlib.Path("vaf/core/web_server.py").read_text(encoding="utf-8")
+    src = pathlib.Path("vaf/harness/web_server.py").read_text(encoding="utf-8")
     block = src[src.index('elif type == "delete_session"'):]
     block = block[:block.index('elif type == "hide_session"')]
     assert 'cmd.get("archive")' in block, "the handler ignores the dialog's checkbox"

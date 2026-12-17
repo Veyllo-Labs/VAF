@@ -11,7 +11,7 @@ result is spoken into the call as an update.
 Read this before changing: `vaf/core/voice_turn.py` (the turn PIPELINE as an
 engine object - see below), `vaf/core/voice_agent.py`, `vaf/core/voice_model.py`
 (dedicated voice GGUF + one-server swap), the `voice_call_*` /
-`speaker_enroll_*` handlers in `vaf/core/web_server.py` (the thin consumer:
+`speaker_enroll_*` handlers in `vaf/harness/web_server.py` (the thin consumer:
 wire, ownership gate, TTS timeouts, the delegation enqueue),
 `web/components/VoiceCallLayer.tsx`, `web/components/VoiceCallBar.tsx`,
 `web/lib/voiceCallStore.ts`, or `vaf/core/speaker_id.py` /

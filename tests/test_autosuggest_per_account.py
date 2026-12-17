@@ -68,6 +68,6 @@ def test_the_owner_keeps_the_file_the_terminal_lanes_use(home):
 
 
 def test_the_web_server_asks_the_connections_account():
-    src = (Path(__file__).resolve().parents[1] / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    src = (Path(__file__).resolve().parents[1] / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     assert "SmartAutoSuggest(" not in src, "a process-wide suggester is back in the web server"
     assert src.count("autosuggest_for(manager.get_connection_user(websocket))") == 2

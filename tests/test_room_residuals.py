@@ -184,7 +184,7 @@ def _record_threads(monkeypatch, owner, name: str) -> List[str]:
 def test_the_transcript_is_built_on_the_room_lane(tmp_path, monkeypatch):
     """The transcript and the read mark run on `vaf-room-lane` threads: not on the loop, and
     not on the default executor the uploads and the voice feed share."""
-    from vaf.core.web_server import _send_room_transcript
+    from vaf.harness.web_server import _send_room_transcript
     room = Room.create(kind="round", owner_scope=SCOPE_A, base=tmp_path, room_id="room-t")
     me = room.join(display="Alice", scope_id=SCOPE_A,
                    peer_id=derive_peer_id(participant_key("cli", SCOPE_A), "room-t"))
@@ -203,7 +203,7 @@ def test_a_viewer_no_longer_in_the_room_is_sent_nothing(tmp_path, monkeypatch):
     build waited for a thread is sent nothing, and an account that is only invited gets the
     door, never a line. MUTATION: drop the check in `_build` - red."""
     from vaf.core.session import _room_rows
-    from vaf.core.web_server import _send_room_transcript
+    from vaf.harness.web_server import _send_room_transcript
     monkeypatch.setattr(store_mod, "rooms_root",
                         lambda base=None: Path(base) if base else tmp_path)
     room = Room.create(kind="round", owner_scope=SCOPE_A, base=tmp_path, room_id="room-gone",
@@ -240,7 +240,7 @@ def ws_world(tmp_path, monkeypatch):
     of a room of its own (`room-a`, `room-b`)."""
     import jwt
     import vaf.auth.crypto as crypto
-    import vaf.core.web_server as web_server
+    import vaf.harness.web_server as web_server
     from starlette.testclient import TestClient
     from vaf.core.config import Config
 
@@ -309,7 +309,7 @@ def test_the_sixty_first_write_in_a_minute_is_refused(ws_world):
     answered with the sentence and writes nothing, a reaction counts in the same window, and
     another account in the same second is not touched. The first 57 are charged directly, so
     the limit tested is the real one at the cost of three lines."""
-    from vaf.core.web_server import ROOM_WRITES_PER_MINUTE, ROOM_WRITES_REFUSED
+    from vaf.harness.web_server import ROOM_WRITES_PER_MINUTE, ROOM_WRITES_REFUSED
     assert ROOM_WRITES_PER_MINUTE == 60
     window = ws_world.server._ROOM_WRITES
     asker = Room.open("room-a").identity_for(participant_key("cli", SCOPE_A))
@@ -429,7 +429,7 @@ def test_the_sidebar_and_the_workspace_resolver_run_on_the_room_lane(ws_world, m
     after every room write: the list on connect, `get_sessions` and the broadcast after a room
     command are built on `vaf-room-lane` threads, and so is the workspace routes' resolver.
     MUTATION: build one of them inline again - red."""
-    import vaf.core.web_server as web_server
+    import vaf.harness.web_server as web_server
     lists = _record_threads(monkeypatch, web_server.session_mgr, "list_ui")
     with ws_world.connect(SCOPE_A) as socket:
         _answer(socket, {"type": "get_sessions"}, kinds=("session_list",))

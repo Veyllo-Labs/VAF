@@ -5,7 +5,7 @@ listening with selective chime-in, and awareness of unknown speakers. Read this
 before touching the reflex/policy pieces (`vaf/core/voice_policy.py`, the
 `should_engage`/verdict path and the rolling context buffer in
 `vaf/core/voice_agent.py` + `vaf/core/voice_turn.py`, whose consumer is
-`vaf/core/web_server.py`). It complements, and does not
+`vaf/harness/web_server.py`). It complements, and does not
 replace, [VOICE_AGENT.md](VOICE_AGENT.md), which documents the live-call lane itself.
 
 Status: phased build. Phase 0 (foundation), Phase 1 (guest privacy), Phase 2

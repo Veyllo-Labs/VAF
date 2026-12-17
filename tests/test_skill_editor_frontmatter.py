@@ -25,7 +25,7 @@ def test_the_save_path_merges_the_frontmatter_it_found():
     one decision - merge or replace - and it is visible here without standing up
     half the server.
     """
-    server = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    server = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     branch = server.split("The editor may send raw SKILL.md", 1)[1][:2000]
     assert "_keep" in branch and "frontmatter" in branch, (
         "the save path no longer keeps the frontmatter it found - every key the "

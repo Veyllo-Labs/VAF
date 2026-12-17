@@ -1356,7 +1356,7 @@ def _exec_restart() -> None:
     """
     from vaf.cli.ui import UI as _UI
     try:
-        from vaf.core.frontend_manager import FrontendManager
+        from vaf.harness.frontend_manager import FrontendManager
         FrontendManager().stop_frontend(wait_for_exit=True)
     except Exception:
         pass

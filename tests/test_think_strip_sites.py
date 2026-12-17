@@ -286,7 +286,7 @@ CONVERTED = [
     ("vaf/core/headless_runner.py", "_clean_drain_text", "strip_think_blocks"),
     ("vaf/core/headless_runner.py", "_prepare_channel_outbound", "strip_think_blocks"),
     ("vaf/core/headless_runner.py", "_maybe_open_draft_in_editor", "strip_think_blocks"),
-    ("vaf/core/web_server.py", "_detect_language_simple", "strip_think_blocks"),
+    ("vaf/harness/web_server.py", "_detect_language_simple", "strip_think_blocks"),
     ("vaf/core/composer.py", "clean_output", "strip_think_blocks"),
     ("vaf/core/composer_lane.py", "reasoning_leaked", "split_think_blocks"),
     ("vaf/core/session.py", "is_failed_turn", "strip_think_blocks"),

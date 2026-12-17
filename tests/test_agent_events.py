@@ -74,7 +74,7 @@ def _agent_ns(**attrs):
 def test_the_module_is_stdlib_only():
     """MUTATION: import vaf.core.subagent_ipc (or the web module) at the module top - red."""
     code = ("import sys, vaf.core.agent_events\n"
-            "bad = [m for m in ('vaf.core.agent', 'vaf.core.web_interface', 'fastapi',\n"
+            "bad = [m for m in ('vaf.core.agent', 'vaf.harness.web_interface', 'fastapi',\n"
             "                   'vaf.core.subagent_ipc') if m in sys.modules]\n"
             "print(','.join(bad))\n")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
@@ -312,7 +312,7 @@ def test_a_broken_web_module_is_reported_and_a_missing_one_is_not(monkeypatch, c
     for error, logged in ((ModuleNotFoundError("No module named 'fastapi'"), False),
                           (ImportError("cannot import name 'x'"), True)):
         def fake_import(name, *a, _error=error, **k):
-            if name == "vaf.core.web_interface":
+            if name == "vaf.harness.web_interface":
                 raise _error
             return real_import(name, *a, **k)
 
@@ -332,14 +332,14 @@ def test_every_cli_lane_installs_the_web_listener_before_its_first_turn():
     code = (
         "import sys\n"
         "import vaf.cli.cmd.run as run\n"
-        "assert 'vaf.core.web_interface' not in sys.modules, 'imported before the factory'\n"
+        "assert 'vaf.harness.web_interface' not in sys.modules, 'imported before the factory'\n"
         "class _Stub:\n"
         "    def __init__(self, **kw): pass\n"
         "run.Agent = _Stub\n"
         "run._make_cli_agent()\n"
-        "installed = 'vaf.core.web_interface' in sys.modules\n"
+        "installed = 'vaf.harness.web_interface' in sys.modules\n"
         "from vaf.core import agent_events\n"
-        "import vaf.core.web_interface as wi\n"
+        "import vaf.harness.web_interface as wi\n"
         "print(installed and wi._deliver_agent_event in agent_events._listeners)\n")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                          env=dict(os.environ), timeout=120, cwd=str(ROOT))
@@ -546,7 +546,6 @@ def test_the_engine_sites_reach_no_web_module():
 
 
 _ENGINE_DIRS = ("vaf/core", "vaf/tools", "vaf/memory", "vaf/workflows")
-_WEB_MODULES = {"vaf/core/web_interface.py", "vaf/core/web_server.py"}
 
 
 # What the engine and the CLI once called on the web interface instead of publishing.
@@ -581,7 +580,7 @@ def _engine_files():
     files = [ROOT / "vaf" / "framework.py"]
     for d in _ENGINE_DIRS:
         files += sorted((ROOT / d).rglob("*.py"))
-    return [f for f in files if f.relative_to(ROOT).as_posix() not in _WEB_MODULES]
+    return files
 
 
 def test_the_ui_types_are_produced_only_through_the_port():
@@ -624,7 +623,7 @@ _RELAY_SENDS = frozenset({"post", "send", "relay"})
 # The only files that hand something to the server themselves: the web listener (its push
 # fallback, its file frames and the live views it relays), the port (a sub-agent child's
 # created-file record) and the IPC (the wake that a result is ready).
-_RELAY_CALLERS = frozenset({"vaf/core/web_interface.py", "vaf/core/agent_events.py",
+_RELAY_CALLERS = frozenset({"vaf/harness/web_interface.py", "vaf/core/agent_events.py",
                             "vaf/core/subagent_ipc.py"})
 
 
@@ -691,7 +690,7 @@ def test_publishing_imports_no_web_module():
         f"for t in {UI_TYPES!r}:\n"
         "    agent_events.publish(agent, t, {'x': 1})\n"
         "assert [e.type for e in heard] == list(" + repr(UI_TYPES) + "), heard\n"
-        "bad = [m for m in ('vaf.core.web_interface', 'fastapi', 'vaf.core.agent')\n"
+        "bad = [m for m in ('vaf.harness.web_interface', 'fastapi', 'vaf.core.agent')\n"
         "       if m in sys.modules]\n"
         "print(','.join(bad))\n")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,

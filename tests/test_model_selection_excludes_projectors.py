@@ -78,7 +78,7 @@ def test_the_classic_menu_and_the_web_listing_filter_too():
     settings = (repo / "vaf/cli/cmd/settings.py").read_text(encoding="utf-8")
     assert "is_selectable_model(f)" in settings, "the classic model menu lost the filter"
 
-    web = (repo / "vaf/core/web_server.py").read_text(encoding="utf-8")
+    web = (repo / "vaf/harness/web_server.py").read_text(encoding="utf-8")
     assert web.count("is_selectable_model(f.name)") >= 2, (
         "a web model listing went back to an unfiltered *.gguf glob")
 

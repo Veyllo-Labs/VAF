@@ -423,7 +423,7 @@ def test_a_chat_that_did_not_load_is_answered_as_failed(monkeypatch):
             seen.append(("complete", content, session_id))
 
     # The turn's close reaches the browser through the web interface's listener of the port.
-    monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: _Web())
+    monkeypatch.setattr("vaf.harness.web_interface.get_web_interface", lambda: _Web())
     # The error line is narration on the event port (`new_log`).
     monkeypatch.setattr(agent_events, "_listeners", agent_events._listeners + (_narration,))
     monkeypatch.setattr(hr, "_send_turn_error_reply",
@@ -462,7 +462,7 @@ def test_a_sub_agent_result_that_cannot_be_summarized_tells_only_its_own_chat(mo
     import inspect
 
     import vaf.core.headless_runner as hr
-    import vaf.core.web_interface as web_interface
+    import vaf.harness.web_interface as web_interface
     from vaf.core import agent_events
 
     sent = []

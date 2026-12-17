@@ -834,7 +834,7 @@ def _function(tree, name):
 def test_the_worker_always_starts_and_calls_the_reconnector():
     """The startup creates the worker whatever the config says, and the worker's body is one
     `Reconnector.step` per pass. MUTATION: put the `create_task` back under the `if`."""
-    tree = ast.parse((ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8"))
+    tree = ast.parse((ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8"))
     parents = {}
     for node in ast.walk(tree):
         for child in ast.iter_child_nodes(node):

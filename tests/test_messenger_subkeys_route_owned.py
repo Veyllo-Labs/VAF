@@ -221,7 +221,7 @@ def test_both_lanes_pass_the_config_they_loaded():
     """By source, before the shared step. MUTATION: either lane back to the one-argument
     call, or the call moved behind `split_connection_toggles`."""
     from vaf.api import config_routes
-    from vaf.core import web_server
+    from vaf.harness import web_server
 
     patch_src = inspect.getsource(config_routes.patch_config)
     patch_src = patch_src[:patch_src.index("Config.split_connection_toggles(")]

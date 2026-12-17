@@ -157,7 +157,7 @@ request.state.user = {
 
 ### Layer 3: WebSocket & Task Queue
 
-**Files:** `vaf/core/web_server.py`, `vaf/core/headless_runner.py`
+**Files:** `vaf/harness/web_server.py`, `vaf/core/headless_runner.py`
 
 WebSocket connections extract identity from the JWT or use local admin defaults:
 

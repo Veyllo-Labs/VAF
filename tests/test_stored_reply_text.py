@@ -45,12 +45,12 @@ def _session(*messages):
 def _projection(loaded):
     # Imported per call, like the suite's other projection tests: the web server module sets
     # up its app on import, which collection should not do.
-    from vaf.core.web_server import _history_projection
+    from vaf.harness.web_server import _history_projection
     return _history_projection(loaded, SID)
 
 
 def _stored_reply_text(text, timestamp=None):
-    from vaf.core.web_server import _stored_reply_text as stored_reply_text
+    from vaf.harness.web_server import _stored_reply_text as stored_reply_text
     return stored_reply_text(text, timestamp)
 
 

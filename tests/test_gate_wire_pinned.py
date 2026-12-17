@@ -84,7 +84,7 @@ def wire(monkeypatch, tmp_path):
     """The real web manager with a live dispatch loop, recording every session frame."""
     from vaf.core import tool_dispatch
     from vaf.core.platform import Platform
-    from vaf.core.web_interface import get_web_interface
+    from vaf.harness.web_interface import get_web_interface
 
     monkeypatch.setattr(Platform, "config_dir", staticmethod(lambda: tmp_path))
     monkeypatch.setattr(tool_dispatch, "_confirmation_bypass_resolver", None)

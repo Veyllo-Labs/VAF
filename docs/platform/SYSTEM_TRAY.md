@@ -7,7 +7,7 @@ VAF includes a persistent background service managed by a system tray applicatio
 - **Native Desktop Window**: VAF opens in its own dedicated window (no browser tab needed), powered by a `pywebview` WebView.
     - Windows: Edge/WebView2 (Chromium-based)
     - macOS: WKWebView (Safari engine)
-    - Linux: **PySide6 / Qt WebEngine (Chromium)** - VAF forces `QT_QPA_PLATFORM=xcb` and the Qt backend (not WebKitGTK) and tunes Chromium via `QTWEBENGINE_CHROMIUM_FLAGS` in `vaf/core/desktop_window.py`. See the rendering/memory note below.
+    - Linux: **PySide6 / Qt WebEngine (Chromium)** - VAF forces `QT_QPA_PLATFORM=xcb` and the Qt backend (not WebKitGTK) and tunes Chromium via `QTWEBENGINE_CHROMIUM_FLAGS` in `vaf/harness/desktop_window.py`. See the rendering/memory note below.
 - **Persistent Tray Icon**: A system tray icon on all platforms indicates the server state.
     - **Green / Active**: Server is running, model is loaded into RAM.
     - **Yellow / Idle**: Server is standing by, model is unloaded (saves RAM).
@@ -99,7 +99,7 @@ This is implemented via the Config observer pattern: `Config.save()` detects cha
 The system uses a shared `TrayContext` to manage state between the Uvicorn web server and the UI loop.
 
 - **All platforms**: Uses `pystray` for the system tray icon (runs in a background thread via `icon.run_detached()`).
-- **Desktop window**: `pywebview` (`vaf/core/desktop_window.py`) creates a native WebView window that owns the main thread (`webview.start()` blocks). Closing the window hides it; Quit destroys it and exits. Login sessions and localStorage are **persisted** across restarts (`private_mode=False`, storage in `.vaf_webview/`).
+- **Desktop window**: `pywebview` (`vaf/harness/desktop_window.py`) creates a native WebView window that owns the main thread (`webview.start()` blocks). Closing the window hides it; Quit destroys it and exits. Login sessions and localStorage are **persisted** across restarts (`private_mode=False`, storage in `.vaf_webview/`).
 - **Native download/print dialogs** (Qt backend): `_install_download_print_handlers()` wires the embedded QtWebEngine view so WebUI actions get native dialogs - `downloadRequested` opens a save dialog (file downloads and blob exports like Save-as-PDF), `printRequested`/`printRequestedByFrame` open a save-as-PDF dialog and render via `printToPdf()`. The frame variant matters: `window.print()` inside an iframe (Document Editor, research report print) prints the frame's content, not the app shell. pywebview's own download handler is not used - it calls the Qt5-only `download.setPath()`, which does not exist on PySide6/Qt6.
 - **Thread model**:
   - Main thread → `webview.start()` (pywebview GUI loop)
@@ -108,7 +108,7 @@ The system uses a shared `TrayContext` to manage state between the Uvicorn web s
 
 ### Linux system dependencies
 
-The desktop window on Linux uses **Qt WebEngine (Chromium-based)** via **PySide6** (LGPLv3, installed automatically via `requirements.txt` on Linux; PySide6 bundles Qt WebEngine). `vaf/core/desktop_window.py` sets `QT_API=pyside6`. This gives smooth, Chrome-like rendering with GPU acceleration.
+The desktop window on Linux uses **Qt WebEngine (Chromium-based)** via **PySide6** (LGPLv3, installed automatically via `requirements.txt` on Linux; PySide6 bundles Qt WebEngine). `vaf/harness/desktop_window.py` sets `QT_API=pyside6`. This gives smooth, Chrome-like rendering with GPU acceleration.
 
 System packages required:
 
@@ -137,7 +137,7 @@ VAF sets the following environment variables automatically on startup:
   that abort class. GPU acceleration and vsync are unaffected. Exporting the
   variable yourself (any non-empty value) opts out.
 
-The first two are set together by `force_x11()` in `vaf/core/display_platform.py` and
+The first two are set together by `force_x11()` in `vaf/harness/display_platform.py` and
 **override** a Wayland session's own `QT_QPA_PLATFORM` (KDE/GNOME export it, so the earlier
 `setdefault` never applied). They are skipped when XWayland is missing (no `DISPLAY`) or
 when `VAF_ALLOW_WAYLAND=1` is set; the choice is logged as `display platform: ...`.
@@ -145,7 +145,7 @@ The NVIDIA workaround is applied by `nvidia_gl_workarounds()` from the same chok
 so its decision appears in the same log line. See [LINUX.md](LINUX.md).
 
 **GPU acceleration** is on (Chromium-based Qt WebEngine). The exact
-`QTWEBENGINE_CHROMIUM_FLAGS` live in `vaf/core/desktop_window.py` and are tuned to
+`QTWEBENGINE_CHROMIUM_FLAGS` live in `vaf/harness/desktop_window.py` and are tuned to
 avoid the in-process-GPU memory leak: vsync deliberately stays **on**
 (`--disable-frame-rate-limit` / `--disable-gpu-vsync` are **not** set) and
 `--enable-accelerated-2d-canvas` is avoided. See the Anti-Leak Notes below for the
@@ -270,7 +270,7 @@ not `build_app.sh`.
   "VAF" in the path.
 - Prefer `vaf.core.platform.Platform` helpers for OS checks and paths (instead of direct `platform.system()` checks in new code).
 - Tray callbacks accept `(icon, item)` (pystray convention) on all platforms.
-- Desktop window API: `vaf.core.desktop_window` - `init()`, `start()`, `show()`, `hide()`, `navigate()`, `destroy()`.
+- Desktop window API: `vaf.harness.desktop_window` - `init()`, `start()`, `show()`, `hide()`, `navigate()`, `destroy()`.
 
 ## Rendering & Memory (Linux / Qt WebEngine) - Anti-Leak Notes
 

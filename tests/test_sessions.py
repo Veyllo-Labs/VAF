@@ -149,7 +149,7 @@ def test_the_terminal_reset_ends_sessions(h):
 
 def test_resets_close_the_accounts_sockets(h, monkeypatch):
     """A socket keeps the identity it was opened with. MUTATION: no close call - red."""
-    from vaf.core.web_interface import WebInterfaceManager
+    from vaf.harness.web_interface import WebInterfaceManager
     closed = []
     monkeypatch.setattr(WebInterfaceManager, "close_account_connections",
                         lambda self, scope: closed.append(scope))
@@ -310,7 +310,7 @@ def test_the_wizard_enrolls_with_the_temp_token_and_the_cookie(h, monkeypatch):
 def test_the_sign_out_route_ends_every_session_and_closes_the_sockets(h, monkeypatch):
     """What `vaf users reset-password` asks the running service: only it holds the sockets.
     MUTATION: drop the close, or the ending, in the route - red."""
-    from vaf.core.web_interface import WebInterfaceManager
+    from vaf.harness.web_interface import WebInterfaceManager
     closed = []
     monkeypatch.setattr(WebInterfaceManager, "close_account_connections",
                         lambda self, scope: closed.append(scope))
@@ -330,7 +330,7 @@ def test_logout_closes_the_sockets_of_its_tokens(h, monkeypatch):
     """A socket is checked only at its handshake: a logout that ends the session must close
     the sockets opened with it. MUTATION: no close in the logout - red."""
     from vaf.auth.crypto import token_hash_for_db
-    from vaf.core.web_interface import WebInterfaceManager
+    from vaf.harness.web_interface import WebInterfaceManager
     closed = []
     monkeypatch.setattr(WebInterfaceManager, "close_session_connections",
                         lambda self, token_hash: closed.append(token_hash))
@@ -344,7 +344,7 @@ def test_logout_closes_the_sockets_of_its_tokens(h, monkeypatch):
 def test_the_manager_closes_only_the_sockets_of_one_token():
     import asyncio
 
-    from vaf.core.web_interface import WebInterfaceManager
+    from vaf.harness.web_interface import WebInterfaceManager
     mgr = WebInterfaceManager()
 
     class _WS:
@@ -370,7 +370,7 @@ def test_the_socket_handshake_remembers_its_token():
     """The two token lanes of /ws record which token opened the socket; the local-admin
     fallback has none. MUTATION: drop the record - red."""
     from pathlib import Path
-    src = (Path(__file__).resolve().parents[1] / "vaf" / "core" / "web_server.py").read_text(
+    src = (Path(__file__).resolve().parents[1] / "vaf" / "harness" / "web_server.py").read_text(
         encoding="utf-8")
     handshake = src[src.index("async def websocket_endpoint"):]
     handshake = handshake[:handshake.index("elif type == ")]
@@ -535,7 +535,7 @@ def test_admin_signs_out_an_account(h, monkeypatch):
     the account ends, its sockets close; admin only; an unknown account is 404.
     MUTATION: no close_account_sockets call; no require_admin - red."""
     import uuid
-    from vaf.core.web_interface import WebInterfaceManager
+    from vaf.harness.web_interface import WebInterfaceManager
     closed = []
     monkeypatch.setattr(WebInterfaceManager, "close_account_connections",
                         lambda self, scope: closed.append(scope))

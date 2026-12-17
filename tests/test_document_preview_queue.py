@@ -89,7 +89,7 @@ def _config(monkeypatch, url=URL):
 @contextlib.contextmanager
 def _held(key=OTHER):
     """Another person's conversion holds the preview's one slot until the block ends."""
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
 
     holding, let_go = threading.Event(), threading.Event()
 
@@ -121,7 +121,7 @@ def _docx_bytes():
 def upload(tmp_path, monkeypatch):
     """process_files_to_sidebar_list with the attachment folder in tmp_path, a cheap
     librarian, and the host LibreOffice replaced by a spy."""
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
 
     attach_dir = tmp_path / "attachments"
     attach_dir.mkdir()
@@ -156,7 +156,7 @@ DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.docu
 def test_one_preview_at_a_time(monkeypatch, tmp_path):
     """Three conversions at once reach the converter one after another.
     MUTATION: remove the slot around the POST - red (peak 3)."""
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
 
     _config(monkeypatch)
     fake = _Converter(monkeypatch, delay=0.15)
@@ -179,7 +179,7 @@ def test_one_preview_at_a_time(monkeypatch, tmp_path):
 def test_no_url_takes_no_slot(monkeypatch, tmp_path):
     """Without a converter configured nothing waits: the answer is None at once, even
     while somebody holds the slot. MUTATION: take the slot before the URL check - red."""
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
 
     _config(monkeypatch, url="")
     monkeypatch.setattr(ws, "GOTENBERG_WAIT_S", 0.3)
@@ -199,7 +199,7 @@ def test_busy_keeps_the_upload_and_skips_the_host_converter(upload, monkeypatch)
     bytes and the simple HTML layout; the host LibreOffice is not started next to the
     busy one. MUTATIONS: fall through to the host converter on busy (red); drop the
     entry on busy (red)."""
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
 
     monkeypatch.setattr(ws, "GOTENBERG_WAIT_S", 0.3)
     _Converter(monkeypatch)
@@ -223,7 +223,7 @@ def test_busy_odt_shows_its_text(upload, monkeypatch):
     """An ODT has no HTML converter of its own: on busy it carries no htmlContent, so
     the viewer shows its extracted text, and never the "not reachable" literal, which
     would not be true. MUTATION: keep the German literal on busy - red."""
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
 
     monkeypatch.setattr(ws, "GOTENBERG_WAIT_S", 0.3)
     _Converter(monkeypatch)
@@ -242,7 +242,7 @@ def test_no_place_is_shown_after_busy(tmp_path, monkeypatch):
     held slot, each refused at 0.3 s, inside the 0.5 s grace; the loop runs on past
     every timer. MUTATIONS: no still_waiting (red); still_waiting reading one flag shared
     by the files of the loop (red)."""
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
 
     attach_dir = tmp_path / "attachments"
     attach_dir.mkdir()
@@ -308,7 +308,7 @@ def _bob(monkeypatch, tmp_path):
     import vaf.auth.crypto as crypto
     import vaf.auth.permissions as permissions
     import vaf.core.session as session_mod
-    import vaf.core.web_server as real_server
+    import vaf.harness.web_server as real_server
 
     sessions_dir = tmp_path / "ws-sessions"
     sessions_dir.mkdir()
@@ -390,7 +390,7 @@ def test_the_upload_hears_its_place(monkeypatch, tmp_path):
 def test_a_quick_preview_shows_no_place(monkeypatch, tmp_path):
     """A conversion granted within the grace never flashes a place.
     MUTATION: grace_s=0 at the conversion - red."""
-    from vaf.core import web_server as ws_mod
+    from vaf.harness import web_server as ws_mod
 
     _Converter(monkeypatch, delay=0.05)
     queued = []
@@ -413,7 +413,7 @@ def test_busy_is_announced_before_the_documents(monkeypatch, tmp_path):
     """A refused preview says so before the documents arrive, so the viewer can tell
     why it shows the simpler layout. MUTATIONS: no document_preview_busy (red); send it
     after sidebar_documents_set (red)."""
-    from vaf.core import web_server as ws_mod
+    from vaf.harness import web_server as ws_mod
 
     monkeypatch.setattr(ws_mod, "GOTENBERG_WAIT_S", 0.3)
     _Converter(monkeypatch)
@@ -460,7 +460,7 @@ def test_the_report_viewer_sends_to_its_session_only(monkeypatch, tmp_path):
     connection, never the room reroute. MUTATIONS: omit user_key (red); send through
     _push_session_update (red)."""
     import vaf.core.session as session_mod
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
 
     sessions_dir = tmp_path / "sessions"
     sessions_dir.mkdir()
@@ -511,7 +511,7 @@ def test_the_report_index_takes_the_owner_recorded_after_the_wait(monkeypatch, t
     still indexes under its owner, never in the scope-less bucket.
     MUTATION: index under the first read's scope - red."""
     import vaf.core.session as session_mod
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
 
     class _Sessions:
         def __init__(self):
@@ -614,7 +614,7 @@ def test_every_upload_lane_reads_as_its_person(upload, monkeypatch, tmp_path):
     never in the local admin's bucket. MUTATION: drop queue_key from any of the three - red
     (tests/test_workbook_text.py guards the source too)."""
     from vaf.api import telegram_bridge
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
     keys = []
 
     def read(self, path, enable_chunking=True, first_page=None, last_page=None,
@@ -640,7 +640,7 @@ def test_the_upload_helpers_take_the_scope_as_a_required_keyword():
     import inspect
 
     from vaf.api import telegram_bridge
-    from vaf.core import web_server as ws
+    from vaf.harness import web_server as ws
     for helper in (ws.process_uploaded_files, ws.process_files_to_sidebar_list,
                    telegram_bridge._extract_document_text):
         param = inspect.signature(helper).parameters["user_scope_id"]

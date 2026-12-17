@@ -31,7 +31,7 @@ Like a facial expression, but abstract.
 > `border-radius` via `agentAvatarMorph`, plus the shape change inside `agentAvatarTalk`) is
 > intentionally limited to transient active states (`waiting`, `talking`, and the `confused` /
 > `working` modes); `thinking` is transform-only. See `web/app/globals.css` and
-> `vaf/core/desktop_window.py` for the full rationale.
+> `vaf/harness/desktop_window.py` for the full rationale.
 
 ### 1b. `idle + dim` - Resting (older messages)
 - **Appearance:** Gray circle (`#b0b0b0`), completely still - no animation

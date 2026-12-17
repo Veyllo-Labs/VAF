@@ -18,7 +18,7 @@ import time
 
 import pytest
 
-from vaf.core.live_view import LiveViewLedger
+from vaf.harness.live_view import LiveViewLedger
 from vaf.core.task_queue import TaskQueue
 from server_app import shared_app
 
@@ -37,7 +37,7 @@ class _Sock:
 
 
 def _fresh_manager():
-    from vaf.core.web_interface import WebInterfaceManager
+    from vaf.harness.web_interface import WebInterfaceManager
     m = object.__new__(WebInterfaceManager)
     m.initialized = False
     m.__init__()
@@ -105,7 +105,7 @@ def test_the_room_lane_records_for_the_chat(monkeypatch):
 
 def test_the_stream_endpoint_room_branches_record(monkeypatch):
     """MUTATION: drop the record in a room branch of /api/subagent/stream - red."""
-    import vaf.core.web_server as server
+    import vaf.harness.web_server as server
     m = _fresh_manager()
 
     async def _to_user(scope, data):
@@ -138,7 +138,7 @@ def test_record_failure_never_costs_the_delivery(monkeypatch):
 # ── the preview place ──────────────────────────────────────────────────────────────────────
 
 def test_preview_place_on_the_upload_socket_is_recorded_and_cleared(monkeypatch):
-    import vaf.core.web_server as server
+    import vaf.harness.web_server as server
     m = _fresh_manager()
     monkeypatch.setattr(server, "manager", m)
     got = []
@@ -171,7 +171,7 @@ def world(monkeypatch, tmp_path):
     import vaf.auth.permissions as permissions
     import vaf.core.session as session_mod
     import vaf.core.task_queue as tq_mod
-    import vaf.core.web_server as server
+    import vaf.harness.web_server as server
 
     sessions_dir = tmp_path / "ws-sessions"
     sessions_dir.mkdir()
@@ -363,7 +363,7 @@ def test_a_running_turns_prompt_is_kept_as_typed(world, _fresh_queue):
 def test_deleting_or_hiding_a_chat_forgets_its_record():
     """Source pin: the record goes with the chat."""
     from pathlib import Path
-    src = (Path(__file__).resolve().parents[1] / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    src = (Path(__file__).resolve().parents[1] / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     delete = src[src.index('elif type == "delete_session":'):src.index('elif type == "hide_session":')]
     hide = src[src.index('elif type == "hide_session":'):src.index('elif type == "new_session":')]
     assert "manager.live_view.forget(sid)" in delete
@@ -415,7 +415,7 @@ def test_an_ended_turn_not_yet_stored_is_shown_ended(world, _fresh_queue):
 def test_a_stored_prompt_is_recognised_by_its_turn_not_its_text():
     """Two identical questions queued in a row are two turns: the stored first one must not
     hide the second. MUTATION: match by text again - red."""
-    import vaf.core.web_server as server
+    import vaf.harness.web_server as server
     from vaf.core.session import TURN_ID_KEY, Message, Session
     s = Session(id="x", name="x")
     s.messages = [Message(role="user", content="again?", metadata={TURN_ID_KEY: "t1"}),
@@ -433,7 +433,7 @@ def test_each_reader_refuses_a_record_kept_for_another_account(monkeypatch, read
     claimed). Each of the two readers is asked on its own, because the first one drops the
     record: tested together, the second would never see it.
     MUTATION: drop owner= from _live_history_update - red; from _send_live_view - red."""
-    import vaf.core.web_server as server
+    import vaf.harness.web_server as server
     from vaf.core.session import Session
     sid = "web-chat-0099"
     led = LiveViewLedger(owner_of=lambda s: BOB)
@@ -458,7 +458,7 @@ def test_each_reader_refuses_a_record_kept_for_another_account(monkeypatch, read
 
 def test_tool_update_names_its_turn(monkeypatch):
     """MUTATION: drop turnId from emit_tool_update - red."""
-    import vaf.core.web_interface as wi_mod
+    import vaf.harness.web_interface as wi_mod
     m = _fresh_manager()
     sent = []
     monkeypatch.setattr(m, "_push_session_update", lambda sid, data: sent.append(data))
@@ -565,7 +565,7 @@ def test_a_refused_turn_stores_its_turn_id(tmp_path, monkeypatch):
     import types
     from vaf.core import headless_runner as hr
     from vaf.core.session import TURN_ID_KEY, SessionManager
-    monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: types.SimpleNamespace(
+    monkeypatch.setattr("vaf.harness.web_interface.get_web_interface", lambda: types.SimpleNamespace(
         emit_agent_message=lambda *a, **k: None, emit_message_complete=lambda *a, **k: None))
     mgr = SessionManager(storage_dir=str(tmp_path))
     task = types.SimpleNamespace(session_id="green123456", input_text="hello", turn_id="t5",

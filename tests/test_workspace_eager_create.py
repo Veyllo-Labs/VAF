@@ -14,7 +14,7 @@ import shutil
 import pytest
 
 import vaf.api.config_routes as config_routes
-import vaf.core.web_server as ws
+import vaf.harness.web_server as ws
 from vaf.core.platform import Platform
 from vaf.core.session import SessionManager
 

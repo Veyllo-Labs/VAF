@@ -31,7 +31,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import vaf.core.web_interface as web_interface
+import vaf.harness.web_interface as web_interface
 from vaf.core import agent_events
 
 _DRAWS = int(os.environ.get("VAF_FUZZ_DRAWS", "400"))

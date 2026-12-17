@@ -9,14 +9,12 @@ product built on it. A stranger building their own product reads ``vaf.__all__``
 ``vaf.core.<module>`` instead is a place where the product and the stranger stand on
 different ground, and where a renamed export or a moved module breaks only one of them.
 
-WHAT IS COUNTED. Over the product's files (``vaf/core/web_server.py``,
-``vaf/core/web_interface.py``, ``vaf/core/desktop_window.py``,
-``vaf/core/frontend_manager.py``, ``vaf/tray.py``, ``vaf/main.py``, ``vaf/api/**``,
-``vaf/cli/**``, ``examples/**`` and the ``from vaf...`` statements in the python blocks of
-``docs/EMBEDDING.md``), two shapes:
+WHAT IS COUNTED. Over the product's files (``vaf/harness/**``, ``vaf/tray.py``,
+``vaf/main.py``, ``vaf/api/**``, ``vaf/cli/**``, ``examples/**`` and the ``from vaf...``
+statements in the python blocks of ``docs/EMBEDDING.md``), two shapes:
 
 (a) ``from M import N`` where M is internal (``vaf.<anything>``, but not ``vaf`` itself,
-    ``vaf.api*``, ``vaf.cli*`` or the web modules; relative forms resolved), and the object
+    ``vaf.api*``, ``vaf.cli*`` or ``vaf.harness*``; relative forms resolved), and the object
     ``M.N`` IS an object the facade exports;
 (b) ``<alias>.<attr>`` where the alias is bound by an import to an internal module and the
     attribute IS a facade object (``from vaf.core import revocation`` then
@@ -43,9 +41,8 @@ the product starts using it at once, in one step.
 
 NAMED BOUNDARIES, each measured when the count went to 0:
 
-- The engine (``vaf/core/**`` other than the product modules above, ``vaf/tools``,
-  ``vaf/memory``, ``vaf/workflows``, ``vaf/cloud``, ``vaf/auth``, ``vaf/whare_wananga``,
-  ``vaf/framework.py``): 445 imports in 172 files, deliberately internal. The facade is built
+- The engine (``vaf/core/**``, ``vaf/tools``, ``vaf/memory``, ``vaf/workflows``,
+  ``vaf/cloud``, ``vaf/auth``, ``vaf/whare_wananga``, ``vaf/framework.py``): 445 imports in 172 files, deliberately internal. The facade is built
   ON the engine, and an engine module that imports from ``vaf`` closes a cycle through the
   facade's own lazy loader. Probe: ``vaf/core/a2a/room.py`` taking ``StoreError`` from
   ``vaf`` made both ``vaf.Room`` and ``import vaf.core.a2a.room`` fail with "cannot import
@@ -78,13 +75,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
-_PRODUCT_FILES = ("vaf/core/web_server.py", "vaf/core/web_interface.py",
-                  "vaf/core/desktop_window.py", "vaf/core/frontend_manager.py",
-                  "vaf/tray.py", "vaf/main.py")
-_PRODUCT_GLOBS = ("vaf/api/**/*.py", "vaf/cli/**/*.py", "examples/**/*.py")
+_PRODUCT_FILES = ("vaf/tray.py", "vaf/main.py")
+_PRODUCT_GLOBS = ("vaf/harness/**/*.py", "vaf/api/**/*.py", "vaf/cli/**/*.py",
+                  "examples/**/*.py")
 _DOC = "docs/EMBEDDING.md"
-_WEB_MODULES = ("vaf.core.web_server", "vaf.core.web_interface",
-                "vaf.core.desktop_window", "vaf.core.frontend_manager")
 
 Hit = namedtuple("Hit", "rel line facade_name local shape")
 
@@ -166,9 +160,8 @@ def is_internal(module: str) -> bool:
     """A ``vaf`` module a public name must not be imported through."""
     if not module.startswith("vaf."):
         return False
-    if _under(module, "vaf.api") or _under(module, "vaf.cli"):
-        return False
-    return module not in _WEB_MODULES
+    return not any(_under(module, product)
+                   for product in ("vaf.api", "vaf.cli", "vaf.harness"))
 
 
 def _dotted(node):
@@ -304,7 +297,7 @@ def _mini_tree(root: Path):
         "vaf/core/__init__.py": "",
         "vaf/core/pub.py": "def public(): pass\ndef renamed_inner(): pass\nprivate = 1\n",
         "vaf/core/twin.py": "def public(): pass\n",
-        "vaf/core/web_server.py": (
+        "vaf/harness/web_server.py": (
             "from vaf.core.pub import public\n"
             "from vaf.core.pub import renamed_inner as inner\n"
             "from vaf.core.pub import private, public as p2\n"
@@ -370,13 +363,13 @@ def test_the_scan_sees_each_shape(tmp_path):
     got = {tuple(hit) for hit in scan(tmp_path, resolver)}
     assert got == {
         # absolute
-        ("vaf/core/web_server.py", 1, "public", "public", "from"),
+        ("vaf/harness/web_server.py", 1, "public", "public", "from"),
         # a renamed export, under its internal name
-        ("vaf/core/web_server.py", 2, "renamed_export", "inner", "from"),
+        ("vaf/harness/web_server.py", 2, "renamed_export", "inner", "from"),
         # a mixed statement: only the public name counts, under its alias
-        ("vaf/core/web_server.py", 3, "public", "p2", "from"),
+        ("vaf/harness/web_server.py", 3, "public", "p2", "from"),
         # the module-attribute shape inside a function (the module itself is not counted)
-        ("vaf/core/web_server.py", 8, "public", "public", "attribute"),
+        ("vaf/harness/web_server.py", 8, "public", "public", "attribute"),
         # relative, inside a function and a try
         ("vaf/cli/tool.py", 3, "public", "public", "from"),
         # an attribute chain through `import vaf.core.pub`

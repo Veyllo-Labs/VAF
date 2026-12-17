@@ -3348,7 +3348,7 @@ sub-agent come from that runner, which delivers sub-agent results to their chats
 facade has no call to deliver a result yourself. VAF's narration is on this stream
 (`new_log`); the facade has no call to publish a line of your own, and a tool you write
 says what it does with `BaseTool.log`. Only the terminal's session list still travels on
-VAF's own web interface (`vaf.core.web_interface`), which is not part of the facade.
+VAF's own web interface (`vaf.harness.web_interface`), which is not part of the facade.
 Named boundary: VAF's terminal printer is a listener too, registered when `vaf.cli.tui` is
 imported, and building an agent still imports it through VAF's sub-agent panels, so your
 process prints VAF's narration on its stdout until those panels become listeners of their
@@ -4080,7 +4080,7 @@ every file on the session with that id (`runtime_state["created_files"]`: in the
 process, and for a file a VAF sub-agent announced in the server, which writes the record its
 process relays to `/api/workflow/update`), so a transcript read back after a reload can still
 put each file on its answer. VAF's web interface also keeps a bounded per-chat record of
-the live events it delivers (`vaf/core/live_view.py`) and sends it to a browser that opens
+the live events it delivers (`vaf/harness/live_view.py`) and sends it to a browser that opens
 the chat again; every `<name>_state` view is kept there as its last value without any
 registration. A view of your own agent is published through the internal
 `vaf.core.progress.StatePublisher` (a wire type of your own, the state you build) and your

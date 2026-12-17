@@ -260,7 +260,7 @@ def test_nudge_after_escalation_goes_to_web_not_messenger(monkeypatch, tmp_path)
                         lambda scope, uname, text, **kw: (messenger_calls.append(text), (True, "telegram"))[1])
     # Web nudge fallback path: stub the web interface lookup to a no-op-ish failure so _send_nudge returns
     # without a messenger send; we only assert the messenger was NOT used.
-    monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: None)
+    monkeypatch.setattr("vaf.harness.web_interface.get_web_interface", lambda: None)
 
     scope = "user-postesc"
     tm.set_waiting_for_reply(

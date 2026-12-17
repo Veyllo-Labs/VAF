@@ -268,7 +268,7 @@ def test_path_traversal_never_leaves_the_workspace(client, seated, tmp_path):
 
 def test_an_upload_over_the_cap_is_refused_with_the_limit_named(client, seated, monkeypatch):
     """MUTATION: drop the cap - a guest could fill the host's disk."""
-    import vaf.core.web_server as ws
+    import vaf.harness.web_server as ws
 
     monkeypatch.setattr(ws, "_A2A_WORKSPACE_UPLOAD_CAP", 8)
     answer = client.post("/api/a2a/rooms/room-seatfs/file",
@@ -355,7 +355,7 @@ def test_a_push_the_host_cannot_store_answers_without_the_host_folder(
 def test_the_wire_has_no_delete(client):
     """Source pin on the named boundary: destruction of the shared folder stays
     with the members on the machine that owns it."""
-    source = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    source = (ROOT / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     lane = source.split("the room workspace over the wire")[1][:9000]
     assert "@router.delete" not in lane
     assert "DELETING over the" in lane and "stays with" in lane

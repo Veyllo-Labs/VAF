@@ -26,7 +26,7 @@ import ast
 import re
 from pathlib import Path
 
-from vaf.core.web_server import SubAgentStreamUpdate, WorkflowUpdate
+from vaf.harness.web_server import SubAgentStreamUpdate, WorkflowUpdate
 
 _REPO = Path(__file__).resolve().parents[1]
 
@@ -105,7 +105,7 @@ def test_workflow_done_keeps_its_verdict_in_both_directions():
 def test_the_endpoints_still_serialise_through_their_models():
     """If an endpoint ever stops going through its model, this guard is measuring nothing.
     Pin the shape it relies on."""
-    src = _source("vaf/core/web_server.py")
+    src = _source("vaf/harness/web_server.py")
     for route, model in (("/api/workflow/update", "WorkflowUpdate"),
                          ("/api/subagent/stream", "SubAgentStreamUpdate")):
         handler = src[src.index(f'@router.post("{route}")'):]

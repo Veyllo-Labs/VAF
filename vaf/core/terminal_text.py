@@ -110,7 +110,7 @@ chat's and the sub-agent drain's stored copies and the drain's fallback message
 `before_open_link`), the main-messenger lane (`send_to_main_messenger`), an
 automation's result (`vaf.core.automation._push_result_to_web_ui`) and a question the agent
 asks in the web chat (`vaf.core.thinking_mode.emit_message_to_web_ui`), and a chat reloaded
-in the browser (`_stored_reply_text` in `vaf/core/web_server.py`, for a chat stored before
+in the browser (`_stored_reply_text` in `vaf/harness/web_server.py`, for a chat stored before
 those copies converted the link). The label is plain
 text there, never a web link: the link's shape does not prove VAF wrote it,
 the main one names a folder, and the files the coder writes reach the browser as download

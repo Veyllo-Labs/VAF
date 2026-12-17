@@ -46,7 +46,7 @@ def test_the_in_process_notify_records_the_chip(store, monkeypatch, tmp_path):
     """An announced file in the server process. MUTATION: drop toolId from the stored entry -
     red."""
     from vaf.core import agent_events
-    from vaf.core import web_interface as wi_mod
+    from vaf.harness import web_interface as wi_mod
     from vaf.core.subagent_ipc import tool_call_context
     wi = wi_mod.get_web_interface()
     pushed = []
@@ -80,7 +80,7 @@ def test_the_endpoint_records_only_file_record(store, monkeypatch, tmp_path):
     `file_created` frame the child posts beside it is shown and not recorded again.
     MUTATION: keep the endpoint's file_created record block, or broadcast a file_record -
     red."""
-    import vaf.core.web_server as server
+    import vaf.harness.web_server as server
     from vaf.core.parent_relay import FILE_RECORD
 
     shown = []
@@ -146,7 +146,7 @@ def _session(created, *, rounds=True):
 
 def test_files_go_on_the_last_entry_of_their_turn():
     """MUTATION: put the files on the FIRST entry of the turn - red."""
-    from vaf.core.web_server import _history_projection
+    from vaf.harness.web_server import _history_projection
     created = [{"path": "/w/report.md", "name": "report.md", "turnId": "t1"},
                {"path": "/w/shot.png", "name": "shot.png", "turnId": "t1",
                 "purpose": "check", "toolId": "c1"}]
@@ -161,7 +161,7 @@ def test_files_go_on_the_last_entry_of_their_turn():
 
 
 def test_a_turn_without_rounds_gets_turn_id_and_files():
-    from vaf.core.web_server import _history_projection
+    from vaf.harness.web_server import _history_projection
     out = _history_projection(_session([{"path": "/w/a.txt", "name": "a.txt", "turnId": "t1"}],
                                        rounds=False), SID)
     answer = out[-1]
@@ -170,14 +170,14 @@ def test_a_turn_without_rounds_gets_turn_id_and_files():
 
 def test_a_file_whose_turn_is_gone_is_not_projected():
     """A regenerate discarded the answer the file belonged to (or its turn still runs)."""
-    from vaf.core.web_server import _history_projection
+    from vaf.harness.web_server import _history_projection
     out = _history_projection(_session([{"path": "/w/old.txt", "name": "old.txt",
                                          "turnId": "discarded"}]), SID)
     assert not any("files" in e for e in out)
 
 
 def test_an_unaddressed_file_goes_on_the_last_answer_not_newer_than_it():
-    from vaf.core.web_server import _history_projection
+    from vaf.harness.web_server import _history_projection
     created = [{"path": "/w/x.txt", "name": "x.txt", "ts": "2026-01-01T10:30:00"},
                {"path": "/w/y.txt", "name": "y.txt", "ts": "2026-01-01T12:00:00"}]
     out = _history_projection(_session(created), SID)
@@ -187,7 +187,7 @@ def test_an_unaddressed_file_goes_on_the_last_answer_not_newer_than_it():
 
 
 def test_a_broken_list_never_costs_the_transcript():
-    from vaf.core.web_server import _history_projection
+    from vaf.harness.web_server import _history_projection
     out = _history_projection(_session(["junk", {"no": "path"}, {"path": "/w/a", "turnId": 5}]), SID)
     assert out[-1]["content"] == "Done, here it is."
 

@@ -802,7 +802,7 @@ def test_every_tool_list_is_built_by_one_projection():
     lists and not others; the account picker's "standard" preset reads it."""
     import re
     root = Path(__file__).resolve().parent.parent
-    for rel in ("vaf/core/web_server.py", "vaf/core/web_interface.py"):
+    for rel in ("vaf/harness/web_server.py", "vaf/harness/web_interface.py"):
         src = (root / rel).read_bytes().decode("utf-8")
         assert not re.search(r'"category":\s*tool_category\(', src), f"{rel} builds an entry by hand"
     from vaf.core.tool_contract import tool_list_entry

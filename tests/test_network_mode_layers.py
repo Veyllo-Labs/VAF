@@ -3,7 +3,7 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """The backend's network checks follow the Local Network setting on every request.
 
-The measurement this was written on: `vaf.core.web_server` imported with Local Network off,
+The measurement this was written on: `vaf.harness.web_server` imported with Local Network off,
 then the setting switched on in the same process, which is what the tray's restart after the
 settings toggle served (it started a new uvicorn on the SAME app object; it now builds a new
 instance with `create_app`, and an instance serves on while the setting changes). The
@@ -180,7 +180,7 @@ def test_a_client_outside_the_admitted_networks_meets_no_sign_in_check(network, 
 
 @pytest.fixture(scope="module")
 def real_app():
-    from vaf.core.web_server import create_app
+    from vaf.harness.web_server import create_app
     return create_app()
 
 
@@ -201,12 +201,12 @@ def test_the_real_app_registers_the_layers_in_every_mode(starts_services):
     the outermost layer first.
     MUTATIONS: swap two entries of MIDDLEWARE_STACK; drop _SecurityHeadersMiddleware; add the
     layers in forward order in install_middleware - red."""
-    from vaf.core.web_server import AppSettings, create_app
+    from vaf.harness.web_server import AppSettings, create_app
     app = create_app(AppSettings(label="probe", starts_services=starts_services))
     assert [m.cls.__name__ for m in app.user_middleware] == _STACK
     assert [m.cls for m in app.user_middleware][1:] == [
         mw.ForeignOriginGuard, mw.NetworkModeLayers, mw.OwnOriginCORSMiddleware]
-    source = (Path(__file__).resolve().parents[1] / "vaf" / "core" / "web_server.py").read_text(
+    source = (Path(__file__).resolve().parents[1] / "vaf" / "harness" / "web_server.py").read_text(
         encoding="utf-8")
     for layer in ("AuthMiddleware", "RateLimitMiddleware", "IPValidationMiddleware"):
         assert not re.search(r"add_middleware\(\s*" + layer, source), layer
@@ -252,7 +252,7 @@ def test_the_backend_judges_every_socket(real_app, network, events, monkeypatch)
     network["on"] = True
     import vaf.core.a2a.wire as wire
     import vaf.core.browser_interactive as browser_interactive
-    import vaf.core.web_server as web_server
+    import vaf.harness.web_server as web_server
 
     reached = []
     # The handler passes its first frame (auth_state) as `hello`; a stand-in without it would

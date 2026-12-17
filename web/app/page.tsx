@@ -5786,7 +5786,7 @@ function VAFDashboardContent() {
                     }
                 }
 
-                // A chat's recorded live events (vaf/core/live_view.py), sent right after its
+                // A chat's recorded live events (vaf/harness/live_view.py), sent right after its
                 // history_update: what the running turn and its workers did while this view
                 // showed another chat. Each one goes through this same dispatch, marked as a
                 // replay so it stays quiet (no reaction, no cursor, no hold timer).

@@ -313,7 +313,8 @@ def test_gguf_done_frame_unchanged(monkeypatch, tmp_path):
     """The GGUF download keeps its closing frame with the model list (the vLLM one has none)."""
     import huggingface_hub
 
-    from vaf.core import backend, web_interface
+    from vaf.core import backend
+    from vaf.harness import web_interface
     pushed = []
     monkeypatch.setattr("vaf.core.model_download_state.start_download_progress",
                         lambda: (lambda: None))
@@ -334,7 +335,7 @@ def test_cancelled_download(config, monkeypatch, tmp_path):
     ends with download_cancelled and the engine stays."""
     import huggingface_hub
 
-    from vaf.core import web_interface
+    from vaf.harness import web_interface
     config["local_engine"] = "llama"
     _fakes(monkeypatch, config, installed=True)
     monkeypatch.setattr(vs, "ensure_model", REAL_ENSURE_MODEL)
@@ -415,7 +416,8 @@ def test_cancelled_gguf_download_has_no_fallback(monkeypatch, tmp_path):
     downloading the VRAM default in its place. A failure that was no cancel still does."""
     import huggingface_hub
 
-    from vaf.core import backend, web_interface
+    from vaf.core import backend
+    from vaf.harness import web_interface
     monkeypatch.setattr("vaf.core.model_download_state.start_download_progress",
                         lambda: (lambda: None))
     monkeypatch.setattr(web_interface, "get_web_interface",
@@ -530,7 +532,8 @@ def test_a_plain_failure_is_no_cancel_while_another_download_was_cancelled(monke
     import huggingface_hub
 
     import vaf.core.gpu_detection as gd
-    from vaf.core import backend, web_interface
+    from vaf.core import backend
+    from vaf.harness import web_interface
     monkeypatch.setattr("vaf.core.model_download_state.start_download_progress",
                         lambda: (lambda: None))
     monkeypatch.setattr(web_interface, "get_web_interface",
@@ -572,7 +575,7 @@ def test_maintenance_done_frame_reaches_banner(config, monkeypatch):
     sends one inactive frame with the kind, which the banner shows as "finished"."""
     import time
 
-    from vaf.core import web_interface
+    from vaf.harness import web_interface
     frames = []
     monkeypatch.setattr(web_interface, "get_web_interface",
                         lambda: SimpleNamespace(push_update=frames.append))
@@ -648,7 +651,7 @@ def _nv_gpu():
 
 
 @pytest.mark.parametrize("module, starter, name", [
-    ("vaf.core.web_interface", "start_maintenance_broadcast", "maintenance-broadcast"),
+    ("vaf.harness.web_interface", "start_maintenance_broadcast", "maintenance-broadcast"),
     ("vaf.core.model_download_state", "start_download_progress", "model-download-broadcast")])
 def test_broadcast_stop_waits_for_its_thread(monkeypatch, module, starter, name):
     """stop() returns only once the loop's thread has ended: a push in flight (here a slow
@@ -659,7 +662,7 @@ def test_broadcast_stop_waits_for_its_thread(monkeypatch, module, starter, name)
     import threading
     import time
 
-    from vaf.core import web_interface
+    from vaf.harness import web_interface
     pushing = threading.Event()
 
     def slow_push(frame):
@@ -739,7 +742,7 @@ def test_late_joiner_gets_no_finished_job(config, monkeypatch):
     """The snapshot keeps the last job's kind and error; a page that connects after the end
     must not show the closing banner again (measured: a WebSocket reconnect replayed the red
     "aborted" banner minutes later). A running job is still replayed."""
-    from vaf.core.web_interface import maintenance_snapshot_frame
+    from vaf.harness.web_interface import maintenance_snapshot_frame
     MAINTENANCE.update(kind="vllm_engine", active=False, done=5, total=7, phase="fit_check",
                        error="no_fit")
     frame = maintenance_snapshot_frame()

@@ -4,7 +4,7 @@
 """
 Authentication, admission and origin middleware for the web server.
 
-Middleware stack as ``vaf/core/web_server.py`` registers it (outermost -> innermost; Starlette
+Middleware stack as ``vaf/harness/web_server.py`` registers it (outermost -> innermost; Starlette
 puts the LAST ``add_middleware`` call outermost):
   SecurityHeaders -> ForeignOriginGuard -> NetworkModeLayers -> OwnOriginCORSMiddleware
     -> route handler
@@ -188,7 +188,7 @@ class NetworkModeLayers(ByLocalNetwork):
     `GET /api/config` with every key, the admin-only remote-access route and the account list,
     200, as the local admin) until the next full restart. The `/ws` handler reads the setting
     per connection and was not affected. The tray now builds a new instance per restart
-    (`create_app` in vaf/core/web_server.py), and the choice stays per request all the same,
+    (`create_app` in vaf/harness/web_server.py), and the choice stays per request all the same,
     for the cases below where the setting changes under a running instance.
 
     Network mode: admission (AdmissionGuard, HTTP and WebSocket alike) -> Auth -> rate limit
@@ -227,7 +227,7 @@ async def token_account_stands(payload: dict, token: str, *, client_ip: Optional
     token belongs to must not have ended: a logout, a password change, an admin's reset or a
     deactivation ends it (vaf/auth/sessions.py), and before, none of them ended a token at
     all. Every token reader asks this one function - the HTTP middleware below, both
-    WebSocket lanes (`vaf/core/web_server.py`) and the A2A room door (`vaf/main.py`). An auth
+    WebSocket lanes (`vaf/harness/web_server.py`) and the A2A room door (`vaf/main.py`). An auth
     store that cannot be asked keeps the token (`unknown`, the desktop default).
 
     `client_ip` is the real client (`binding.connection_client_ip`): a session of the window on

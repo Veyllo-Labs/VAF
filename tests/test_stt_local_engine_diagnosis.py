@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 import vaf.core.speech_client as speech_client
-import vaf.core.web_server as web_server
+import vaf.harness.web_server as web_server
 
 _REPO = Path(__file__).resolve().parents[1]
 

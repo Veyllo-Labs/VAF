@@ -38,13 +38,13 @@ class _NullWebInterface:
 def get_web_interface():
     """Real WebUI bridge when fastapi is installed; silent no-op on a slim install.
 
-    Deliberately shadows vaf.core.web_interface.get_web_interface and resolves it
+    Deliberately shadows vaf.harness.web_interface.get_web_interface and resolves it
     at call time: web_interface imports fastapi at module level, which a slim
     `pip install vaf` does not have. Chat telemetry must degrade to a no-op
     there, never crash the CLI turn.
     """
     try:
-        from vaf.core.web_interface import get_web_interface as _real
+        from vaf.harness.web_interface import get_web_interface as _real
     except ModuleNotFoundError:
         return _NullWebInterface()
     return _real()
@@ -179,7 +179,7 @@ def _heartbeat_loop(interval=5, stop=None):
     import uuid
     try:
         from vaf.core.parent_relay import internal_api_base
-        from vaf.core.web_interface import LOCAL_API_DOWN, _is_connect_failure
+        from vaf.harness.web_interface import LOCAL_API_DOWN, _is_connect_failure
     except ImportError:
         # A slim install without the [server] extra (no fastapi) runs no local API to
         # signal; the heartbeat has nothing to do there and ends instead of dying.
@@ -1374,7 +1374,7 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                 # Lazy: web_server imports fastapi at module level, which slim
                 # installs lack. The --web gate in run() already fails friendly
                 # there; this import only runs once the extra is present.
-                from vaf.core.web_server import start_background_server
+                from vaf.harness.web_server import start_background_server
                 from vaf.core.instance import find_service
 
                 # 1. Start Python Backend (FastAPI + WebSocket), unless VAF already runs:
@@ -1394,7 +1394,7 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                     start_background_server(host=api_host, port=8001)
                 
                 # 2. Start Next.js Frontend
-                from vaf.core.frontend_manager import FrontendManager
+                from vaf.harness.frontend_manager import FrontendManager
                 fm = FrontendManager()
                 
                 # Callback to pipe logs to TUI

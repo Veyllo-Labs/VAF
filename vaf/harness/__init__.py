@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""VAF's own product, built on the framework (Layer 3 in docs/ARCHITECTURE.md).
+
+The web and desktop layer of the VAF app, apart from the engine in ``vaf.core``:
+
+- ``web_server``: the FastAPI app, its WebSocket endpoint and the HTTP routes that are not in
+  ``vaf.api``.
+- ``web_interface``: the event port's web listener; it turns the engine's events into the
+  frames the browsers receive.
+- ``live_view``: the live record of what a chat is doing right now, for a browser that was
+  not watching it.
+- ``frontend_manager``: the Next.js process of the web UI.
+- ``desktop_window``: the native app window (pywebview).
+- ``display_platform``: the Linux display-server choice for the desktop window.
+
+None of this is framework surface: a stranger builds their own product on ``vaf`` instead.
+The engine never imports this package, nor ``vaf.tray`` or ``vaf.main``:
+``tests/test_engine_upward_calls_ratchet.py``. Importing the package itself loads nothing;
+each module is imported by its own name.
+"""

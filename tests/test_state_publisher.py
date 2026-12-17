@@ -296,7 +296,7 @@ def test_progress_imports_without_the_server_extra() -> None:
         __import__("pathlib").Path(__file__).resolve().parents[1]
         / "vaf" / "core" / "progress.py"
     ).read_text(encoding="utf-8")
-    assert "vaf.core.web_interface" not in src, (
+    assert "vaf.harness.web_interface" not in src, (
         "progress.py reaches the web interface; that makes vaf.core.progress "
         "unimportable on a slim install and bypasses the event port"
     )

@@ -13,8 +13,8 @@ import types
 
 import pytest
 
-import vaf.core.frontend_manager as fmmod
-from vaf.core.frontend_manager import FrontendManager
+import vaf.harness.frontend_manager as fmmod
+from vaf.harness.frontend_manager import FrontendManager
 
 # os.killpg / os.getpgid are POSIX-only; on Windows stop_frontend takes the
 # taskkill branch and never reaches them. These process-group safety tests

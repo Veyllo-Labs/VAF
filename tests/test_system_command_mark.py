@@ -67,7 +67,7 @@ def test_the_producer_sets_every_field_and_knows_its_commands(queue):
 
 def test_the_web_server_queues_commands_only_through_the_producer():
     """MUTATION: put one hand-built `input_text="__CMD__:..."` task back - red."""
-    src = (ROOT / "vaf" / "core" / "web_server.py").read_bytes().decode("utf-8")
+    src = (ROOT / "vaf" / "harness" / "web_server.py").read_bytes().decode("utf-8")
     assert not re.search(r"input_text\s*=\s*f?[\"']__CMD__", src)
     for name in SYSTEM_COMMANDS:
         assert re.search(r"enqueue_system_command\(f?[\"']" + name, src), name

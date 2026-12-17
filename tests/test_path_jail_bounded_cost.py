@@ -297,7 +297,7 @@ def test_must_exist_answers_not_found_for_a_path_the_os_cannot_stat(tmp_path):
     assert len(str(tmp_path.resolve())) + 1 + len(fragment) > PATH_CHARS_MAX
     with pytest.raises(PathEscape, match="^folder not found$"):
         contained_path(tmp_path, fragment, must_exist=True)
-    import vaf.core.web_server as ws
+    import vaf.harness.web_server as ws
     with pytest.raises(HTTPException) as e:
         ws._resolve_workspace_subdir(str(tmp_path), fragment)
     assert e.value.status_code == 404
@@ -369,7 +369,7 @@ def test_jail_allows_refuses_an_overlong_path_for_every_caller(tmp_path, monkeyp
 # ── 7. the web file routes ─────────────────────────────────────────────────
 
 def test_allowed_file_path_refuses_overlong_before_it_resolves(monkeypatch):
-    import vaf.core.web_server as ws
+    import vaf.harness.web_server as ws
     from vaf.core.platform import Platform
 
     def _boom(*a, **k):
@@ -386,7 +386,7 @@ def test_allowed_file_path_refuses_overlong_before_it_resolves(monkeypatch):
 def test_the_length_screen_comes_first():
     import inspect
 
-    import vaf.core.web_server as ws
+    import vaf.harness.web_server as ws
     from vaf.tools import filesystem
     for fn in (ws._allowed_file_path, filesystem.jail_allows, filesystem.is_safe_path):
         src = inspect.getsource(fn)
@@ -419,7 +419,7 @@ def test_a_padded_path_is_refused_by_every_screen_before_it_resolves(where, monk
     realpath copies it again for every later part: measured 14 s on a save route for a 10 MB
     pad while the screen measured the stripped text. Every screen that resolves the text it
     was given must count the pad."""
-    import vaf.core.web_server as ws
+    import vaf.harness.web_server as ws
     from vaf.core.platform import Platform
     from vaf.tools import filesystem
 
@@ -506,7 +506,7 @@ def test_contained_path_equals_the_head_implementation_when_the_os_refuses_a_res
 
 
 def test_a_resolve_the_os_refuses_is_a_refusal_not_an_oserror(tmp_path, monkeypatch):
-    import vaf.core.web_server as ws
+    import vaf.harness.web_server as ws
     root = tmp_path.resolve()
     _resolve_refused_past(monkeypatch, {tmp_path, root})
 
@@ -532,7 +532,7 @@ def test_a_resolve_the_os_refuses_is_a_refusal_not_an_oserror(tmp_path, monkeypa
 # ── 9. the routes an account reaches ───────────────────────────────────────
 
 def _delete_route(monkeypatch, tmp_path):
-    import vaf.core.web_server as ws
+    import vaf.harness.web_server as ws
 
     async def _root(*a, **k):
         return str(tmp_path)
@@ -575,7 +575,7 @@ def test_workspace_delete_answers_an_overlong_subpath_at_once(tmp_path, monkeypa
 
 
 def test_a2a_member_path_tells_the_peer_the_path_is_too_long(tmp_path):
-    import vaf.core.web_server as ws
+    import vaf.harness.web_server as ws
     with pytest.raises(HTTPException) as e:
         ws._a2a_workspace_member_path(tmp_path, "a/" * 3000)
     assert e.value.status_code == 400 and "too long" in str(e.value.detail)

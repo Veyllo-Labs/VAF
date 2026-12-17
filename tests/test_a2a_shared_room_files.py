@@ -140,7 +140,7 @@ def test_the_download_lane_lets_a_member_fetch_what_it_put_there():
     so the two cannot drift.
     """
     from pathlib import Path as _P
-    src = (_P(__file__).resolve().parents[1] / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    src = (_P(__file__).resolve().parents[1] / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     # The file routes ask the tools' own rule (vaf.jail_allows), which carries the room
     # exception; behaviour pinned in test_file_read_routes_ownership and
     # test_file_routes_account_jail.

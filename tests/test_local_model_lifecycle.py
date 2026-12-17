@@ -343,7 +343,7 @@ def test_a_voice_call_entry_alone_does_not_pin_the_model(monkeypatch):
     dangerous: unlike the others it can be permanently true, which would pin the model for
     the life of the process and silently switch idle unloading off completely."""
     import vaf.tray as tray
-    import vaf.core.web_server as ws
+    import vaf.harness.web_server as ws
 
     class _Idle:
         def is_busy(self):
@@ -373,7 +373,7 @@ def test_a_voice_call_entry_alone_does_not_pin_the_model(monkeypatch):
 
 def test_the_call_state_is_dropped_on_socket_teardown():
     """Both teardown paths, not just the graceful one."""
-    src = _source("vaf/core/web_server.py")
+    src = _source("vaf/harness/web_server.py")
     assert src.count("_VOICE_CALLS.pop(id(websocket), None)") == 2, (
         "the disconnect handler and the error handler must both drop the call state"
     )

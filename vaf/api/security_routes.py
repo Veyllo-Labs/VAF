@@ -15,7 +15,7 @@ Design rules carried over from the dashboard plan:
   admin by the auth middleware in genuine single-user mode, so the desktop
   window keeps working).
 - The status derivation is a pure function over the probe results so it is
-  unit-testable without Docker (pattern: vaf/core/display_platform.py).
+  unit-testable without Docker (pattern: vaf/harness/display_platform.py).
 - Absent data is reported as absent ("state": "nodata"), never as a green
   default - the dashboard's honesty floor depends on it.
 """
@@ -671,7 +671,7 @@ def collect_guardrails_status(user_scope_id: Optional[str] = None) -> Dict[str, 
         pass
     levels: Dict[str, int] = {"total": 0, "read": 0, "write": 0, "dangerous": 0, "system": 0, "admin_only": 0, "channel_restricted": 0}
     try:
-        from vaf.core.web_interface import get_web_interface
+        from vaf.harness.web_interface import get_web_interface
         agent = getattr(get_web_interface(), "agent_instance", None)
         tools = getattr(agent, "tools", None) or {}
         for tool in tools.values():

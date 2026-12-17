@@ -226,7 +226,7 @@ def test_every_tls_listener_registers():
     assert {(f, n) for f, n, _c in builders} == {
         ("vaf/tray.py", "start_uvicorn"),
         ("vaf/network/https_proxy.py", "run_https_proxy"),
-        ("vaf/core/web_server.py", "run_server"),
+        ("vaf/harness/web_server.py", "run_server"),
     }, "the scan found another TLS listener: it must register too"
     missing = [(f, n) for f, n, calls in builders if "register_tls_listener" not in calls]
     assert not missing, f"a TLS listener does not register for the reload: {missing}"

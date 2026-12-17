@@ -4,7 +4,7 @@
 """Windows Job Objects: one process tree that ends together, and limits the kernel enforces.
 
 Three places start a child that must not outlive its owner or must stay within limits: the
-local model server (vaf/core/backend.py), the web frontend (vaf/core/frontend_manager.py)
+local model server (vaf/core/backend.py), the web frontend (vaf/harness/frontend_manager.py)
 and the workbook reader (vaf/core/workbook_pool.py, a memory and CPU limit per worker).
 They share this module instead of three hand-written copies of the structures.
 

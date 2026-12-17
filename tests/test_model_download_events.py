@@ -200,7 +200,7 @@ def test_a_failed_download_still_closes_the_banner(heard):
 def test_the_web_interface_keeps_no_copy_of_the_broadcast():
     """The download lane lives in the engine alone: no re-export, no second loop.
     MUTATION: re-export model_download_broadcast from web_interface - red."""
-    from vaf.core import web_interface
+    from vaf.harness import web_interface
     for name in ("model_download_broadcast", "start_model_download_broadcast"):
         assert not hasattr(web_interface, name), name
 
@@ -215,7 +215,7 @@ def test_a_download_publishes_without_the_web_stack():
             "with downloading('a/b', 'b') as out:\n"
             "    out['success'] = True\n"
             "assert heard[-1].type == 'model_download_done', heard\n"
-            "print(','.join(m for m in ('vaf.core.web_interface', 'vaf.core.web_server',\n"
+            "print(','.join(m for m in ('vaf.harness.web_interface', 'vaf.harness.web_server',\n"
             "                           'fastapi') if m in sys.modules))\n")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                          env=dict(os.environ), timeout=120, cwd=str(ROOT))

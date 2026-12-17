@@ -124,7 +124,7 @@ def test_a_bad_entry_is_refused_with_a_reason(manifest, bad):
 
 def test_the_settings_list_is_the_frameworks():
     from pathlib import Path
-    src = (Path(__file__).resolve().parent.parent / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
+    src = (Path(__file__).resolve().parent.parent / "vaf" / "harness" / "web_server.py").read_text(encoding="utf-8")
     body = src[src.index("def _mcp_servers_payload"):src.index("def _attach_learned_states")]
     assert "servers_for_display(" in body and '"env": cfg.get("env")' not in body
     handlers = src[src.index('elif type in ("create_mcp_server", "update_mcp_server")'):src.index('elif type == "update_custom_tool_permissions"')]

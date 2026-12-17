@@ -109,7 +109,7 @@ def test_every_tls_listener_takes_the_policy():
     assert not offenders, offenders
     for rel, call in (("vaf/network/https_proxy.py", "**server_tls_options(ssl_certfile, ssl_keyfile)"),
                       ("vaf/tray.py", "**server_tls_options(ssl_cert, ssl_key)"),
-                      ("vaf/core/web_server.py", "**server_tls_options(ssl_cert, ssl_key)")):
+                      ("vaf/harness/web_server.py", "**server_tls_options(ssl_cert, ssl_key)")):
         assert call in (ROOT / rel).read_bytes().decode("utf-8"), rel
 
 
@@ -1516,7 +1516,7 @@ def test_both_doors_use_the_options_and_the_loop(monkeypatch, tmp_path, door_loo
     assert seen["config"].ssl_ciphers == SERVER_TLS12_CIPHERS
     assert seen["config"].ssl_certfile == "cert.pem"
 
-    import vaf.core.web_server as web_server
+    import vaf.harness.web_server as web_server
     from vaf.core.config import Config
     monkeypatch.setenv("VAF_WEBUI_ACTIVE", "0")      # run_server sets it; restored after
     monkeypatch.setattr(web_server.manager, "set_server_loop", lambda _loop: None)

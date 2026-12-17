@@ -44,7 +44,7 @@ FORBIDDEN_ROOTS = ("Platform.home()", "Path.home()", "expanduser", "vaf_dir()")
 def _decision_source() -> str:
     """The one file decision (`_allowed_file_path`) as source, up to the next top-level line.
     Every read and save route calls it, so its roots are the roots of all of them."""
-    import vaf.core.web_server as ws
+    import vaf.harness.web_server as ws
 
     src = Path(inspect.getfile(ws)).read_bytes().decode()
     body = src[src.index("def _allowed_file_path("):]
@@ -72,7 +72,7 @@ def test_every_read_route_asks_the_one_decision():
     """/api/file, /api/file/as-html, /api/file/docx-model and /api/file/xlsx-model: the
     converters used to check the roots only, so any account read another's project files
     through them."""
-    import vaf.core.web_server as ws
+    import vaf.harness.web_server as ws
 
     src = Path(inspect.getfile(ws)).read_bytes().decode()
     for route in ('@router.get("/api/file")', '@router.get("/api/file/as-html")',
@@ -87,7 +87,7 @@ def test_every_save_route_asks_the_one_decision_in_write_mode():
     """The save routes built their own roots list and asked no identity at all: any
     account could overwrite another's files, or write into the data directory, whose
     custom_tools/ folder is loaded as code."""
-    import vaf.core.web_server as ws
+    import vaf.harness.web_server as ws
 
     src = Path(inspect.getfile(ws)).read_bytes().decode()
     helper = src[src.index("def _allowed_save_path("):]

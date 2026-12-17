@@ -12,7 +12,7 @@ here and not in whichever of the three was written first.
 Shape: probes are subprocess/socket calls, derivations are pure functions over
 their results, and every collector takes its probes as arguments so tests run
 without Docker (the pattern of vaf/api/security_routes.py, itself copied from
-vaf/core/display_platform.py). Everything is synchronous; async callers wrap it
+vaf/harness/display_platform.py). Everything is synchronous; async callers wrap it
 in a thread (`run_in_threadpool`) exactly as the security overview does.
 
 The failure modes this exists for, all seen in the field:

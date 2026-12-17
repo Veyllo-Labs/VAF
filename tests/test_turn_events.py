@@ -473,7 +473,8 @@ def test_the_runner_publishes_these_shapes():
     publishes, and nothing else: a key dropped from a site (the wake card's `kind`) or a new
     site is red here. The round stream's data is built in `_ChatTurnStream._send` (the one
     non-literal). The drain's fifteen: four window lines, four output blocks, the summary
-    stream, its final message and fallback (two each) and the failure notice (two)."""
+    stream, its final message and fallback (two each) and the failure notice (two). The
+    queue's `turn_left_queue` is covered in tests/test_live_view_server.py."""
     shapes = Counter((t, keys) for t, keys, _ in _runner_publishes())
     assert shapes == Counter({
         ("agent_message_update", ("role", "content")): 12,
@@ -485,18 +486,21 @@ def test_the_runner_publishes_these_shapes():
         ("model_state", ("loaded", "persistent", "provider")): 1,
         ("subagent_update", _WINDOW_KEYS): 4,
         ("subagent_output", _OUTPUT_KEYS): 4,
+        ("turn_left_queue", ("turnId",)): 1,
     })
 
 
 def test_every_runner_publish_names_its_chat():
     """No turn frame of the runner takes the agent's default chat: after a failed load the
     agent names none, and the agent of the next turn may serve another. The three machine
-    frames name no account either, so no account of an earlier turn is stamped on them.
-    MUTATION: remove `session_id=` from one publish, or `user_scope_id=None` from a chatless
-    one - red."""
+    frames name no account either, so no account of an earlier turn is stamped on them. Four
+    chat frames name their chat and no account, for the same reason: the turn's end (two exits
+    end a turn before it is bound) and the three Sub-Agent window lines the loop sends between
+    turns. MUTATION: remove `session_id=` from one publish, or `user_scope_id=None` from a
+    chatless one or from the turn's end - red."""
     sites = _runner_publishes()
-    assert len(sites) == 39
-    chatless = []
+    assert len(sites) == 40
+    chatless, chat_without_account = [], []
     for event_type, _keys, call in sites:
         kwargs = {k.arg: k.value for k in call.keywords}
         assert "session_id" in kwargs, f"{event_type} at line {call.lineno} names no chat"
@@ -505,7 +509,11 @@ def test_every_runner_publish_names_its_chat():
             chatless.append(event_type)
             scope = kwargs.get("user_scope_id")
             assert isinstance(scope, ast.Constant) and scope.value is None, call.lineno
+        elif (isinstance(kwargs.get("user_scope_id"), ast.Constant)
+              and kwargs["user_scope_id"].value is None):
+            chat_without_account.append(event_type)
     assert sorted(chatless) == ["model_state", "stats", "stats"]
+    assert sorted(chat_without_account) == ["subagent_update"] * 3 + ["turn_left_queue"]
 
 
 # ── the round stream ────────────────────────────────────────────────────────────

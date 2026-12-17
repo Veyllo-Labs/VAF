@@ -110,6 +110,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- **Background work runs once with HTTPS on.** With Local Network and HTTPS on, the server
+  no longer runs the WhatsApp reconnect check and the cloud sync twice, and the Veyllo App
+  link no longer stops when only the internal channel on port 8005 ends; each listener now
+  gets its own server instance, and only the main one starts the background services.
 - **Account permissions save again.** Turning off "Hands-off for my own account" did
   nothing, and saving a user in the user manager failed with "changed outside VAF" whenever
   the account already had tools, workflows or hands-off set. Both save again, and the switch

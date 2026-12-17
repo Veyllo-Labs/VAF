@@ -760,9 +760,9 @@ REGISTERED resolver that raises refuses the call (fail-closed; a broken guard mu
 quietly become no guard) - the harness resolver itself never raises: it catches its own
 DB errors and resolves unreachable as unrestricted, and on the desktop that is correct
 rather than merely safe, because no reachable auth DB means no tenant can authenticate
-either. A hypothetical deployment that served `vaf.core.web_server:app` without importing
-`vaf.main` would run unregistered; no product path does that, and the wiring test is the
-fence.
+either. A hypothetical deployment that served an app from `vaf.core.web_server.create_app()`
+without importing `vaf.main` would run unregistered; no product path does that, and the
+wiring test is the fence.
 
 The WORKFLOW half is enforced the same way, in two pieces. Non-spawn workflow steps run
 through the same dispatch funnel (one `ToolCaller` per engine run: hard policy, the tool

@@ -482,7 +482,7 @@ words are not in the bytes, and recovers a deleted machine key.
 
 ## Migration and retention
 
-On every start (web/tray startup event AND the CLI start path - one lane only is
+On every start (the web/tray server's lifespan AND the CLI start path - one lane only is
 how a repair silently never runs), VAF re-writes plaintext files of the encrypted
 file stores as ciphertext (the files matched by the `sealed` globs of the one list of
 stores, `vaf/core/data_stores.py`, which the check for existing ciphertext before a

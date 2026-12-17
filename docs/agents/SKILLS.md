@@ -380,7 +380,7 @@ The install-time gate cannot catch a skill whose files change AFTER
 installation (edited on disk, a swapped bundle). Two mechanisms close that gap:
 
 - **Periodic re-scan** (`vaf/skills/rescan.py`): a daemon worker, armed by the
-  web-server startup hook, re-scans every installed skill folder every
+  web server's lifespan, re-scans every installed skill folder every
   `skills_rescan_interval_hours` (default 5, `0` disables). Changed results
   update the manifest scan block; a **worsened** level emits a
   `skill_scan_alert` security event (which flips the Skills module on the

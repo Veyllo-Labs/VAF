@@ -119,7 +119,7 @@ Deliberately deferred, listed so nobody looks for them in the code:
   empty.
 - Workers: a MailSyncSupervisor asyncio task in the web backend (a subclass of the shared
   `vaf/core/sync_supervisor.SyncSupervisor`, which the calendar sync shares; started once per
-  process by `start_supervisor()`, although the startup hook runs once per uvicorn server); one
+  process by `start_supervisor()`, although a backend restart runs the server's lifespan again); one
   crash-isolated worker per account (synchronous IMAPClient driven via
   `asyncio.to_thread`), restartable individually so one broken account never
   stalls the others. It is the ONLY sync lane. CLI-only mode runs no workers

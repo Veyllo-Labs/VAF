@@ -235,8 +235,8 @@ section covers the protection lane the dashboard owns.
    re-scans every installed skill folder, updates the manifest scan block on
    change, and emits `skill_scan_alert` when a level worsened. Worsening to
    HIGH auto-quarantines the skill (`skill_quarantined`). The worker is armed
-   idempotently from the FastAPI startup hook (which runs twice in TLS mode)
-   and persists a `last_rescan.json` summary for the dashboard.
+   idempotently by the web server's services lifespan (a backend restart runs
+   it again in the same process) and persists a `last_rescan.json` summary for the dashboard.
 3. **Quarantine gate.** `skills_registry.get_visible_skill_ids_for_user`
    skips quarantined entries before any `shared_with` logic runs: a
    quarantined skill is invisible to EVERY agent path (prompt list,

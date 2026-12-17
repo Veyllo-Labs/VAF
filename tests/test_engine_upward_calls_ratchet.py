@@ -8,7 +8,7 @@ it. Every place the engine calls into one of them is a place a stranger's own UI
 replace, so the work of separating them is measured here, per file, and frozen: a file may
 lower its count, never raise it, and a file that is not in a baseline may not start.
 
-Three measurements, each an AST scan of the tree (comments and docstrings never count):
+Two measurements, each an AST scan of the tree (comments and docstrings never count):
 
 1. ``_WEB_CALLS`` / ``_WEB_IMPORTERS``: over ``vaf/**/*.py`` except the two web modules
    (``vaf/harness/web_interface.py``, ``vaf/harness/web_server.py``), the files that import
@@ -19,13 +19,17 @@ Three measurements, each an AST scan of the tree (comments and docstrings never 
    engine: ``vaf/core/**``, ``vaf/tools/**``, ``vaf/memory/**``, ``vaf/workflows/**`` and
    ``vaf/framework.py``. The web modules are not in it: they live in ``vaf/harness``, VAF's
    product package, with the rest of its web and desktop layer.
-3. ``_ENGINE_API_IMPORTS``: import statements of ``vaf.api`` in the same engine scope.
+
+A third measurement, ``_ENGINE_API_IMPORTS`` (import statements of ``vaf.api`` in the same
+engine scope), went from 7 to 0 and became part of the hard zero below: the messenger send
+halves the engine reached into the bridges for moved into ``vaf.core.telegram_send``,
+``vaf.core.whatsapp_send`` and ``vaf.core.channel_reply``.
 
 And one hard zero, no baseline (``test_the_engine_imports_no_product_package``): no file under
 ``vaf/`` outside the product (``_PRODUCT``: ``vaf/harness``, ``vaf/api``, ``vaf/cli``,
-``vaf/tray.py``, ``vaf/main.py``) imports ``vaf.harness``, ``vaf.tray`` or ``vaf.main``, in any
-form. The scope is the product's complement, wider than the engine of 2 and 3: it takes in
-the layers the engine imports (``vaf/network``, whose ``frontend_port`` once reached the
+``vaf/tray.py``, ``vaf/main.py``) imports ``vaf.harness``, ``vaf.api``, ``vaf.tray`` or
+``vaf.main``, in any form. The scope is the product's complement, wider than the engine of
+measurement 2: it takes in the layers the engine imports (``vaf/network``, whose ``frontend_port`` once reached the
 frontend's port record through ``vaf.harness.frontend_manager``; the record's path and reader
 now live in ``vaf.network.binding``) and every package added later. The engine reaches VAF's
 web interface only as a listener of the event port and through the hooks the web side
@@ -83,10 +87,10 @@ ROOT = Path(__file__).resolve().parents[1]
 _WEB = {"vaf.harness.web_interface": "web_interface", "vaf.harness.web_server": "web_server"}
 _WEB_FILES = ("vaf/harness/web_interface.py", "vaf/harness/web_server.py")
 # VAF's own product on the framework. Everything else under vaf/ is engine or a layer the
-# engine imports, and may import none of the product modules below; vaf.api and vaf.cli are
-# product too, and the engine's imports of them are the counted baselines 2 and 3.
+# engine imports, and may import none of the product modules below; vaf.cli is product too,
+# and the engine's imports of it are the counted baseline 2.
 _PRODUCT = ("vaf/harness/", "vaf/api/", "vaf/cli/", "vaf/tray.py", "vaf/main.py")
-_PRODUCT_MODULES = ("vaf.harness", "vaf.tray", "vaf.main")
+_PRODUCT_MODULES = ("vaf.harness", "vaf.api", "vaf.tray", "vaf.main")
 # The modules that moved out of vaf/core into vaf/harness, under the same names.
 _MOVED = ("web_server", "web_interface", "live_view", "frontend_manager", "desktop_window",
           "display_platform")
@@ -124,12 +128,6 @@ _ENGINE_CLI_IMPORTS = {
     "vaf/tools/coder.py": 5,
     "vaf/tools/librarian.py": 3,
     "vaf/tools/research_agent.py": 3,
-}
-_ENGINE_API_IMPORTS = {
-    "vaf/core/headless_runner.py": 3,
-    "vaf/core/messaging_connections.py": 2,
-    "vaf/tools/send_telegram.py": 1,
-    "vaf/tools/send_whatsapp.py": 1,
 }
 
 
@@ -259,7 +257,7 @@ def _is_under(module: str, package: str) -> bool:
 
 
 def scan_engine_imports(package: str, root: Path = ROOT) -> Counter:
-    """Import statements of ``package`` per engine file: measurements 2 and 3."""
+    """Import statements of ``package`` per engine file: measurement 2."""
     found = Counter()
     for rel, tree in _engine_files(root):
         for node in tree.imports:
@@ -352,7 +350,7 @@ def _non_product_files(root: Path):
 
 
 def scan_engine_product_imports(root: Path = ROOT) -> list:
-    """``file:line`` of every import of ``vaf.harness``, ``vaf.tray`` or ``vaf.main`` outside
+    """``file:line`` of every import of ``vaf.harness``, ``vaf.api``, ``vaf.tray`` or ``vaf.main`` outside
     the product: the statements (dotted, relative and resolved, ``from vaf import tray``,
     function-local) and the dynamic calls with a string constant (``__import__``,
     ``importlib.import_module``)."""
@@ -395,14 +393,12 @@ def test_no_new_upward_call():
               for rel in sorted(_WEB_IMPORTERS - importers)]
     wrong += _verdict(scan_engine_imports("vaf.cli"), _ENGINE_CLI_IMPORTS,
                       "engine import(s) of vaf.cli")
-    wrong += _verdict(scan_engine_imports("vaf.api"), _ENGINE_API_IMPORTS,
-                      "engine import(s) of vaf.api")
     assert wrong == []
 
 
 def test_the_engine_imports_no_product_package():
     """A hard zero over every vaf/**/*.py outside the product (vaf/harness, vaf/api, vaf/cli,
-    vaf/tray.py, vaf/main.py): nothing there imports vaf.harness, vaf.tray or vaf.main, at
+    vaf/tray.py, vaf/main.py): nothing there imports vaf.harness, vaf.api, vaf.tray or vaf.main, at
     module top or inside a function, statically or by a constant name. The scope is the
     product's complement, not a list of engine directories, so a layer the engine imports
     (vaf/network once read the frontend's port through vaf.harness.frontend_manager) and a
@@ -411,7 +407,10 @@ def test_the_engine_imports_no_product_package():
     runner's `on_ready`, the Composer's `set_local_model_loader`).
     MUTATION: put `from vaf.harness import web_interface` inside a function of
     vaf/tools/coder.py, `import vaf.tray` into vaf/core/automation.py, or a swallowed
-    `__import__("vaf.main")` into a module of vaf/mail - red."""
+    `__import__("vaf.main")` into a module of vaf/mail, or
+    `from vaf.api.telegram_bridge import send_telegram_message_direct` into
+    `SendTelegramTool.run`, or `__import__("vaf.api.whatsapp_bridge")` into
+    vaf/auth/sign_in_alerts.py - red."""
     found = scan_engine_product_imports()
     assert found == [], ("the engine imports VAF's product; publish an event or take a hook "
                          f"instead: {found}")
@@ -494,6 +493,14 @@ def test_the_product_import_scan_sees_every_shape(tmp_path):
         "def port():\n    from vaf.harness.frontend_manager import FrontendManager\n")
     (tmp_path / "vaf" / "newpkg").mkdir()
     (tmp_path / "vaf" / "newpkg" / "a.py").write_text("import vaf.main\n")
+    # VAF's HTTP layer and messenger bridges, statically and by a constant name; `vaf.apis`
+    # shares a prefix and is no product module.
+    (tmp_path / "vaf" / "tools" / "sender.py").write_text(
+        "import importlib\n"
+        "def send():\n"
+        "    from vaf.api import whatsapp_bridge\n"
+        "    importlib.import_module('vaf.api.telegram_bridge')\n"
+        "    import vaf.apis\n")
     # The product importing itself: not counted.
     for package in ("api", "cli"):
         (tmp_path / "vaf" / package).mkdir()
@@ -511,7 +518,8 @@ def test_the_product_import_scan_sees_every_shape(tmp_path):
         "vaf/core/entries.py:4", "vaf/core/entries.py:5", "vaf/core/entries.py:9",
         "vaf/core/lazy.py:2", "vaf/core/package_child.py:1",
         "vaf/core/relative.py:1", "vaf/core/relative.py:2", "vaf/network/n.py:2",
-        "vaf/newpkg/a.py:1", "vaf/tools/tool.py:2"]
+        "vaf/newpkg/a.py:1", "vaf/tools/sender.py:3", "vaf/tools/sender.py:4",
+        "vaf/tools/tool.py:2"]
 
 
 def test_no_moved_module_is_left_in_the_engine():
@@ -624,7 +632,6 @@ def test_the_totals_are_the_ones_the_docstring_names_or_lower():
     """The frozen baselines add up to at most the post-move measurement."""
     assert sum(_WEB_CALLS.values()) <= 15 and len(_WEB_IMPORTERS) <= 9
     assert sum(_ENGINE_CLI_IMPORTS.values()) <= 22
-    assert sum(_ENGINE_API_IMPORTS.values()) <= 7
 
 
 def test_the_scan_sees_each_shape_it_counts(tmp_path):
@@ -637,7 +644,6 @@ def test_the_scan_sees_each_shape_it_counts(tmp_path):
     (core / "engine.py").write_text(
         "from vaf.harness.web_interface import get_web_interface\n"
         "from vaf.cli.ui import UI\n"
-        "from vaf.api import routes\n"
         "def f():\n"
         "    get_web_interface().log('x')\n"
         "    w = get_web_interface()\n"
@@ -653,15 +659,13 @@ def test_the_scan_sees_each_shape_it_counts(tmp_path):
     assert importers == {"vaf/core/engine.py", "vaf/core/qualified.py"}
     assert scan_engine_imports("vaf.cli", tmp_path) == Counter({"vaf/core/engine.py": 1,
                                                                 "vaf/core/qualified.py": 1})
-    assert scan_engine_imports("vaf.api", tmp_path) == Counter({"vaf/core/engine.py": 1})
 
 
 if __name__ == "__main__":
     target = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT
     web_calls, web_importers = scan_web_calls(target)
     for title, data in (("_WEB_CALLS", web_calls),
-                        ("_ENGINE_CLI_IMPORTS", scan_engine_imports("vaf.cli", target)),
-                        ("_ENGINE_API_IMPORTS", scan_engine_imports("vaf.api", target))):
+                        ("_ENGINE_CLI_IMPORTS", scan_engine_imports("vaf.cli", target))):
         print(f"# {title}: {sum(data.values())} in {len(data)} files")
         print(f"{title} = {{")
         for rel, n in sorted(data.items()):

@@ -22,6 +22,8 @@ from vaf.core import agent_events
 from vaf.core import model_download_state as mds
 from vaf.core.model_download_state import MODEL_DOWNLOAD
 
+from timing import wait_until
+
 ROOT = Path(__file__).resolve().parents[1]
 _PROGRESS_KEYS = ["repo_id", "progress_pct", "bytes_done", "bytes_total", "speed_str"]
 
@@ -98,49 +100,83 @@ def test_a_download_a_tool_call_started_stays_the_machines(heard):
         ("model_download_done", None, None)]
 
 
+class _HeldListener:
+    """Listeners for a download whose first progress event one listener holds until
+    ``release`` is set (at most 10 s): ``holding`` is set once it holds it, ``let_go`` once it
+    has returned, ``after`` lists the download events the listener registered behind it hears,
+    ``own`` the events the agent that started the download hears."""
+
+    def __init__(self, monkeypatch, stop_timeout=0.05):
+        from types import SimpleNamespace
+        monkeypatch.setattr(agent_events, "_listeners", ())
+        real = mds.start_download_progress
+        monkeypatch.setattr(mds, "start_download_progress",
+                            lambda: real(poll_seconds=0.01, stop_timeout=stop_timeout))
+        self.holding, self.release, self.let_go = (threading.Event(), threading.Event(),
+                                                   threading.Event())
+        self.after, self.own = [], []
+        agent_events.add_event_listener(self._slow)
+        agent_events.add_event_listener(
+            lambda e: self.after.append(e.type) if e.type.startswith("model_download_") else None)
+        self.agent = SimpleNamespace(current_session_id=None, _current_user_scope_id=None,
+                                     _event_listeners=(self.own.append,))
+
+    def _slow(self, event):
+        if event.type == "model_download_progress" and not self.holding.is_set():
+            self.holding.set()
+            self.release.wait(10)
+            self.let_go.set()
+
+    def download(self, **kwargs):
+        with agent_events.producing(self.agent):
+            with mds.downloading("a/b", "b", **kwargs) as outcome:
+                MODEL_DOWNLOAD.update(1, 2)
+                assert self.holding.wait(2), "no progress event reached the listener"
+                outcome["success"] = True
+
+    def close(self):
+        self.release.set()
+        MODEL_DOWNLOAD.finish()
+        wait_until(lambda: not [t for t in threading.enumerate()
+                                if t.name in ("model-download-broadcast", "model-download-done")
+                                and t.is_alive()], timeout=12)
+
+
 def test_the_end_follows_a_progress_event_a_listener_still_holds(monkeypatch):
     """A listener that holds a progress event past the progress thread's stop wait: the
-    download returns at once (the stop stays bounded), and the end reaches the listeners
-    after that progress event, never before it, still heard by the agent that started the
-    download. MUTATION: publish the end without waiting for the progress thread - red;
-    publish it outside the caller's context - red."""
-    from types import SimpleNamespace
-    monkeypatch.setattr(agent_events, "_listeners", ())
-    real = mds.start_download_progress
-    monkeypatch.setattr(mds, "start_download_progress",
-                        lambda: real(poll_seconds=0.01, stop_timeout=0.05))
-    holding, release, after = threading.Event(), threading.Event(), []
-
-    def _slow(event):
-        if event.type == "model_download_progress" and not holding.is_set():
-            holding.set()
-            release.wait(5)
-    agent_events.add_event_listener(_slow)
-    agent_events.add_event_listener(
-        lambda e: after.append(e.type) if e.type.startswith("model_download_") else None)
-    own = []
-    agent = SimpleNamespace(current_session_id=None, _current_user_scope_id=None,
-                            _event_listeners=(own.append,))
+    download returns while the listener still holds it (the stop stays bounded), and the end
+    reaches the listeners after that progress event, never before it, still heard by the
+    agent that started the download. MUTATION: publish the end without waiting for the
+    progress thread - red; wait for it on the download's own thread - red (the download
+    returns only once the listener let go); publish it outside the caller's context - red."""
+    held = _HeldListener(monkeypatch)
     try:
-        started = time.monotonic()
-        with agent_events.producing(agent):
-            with mds.downloading("a/b", "b") as outcome:
-                MODEL_DOWNLOAD.update(1, 2)
-                assert holding.wait(2), "no progress event reached the listener"
-                outcome["success"] = True
-        assert time.monotonic() - started < 2.0, "the download waited for the listener"
-        assert "model_download_done" not in after
-        release.set()
-        assert _wait_for(lambda: "model_download_done" in after)
+        held.download()
+        assert not held.let_go.is_set(), "the download waited for the listener"
+        assert "model_download_done" not in held.after
+        held.release.set()
+        assert wait_until(lambda: "model_download_done" in held.after, timeout=5)
+        after = held.after
         assert after[-1] == "model_download_done" and after.count("model_download_done") == 1
         assert "model_download_progress" in after
-        assert [e.type for e in own] == ["model_download_done"]
+        assert [e.type for e in held.own] == ["model_download_done"]
     finally:
-        release.set()
-        MODEL_DOWNLOAD.finish()
-        _wait_for(lambda: not [t for t in threading.enumerate()
-                               if t.name in ("model-download-broadcast", "model-download-done")
-                               and t.is_alive()])
+        held.close()
+
+
+def test_a_listener_that_never_returns_does_not_hold_the_end_back(monkeypatch):
+    """The end waits for a held progress event at most ``end_wait``, then is published anyway,
+    once, while the listener still holds it: a listener that never returns must not keep the
+    banner open. MUTATION: join the progress thread without a bound - red."""
+    held = _HeldListener(monkeypatch)
+    try:
+        held.download(end_wait=0.05)
+        assert wait_until(lambda: "model_download_done" in held.after, timeout=5)
+        assert not held.let_go.is_set(), "the end waited for the listener"
+        assert held.after.count("model_download_done") == 1
+        assert [e.type for e in held.own] == ["model_download_done"]
+    finally:
+        held.close()
 
 
 def test_the_end_is_published_when_the_extra_fails(heard):

@@ -181,7 +181,8 @@ def start_download_progress(poll_seconds: float = 0.5,
 
 
 @contextlib.contextmanager
-def downloading(repo: str, filename: str, done_extra: Optional[Callable[[], dict]] = None):
+def downloading(repo: str, filename: str, done_extra: Optional[Callable[[], dict]] = None,
+                end_wait: float = 60.0):
     """A download every listener sees: marks :data:`MODEL_DOWNLOAD` active, publishes its
     progress (``start_download_progress``), and at the end marks it finished, stops the
     progress thread and publishes one ``model_download_done`` ``{success, **done_extra()}``
@@ -194,7 +195,11 @@ def downloading(repo: str, filename: str, done_extra: Optional[Callable[[], dict
     the last progress event, also when a listener held that one past the progress thread's
     stop wait: then the end is published once that thread is done, from a thread of its own
     in this thread's context (the same listeners hear it), and the download returns
-    without waiting for it."""
+    without waiting for it. That thread waits at most ``end_wait`` seconds and publishes the
+    end anyway: a listener that never returns must not keep the banner open for good. Named
+    boundary: a progress event that listener releases after the end reaches the listeners
+    behind it late, and VAF's banner shows that frame again until the next download's end;
+    it takes a listener blocked for a minute, which no listener of VAF's is."""
     from vaf.core import agent_events
 
     outcome = {"success": False}
@@ -230,7 +235,7 @@ def downloading(repo: str, filename: str, done_extra: Optional[Callable[[], dict
             context = contextvars.copy_context()
 
             def _after_progress() -> None:
-                in_flight.join()
+                in_flight.join(end_wait)
                 context.run(_publish_done)
 
             threading.Thread(target=_after_progress, daemon=True,

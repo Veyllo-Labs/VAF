@@ -1839,9 +1839,14 @@ class _TurnEndingQueue:
             # without a chat has no record to clear.
             session_id = getattr(task, "session_id", None) if task is not None else None
             if session_id and not is_system_command(task):
-                agent_events.publish_declared(
-                    "turn_left_queue", {"turnId": getattr(task, "turn_id", None)},
-                    session_id=session_id)
+                # Stamped from the task alone, never from the thread's declarations: two exits
+                # (a cross-channel drop, a revoked account) end the turn before bind_turn has
+                # declared it, so the thread still names the previous turn's account, turn
+                # and room. The event names the chat and the turn and no account.
+                turn_id = getattr(task, "turn_id", None)
+                agent_events.publish(
+                    None, "turn_left_queue", {"turnId": turn_id}, session_id=session_id,
+                    user_scope_id=None, tool_call_id=None, turn_id=turn_id)
         except Exception:
             pass
         if task is self._task:

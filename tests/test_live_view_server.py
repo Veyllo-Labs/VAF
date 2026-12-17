@@ -520,6 +520,45 @@ def test_every_exit_of_a_web_turn_tells_the_record(monkeypatch):
     assert [n for _, n in inner.done] == [1, 2, 3, 3]
 
 
+def test_the_turn_end_is_stamped_from_the_task_not_the_thread(monkeypatch):
+    """The cross-channel drop and the revoked-account drop end a turn before bind_turn
+    declares it, so the runner thread still names the previous turn's account, turn and
+    room. The event's stamp is the task's chat and turn, with no account and no room.
+    MUTATION: publish through publish_declared again (stamp from the thread) - red."""
+    import contextvars
+    from vaf.core import headless_runner as hr
+    from vaf.core.log_helper import set_log_scope
+    from vaf.core.subagent_ipc import set_current_room_id, set_current_turn_id
+    from vaf.core.task_queue import AgentTask
+    heard = _turn_left_events(monkeypatch)
+
+    class _Q:
+        def __init__(self, task):
+            self.task = task
+
+        def get(self):
+            return self.task
+
+        def task_done(self, task=None):
+            pass
+
+    chat_a = AgentTask(session_id="A", input_text="hi", source="web")
+
+    def _exit_with_stale_declarations():
+        set_log_scope("ef56ab78-bbbb")          # the previous turn's account
+        set_current_turn_id("turn-of-b")
+        set_current_room_id("room-of-b")
+        q = hr._TurnEndingQueue(_Q(chat_a))
+        q.get()
+        q.task_done(task=chat_a)                # the exit names the task
+        q.get()
+        q.task_done()                           # and the bare one
+
+    contextvars.copy_context().run(_exit_with_stale_declarations)
+    assert [(e.session_id, e.user_scope_id, e.turn_id, e.room_id, e.data) for e in heard] == [
+        ("A", None, chat_a.turn_id, None, {"turnId": chat_a.turn_id})] * 2
+
+
 def test_a_refused_turn_stores_its_turn_id(tmp_path, monkeypatch):
     """The refused turn's question is stored too; with its turn id the record's prompt is
     recognised as stored. MUTATION: store it without the turn id - red."""

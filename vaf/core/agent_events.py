@@ -79,9 +79,11 @@ Two vocabularies, one delivery:
   ``progress_pct``, ``bytes_done``, ``bytes_total``, ``speed_str``) twice a second from the
   download's progress thread, and one ``model_download_done`` (``success``, plus ``models``
   for a GGUF) at its end.
-* ``publish_declared`` carries VAF's runner's ``turn_left_queue`` (``turnId``), published for
-  a chat turn's chat on every way the turn leaves the queue, before the queue's own
-  ``task_done``: VAF's web interface then clears the turn from the chat's live record.
+* The same ``publish``, with no agent, carries VAF's runner's ``turn_left_queue``
+  (``turnId``), published for a chat turn's chat on every way the turn leaves the queue,
+  before the queue's own ``task_done``: VAF's web interface then clears the turn from the
+  chat's live record. Its stamp is the task's chat and turn and no account or room, whatever
+  the runner thread declared last: two exits end a turn before the thread declares it.
 * The same ``publish`` carries VAF's narration (``vaf.core.narration``): ``new_log``
   (``entry``: ``timestamp``, ``message``, ``level``, ``source``), one line of what VAF says
   it is doing (the router, the context, the runner's steps, a tool's progress). It is

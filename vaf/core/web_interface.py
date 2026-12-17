@@ -29,6 +29,7 @@ from vaf.core.log_helper import append_domain_log
 from vaf.core.outage import OutageMemory
 from vaf import add_event_listener, own_links_as_labels
 from vaf.core.agent_events import set_chat_in_view_resolver
+from vaf.core.composer_lane import set_local_model_loader
 from vaf.core.parent_relay import address, internal_api_base, post, relay, send
 from vaf.core.processes import in_subagent_process
 from vaf.core.progress import VAF_LIVE_VIEW_TYPES
@@ -1489,5 +1490,17 @@ def _chat_in_view(user_scope_id: str) -> Optional[str]:
     return best
 
 
+def _load_control_model() -> None:
+    """Load the local model through the agent the server registered (``register_agent``, the
+    runner's worker 1): nothing without one, and nothing unless it runs the local provider.
+    Registered as the Composer's model loader (``composer_lane.set_local_model_loader``); the
+    manager is looked up per call."""
+    agent = getattr(get_web_interface(), "agent_instance", None)
+    if agent is None or getattr(agent, "provider", "local") != "local":
+        return
+    agent.load_model(skip_download_check=True)
+
+
 add_event_listener(_deliver_agent_event)
 set_chat_in_view_resolver(_chat_in_view)
+set_local_model_loader(_load_control_model)

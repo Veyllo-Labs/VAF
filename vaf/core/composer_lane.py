@@ -119,20 +119,36 @@ def local_model_is_cold() -> bool:
         return True
 
 
+# What brings the local model up when the Composer finds it down, or None. One slot per
+# process: the attached UI registers it (VAF's web interface asks its control agent), so this
+# lane loads the model the way every other lane does without importing a UI.
+_local_model_loader: Optional[Callable[[], Any]] = None
+
+
+def set_local_model_loader(loader: Optional[Callable[[], Any]]) -> None:
+    """Register what loads the local model for a Composer request that finds the llama server
+    down: ``loader()``, called on the request's thread, may block until the load is under way
+    and may raise. VAF's web interface registers one when it is imported; it asks the agent the
+    server registered (``register_agent``) to ``load_model``, never a second one (Rule 4.6:
+    one llama server). Internal, not on the facade: one lane asks it, VAF's mail and messenger
+    Composer. Process-wide; the last registration wins and None removes it."""
+    global _local_model_loader
+    _local_model_loader = loader
+
+
 def ensure_local_model() -> None:
-    """Ask the running agent to load the local model, the way every other
-    non-chat lane does (`agent.load_model()` in automations, thinking runs and the
-    headless runner). Best effort: if there is no agent instance (CLI-only, or the
-    web app is still starting) we fall through to the health wait, which is also
-    what happens when someone else is already loading it."""
+    """Ask the registered loader to load the local model, the way every other non-chat lane
+    does (`agent.load_model()` in automations, thinking runs and the headless runner). Best
+    effort: without a loader (a process without VAF's web interface), or when it raises, we
+    fall through to the health wait, which is also what happens when someone else is already
+    loading it. Never raises."""
+    loader = _local_model_loader
+    if loader is None:
+        return
     try:
-        from vaf.core.web_interface import get_web_interface
-        agent = getattr(get_web_interface(), "agent_instance", None)
-        if agent is None or getattr(agent, "provider", "local") != "local":
-            return
         logger.info("composer: local model not ready, requesting load")
-        agent.load_model(skip_download_check=True)
-    except Exception as e:  # pragma: no cover - never let this break the request
+        loader()
+    except Exception as e:  # never let this break the request
         logger.warning("composer: could not request a model load: %s", e)
 
 

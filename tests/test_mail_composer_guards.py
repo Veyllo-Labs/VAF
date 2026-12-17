@@ -323,12 +323,104 @@ def test_a_model_that_never_comes_up_is_reported(monkeypatch):
     assert ei.value.code == "local_unavailable"
 
 
+def _local_lane(monkeypatch, codes):
+    """The local lane with /health answering `codes` in turn (the last one repeats) and a
+    one-chunk stream; what was loaded is counted by the caller's loader."""
+    import requests as rq
+
+    monkeypatch.setattr(Config, "get", classmethod(
+        lambda cls, k, d=None: "local" if k == "provider" else Config.DEFAULTS.get(k, d)))
+    monkeypatch.setattr(Config, "get_llama_server_url",
+                        classmethod(lambda cls, e="": "http://127.0.0.1:8080"))
+    answers = list(codes)
+
+    class _R:
+        def __init__(self, code):
+            self.status_code = code
+
+    monkeypatch.setattr(rq, "get", lambda *a, **k: _R(answers.pop(0) if len(answers) > 1
+                                                       else answers[0]))
+    monkeypatch.setattr(lane.time, "sleep", only_on_thread(lambda _s: None))
+
+    class _Res:
+        status_code = 200
+        encoding = "utf-8"
+
+        def raise_for_status(self):
+            pass
+
+        def iter_lines(self, decode_unicode=False):
+            yield 'data: {"choices":[{"delta":{"content":"hi"}}]}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(rq, "post", lambda *a, **k: _Res())
+
+
+@pytest.mark.parametrize("codes, loads", [([503, 200], 1), ([200], 0)])
+def test_the_registered_loader_runs_only_for_a_model_that_is_down(monkeypatch, codes, loads):
+    """With a loader registered, a request that finds the server down asks it once; one that
+    finds it healthy never does. MUTATION: call the loader when /health passes, or call
+    ensure_local_model twice - red."""
+    calls = []
+    monkeypatch.setattr(lane, "_local_model_loader", lambda: calls.append("load"))
+    _local_lane(monkeypatch, codes)
+    out = "".join(lane.stream_completion([{"role": "user", "content": "x"}], 100, 0.3))
+    assert out == "hi" and calls == ["load"] * loads
+
+
+def test_without_a_loader_the_request_waits_on_health(monkeypatch):
+    """A process without VAF's web interface has no loader: nothing is asked, the request
+    waits for /health as before and streams once the model is up."""
+    monkeypatch.setattr(lane, "_local_model_loader", None)
+    _local_lane(monkeypatch, [503, 503, 200])
+    assert "".join(lane.stream_completion([{"role": "user", "content": "x"}], 100, 0.3)) == "hi"
+
+
 def test_ensure_local_model_never_raises_into_the_request(monkeypatch):
-    """No agent instance (CLI-only, or the app is still starting) must degrade to
-    the health wait, not to a 500."""
-    monkeypatch.setattr("vaf.core.web_interface.get_web_interface",
-                        lambda: (_ for _ in ()).throw(RuntimeError("no web interface")))
+    """A loader that raises (no agent yet, a failed load) degrades to the health wait, not to
+    a 500. MUTATION: drop the try around the loader call - red."""
+    def _boom():
+        raise RuntimeError("no control agent")
+
+    monkeypatch.setattr(lane, "_local_model_loader", _boom)
     lane.ensure_local_model()          # must not raise
+    monkeypatch.setattr(lane, "_local_model_loader", None)
+    lane.ensure_local_model()          # nothing registered: nothing to do
+
+
+def test_the_lane_imports_no_web_module():
+    """The Composer reaches the model loader through its slot, never through the web
+    interface. MUTATION: import get_web_interface in ensure_local_model again - red."""
+    tree = ast.parse(pathlib.Path(lane.__file__).read_bytes())
+    modules = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+    modules |= {a.name for node in ast.walk(tree) if isinstance(node, ast.Import)
+                for a in node.names}
+    assert not {m for m in modules if m and m.startswith(("vaf.core.web_", "vaf.api"))}
+
+
+@pytest.mark.parametrize("provider, loaded", [("local", 1), ("deepseek", 0), (None, 0)])
+def test_the_web_interface_registers_a_loader_for_its_control_agent(monkeypatch, provider,
+                                                                    loaded):
+    """Importing VAF's web interface registers its loader: it asks the agent the server
+    registered to load the model, only when that agent runs the local provider, and does
+    nothing without an agent. MUTATION: remove the registration line, or drop the provider
+    check - red."""
+    from types import SimpleNamespace
+
+    from vaf.core import web_interface
+    assert lane._local_model_loader is web_interface._load_control_model
+    calls = []
+    agent = None if provider is None else SimpleNamespace(
+        provider=provider, load_model=lambda **kw: calls.append(kw))
+    monkeypatch.setattr(web_interface, "get_web_interface",
+                        lambda: SimpleNamespace(agent_instance=agent))
+    lane.ensure_local_model()
+    assert calls == [{"skip_download_check": True}] * loaded
 
 
 def test_the_error_code_reaches_the_client(monkeypatch):

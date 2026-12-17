@@ -588,7 +588,10 @@ for. Off by default because it widens what untrusted mail can reach a prompt fro
 
 **Local model.** A cold local model is LOADED, not reported. The route asks the
 running agent (`agent.load_model()`, the same call automations, thinking runs and
-the headless runner make), then waits for `/health` for up to 90 s, and only
+the headless runner make) through the loader VAF's web interface registers on the
+lane (`composer_lane.set_local_model_loader`; the agent is the one the server
+registered, so the lane imports no web module, and a process without the web
+interface has no loader and only waits), then waits for `/health` for up to 90 s, and only
 reports a failure if the model genuinely does not come up. It emits a notice frame
 first so the panel can say why nothing is happening - a silent minute of
 "writing ..." while a multi-GB GGUF maps from disk is indistinguishable from a

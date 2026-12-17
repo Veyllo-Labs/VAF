@@ -842,12 +842,6 @@ async def _send_room_transcript(websocket, room, user_scope_id: Optional[str],
 log("WebServer", "Getting WebInterfaceManager...")
 manager = get_web_interface()
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# WHISPER MODEL SINGLETON - Prevents memory leak from reloading model per request
-# ═══════════════════════════════════════════════════════════════════════════════
-_whisper_model = None
-_whisper_model_lock = threading.Lock()
-
 # Live-call state per WebSocket connection (voice-agent first layer):
 # {id(websocket): {"history": [...], "lang": str, "scope": str}}. Entries are removed on
 # voice_call_end AND on socket teardown.
@@ -860,80 +854,6 @@ _whisper_model_lock = threading.Lock()
 # blip that makes the client reconnect on a NEW id(websocket) - would leave one behind.
 # Hence the teardown pop, plus a liveness intersection at the reading end.
 _VOICE_CALLS: dict = {}
-
-def _rss_mb() -> float:
-    """Resident memory in MB for the load log, 0.0 when psutil is unavailable.
-
-    Diagnostics must never decide whether transcription works.
-    """
-    try:
-        import psutil
-        return psutil.Process().memory_info().rss / (1024 * 1024)
-    except Exception:
-        return 0.0
-
-
-def get_whisper_model():
-    """Get or lazily load the Whisper STT model (singleton)."""
-    global _whisper_model
-    if _whisper_model is None:
-        with _whisper_model_lock:
-            if _whisper_model is None:  # Double-check
-                model_size = Config.get("speech_stt_whisper_model", "base")
-                # ONLY the faster-whisper import may raise ImportError out of
-                # here: the caller turns that into "local STT is not usable",
-                # and the memory bookkeeping below used to sit in the same try,
-                # so a missing psutil was reported as a missing faster-whisper.
-                # The original message travels with it - an installed package
-                # whose native dependency fails to load (arch mismatch, a
-                # frequent macOS case) says something different from an absent
-                # one, and the user needs to see which.
-                try:
-                    import importlib
-
-                    whisper_module = importlib.import_module("faster_whisper")
-                    WhisperModel = getattr(whisper_module, "WhisperModel")
-                except ImportError as exc:
-                    raise ImportError(
-                        f"faster-whisper is not usable ({exc}). "
-                        'Install it with: pip install "vaf[speech]"'
-                    ) from exc
-
-                mem_before = _rss_mb()
-                log("WebServer", f"Loading WhisperModel ({model_size}, CPU, int8) - Memory before: {mem_before:.0f}MB")
-                _whisper_model = WhisperModel(model_size, device="cpu", compute_type="int8")
-                mem_after = _rss_mb()
-                log("WebServer", f"WhisperModel ({model_size}) loaded - Memory after: {mem_after:.0f}MB (delta: {mem_after-mem_before:.0f}MB)")
-
-                # Log to file (consolidated in memory.log)
-                append_domain_log("memory", f"[WHISPER] WhisperModel({model_size}): {mem_before:.0f}MB -> {mem_after:.0f}MB (delta: {mem_after-mem_before:.0f}MB)")
-    return _whisper_model
-
-def unload_whisper_model():
-    """Unload Whisper model to free memory."""
-    global _whisper_model
-    with _whisper_model_lock:
-        if _whisper_model is not None:
-            del _whisper_model
-            _whisper_model = None
-            import gc
-            gc.collect()
-            log("WebServer", "WhisperModel unloaded")
-
-
-def _transcribe_local(path: str, key: Optional[str] = None, *,
-                      deadline_s: Optional[float] = None, cancelled=None, on_wait=None) -> str:
-    """Local faster-whisper, as ONE blocking call for an executor thread: the model load,
-    the transcription and the segment join (the generator transcribes lazily, so joining
-    it IS the work). It ran on the event loop before and froze every connection for as
-    long as it ran. One in-process model, so one slot (`stt_local`). ImportError from the
-    load propagates: the caller words that message."""
-    from vaf.core import speech_client
-    with speech_client.speech_queue("stt_local").slot(
-            key, deadline_s=deadline_s, cancelled=cancelled, on_wait=on_wait):
-        model = get_whisper_model()
-        segments, _info = model.transcribe(path, beam_size=5)
-        return " ".join(segment.text for segment in segments)
 
 
 def _queue_wait_sender(websocket, loop, msg_type: str, armed=None, resource=None, *,
@@ -9646,7 +9566,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             try:
                                 text = await loop.run_in_executor(
                                     None,
-                                    lambda: _transcribe_local(
+                                    lambda: speech_client.transcribe_local(
                                         temp_path, _stt_user,
                                         deadline_s=speech_client.WAIT_LIVE_S,
                                         on_wait=_stt_on_wait))

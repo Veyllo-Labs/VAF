@@ -333,7 +333,7 @@ recently, so one person with many requests does not hold up the others.
 | Queue | Resource | Slots | Where it is taken |
 |---|---|---|---|
 | `stt` | the STT container (`/asr`, and its `/transcribe` fallback in the same slot) | 1 | `speech_client.transcribe` |
-| `stt_local` | the local faster-whisper model | 1 | `web_server._transcribe_local`, in an executor thread (it ran on the event loop before and froze every connection while it ran) |
+| `stt_local` | the local faster-whisper model | 1 | `speech_client.transcribe_local`, in an executor thread (it ran on the event loop before and froze every connection while it ran) |
 | `stt_api` | a cloud STT provider | unbounded, measured only | `speech_client.transcribe` |
 | `tts` | the TTS container | 1 | `speech_client.synthesize_docker` |
 | `tts_chatterbox` | a chatterbox server | 1 | `speech_client.synthesize_docker`, chosen by the URL |

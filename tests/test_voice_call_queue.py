@@ -190,8 +190,8 @@ def test_page_forwards_the_dictation_queue_fields():
 
 def test_local_whisper_does_not_block_the_loop(dictation_env, monkeypatch):
     """The local faster-whisper lane runs in an executor thread under stt_local, so the
-    event loop serves everyone else meanwhile. MUTATION: call _transcribe_local directly
-    in the coroutine - red."""
+    event loop serves everyone else meanwhile, through the speech client's
+    transcribe_local. MUTATION: call transcribe_local directly in the coroutine - red."""
     from vaf.core import speech_api
     ws_mod = dictation_env["ws_mod"]
     monkeypatch.setattr(speech_api, "resolve_stt_engine", lambda: "local")
@@ -210,7 +210,8 @@ def test_local_whisper_does_not_block_the_loop(dictation_env, monkeypatch):
                 yield _Seg()
             return segments(), None
 
-    monkeypatch.setattr(ws_mod, "get_whisper_model", lambda: _Model())
+    from vaf.core import speech_client
+    monkeypatch.setattr(speech_client, "get_whisper_model", lambda: _Model())
     ticks = []
     sock = FakeWebSocket([_dictation_frame()])
 

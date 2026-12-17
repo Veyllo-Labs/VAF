@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+import vaf.core.speech_client as speech_client
 import vaf.core.web_server as web_server
 
 _REPO = Path(__file__).resolve().parents[1]
@@ -24,7 +25,7 @@ _REPO = Path(__file__).resolve().parents[1]
 def _no_cached_model(monkeypatch):
     """The loader is a singleton; a model cached by another test would skip
     the import entirely and make every assertion below vacuous."""
-    monkeypatch.setattr(web_server, "_whisper_model", None, raising=False)
+    monkeypatch.setattr(speech_client, "_whisper_model", None)
 
 
 def test_the_real_import_failure_is_reported_not_a_guess(monkeypatch):
@@ -41,7 +42,7 @@ def test_the_real_import_failure_is_reported_not_a_guess(monkeypatch):
 
     monkeypatch.setattr(importlib, "import_module", _fail)
     with pytest.raises(ImportError) as excinfo:
-        web_server.get_whisper_model()
+        speech_client.get_whisper_model()
     assert "incompatible architecture" in str(excinfo.value)
     assert 'pip install "vaf[speech]"' in str(excinfo.value), \
         "the message must name an install command that actually exists"
@@ -61,7 +62,7 @@ def test_a_missing_psutil_is_not_blamed_on_faster_whisper(monkeypatch):
         return real_import(name, *a, **kw)
 
     monkeypatch.setattr(builtins, "__import__", _no_psutil)
-    assert web_server._rss_mb() == 0.0
+    assert speech_client._rss_mb() == 0.0
 
 
 def test_the_websocket_error_names_the_setting_and_the_reason():
@@ -74,6 +75,51 @@ def test_the_websocket_error_names_the_setting_and_the_reason():
     assert "Settings > Voice" in src, "the message no longer names the setting"
     assert "faster-whisper not installed." not in src, \
         "the blanket 'not installed' verdict is back"
+
+
+def test_unloading_says_whether_a_model_was_there(monkeypatch):
+    """`unload_whisper_model` is True only when a model was loaded and is gone now: the
+    emergency cleanup words its log line from that answer.
+    MUTATION: make unload_whisper_model return None, or True without a model - red."""
+    assert speech_client.unload_whisper_model() is False
+    monkeypatch.setattr(speech_client, "_whisper_model", object())
+    assert speech_client.unload_whisper_model() is True
+    assert speech_client._whisper_model is None
+    assert speech_client.unload_whisper_model() is False
+
+
+@pytest.mark.parametrize("unloaded, line", [(True, "  - Unloaded Whisper model"),
+                                            (False, "  - Whisper model not loaded (skipped)")])
+def test_the_emergency_cleanup_frees_the_model_through_the_speech_client(monkeypatch, unloaded,
+                                                                          line):
+    """The memory profiler's emergency cleanup asks the speech client, which holds the model,
+    and logs what that answered. MUTATION: import the unload from web_server again, or log
+    "Unloaded" without asking - red."""
+    from types import SimpleNamespace
+
+    from vaf.core import memory_profiler
+    from vaf.core import speech as speech_mod
+    calls, logged = [], []
+    monkeypatch.setattr(speech_client, "unload_whisper_model",
+                        lambda: calls.append("unload") or unloaded)
+    monkeypatch.setattr(speech_mod, "get_speech_manager", lambda: None)
+    # The embedding cache is the cleanup's first step; its service is not this test's.
+    monkeypatch.setitem(sys.modules, "vaf.memory.embeddings",
+                        SimpleNamespace(get_embedding_service=lambda: None))
+    profiler = memory_profiler.MemoryProfiler.__new__(memory_profiler.MemoryProfiler)
+    monkeypatch.setattr(profiler, "_log", logged.append, raising=False)
+    monkeypatch.setattr(profiler, "_get_memory_mb", lambda: 0.0, raising=False)
+    profiler._emergency_cleanup()
+    assert calls == ["unload"]
+    assert line in logged, logged
+
+
+def test_the_web_server_keeps_no_copy_of_the_model():
+    """The model lives in the speech client alone: no second singleton, no re-export.
+    MUTATION: re-export get_whisper_model from web_server - red."""
+    for name in ("get_whisper_model", "unload_whisper_model", "_whisper_model",
+                 "_transcribe_local", "_rss_mb"):
+        assert not hasattr(web_server, name), name
 
 
 def test_choosing_a_cloud_provider_leaves_no_local_engine_behind():

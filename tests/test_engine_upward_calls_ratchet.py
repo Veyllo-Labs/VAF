@@ -70,7 +70,6 @@ _WEB_CALLS = {
     "vaf/core/backend.py": 1,
     "vaf/core/composer_lane.py": 1,
     "vaf/core/headless_runner.py": 4,
-    "vaf/core/memory_profiler.py": 1,
     "vaf/core/vllm_server.py": 1,
     # 6, up from 3, and no new dependency: the tray used to IMPORT the module-global `app`,
     # which this scan cannot count, and now builds each listener's instance by a counted call
@@ -89,7 +88,6 @@ _WEB_IMPORTERS = frozenset({
     "vaf/core/backend.py",
     "vaf/core/composer_lane.py",
     "vaf/core/headless_runner.py",
-    "vaf/core/memory_profiler.py",
     "vaf/core/vllm_server.py",
     "vaf/tray.py",
 })

@@ -185,9 +185,8 @@ class MemoryProfiler:
 
         # Unload Whisper STT model (can be 1–20GB+; native allocs not freed by gc alone)
         try:
-            from vaf.core.web_server import unload_whisper_model, _whisper_model
-            if _whisper_model is not None:
-                unload_whisper_model()
+            from vaf.core.speech_client import unload_whisper_model
+            if unload_whisper_model():
                 self._log("  - Unloaded Whisper model")
             else:
                 self._log("  - Whisper model not loaded (skipped)")

@@ -21,8 +21,8 @@ Contracts (all functions log instead of raising):
 Every lane waits in a fair queue (vaf/core/fair_queue.py) at exactly ONE place per
 resource, so nothing nests: the STT container (`stt`), the TTS container (`tts`), a
 chatterbox server (`tts_chatterbox`), the Piper binary (`tts_piper`, in
-SpeechManager.synthesize_audio) and the local faster-whisper model (`stt_local`, in the
-web server). The cloud lanes (`stt_api`, `tts_api`) have no local capacity to protect and
+SpeechManager.synthesize_audio) and the local faster-whisper model (`stt_local`,
+`transcribe_local`). The cloud lanes (`stt_api`, `tts_api`) have no local capacity to protect and
 are unbounded pass-throughs that only measure. With `busy_raises=True` a refusal raises
 fair_queue.QueueBusy instead of returning the failure value, so a caller can tell "busy"
 from "failed".
@@ -277,6 +277,94 @@ def transcribe(
     except Exception as e:
         logger.warning("STT transcription error: %s", e)
         return None, None
+
+
+# ── The local faster-whisper model ─────────────────────────────────────────────
+# One model per process, loaded on first use and kept: loading it per request leaked memory.
+# The web server's dictation and live call use it through `transcribe_local`; the memory
+# profiler's emergency cleanup frees it (`unload_whisper_model`).
+_whisper_model = None
+_whisper_model_lock = threading.Lock()
+
+
+def _rss_mb() -> float:
+    """Resident memory in MB for the load log, 0.0 when psutil is unavailable.
+
+    Diagnostics must never decide whether transcription works.
+    """
+    try:
+        import psutil
+        return psutil.Process().memory_info().rss / (1024 * 1024)
+    except Exception:
+        return 0.0
+
+
+def get_whisper_model():
+    """Get or lazily load the Whisper STT model (singleton)."""
+    global _whisper_model
+    if _whisper_model is None:
+        with _whisper_model_lock:
+            if _whisper_model is None:  # Double-check
+                model_size = Config.get("speech_stt_whisper_model", "base")
+                # ONLY the faster-whisper import may raise ImportError out of
+                # here: the caller turns that into "local STT is not usable",
+                # and the memory bookkeeping below used to sit in the same try,
+                # so a missing psutil was reported as a missing faster-whisper.
+                # The original message travels with it - an installed package
+                # whose native dependency fails to load (arch mismatch, a
+                # frequent macOS case) says something different from an absent
+                # one, and the user needs to see which.
+                try:
+                    import importlib
+
+                    whisper_module = importlib.import_module("faster_whisper")
+                    WhisperModel = getattr(whisper_module, "WhisperModel")
+                except ImportError as exc:
+                    raise ImportError(
+                        f"faster-whisper is not usable ({exc}). "
+                        'Install it with: pip install "vaf[speech]"'
+                    ) from exc
+
+                mem_before = _rss_mb()
+                logger.info("Loading WhisperModel (%s, CPU, int8) - Memory before: %.0fMB",
+                            model_size, mem_before)
+                _whisper_model = WhisperModel(model_size, device="cpu", compute_type="int8")
+                mem_after = _rss_mb()
+                logger.info("WhisperModel (%s) loaded - Memory after: %.0fMB (delta: %.0fMB)",
+                            model_size, mem_after, mem_after - mem_before)
+
+                # Log to file (consolidated in memory.log)
+                from vaf.core.log_helper import append_domain_log
+                append_domain_log("memory", f"[WHISPER] WhisperModel({model_size}): {mem_before:.0f}MB -> {mem_after:.0f}MB (delta: {mem_after-mem_before:.0f}MB)")
+    return _whisper_model
+
+
+def unload_whisper_model() -> bool:
+    """Unload the Whisper model to free memory. True when a model was loaded and is gone
+    now, False when none was loaded."""
+    global _whisper_model
+    with _whisper_model_lock:
+        if _whisper_model is None:
+            return False
+        _whisper_model = None
+    import gc
+    gc.collect()
+    logger.info("WhisperModel unloaded")
+    return True
+
+
+def transcribe_local(path: str, key: Optional[str] = None, *,
+                     deadline_s: Optional[float] = None, cancelled=None, on_wait=None) -> str:
+    """Local faster-whisper, as ONE blocking call for an executor thread: the model load,
+    the transcription and the segment join (the generator transcribes lazily, so joining
+    it IS the work). It ran on the event loop before and froze every connection for as
+    long as it ran. One in-process model, so one slot (`stt_local`). ImportError from the
+    load propagates: the caller words that message."""
+    with speech_queue("stt_local").slot(
+            key, deadline_s=deadline_s, cancelled=cancelled, on_wait=on_wait):
+        model = get_whisper_model()
+        segments, _info = model.transcribe(path, beam_size=5)
+        return " ".join(segment.text for segment in segments)
 
 
 def _post_stt(endpoint: str, payload: bytes, mime: str, filename: str):

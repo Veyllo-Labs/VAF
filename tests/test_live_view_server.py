@@ -467,17 +467,27 @@ def test_tool_update_names_its_turn(monkeypatch):
     assert sent[0]["turnId"] == "t7"
 
 
+def _turn_left_events(monkeypatch):
+    """The `turn_left_queue` events the process's listeners hear, from now on, with the
+    listeners this test did not add left out."""
+    from vaf.core import agent_events
+    heard = []
+    monkeypatch.setattr(agent_events, "_listeners", ())
+    agent_events.add_event_listener(
+        lambda e: heard.append(e) if e.type == "turn_left_queue" else None)
+    return heard
+
+
 def test_every_exit_of_a_web_turn_tells_the_record(monkeypatch):
-    """The runner's queue wrapper: task_done with the task, without it (several exits call it
-    bare), and a messenger turn, which writes to its chat's record like a web turn.
-    MUTATION: no call in the wrapper - red; forget the handed-out task - red; skip messenger
-    turns again - red."""
-    import types
+    """The runner's queue wrapper publishes `turn_left_queue` for the turn's chat, once per
+    exit and synchronously before the queue's own task_done: with the task, without it
+    (several exits call it bare), and a messenger turn, which writes to its chat's record
+    like a web turn. A task without a chat publishes nothing.
+    MUTATION: no publish in the wrapper - red; forget the handed-out task - red; skip
+    messenger turns again - red; publish after the queue's task_done - red."""
     from vaf.core import headless_runner as hr
     from vaf.core.task_queue import AgentTask
-    left = []
-    monkeypatch.setattr(hr, "get_web_interface", lambda: types.SimpleNamespace(
-        turn_left_queue=lambda sid, tid: left.append((sid, tid))))
+    heard = _turn_left_events(monkeypatch)
 
     class _Q:
         def __init__(self, tasks):
@@ -487,19 +497,27 @@ def test_every_exit_of_a_web_turn_tells_the_record(monkeypatch):
             return self.tasks.pop(0) if self.tasks else None
 
         def task_done(self, task=None):
-            self.done.append(task)
+            self.done.append((task, len(heard)))
 
     web = AgentTask(session_id="A", input_text="hi", source="web")
     web2 = AgentTask(session_id="B", input_text="hi", source="web")
     tg = AgentTask(session_id="telegram_1", input_text="hi", source="telegram")
-    q = hr._TurnEndingQueue(_Q([web, web2, tg]))
+    chatless = AgentTask(session_id="", input_text="hi", source="web")
+    inner = _Q([web, web2, tg, chatless])
+    q = hr._TurnEndingQueue(inner)
     assert q.get() is web
     q.task_done()                       # a bare exit
     q.get()
     q.task_done(task=web2)              # an exit that names it
     q.get()
     q.task_done()                       # a messenger turn writes to its chat's record too
-    assert left == [("A", web.turn_id), ("B", web2.turn_id), ("telegram_1", tg.turn_id)]
+    q.get()
+    q.task_done()                       # no chat, no record
+    assert [(e.session_id, e.data) for e in heard] == [
+        ("A", {"turnId": web.turn_id}), ("B", {"turnId": web2.turn_id}),
+        ("telegram_1", {"turnId": tg.turn_id})]
+    # Each event was heard before the queue's own task_done of its turn ran.
+    assert [n for _, n in inner.done] == [1, 2, 3, 3]
 
 
 def test_a_refused_turn_stores_its_turn_id(tmp_path, monkeypatch):
@@ -508,7 +526,7 @@ def test_a_refused_turn_stores_its_turn_id(tmp_path, monkeypatch):
     import types
     from vaf.core import headless_runner as hr
     from vaf.core.session import TURN_ID_KEY, SessionManager
-    monkeypatch.setattr(hr, "get_web_interface", lambda: types.SimpleNamespace(
+    monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: types.SimpleNamespace(
         emit_agent_message=lambda *a, **k: None, emit_message_complete=lambda *a, **k: None))
     mgr = SessionManager(storage_dir=str(tmp_path))
     task = types.SimpleNamespace(session_id="green123456", input_text="hello", turn_id="t5",
@@ -519,13 +537,11 @@ def test_a_refused_turn_stores_its_turn_id(tmp_path, monkeypatch):
 
 
 def test_a_system_command_does_not_touch_the_record(monkeypatch):
-    """MUTATION: drop the system-command check from the wrapper - red."""
-    import types
+    """A system command is no chat turn: nothing is published for it.
+    MUTATION: drop the system-command check from the wrapper - red."""
     from vaf.core import headless_runner as hr
     from vaf.core.task_queue import SYSTEM_COMMAND_PREFIX, SYSTEM_SESSION_ID, AgentTask
-    left = []
-    monkeypatch.setattr(hr, "get_web_interface", lambda: types.SimpleNamespace(
-        turn_left_queue=lambda sid, tid: left.append((sid, tid))))
+    left = _turn_left_events(monkeypatch)
     monkeypatch.setattr(hr, "is_system_command", lambda task: task.input_text.startswith(SYSTEM_COMMAND_PREFIX))
 
     class _Q:

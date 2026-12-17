@@ -724,10 +724,6 @@ def _ask_parked(client, row, action):
 
 @pytest.mark.parametrize("caps", [[], ["room"], CAPS])
 def test_agent_ask_old_app_refused(world, monkeypatch, caps):
-    import vaf.core.headless_runner as hr
-    monkeypatch.setattr(hr, "get_web_interface", lambda: SimpleNamespace(
-        emit_agent_message=lambda **k: None, log=lambda *a, **k: None,
-        emit_message_complete=lambda **k: None))
     client, row = _device(caps=caps)
     _ask_parked(client, row, _parked_tool())
     if caps == CAPS:
@@ -764,12 +760,7 @@ class _Model:
 
 @pytest.fixture
 def e2e(world, monkeypatch, tmp_path):
-    import vaf.core.headless_runner as hr
     import vaf.core.session as session_module
-    monkeypatch.setattr(hr, "get_web_interface", lambda: SimpleNamespace(
-        emit_agent_message=lambda **k: None, log=lambda *a, **k: None,
-        emit_message_complete=lambda **k: None,
-        emit_agent_message_append=lambda **k: None))
     session = session_module.Session(id=_ask_chat(), name="Veyllo App")
     session.metadata.update({"user_scope_id": SCOPE_A, "username": "alice",
                              "source": "veyllo_app"})

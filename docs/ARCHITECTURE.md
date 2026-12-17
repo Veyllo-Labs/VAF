@@ -250,9 +250,14 @@ deliberately deferred until real consumers show which seam needs it, so that
 risky surgery on the engine is driven by need, not speculation. The event seam is
 the first one built that way: four hand-wired consumers of a turn's output (the web
 interface, the Veyllo App link, the terminal app and the stream-json lane) and one
-sink slot per agent measured the need, and `vaf/core/agent_events.py` now carries the
-tool cards and the context updates to VAF's web interface as a listener, so the engine
-no longer calls the web interface for them.
+sink slot per agent measured the need, and `vaf/core/agent_events.py` now carries
+everything the engine has for VAF's web interface (the tool cards, the context updates,
+the turn's text, the model downloads, the turn leaving the runner's queue) to it as a
+listener. The engine calls and imports the web interface and the web server nowhere: the
+runner's control agent reaches the web interface by a hook the web server passes
+(`run_headless_agent(on_ready=...)`) and the Composer's model loader by a registration
+(`composer_lane.set_local_model_loader`), pinned at zero by
+`tests/test_engine_upward_calls_ratchet.py`.
 
 ---
 

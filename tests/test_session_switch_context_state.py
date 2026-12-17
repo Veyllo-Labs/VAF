@@ -422,7 +422,6 @@ def test_a_chat_that_did_not_load_is_answered_as_failed(monkeypatch):
         def emit_message_complete(self, content="", session_id=None):
             seen.append(("complete", content, session_id))
 
-    monkeypatch.setattr(hr, "get_web_interface", lambda: _Web())
     # The turn's close reaches the browser through the web interface's listener of the port.
     monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: _Web())
     # The error line is narration on the event port (`new_log`).

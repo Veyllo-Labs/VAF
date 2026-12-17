@@ -66,6 +66,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `vaf.set_current_session_id`, `vaf.session_context`, `vaf.set_current_turn_id` and
   `vaf.get_current_turn_id` are public, and `Agent.run` declares its own chat on the thread it
   runs on.
+- Applications built on VAF see VAF's model downloads on the event stream
+  (`model_download_progress`, `model_download_done`), the same frames VAF's own download
+  banner shows. The engine no longer calls VAF's web interface at all, so an agent you run
+  yourself never loads the web stack.
 
 ### Changed
 

@@ -315,7 +315,8 @@ def test_gguf_done_frame_unchanged(monkeypatch, tmp_path):
 
     from vaf.core import backend, web_interface
     pushed = []
-    monkeypatch.setattr(web_interface, "start_model_download_broadcast", lambda: (lambda: None))
+    monkeypatch.setattr("vaf.core.model_download_state.start_download_progress",
+                        lambda: (lambda: None))
     monkeypatch.setattr(web_interface, "get_web_interface",
                         lambda: SimpleNamespace(push_update=pushed.append))
 
@@ -338,7 +339,8 @@ def test_cancelled_download(config, monkeypatch, tmp_path):
     _fakes(monkeypatch, config, installed=True)
     monkeypatch.setattr(vs, "ensure_model", REAL_ENSURE_MODEL)
     monkeypatch.setattr(vs, "local_snapshot", lambda repo: "")
-    monkeypatch.setattr(web_interface, "start_model_download_broadcast", lambda: (lambda: None))
+    monkeypatch.setattr("vaf.core.model_download_state.start_download_progress",
+                        lambda: (lambda: None))
     monkeypatch.setattr(web_interface, "get_web_interface",
                         lambda: SimpleNamespace(push_update=lambda frame: None))
     ticks = []
@@ -414,7 +416,8 @@ def test_cancelled_gguf_download_has_no_fallback(monkeypatch, tmp_path):
     import huggingface_hub
 
     from vaf.core import backend, web_interface
-    monkeypatch.setattr(web_interface, "start_model_download_broadcast", lambda: (lambda: None))
+    monkeypatch.setattr("vaf.core.model_download_state.start_download_progress",
+                        lambda: (lambda: None))
     monkeypatch.setattr(web_interface, "get_web_interface",
                         lambda: SimpleNamespace(push_update=lambda frame: None))
     fetched = []
@@ -528,7 +531,8 @@ def test_a_plain_failure_is_no_cancel_while_another_download_was_cancelled(monke
 
     import vaf.core.gpu_detection as gd
     from vaf.core import backend, web_interface
-    monkeypatch.setattr(web_interface, "start_model_download_broadcast", lambda: (lambda: None))
+    monkeypatch.setattr("vaf.core.model_download_state.start_download_progress",
+                        lambda: (lambda: None))
     monkeypatch.setattr(web_interface, "get_web_interface",
                         lambda: SimpleNamespace(push_update=lambda frame: None))
     fetched = []
@@ -584,17 +588,6 @@ def test_maintenance_done_frame_reaches_banner(config, monkeypatch):
     seen = [f for f in frames if f["kind"] == "vllm_engine"]
     assert any(f["active"] for f in seen)
     assert seen[-1]["active"] is False and seen[-1]["error"] == "", seen[-1]
-
-
-def test_done_frame_sent_when_the_extra_fails(monkeypatch):
-    from vaf.core import web_interface
-    pushed = []
-    monkeypatch.setattr(web_interface, "start_model_download_broadcast", lambda: (lambda: None))
-    monkeypatch.setattr(web_interface, "get_web_interface",
-                        lambda: SimpleNamespace(push_update=pushed.append))
-    with web_interface.model_download_broadcast("a/b", "b", done_extra=lambda: 1 / 0) as out:
-        out["success"] = True
-    assert pushed == [{"type": "model_download_done", "success": True}]
 
 
 def test_support_class_is_worked_out_once_and_never_raises(monkeypatch):
@@ -654,12 +647,15 @@ def _nv_gpu():
     return GPUInfo("nvidia", "NVIDIA GeForce RTX 3080", 10240, True, True, compute_capability="8.6")
 
 
-@pytest.mark.parametrize("starter, name", [("start_maintenance_broadcast", "maintenance-broadcast"),
-                                           ("start_model_download_broadcast", "model-download-broadcast")])
-def test_broadcast_stop_waits_for_its_thread(monkeypatch, starter, name):
+@pytest.mark.parametrize("module, starter, name", [
+    ("vaf.core.web_interface", "start_maintenance_broadcast", "maintenance-broadcast"),
+    ("vaf.core.model_download_state", "start_download_progress", "model-download-broadcast")])
+def test_broadcast_stop_waits_for_its_thread(monkeypatch, module, starter, name):
     """stop() returns only once the loop's thread has ended: a push in flight (here a slow
     one) kept the thread alive after a stop that only set the event, and the leaked-loop guard
-    caught it under the slower hostile environment."""
+    caught it under the slower hostile environment. The download's progress reaches the
+    push through the web interface's listener of the event port, on the loop's thread."""
+    import importlib
     import threading
     import time
 
@@ -674,7 +670,7 @@ def test_broadcast_stop_waits_for_its_thread(monkeypatch, starter, name):
     MAINTENANCE.update(kind="vllm_engine", active=True, done=0, total=3, phase="handover")
     MODEL_DOWNLOAD.start("a/b", "b")
     try:
-        stop = getattr(web_interface, starter)(poll_seconds=0.01)
+        stop = getattr(importlib.import_module(module), starter)(poll_seconds=0.01)
         assert pushing.wait(2), "the loop never pushed"
         stop()
         assert not [t for t in threading.enumerate() if t.name == name and t.is_alive()]

@@ -498,8 +498,8 @@ def _run_one_turn(monkeypatch, world, text, provider, keep_grounding=False, stop
     web, logs, state = _Web(), [], {"idle": 0, "error": False}
     monkeypatch.setattr(hr, "Agent", lambda *a, **k: agent)
     monkeypatch.setattr(hr, "TaskQueue", lambda: queue)
-    monkeypatch.setattr(hr, "get_web_interface", lambda: web)
-    # The turn's frames arrive through the web interface's listener of the event port.
+    # The turn's frames, and the turn leaving the queue, arrive through the web interface's
+    # listener of the event port.
     monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: web)
     monkeypatch.setattr(hr, "_WORKER_THREADS", {})
     monkeypatch.setattr(hr, "append_domain_log_always", lambda domain, msg: logs.append(msg))

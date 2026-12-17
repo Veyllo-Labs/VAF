@@ -10,7 +10,7 @@ import gc
 import re
 import logging
 import uuid
-from typing import NamedTuple, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 # CRITICAL: hide the GPU from PyTorch BEFORE any torch import: PyTorch pre-allocates GPU
 # memory even for CPU-only models. The GPU engines VAF starts get the GPU back
@@ -36,7 +36,6 @@ from vaf.core.session import (ASKED_AT_KEY, TURN_ID_KEY, TURN_ROUNDS_KEY, Sessio
 from vaf.core.tray_context import TrayContext
 from vaf.core import agent_events
 from vaf.core.narration import narrate
-from vaf.core.web_interface import get_web_interface
 from vaf.core.terminal_text import own_links_as_labels
 from vaf.core.platform import Platform
 from vaf.core.log_helper import append_domain_log, append_domain_log_always, get_app_log_dir, get_dated_log_path, is_debug_logging_enabled
@@ -1811,10 +1810,12 @@ def worker_status():
 
 class _TurnEndingQueue:
     """The task queue as the runner loop uses it, plus one duty: every way a chat turn leaves the
-    queue tells the chat's live record (`vaf/core/live_view.py`), whichever exit calls
-    `task_done` (the normal end, a revoked account, a failed load, a refused or dropped turn).
-    Before this, only the normal end did, and the other exits left the prompt on record, where a
-    later turn of the chat showed it as an unanswered message.
+    queue is published as a `turn_left_queue` event (`{"turnId"}`, for the turn's chat),
+    whichever exit calls `task_done` (the normal end, a revoked account, a failed load, a
+    refused or dropped turn), synchronously and before the queue's own `task_done`. VAF's web
+    interface hears it and clears the turn from the chat's live record
+    (`vaf/core/live_view.py`). Before this, only the normal end did, and the other exits left
+    the prompt on record, where a later turn of the chat showed it as an unanswered message.
 
     It remembers the task `get` handed out, because several exits call `task_done()` without
     naming it. Everything else is the queue's own."""
@@ -1834,10 +1835,13 @@ class _TurnEndingQueue:
     def task_done(self, *args, **kwargs):
         task = kwargs.get("task") or (args[0] if args else None) or self._task
         try:
-            # Every chat turn, web and messenger alike: both write to the chat's record.
-            if task is not None and not is_system_command(task):
-                get_web_interface().turn_left_queue(getattr(task, "session_id", None),
-                                                    getattr(task, "turn_id", None))
+            # Every chat turn, web and messenger alike: both write to the chat's record. A task
+            # without a chat has no record to clear.
+            session_id = getattr(task, "session_id", None) if task is not None else None
+            if session_id and not is_system_command(task):
+                agent_events.publish_declared(
+                    "turn_left_queue", {"turnId": getattr(task, "turn_id", None)},
+                    session_id=session_id)
         except Exception:
             pass
         if task is self._task:
@@ -1845,10 +1849,17 @@ class _TurnEndingQueue:
         return self._queue.task_done(*args, **kwargs)
 
 
-def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
+def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
+                       on_ready: Optional[Callable[[Agent], Any]] = None):
     """
     Run a headless agent loop that processes tasks from the TaskQueue.
     This is designed to run in a background thread within the Tray App.
+
+    ``on_ready(agent)`` is called once, for worker 1 only, when its agent is initialised
+    (after ``init_chat``) and before the loop takes its first task: the host's hook for the
+    agent it controls (VAF's web server registers it as the web UI's control agent,
+    ``WebInterfaceManager.register_agent``). An exception from it is logged and the loop
+    goes on. The workers 2..N this loop starts itself get none.
     """
     with _WORKER_THREADS_LOCK:
         # A loop restarted under the same id (web_server._ensure_headless_agent_runner)
@@ -1957,9 +1968,13 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
             # instead of consuming them mid-reply (chat-while-subagent-runs).
             agent._runner_owns_subagent_delivery = True
 
-            # Register with Web Interface (single owner to avoid pointer races)
-            if worker_id == 1:
-                get_web_interface().register_agent(agent)
+            # The host's hook for its control agent: worker 1 only, so one agent is
+            # registered (no pointer races between workers).
+            if worker_id == 1 and on_ready is not None:
+                try:
+                    on_ready(agent)
+                except Exception as e:
+                    append_domain_log_always("headless", f"[STARTUP] on_ready failed: {e}")
 
             print(f"[Headless] Agent initialized and ready (worker={worker_id}).")
             _lifecycle(f"Agent initialized and ready (worker={worker_id})")

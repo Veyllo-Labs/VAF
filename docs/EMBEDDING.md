@@ -3120,7 +3120,7 @@ worker after its deadline while the agent already serves another turn.
 
 **What arrives.** Everything the event sink carries (`round_start`, `tool_start`,
 `tool_end`, `gate_required`, `gate_decision`, `gate_bypassed`, `llm_start`, `llm_end`,
-with the fields of [OBSERVABILITY.md](OBSERVABILITY.md)), and forty-six events only a
+with the fields of [OBSERVABILITY.md](OBSERVABILITY.md)), and forty-nine events only a
 UI wants, which the sink never receives:
 
 | type | `data` | when |
@@ -3159,6 +3159,9 @@ UI wants, which the sink never receives:
 | `message_complete` | `content` | VAF's chat runner and VAF's terminal: the turn is over, with its final text (empty for a turn that ended without one, a failed turn or one whose text was withheld); also the end of a summary of sub-agent results |
 | `stats` | `stats`: `used`, `total`, `percent` (0 to 100), `api`, and `input_tokens`, `output_tokens` of the last request | VAF's chat runner and VAF's terminal: the context figures before (without the two token counts) and after a turn of the chat of `session_id`; with neither chat nor account, the machine's figures when an agent starts and after a configuration change (then without the two token counts). The terminal sends none without a chat |
 | `model_state` | `loaded`, `persistent`, `provider` | VAF's chat runner loaded the local model for a turn; no chat and no account: the machine's state |
+| `model_download_progress` | `repo_id`, `progress_pct`, `bytes_done`, `bytes_total`, `speed_str` | VAF's download of a local model (a GGUF, or a model for its vLLM engine) is running: twice a second while bytes arrive. No chat and no account: the machine's, like `model_state` |
+| `model_download_done` | `success`, and `models` (the GGUF files now in the models folder) after a GGUF download | that download ended, also when it failed or was cancelled; no chat and no account |
+| `turn_left_queue` | `turnId` | VAF's chat runner is done with a turn of the chat of `session_id`, on every way it leaves the queue (its end, a refusal, a failed load, a stop). The one event here that is no web socket frame: VAF's web interface clears that turn from the chat's live record and sends nothing |
 | `status_update` | `status` | VAF's terminal: `thinking` when a turn of the chat of `session_id` starts, `idle` when it ends or fails. VAF's web interface sends none without a chat |
 | `workflow_start` | `workflowId`, `name`, `steps`: a list of `id`, `name`, `type`, `status` | a workflow run opens the Workflow Runtime panel of the chat of `session_id`, as does the preview of a workflow just saved; published by VAF's `execute_workflow` and `create_agent_workflow` tools and by `vaf workflow run` |
 | `workflow_update` | `stepId`, `status` (`running` \| `success` \| `failed` \| `skipped`), `progress` (0 to 100) | a step of that run changed |
@@ -3193,7 +3196,8 @@ run in your process; a sub-agent child's views go to the VAF server on the same 
 agents. Send an event to the people of its `session_id` (the gauge, the cards) or its
 `user_scope_id` (the X-ray and the hints carry the whole prompt and another chat's
 text), and drop one that has neither: it belongs to no person. The exceptions are the
-machine's own figures, `stats` and `model_state` with neither: they describe the machine
+machine's own figures, `stats` and `model_state` with neither, and the two of a model
+download, `model_download_progress` and `model_download_done`: they describe the machine
 and carry nothing of a chat, and VAF's web interface shows them on every screen. An event with a
 `user_scope_id` and no `session_id` (the four change signals, a notification, the snippets)
 is for every screen of that account. A listener on one agent that serves several chats
@@ -3301,12 +3305,13 @@ opens VAF's session store on disk in your process (`~/.vaf/sessions`, created wh
 missing), also when you use VAF only as a library. An id the session store does not know
 (your own chat's) records nothing, so keep your own list if you show files again after a
 reload. VAF's web interface shows the file as a chip, or opens
-the document. With the `vaf[server]`
-extra installed, the engine itself loads VAF's web interface during an ordinary turn, and
-its listener then posts each announced file and document (path, title, chat) to
-`http://127.0.0.1:8001/api/workflow/update` (8005 with `local_network_tls_enabled`), so a VAF
-server running on the same machine receives it; without that extra, nothing of an
-announcement leaves the process. The same holds for `memory_learning`, the live views with a
+the document. The engine never loads VAF's web interface: an agent you run yourself
+imports none of the web stack, also with the `vaf[server]` extra installed, and nothing of
+an announcement leaves your process. Only where VAF's own lanes installed that listener
+(VAF's server, its terminal and the CLI commands that run tools,
+`vaf/cli/web_listener.py`) does it post each announced file and document (path, title,
+chat) to `http://127.0.0.1:8001/api/workflow/update` (8005 with
+`local_network_tls_enabled`), so a VAF server running on the same machine receives it. The same holds for `memory_learning`, the live views with a
 chat, the Workflow Runtime and document panels' frames and a sub-agent's output lines, which
 that listener posts to `/api/subagent/stream` when it has no browser of its own (the panels'
 frames and the output lines synchronously, in the order they were published); the account events
@@ -4383,7 +4388,7 @@ Stable public surface (safe to build on):
   `CoreAgent` - the stamped event stream. The promise: the nine fields of `AgentEvent` in
   their order, the delivery order (sink, the agent's listeners, the process's, each in the
   order added), a copy per listener, a raising listener skipped, `TypeError` for what
-  cannot be called synchronously, the sink never receiving the forty-six UI types, and
+  cannot be called synchronously, the sink never receiving the forty-nine UI types, and
   those types' names and fields as tabled in "Showing what the agent does in your own UI"
   (a live view's `data` is that view's own state and is not promised). The
   sink vocabulary's fields are OBSERVABILITY.md's. When an event is published within a

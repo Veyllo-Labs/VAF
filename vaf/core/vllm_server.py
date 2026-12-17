@@ -557,10 +557,9 @@ def ensure_model(repo_id: str, outcome: Optional[Dict[str, bool]] = None) -> str
     when the download failed or was cancelled (``MODEL_DOWNLOAD.request_cancel``; a caller
     that passes ``outcome`` finds ``outcome["cancelled"]`` True then, decided from this
     download's own exception).
-    The download runs inside ``web_interface.model_download_broadcast``: the download banner
-    of every open page shows
-    its bytes and closes on its end, with no model list in the closing frame (the GGUF list
-    is not affected by a vLLM model)."""
+    The download runs inside ``model_download_state.downloading``: its progress and its end
+    are events on the port, which the download banner of every open page shows; the closing
+    event carries no model list (the GGUF list is not affected by a vLLM model)."""
     from vaf.core import inference_profile, local_engine
     if not inference_profile.local_inference_allowed():
         inference_profile.refuse(f"the local model {repo_id}")
@@ -573,7 +572,7 @@ def ensure_model(repo_id: str, outcome: Optional[Dict[str, bool]] = None) -> str
         return found
     from filelock import FileLock
 
-    from vaf.core.model_download_state import make_state_tqdm, was_cancelled
+    from vaf.core.model_download_state import downloading, make_state_tqdm, was_cancelled
     lock_dir = venv_dir().parent
     lock_dir.mkdir(parents=True, exist_ok=True)
     with FileLock(str(lock_dir / "download.lock")):
@@ -584,9 +583,8 @@ def ensure_model(repo_id: str, outcome: Optional[Dict[str, bool]] = None) -> str
             return found
         from huggingface_hub import snapshot_download
 
-        from vaf.core.web_interface import model_download_broadcast
         _ui().event("System", f"Downloading {repo_id} for vLLM...", style="warning")
-        with model_download_broadcast(repo_id, repo_id.rsplit("/", 1)[-1]) as banner:
+        with downloading(repo_id, repo_id.rsplit("/", 1)[-1]) as banner:
             try:
                 path = snapshot_download(
                     repo_id, allow_patterns=MODEL_PATTERNS, ignore_patterns=CODE_PATTERNS,

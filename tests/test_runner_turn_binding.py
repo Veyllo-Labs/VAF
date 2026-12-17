@@ -396,10 +396,11 @@ class _Web:
         return record
 
 
-def _run_loop(monkeypatch, agent, tasks, on_empty, provider, web=None):
-    """The real `run_headless_agent`, worker 1, until two idle passes are over. `web` records
-    what the runner calls on the web interface, directly and through the web interface's
-    listener of the event port (the turn's frames and the drain's)."""
+def _run_loop(monkeypatch, agent, tasks, on_empty, provider, web=None, **runner):
+    """The real `run_headless_agent`, worker 1 unless `runner` names another (`worker_id`,
+    `total_workers`, `on_ready`), until two idle passes are over. `web` records
+    what reaches the web interface through its listener of the event port (the turn's frames
+    and the drain's, and the turn leaving the queue)."""
     import time as _time
 
     import vaf.core.headless_runner as hr
@@ -408,7 +409,6 @@ def _run_loop(monkeypatch, agent, tasks, on_empty, provider, web=None):
     web, logs, state = web or _Web(), [], {"idle": 0, "error": False}
     monkeypatch.setattr(hr, "Agent", lambda *a, **k: agent)
     monkeypatch.setattr(hr, "TaskQueue", lambda: queue)
-    monkeypatch.setattr(hr, "get_web_interface", lambda: web)
     monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: web)
     monkeypatch.setattr(hr, "_WORKER_THREADS", {})
     monkeypatch.setattr(hr, "append_domain_log_always", lambda domain, msg: logs.append(msg))
@@ -433,9 +433,124 @@ def _run_loop(monkeypatch, agent, tasks, on_empty, provider, web=None):
 
     monkeypatch.setattr(hr, "time", SimpleNamespace(time=_time.time, sleep=_sleep))
     with pytest.raises(_LoopStop):
-        hr.run_headless_agent(worker_id=1, total_workers=1)
+        hr.run_headless_agent(**{"worker_id": 1, "total_workers": 1, **runner})
     assert not state["error"], f"the loop raised: {logs[-5:]}"
     return SimpleNamespace(web=web, logs=logs)
+
+
+# ── the host's hook for its control agent (`on_ready`) ─────────────────────────────
+
+def _ordered_agent(world, monkeypatch, order):
+    """An agent whose init_chat and model turns are recorded in `order`."""
+    agent = world.make()
+    real_init = agent.init_chat
+
+    def init_chat(*a, **k):
+        order.append("init_chat")
+        return real_init(*a, **k)
+    monkeypatch.setattr(agent, "init_chat", init_chat)
+    return agent
+
+
+def test_on_ready_gets_worker_ones_agent_once_before_its_first_task(world, monkeypatch):
+    """`on_ready(agent)` runs once, after init_chat and before the loop takes its first task,
+    with the agent that then serves the turns. MUTATION: call it before init_chat, after the
+    first task, or for every turn - red."""
+    order = []
+    agent = _ordered_agent(world, monkeypatch, order)
+    provider = _Provider(probe=lambda: order.append("turn"))
+    _run_loop(monkeypatch, agent, [_task(BOB_SESSION, BOB, "Hallo?"),
+                                   _task(BOB_SESSION, BOB, "Und morgen?")], None, provider,
+              on_ready=lambda a: order.append(("ready", a)))
+    # The runner opens a chat per task later (init_chat again); the hook comes after the first.
+    assert order[:2] == ["init_chat", ("ready", agent)]
+    assert [x for x in order if x != "init_chat"] == [("ready", agent), "turn", "turn"]
+
+
+def test_a_raising_on_ready_is_logged_and_the_runner_serves(world, monkeypatch):
+    """The host's hook is the host's business: when it raises, the runner logs it and serves
+    its tasks. MUTATION: let the exception end the agent's start - red."""
+    provider = _Provider()
+
+    def on_ready(agent):
+        raise RuntimeError("hook down")
+    run = _run_loop(monkeypatch, world.make(), [_task(BOB_SESSION, BOB, "Hallo?")], None,
+                    provider, on_ready=on_ready)
+    assert provider.texts, "the task was not served"
+    assert any("on_ready failed: hook down" in line for line in run.logs), run.logs
+
+
+def test_the_other_workers_never_call_on_ready(world, monkeypatch):
+    """Worker 1's agent is the control agent; a second worker's agent is never handed over.
+    MUTATION: call on_ready for every worker - red."""
+    called = []
+    _run_loop(monkeypatch, world.make(), [], None, _Provider(), worker_id=2, total_workers=2,
+              on_ready=called.append)
+    assert called == []
+
+
+def test_the_web_servers_runner_helper_registers_the_control_agent(monkeypatch):
+    """Every start of the runner goes through the web server's helper, which hands the
+    manager's `register_agent` to the runner as its `on_ready`. MUTATION: start the thread
+    without the kwargs - red."""
+    import threading
+
+    import vaf.core.web_server as web_server
+    started = []
+
+    class _Thread:
+        def __init__(self, target=None, kwargs=None, daemon=None, name=None):
+            started.append((target, kwargs, name))
+
+        def start(self):
+            pass
+
+        def is_alive(self):
+            return True
+
+    monkeypatch.setattr(web_server, "_headless_agent_thread", None)
+    monkeypatch.setattr(threading, "Thread", _Thread)
+    web_server._ensure_headless_agent_runner(origin="test")
+    web_server._ensure_headless_agent_runner(origin="test")     # alive: no second thread
+    from vaf.core.headless_runner import run_headless_agent
+    assert started == [(run_headless_agent, {"on_ready": web_server.manager.register_agent},
+                        "HeadlessAgent")]
+
+
+def _runner_spawns(tree) -> list:
+    """The `threading.Thread(...)` / `Thread(...)` calls whose target names
+    `run_headless_agent`, by line."""
+    import ast
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+        if name != "Thread":
+            continue
+        for kw in node.keywords:
+            if kw.arg == "target" and "run_headless_agent" in ast.unparse(kw.value):
+                found.append(node.lineno)
+    return found
+
+
+def test_the_tray_starts_the_runner_only_through_the_web_servers_helper():
+    """The tray's two starts (headless and desktop) call `_ensure_headless_agent_runner`, so
+    the runner's agent becomes the web UI's control agent there too; no hand-rolled thread.
+    MUTATION: restore one `threading.Thread(target=run_headless_agent, ...)` in vaf/tray.py
+    - red."""
+    import ast
+    from pathlib import Path
+    src = (Path(__file__).resolve().parents[1] / "vaf" / "tray.py").read_bytes()
+    tree = ast.parse(src)
+    assert _runner_spawns(tree) == []
+    helper_calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+                    and getattr(n.func, "id", None) == "_ensure_headless_agent_runner"]
+    assert len(helper_calls) == 2
+    # The scan sees the shape it refuses.
+    assert _runner_spawns(ast.parse(
+        "import threading\nthreading.Thread(target=run_headless_agent, daemon=True)\n")) == [2]
 
 
 def _subagent(session_id, *, room_id=None, description="build the page", result=None):

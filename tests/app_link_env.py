@@ -195,9 +195,8 @@ def run_runner(monkeypatch, agent, tasks):
     monkeypatch.setattr(hr, "Agent", lambda *a, **k: agent)
     monkeypatch.setattr(hr, "TaskQueue", lambda: queue)
     web = _Web()
-    monkeypatch.setattr(hr, "get_web_interface", lambda: web)
-    # The turn's frames reach the web interface through its listener of the event port: the
-    # same stand-in there, so no frame dials the local API.
+    # The turn's frames reach the web interface through its listener of the event port: a
+    # stand-in there, so no frame dials the local API.
     monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: web)
     monkeypatch.setattr(hr, "_WORKER_THREADS", {})
     monkeypatch.setattr(hr, "append_domain_log_always", lambda domain, msg: logs.append(msg))

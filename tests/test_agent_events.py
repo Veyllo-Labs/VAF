@@ -54,7 +54,10 @@ UI_TYPES = ("tool_update", "context_status", "context_checkpoint", "real_context
             "workflow_created", "workflows_list", "sidebar_documents_set", "editor_apply_edit",
             "cursor_animation", "subagent_output_stream",
             # VAF's narration (vaf/core/narration.py).
-            "new_log")
+            "new_log",
+            # The machine's model downloads (vaf/core/model_download_state.py) and VAF's
+            # runner's turn leaving the queue.
+            "model_download_progress", "model_download_done", "turn_left_queue")
 
 
 @pytest.fixture(autouse=True)

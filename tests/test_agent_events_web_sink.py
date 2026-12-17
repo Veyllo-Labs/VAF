@@ -153,12 +153,13 @@ _DOC = {"filePath": "/home/user/VAF_Projects/ab12cd34/web-chat-a/report.md",
         "title": "report.md", "openMode": "editor"}
 
 
-def test_the_sink_maps_exactly_forty_six_types(monkeypatch):
+def test_the_sink_maps_exactly_forty_nine_types(monkeypatch):
     """The seventeen UI and signal types, a delivered sub-agent result's output block, the
-    narration line, the ten live views, the seven of the chat turn and the ten session view
-    commands.
-    MUTATION: map any other type, remove one type from `_VIEW_COMMAND_FRAMES`, or send
-    context_status with its keys reordered - red."""
+    narration line, the ten live views, the seven of the chat turn, the ten session view
+    commands, the two of a model download and the runner's turn leaving the queue.
+    MUTATION: map any other type, remove one type from `_VIEW_COMMAND_FRAMES`, remove
+    `turn_left_queue` from `_AGENT_EVENT_FRAMES`, or send context_status with its keys
+    reordered - red."""
     from vaf.core.progress import VAF_LIVE_VIEW_TYPES
     turn = {"agent_message_update", "agent_message_append", "clear_last_assistant",
             "message_complete", "stats", "model_state", "status_update"}
@@ -171,9 +172,10 @@ def test_the_sink_maps_exactly_forty_six_types(monkeypatch):
         "cross_chat_hints", "file_created", "document_ready",
         "inbox_changed", "rooms_changed", "calendar_changed", "app_room_changed",
         "notification", "speaker_confirm_pending", "rag_results", "memory_learning",
-        "session_unread", "outbound_held", "subagent_output", "new_log"}) | (
+        "session_unread", "outbound_held", "subagent_output", "new_log",
+        "model_download_progress", "model_download_done", "turn_left_queue"}) | (
             VAF_LIVE_VIEW_TYPES | turn | views)
-    assert len(web_interface._AGENT_EVENT_FRAMES) == 46
+    assert len(web_interface._AGENT_EVENT_FRAMES) == 49
     assert web_interface._ACCOUNT_FRAMES == frozenset({
         "real_context_payload", "cross_chat_hints", "inbox_changed", "rooms_changed",
         "calendar_changed", "app_room_changed", "notification", "speaker_confirm_pending",
@@ -213,6 +215,56 @@ def test_the_sink_maps_exactly_forty_six_types(monkeypatch):
     assert [list(c[-1]) for c in calls] == [
         ["type", "sessionId", "filePath", "title", "turnId", "toolId"],
         ["type", "sessionId", "filePath", "title", "openMode"]]
+
+
+# ── the machine's model downloads, and a turn leaving the runner's queue ───────────
+
+_DOWNLOAD_EVENTS = (
+    ("model_download_progress", {"repo_id": "org/repo", "progress_pct": 12.5,
+                                 "bytes_done": 125, "bytes_total": 1000,
+                                 "speed_str": "1.0 MB/s"}),
+    ("model_download_done", {"success": True, "models": ["m.gguf"]}),
+    ("model_download_done", {"success": False}),
+)
+
+
+@pytest.mark.parametrize("stamp", [(None, None), (CHAT_A, ALICE)])
+def test_a_download_goes_to_every_connection(monkeypatch, stamp):
+    """Machine level, like `model_state`: the frame is `{"type": t, **data}` to every
+    connection, never a chat's lane, whatever the stamp says.
+    MUTATION: route the download frames with `_push_session_update` - red."""
+    calls = _recorder(monkeypatch)
+    for event_type, data in _DOWNLOAD_EVENTS:
+        web_interface._deliver_agent_event(
+            _event(event_type, dict(data), session_id=stamp[0], user_scope_id=stamp[1]))
+    assert calls == [("push_update", {"type": t, **data}) for t, data in _DOWNLOAD_EVENTS]
+    assert [list(c[1]) for c in calls] == [["type", *data] for _, data in _DOWNLOAD_EVENTS]
+
+
+def test_download_frames_are_byte_identical(web):
+    """The text every socket receives for a published download event equals what the deleted
+    direct push sent (`push_update({"type": t, ...})`): same sockets, keys, order and values.
+    MUTATION: build the frame as {**data, "type": t} - red."""
+    for event_type, data in _DOWNLOAD_EVENTS:
+        web.push_update({"type": event_type, **data})
+        before = _take(web)
+        agent_events.publish_declared(event_type, dict(data), session_id=None)
+        after = _take(web)
+        assert all(len(v) == 1 for v in before.values()), "every connection gets it"
+        assert after == before, (event_type, before, after)
+
+
+def test_a_turn_leaving_the_queue_clears_the_record_and_sends_nothing(web, monkeypatch):
+    """`turn_left_queue` is no frame: the listener hands the chat and the turn to the
+    manager's live record and no socket receives anything. Without a chat it does nothing.
+    MUTATION: let the listener `push_update` the event, or drop the turn id - red."""
+    left = []
+    monkeypatch.setattr(web, "turn_left_queue", lambda sid, tid: left.append((sid, tid)))
+    agent_events.publish_declared("turn_left_queue", {"turnId": "t9"}, session_id=CHAT_A)
+    agent_events.publish_declared("turn_left_queue", {"turnId": None}, session_id=CHAT_B)
+    agent_events.publish_declared("turn_left_queue", {"turnId": "t1"}, session_id=None)
+    assert left == [(CHAT_A, "t9"), (CHAT_B, None)]
+    assert _take(web) == {name: [] for name in web.socks}
 
 
 # ── files and documents ─────────────────────────────────────────────────────────

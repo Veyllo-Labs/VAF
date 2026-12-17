@@ -88,7 +88,9 @@ def _ensure_headless_agent_runner(origin: str = "web_server") -> None:
     """
     Ensure exactly one in-process headless runner thread is alive.
     Queue producers (WebSocket/API) run in this process, so the consumer must also
-    live here to avoid QUEUE_ADD without QUEUE_GET.
+    live here to avoid QUEUE_ADD without QUEUE_GET. Every start of the runner goes
+    through here (the web server's Docker start and both tray starts), so its worker 1
+    agent always becomes the web UI's control agent (`on_ready`: `manager.register_agent`).
     """
     global _headless_agent_thread
     with _headless_agent_lock:
@@ -98,6 +100,7 @@ def _ensure_headless_agent_runner(origin: str = "web_server") -> None:
 
         _headless_agent_thread = threading.Thread(
             target=run_headless_agent,
+            kwargs={"on_ready": manager.register_agent},
             daemon=True,
             name="HeadlessAgent",
         )

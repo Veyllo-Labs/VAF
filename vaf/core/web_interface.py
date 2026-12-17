@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 import asyncio
-import contextlib
 import itertools
 import json
 import logging
@@ -10,7 +9,7 @@ import os
 import threading
 import time
 from contextvars import ContextVar
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 # Throttle the narration lines (`new_log`) sent to the browsers so typing and the UI stay
 # responsive (at most about 3 lines a second; a line inside the window is not sent).
@@ -975,84 +974,6 @@ def _stopper(thread, stop_evt, timeout: float = 2.0):
     return stop
 
 
-def start_model_download_broadcast(poll_seconds: float = 0.5):
-    """Stream the current model download's progress to all WebSocket clients as
-    ``model_download_progress`` -- the SAME message a WebUI-initiated download uses, so the existing
-    download banner renders for tray/auto (first-run) downloads too, not only WebUI-initiated ones.
-    Driven by ``model_download_state.MODEL_DOWNLOAD``; returns a ``stop()`` callable to end the stream.
-    Runs in a daemon thread because the download itself blocks its own thread (hf_hub_download)."""
-    import threading
-    import time
-    from vaf.core.model_download_state import MODEL_DOWNLOAD
-
-    stop_evt = threading.Event()
-
-    def _loop():
-        wi = get_web_interface()
-        last_bytes, last_t = 0, time.time()
-        while not stop_evt.is_set():
-            snap = MODEL_DOWNLOAD.snapshot()
-            if snap["active"]:
-                now = time.time()
-                delta_b = snap["bytes_done"] - last_bytes
-                delta_t = now - last_t
-                speed = f"{delta_b / delta_t / 1e6:.1f} MB/s" if delta_t > 0 and delta_b > 0 else ""
-                last_bytes, last_t = snap["bytes_done"], now
-                try:
-                    wi.push_update({
-                        "type": "model_download_progress",
-                        "repo_id": snap["repo"],
-                        "progress_pct": snap["pct"],
-                        "bytes_done": snap["bytes_done"],
-                        "bytes_total": snap["bytes_total"],
-                        "speed_str": speed,
-                    })
-                except Exception:
-                    pass
-            stop_evt.wait(poll_seconds)
-
-    thread = threading.Thread(target=_loop, daemon=True, name="model-download-broadcast")
-    thread.start()
-    return _stopper(thread, stop_evt)
-
-
-@contextlib.contextmanager
-def model_download_broadcast(repo: str, filename: str,
-                             done_extra: Optional[Callable[[], dict]] = None):
-    """A download that every open page sees: marks ``MODEL_DOWNLOAD`` active, streams its
-    progress (``start_model_download_broadcast``), and at the end marks it finished, stops the
-    stream and pushes one ``model_download_done`` {success, **done_extra()} that closes the
-    banner. The caller sets ``outcome["success"]`` on the yielded dict; ``done_extra`` adds
-    what its own download changed (the GGUF download sends the new model list; a vLLM model
-    sends none, and a page keeps its GGUF list for a frame without ``models``)."""
-    from vaf.core.model_download_state import MODEL_DOWNLOAD
-    outcome = {"success": False}
-    MODEL_DOWNLOAD.start(repo, filename)
-    try:
-        stop = start_model_download_broadcast()
-    except Exception:
-        stop = None
-    try:
-        yield outcome
-    finally:
-        MODEL_DOWNLOAD.finish()
-        if stop is not None:
-            try:
-                stop()
-            except Exception:
-                pass
-        frame = {"type": "model_download_done", "success": bool(outcome.get("success"))}
-        if done_extra is not None:
-            try:
-                frame.update(done_extra() or {})
-            except Exception:
-                pass    # the extra is optional; the frame that closes the banner is not
-        try:
-            get_web_interface().push_update(frame)
-        except Exception:
-            pass
-
-
 def start_maintenance_broadcast(poll_seconds: float = 1.0):
     """Stream the current maintenance job's progress to all WebSocket clients
     as ``maintenance_progress`` frames. Driven by ``maintenance_state
@@ -1171,8 +1092,10 @@ def _is_connect_failure(exc: BaseException) -> bool:
 # Runtime panel, the document panel and a piped sub-agent's output lines,
 # `_VIEW_COMMAND_FRAMES`), and the chat turn: its text per round, a
 # standalone bubble, the retraction, the turn's end, the context figures, the local
-# model's state and the terminal's turn state, the drain's summary included, and VAF's
-# narration lines for a chat's step list (`new_log`, vaf/core/narration.py). The type and
+# model's state and the terminal's turn state, the drain's summary included, VAF's
+# narration lines for a chat's step list (`new_log`, vaf/core/narration.py), the machine's model
+# downloads, and the runner's word that a chat turn left the queue, which clears the chat's
+# live record and sends no frame (`turn_left_queue`, vaf/core/headless_runner.py). The type and
 # field names are the wire's own (vaf/core/agent_events.py), so the mapping adds routing and
 # nothing else. Every frame made here is routed by the event's stamp: a room turn is the
 # producing agent's (`_LISTENER_ROUTE`), never the agent the server registered. Registered
@@ -1200,6 +1123,9 @@ _VIEW_COMMAND_FRAMES = frozenset({"workflow_start", "workflow_update", "workflow
                                   "workflow_done", "workflow_created", "workflows_list",
                                   "sidebar_documents_set", "editor_apply_edit",
                                   "cursor_animation", "subagent_output_stream"})
+# The machine's model downloads (`model_download_state.downloading`): the download banner of
+# every connection, like `model_state`.
+_MODEL_DOWNLOAD_FRAMES = frozenset({"model_download_progress", "model_download_done"})
 _AGENT_EVENT_FRAMES = frozenset({"tool_update", "context_status", "context_checkpoint",
                                  "real_context_payload", "cross_chat_hints",
                                  "file_created", "document_ready",
@@ -1207,8 +1133,11 @@ _AGENT_EVENT_FRAMES = frozenset({"tool_update", "context_status", "context_check
                                  "app_room_changed", "notification", "speaker_confirm_pending",
                                  "rag_results", "memory_learning", "session_unread",
                                  "outbound_held",
-                                 "subagent_output", "new_log"}) | _LIVE_VIEW_FRAMES | _TURN_FRAMES | (
-                                     _VIEW_COMMAND_FRAMES)
+                                 "subagent_output", "new_log",
+                                 # Not a frame: the runner is done with a chat turn, and the
+                                 # chat's live record lets it go (`turn_left_queue`).
+                                 "turn_left_queue"}) | _LIVE_VIEW_FRAMES | _TURN_FRAMES | (
+                                     _VIEW_COMMAND_FRAMES | _MODEL_DOWNLOAD_FRAMES)
 _FILE_FRAMES = ("file_created", "document_ready")
 # One account's frames: to that account's connections only, and nowhere without an account.
 _ACCOUNT_FRAMES = frozenset({"real_context_payload", "cross_chat_hints", "inbox_changed",
@@ -1445,9 +1374,14 @@ def _deliver_frame(event_type: str, event) -> None:
             web.emit_message_complete(data.get("content", ""), session_id=event.session_id)
         elif event_type == "stats":
             web.emit_stats(data["stats"], session_id=event.session_id)
-        elif event_type == "model_state":
-            # The machine's model: every connection, as it always went.
+        elif event_type == "model_state" or event_type in _MODEL_DOWNLOAD_FRAMES:
+            # The machine's model and its downloads: every connection, as they always went.
             web.push_update({"type": event_type, **data})
+        elif event_type == "turn_left_queue":
+            # The runner is done with this turn: its live record goes, because the stored
+            # transcript has it now. Nothing is sent: no browser shows this event.
+            if event.session_id:
+                web.turn_left_queue(event.session_id, data.get("turnId"))
         elif event_type == "status_update":
             # A turn state belongs to one chat (the terminal names its turn's): without a
             # chat it would reach every connection, so it is not sent.

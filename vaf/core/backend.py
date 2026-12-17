@@ -281,13 +281,13 @@ def ensure_model_available(model_name, models_dir) -> str:
                 raise InterruptedError(inference_profile.refusal("downloading a local model"))
             if local.is_file():                       # another caller finished while we waited on the lock
                 return str(local)
-            from vaf.core.model_download_state import make_state_tqdm
-            from vaf.core.web_interface import model_download_broadcast
+            from vaf.core.model_download_state import downloading, make_state_tqdm
             from huggingface_hub import hf_hub_download
             UI.event("System", f"Downloading {fname} from {repo_id}...", style="warning")
-            # The WebUI download banner sees tray/auto (first-run) downloads too, not only
-            # WebUI-started ones; its closing frame refreshes the GGUF list.
-            with model_download_broadcast(repo_id, fname, done_extra=lambda: {
+            # On the event port, so VAF's download banner sees tray/auto (first-run)
+            # downloads too, not only WebUI-started ones; the closing event carries the
+            # GGUF list.
+            with downloading(repo_id, fname, done_extra=lambda: {
                     "success": local.is_file(),
                     "models": [p.name for p in models_dir.glob("*.gguf")]}):
                 hf_hub_download(repo_id=repo_id, filename=fname, local_dir=str(models_dir),

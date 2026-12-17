@@ -73,6 +73,15 @@ Two vocabularies, one delivery:
   lanes) are all VAF's own. Nor is there a call to deliver a finished sub-agent's result:
   that is VAF's runner's (two hosts deliver results, the runner and the terminal, and they
   consume them differently).
+* The same ``publish``, with no agent and neither chat nor account, carries a local model
+  download (``model_download_state.downloading``, VAF's GGUF and vLLM downloads): the
+  machine's, like ``model_state``. ``model_download_progress`` (``repo_id``,
+  ``progress_pct``, ``bytes_done``, ``bytes_total``, ``speed_str``) twice a second from the
+  download's progress thread, and one ``model_download_done`` (``success``, plus ``models``
+  for a GGUF) at its end.
+* ``publish_declared`` carries VAF's runner's ``turn_left_queue`` (``turnId``), published for
+  a chat turn's chat on every way the turn leaves the queue, before the queue's own
+  ``task_done``: VAF's web interface then clears the turn from the chat's live record.
 * The same ``publish`` carries VAF's narration (``vaf.core.narration``): ``new_log``
   (``entry``: ``timestamp``, ``message``, ``level``, ``source``), one line of what VAF says
   it is doing (the router, the context, the runner's steps, a tool's progress). It is
@@ -86,7 +95,8 @@ and payload fields, minus what the web interface adds for routing (``sessionId``
 on ``tool_update`` its ``timestamp`` and ``turnId``, and on ``agent_message_update``,
 ``agent_message_append`` and ``message_complete`` the ``turnId`` of the publishing thread,
 which is the stamp's). One vocabulary, so a registry of the wire can be derived from this one
-without a rename table.
+without a rename table. One exception: ``turn_left_queue`` is no wire frame at all; the web
+interface acts on it and sends nothing.
 
 Delivery, in this order and synchronously on the publishing thread (the turn's thread, or a
 backend worker for ``llm_*``): the sink, then the agent's listeners, then the process's, each

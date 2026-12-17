@@ -593,7 +593,8 @@ refuses with `busy`.
 `vllm_engine`, done/total = finished steps of 7 with the install, 4 without, the last being
 the first start; no "please wait" line, llama.cpp keeps answering until the switch is done)
 and to the section's own step bar;
-the model download to the download banner (`web_interface.model_download_broadcast`, its
+the model download to the download banner (`model_download_state.downloading`, whose
+progress and end are events on the port that the web interface pushes to every page; its
 closing frame without a model list, so the GGUF list stays). pip has no progress figure: the
 install step shows its name for minutes. pip's output goes to `logs/vllm_install.log` in the
 web server and the TUI (`install(output=...)`); the terminal keeps printing it. The banner's

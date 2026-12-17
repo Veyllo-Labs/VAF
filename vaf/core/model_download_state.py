@@ -7,6 +7,9 @@ The tray (activity thread) and the uvicorn web worker (`headless_runner`) run in
 different threads, so they otherwise race when the first prompt triggers a download: the worker would
 start a server against a not-yet-downloaded file. This tiny thread-safe singleton lets any in-process
 thread tell that a download is underway (and read its progress) instead of racing it.
+``downloading`` wraps a download in that state and publishes its progress and its end on the
+event port (``model_download_progress``, ``model_download_done``), where VAF's web interface
+turns them into its download banner and an application's own UI hears them too.
 
 Cross-PROCESS integrity (two VAF processes, e.g. tray + `vaf run`) is handled separately by a
 ``filelock`` around each actual download: ``models/.download.lock`` for a GGUF
@@ -17,7 +20,10 @@ download at the same time; this object is only the in-process coordination/progr
 
 from __future__ import annotations
 
+import contextlib
 import threading
+import time
+from typing import Callable, Optional
 
 
 class DownloadCancelled(InterruptedError):
@@ -122,6 +128,87 @@ class _ModelDownloadState:
 
 # The single shared instance.
 MODEL_DOWNLOAD = _ModelDownloadState()
+
+
+def start_download_progress(poll_seconds: float = 0.5) -> Callable[[], None]:
+    """Publish the current download's progress every ``poll_seconds`` as a
+    ``model_download_progress`` event (``repo_id``, ``progress_pct``, ``bytes_done``,
+    ``bytes_total``, ``speed_str``) while :data:`MODEL_DOWNLOAD` is active, from a daemon
+    thread, because the download itself blocks its own thread (hf_hub_download). Machine
+    level: no chat and no account in the stamp, and the thread starts bare, so only the
+    process's listeners hear it. Returns ``stop()``, which sets the loop's event AND waits for the thread
+    to end: setting the event alone left the thread alive for a moment (inside a publish, or
+    before its next check), so a caller that stops it could not rely on it being gone."""
+    from vaf.core import agent_events
+
+    stop_evt = threading.Event()
+
+    def _loop():
+        last_bytes, last_t = 0, time.time()
+        while not stop_evt.is_set():
+            snap = MODEL_DOWNLOAD.snapshot()
+            if snap["active"]:
+                now = time.time()
+                delta_b = snap["bytes_done"] - last_bytes
+                delta_t = now - last_t
+                speed = f"{delta_b / delta_t / 1e6:.1f} MB/s" if delta_t > 0 and delta_b > 0 else ""
+                last_bytes, last_t = snap["bytes_done"], now
+                agent_events.publish(None, "model_download_progress", {
+                    "repo_id": snap["repo"],
+                    "progress_pct": snap["pct"],
+                    "bytes_done": snap["bytes_done"],
+                    "bytes_total": snap["bytes_total"],
+                    "speed_str": speed,
+                }, session_id=None, user_scope_id=None)
+            stop_evt.wait(poll_seconds)
+
+    thread = threading.Thread(target=_loop, daemon=True, name="model-download-broadcast")
+    thread.start()
+
+    def stop() -> None:
+        stop_evt.set()
+        if thread is not threading.current_thread():
+            thread.join(2.0)
+
+    return stop
+
+
+@contextlib.contextmanager
+def downloading(repo: str, filename: str, done_extra: Optional[Callable[[], dict]] = None):
+    """A download every listener sees: marks :data:`MODEL_DOWNLOAD` active, publishes its
+    progress (``start_download_progress``), and at the end marks it finished, stops the
+    progress thread and publishes one ``model_download_done`` ``{success, **done_extra()}``
+    (machine level: no chat and no account, also when a tool call of an agent started the
+    download, whose listeners hear it too), which closes VAF's download banner. The caller sets
+    ``outcome["success"]`` on the yielded dict; ``done_extra`` adds what its own download
+    changed (the GGUF download sends the new model list; a vLLM model sends none, and a page
+    keeps its GGUF list for a frame without ``models``). A raising ``done_extra`` still
+    publishes ``{"success": ...}``: the extra is optional, the end is not."""
+    from vaf.core import agent_events
+
+    outcome = {"success": False}
+    MODEL_DOWNLOAD.start(repo, filename)
+    try:
+        stop = start_download_progress()
+    except Exception:
+        stop = None
+    try:
+        yield outcome
+    finally:
+        MODEL_DOWNLOAD.finish()
+        if stop is not None:
+            try:
+                stop()
+            except Exception:
+                pass
+        done = {"success": bool(outcome.get("success"))}
+        if done_extra is not None:
+            try:
+                done.update(done_extra() or {})
+            except Exception:
+                pass
+        agent_events.publish(None, "model_download_done", done, session_id=None,
+                             user_scope_id=None)
 
 
 def make_state_tqdm(should_abort=None):

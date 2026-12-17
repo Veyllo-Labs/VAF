@@ -163,6 +163,54 @@ def test_a_confirmation_is_answered_without_the_server_extra():
     assert "CONFIRM_OK allow_once" in result.stdout
 
 
+# What an embedded turn must not load: the server extra, VAF's web layer and its product shells.
+_TURN_MUST_NOT_LOAD = ("fastapi", "uvicorn", "starlette", "vaf.core.web_server",
+                       "vaf.core.web_interface", "vaf.api", "vaf.tray", "vaf.main")
+
+
+def test_an_agent_turn_runs_on_base_only(tmp_path):
+    """A whole `Agent.run` turn, with a scripted model and no network, runs on the base
+    install: every extras-only package and starlette blocked, and afterwards none of the web
+    stack, VAF's web modules, `vaf.api` or VAF's product shells was loaded, nor even tried
+    (a recorder notes every import attempt, so an optional import that swallowed the blocked
+    package is caught too). MUTATION: `import vaf.core.web_interface` at the top of
+    vaf/core/agent_events.py, or a lazy `import vaf.api.whatsapp_bridge` in `Agent.run` -
+    red."""
+    result = _run_with_blocker(
+        "import os, sys\n"
+        f"_WATCHED = {_TURN_MUST_NOT_LOAD!r}\n"
+        "tried = set()\n"
+        "\n"
+        "class _Recorder:\n"
+        "    def find_spec(self, fullname, path=None, target=None):\n"
+        "        if any(fullname == w or fullname.startswith(w + '.') for w in _WATCHED):\n"
+        "            tried.add(fullname)\n"
+        "        return None\n"
+        "\n"
+        "sys.meta_path.insert(0, _Recorder())\n"
+        "import vaf\n"
+        f"os.chdir({str(tmp_path)!r})\n"
+        "agent = vaf.Agent(config={'provider': 'deepseek', 'api_key_deepseek': 'sk-test'})\n"
+        "def model(messages=None, **kw):\n"
+        "    yield 'scripted reply'\n"
+        "agent.core.api_backend.chat_completion = model\n"
+        "answer = agent.run('hi')\n"
+        "assert 'scripted reply' in answer, answer\n"
+        "loaded = sorted(m for m in sys.modules\n"
+        "                if any(m == w or m.startswith(w + '.') for w in _WATCHED))\n"
+        "print('LOADED=' + ','.join(loaded))\n"
+        "print('TRIED=' + ','.join(sorted(tried)))\n"
+        "print('TURN_OK')\n",
+        forbidden=FORBIDDEN_MODULES + ("starlette",),
+    )
+    assert result.returncode == 0 and "TURN_OK" in result.stdout, (
+        f"An embedded turn failed on the base install.\nstdout: {result.stdout[-3000:]}\n"
+        f"stderr: {result.stderr[-3000:]}")
+    report = {line.split("=", 1)[0]: line.split("=", 1)[1]
+              for line in result.stdout.splitlines() if line.startswith(("LOADED=", "TRIED="))}
+    assert report == {"LOADED": "", "TRIED": ""}, f"an embedded turn reached the web layer: {report}"
+
+
 def test_cli_version_works_on_base_only():
     """`vaf --version` must exit 0 without any extras installed.
 

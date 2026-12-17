@@ -21,6 +21,11 @@ Three measurements, each an AST scan of the tree (comments and docstrings never 
 3. ``_ENGINE_API_IMPORTS``: import statements of ``vaf.api`` in the same engine scope, the
    web modules left out (they ARE the product's HTTP layer).
 
+And one hard zero, no baseline: no engine file (the scope of 2, the web modules left out)
+imports a web module, in any form (``test_the_engine_imports_no_web_module``). The engine
+reaches VAF's web interface only as a listener of the event port and through the hooks the
+web side registers or passes in.
+
 The other direction, the product importing a public name through its internal module instead
 of from ``vaf``, is ``tests/test_facade_import_ratchet.py``: it matches by object identity and
 stands at 0.
@@ -34,8 +39,15 @@ lines became ``new_log`` events) took them to 18 in 14 files and 23. One instanc
 listener (``create_app`` in ``vaf/core/web_server.py``) took the first to 21 in the same 14
 files without a new dependency: the tray used to import the module-global ``app``, which
 this scan cannot count, and now builds each listener's instance by three counted calls.
-Every later step of separating the UI from the framework lowers its entries in the same
-change.
+The engine's last calls into the web modules leaving it took the first to 15 in 9 files,
+none of them in the engine: the runner's turn end became a ``turn_left_queue`` event and
+its control agent a hook the web server passes (``run_headless_agent(on_ready=...)``,
+which also took the tray's two hand-rolled runner starts onto the web server's helper,
+two counted calls), the model downloads became events (``model_download_state.downloading``),
+the Composer's model loader a registration (``composer_lane.set_local_model_loader``), and
+the local Whisper model moved into the speech client. Every later step of separating the
+UI from the framework lowers its entries in the same change. Since then the engine's import
+of a web module is a hard zero, not a count.
 
 The 23 engine imports of ``vaf.cli`` that remain, by what they still do:
 
@@ -67,13 +79,13 @@ _WEB_CALLS = {
     "vaf/api/mcp_routes.py": 1,
     "vaf/api/security_routes.py": 1,
     "vaf/cli/cmd/run.py": 3,
-    "vaf/core/backend.py": 1,
-    "vaf/core/headless_runner.py": 4,
-    "vaf/core/vllm_server.py": 1,
-    # 6, up from 3, and no new dependency: the tray used to IMPORT the module-global `app`,
+    # 8, up from 3, and no new dependency: the tray used to IMPORT the module-global `app`,
     # which this scan cannot count, and now builds each listener's instance by a counted call
-    # (`create_app()` for 8001, `create_app(AppSettings(...))` for 8005).
-    "vaf/tray.py": 6,
+    # (`create_app()` for 8001, `create_app(AppSettings(...))` for 8005); and both of its
+    # starts of the chat runner call the web server's `_ensure_headless_agent_runner`, which
+    # registers the runner's agent with the web interface, a call the runner used to make
+    # itself.
+    "vaf/tray.py": 8,
 }
 _WEB_IMPORTERS = frozenset({
     "vaf/api/auth_routes.py",
@@ -84,9 +96,6 @@ _WEB_IMPORTERS = frozenset({
     "vaf/api/user_routes.py",
     "vaf/cli/cmd/run.py",
     "vaf/cli/web_listener.py",
-    "vaf/core/backend.py",
-    "vaf/core/headless_runner.py",
-    "vaf/core/vllm_server.py",
     "vaf/tray.py",
 })
 _ENGINE_CLI_IMPORTS = {
@@ -244,6 +253,20 @@ def scan_engine_imports(package: str, root: Path = ROOT, *, skip_web: bool = Fal
     return found
 
 
+def scan_engine_web_imports(root: Path = ROOT) -> list:
+    """``file:line`` of every import statement in the engine that names a web module: dotted,
+    relative (resolved), ``from vaf.core import web_interface`` and function-local alike. The
+    web modules themselves are left out."""
+    found = []
+    for rel, tree in _engine_files(root):
+        if rel in _WEB_FILES:
+            continue
+        for node in tree.imports:
+            if any(_is_under(m, web) for m in _imported_modules(rel, node) for web in _WEB):
+                found.append(f"{rel}:{node.lineno}")
+    return sorted(found)
+
+
 def _verdict(found: Counter, baseline: dict, what: str) -> list:
     """What is wrong with ``found`` against ``baseline``, one line per file."""
     wrong = []
@@ -274,6 +297,44 @@ def test_no_new_upward_call():
     assert wrong == []
 
 
+def test_the_engine_imports_no_web_module():
+    """A hard zero over vaf/core (the web modules left out), vaf/tools, vaf/memory,
+    vaf/workflows and vaf/framework.py: the engine never imports VAF's web interface or web
+    server, at module top or inside a function. What it has for a browser goes out as events
+    (vaf/core/agent_events.py); what it needs from the web side arrives as a hook (the
+    runner's `on_ready`, the Composer's `set_local_model_loader`).
+    MUTATION: put `from vaf.core.web_interface import get_web_interface` inside a function
+    of vaf/core/backend.py - red."""
+    found = scan_engine_web_imports()
+    assert found == [], ("the engine imports a web module; publish an event or take a hook "
+                         f"instead: {found}")
+    assert not any(rel.startswith("vaf/core/") for rel in _WEB_CALLS)
+    assert not any(rel.startswith("vaf/core/") for rel in _WEB_IMPORTERS)
+
+
+def test_the_web_import_scan_sees_every_shape(tmp_path):
+    """Each way to import a web module, once, in a miniature tree, and the web modules'
+    own imports of each other not counted."""
+    core = tmp_path / "vaf" / "core"
+    (tmp_path / "vaf" / "tools").mkdir(parents=True)
+    core.mkdir(parents=True)
+    (core / "web_interface.py").write_text("from vaf.core import web_server\n")
+    (core / "web_server.py").write_text("from .web_interface import get_web_interface\n")
+    (core / "lazy.py").write_text(
+        "def f():\n"
+        "    from vaf.core.web_interface import get_web_interface\n"
+        "    return get_web_interface()\n")
+    (core / "package_child.py").write_text("from vaf.core import web_server as ws\n")
+    (core / "relative.py").write_text("from . import web_interface\nfrom .web_server import x\n")
+    (core / "dotted.py").write_text("import vaf.core.web_interface as w\n")
+    (core / "clean.py").write_text("from vaf.core import web_ticker, agent_events\n")
+    (tmp_path / "vaf" / "tools" / "tool.py").write_text(
+        "def g():\n    import vaf.core.web_server\n")
+    assert scan_engine_web_imports(tmp_path) == [
+        "vaf/core/dotted.py:1", "vaf/core/lazy.py:2", "vaf/core/package_child.py:1",
+        "vaf/core/relative.py:1", "vaf/core/relative.py:2", "vaf/tools/tool.py:2"]
+
+
 def test_the_baselines_only_shrink():
     """A new file, a file over its count and an entry above the scan are each reported.
     MUTATION: drop the stale-entry check - red."""
@@ -287,7 +348,7 @@ def test_the_baselines_only_shrink():
 
 def test_the_totals_are_the_ones_the_docstring_names_or_lower():
     """The frozen baselines add up to at most the post-move measurement."""
-    assert sum(_WEB_CALLS.values()) <= 21 and len(_WEB_IMPORTERS) <= 14
+    assert sum(_WEB_CALLS.values()) <= 15 and len(_WEB_IMPORTERS) <= 9
     assert sum(_ENGINE_CLI_IMPORTS.values()) <= 23
     assert sum(_ENGINE_API_IMPORTS.values()) <= 7
 

@@ -1597,11 +1597,11 @@ def run_headless():
     t = threading.Thread(target=start_uvicorn, daemon=True)
     t.start()
     
-    # Start Headless Agent Loop
+    # Start Headless Agent Loop (through the web server's helper: one runner thread, and its
+    # agent becomes the web UI's control agent)
     print("[VAF] Starting Agent thread...")
-    from vaf.core.headless_runner import run_headless_agent
-    t_agent = threading.Thread(target=run_headless_agent, daemon=True, name="HeadlessAgent")
-    t_agent.start()
+    from vaf.core.web_server import _ensure_headless_agent_runner
+    _ensure_headless_agent_runner(origin="tray")
     
     # Start Frontend
     def start_frontend_bg():
@@ -1695,12 +1695,12 @@ def run_app():
     t = threading.Thread(target=start_uvicorn, daemon=True)
     t.start()
 
-    # Start Headless Agent Loop (for Web UI processing)
+    # Start Headless Agent Loop (for Web UI processing), through the web server's helper: one
+    # runner thread, and its agent becomes the web UI's control agent
     print("[Tray] Starting Agent thread...")
     log("Tray", "Spawning Agent thread...")
-    from vaf.core.headless_runner import run_headless_agent
-    t_agent = threading.Thread(target=run_headless_agent, daemon=True, name="HeadlessAgent")
-    t_agent.start()
+    from vaf.core.web_server import _ensure_headless_agent_runner
+    _ensure_headless_agent_runner(origin="tray")
 
     # Start Frontend (Next.js) automatically
     def start_frontend_bg():

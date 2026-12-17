@@ -799,7 +799,7 @@ def test_ensure_model_broadcasts_and_closes(config, monkeypatch, home):
     def start():
         streams.append("start")
         return lambda: streams.append("stop")
-    monkeypatch.setattr(web_interface, "start_model_download_broadcast", start)
+    monkeypatch.setattr("vaf.core.model_download_state.start_download_progress", start)
     monkeypatch.setattr(web_interface, "get_web_interface",
                         lambda: type("W", (), {"push_update": staticmethod(pushed.append)})())
 
@@ -825,7 +825,8 @@ def test_ensure_model_reports_only_its_own_cancel(config, monkeypatch, home, rai
 
     from vaf.core import web_interface
     from vaf.core.model_download_state import DownloadCancelled
-    monkeypatch.setattr(web_interface, "start_model_download_broadcast", lambda: (lambda: None))
+    monkeypatch.setattr("vaf.core.model_download_state.start_download_progress",
+                        lambda: (lambda: None))
     monkeypatch.setattr(web_interface, "get_web_interface",
                         lambda: type("W", (), {"push_update": staticmethod(lambda f: None)})())
 

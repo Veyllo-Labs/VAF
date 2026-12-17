@@ -216,7 +216,6 @@ def test_refused_turn_is_told_and_stored_without_a_load(home, monkeypatch):
     wi = SimpleNamespace(emit_agent_message=lambda role, content, session_id=None, **k:
                          emitted.append(content),
                          emit_message_complete=lambda content="", session_id=None: None)
-    monkeypatch.setattr(headless_runner, "get_web_interface", lambda: wi)
     # The refusal reaches the browser through the web interface's listener of the event port.
     monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: wi)
     monkeypatch.setattr(headless_runner, "append_domain_log_always", lambda lane, text: logged.append(text))

@@ -364,7 +364,6 @@ def test_a_refused_turn_is_stored_so_a_reload_keeps_it(tmp_path, monkeypatch):
     web = types.SimpleNamespace(
         emit_agent_message=lambda role, content, session_id=None, **k: emitted.append(content),
         emit_message_complete=lambda content=None, session_id=None: emitted.append("done"))
-    monkeypatch.setattr(hr, "get_web_interface", lambda: web)
     # The refusal reaches the browser through the web interface's listener of the event port.
     monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: web)
     mgr = SessionManager(storage_dir=str(tmp_path))
@@ -548,7 +547,7 @@ def test_a_messenger_turn_without_a_backend_gets_no_reply(tmp_path, monkeypatch)
     from vaf.core.session import SessionManager
     logged, emitted = [], []
     monkeypatch.setattr(hr, "append_domain_log_always", lambda domain, line: logged.append(line))
-    monkeypatch.setattr(hr, "get_web_interface", lambda: types.SimpleNamespace(
+    monkeypatch.setattr("vaf.core.web_interface.get_web_interface", lambda: types.SimpleNamespace(
         emit_agent_message=lambda *a, **k: emitted.append(a),
         emit_message_complete=lambda *a, **k: emitted.append(k)))
     mgr = SessionManager(storage_dir=str(tmp_path))

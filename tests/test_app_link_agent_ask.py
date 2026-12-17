@@ -116,10 +116,6 @@ ROOT = Path(__file__).resolve().parents[1]
 def _fresh(monkeypatch):
     bridge.reset()
     pairing.reset()
-    import vaf.core.headless_runner as hr
-    monkeypatch.setattr(hr, "get_web_interface", lambda: SimpleNamespace(
-        emit_agent_message=lambda **k: None, log=lambda *a, **k: None,
-        emit_message_complete=lambda **k: None))
     yield
     bridge.reset()
 

@@ -20,6 +20,7 @@ import pytest
 
 from vaf.core.live_view import LiveViewLedger
 from vaf.core.task_queue import TaskQueue
+from server_app import shared_app
 
 BOB = "ab12cd34-0000-4000-8000-000000000001"
 ALICE = "ab12cd34-0000-4000-8000-000000000002"
@@ -202,7 +203,7 @@ def _connect(server, scope, name):
     from starlette.testclient import TestClient
     token = jwt.encode({"sub": name, "user_scope_id": scope, "username": name, "role": "user"},
                        "s" * 32, algorithm="HS256")
-    with TestClient(server.app, client=("127.0.0.1", 40002)).websocket_connect(
+    with TestClient(shared_app(), client=("127.0.0.1", 40002)).websocket_connect(
             f"/ws?token={token}") as ws:
         yield ws
 

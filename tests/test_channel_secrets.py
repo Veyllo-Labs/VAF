@@ -408,7 +408,8 @@ def test_a_refused_settings_save_answers_on_the_socket_and_keeps_it_open(config_
 
     import vaf.auth.crypto as crypto
     from vaf.core.config import get_local_admin_scope_id
-    from vaf.core.web_server import app
+    from server_app import shared_app
+    app = shared_app()
 
     stored = {"bot_token": TOKEN, "verified": True, "enabled": False}
     config_file.seed(telegram_config=dict(stored))

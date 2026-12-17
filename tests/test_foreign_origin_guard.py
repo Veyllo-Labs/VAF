@@ -212,14 +212,15 @@ def test_the_door_closes_a_foreign_websocket_before_accept(events):
 
 @pytest.fixture(scope="module")
 def real_app():
-    from vaf.core.web_server import app
-    return app
+    from vaf.core.web_server import create_app
+    return create_app()
 
 
 def test_the_guard_is_registered_in_every_mode_and_outside_cors(real_app):
-    """Registered at module level, not inside the local_network_enabled branch: single-user
+    """Registered on every instance, not inside a local_network_enabled branch: single-user
     mode (no AuthMiddleware at all) is where the measured leak was widest. Starlette's
-    user_middleware lists the outermost layer first."""
+    user_middleware lists the outermost layer first. The exact stack is pinned in
+    tests/test_network_mode_layers.py."""
     order = [m.cls for m in real_app.user_middleware]
     assert mw.ForeignOriginGuard in order
     assert mw.OwnOriginCORSMiddleware in order

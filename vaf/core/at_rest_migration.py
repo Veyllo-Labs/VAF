@@ -253,9 +253,9 @@ def _state_digest(data) -> Optional[str]:
 def repair_context_copies_once() -> Optional[Dict[str, int]]:
     """Run the one-time repair of the chats (`_drop_shared_context_state`) when it is due.
 
-    Once per process, and serialized twice over. The web startup (in every lifespan, so
-    the second server of the TLS mode waits as well), the headless runner before its first
-    task and every CLI start path call it; whichever comes first runs the pass and the
+    Once per process, and serialized twice over. The web startup (in every listener's
+    lifespan, so the internal channel of the TLS mode waits as well), the headless runner
+    before its first task and every CLI start path call it; whichever comes first runs the pass and the
     others wait for it. That keeps a turn's save off a chat between the pass's read and
     its write: `SessionManager.save` takes no lock the pass could hold, so the pass has to
     be over before anything that saves chats starts. And the pass itself runs under

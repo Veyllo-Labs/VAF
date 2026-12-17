@@ -494,7 +494,7 @@ def test_the_global_handler_answers_the_os_reason_and_logs_the_traceback(tmp_pat
     in the log); log `str(request.url)` (the seat is in the log)."""
     from vaf.core import web_server
 
-    assert web_server.app.exception_handlers[Exception] is web_server.json_exception_handler
+    assert web_server.create_app().exception_handlers[Exception] is web_server.json_exception_handler
     target = str(tmp_path / ("b" * 256))
     try:
         raise OSError(errno.ENAMETOOLONG, "File name too long", target)
@@ -692,7 +692,8 @@ def test_an_office_file_that_is_no_package_answers_without_the_path(tmp_path, mo
     from fastapi.testclient import TestClient
 
     from vaf.core.platform import Platform
-    from vaf.core.web_server import app
+    from server_app import shared_app
+    app = shared_app()
 
     data = content if isinstance(content, bytes) else _office_package(tmp_path, content)
     pytest.importorskip("docx")
@@ -727,7 +728,8 @@ def test_the_spreadsheet_viewer_route_answers_without_the_path(tmp_path, monkeyp
     from fastapi.testclient import TestClient
 
     from vaf.core.platform import Platform
-    from vaf.core.web_server import app
+    from server_app import shared_app
+    app = shared_app()
 
     monkeypatch.setenv("VAF_WORKBOOK_WORKERS", "0")
     data = content if isinstance(content, bytes) else _office_package(tmp_path, content)
@@ -762,7 +764,8 @@ def test_the_grid_save_answers_without_the_path(tmp_path, monkeypatch, name, con
 
     from vaf.core.file_revision import revision_of
     from vaf.core.platform import Platform
-    from vaf.core.web_server import app
+    from server_app import shared_app
+    app = shared_app()
 
     monkeypatch.setenv("VAF_WORKBOOK_WORKERS", "0")
     home = tmp_path / "home-ab12cd34"

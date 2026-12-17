@@ -81,7 +81,8 @@ def test_the_asset_leg_sends_the_credential(with_secret, monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", _FakeClient)
 
     from fastapi.testclient import TestClient
-    from vaf.core.web_server import app
+    from server_app import shared_app
+    app = shared_app()
     # Without `with`: that would run the server's startup, whose background loops (thinking,
     # automations, backups ...) outlive this test and act inside the ones after it. The viewer
     # runs on this machine: with Local Network off the app serves nothing else, and the test
@@ -124,7 +125,8 @@ def test_the_stream_leg_sends_the_credential(with_secret, monkeypatch):
     monkeypatch.setattr(wsc, "connect", _fake_connect)
 
     from fastapi.testclient import TestClient
-    from vaf.core.web_server import app
+    from server_app import shared_app
+    app = shared_app()
     # Not `with` (no server startup) and on this machine: see the asset leg.
     client = TestClient(app, client=("127.0.0.1", 50000))
     try:

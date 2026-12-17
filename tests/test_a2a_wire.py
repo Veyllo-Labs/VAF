@@ -232,7 +232,7 @@ def test_the_route_reads_the_credential_from_the_query_string():
 
 def _full_route_signature() -> str:
     source = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
-    start = source.index('@app.websocket("/ws/a2a/{room_id}")')
+    start = source.index('@router.websocket("/ws/a2a/{room_id}")')
     return source[start:start + 400]
 
 
@@ -332,7 +332,7 @@ def test_the_webui_handshake_demands_an_access_token_and_a_loopback_localhost():
     refuses anything but an access token. MUTATION: put either back - red.
     """
     source = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
-    handshake = source.split("async def websocket_endpoint")[1].split("\n@app.")[0]
+    handshake = source.split("async def websocket_endpoint")[1].split("\n@router.")[0]
 
     assert 'payload = jwt.decode(token, secret, algorithms=["HS256"])' in handshake
     network_lane = handshake[handshake.index("Local network is ENABLED"):]
@@ -475,7 +475,7 @@ def test_the_route_answers_a_renew_before_the_store():
     and a lapsed lease answers not_writer instead of being silently re-taken.
     """
     source = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
-    start = source.index('@app.websocket("/ws/a2a/{room_id}")')
+    start = source.index('@router.websocket("/ws/a2a/{room_id}")')
     route = source[start:start + 12000]
     assert '== "renew"' in route and "hub.renew" in route
     assert '"status": "renewed"' in route
@@ -503,7 +503,7 @@ def test_the_route_cannot_leak_a_lease_between_attach_and_the_loop():
     tests/test_a2a_socket_refusal.py.
     """
     source = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
-    start = source.index('@app.websocket("/ws/a2a/{room_id}")')
+    start = source.index('@router.websocket("/ws/a2a/{room_id}")')
     route = source[start:start + 14000]
     attach_at = route.index("hub.attach")
     welcome_at = route.index("send_text(_json.dumps(welcome))")

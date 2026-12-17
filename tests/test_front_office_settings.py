@@ -30,6 +30,7 @@ from vaf.core.channel_ingress_policy import (
 from vaf.core.config import Config
 from vaf.core.messaging_connections import ROUTABLE_CHANNELS
 from vaf.core.platform import Platform
+from server_app import shared_app
 
 REPO = Path(__file__).resolve().parents[1]
 SCOPE = "11111111-2222-3333-4444-555555555555"
@@ -329,9 +330,9 @@ def test_the_write_is_behind_the_admin_dependency():
 
 
 def test_the_router_is_mounted():
-    source = (REPO / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
-    assert "from vaf.api.front_office_routes import router as front_office_router" in source
-    assert "app.include_router(front_office_router)" in source
+    from vaf.core import web_server
+    assert "vaf.api.front_office_routes" in [row.module for row in web_server.ROUTER_TABLE]
+    assert [p for p in shared_app().openapi()["paths"] if p.startswith("/api/front-office")]
 
 
 # ── the card and the window ────────────────────────────────────────────────────────────

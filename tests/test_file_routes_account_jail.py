@@ -197,7 +197,7 @@ def test_the_internal_event_routes_are_for_the_local_process_only(path):
     the local admin. An account's token reached them too: the viewer branch read any path into
     a session and file_created repointed a session's project folder, for any session."""
     from vaf.core import web_server as ws
-    route = next(r for r in ws.app.routes if getattr(r, "path", "") == path)
+    route = next(r for r in ws.router.routes if getattr(r, "path", "") == path)
     assert any(d.call is ws._require_admin_caller for d in route.dependant.dependencies), path
 
 

@@ -28,6 +28,7 @@ import vaf.cli.cmd.run as run_mod
 from vaf.core.channel_ingress_policy import CHANNEL_TASK_SOURCES, MAIL_CHANNEL
 from vaf.core.channels import CHAT_CHANNELS
 from vaf.core.task_queue import TaskQueue, enqueue_system_command
+from server_app import shared_app
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -718,7 +719,7 @@ def _ws_commands(monkeypatch, tmp_path, frames):
                         lambda command, **k: queued.append((command, k.get("user_scope_id"))))
     token = jwt.encode({"sub": "2", "user_scope_id": SCOPE, "username": "bob", "role": "user"},
                        "s" * 32, algorithm="HS256")
-    with TestClient(real_server.app, client=("127.0.0.1", 40001)).websocket_connect(
+    with TestClient(shared_app(), client=("127.0.0.1", 40001)).websocket_connect(
             f"/ws?token={token}") as ws:
         for frame in frames:
             ws.send_text(json.dumps(frame))

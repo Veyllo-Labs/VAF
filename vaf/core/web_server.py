@@ -4,7 +4,7 @@
 from vaf.startup_logger import log
 log("WebServer", "Module load started")
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Depends
+from fastapi import APIRouter, FastAPI, WebSocket, WebSocketDisconnect, Depends
 from fastapi.responses import HTMLResponse, FileResponse
 from fastapi import HTTPException, Query
 from starlette.requests import Request
@@ -19,6 +19,9 @@ import time
 import queue
 import functools
 import re
+import importlib
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from collections import deque
 from datetime import date as _date, datetime as _datetime
 log("WebServer", "Basic imports done")
@@ -39,17 +42,19 @@ from pathlib import Path
 from vaf import PathEscape, contained_path, describe_error, safe_entry_name
 from vaf import RateWindow
 from vaf.network.binding import connection_client_ip
-from typing import Any, Dict, Optional, List
+from typing import Any, Dict, NamedTuple, Optional, List
 import logging
 from vaf.core.tray_context import TrayContext
 log("WebServer", "VAF imports done")
 
 log_uvicorn = logging.getLogger("uvicorn")
 
-app = FastAPI(title="VAF Local Server", version=__version__)
+# This module's own routes. create_app() mounts them on each new instance, after the
+# router table; no instance exists at import time.
+router = APIRouter()
 
 
-@app.get("/api/version")
+@router.get("/api/version")
 async def api_version():
     """The running VAF version (single source of truth: vaf/version.py)."""
     return {"version": __version__}
@@ -100,7 +105,6 @@ def _ensure_headless_agent_runner(origin: str = "web_server") -> None:
         log("WebServer", f"Headless agent runner started ({origin})")
 
 
-@app.exception_handler(Exception)
 async def json_exception_handler(request, exc):
     """Every unhandled exception answers JSON (for API clients), never an HTML page.
 
@@ -109,7 +113,8 @@ async def json_exception_handler(request, exc):
     long"), because its own text quotes the absolute path it failed on, the server's home and
     data folders included, and this answer reaches a remote room member as well as the
     account. The traceback goes to the server log with the request's path; never its query,
-    which carries a room seat (docs/agents/A2A_PROTOCOL.md)."""
+    which carries a room seat (docs/agents/A2A_PROTOCOL.md). create_app installs it on every
+    instance."""
     from fastapi.responses import JSONResponse
     if isinstance(exc, HTTPException):
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail, "error": str(exc.detail)})
@@ -122,19 +127,13 @@ async def json_exception_handler(request, exc):
     return JSONResponse(status_code=500, content={"ok": False, "error": text, "detail": text})
 
 
-# CORS admits exactly one origin: the Web UI on this machine, the only page that calls the
-# backend cross-origin (its WebSocket, and /api/version while the Next server rebuilds). LAN
-# browsers come through the HTTPS proxy same-origin and need no CORS. Registered first, so it
-# is the innermost layer: ForeignOriginGuard, registered further down, refuses a foreign
-# preflight before this ever answers it (docs/setup/NETWORK_FEATURES.md, CORS Configuration).
+# The layers of MIDDLEWARE_STACK (below, after the security headers class).
 from vaf.auth.middleware import (  # noqa: E402
     ForeignOriginGuard,
     NetworkModeLayers,
     OwnOriginCORSMiddleware,
     token_account_stands,
 )
-
-app.add_middleware(OwnOriginCORSMiddleware)
 
 # The sidebar list's limit and its ONE projection both live with the store that
 # answers them (vaf/core/session.py), so a surface that is not the web server -
@@ -1753,318 +1752,102 @@ from vaf.core.forget_secrets import add_listener as _add_forget_listener
 _add_forget_listener(_refresh_after_forget)
 
 
-# Mount Memory System routes if enabled
-if Config.get("memory_enabled", True):
-    try:
-        from vaf.memory.routes import memory_router
-        app.include_router(memory_router, prefix="/api/memory", tags=["memory"])
-        log("WebServer", "Memory system routes mounted at /api/memory")
-    except ImportError as e:
-        log("WebServer", f"Memory system not available: {e}")
-    except Exception as e:
-        log("WebServer", f"Failed to mount memory routes: {e}")
+class RouterRow(NamedTuple):
+    """One row of ROUTER_TABLE: which router a new instance mounts, and how."""
 
-# Mount Discord Integration routes
-try:
-    from vaf.api.discord_routes import router as discord_router
-    app.include_router(discord_router)
-    log("WebServer", "Discord integration routes mounted at /api/discord")
-except ImportError as e:
-    log("WebServer", f"Discord integration not available: {e}")
-except Exception as e:
-    log("WebServer", f"Failed to mount Discord routes: {e}")
+    label: str                  # names the row in the log lines
+    module: str                 # imported when an instance is built
+    attr: str = "router"        # the APIRouter in that module
+    mount: Optional[Dict[str, Any]] = None  # include_router keyword arguments
+    when: Optional[tuple] = None  # (config key, default): mounted only when true at build time
 
-# Mount Telegram Integration routes
-try:
-    from vaf.api.telegram_routes import router as telegram_router
-    app.include_router(telegram_router)
-    log("WebServer", "Telegram integration routes mounted at /api/telegram")
-except ImportError as e:
-    log("WebServer", f"Telegram integration not available: {e}")
-except Exception as e:
-    log("WebServer", f"Failed to mount Telegram routes: {e}")
 
-# Mount WhatsApp Integration routes
-try:
-    from vaf.api.whatsapp_routes import router as whatsapp_router
-    app.include_router(whatsapp_router)
-    log("WebServer", "WhatsApp integration routes mounted at /api/whatsapp")
-except ImportError as e:
-    log("WebServer", f"WhatsApp integration not available: {e}")
-except Exception as e:
-    log("WebServer", f"Failed to mount WhatsApp routes: {e}")
+# The routers every instance mounts, in mount order. Each router keeps its own internal
+# order; between the routers and this module's own `router` no path template matches
+# another's path with the same method, so the order of the rows does not change routing.
+# A row that fails to import or to mount is logged and skipped, and the other rows still
+# mount: one broken integration must not take the whole server down.
+ROUTER_TABLE: "tuple[RouterRow, ...]" = (
+    RouterRow("Memory system", "vaf.memory.routes", "memory_router",
+              {"prefix": "/api/memory", "tags": ["memory"]}, when=("memory_enabled", True)),
+    RouterRow("Discord integration", "vaf.api.discord_routes"),
+    RouterRow("Telegram integration", "vaf.api.telegram_routes"),
+    RouterRow("WhatsApp integration", "vaf.api.whatsapp_routes"),
+    # The central contact list with its personal file.
+    RouterRow("Contacts", "vaf.api.contact_routes"),
+    # Settings, Connections: which channels let contacts in.
+    RouterRow("Front Office", "vaf.api.front_office_routes"),
+    # The inbox window and the footer badge (docs/integrations/INBOX.md).
+    RouterRow("Inbox", "vaf.api.inbox_routes"),
+    # What the agent prepared and the person has not sent yet.
+    RouterRow("Outbox", "vaf.api.outbox_routes"),
+    # The caller's own secrets for their agent's commands; names only.
+    RouterRow("Secrets", "vaf.api.secrets_routes"),
+    # The caller's own SSH key and confirmed servers; nothing secret.
+    RouterRow("SSH", "vaf.api.ssh_routes"),
+    # The caller's own confirmed FTP servers; nothing secret.
+    RouterRow("FTP", "vaf.api.ftp_routes"),
+    # The caller's own sandbox environments; admins may see all.
+    RouterRow("Sandbox environment", "vaf.api.sandbox_routes"),
+    # Each account signs in to an MCP server on its own (mcp_oauth.py).
+    RouterRow("MCP sign-in", "vaf.api.mcp_routes"),
+    # Pairing for the caller's own account, devices, the relay switch, and the direct
+    # WebSocket /api/app-link (inner TLS only; vaf/core/app_link).
+    RouterRow("Veyllo App", "vaf.api.app_link_routes"),
+    RouterRow("Auth", "vaf.api.auth_routes"),
+    # Admin only.
+    RouterRow("User management", "vaf.api.user_routes"),
+    # Topology, status.
+    RouterRow("Network", "vaf.api.network_routes"),
+    RouterRow("User persona", "vaf.api.user_persona_routes"),
+    # The onboarding's connections step; the config is also available over the WebSocket.
+    RouterRow("Config REST API", "vaf.api.config_routes"),
+    RouterRow("TTS", "vaf.api.tts_routes"),
+    # Admin only; the ElevenLabs model and voice pickers.
+    RouterRow("Voice catalog", "vaf.api.voice_routes"),
+    # OAuth2 PKCE and the accounts.
+    RouterRow("Email integration", "vaf.api.email_routes"),
+    # The mail engine (docs/integrations/EMAIL_CLIENT.md).
+    RouterRow("Mail", "vaf.api.mail_routes"),
+    # OAuth2 PKCE, sync and the accounts.
+    RouterRow("Cloud storage", "vaf.api.cloud_routes"),
+    # OAuth2 and the accounts.
+    RouterRow("GitHub integration", "vaf.api.github_routes"),
+    # Status and events; the same OAuth as email.
+    RouterRow("Calendar", "vaf.api.calendar_routes"),
+    # Admin only: the debug log reader.
+    RouterRow("Logs", "vaf.api.logs_routes"),
+    # The live sub-agent units and their kill.
+    RouterRow("Supervisor", "vaf.api.supervisor_routes"),
+    # Admin only: the protection modules' status.
+    RouterRow("Security", "vaf.api.security_routes"),
+    # Admin only: service status, repair and update.
+    RouterRow("System", "vaf.api.system_routes"),
+    # Admin only: the background agent's status (Logs, Overview).
+    RouterRow("Thinking status", "vaf.api.thinking_routes"),
+    # Working memory, plan, intent, team state.
+    RouterRow("Agent Brain", "vaf.api.brain_routes"),
+)
 
-# Mount Contacts routes (central contact list with personal file)
-try:
-    from vaf.api.contact_routes import router as contact_router
-    app.include_router(contact_router)
-    log("WebServer", "Contacts routes mounted at /api/contacts")
-except ImportError as e:
-    log("WebServer", f"Contacts routes not available: {e}")
-except Exception as e:
-    log("WebServer", f"Failed to mount Contacts routes: {e}")
 
-# Mount the Front Office switch (Settings, Connections: which channels let contacts in)
-try:
-    from vaf.api.front_office_routes import router as front_office_router
-    app.include_router(front_office_router)
-    log("WebServer", "Front Office routes mounted at /api/front-office")
-except ImportError as e:
-    log("WebServer", f"Front Office routes not available: {e}")
-except Exception as e:
-    log("WebServer", f"Failed to mount Front Office routes: {e}")
-
-# Mount the inbox routes (the Posteingang window and the footer badge; INBOX.md)
-try:
-    from vaf.api.inbox_routes import router as inbox_router
-    app.include_router(inbox_router)
-    log("WebServer", "Inbox routes mounted at /api/inbox")
-except ImportError as e:
-    log("WebServer", f"Inbox routes not available: {e}")
-except Exception as e:
-    log("WebServer", f"Failed to mount inbox routes: {e}")
-
-# Mount the outbox routes (what the agent prepared and the person has not sent yet)
-try:
-    from vaf.api.outbox_routes import router as outbox_router
-    app.include_router(outbox_router)
-    log("WebServer", "Outbox routes mounted at /api/outbox")
-except ImportError as e:
-    log("WebServer", f"Outbox routes not available: {e}")
-except Exception as e:
-    log("WebServer", f"Failed to mount outbox routes: {e}")
-
-# Mount the credential routes (the caller's own secrets for their agent's commands; names only)
-try:
-    from vaf.api.secrets_routes import router as secrets_router
-    app.include_router(secrets_router)
-    log("WebServer", "Secrets routes mounted at /api/secrets")
-except ImportError as e:
-    log("WebServer", f"Secrets routes not available: {e}")
-except Exception as e:
-    log("WebServer", f"Failed to mount secrets routes: {e}")
-
-# Mount the SSH routes (the caller's own SSH key and confirmed servers; nothing secret)
-try:
-    from vaf.api.ssh_routes import router as ssh_router
-    app.include_router(ssh_router)
-    log("WebServer", "SSH routes mounted at /api/ssh")
-except ImportError as e:
-    log("WebServer", f"SSH routes not available: {e}")
-except Exception as e:
-    log("WebServer", f"Failed to mount SSH routes: {e}")
-
-# Mount the FTP routes (the caller's own confirmed FTP servers; nothing secret)
-try:
-    from vaf.api.ftp_routes import router as ftp_router
-    app.include_router(ftp_router)
-    log("WebServer", "FTP routes mounted at /api/ftp")
-except ImportError as e:
-    log("WebServer", f"FTP routes not available: {e}")
-except Exception as e:
-    log("WebServer", f"Failed to mount FTP routes: {e}")
-
-# Mount the sandbox environment routes (the caller's own environments; admins may see all)
-try:
-    from vaf.api.sandbox_routes import router as sandbox_router
-    app.include_router(sandbox_router)
-    log("WebServer", "Sandbox environment routes mounted at /api/sandbox")
-except ImportError as e:
-    log("WebServer", f"Sandbox environment routes not available: {e}")
-except Exception as e:
-    log("WebServer", f"Failed to mount sandbox environment routes: {e}")
-
-# Mount the MCP sign-in routes (each account signs in to an MCP server on its own; mcp_oauth.py)
-try:
-    from vaf.api.mcp_routes import router as mcp_router
-    app.include_router(mcp_router)
-    log("WebServer", "MCP sign-in routes mounted at /api/mcp")
-except ImportError as e:
-    log("WebServer", f"MCP sign-in routes not available: {e}")
-except Exception as e:
-    log("WebServer", f"Failed to mount MCP sign-in routes: {e}")
-
-# Mount the Veyllo App routes (pairing for the caller's own account, devices, the relay
-# switch) and its direct WebSocket /api/app-link (inner TLS only; vaf/core/app_link)
-try:
-    from vaf.api.app_link_routes import router as app_link_router
-    app.include_router(app_link_router)
-    log("WebServer", "Veyllo App routes mounted at /api/app-link")
-except ImportError as e:
-    log("WebServer", f"Veyllo App routes not available: {e}")
-except Exception as e:
-    log("WebServer", f"Failed to mount Veyllo App routes: {e}")
-
-# Mount Auth routes (Local Network Authentication)
-try:
-    from vaf.api.auth_routes import router as auth_router
-    app.include_router(auth_router)
-    log("WebServer", "Auth routes mounted at /api/auth")
-except ImportError as e:
-    log("WebServer", f"Auth routes not available: {e}")
-except Exception as e:
-    log("WebServer", f"Failed to mount auth routes: {e}")
-
-# Mount User Management routes (Admin only)
-try:
-    from vaf.api.user_routes import router as user_router
-    app.include_router(user_router)
-    log("WebServer", "User management routes mounted at /api/users")
-except ImportError as e:
-    log("WebServer", f"User routes not available: {e}")
-except Exception as e:
-    log("WebServer", f"Failed to mount user routes: {e}")
-
-# Mount Network routes (topology, status)
-try:
-    from vaf.api.network_routes import router as network_router
-    app.include_router(network_router)
-    log("WebServer", "Network routes mounted at /api/network")
-except ImportError as e:
-    log("WebServer", f"Network routes not available: {e}")
-except Exception as e:
-    log("WebServer", f"Failed to mount network routes: {e}")
-
-# Mount User Persona routes
-try:
-    from vaf.api.user_persona_routes import router as persona_router
-    app.include_router(persona_router)
-    log("WebServer", "User persona routes mounted at /api/user")
-except Exception as e:
-    log("WebServer", f"Failed to mount persona routes: {e}")
-
-# Mount Config REST API (for onboarding connections step; config also available via WebSocket)
-try:
-    from vaf.api.config_routes import router as config_router
-    app.include_router(config_router)
-    log("WebServer", "Config REST API mounted at /api/config")
-except Exception as e:
-    log("WebServer", f"Failed to mount config routes: {e}")
-
-# Mount TTS (Text-to-Speech) routes
-try:
-    from vaf.api.tts_routes import router as tts_router
-    app.include_router(tts_router)
-    log("WebServer", "TTS routes mounted at /api/tts")
-except Exception as e:
-    log("WebServer", f"Failed to mount TTS routes: {e}")
-
-# Mount voice provider catalog routes (admin-only; ElevenLabs model/voice pickers)
-try:
-    from vaf.api.voice_routes import router as voice_router
-    app.include_router(voice_router)
-    log("WebServer", "Voice catalog routes mounted at /api/voice")
-except Exception as e:
-    log("WebServer", f"Failed to mount voice catalog routes: {e}")
-
-# Mount Email connection routes (OAuth2 PKCE + accounts CRUD)
-try:
-    from vaf.api.email_routes import router as email_router
-    app.include_router(email_router)
-    log("WebServer", "Email integration routes mounted at /api/email")
-except Exception as e:
-    log("WebServer", f"Failed to mount Email routes: {e}")
-
-# Mount the mail routes (EMAIL_CLIENT.md)
-try:
-    from vaf.api.mail_routes import router as mail_v2_router
-    app.include_router(mail_v2_router)
-    log("WebServer", "Mail engine v2 routes mounted at /api/mail")
-except Exception as e:
-    log("WebServer", f"Failed to mount Mail v2 routes: {e}")
-
-# Mount Cloud Storage routes (OAuth2 PKCE + sync + accounts CRUD)
-try:
-    from vaf.api.cloud_routes import router as cloud_router
-    app.include_router(cloud_router)
-    log("WebServer", "Cloud storage routes mounted at /api/cloud")
-except Exception as e:
-    log("WebServer", f"Failed to mount Cloud routes: {e}")
-
-# Mount GitHub connection routes (OAuth2 + accounts CRUD)
-try:
-    from vaf.api.github_routes import router as github_router
-    app.include_router(github_router)
-    log("WebServer", "GitHub integration routes mounted at /api/github")
-except Exception as e:
-    log("WebServer", f"Failed to mount GitHub routes: {e}")
-
-# Mount Calendar routes (status + events; uses same OAuth as email)
-try:
-    from vaf.api.calendar_routes import router as calendar_router
-    app.include_router(calendar_router)
-    log("WebServer", "Calendar routes mounted at /api/calendar")
-except Exception as e:
-    log("WebServer", f"Failed to mount Calendar routes: {e}")
-
-# Mount Logs routes (admin-only debug log reader)
-try:
-    from vaf.api.logs_routes import router as logs_router
-    app.include_router(logs_router)
-    log("WebServer", "Logs routes mounted at /api/logs")
-except Exception as e:
-    log("WebServer", f"Failed to mount Logs routes: {e}")
-
-# Mount Supervisor/Watchdog routes (live sub-agent units + kill)
-try:
-    from vaf.api.supervisor_routes import router as supervisor_router
-    app.include_router(supervisor_router)
-    log("WebServer", "Supervisor routes mounted at /api/supervisor")
-except Exception as e:
-    log("WebServer", f"Failed to mount Supervisor routes: {e}")
-
-# Mount Security overview routes (admin-only protection-module status)
-try:
-    from vaf.api.security_routes import router as security_router
-    app.include_router(security_router)
-    log("WebServer", "Security routes mounted at /api/security")
-except Exception as e:
-    log("WebServer", f"Failed to mount Security routes: {e}")
-
-# Mount System routes (admin-only service status/repair + update)
-try:
-    from vaf.api.system_routes import router as system_router
-    app.include_router(system_router)
-    log("WebServer", "System routes mounted at /api/system")
-except Exception as e:
-    log("WebServer", f"Failed to mount System routes: {e}")
-
-# Mount Background-agent status routes (admin-only, Logs > Overview panel)
-try:
-    from vaf.api.thinking_routes import router as thinking_router
-    app.include_router(thinking_router)
-    log("WebServer", "Thinking status routes mounted at /api/thinking")
-except Exception as e:
-    log("WebServer", f"Failed to mount Thinking status routes: {e}")
-
-# Mount Agent Brain routes (working memory, plan, intent, team state)
-try:
-    from vaf.api.brain_routes import router as brain_router
-    app.include_router(brain_router)
-    log("WebServer", "Agent Brain routes mounted at /api/agent")
-except Exception as e:
-    log("WebServer", f"Failed to mount Agent Brain routes: {e}")
-
-# The sign-in check, the address check and the rate limit, in every mode: NetworkModeLayers
-# reads the Local Network setting on every request, so a toggle at runtime (the tray restarts
-# uvicorn on this same app object) takes effect without a new import, and with the setting off
-# only this machine is served. Inside ForeignOriginGuard, outside CORS (vaf/auth/middleware.py
-# docstring has the whole stack). The layers are imported at module level there: a failure
-# fails this import, it never leaves network mode without its checks.
-app.add_middleware(NetworkModeLayers)
-
-if Config.get("local_network_enabled", False):
-    # The pair to serve, VAF's own issued when it is the one to serve (ssl_utils).
-    if Config.get("local_network_tls_enabled", False):
+def _mount_routers(app: FastAPI, label: str) -> int:
+    """Mount every ROUTER_TABLE row on `app`; return how many were mounted."""
+    mounted = 0
+    for row in ROUTER_TABLE:
+        if row.when is not None and not Config.get(*row.when):
+            log("WebServer", f"{row.label} routes not mounted: {row.when[0]} is off")
+            continue
         try:
-            from vaf.network.ssl_utils import ensure_ssl_certificates
-            _ssl_cert, _ssl_key = ensure_ssl_certificates()
-            if _ssl_cert and _ssl_key:
-                log("WebServer", f"SSL certificates ready: {_ssl_cert}")
-            else:
-                log("WebServer", "TLS enabled but no certificates available")
+            module = importlib.import_module(row.module)
+            app.include_router(getattr(module, row.attr), **(row.mount or {}))
+            mounted += 1
+        except ImportError as e:
+            log("WebServer", f"{row.label} routes not available: {e}")
         except Exception as e:
-            log("WebServer", f"SSL certificate setup failed: {e}")
+            log("WebServer", f"Failed to mount {row.label} routes: {e}")
+    log("WebServer", f"{label}: mounted {mounted} of {len(ROUTER_TABLE)} router table rows")
+    return mounted
+
 
 # Security headers middleware (always active, stronger in network mode)
 from starlette.middleware.base import BaseHTTPMiddleware as _BaseHM
@@ -2106,13 +1889,42 @@ class _SecurityHeadersMiddleware(_BaseHM):
                 response.headers["Strict-Transport-Security"] = _hsts
         return response
 
-# Always on, in every mode: a page that is not VAF's own gets neither the tokenless owner
-# trust nor the cookie's. Outside Auth and CORS so it decides before either, inside the
-# security headers so its 403 carries them (vaf/auth/middleware.py, ForeignOriginGuard).
-app.add_middleware(ForeignOriginGuard)
-app.add_middleware(_SecurityHeadersMiddleware)
+
+# The middleware stack, OUTERMOST FIRST. The order is a security decision
+# (docs/setup/NETWORK_FEATURES.md, Middleware Execution Order), pinned literally per instance
+# by tests/test_network_mode_layers.py:
+# - _SecurityHeadersMiddleware, outermost: every answer of the layers inside it, a 403 of the
+#   guard included, carries the headers.
+# - ForeignOriginGuard, always on, in every mode: a page that is not VAF's own gets neither
+#   the tokenless owner trust nor the cookie's. Outside the network layers and CORS, so it
+#   decides before either (vaf/auth/middleware.py, ForeignOriginGuard).
+# - NetworkModeLayers: the address check, the sign-in check and the rate limit, chosen on
+#   every request from the Local Network setting, so a toggle takes effect without a new
+#   instance, and with the setting off only this machine is served (the docstring in
+#   vaf/auth/middleware.py has the whole stack). The layers are imported at module level
+#   there: a failure fails this import, it never leaves network mode without its checks.
+# - OwnOriginCORSMiddleware, innermost. CORS admits exactly one origin: the Web UI on this
+#   machine, the only page that calls the backend cross-origin (its WebSocket, and
+#   /api/version while the Next server rebuilds). LAN browsers come through the HTTPS proxy
+#   same-origin and need no CORS. The guard refuses a foreign preflight before this could
+#   answer it (docs/setup/NETWORK_FEATURES.md, CORS Configuration).
+MIDDLEWARE_STACK = (
+    _SecurityHeadersMiddleware,
+    ForeignOriginGuard,
+    NetworkModeLayers,
+    OwnOriginCORSMiddleware,
+)
+
+
+def install_middleware(app: FastAPI) -> None:
+    """Add MIDDLEWARE_STACK to `app`. Starlette makes the middleware added LAST the outermost,
+    so the stack is added innermost first."""
+    for layer in reversed(MIDDLEWARE_STACK):
+        app.add_middleware(layer)
+
 
 log("WebServer", "Module initialization complete")
+
 
 def _mcp_servers_payload(agent) -> list:
     """
@@ -2369,31 +2181,46 @@ def _get_trusted_sources_for_ui():
     categories_out = custom_only + predefined
     return {"categories": categories_out}
 
+
+@dataclass(frozen=True)
+class AppSettings:
+    """What one listener's instance is for.
+
+    `label` names the instance in the log lines. `starts_services` decides whether this
+    instance's lifespan starts the process's background services (schedulers, sync
+    supervisors, bridges, the Veyllo App link, the one-time repairs) and stops what has to
+    stop at its end. One listener per process carries it: in TLS mode the tray's 8001 does,
+    and the internal 8005 channel only prepares what it needs to serve. Two instances that
+    both started them ran two cloud sync loops and two WhatsApp reconnectors, and ending the
+    internal channel alone stopped the app link for the whole process.
+    """
+
+    label: str = "backend"
+    starts_services: bool = True
+
+
 _auth_db_init_task = None  # module-level ref so the background retry task is not garbage collected
-_auth_db_init_gate = threading.Lock()  # in TLS mode the same app runs on 8001 AND 8005 -> two lifespans
-_legacy_claim_done = False  # the unscoped-session claim runs once, not per lifespan
+_auth_db_init_gate = threading.Lock()  # a tray restart runs a new lifespan in the same process
+_legacy_claim_done = False  # the one-time repairs run once per process, not once per lifespan
 
 
-@app.on_event("startup")
-async def start_sandbox_env_housekeeping():
+async def _start_early_services() -> None:
+    """The process services that start before the auth database is ready."""
     # The sandbox environments' reaper (expired temporary environments removed, idle
     # project ones stopped, crash leftovers cleared) and the revocation listener that
     # stops a revoked account's environments. The web server is the long-lived process
-    # on the product path; start_reaper is idempotent, as the TLS mode's second
-    # lifespan needs.
+    # on the product path; start_reaper is idempotent, as a tray restart needs.
     try:
         from vaf import get_environment_manager
         get_environment_manager().start_reaper()
     except Exception as e:
         log("WebServer", f"Sandbox environment housekeeping not started: {e}")
 
-
-@app.on_event("startup")
-async def start_app_link():
     # The Veyllo App's link manager: its sweep (removed devices cut off, handshake and
     # transfer timeouts, the pairing confirmation's 120 s, idle devices expired) and, with
     # it imported, the revocation listener that removes a locked or deleted account's
-    # devices. Both start once per process; this hook runs twice in TLS mode.
+    # devices. _stop_process_services stops both at this instance's end, and a tray
+    # restart starts them again.
     try:
         from vaf.core.app_link import bridge as app_link_bridge
         from vaf.core.app_link import relay as app_link_relay
@@ -2403,9 +2230,18 @@ async def start_app_link():
     except Exception as e:
         log("WebServer", f"Veyllo App link manager not started: {e}")
 
+    # Periodic skill re-scan (post-install tamper detection for the security
+    # dashboard). start_periodic_rescan is idempotent, as a tray restart needs.
+    try:
+        from vaf.skills.rescan import start_periodic_rescan
+        if start_periodic_rescan():
+            log("WebServer", "Skills periodic re-scan armed")
+    except Exception as e:
+        log("WebServer", f"Skills re-scan not armed: {e}")
 
-@app.on_event("shutdown")
-async def stop_app_link():
+
+async def _stop_process_services() -> None:
+    """What has to stop when the services instance ends."""
     # The relay connection closes with 1000 and every app session gets its bye, instead of
     # the process ending under them.
     try:
@@ -2417,21 +2253,9 @@ async def stop_app_link():
         log("WebServer", f"Veyllo App link manager not stopped cleanly: {e}")
 
 
-@app.on_event("startup")
-async def start_skills_rescan():
-    # Periodic skill re-scan (post-install tamper detection for the security
-    # dashboard). start_periodic_rescan is idempotent - required because this
-    # startup hook runs twice in TLS mode (8001 + 8005 lifespans).
-    try:
-        from vaf.skills.rescan import start_periodic_rescan
-        if start_periodic_rescan():
-            log("WebServer", "Skills periodic re-scan armed")
-    except Exception as e:
-        log("WebServer", f"Skills re-scan not armed: {e}")
-
-
-@app.on_event("startup")
-async def startup_event():
+async def _init_auth_db(spawn_retry: bool) -> None:
+    """Every listener tries the idempotent table setup before it serves; only the services
+    instance (`spawn_retry`) starts the background retry lane when the first try fails."""
     # Initialize auth database tables (creates if not exist). The Docker stack starts in a
     # thread parallel to this server, so PostgreSQL may still be booting here - a failed
     # first attempt must self-heal in the background instead of leaving the auth tables
@@ -2441,6 +2265,9 @@ async def startup_event():
         await init_auth_db()
         log("WebServer", "Auth database tables initialized")
     except Exception as e:
+        if not spawn_retry:
+            log("WebServer", f"Auth database not ready yet ({e}); the services listener retries in background")
+            return
         log("WebServer", f"Auth database not ready yet ({e}); retrying in background")
 
         async def _bg_auth_init():
@@ -2448,77 +2275,78 @@ async def startup_event():
             await init_auth_db_with_retry()
             log("WebServer", "Auth database tables initialized (background retry)")
 
-        # This startup event runs once per uvicorn server sharing the app (8001 + the
-        # internal 8005 channel in TLS mode, on different threads/loops) - spawn only ONE
-        # retry lane; a task stranded on a stopped loop (backend restart) counts as stale.
+        # ONE retry lane per process; a task stranded on a stopped loop (a tray restart)
+        # counts as stale.
         global _auth_db_init_task
         with _auth_db_init_gate:
             t = _auth_db_init_task
             if t is None or t.done() or not t.get_loop().is_running():
                 _auth_db_init_task = asyncio.create_task(_bg_auth_init())
             else:
-                log("WebServer", "Auth DB background retry already running (other server lifespan) - not spawning a duplicate")
-    
-    # Set the event loop for thread-safe broadcasting
-    loop = asyncio.get_running_loop()
-    manager.set_server_loop(loop)
-    log("WebServer", "VAF Web Interface: Event loop registered")
+                log("WebServer", "Auth DB background retry already running - not spawning a duplicate")
 
+
+async def _run_one_time_repairs() -> None:
+    """The repairs that run once per process: a tray restart runs a new lifespan in the same
+    process, and `start_maintenance_broadcast` starts a new thread on every call."""
     # One-time repair: pre-scoping sessions have no owner and the list's
     # legacy rule shows them to EVERY user; claim them for the machine owner
     # (multi-user arrived WITH scoping, so they cannot be anyone else's).
-    # Gated like the auth init: this startup event runs once per uvicorn
-    # server sharing the app (8001 + 8005 in TLS mode).
     global _legacy_claim_done
     with _auth_db_init_gate:
         run_claim = not _legacy_claim_done
         _legacy_claim_done = True
-    if run_claim:
-        try:
-            from vaf.core.config import get_local_admin_scope_id
-            claimed = await asyncio.to_thread(
-                session_mgr.claim_unscoped, str(get_local_admin_scope_id()))
-            if claimed:
-                log("WebServer", f"Claimed {claimed} legacy session(s) for the machine owner")
-        except Exception as e:
-            log("WebServer", f"Legacy session claim skipped: {e}")
+    if not run_claim:
+        return
+    try:
+        from vaf.core.config import get_local_admin_scope_id
+        claimed = await asyncio.to_thread(
+            session_mgr.claim_unscoped, str(get_local_admin_scope_id()))
+        if claimed:
+            log("WebServer", f"Claimed {claimed} legacy session(s) for the machine owner")
+    except Exception as e:
+        log("WebServer", f"Legacy session claim skipped: {e}")
 
-    if run_claim:
-        # At-rest migration + retention, under the SAME once-per-app gate. The CLI
-        # start path calls this too: a repair wired into one lane only is how a
-        # cleanup once ran for the terminal and never for the web app.
-        try:
-            from vaf.core.at_rest_migration import run_once
-            report = await asyncio.to_thread(run_once)
-            if report and not report.get("skipped"):
-                log("WebServer", f"At-rest migration: {report}")
-        except Exception as e:
-            log("WebServer", f"At-rest migration skipped: {e}")
-        # Embedding-model reconcile (returns immediately; worker + waiting run
-        # on its own thread). Wired into every start lane like run_once above.
-        try:
-            from vaf.memory.reembed import ensure_embedding_model_current
-            ensure_embedding_model_current()
-        except Exception as e:
-            log("WebServer", f"Embedding-model reconcile skipped: {e}")
-        # Progress lane for machine-level maintenance jobs (re-embed today):
-        # polls the shared state, frames go out only while a job is active.
-        try:
-            from vaf.core.web_interface import start_maintenance_broadcast
-            start_maintenance_broadcast()
-        except Exception as e:
-            log("WebServer", f"Maintenance broadcast not started: {e}")
+    # At-rest migration + retention, under the SAME once-per-process gate. The CLI
+    # start path calls this too: a repair wired into one lane only is how a
+    # cleanup once ran for the terminal and never for the web app.
+    try:
+        from vaf.core.at_rest_migration import run_once
+        report = await asyncio.to_thread(run_once)
+        if report and not report.get("skipped"):
+            log("WebServer", f"At-rest migration: {report}")
+    except Exception as e:
+        log("WebServer", f"At-rest migration skipped: {e}")
+    # Embedding-model reconcile (returns immediately; worker + waiting run
+    # on its own thread). Wired into every start lane like run_once above.
+    try:
+        from vaf.memory.reembed import ensure_embedding_model_current
+        ensure_embedding_model_current()
+    except Exception as e:
+        log("WebServer", f"Embedding-model reconcile skipped: {e}")
+    # Progress lane for machine-level maintenance jobs (re-embed today):
+    # polls the shared state, frames go out only while a job is active.
+    try:
+        from vaf.core.web_interface import start_maintenance_broadcast
+        start_maintenance_broadcast()
+    except Exception as e:
+        log("WebServer", f"Maintenance broadcast not started: {e}")
 
-    # Every lifespan waits for the one-time repair of the chats before it serves anything or
-    # starts a scheduler. In TLS mode two servers share this app and only one of them runs
-    # run_once above; the other would otherwise answer the web UI while that pass rewrites
-    # the chats (vaf/core/at_rest_migration.py, repair_context_copies_once).
+
+async def _wait_for_chat_repair() -> None:
+    """Every listener waits for the one-time repair of the chats before it serves anything,
+    and the services instance before it starts a scheduler. In TLS mode the internal channel
+    does not run `run_once`; it would otherwise answer the web UI while that pass rewrites
+    the chats (vaf/core/at_rest_migration.py, repair_context_copies_once)."""
     try:
         from vaf.core.at_rest_migration import repair_context_copies_once
         await asyncio.to_thread(repair_context_copies_once)
     except Exception as e:
         log("WebServer", f"Context state repair skipped: {e}")
 
+
+async def _start_process_services() -> None:
+    """The process's background services, started by the services instance only."""
     # Whare Wananga EAGER: opt-in background scanner that proactively trains safe, configured,
     # not-yet-learned tools (off by default; tolerates a not-yet-built agent). Guarded.
     try:
@@ -2585,8 +2413,7 @@ async def startup_event():
     # lane. The 30-minute legacy auto-sync loop that used to run beside it was
     # removed with the legacy stack. Calendar sync (CALENDAR_INTEGRATION.md) is
     # the second supervisor on the same base. Both start once per process:
-    # start_supervisor() finds the live task when this startup event runs again
-    # for the second uvicorn server (8001 + 8005 in TLS mode).
+    # start_supervisor() finds a live task when a tray restart runs this again.
     try:
         from vaf.core.sync_supervisor import start_supervisor
         from vaf import announce_change
@@ -2604,7 +2431,7 @@ async def startup_event():
         if start_supervisor(_mail_sup):
             log("WebServer", "Mail v2 sync supervisor task started")
         else:
-            log("WebServer", "Mail v2 sync supervisor already running (other server lifespan)")
+            log("WebServer", "Mail v2 sync supervisor already running")
     except Exception as e:
         log("WebServer", f"Mail v2 supervisor start warning: {e}")
     try:
@@ -2617,7 +2444,7 @@ async def startup_event():
         if start_supervisor(_cal_sup):
             log("WebServer", "Calendar sync supervisor task started")
         else:
-            log("WebServer", "Calendar sync supervisor already running (other server lifespan)")
+            log("WebServer", "Calendar sync supervisor already running")
     except Exception as e:
         log("WebServer", f"Calendar sync supervisor start warning: {e}")
 
@@ -2731,6 +2558,58 @@ async def startup_event():
         log("WebServer", "WhatsApp auto-reconnect worker started")
     except Exception as e:
         log("WebServer", f"WhatsApp auto-reconnect worker not started: {e}")
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    """One lifespan per instance, in place of the startup and shutdown hooks. Each step keeps
+    the error handling it had as a hook; the steps are module functions, so a test can replace
+    them."""
+    settings = getattr(app.state, "settings", None) or AppSettings()
+    services = settings.starts_services
+    log("WebServer", f"{settings.label}: lifespan start"
+                     + (" (starts the process services)" if services else ""))
+    if services:
+        await _start_early_services()
+    await _init_auth_db(spawn_retry=services)
+    # The loop the web interface dispatches thread-safe broadcasts on: one per process, the
+    # last listener to start wins, and connect() rebinds it to the connecting socket's loop.
+    manager.set_server_loop(asyncio.get_running_loop())
+    log("WebServer", "VAF Web Interface: Event loop registered")
+    if services:
+        await _run_one_time_repairs()
+    await _wait_for_chat_repair()
+    if services:
+        await _start_process_services()
+    yield
+    if services:
+        await _stop_process_services()
+
+
+def create_app(settings: Optional[AppSettings] = None) -> FastAPI:
+    """Build one server instance: the router table, this module's own routes, the error
+    handler, the middleware stack and the lifespan. Every call returns a NEW instance.
+
+    Each listener serves its own: the tray's 8001 and, in TLS mode, its internal 8005
+    channel, and the one listener of `vaf run --web`. The routes are instance-agnostic,
+    their state is process-wide (`manager`, `session_mgr`), so two instances serve the same
+    data; what differs is the lifespan's role (AppSettings.starts_services).
+
+    NAMED BOUNDARY: not on the public facade. Measured: one product caller outside this
+    module (vaf/tray.py) and no embedder or example caller; the facade must not import
+    fastapi (tests/contract/test_contract_events.py); docs/EMBEDDING.md classes this server
+    and its routes as VAF's own product; and this module is due to move out of vaf/core.
+    Reopen the question when it moves into a harness package, or when a stranger's own
+    server is measured against it.
+    """
+    settings = settings or AppSettings()
+    app = FastAPI(title="VAF Local Server", version=__version__, lifespan=_lifespan)
+    app.state.settings = settings
+    app.add_exception_handler(Exception, json_exception_handler)
+    _mount_routers(app, settings.label)
+    app.include_router(router)
+    install_middleware(app)
+    return app
 
 
 async def _whatsapp_reconnect_worker():
@@ -2856,7 +2735,7 @@ def _build_artifact_payload(session, session_id: str = None):
         payload["sessionId"] = session_id
     return payload
 
-@app.get("/")
+@router.get("/")
 async def root():
     return {"status": "VAF Backend Online", "version": __version__}
 
@@ -2908,19 +2787,19 @@ class Heartbeat(BaseModel):
     client_id: str
     timestamp: float = 0.0
 
-@app.post("/api/heartbeat")
+@router.post("/api/heartbeat")
 async def receive_heartbeat(hb: Heartbeat):
     """Receive heartbeat from CLI clients to keep server active."""
     tray_context.register_activity()
     return {"status": "ok", "active": True}
 
-@app.get("/api/heartbeat")
+@router.get("/api/heartbeat")
 async def healthcheck():
     """Liveness only: the process answers. Whether the installation works is /api/health."""
     return {"status": "ok", "healthy": True}
 
 
-@app.get("/api/health")
+@router.get("/api/health")
 async def installation_health():
     """The installation's health for a monitor (vaf/core/health.py): the status word only,
     without sign-in (auth middleware exemption), HTTP 503 when down. Served from a snapshot at
@@ -3005,7 +2884,7 @@ def _require_admin_caller(request: Request) -> dict:
     return require_admin(request)
 
 
-@app.post("/api/workflow/update")
+@router.post("/api/workflow/update")
 async def receive_workflow_update(update: WorkflowUpdate, _caller: dict = Depends(_require_admin_caller)):
     """Receive the files and documents a process without the server loop announces (its web
     listener posts them), and a created file's record. The workflow frames this endpoint was
@@ -3075,7 +2954,7 @@ class SubAgentStreamUpdate(BaseModel):
     model_config = {"extra": "allow"}
 
 
-@app.get("/api/whare_wananga/tool_knowledge/{name}")
+@router.get("/api/whare_wananga/tool_knowledge/{name}")
 async def whare_wananga_tool_knowledge(name: str):
     """Return the stored tool_knowledge record + learned state for a tool (or null)."""
     try:
@@ -3085,7 +2964,7 @@ async def whare_wananga_tool_knowledge(name: str):
         return {"ok": False, "tool": name, "state": "unlearned", "record": None, "error": describe_error(e)}
 
 
-@app.post("/api/whare_wananga/train/{name}")
+@router.post("/api/whare_wananga/train/{name}")
 async def whare_wananga_train(name: str):
     """Start a Whare Wananga predict-then-verify training pass for a tool (background job)."""
     try:
@@ -3115,7 +2994,7 @@ async def whare_wananga_train(name: str):
         return {"ok": False, "tool": name, "state": "error", "message": describe_error(e)}
 
 
-@app.get("/api/whare_wananga/training_status/{name}")
+@router.get("/api/whare_wananga/training_status/{name}")
 async def whare_wananga_training_status(name: str):
     """Live status of a Whare Wananga training job (polled by the dashboard)."""
     try:
@@ -3125,7 +3004,7 @@ async def whare_wananga_training_status(name: str):
         return {"ok": False, "tool": name, "status": None, "error": describe_error(e)}
 
 
-@app.get("/api/whare_wananga/active_runs")
+@router.get("/api/whare_wananga/active_runs")
 async def whare_wananga_active_runs():
     """Every Whare Wananga training run in flight, for the tools modal header.
 
@@ -3144,7 +3023,7 @@ async def whare_wananga_active_runs():
         return {"ok": False, "runs": [], "error": describe_error(e)}
 
 
-@app.post("/api/subagent/stream")
+@router.post("/api/subagent/stream")
 async def receive_subagent_stream(update: SubAgentStreamUpdate, _caller: dict = Depends(_require_admin_caller)):
     """
     Receive subagent output stream updates from external processes.
@@ -3242,7 +3121,7 @@ async def receive_subagent_stream(update: SubAgentStreamUpdate, _caller: dict = 
 # end, a revoked account) closes the socket with 4403, the same code a dead
 # ticket gets at connect, and no frame or input crosses after the end.
 
-@app.get("/api/browser-vnc/t/{ticket}/{path:path}")
+@router.get("/api/browser-vnc/t/{ticket}/{path:path}")
 async def browser_vnc_asset(ticket: str, path: str):
     """Static KasmVNC client files, fetched from the container and passed on."""
     from fastapi.responses import JSONResponse, Response
@@ -3287,7 +3166,7 @@ async def browser_vnc_asset(ticket: str, path: str):
     return Response(content=upstream.content, status_code=upstream.status_code, headers=headers)
 
 
-@app.websocket("/api/browser-vnc/t/{ticket}/websockify")
+@router.websocket("/api/browser-vnc/t/{ticket}/websockify")
 async def browser_vnc_stream(websocket: WebSocket, ticket: str):
     """Byte pipe between the viewer and the container's KasmVNC socket.
 
@@ -3441,7 +3320,7 @@ async def browser_vnc_stream(websocket: WebSocket, ticket: str):
             pass
 
 
-@app.get("/api/tools/{name}/source")
+@router.get("/api/tools/{name}/source")
 async def get_tool_source(name: str):
     """Get the source code of a tool."""
     print(f"[DEBUG] Fetching source for tool: {name}")
@@ -3673,7 +3552,7 @@ def _resolve_workspace_subdir(root: str, subpath: str) -> str:
         raise HTTPException(status_code=400, detail="Invalid subpath")
 
 
-@app.get("/api/session/workspace")
+@router.get("/api/session/workspace")
 async def get_session_workspace(
     request: Request,
     sessionId: str = Query(..., description="Chat session id"),
@@ -3751,7 +3630,7 @@ class WorkspaceUploadRequest(BaseModel):
     subpath: str = ""
 
 
-@app.post("/api/session/workspace/upload")
+@router.post("/api/session/workspace/upload")
 async def upload_session_workspace_file(req: WorkspaceUploadRequest, request: Request):
     """Upload a file into the chat's workspace (gives the agent direct access)."""
     # create=True: uploading IS "saving something" - create the folder on
@@ -3794,7 +3673,7 @@ class WorkspaceMkdirRequest(BaseModel):
     name: str
 
 
-@app.post("/api/session/workspace/mkdir")
+@router.post("/api/session/workspace/mkdir")
 async def create_session_workspace_folder(req: WorkspaceMkdirRequest, request: Request):
     """Create one folder inside the chat's workspace (the idle explorer's
     context menu). Same jail as every workspace route: the session must be the
@@ -3826,7 +3705,7 @@ class WorkspaceDeleteRequest(BaseModel):
     subpath: str = ""
 
 
-@app.post("/api/session/workspace/delete")
+@router.post("/api/session/workspace/delete")
 async def delete_session_workspace_entry(req: WorkspaceDeleteRequest, request: Request):
     """Delete a file or folder inside the chat's workspace.
 
@@ -3871,7 +3750,7 @@ async def delete_session_workspace_entry(req: WorkspaceDeleteRequest, request: R
 # workspaces. Opaque session-id handles are returned, never absolute paths (keeps the /api/file surface
 # closed). Orphans = workspace folders whose chat session JSON was deleted (left on disk by design).
 
-@app.post("/api/speaker/test")
+@router.post("/api/speaker/test")
 async def speaker_recognition_test(request: Request):
     """Live recognition test (Settings > Voice): score a short recording
     against the requesting user's voice DB. Strictly read-only."""
@@ -3904,7 +3783,7 @@ async def speaker_recognition_test(request: Request):
     }
 
 
-@app.post("/api/speaker/feedback")
+@router.post("/api/speaker/feedback")
 async def speaker_recognition_feedback(request: Request):
     """Verdict on a recognition test ('correct'|'wrong'). Feeds the per-user
     threshold-calibration store. A WRONG verdict may carry a name: the voice
@@ -3983,7 +3862,7 @@ async def speaker_recognition_feedback(request: Request):
             "owner_claim": owner_claim}
 
 
-@app.get("/api/workspaces")
+@router.get("/api/workspaces")
 async def list_my_workspaces(request: Request):
     """List ALL of the requesting user's chat workspaces (live + orphaned) for the central Data Explorer."""
     from vaf.api.config_routes import get_current_user_or_local_admin
@@ -4174,7 +4053,7 @@ def _search_one_workspace(child, q: str, per_ws_hits: int = 5, max_files: int = 
     return {"files": hits, "truncated": truncated} if hits else None
 
 
-@app.get("/api/workspaces/search")
+@router.get("/api/workspaces/search")
 async def search_my_workspaces(request: Request, q: str = ""):
     """Search the requesting user's workspaces: file/folder names and text-file
     contents (workspace display names are filtered client-side, which already has
@@ -4223,7 +4102,7 @@ class WorkspaceLabelRequest(BaseModel):
     label: str
 
 
-@app.post("/api/workspaces/rename")
+@router.post("/api/workspaces/rename")
 async def rename_my_workspace(req: WorkspaceLabelRequest, request: Request):
     """Set a workspace's DISPLAY label (rename = display label only; the on-disk folder stays == session_id)."""
     from vaf.api.config_routes import get_current_user_or_local_admin
@@ -4247,7 +4126,7 @@ class WorkspaceFolderDeleteRequest(BaseModel):
     sessionId: str
 
 
-@app.post("/api/workspaces/delete")
+@router.post("/api/workspaces/delete")
 async def delete_my_workspace(req: WorkspaceFolderDeleteRequest, request: Request):
     """Delete a WHOLE workspace folder (orphans + manual cleanup). Boundary-guarded to the caller's own root."""
     from vaf.api.config_routes import get_current_user_or_local_admin
@@ -4274,7 +4153,7 @@ async def delete_my_workspace(req: WorkspaceFolderDeleteRequest, request: Reques
     return {"ok": True, "sessionId": sid}
 
 
-@app.get("/api/file")
+@router.get("/api/file")
 async def get_file(request: Request, path: str = Query(..., description="Absolute path to local file")):
     """Serve a local file by path: for an admin under the four served roots (documents,
     downloads, data dir, VAF output dir), for any other account only where its own file tools
@@ -4298,7 +4177,7 @@ async def get_file(request: Request, path: str = Query(..., description="Absolut
     )
 
 
-@app.post("/api/image/describe")
+@router.post("/api/image/describe")
 async def describe_image(request: Request):
     """One-time vision description of a chat image (for the Image Viewer + agent context).
 
@@ -4737,7 +4616,7 @@ def _editor_headers(target, *, office: bool = False) -> dict:
     return headers
 
 
-@app.get("/api/file/as-html")
+@router.get("/api/file/as-html")
 async def get_file_as_html(request: Request, path: str = Query(..., description="Path to .docx or .pptx to convert to HTML for editing")):
     """Convert Word (.docx) or PowerPoint (.pptx) to HTML so the Document Editor can display
     and edit it. A workbook opens in the grid editor (`/api/file/xlsx-model`), which saves
@@ -4768,7 +4647,7 @@ async def get_file_as_html(request: Request, path: str = Query(..., description=
         raise HTTPException(status_code=500, detail=f"Failed to convert to HTML: {describe_error(e)}")
 
 
-@app.get("/api/file/docx-model")
+@router.get("/api/file/docx-model")
 async def get_file_as_docx_model(request: Request, path: str = Query(..., description="Path to .docx to convert to VAF's native DOCX model")):
     """Convert a DOCX file into the native editor model."""
     target = _allowed_file_path(path, request)
@@ -4813,7 +4692,7 @@ def _xlsx_view_refusal(status: int, code: str, message: str) -> HTTPException:
     return HTTPException(status_code=status, detail={"code": code, "message": message})
 
 
-@app.get("/api/file/xlsx-model")
+@router.get("/api/file/xlsx-model")
 async def get_file_xlsx_model(
         request: Request,
         path: str = Query(..., description="Path to the .xlsx or .xlsm to show"),
@@ -4949,7 +4828,7 @@ def _save_editor_file(target, data: bytes, base_revision: Optional[str], request
     return {"status": "ok", "path": str(dest), "revision": revision, "redirected": redirected}
 
 
-@app.post("/api/file/save-docx-native")
+@router.post("/api/file/save-docx-native")
 async def save_file_as_docx_native(body: FileSaveDocxNativeRequest, request: Request):
     """Save VAF's native DOCX editor model back as a .docx file."""
     target = _allowed_save_path(body.path, ".docx", request)
@@ -5083,7 +4962,7 @@ def _recalc_answer(edit) -> dict:
             "errors_more": recalc.errors_more + max(0, len(recalc.errors) - len(errors))}
 
 
-@app.post("/api/file/save-xlsx")
+@router.post("/api/file/save-xlsx")
 async def save_file_as_xlsx(request: Request):
     """Save the grid editor's cell edits into an Excel workbook (.xlsx, .xlsm) through
     `edit_workbook`, so every format, formula, merge and sheet name the edits do not touch
@@ -5228,7 +5107,7 @@ def _grid_save(request: Request, raw: bytes, scope) -> dict:
     return result
 
 
-@app.post("/api/file/save-pptx")
+@router.post("/api/file/save-pptx")
 async def save_file_as_pptx(body: FileSaveRequest, request: Request):
     """Save editor content (HTML: h2 = slide title, p = body) back to a PowerPoint (.pptx) file."""
     target = _allowed_save_path(body.path, ".pptx", request)
@@ -5242,7 +5121,7 @@ async def save_file_as_pptx(body: FileSaveRequest, request: Request):
                                    office=True, as_copy=body.as_copy)
 
 
-@app.post("/api/file/save")
+@router.post("/api/file/save")
 async def save_file(body: FileSaveRequest, request: Request):
     """Save content to a local file, where `_allowed_file_path` lets the caller write.
 
@@ -5264,7 +5143,7 @@ async def save_file(body: FileSaveRequest, request: Request):
                                    as_copy=body.as_copy)
 
 
-@app.get("/sounds/{filename}")
+@router.get("/sounds/{filename}")
 async def get_sound(filename: str):
     """Serve sound files from vaf/media/sounds for Web UI (e.g. answer-complete notification)."""
     if filename not in ALLOWED_SOUND_FILES:
@@ -5281,7 +5160,7 @@ async def get_sound(filename: str):
     )
 
 
-@app.get("/api/notifications")
+@router.get("/api/notifications")
 async def get_notifications_api(
     request: Request,
     limit: int = Query(50, ge=1, le=100),
@@ -5298,7 +5177,7 @@ async def get_notifications_api(
     return {"notifications": notifications}
 
 
-@app.get("/api/workflows/{wf_id}")
+@router.get("/api/workflows/{wf_id}")
 async def get_workflow_details(wf_id: str):
     """Get workflow definition and steps."""
     try:
@@ -5558,7 +5437,7 @@ async def _announce_handoff_approved(websocket: WebSocket, user_scope_id: Option
     })
 
 
-@app.websocket("/ws")
+@router.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(None)):
     """
     WebSocket endpoint with optional token authentication.
@@ -10947,7 +10826,7 @@ def _a2a_hub(room):
 # is the invitation itself: it carries the CA fingerprint and the file's sha256
 # by another route, and the client checks both before anything is spoken.
 
-@app.get("/api/a2a/client.py")
+@router.get("/api/a2a/client.py")
 async def a2a_guest_client():
     """The single-file wire client named in every invitation's guest section."""
     from fastapi.responses import Response as _Response
@@ -10964,7 +10843,7 @@ async def a2a_guest_client():
                      headers={"Content-Disposition": 'attachment; filename="a2a_client.py"'})
 
 
-@app.get("/api/a2a/ca.pem")
+@router.get("/api/a2a/ca.pem")
 def a2a_guest_ca():
     """The authority a guest pins, checked against the invitation's fingerprint: the last
     certificate of the chain this machine serves (the local CA, or the top of an own
@@ -11048,7 +10927,7 @@ def _a2a_workspace_member_path(workspace, relative: str):
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@app.get("/api/a2a/rooms/{room_id}/files")
+@router.get("/api/a2a/rooms/{room_id}/files")
 async def a2a_workspace_list(room_id: str, request: Request,
                              seat: str = Query("")):
     """Every file in the room's shared folder, for a remote seat holder."""
@@ -11072,7 +10951,7 @@ async def a2a_workspace_list(room_id: str, request: Request,
     return await asyncio.to_thread(_list)
 
 
-@app.get("/api/a2a/rooms/{room_id}/file")
+@router.get("/api/a2a/rooms/{room_id}/file")
 async def a2a_workspace_fetch(room_id: str, request: Request,
                               seat: str = Query(""), path: str = Query("")):
     """One file's bytes, for a remote seat holder."""
@@ -11096,7 +10975,7 @@ async def a2a_workspace_fetch(room_id: str, request: Request,
                      headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
-@app.post("/api/a2a/rooms/{room_id}/file")
+@router.post("/api/a2a/rooms/{room_id}/file")
 async def a2a_workspace_push(room_id: str, request: Request,
                              seat: str = Query(""), path: str = Query("")):
     """Put one file into the room's shared folder, for a remote seat holder."""
@@ -11135,7 +11014,7 @@ async def a2a_workspace_push(room_id: str, request: Request,
     return await asyncio.to_thread(_push)
 
 
-@app.websocket("/ws/a2a/{room_id}")
+@router.websocket("/ws/a2a/{room_id}")
 async def a2a_room_endpoint(websocket: WebSocket, room_id: str,
                             token: Optional[str] = Query(None)):
     """One agent, one room, over a socket.
@@ -11764,8 +11643,8 @@ def mark_webui_process() -> None:
     the host desktop.
 
     EVERY entry point that serves this app must call this. The desktop app does NOT go
-    through run_server: vaf/tray.py has its own start_uvicorn that imports `app` and drives
-    uvicorn itself, so putting the write in run_server alone left the fix inert on exactly
+    through run_server: vaf/tray.py has its own start_uvicorn that builds its instances with
+    `create_app` and drives uvicorn itself, so putting the write in run_server alone left the fix inert on exactly
     the path where the incident happened. tests/test_terminal_spawn_lifetime.py pins that
     every uvicorn entry point calls this.
     """
@@ -11810,6 +11689,10 @@ def run_server(host="127.0.0.1", port=8001):
     # carried the 16 MB default while this value sat only here.
     from vaf.core.log_helper import WS_MAX_SIZE_BYTES, redacted_uvicorn_log_config
     from vaf.network.ssl_utils import register_tls_listener, server_tls_options
+
+    # This lane's one listener gets its own instance, and that instance starts the process
+    # services.
+    app = create_app(AppSettings(label="cli"))
 
     # The door's head, connection and forwarded-header settings in both branches, always:
     # with Local Network on, this listener is what other devices reach.

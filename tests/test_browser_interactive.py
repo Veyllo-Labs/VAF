@@ -2335,7 +2335,8 @@ def relay(mgr, monkeypatch):
     import websockets.asyncio.client as wsc
     monkeypatch.setattr(wsc, "connect", connect)
     from fastapi.testclient import TestClient
-    from vaf.core.web_server import app
+    from server_app import shared_app
+    app = shared_app()
     # Without `with`: that would run the server's startup and its background loops.
     # On this machine's address, as the stream-credential tests do.
     state.client = TestClient(app, client=("127.0.0.1", 50000))

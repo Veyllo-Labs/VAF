@@ -271,7 +271,7 @@ def test_tool_uses_the_shared_rule():
     assert "workspace_copy_path(real, real_workspace)" in src
     assert '"attachments"' not in src
     server = (ROOT / "vaf/core/web_server.py").read_text(encoding="utf-8")
-    route = server[server.index('@app.post("/api/file/save-xlsx")'):
-                   server.index('@app.post("/api/file/save-pptx")')]
+    route = server[server.index('@router.post("/api/file/save-xlsx")'):
+                   server.index('@router.post("/api/file/save-pptx")')]
     assert "chat_attachment_workspace(target, session_id, user_scope_id=scope)" in route
     assert "workspace_copy_path(target, workspace)" in route

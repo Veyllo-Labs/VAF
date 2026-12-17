@@ -10,9 +10,9 @@ isolation (one broken account never stalls the others) and lets the subclass fin
 sweep (a send drain, IDLE watchers, a change signal). request_sync() schedules an immediate
 sync of one account from any thread and is deduplicated per account while one is pending.
 
-start_supervisor() runs a supervisor once per process although the startup hook of the web
-server runs once per uvicorn server (8001 and the internal 8005 channel under TLS): a second
-call finds the live task and does nothing; a task stranded on a stopped loop counts as gone.
+start_supervisor() runs a supervisor once per process although a backend restart runs the web
+server's lifespan again in the same process: a second call finds the live task and does nothing;
+a task stranded on a stopped loop counts as gone.
 running_supervisor() hands a route or a tool the live instance so a user action can trigger a
 sync now; in a process without one (the CLI) it returns None and the caller treats the
 request as a no-op, the next sweep of the web server picks the change up.

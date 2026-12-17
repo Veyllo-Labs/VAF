@@ -141,20 +141,21 @@ def _sources(*, narrow_lan: bool = False) -> list:
     return firewall_sources(narrow_lan=narrow_lan)
 
 
-# One elevation attempt per (port, port_frontend, sources) per PROCESS. Deliberate: in
-# TLS mode the same app runs two uvicorn lifespans (8001 + 8005) and both spawn the
-# firewall setup within milliseconds - without this claim the user can face TWO
-# password dialogs for one start, and a CANCELLED dialog chains straight into the
-# twin's dialog. The claim is taken at ENTRY (not on success) so the racing twin
-# is deduplicated even while the first attempt still sits on the open dialog.
+# One elevation attempt per (port, port_frontend, sources) per PROCESS. Deliberate: a
+# backend restart (a settings toggle) runs the setup again while an earlier attempt may
+# still sit on its dialog, and the CLI and the web settings apply it too - without this
+# claim the user can face TWO password dialogs for one change, and a CANCELLED dialog
+# chains straight into the next one. The claim is taken at ENTRY (not on success) so a
+# racing second call is deduplicated even while the first attempt still sits on the
+# open dialog.
 # Failures are deliberately not retried in-process for the same sources: a second
 # unprompted dialog is exactly the annoyance this guards against. A change of the
 # admitted networks is a new key, so an admin's change is applied without a restart.
 _attempted_ports: dict = {}   # {(port, frontend, sources): "present"|"created"|True|False|None}
 _attempt_lock = threading.Lock()
 # Access ports whose "cannot gain root" line this process already wrote. Deliberate: the
-# line states a fact of the process that does not change during its life, so the TLS twin
-# lifespan and every later re-apply for the same port add nothing to the journal; the
+# line states a fact of the process that does not change during its life, so a backend
+# restart and every later re-apply for the same port add nothing to the journal; the
 # per-change message belongs to the CLI and the web settings, which say it themselves.
 _no_root_reported: set = set()
 
@@ -182,7 +183,7 @@ def apply_lan_firewall(log=None):
         # so a password dialog can be attributed from the log.
         say(f"Firewall rule already in place for port {port} - no password dialog needed")
     elif result == "in_flight":
-        # The twin lifespan of TLS mode is running this very setup; it reports the outcome.
+        # An earlier call in this process is running this very setup; it reports the outcome.
         say(f"Firewall setup for port {port} is already running in this process")
     elif result == FIREWALL_INACTIVE:
         # Nothing was changed, so there is nothing to remove at exit either.
@@ -226,8 +227,8 @@ def setup_firewall(port: int, port_frontend: int = 3000):
         Truthy if the rules are in place: "present" when nothing had to run
         (the marker says this install already set the rule up), "created" when
         the Linux firewalld path actually elevated, True from the other
-        platform paths, "in_flight" when a twin lifespan is still on the
-        dialog. FIREWALL_INACTIVE ("inactive") when ufw is installed but switched
+        platform paths, "in_flight" when an earlier call in this process is
+        still on the dialog. FIREWALL_INACTIVE ("inactive") when ufw is installed but switched
         off: nothing was changed and nothing guards the port, so it is not a
         success, and every reader branches on it before it tests truthiness.
         False on failure - INCLUDING a repeat call after this process
@@ -249,7 +250,7 @@ def setup_firewall(port: int, port_frontend: int = 3000):
     with _attempt_lock:
         if key in _attempted_ports:
             # Report what the first attempt ACTUALLY did, never a blanket
-            # "present": if the user cancelled the dialog, the twin lifespan
+            # "present": if the user cancelled the dialog, a second call
             # would otherwise make the log say the rule is in place when the
             # port is closed. "in_flight" means the first attempt has not
             # answered yet (the dialog is still open).

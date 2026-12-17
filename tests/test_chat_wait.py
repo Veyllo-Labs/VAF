@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from vaf.core.task_queue import TaskQueue
+from server_app import shared_app
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB_SERVER = ROOT / "vaf" / "core" / "web_server.py"
@@ -73,7 +74,7 @@ def _bob(monkeypatch, tmp_path, *, exchange=False):
     monkeypatch.setattr(tq_mod, "enqueue_system_command", lambda command, **k: None)
     token = jwt.encode({"sub": "2", "user_scope_id": SCOPE, "username": "bob", "role": "user"},
                        "s" * 32, algorithm="HS256")
-    with TestClient(real_server.app, client=("127.0.0.1", 40001)).websocket_connect(
+    with TestClient(shared_app(), client=("127.0.0.1", 40001)).websocket_connect(
             f"/ws?token={token}") as ws:
         yield ws, real_server
 

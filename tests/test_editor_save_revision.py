@@ -24,6 +24,7 @@ import pytest
 from fastapi import HTTPException
 
 from test_file_routes_account_jail import TENANT, _request, tree  # noqa: F401 - fixtures
+from server_app import shared_app
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -127,7 +128,7 @@ def test_a_word_document_with_content_the_editor_cannot_hold_goes_to_a_copy(tree
 
 def test_the_dead_html_to_docx_route_is_gone():
     from vaf.core import web_server as ws
-    assert not any(getattr(r, "path", "") == "/api/file/save-docx" for r in ws.app.routes)
+    assert "/api/file/save-docx" not in shared_app().openapi()["paths"]
 
 
 # ── the editors ──────────────────────────────────────────────────────────────
@@ -371,7 +372,7 @@ def test_a_failed_save_keeps_the_draft_on_screen():
 
 def _route(src: str, decorator: str) -> str:
     start = src.index(decorator)
-    end = src.find("\n@app.", start + len(decorator))
+    end = src.find("\n@router.", start + len(decorator))
     return src[start:end if end > 0 else len(src)]
 
 
@@ -383,8 +384,8 @@ def test_the_document_editor_words_no_reader_failure_its_routes_cannot_send():
     decides the words: a missing extra is a 503 with its own sentence. MUTATION: put the
     reader's 503 into /api/file/as-html - red; keep the dead load branch - red."""
     server = _src("vaf/core/web_server.py")
-    for decorator in ('@app.get("/api/file")', '@app.get("/api/file/as-html")',
-                      '@app.post("/api/file/save")', '@app.post("/api/file/save-pptx")'):
+    for decorator in ('@router.get("/api/file")', '@router.get("/api/file/as-html")',
+                      '@router.post("/api/file/save")', '@router.post("/api/file/save-pptx")'):
         assert "_reader_unavailable" not in _route(server, decorator), decorator
     editor = _src("web/components/DocumentEditor.tsx")
     lib = _src("web/lib/editorFile.ts")

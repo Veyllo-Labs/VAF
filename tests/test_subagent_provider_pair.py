@@ -311,7 +311,8 @@ def test_the_websocket_save_pairs_the_gate(config_file, monkeypatch):
 
     import vaf.auth.crypto as crypto
     from vaf.core.config import get_local_admin_scope_id
-    from vaf.core.web_server import app
+    from server_app import shared_app
+    app = shared_app()
 
     monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
     token = jwt.encode({"sub": "1", "user_scope_id": str(get_local_admin_scope_id()),

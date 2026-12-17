@@ -8,9 +8,9 @@ the proxy never actually bound that port (443 is privileged and fails for a non-
 module records the REAL outcome — the effective port that was bound, or the bind error — so the UI can
 show the true URL and surface failures instead of pretending success.
 
-Shared in-process: in desktop mode the tray runs the backend (web_server.app, which serves the
-network routes) and the HTTPS proxy in threads of the SAME process, so this module global is visible to
-both. In CLI/headless mode (no integrated proxy) it simply stays unset and callers fall back to config.
+Shared in-process: in desktop mode the tray runs the backend (the instances `web_server.create_app`
+builds, which serve the network routes) and the HTTPS proxy in threads of the SAME process, so this
+module global is visible to both. In CLI/headless mode (no integrated proxy) it simply stays unset and callers fall back to config.
 """
 import threading
 from typing import Optional

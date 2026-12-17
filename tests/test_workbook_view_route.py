@@ -86,7 +86,8 @@ def _client(tmp_path, monkeypatch, name="book.xlsx", data=None):
     from fastapi.testclient import TestClient
 
     from vaf.core.platform import Platform
-    from vaf.core.web_server import app
+    from server_app import shared_app
+    app = shared_app()
 
     home = tmp_path / "home-ab12cd34"
     docs = home / "Documents"

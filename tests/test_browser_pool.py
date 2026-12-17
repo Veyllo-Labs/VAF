@@ -816,8 +816,8 @@ def test_watch_only_is_enforced_by_the_relay_not_by_the_viewer():
     from pathlib import Path
     src = (Path(__file__).resolve().parent.parent
            / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
-    route = src.split('@app.websocket("/api/browser-vnc/t/{ticket}/websockify")', 1)[1]
-    route = route.split("\n@app.", 1)[0]
+    route = src.split('@router.websocket("/api/browser-vnc/t/{ticket}/websockify")', 1)[1]
+    route = route.split("\n@router.", 1)[0]
     assert "watch_only = isinstance(" in route and "AgentStream" in route
     upstream = route.split("async def _to_upstream", 1)[1].split("async def _to_client", 1)[0]
     assert "if watch_only:" in upstream

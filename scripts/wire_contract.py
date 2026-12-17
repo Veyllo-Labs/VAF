@@ -15,9 +15,9 @@ message type cannot change without a changelog line that says so. The snapshot r
 code does today, mismatches included; it is not the versioned protocol, and it carries no
 version number of its own (`info.version` reads "snapshot").
 
-openapi.json is FastAPI's own spec of `vaf.core.web_server.app`, built in a child process on a
-scratch home: the routers mounted depend on the config (`memory_enabled`), so generating against
-the developer's real home would pin that developer's settings. Prose (the string `description`
+openapi.json is FastAPI's own spec of an instance `vaf.core.web_server.create_app()` builds, in
+a child process on a scratch home: the routers mounted depend on the config (`memory_enabled`),
+so generating against the developer's real home would pin that developer's settings. Prose (the string `description`
 annotation of a schema, an operation, a parameter, a response) is dropped, so a docstring edit is
 not a wire change; data (`default`, `const`, `enum`, `example`, `examples`) is kept whole, even
 when it holds a key named description.
@@ -185,7 +185,7 @@ def extract_websocket_paths(root: Path = ROOT) -> List[str]:
                         and deco.func.attr == "websocket" and deco.args):
                     paths.update(_str_values(deco.args[0]))
     if "/ws" not in paths:
-        raise _lost(HANDLER_FILE, 'no @app.websocket("/ws") decorator')
+        raise _lost(HANDLER_FILE, 'no @router.websocket("/ws") decorator')
     return sorted(paths)
 
 
@@ -210,7 +210,7 @@ def extract_client_to_server(root: Path = ROOT) -> List[str]:
                         and deco.args and _str_values(deco.args[0]) == ["/ws"]):
                     handler = node
     if handler is None:
-        raise _lost(HANDLER_FILE, f'no module-level @app.websocket("/ws") async def {HANDLER_NAME}')
+        raise _lost(HANDLER_FILE, f'no module-level @router.websocket("/ws") async def {HANDLER_NAME}')
     if not any(_is_dispatch_anchor(node) for node in ast.walk(handler)):
         raise _lost(HANDLER_FILE, f'no `type = cmd.get("type")` in {HANDLER_NAME}')
     parents = {child: node for node in ast.walk(handler) for child in ast.iter_child_nodes(node)}
@@ -432,14 +432,14 @@ def child_env(scratch: Path, root: Path = ROOT, base: Optional[Dict[str, str]] =
 
 
 def _emit_openapi(outfile: str) -> int:
-    """Child side: import the app from ROOT and write its raw spec."""
+    """Child side: build an instance from ROOT and write its raw spec."""
     import vaf
     origin = Path(vaf.__file__).resolve()
     if ROOT.resolve() not in origin.parents:
         print(f"vaf was imported from {origin}, not from {ROOT}", file=sys.stderr)
         return 2
-    from vaf.core.web_server import app
-    Path(outfile).write_bytes(json.dumps(app.openapi(), sort_keys=True).encode("utf-8"))
+    from vaf.core.web_server import create_app
+    Path(outfile).write_bytes(json.dumps(create_app().openapi(), sort_keys=True).encode("utf-8"))
     return 0
 
 

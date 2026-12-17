@@ -1211,7 +1211,7 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
     cleanup_other_sessions()  # Remove active tasks from previous sessions
 
     # At-rest migration + retention. The web/tray lane runs the same call from its
-    # startup event; both are wired because a repair that lives in only one of them
+    # lifespan; both are wired because a repair that lives in only one of them
     # simply never happens for users of the other.
     try:
         from vaf.core.at_rest_migration import run_once

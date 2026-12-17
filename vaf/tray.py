@@ -374,10 +374,10 @@ def start_uvicorn(wait_for_db: bool = True):
         import sys
         import os
 
-        # Web server app is imported lazily here (not at module level) so that
+        # The web server is imported lazily here (not at module level) so that
         # `import vaf.tray` does not pull in fastapi/uvicorn/web_server. Only the
-        # tray path, which actually serves the app, needs it.
-        from vaf.core.web_server import app, mark_webui_process
+        # tray path, which actually serves it, needs it.
+        from vaf.core.web_server import AppSettings, create_app, mark_webui_process
 
         # This process serves the web UI, so its sub-agents must run PIPED into the browser
         # panel rather than opening host terminal windows. This path does NOT go through
@@ -408,7 +408,7 @@ def start_uvicorn(wait_for_db: bool = True):
                 pass  # pythoncom not available, skip COM init
 
         # Give PostgreSQL (started in a parallel thread) a short head start so the auth-DB
-        # init in the FastAPI startup event succeeds on the first attempt and the first page
+        # init in the server's lifespan succeeds on the first attempt and the first page
         # render shows the correct login/setup state. Bounded; must run BEFORE the uvicorn
         # event loop is created (asyncio.run would unset it otherwise).
         if wait_for_db:
@@ -443,6 +443,12 @@ def start_uvicorn(wait_for_db: bool = True):
             log("Tray", "CRITICAL WARNING: Port 8001 is ALREADY IN USE! Server will likely fail.")
         else:
             log("Tray", "Port 8001 is free.")
+
+        # 8001's own instance, built anew on every call (a settings restart calls this again).
+        # The default settings: the backend instance, which starts the process services. The
+        # internal 8005 channel below gets an instance of its own that does not, so nothing
+        # runs twice and its end stops nothing.
+        app = create_app()
 
         # When network is on, bind to 127.0.0.1; access via integrated HTTPS proxy (0.0.0.0:port).
         local_network_enabled = Config.get("local_network_enabled", False)
@@ -512,7 +518,8 @@ def start_uvicorn(wait_for_db: bool = True):
                     # ws_max_size also HERE: the HTTPS proxy relays browser WS
                     # frames into this channel, so a smaller ceiling on 8005
                     # would re-cap uploads the front door already accepted.
-                    internal_cfg = uvicorn.Config(app, host="127.0.0.1", port=8005, log_level="warning", use_colors=False,
+                    internal_app = create_app(AppSettings(label="internal", starts_services=False))
+                    internal_cfg = uvicorn.Config(internal_app, host="127.0.0.1", port=8005, log_level="warning", use_colors=False,
                                                   log_config=redacted_uvicorn_log_config(),
                                                   ws_max_size=WS_MAX_SIZE_BYTES, ws=WS_PROTOCOL)
                     internal_srv = uvicorn.Server(internal_cfg)

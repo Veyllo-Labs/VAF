@@ -108,8 +108,8 @@ def test_the_endpoints_still_serialise_through_their_models():
     src = _source("vaf/core/web_server.py")
     for route, model in (("/api/workflow/update", "WorkflowUpdate"),
                          ("/api/subagent/stream", "SubAgentStreamUpdate")):
-        handler = src[src.index(f'@app.post("{route}")'):]
-        handler = handler[:handler.index("\n@app.")]
+        handler = src[src.index(f'@router.post("{route}")'):]
+        handler = handler[:handler.index("\n@router.")]
         assert f"update: {model}" in handler
         assert re.search(r"update\.(dict|model_dump)\(", handler), (
             "the payload must be re-serialised from the model, which is what this guard checks"

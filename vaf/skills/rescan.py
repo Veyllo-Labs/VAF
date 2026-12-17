@@ -14,8 +14,8 @@ skill folder, updates the manifest scan block via the registry, and raises a
 which flips the Skills module (and the protection banner) on the Overview
 dashboard.
 
-The worker is a daemon thread and idempotent to arm (the FastAPI startup hook
-runs twice in TLS mode - one app on 8001 and 8005).
+The worker is a daemon thread and idempotent to arm (a backend restart runs the
+server's lifespan again in the same process).
 """
 from __future__ import annotations
 

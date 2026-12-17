@@ -30,8 +30,12 @@ files, 88 and 7; the move took them to 106 in 22, 87 and 7. The workflow and doc
 frames moving onto the event port took the first to 86 in 17. VAF's narration moving onto the
 port (``vaf.core.narration``: the engine's narration-only imports of ``vaf.cli.ui`` became
 ``from vaf.core.narration import Narration as UI``, three unused ones went, and the web log
-lines became ``new_log`` events) took them to 18 in 14 files and 23. Every later step of
-separating the UI from the framework lowers its entries in the same change.
+lines became ``new_log`` events) took them to 18 in 14 files and 23. One instance per
+listener (``create_app`` in ``vaf/core/web_server.py``) took the first to 21 in the same 14
+files without a new dependency: the tray used to import the module-global ``app``, which
+this scan cannot count, and now builds each listener's instance by three counted calls.
+Every later step of separating the UI from the framework lowers its entries in the same
+change.
 
 The 23 engine imports of ``vaf.cli`` that remain, by what they still do:
 
@@ -68,7 +72,10 @@ _WEB_CALLS = {
     "vaf/core/headless_runner.py": 4,
     "vaf/core/memory_profiler.py": 1,
     "vaf/core/vllm_server.py": 1,
-    "vaf/tray.py": 3,
+    # 6, up from 3, and no new dependency: the tray used to IMPORT the module-global `app`,
+    # which this scan cannot count, and now builds each listener's instance by a counted call
+    # (`create_app()` for 8001, `create_app(AppSettings(...))` for 8005).
+    "vaf/tray.py": 6,
 }
 _WEB_IMPORTERS = frozenset({
     "vaf/api/auth_routes.py",
@@ -284,7 +291,7 @@ def test_the_baselines_only_shrink():
 
 def test_the_totals_are_the_ones_the_docstring_names_or_lower():
     """The frozen baselines add up to at most the post-move measurement."""
-    assert sum(_WEB_CALLS.values()) <= 18 and len(_WEB_IMPORTERS) <= 14
+    assert sum(_WEB_CALLS.values()) <= 21 and len(_WEB_IMPORTERS) <= 14
     assert sum(_ENGINE_CLI_IMPORTS.values()) <= 23
     assert sum(_ENGINE_API_IMPORTS.values()) <= 7
 

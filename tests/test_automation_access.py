@@ -125,7 +125,8 @@ def _ws(monkeypatch, *, role, scope, frames, seen=None, probe=None):
 
     import vaf.auth.crypto as crypto
     import vaf.core.web_server as web_server
-    from vaf.core.web_server import app
+    from server_app import shared_app
+    app = shared_app()
 
     async def stands(*_a, **_kw):
         return True

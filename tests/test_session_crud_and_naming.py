@@ -373,13 +373,9 @@ def test_claimed_sessions_leave_other_users_lists(tmp_path):
         "the claimed session still leaks into a stranger's list")
 
 
-def test_the_web_startup_claims_once():
-    from pathlib import Path
-    import vaf.core.web_server as ws
-
-    src = Path(ws.__file__).read_text(encoding="utf-8")
-    assert "claim_unscoped" in src and "_legacy_claim_done" in src, (
-        "the web/tray boot lost its legacy-session claim")
+# That the web/tray start claims the legacy sessions once per process, also across a
+# backend restart, is pinned by
+# tests/test_web_app_factory.py::test_one_time_repairs_run_once_per_process.
 
 
 # ── the thread gap: bridge threads know their session ───────────────────────────────

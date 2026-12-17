@@ -121,7 +121,9 @@ def client():
     # need no startup state; every other TestClient in this suite does the same.
     from fastapi.testclient import TestClient
 
-    from vaf.core.web_server import app
+    from server_app import shared_app
+
+    app = shared_app()
     # A client on this machine: with Local Network off the app serves nothing else, and the
     # test client's default peer ("testclient") is no address at all.
     return TestClient(app, client=("127.0.0.1", 50000))
@@ -299,7 +301,9 @@ def answering_client():
     handler instead of raising in the test, so a missing `except` shows as its reply."""
     from fastapi.testclient import TestClient
 
-    from vaf.core.web_server import app
+    from server_app import shared_app
+
+    app = shared_app()
     return TestClient(app, raise_server_exceptions=False, client=("127.0.0.1", 50000))
 
 
@@ -353,7 +357,7 @@ def test_the_wire_has_no_delete(client):
     with the members on the machine that owns it."""
     source = (ROOT / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
     lane = source.split("the room workspace over the wire")[1][:9000]
-    assert "@app.delete" not in lane
+    assert "@router.delete" not in lane
     assert "DELETING over the" in lane and "stays with" in lane
 
 

@@ -139,7 +139,8 @@ def test_the_socket_drops_an_answer_without_its_question(store, monkeypatch):
     import vaf.auth.crypto as crypto
     import vaf.auth.permissions as permissions
     from vaf.core.config import get_local_admin_scope_id
-    from vaf.core.web_server import app
+    from server_app import shared_app
+    app = shared_app()
 
     async def _unknown(scope):
         return ("unknown", "")

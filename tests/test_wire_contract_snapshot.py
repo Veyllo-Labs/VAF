@@ -118,7 +118,8 @@ def test_the_four_sockets(built, tmp_path):
         "/api/app-link", "/api/browser-vnc/t/{ticket}/websockify", "/ws", "/ws/a2a/{room_id}"]
     root = _tree(tmp_path)
     assert wire.extract_websocket_paths(root) == ["/ws", "/ws/a2a/{room_id}"]
-    _edit(root, "vaf/core/web_server.py", '@app.websocket("/ws")\n', '@app.websocket("/wss")\n')
+    _edit(root, "vaf/core/web_server.py", '@router.websocket("/ws")\n',
+          '@router.websocket("/wss")\n')
     with pytest.raises(wire.ExtractorError, match="no longer understands"):
         wire.extract_websocket_paths(root)
 
@@ -297,11 +298,11 @@ def test_prose_and_version_do_not_count():
 # ── extraction on a synthetic tree ──────────────────────────────────────────
 
 _WEB_SERVER = '''\
-from fastapi import FastAPI
-app = FastAPI()
+from fastapi import APIRouter
+router = APIRouter()
 
 
-@app.websocket("/ws")
+@router.websocket("/ws")
 async def websocket_endpoint(websocket):
     while True:
         cmd = await websocket.receive_json()
@@ -315,7 +316,7 @@ async def websocket_endpoint(websocket):
                 pass
 
 
-@app.websocket("/ws/a2a/{room_id}")
+@router.websocket("/ws/a2a/{room_id}")
 async def room_socket(websocket, room_id):
     if type == "not_this_socket":
         pass

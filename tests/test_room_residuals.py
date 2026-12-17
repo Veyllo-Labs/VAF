@@ -49,6 +49,7 @@ from vaf.core.a2a.room import (MENTION_MAX_CHARS, Room, derive_peer_id, display_
                                resolve_mention)
 from vaf.core.app_link import bridge, devices
 from vaf.core.app_link import room as app_room
+from server_app import shared_app
 
 ZWSP = "\u200b"
 WJ = "\u2060"
@@ -263,7 +264,7 @@ def ws_world(tmp_path, monkeypatch):
         room.join(display=name, scope_id=scope,
                   peer_id=derive_peer_id(participant_key("cli", scope), room_id))
         made[scope] = room
-    client = TestClient(web_server.app, client=("127.0.0.1", 40000))
+    client = TestClient(shared_app(), client=("127.0.0.1", 40000))
 
     def connect(scope):
         token = jwt.encode({"sub": scope, "user_scope_id": scope, "username": "u",

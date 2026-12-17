@@ -533,21 +533,13 @@ def test_the_repair_runs_once_and_the_others_wait_for_it(store, monkeypatch):
 def test_no_turn_and_no_web_request_comes_before_the_repair():
     """`SessionManager.save` takes no lock the repair could hold, so a turn saved between
     the repair's read and its write would be lost. The runner waits for it before its first
-    task, and every web lifespan before it serves or starts a scheduler (in TLS mode only
-    one of the two runs `run_once`)."""
+    task. Every web listener's lifespan waits for it before it serves, and the services
+    instance before it starts a scheduler: that order is pinned by
+    tests/test_web_app_factory.py::test_lifespan_roles_and_order."""
     runner = (_REPO / "vaf" / "core" / "headless_runner.py").read_bytes().decode("utf-8")
     body = runner.replace("\r\n", "\n").split("def run_headless_agent", 1)[1]
     call = body.index("repair_context_copies_once()")
     assert call < body.index("    # Main Loop") < body.index("tq.get(")
-
-    web = (_REPO / "vaf" / "core" / "web_server.py").read_bytes().decode("utf-8")
-    startup = web.replace("\r\n", "\n").split("async def startup_event", 1)[1]
-    gate = ("\n    try:\n        from vaf.core.at_rest_migration import repair_context_copies_once\n"
-            "        await asyncio.to_thread(repair_context_copies_once)\n")
-    assert gate in startup, "the web startup waits for the repair only inside the run_once gate"
-    at = startup.index(gate)
-    assert at < startup.index("start_thinking_mode_background()")
-    assert at < startup.index("ensure_scheduler_started(")
 
     sweep = (_REPO / "vaf" / "core" / "at_rest_migration.py").read_bytes().decode("utf-8")
     assert "counts = repair_context_copies_once()" in sweep.split("def run_once", 1)[1]

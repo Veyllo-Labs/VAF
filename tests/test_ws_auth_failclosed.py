@@ -11,7 +11,10 @@ import pytest
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from vaf.core.web_server import app, manager
+from server_app import shared_app
+from vaf.core.web_server import manager
+
+app = shared_app()
 
 LAN = ("192.168.1.50", 40000)      # RFC1918, not localhost
 LOCALHOST = ("127.0.0.1", 40000)

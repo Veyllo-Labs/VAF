@@ -23,6 +23,7 @@ from cert_factory import fingerprint, isolated_home, key_pem, make_key, own_chai
 from vaf.api import network_routes, security_routes
 from vaf.core.config import Config
 from vaf.network import ssl_utils
+from server_app import shared_app
 
 ROOT = Path(__file__).resolve().parents[1]
 PEER = ("127.0.0.1", 40000)
@@ -213,7 +214,7 @@ def test_the_ca_download_never_reads_the_private_key(home, monkeypatch):
     monkeypatch.setattr(_ssl.SSLContext, "load_cert_chain",
                         lambda self, *a, **kw: loads.append("pair") or real_chain(self, *a, **kw))
     monkeypatch.setattr(ssl_utils, "_PAIR_CHECKS", {})
-    answer = TestClient(web_server.app, client=PEER).get("/api/a2a/ca.pem")
+    answer = TestClient(shared_app(), client=PEER).get("/api/a2a/ca.pem")
     assert answer.status_code == 200
     assert loads == [], "the download read a private key"
     assert ssl_utils.fingerprint_of(answer.content) == fingerprint(_root_of(served.cert_path))

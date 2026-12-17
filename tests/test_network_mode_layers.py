@@ -5,9 +5,10 @@
 
 The measurement this was written on: `vaf.core.web_server` imported with Local Network off,
 then the setting switched on in the same process, which is what the tray's restart after the
-settings toggle serves (it starts a new uvicorn on the SAME app object). The sign-in check,
-the address check and the rate limit had been added at import time only, so the middleware
-list stayed without them, and a client relayed by the integrated HTTPS proxy
+settings toggle served (it started a new uvicorn on the SAME app object; it now builds a new
+instance with `create_app`, and an instance serves on while the setting changes). The
+sign-in check, the address check and the rate limit had been added at import time only, so
+the middleware list stayed without them, and a client relayed by the integrated HTTPS proxy
 (`127.0.0.1` with `X-Forwarded-For: 203.0.113.9`) got `GET /api/config` with every key,
 the admin-only remote-access route and the account list, all 200, as the local admin.
 
@@ -179,17 +180,32 @@ def test_a_client_outside_the_admitted_networks_meets_no_sign_in_check(network, 
 
 @pytest.fixture(scope="module")
 def real_app():
-    from vaf.core.web_server import app
-    return app
+    from vaf.core.web_server import create_app
+    return create_app()
 
 
-def test_the_real_app_registers_the_layers_in_every_mode(real_app):
-    """Registered at module level, whatever the setting was at import. Starlette lists the
-    outermost layer first."""
-    order = [m.cls for m in real_app.user_middleware]
-    assert mw.NetworkModeLayers in order
-    assert (order.index(mw.ForeignOriginGuard) < order.index(mw.NetworkModeLayers)
-            < order.index(mw.OwnOriginCORSMiddleware))
+# The exact stack, outermost first, written here and NOT read from MIDDLEWARE_STACK: a test
+# that compared the instance with the constant would follow a reordered constant and stay
+# green. The order is the security decision of docs/setup/NETWORK_FEATURES.md (Middleware
+# Execution Order): the headers around every answer, the origin guard before the network
+# layers and CORS, admission before the sign-in check (inside NetworkModeLayers), and CORS
+# innermost so a foreign preflight is refused before it could be answered.
+_STACK = ["_SecurityHeadersMiddleware", "ForeignOriginGuard", "NetworkModeLayers",
+          "OwnOriginCORSMiddleware"]
+
+
+@pytest.mark.parametrize("starts_services", [True, False], ids=["services", "internal"])
+def test_the_real_app_registers_the_layers_in_every_mode(starts_services):
+    """Every instance create_app builds, the services one and the internal channel's alike,
+    carries exactly this stack, whatever the setting was when it was built. Starlette lists
+    the outermost layer first.
+    MUTATIONS: swap two entries of MIDDLEWARE_STACK; drop _SecurityHeadersMiddleware; add the
+    layers in forward order in install_middleware - red."""
+    from vaf.core.web_server import AppSettings, create_app
+    app = create_app(AppSettings(label="probe", starts_services=starts_services))
+    assert [m.cls.__name__ for m in app.user_middleware] == _STACK
+    assert [m.cls for m in app.user_middleware][1:] == [
+        mw.ForeignOriginGuard, mw.NetworkModeLayers, mw.OwnOriginCORSMiddleware]
     source = (Path(__file__).resolve().parents[1] / "vaf" / "core" / "web_server.py").read_text(
         encoding="utf-8")
     for layer in ("AuthMiddleware", "RateLimitMiddleware", "IPValidationMiddleware"):

@@ -559,7 +559,7 @@ def test_the_workspace_lane_uses_the_framework_primitive(tmp_path):
     the first place, so the lexical shape may not come back."""
     src = _SERVER.read_bytes().decode("utf-8")
     assert re.search(r"^from vaf import [^\n]*\bcontained_path\b", src, re.M)
-    body = src.split("def _resolve_workspace_subdir", 1)[1].split("\n@app", 1)[0]
+    body = src.split("def _resolve_workspace_subdir", 1)[1].split("\n@router", 1)[0]
     assert "contained_path" in body
     assert "startswith(root_norm" not in body, "the lexical containment is back"
     delete = src.split("async def delete_session_workspace_entry", 1)[1][:1800]

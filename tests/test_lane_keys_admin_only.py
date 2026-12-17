@@ -112,7 +112,8 @@ def _ws_save(monkeypatch, *, role: str, scope: str, body: dict) -> dict:
     from starlette.testclient import TestClient
 
     import vaf.auth.crypto as crypto
-    from vaf.core.web_server import app
+    from server_app import shared_app
+    app = shared_app()
 
     monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
     token = jwt.encode({"sub": "7", "user_scope_id": scope, "username": "alice",

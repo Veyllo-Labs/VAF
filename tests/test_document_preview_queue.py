@@ -24,6 +24,7 @@ import pytest
 
 import vaf.core.fair_queue as fair_queue
 from vaf.core.config import Config
+from server_app import shared_app
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = ROOT / "web" / "app" / "page.tsx"
@@ -332,7 +333,7 @@ def _bob(monkeypatch, tmp_path):
     _config(monkeypatch)
     token = jwt.encode({"sub": "2", "user_scope_id": SCOPE, "username": "bob", "role": "user"},
                        "s" * 32, algorithm="HS256")
-    with TestClient(real_server.app, client=("127.0.0.1", 40001)).websocket_connect(
+    with TestClient(shared_app(), client=("127.0.0.1", 40001)).websocket_connect(
             f"/ws?token={token}") as ws:
         yield ws, real_server
 

@@ -210,7 +210,8 @@ def test_websocket_save_resets(stored, monkeypatch):
 
     import vaf.auth.crypto as crypto
     from vaf.core.config import get_local_admin_scope_id
-    from vaf.core.web_server import app
+    from server_app import shared_app
+    app = shared_app()
 
     monkeypatch.setattr(Config, "_repair_foreign_lane_models", classmethod(lambda cls, r: None))
     stored.write(_STALE)

@@ -73,8 +73,8 @@ def test_a_file_outside_every_root_is_refused(tmp_path, monkeypatch):
 
 
 def test_the_download_route_is_gone():
-    from vaf.core.web_server import app
-    assert not [r for r in app.routes if getattr(r, "path", "") == "/api/download"]
+    from server_app import shared_app
+    assert "/api/download" not in shared_app().openapi()["paths"]
 
 
 def test_a_stale_download_link_does_not_strand_the_desktop_window():

@@ -142,11 +142,8 @@ def test_the_perimeter_row_has_no_time_before_a_device_was_seen(app_link_home):
     assert row["paired"] == 1 and row["last_ts"] is None
 
 
-def test_the_web_server_stops_the_link_at_shutdown():
-    from pathlib import Path
-    src = (Path(__file__).resolve().parents[1] / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
-    block = src.split('@app.on_event("shutdown")\nasync def stop_app_link():', 1)[1].split("\n\n\n", 1)[0]
-    assert "app_link_relay.stop()" in block and "app_link_bridge.stop()" in block
+# That the web server stops the link when its services instance ends, and only then, is
+# pinned by tests/test_web_app_factory.py::test_tls_layout_starts_and_stops_services_once.
 
 
 def test_rotate_and_dissolve_without_a_relay_say_so(app_link_home, monkeypatch):

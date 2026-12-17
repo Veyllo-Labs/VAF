@@ -182,12 +182,14 @@ class NetworkModeLayers(ByLocalNetwork):
     """Address check, sign-in check and rate limit for network mode, chosen on every request.
 
     Why per request: these layers used to be added to the app at import time, and only when
-    Local Network was on then. The tray serves a settings toggle by starting a new uvicorn on
+    Local Network was on then. The tray served a settings toggle by starting a new uvicorn on
     the SAME app object, so a VAF started with Local Network off and switched on later ran the
     HTTPS proxy in front of an app without them (measured: a relayed `203.0.113.9` got
     `GET /api/config` with every key, the admin-only remote-access route and the account list,
     200, as the local admin) until the next full restart. The `/ws` handler reads the setting
-    per connection and was not affected.
+    per connection and was not affected. The tray now builds a new instance per restart
+    (`create_app` in vaf/core/web_server.py), and the choice stays per request all the same,
+    for the cases below where the setting changes under a running instance.
 
     Network mode: admission (AdmissionGuard, HTTP and WebSocket alike) -> Auth -> rate limit
     -> the app. Admission is outermost, so a client outside the admitted networks is refused

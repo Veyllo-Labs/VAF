@@ -210,6 +210,7 @@ def test_no_bridge_round_trip_and_the_server_wires_the_routes_and_the_signal():
     assert "get_whatsapp_chats" not in src and "get_connection_status" not in src and "wait_timeout" not in src
     assert src.count("asyncio.to_thread(") >= 5, "every store read leaves the event loop"
     server = (Path(__file__).resolve().parent.parent / "vaf" / "core" / "web_server.py").read_text(encoding="utf-8")
-    assert "from vaf.api.inbox_routes import router as inbox_router" in server
+    from vaf.core.web_server import ROUTER_TABLE
+    assert "vaf.api.inbox_routes" in [row.module for row in ROUTER_TABLE]
     assert ('_mail_sup.on_change(\n            lambda scope, _account_id, _stats: '
             'announce_change(scope, "inbox_changed"))') in server

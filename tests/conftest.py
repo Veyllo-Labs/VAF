@@ -872,7 +872,7 @@ def _no_product_loop_outlives_its_test():
     kit test and overwrote its version 1 wrap with a version 2 one, and the readiness test's
     fake clock ran 2.5 s further than it could on its own - both green on Linux, where the
     timing happened to miss. The source was one test that ran the web server's startup
-    (`with TestClient(web_server.app)`), which starts six of them; use `TestClient(app)`
+    (`with TestClient(create_app())`), which starts six of them; use `TestClient(create_app())`
     without `with`. A test about a loop arms it with a stub instead of starting it.
     """
     import threading
@@ -884,8 +884,8 @@ def _no_product_loop_outlives_its_test():
     if leaked:
         pytest.fail("This test left the product's background loops running, which then act "
                     "inside every later test: " + ", ".join(leaked) + ". A test that ran the "
-                    "web server's startup (`with TestClient(web_server.app)`) starts them; use "
-                    "TestClient(app) without `with`.", pytrace=False)
+                    "web server's startup (`with TestClient(create_app())`) starts them; use "
+                    "TestClient(create_app()) without `with`.", pytrace=False)
 
 
 @pytest.fixture(scope="session", autouse=True)

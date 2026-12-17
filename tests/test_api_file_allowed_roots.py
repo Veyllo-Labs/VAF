@@ -65,7 +65,7 @@ def _allowlist_source() -> str:
 
 def _route_body(src: str, route: str) -> str:
     body = src[src.index(route):]
-    return body[:body.index("\n@app.", 1)]
+    return body[:body.index("\n@router.", 1)]
 
 
 def test_every_read_route_asks_the_one_decision():
@@ -75,10 +75,11 @@ def test_every_read_route_asks_the_one_decision():
     import vaf.core.web_server as ws
 
     src = Path(inspect.getfile(ws)).read_bytes().decode()
-    for route in ('@app.get("/api/file")', '@app.get("/api/file/as-html")', '@app.get("/api/file/docx-model")',
-                  '@app.get("/api/file/xlsx-model")', '@app.post("/api/image/describe")'):
+    for route in ('@router.get("/api/file")', '@router.get("/api/file/as-html")',
+                  '@router.get("/api/file/docx-model")', '@router.get("/api/file/xlsx-model")',
+                  '@router.post("/api/image/describe")'):
         assert "_allowed_file_path(path, request)" in _route_body(src, route), route
-    assert '@app.get("/api/download")' not in src, (
+    assert '@router.get("/api/download")' not in src, (
         "/api/download is back: it served .html/.svg inline on the app's origin and checked no owner")
 
 
@@ -90,13 +91,13 @@ def test_every_save_route_asks_the_one_decision_in_write_mode():
 
     src = Path(inspect.getfile(ws)).read_bytes().decode()
     helper = src[src.index("def _allowed_save_path("):]
-    helper = helper[:helper.index("\n@app.", 1)]
+    helper = helper[:helper.index("\n@router.", 1)]
     assert '_allowed_file_path(path_str, request, mode="write", must_exist=False)' in helper
     for route, needle in (
-        ('@app.post("/api/file/save")', '_allowed_file_path(body.path, request, mode="write", must_exist=False)'),
-        ('@app.post("/api/file/save-docx-native")', '_allowed_save_path(body.path, ".docx", request)'),
-        ('@app.post("/api/file/save-xlsx")', '_allowed_save_path(body.path, (".xlsx", ".xlsm"), request)'),
-        ('@app.post("/api/file/save-pptx")', '_allowed_save_path(body.path, ".pptx", request)'),
+        ('@router.post("/api/file/save")', '_allowed_file_path(body.path, request, mode="write", must_exist=False)'),
+        ('@router.post("/api/file/save-docx-native")', '_allowed_save_path(body.path, ".docx", request)'),
+        ('@router.post("/api/file/save-xlsx")', '_allowed_save_path(body.path, (".xlsx", ".xlsm"), request)'),
+        ('@router.post("/api/file/save-pptx")', '_allowed_save_path(body.path, ".pptx", request)'),
     ):
         assert needle in _route_body(src, route), route
 

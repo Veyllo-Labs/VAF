@@ -4,8 +4,9 @@
 """VAF's narration on the event port (vaf/core/narration.py): one `new_log` event per line,
 stamped from the producer or from what the thread declared, masked like every event, and
 printed by the terminal's listener (`vaf.cli.tui._print_narration`) byte for byte as the old
-`UI.event` printed it, with one change: the source column is 14 characters wide (it was 7),
-so the messages of every speaker VAF names start in one column.
+`UI.event` printed it, with two changes: the source column is 14 characters wide (it was 7),
+so the messages of every speaker VAF names start in one column, and a line is never broken
+at the console width (the terminal wraps it; a log or a captured output keeps it whole).
 
 The printer is checked against the OLD console branch itself, copied here with only that
 width changed as the reference (`_old_ui_event`), over seeded random draws:
@@ -189,7 +190,7 @@ def _console(buf=None):
 
 def _old_ui_event(console, type_name, title, style="info", end="\n"):
     """The console branch of the old `UI.event`, verbatim but for the source column's width
-    (7 then, 14 now: the reference)."""
+    (7 then, 14 now) and the soft wrap (the line is never broken by Rich): the reference."""
     color_map = {
         "info": "cyan",
         "warning": "yellow",
@@ -202,7 +203,7 @@ def _old_ui_event(console, type_name, title, style="info", end="\n"):
     bar = f"[{color}]|[/{color}]"
     type_str = f"[dim] {type_name:<14}[/dim]"
     title_str = f"[{color}]{escape_markup(title)}[/{color}]"
-    console.print(f"{bar}{type_str} {title_str}", end=end)
+    console.print(f"{bar}{type_str} {title_str}", end=end, soft_wrap=True)
 
 
 @pytest.fixture
@@ -570,16 +571,41 @@ def test_a_runtime_lesson_is_narrated_with_its_old_source(heard, monkeypatch):
          "Learned from a runtime error: read_file gained 1 new pitfall(s).")]
 
 
-def _source(call):
-    """The speaker a narration call names, when it is written as a literal."""
-    first = call.args[0] if call.args else None
-    return first.value if isinstance(first, ast.Constant) else None
+_NARRATION_ATTRS = frozenset({"event", "error", "warning", "success", "info"})
 
 
-def _event_then_narrate(tree):
-    """Lines where a statement `X.event(source, ...)` is followed, within the next three
-    statements of the same block, by a `narrate(...)` of the same source: one event said
-    twice (in one wording or in two), which the terminal printer shows twice."""
+def _is_narration(node):
+    """A call that narrates: `narrate(...)`, or `X.event/error/warning/success/info(...)` on
+    a name (`UI`, `_UI`, `tui`, ...)."""
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id == "narrate"
+    return (isinstance(func, ast.Attribute) and func.attr in _NARRATION_ATTRS
+            and isinstance(func.value, ast.Name))
+
+
+def _message_head(call):
+    """The literal start of a narration's message (its text argument)."""
+    text = call.args[1] if len(call.args) > 1 else (call.args[0] if call.args else None)
+    if isinstance(text, ast.JoinedStr):
+        text = next((v for v in text.values if isinstance(v, ast.Constant)), None)
+    return text.value if isinstance(text, ast.Constant) else None
+
+
+# Neighbours that are two events, by the start of the first call's message: the empty-answer
+# temperature line, then (only after four delayed retries) the final notice; and the start of
+# a compression, then how many messages its summary takes.
+_TWO_EVENTS = frozenset({("vaf/core/agent.py", "Tuning creativity: "),
+                         ("vaf/core/agent.py", "Context usage at ")})
+
+
+def _event_then_narrate(tree, rel=""):
+    """Lines where a statement that narrates (`narrate`, or `UI.event` and its four wrappers)
+    is followed, within the next three statements of the same block, by another narration of
+    the other kind (a `narrate` after a `UI` call, or a `UI` call after a `narrate`): one
+    event said twice, in one wording or in two, which the terminal printer shows twice."""
     found = []
     for node in ast.walk(tree):
         for field in ("body", "orelse", "finalbody"):
@@ -588,30 +614,35 @@ def _event_then_narrate(tree):
                 continue
             for i, stmt in enumerate(block):
                 call = stmt.value if isinstance(stmt, ast.Expr) else None
-                if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
-                        and call.func.attr == "event"):
+                if not _is_narration(call):
                     continue
+                if (rel, _message_head(call)) in _TWO_EVENTS:
+                    continue
+                direct = isinstance(call.func, ast.Name)
                 for later in block[i + 1:i + 4]:
-                    if any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-                           and n.func.id == "narrate" and _source(n) == _source(call)
+                    if any(_is_narration(n) and isinstance(n.func, ast.Name) != direct
                            for n in ast.walk(later)):
                         found.append(stmt.lineno)
+                        break
     return found
 
 
 def test_no_event_is_narrated_twice():
-    """A line goes out once: the terminal printer hears every `new_log`, so a `UI.event`
-    followed by a `narrate` of the same event prints it twice. MUTATION: put a gated
-    `narrate("System", _event, "warning")` back after the model-health `UI.event` - red."""
+    """A line goes out once: the terminal printer hears every `new_log`, so a `UI.event` (or
+    one of its wrappers) next to a `narrate` of the same event prints it twice. MUTATION: put
+    `UI.event("Context", ...)` back before the emergency purge's `narrate("System", ...)`, or
+    a gated `narrate` after the model-health `UI.event` - red."""
     offenders = []
     for path in sorted((ROOT / "vaf").rglob("*.py")):
-        for line in _event_then_narrate(ast.parse(path.read_bytes())):
-            offenders.append(f"{path.relative_to(ROOT).as_posix()}:{line}")
+        rel = path.relative_to(ROOT).as_posix()
+        for line in _event_then_narrate(ast.parse(path.read_bytes()), rel):
+            offenders.append(f"{rel}:{line}")
     assert offenders == []
-    probe = ast.parse("UI.event('System', x)\nappend_domain_log('b', x)\n"
+    probe = ast.parse("UI.event('Context', x)\nappend_domain_log('b', x)\n"
                       "if gate():\n    narrate('System', y)\n"
-                      "UI.event('Adaptive', x)\nnarrate('System', z)\n")
-    assert _event_then_narrate(probe) == [1]
+                      "narrate('System', z)\nUI.warning(z)\n"
+                      "UI.event('A', x)\nUI.event('B', y)\n")
+    assert _event_then_narrate(probe) == [1, 5]
 
 
 def test_the_speech_worker_narrates_for_the_callers_chat(heard, monkeypatch):
@@ -769,3 +800,60 @@ def test_every_narration_call_fits_the_narration_signatures():
             if not ok:
                 bad.append(f"{path.relative_to(ROOT).as_posix()}:{node.lineno}")
     assert bad == []
+
+
+def test_a_line_is_never_broken_at_the_console_width(printer):
+    """A captured output, a pipe and the service log keep a narration line whole, so a phrase
+    of it can be found: Rich does not wrap it, the terminal does. MUTATION: drop
+    `soft_wrap=True` in `_print_line` - red."""
+    message = "word " * 80 + "2 Veyllo App devices pin this authority and will have to pair again"
+    narrate("Warning", message, "warning")
+    out = re.sub(r"\x1b\[[0-9;]*m", "", printer.file.getvalue())
+    assert out.count("\n") == 1, out
+    assert "2 Veyllo App devices pin this authority and will have to pair again" in out
+
+
+# The speakers the chat's step list does not show, deliberately named: Whare Wananga's lines
+# never passed the page's filter (before narration moved to the port either).
+_NOT_IN_THE_STEP_LIST = frozenset({"Whare Wananga"})
+
+
+def _page_step_sources():
+    """The words a `new_log` source must contain for web/app/page.tsx to show the line as a
+    system step, read from the page itself (`src.includes('...')` in the handler)."""
+    import re as _re
+    page = (ROOT / "web" / "app" / "page.tsx").read_text(encoding="utf-8")
+    line = next(ln for ln in page.splitlines()
+                if "src.includes('Step')" in ln and "src.includes('System')" in ln)
+    return _re.findall(r"src\.includes\('([^']+)'\)", line)
+
+
+def test_every_direct_narration_reaches_the_step_list():
+    """The lines VAF narrates directly (`narrate(...)`: the runner's steps, the context and
+    router lines, once web-only) keep a speaker the chat's step list shows. MUTATION: give the
+    emergency purge line the source "Context" - red."""
+    words = _page_step_sources()
+    assert {"Step", "Router", "System", "Agent", "Info"} <= set(words)
+    hidden = []
+    for path in sorted((ROOT / "vaf").rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_bytes())):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id == "narrate" and node.args
+                    and isinstance(node.args[0], ast.Constant)):
+                source = node.args[0].value
+                if source not in _NOT_IN_THE_STEP_LIST and not any(w in source for w in words):
+                    hidden.append(f"{path.relative_to(ROOT).as_posix()}:{node.lineno} {source}")
+    assert hidden == []
+
+
+@pytest.mark.parametrize("gate", ["app", "VAF_IN_WORKFLOW_TERMINAL", "VAF_IN_SUBAGENT_TERMINAL"])
+def test_the_terminal_echo_obeys_the_printers_gates(printer, monkeypatch, gate):
+    """`UI.echo` prints where the narration printer prints and nowhere else. MUTATION: drop
+    the `_terminal_free()` check in `UI.echo` - red."""
+    from vaf.cli import tui as tui_mod
+    if gate == "app":
+        monkeypatch.setattr(tui_mod.UI, "_app_mode", True)
+    else:
+        monkeypatch.setenv(gate, "1")
+    tui_mod.UI.echo("User (Voice)", "ECHO_PROBE")
+    assert printer.file.getvalue() == ""

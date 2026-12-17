@@ -7974,7 +7974,7 @@ class Agent:
         # 1. EMERGENCY PURGE (Hard Reset if > 100%)
         # If we are already over the hard limit, standard compression might be too slow or fail.
         if window_percent >= 1.0 and len(self.history) > 1:
-            narrate("Context", f"Context limit reached ({current_tokens_calc}/{max_tokens} tokens). "
+            narrate("System", f"Context limit reached ({current_tokens_calc}/{max_tokens} tokens). "
                                "Performing emergency cleanup...", "warning",
                     session_id=getattr(self, "current_session_id", None))
 
@@ -15131,8 +15131,9 @@ class Agent:
             # does. Measured: the first live test sent because of an exception here, and the
             # only trace was in a log file the switch had turned off.
             from vaf.core.narration import Narration as _UI
+            # Said before the send tool runs: its own result tells whether the message left.
             _UI.event("System", f"The send guard could not park this message ({_hold_exc}); "
-                                "it was sent as before.", style="warning")
+                                "it goes out without being held.", style="warning")
             append_domain_log("backend", f"[OUTBOUND_HOLD] skipped: {_hold_exc}")
         return None
 

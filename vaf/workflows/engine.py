@@ -2189,9 +2189,11 @@ class WorkflowEngine:
                     pass
 
             # Watchdog status: a workflow-step sub-agent has no tool bubble to carry the inline
-            # watchdog, so surface its liveness here, as narration. A workflow terminal
-            # (VAF_IN_WORKFLOW_TERMINAL) prints no narration; the web interface shows the line
-            # in the step list of the chat the workflow runs for.
+            # watchdog, so surface its liveness here, as narration. A terminal prints it, except
+            # a workflow terminal (VAF_IN_WORKFLOW_TERMINAL), which prints no narration. The web
+            # interface receives it for the workflow's chat, but the chat's step list does not
+            # show the "Watchdog" speaker (web/app/page.tsx shows Step, Router, System, Agent
+            # and Info lines), so it is not visible there.
             if _now - _last_status >= 5.0:
                 _last_status = _now
                 _hb = None

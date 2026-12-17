@@ -73,7 +73,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - The classic terminal's status lines have one look: `| Source  message` in fixed colours,
   with the source in a column of its own, and without the theme bar and the symbols before
   Success, Error, Warning and Info. The line "Response" before a streamed answer now ends
-  its own line.
+  its own line. A long status line is one line in the service log and in captured output;
+  only the terminal wraps it on screen.
 - A status line that belongs to no chat or account (for example "Headless agent
   initialized") no longer appears in whichever web chat happens to be open; it shows in the
   terminal and the service log only.

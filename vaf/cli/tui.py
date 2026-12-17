@@ -1101,8 +1101,11 @@ class UI(Narration):
         """A line in the narration look that only this terminal shows: the person's own input
         (a spoken message), which is not narration. It is never published, so no listener
         gets it before the turn has held its credentials for masking, and the browser shows
-        the message as the person's own."""
+        the message as the person's own. Printed only where the narration printer prints
+        (`_terminal_free`)."""
         from vaf.core.narration import LEVELS
+        if not _terminal_free():
+            return
         _print_line(str(type_name).replace("|", "").strip(), text,
                     style if style in LEVELS else "normal")
 
@@ -1292,19 +1295,28 @@ def _print_narration(event) -> None:
     entry = (getattr(event, "data", None) or {}).get("entry")
     if not isinstance(entry, dict):
         return
+    if _SHOWN_ON_TERMINAL.get() or not _terminal_free():
+        return
+    _print_line(str(entry.get("source") or ""), entry.get("message"), entry.get("level"))
+
+
+def _terminal_free() -> bool:
+    """Whether a narration-look line may be printed now: not in a workflow or sub-agent
+    terminal (read per line), not while a full-screen app owns the screen, and not while
+    VAF's coder draws its live panel."""
     if (os.environ.get("VAF_IN_WORKFLOW_TERMINAL") == "1"
             or os.environ.get("VAF_IN_SUBAGENT_TERMINAL") == "1"):
-        return
-    if UI._app_mode or _SHOWN_ON_TERMINAL.get():
-        return
+        return False
+    if UI._app_mode:
+        return False
     try:
         if "vaf.tools.coder" in sys.modules:
             from vaf.tools.coder import CodingAgentTool
             if getattr(CodingAgentTool, "_active_instance", None) is not None:
-                return
+                return False
     except Exception:
         pass
-    _print_line(str(entry.get("source") or ""), entry.get("message"), entry.get("level"))
+    return True
 
 
 def _print_line(source: str, text, level) -> None:
@@ -1320,8 +1332,11 @@ def _print_line(source: str, text, level) -> None:
     # The message is text: a page title, a search answer or an exception body in it is shown as
     # written (VAF's own file link, whose label is the path it opens, stays a link).
     message = escape_markup(text)
+    # One line per message, never broken by Rich at the console width: the terminal wraps it
+    # for the eye, and the service log, a pipe and a captured output keep the whole line, so
+    # a phrase of it stays greppable.
     UI.console.print(f"[{color}]|[/{color}][dim] {source:<{NARRATION_SOURCE_WIDTH}}[/dim] "
-                     f"[{color}]{message}[/{color}]")
+                     f"[{color}]{message}[/{color}]", soft_wrap=True)
 
 
 # Once per process, at import: every VAF lane passes `vaf.main.main()`, which imports this

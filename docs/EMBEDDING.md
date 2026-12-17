@@ -3098,7 +3098,9 @@ be called before the first run and is replayed when the engine is built.
 you included. `remove_event_listener` on either takes it away; removing one that was
 never added does nothing, adding one twice delivers once. Something that cannot be
 called, or an `async def` function, raises `TypeError`: a coroutine nobody awaits would
-lose the event.
+lose the event. One exception to the agent's own scope: VAF's narration (`new_log`, below)
+is published with no agent at hand, so outside a tool call only `vaf.add_event_listener`
+hears it; inside a tool call it is that agent's and its own listeners hear it too.
 
 **The event.** A frozen `vaf.AgentEvent(type, data, session_id, user_scope_id, turn_id,
 tool_call_id, room_id, run_kind, background)`. `type` and `data` are the event (`data`
@@ -3118,7 +3120,7 @@ worker after its deadline while the agent already serves another turn.
 
 **What arrives.** Everything the event sink carries (`round_start`, `tool_start`,
 `tool_end`, `gate_required`, `gate_decision`, `gate_bypassed`, `llm_start`, `llm_end`,
-with the fields of [OBSERVABILITY.md](OBSERVABILITY.md)), and forty-five events only a
+with the fields of [OBSERVABILITY.md](OBSERVABILITY.md)), and forty-six events only a
 UI wants, which the sink never receives:
 
 | type | `data` | when |
@@ -3168,6 +3170,7 @@ UI wants, which the sink never receives:
 | `editor_apply_edit` | `selectionIndex` (-1 for a text found by `replace_editor_text`), `newText`, `start`, `end` | `replace_editor_selection` or `replace_editor_text`: replace that character range of the document open in the chat's editor |
 | `cursor_animation` | `phase` (`start` \| `end`), `total` on `start` | `learn_attached_knowledge` learns the chat's attachments: the reading cursor runs from `start` to `end` |
 | `subagent_output_stream` | `taskId`, `agentType` (each only when known), `line` | an output line of a piped VAF sub-agent, published by VAF's spawn in the parent; for a room turn that holds no chat, `session_id` is None and the stamp's `room_id` is the address |
+| `new_log` | `entry`: `timestamp` (local time, ISO 8601), `message` (text, never markup), `level` (`info` \| `warning` \| `error` \| `success` \| `highlight` \| `dim` \| `normal`), `source` (the speaker: `Router`, `Context`, `System`, ...) | VAF's narration (`vaf.core.narration`): the router's choice, the context compression, the steps of VAF's chat runner, a tool's progress line, one event per line. Outside a tool call it has no agent, so only `vaf.add_event_listener` hears it there, stamped with what the publishing thread declared for its turn (the chat, the account of `set_log_scope`, the room, a background run); inside a tool call it is the producing agent's. A line with neither chat, room nor account belongs to no person: VAF's web interface sends it nowhere |
 
 The type and field names are the web socket's own: VAF's web interface adds routing
 (`sessionId`, `roomId`, on `tool_update` a `timestamp` and a `turnId`, and on
@@ -3337,10 +3340,14 @@ none of them, and the facade has no call to publish them yourself;
 `clear_last_assistant` is the agent's own and arrives from any agent. Likewise
 `subagent_output`, the Sub-Agent window's status lines and the summary of a finished
 sub-agent come from that runner, which delivers sub-agent results to their chats; the
-facade has no call to deliver a result yourself. The log lines of the runner and the
-terminal and the terminal's session list still travel on VAF's own web interface
-(`vaf.core.web_interface`), which is not part of the facade; they move onto this stream one
-kind at a time. `on_token` is the model's text as it is
+facade has no call to deliver a result yourself. VAF's narration is on this stream
+(`new_log`); the facade has no call to publish a line of your own, and a tool you write
+says what it does with `BaseTool.log`. Only the terminal's session list still travels on
+VAF's own web interface (`vaf.core.web_interface`), which is not part of the facade.
+Named boundary: VAF's terminal printer is a listener too, registered when `vaf.cli.tui` is
+imported, and building an agent still imports it through VAF's sub-agent panels, so your
+process prints VAF's narration on its stdout until those panels become listeners of their
+own. `on_token` is the model's text as it is
 generated, so a value the model repeats arrives there as written: the masking above is a
 property of the event port, and a value cut across two deltas cannot be hidden without
 holding text back.
@@ -4376,7 +4383,7 @@ Stable public surface (safe to build on):
   `CoreAgent` - the stamped event stream. The promise: the nine fields of `AgentEvent` in
   their order, the delivery order (sink, the agent's listeners, the process's, each in the
   order added), a copy per listener, a raising listener skipped, `TypeError` for what
-  cannot be called synchronously, the sink never receiving the forty-five UI types, and
+  cannot be called synchronously, the sink never receiving the forty-six UI types, and
   those types' names and fields as tabled in "Showing what the agent does in your own UI"
   (a live view's `data` is that view's own state and is not promised). The
   sink vocabulary's fields are OBSERVABILITY.md's. When an event is published within a

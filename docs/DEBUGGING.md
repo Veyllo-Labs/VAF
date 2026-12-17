@@ -57,7 +57,7 @@ gates the domain logs, queue metrics, timeline, and channel logs. Notes:
   edit the on-disk config for that.
 - Even with it off, some files still get written (deliberately, they cover
   crashes and process spawning): `crash_*.log`, `tray_startup_*.txt`,
-  `faulthandler.log`, `stream_debug_*.txt`, `workflow_debug_*.log`,
+  `faulthandler.log`, `workflow_debug_*.log`,
   `platform_subprocess_*.log`, the web-interface `[SEND_FAIL]`-style queue
   lines, the sub-agent `events.jsonl` tree, the desktop window's
   `leak_diag_*.log` (disable with `VAF_LEAK_DIAG=0`), the local server's

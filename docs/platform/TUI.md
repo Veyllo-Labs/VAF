@@ -96,10 +96,12 @@ second turn implementation:
   (`disable_workflows=True`, `disable_tools=False`).
 - **Engine events** arrive over `agent.set_event_sink` (tool_start/tool_end/
   gate_required/gate_decision) and become tool cards and the gate overlay.
-- **Narration** (`UI.event`: Router, Context, Memory lines) arrives over the
-  console-sink hook (`UI.add_console_sink` + `UI.set_app_mode`) and renders as
-  event lines in the transcript; with app mode on, the raw console print is
-  suppressed while the Web UI log bridge keeps running.
+- **Narration** (`UI.event`: Router, Context, Memory lines) arrives as `new_log`
+  events of the event port (`vaf/core/narration.py`): the app listens with
+  `vaf.add_event_listener` for the time it runs and renders each line as an
+  event line in the transcript. With app mode on (`UI.set_app_mode`) the
+  terminal printer (`vaf.cli.tui._print_narration`) prints nothing, while every
+  other listener, the web interface included, still gets the line.
 - **The confirmation gate**: an agent bound to a chat puts a question that
   needs a person on the framework's store of open questions
   (`vaf.wait_for_confirmation`) and waits up to 300 s. The app shows its gate

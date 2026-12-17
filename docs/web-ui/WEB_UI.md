@@ -1353,11 +1353,14 @@ different chat is open.
   "entry": {
     "timestamp": "ISO timestamp",
     "message": "Log message",
-    "level": "info|warning|error",
+    "level": "info|warning|error|success|highlight|dim|normal",
     "source": "System|Agent|Router|Step X/Y|Info"
   }
 }
 ```
+
+`level` takes the seven values of `vaf.core.narration.LEVELS`; the page does not read it, and
+shows a line as a system step by its `source` alone.
 
 ```json
 {

@@ -29,7 +29,7 @@ After a successful `write_file` call, the agent walks backwards through `history
 The coder never builds a `rich.Live` itself. It asks `vaf.cli.tui.UI.live(...)`, which returns a real `Live` when the terminal is free and a silent `_NoopLive` (all methods no-ops, so call sites need no per-call guards) when a full-screen app owns it. The same factory serves the librarian and the research agent - each of the three used to decide this alone and each got it wrong differently, the researcher's `isatty()` check most instructively: it is True under a full-screen app, so the guard passed and the screen was overwritten anyway. Guarded by `tests/test_live_display_ownership.py`, which greps for direct `Live(` construction because `research_agent` imports it function-locally.
 
 ### Narration in simple mode (`CoderTUI._say`)
-Simple mode replaces the panel with plain lines. `_say` is the only way they leave: with the screen free it prints `[Coder] ...` to stdout; with a full-screen app up it goes through `UI.event`, which the app already subscribes to, so the line lands in the transcript rather than on top of the app's rendering.
+Simple mode replaces the panel with plain lines. `_say` is the only way they leave: with the screen free it prints `[Coder] ...` to stdout; with a full-screen app up it goes through `UI.event`, a narration line on the event port (`new_log`) that the app listens to, so the line lands in the transcript rather than on top of the app's rendering.
 
 ### `CoderTUI` Class (The Interface)
 Implements a "Mini-IDE" using `rich.live`.

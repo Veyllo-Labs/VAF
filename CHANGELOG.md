@@ -69,6 +69,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Changed
 
+- The terminal and the service log now also show the status lines the web chat shows.
+  Applications built on VAF hear VAF's status lines (the router, the context, the runner's
+  steps) as `new_log` events on `vaf.add_event_listener`; VAF's terminal, its terminal app
+  and its web interface are listeners of the same event.
 - Library: a chat saved without an owner belongs to the machine owner. With a `user_scope`
   other than the machine owner's, `Agent(session=...)` now refuses such a chat instead of
   resuming it and taking it over on the next save; VAF's web interface already refused that
@@ -211,6 +215,16 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - Editors and type checkers now know the type of every name `vaf` exports. 31 of them
   (the room names such as `vaf.Room`, the path checks such as `vaf.contained_path`,
   `vaf.VoiceTurnEngine`) were shown as unknown.
+- The busy label of an open chat shows its real status, and the terminal spinner no
+  longer resets a running chat to idle.
+- A newly opened web connection no longer receives the recent status lines of every
+  account; the server keeps none of them for new connections.
+
+### Security
+
+- Status lines in the web chat (router, context, the runner's steps) now reach only the
+  chat and account they belong to. A newly opened connection no longer receives other
+  accounts' recent status lines, and a credential typed into a message is hidden in them.
 
 ## [0.1.0a38] - 2026-12-03
 

@@ -237,8 +237,9 @@ Constructed example (a run that lists a directory):
   the ones `json.dumps` leaves raw (DEL, C1, the bidirectional controls, lone
   surrogates) as `\uXXXX` escapes, so a parser gets exactly the strings the turn
   produced; a consumer that needs the exact text reads `json`.
-- In `json`/`stream-json` mode the common UI printers are silenced, but not
-  every residual line is guaranteed suppressed; a strict consumer should
+- In `json`/`stream-json` mode VAF's narration printer stops listening to the event
+  port (`new_log`, `vaf/core/narration.py`), so the router, context and step lines stay
+  off stdout. Not every residual line is guaranteed suppressed; a strict consumer should
   ignore stdout lines that do not parse as JSON.
 
 ---

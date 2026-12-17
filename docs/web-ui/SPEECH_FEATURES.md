@@ -33,7 +33,8 @@ vaf/
 ├── core/
 │   ├── speech.py              # SpeechManager (TTS/STT engine)
 │   ├── speech_fillers.py      # Filler phrases by language
-│   ├── agent.py               # Integration: _speak(), _speak_filler()
+│   └── agent.py               # Integration: _speak(), _speak_filler()
+├── harness/
 │   └── web_server.py          # WebSocket handlers for Web UI speech
 ├── api/
 │   ├── telegram_bridge.py     # Telegram voice message handling

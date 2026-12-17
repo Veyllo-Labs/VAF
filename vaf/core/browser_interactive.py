@@ -40,10 +40,11 @@ admin, the run's end, a revoked account), its sockets close with 4403 and no
 frame or keystroke crosses after the end - otherwise an open socket went on
 showing, and driving, the browser of whoever held it next.
 
-Placement: vaf/core beside web_interface/web_server (harness internals per
-docs/ARCHITECTURE.md). vaf/tools/browser_agent.py imports THIS module (tools ->
-core is the established direction) both for the shared helpers below and to
-evict the interactive lease when a run starts.
+Placement: vaf/core, so that vaf/tools/browser_agent.py can import THIS module
+(tools -> core is the established direction) both for the shared helpers below
+and to evict the interactive lease when a run starts. The web routes and the
+relay socket that serve the window live in VAF's product layer, vaf/harness
+(docs/ARCHITECTURE.md), and call in here; nothing here imports them.
 """
 
 from __future__ import annotations

@@ -899,7 +899,7 @@ vaf/
   api/
     auth_routes.py       # Login, 2FA, bootstrap and setup code, logout, own password change
     network_routes.py    # Access URL, connection list, remote access, certificate
-  core/
+  harness/
     web_server.py        # create_app: one FastAPI instance per listener, middleware stack, router table, lifespan
     frontend_manager.py  # Next.js process management with TLS env vars
 ```

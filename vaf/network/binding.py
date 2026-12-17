@@ -1108,6 +1108,11 @@ def frontend_port() -> int:
     and after it stopped. ``VAF_WEB_UI_PORT``, when set, overrides both. It used to be read in
     five places with a hardcoded fallback of 3000 and was set nowhere, so a frontend that had
     moved to 3001 got its OAuth return sent to a port nothing listened on.
+
+    The record is read here directly. The lookup used to build a throwaway ``FrontendManager``
+    per call, whose destructor runs ``stop_frontend``; on an object with no process that did
+    nothing, but every port lookup (the origin guard's, the OAuth return's) carried a
+    process-stopping destructor it had no use for.
     """
     import os
 

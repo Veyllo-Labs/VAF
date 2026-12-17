@@ -31,7 +31,7 @@ VAF follows a modular architecture where the `CoreAgent` in `agent.py` interacts
 
 ## Dependencies
 
-- **FastAPI/Uvicorn**: Not used by the engine; the web server in `vaf/harness/` and the routes in `vaf/api/` need them (the `server` extra).
+- **FastAPI/Uvicorn**: Not loaded by the engine: importing `vaf` and running an agent turn pulls in neither them nor Starlette (`tests/test_slim_base_import.py` pins it). They come with the `server` extra, which the web server in `vaf/harness/`, the routes in `vaf/api/` and `vaf/memory/routes.py`, and the middleware in `vaf/auth/` and `vaf/network/` need. One engine helper touches uvicorn lazily: `redacted_uvicorn_log_config()` in `log_helper.py` imports `uvicorn.config` inside the function, and only the product's servers call it.
 - **Pydantic**: For data validation and the communication protocol.
 
 Hardware acceleration is detected by `gpu_detection.py`, which probes the system via subprocess (e.g. `nvidia-smi` for NVIDIA, `rocm-smi` or Windows PowerShell/WMI for AMD) without requiring an extra Python package. The result is consumed by `backend.py` to choose a default model.

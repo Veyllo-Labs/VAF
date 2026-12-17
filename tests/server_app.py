@@ -12,11 +12,24 @@ middleware stack, its lifespan) builds its own with `create_app()`.
 
 Without `with TestClient(...)`: that would run the instance's lifespan, whose background
 loops outlive the test (tests/conftest.py, `_no_product_loop_outlives_its_test`).
+
+The instance is built once, by whichever test asks first and under that test's patches; a
+first caller that had switched a row off (`memory_enabled`) or broken an import would freeze
+a smaller instance for every later test. The build therefore refuses an instance that does
+not carry every row of the router table.
 """
 import functools
 
 
+def _build():
+    from vaf.core.web_server import ROUTER_TABLE, create_app
+    app = create_app()
+    assert app.state.mounted_rows == len(ROUTER_TABLE), (
+        f"the shared server instance mounted {app.state.mounted_rows} of {len(ROUTER_TABLE)} "
+        "route groups; the first test to ask for it must not switch a row off")
+    return app
+
+
 @functools.lru_cache(maxsize=None)
 def shared_app():
-    from vaf.core.web_server import create_app
-    return create_app()
+    return _build()

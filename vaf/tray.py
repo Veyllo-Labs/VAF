@@ -1630,7 +1630,7 @@ def run_headless():
             # this except clause untouched, killed the main thread, and took
             # every daemon thread with it - including the uvicorn thread that
             # had only just begun importing the web server. `vaf start` exited
-            # within seconds and never reached the startup hooks.
+            # within seconds and never reached the server's lifespan.
             import time as _time
             while True:
                 _time.sleep(3600)

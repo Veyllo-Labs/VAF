@@ -187,7 +187,7 @@ def test_start_supervisor_runs_once_per_process_and_running_supervisor_finds_it(
         assert ss.running_supervisor("fake") is None
         a, b = _Idle(), _Idle()
         first = ss.start_supervisor(a)
-        second = ss.start_supervisor(b)                    # the second lifespan under TLS
+        second = ss.start_supervisor(b)                    # a backend restart's lifespan
         await asyncio.sleep(0)
         live = ss.running_supervisor("fake")
         task = ss._tasks["fake"]
@@ -218,9 +218,9 @@ def test_mail_supervisor_is_a_subclass_with_its_own_filter():
 
 
 def test_on_new_mail_registers_an_observer_once_per_process():
-    """The second lifespan of the shared app (8005 in TLS mode, or a second TestClient
-    context) registers the same observer again; a doubled subscription would run the
-    answering lane twice per ingesting sync.
+    """A backend restart runs the services lifespan again in the same process (as does a
+    second TestClient context) and registers the same observer again; a doubled subscription
+    would run the answering lane twice per ingesting sync.
     MUTATION: append to _new_mail_observers without the membership check and the
     observer is called twice."""
     calls = []
@@ -232,7 +232,7 @@ def test_on_new_mail_registers_an_observer_once_per_process():
     mail_sup._new_mail_observers[:] = []          # a full run already holds handle_new_mail here
     try:
         mail_sup.on_new_mail(observer)
-        mail_sup.on_new_mail(observer)            # the second lifespan
+        mail_sup.on_new_mail(observer)            # a restart's lifespan
         mail_sup._notify_new_mail("scope-a", "a@x", {"new": 1})
     finally:
         mail_sup._new_mail_observers[:] = before

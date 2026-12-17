@@ -16,6 +16,7 @@ tests/test_wire_contract_snapshot.py.
 import ast
 import asyncio
 import importlib.util
+import os
 import re
 import subprocess
 import sys
@@ -94,28 +95,49 @@ def test_each_call_builds_a_new_instance():
 
 def test_router_table_rows_and_memory_row(monkeypatch):
     """MUTATIONS: read `memory_enabled` at import instead of when an instance is built; let one
-    failing row abort the whole mount - red."""
+    failing row abort the whole mount; count a switched-off row as a failure; do not keep the
+    count on the instance - red."""
     assert len(ws.ROUTER_TABLE) == 32
     assert len({row.module for row in ws.ROUTER_TABLE}) == 32, "a router is mounted twice"
 
-    _config(monkeypatch, memory_enabled=False)
-    paths = ws.create_app().openapi()["paths"]
-    assert not [p for p in paths if p.startswith("/api/memory")]
-    assert "/api/version" in paths and "/ws" not in paths  # sockets are not in OpenAPI
-
-    _config(monkeypatch, memory_enabled=True)
-    paths = ws.create_app().openapi()["paths"]
-    assert [p for p in paths if p.startswith("/api/memory")]
-
     lines = []
     monkeypatch.setattr(ws, "log", lambda _domain, message: lines.append(message))
+    _config(monkeypatch, memory_enabled=False)
+    app = ws.create_app()
+    paths = app.openapi()["paths"]
+    assert not [p for p in paths if p.startswith("/api/memory")]
+    assert "/api/version" in paths and "/ws" not in paths  # sockets are not in OpenAPI
+    assert app.state.mounted_rows == 31
+    assert "backend: mounted 31 of 32 route groups (1 switched off)" in lines
+
+    _config(monkeypatch, memory_enabled=True)
+    lines.clear()
+    app = ws.create_app()
+    paths = app.openapi()["paths"]
+    assert [p for p in paths if p.startswith("/api/memory")]
+    assert app.state.mounted_rows == 32
+    assert "backend: mounted 32 of 32 route groups" in lines
+
     broken = ws.RouterRow("Missing probe", "vaf.api.no_such_routes_module")
     monkeypatch.setattr(ws, "ROUTER_TABLE", (broken,) + tuple(ws.ROUTER_TABLE))
     app = ws.create_app(ws.AppSettings(label="probe"))
     assert [line for line in lines if line.startswith("Missing probe routes not available")]
-    assert "probe: mounted 32 of 33 router table rows" in lines
+    assert "probe: mounted 32 of 33 route groups" in lines
+    assert app.state.mounted_rows == 32
     paths = app.openapi()["paths"]
     assert "/api/auth/needs-setup" in paths and "/api/agent/brain" in paths
+
+
+def test_the_shared_test_instance_refuses_a_partial_build(monkeypatch):
+    """tests/server_app.py builds one instance for the whole process; one built under a
+    switched-off row must fail loudly instead of serving every later test without it.
+    MUTATION: drop the row count check from server_app._build - red."""
+    import server_app
+
+    assert server_app._build().state.mounted_rows == len(ws.ROUTER_TABLE)
+    _config(monkeypatch, memory_enabled=False)
+    with pytest.raises(AssertionError, match="mounted 31 of 32 route groups"):
+        server_app._build()
 
 
 def test_every_instance_answers_errors_as_json():
@@ -272,10 +294,13 @@ def starters(monkeypatch):
     return seen
 
 
-def test_tls_layout_starts_and_stops_services_once(starters):
+def test_tls_layout_starts_and_stops_services_once(starters, monkeypatch):
     """The TLS layout: the services instance and the internal channel's instance in one
     process. MUTATIONS: call _start_process_services unconditionally; run
-    _stop_process_services on every lifespan's exit - red."""
+    _stop_process_services on every lifespan's exit; drop the log line that says the link
+    stopped - red."""
+    lines = []
+    monkeypatch.setattr(ws, "log", lambda _domain, message: lines.append(message))
     services = ws.create_app(ws.AppSettings(label="backend"))
     internal = ws.create_app(ws.AppSettings(label="internal", starts_services=False))
     after_internal = []
@@ -290,6 +315,11 @@ def test_tls_layout_starts_and_stops_services_once(starters):
     assert starters.count("bridge.start") == 1 and starters.count("relay.start") == 1
     assert after_internal == [], "ending the internal channel alone stopped the app link"
     assert [n for n in starters if n.endswith(".stop")] == ["relay.stop", "bridge.stop"]
+    # A bind failure of 8001 ends the services lifespan while 8005 serves on; the log says why
+    # a paired device stops connecting.
+    assert [line for line in lines if line.startswith("Veyllo App link stopped")] == [
+        "Veyllo App link stopped: the server that runs it has ended; "
+        "the next start of the server starts it again"]
 
 
 # ── the listeners ───────────────────────────────────────────────────────────
@@ -311,8 +341,8 @@ class _Server:
         return None
 
 
-@pytest.fixture
-def listeners(monkeypatch):
+def _stub_listeners(monkeypatch):
+    """Stub uvicorn, certificates and the proxy so a serving path runs without binding."""
     import socket
 
     import uvicorn
@@ -336,10 +366,18 @@ def listeners(monkeypatch):
             return 111
 
     monkeypatch.setattr(socket, "socket", _NoConnect)
-    monkeypatch.delenv("VAF_WEBUI_ACTIVE", raising=False)
+    # Both serving paths mark the process as the web UI's (mark_webui_process). setenv records
+    # the old state for the restore; delenv on an absent variable records nothing, and the "1"
+    # would then flip every later sub-agent spawn test in this process to piped output.
+    monkeypatch.setenv("VAF_WEBUI_ACTIVE", "0")
     monkeypatch.setenv("PYTHONIOENCODING", "utf-8")
     _config(monkeypatch, local_network_enabled=True, local_network_tls_enabled=True)
     return _Config.handed
+
+
+@pytest.fixture
+def listeners(monkeypatch):
+    return _stub_listeners(monkeypatch)
 
 
 def _in_thread(target, **kwargs):
@@ -377,6 +415,22 @@ def test_run_server_serves_a_services_instance(listeners):
     assert len(listeners) == 1
     port, app = listeners[0]
     assert port == 8123 and app.state.settings.starts_services is True
+
+
+def test_listener_stubs_leave_the_environment_as_found():
+    """A serving path writes VAF_WEBUI_ACTIVE=1; the stubs must hand the process back
+    without it. MUTATION: delenv in place of setenv in _stub_listeners - red."""
+    with pytest.MonkeyPatch.context() as outer:
+        # Start from a process that is not marked, whatever ran before this test.
+        outer.delenv("VAF_WEBUI_ACTIVE", raising=False)
+        before = {key: os.environ.get(key) for key in ("VAF_WEBUI_ACTIVE", "PYTHONIOENCODING")}
+        with pytest.MonkeyPatch.context() as mp:
+            handed = _stub_listeners(mp)
+            _in_thread(ws.run_server, host="127.0.0.1", port=8124)
+            assert len(handed) == 1
+            assert os.environ.get("VAF_WEBUI_ACTIVE") == "1"
+        assert {key: os.environ.get(key) for key in before} == before
+        assert "VAF_WEBUI_ACTIVE" not in os.environ
 
 
 # ── the tests themselves stay meaningful ───────────────────────────────────

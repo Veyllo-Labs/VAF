@@ -120,10 +120,11 @@ def _linux_only(monkeypatch):
 
 
 def test_one_elevation_attempt_per_process(monkeypatch):
-    """TLS mode runs two lifespans of the same app; both spawn the firewall
-    setup within milliseconds. The second call must never reach the platform
-    path - with a dialog open, a racing twin means TWO password prompts for one
-    start. Mutation: claim the key on success instead of entry - red."""
+    """A backend restart, the CLI and the web settings can all run the firewall
+    setup while an earlier attempt still sits on its dialog. The second call must
+    never reach the platform path - a racing second call means TWO password
+    prompts for one change. Mutation: claim the key on success instead of
+    entry - red."""
     calls = []
     monkeypatch.setattr(fw, "_setup_firewall_linux", lambda p, pf: calls.append(p) or True)
     _linux_only(monkeypatch)
@@ -133,7 +134,7 @@ def test_one_elevation_attempt_per_process(monkeypatch):
 
 
 def test_a_cancelled_dialog_is_never_reported_as_success(monkeypatch):
-    """The twin lifespan must learn what the FIRST attempt actually did. With a
+    """A repeat call must learn what the FIRST attempt actually did. With a
     blanket "present" the log said the rule was in place while the port stayed
     closed, because the user had cancelled the password dialog. Mutation: return
     "present" for any repeat call - red."""

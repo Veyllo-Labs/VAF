@@ -610,7 +610,7 @@ def test_the_headless_wait_loop_does_not_depend_on_a_posix_only_call():
     The loop called signal.pause(), which does not exist there. The resulting
     AttributeError is not in the except tuple, so it propagated out of the main
     thread and every daemon thread died with it - including the uvicorn thread
-    that hosts the startup hooks, so nothing the service was started for ever
+    that runs the server's lifespan, so nothing the service was started for ever
     ran. Nobody saw it because the default Windows start is the tray, not this.
 
     MUTATION: call signal.pause() unguarded again and this goes red.

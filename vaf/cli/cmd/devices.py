@@ -9,7 +9,7 @@ nothing listening it is done here, and the relay member is deleted by the next r
 
 `vaf devices say` writes a line into the machine owner's Veyllo App room through the running
 VAF, because the link lives in the web server's process only (``bridge.start`` and
-``relay.start`` have one caller, ``start_app_link`` in vaf/core/web_server.py); with nothing
+``relay.start`` have one caller, ``_start_early_services`` in vaf/core/web_server.py); with nothing
 listening it says so and changes nothing.
 
 NAMED BOUNDARY: pairing is not offered here. The one-time value K lives in the web server's

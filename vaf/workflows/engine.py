@@ -2188,9 +2188,10 @@ class WorkflowEngine:
                 except Exception:
                     pass
 
-            # Watchdog status as terminal output: a workflow-step sub-agent has no tool bubble to
-            # carry the inline watchdog, so surface its liveness here. The line goes to stdout →
-            # workflow_output_stream → the Workflow Runtime terminal.
+            # Watchdog status: a workflow-step sub-agent has no tool bubble to carry the inline
+            # watchdog, so surface its liveness here, as narration. A workflow terminal
+            # (VAF_IN_WORKFLOW_TERMINAL) prints no narration; the web interface shows the line
+            # in the step list of the chat the workflow runs for.
             if _now - _last_status >= 5.0:
                 _last_status = _now
                 _hb = None

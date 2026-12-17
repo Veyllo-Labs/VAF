@@ -4,11 +4,12 @@
 """VAF's narration on the event port (vaf/core/narration.py): one `new_log` event per line,
 stamped from the producer or from what the thread declared, masked like every event, and
 printed by the terminal's listener (`vaf.cli.tui._print_narration`) byte for byte as the old
-`UI.event` printed it.
+`UI.event` printed it, with one change: the source column is 14 characters wide (it was 7),
+so the messages of every speaker VAF names start in one column.
 
-The printer is checked against the OLD console branch itself, copied here verbatim as the
-reference (`_old_ui_event`), over seeded random draws: `VAF_FUZZ_DRAWS` raises the count
-outside the suite.
+The printer is checked against the OLD console branch itself, copied here with only that
+width changed as the reference (`_old_ui_event`), over seeded random draws:
+`VAF_FUZZ_DRAWS` raises the count outside the suite.
 """
 import ast
 import io
@@ -187,7 +188,8 @@ def _console(buf=None):
 
 
 def _old_ui_event(console, type_name, title, style="info", end="\n"):
-    """The console branch of the old `UI.event`, verbatim (the reference)."""
+    """The console branch of the old `UI.event`, verbatim but for the source column's width
+    (7 then, 14 now: the reference)."""
     color_map = {
         "info": "cyan",
         "warning": "yellow",
@@ -198,7 +200,7 @@ def _old_ui_event(console, type_name, title, style="info", end="\n"):
     }
     color = color_map.get(style, "white")
     bar = f"[{color}]|[/{color}]"
-    type_str = f"[dim] {type_name:<7}[/dim]"
+    type_str = f"[dim] {type_name:<14}[/dim]"
     title_str = f"[{color}]{escape_markup(title)}[/{color}]"
     console.print(f"{bar}{type_str} {title_str}", end=end)
 
@@ -335,7 +337,7 @@ def test_the_terminal_ui_is_a_narration_with_no_printer_of_its_own():
     for path in sorted((ROOT / "vaf").rglob("*.py")):
         text = path.read_text(encoding="utf-8")
         for word in ("_console_sinks", "add_console_sink", "remove_console_sink"):
-            assert word not in text, f"{path.relative_to(ROOT)} names {word}"
+            assert word not in text, f"{path.relative_to(ROOT).as_posix()} names {word}"
 
 
 def test_tui_event_delegates_to_the_one_funnel(monkeypatch):
@@ -345,7 +347,7 @@ def test_tui_event_delegates_to_the_one_funnel(monkeypatch):
     tui = TUI.__new__(TUI)
     tui.event("Router", "x", "warning")
     tui.success("ok")
-    assert seen == [("Router", "x", "warning"), ("\u2713 Success", "ok", "success")]
+    assert seen == [("Router", "x", "warning"), ("Success", "ok", "success")]
 
 
 @pytest.fixture
@@ -446,7 +448,7 @@ def test_nothing_in_vaf_logs_through_the_web_interface():
     offenders = []
     for path in sorted((ROOT / "vaf").rglob("*.py")):
         for line in _web_log_calls(ast.parse(path.read_bytes())):
-            offenders.append(f"{path.relative_to(ROOT)}:{line}")
+            offenders.append(f"{path.relative_to(ROOT).as_posix()}:{line}")
     assert offenders == []
     probe = ast.parse("from vaf.core.web_interface import get_web_interface as g\n"
                       "g().log('x')\nw = g()\nw.log('y')\n")
@@ -499,7 +501,7 @@ def test_the_busy_label_reads_the_registered_agents_chat(monkeypatch):
 
 def test_no_stream_debug_file_is_written_anywhere():
     """MUTATION: put the stream_debug block back into `_process_agent_message` - red."""
-    offenders = [str(p.relative_to(ROOT)) for p in sorted((ROOT / "vaf").rglob("*.py"))
+    offenders = [p.relative_to(ROOT).as_posix() for p in sorted((ROOT / "vaf").rglob("*.py"))
                  if "stream_debug" in p.read_text(encoding="utf-8")]
     assert offenders == []
 
@@ -566,3 +568,204 @@ def test_a_runtime_lesson_is_narrated_with_its_old_source(heard, monkeypatch):
              e.data["entry"]["message"]) for e in _lines(heard)] == [
         (None, "Whare Wananga", "info",
          "Learned from a runtime error: read_file gained 1 new pitfall(s).")]
+
+
+def _source(call):
+    """The speaker a narration call names, when it is written as a literal."""
+    first = call.args[0] if call.args else None
+    return first.value if isinstance(first, ast.Constant) else None
+
+
+def _event_then_narrate(tree):
+    """Lines where a statement `X.event(source, ...)` is followed, within the next three
+    statements of the same block, by a `narrate(...)` of the same source: one event said
+    twice (in one wording or in two), which the terminal printer shows twice."""
+    found = []
+    for node in ast.walk(tree):
+        for field in ("body", "orelse", "finalbody"):
+            block = getattr(node, field, None)
+            if not isinstance(block, list):
+                continue
+            for i, stmt in enumerate(block):
+                call = stmt.value if isinstance(stmt, ast.Expr) else None
+                if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                        and call.func.attr == "event"):
+                    continue
+                for later in block[i + 1:i + 4]:
+                    if any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                           and n.func.id == "narrate" and _source(n) == _source(call)
+                           for n in ast.walk(later)):
+                        found.append(stmt.lineno)
+    return found
+
+
+def test_no_event_is_narrated_twice():
+    """A line goes out once: the terminal printer hears every `new_log`, so a `UI.event`
+    followed by a `narrate` of the same event prints it twice. MUTATION: put a gated
+    `narrate("System", _event, "warning")` back after the model-health `UI.event` - red."""
+    offenders = []
+    for path in sorted((ROOT / "vaf").rglob("*.py")):
+        for line in _event_then_narrate(ast.parse(path.read_bytes())):
+            offenders.append(f"{path.relative_to(ROOT).as_posix()}:{line}")
+    assert offenders == []
+    probe = ast.parse("UI.event('System', x)\nappend_domain_log('b', x)\n"
+                      "if gate():\n    narrate('System', y)\n"
+                      "UI.event('Adaptive', x)\nnarrate('System', z)\n")
+    assert _event_then_narrate(probe) == [1]
+
+
+def test_the_speech_worker_narrates_for_the_callers_chat(heard, monkeypatch):
+    """`speak` plays on a thread of its own; its warning that no TTS is available is narration
+    for the chat the caller declared. MUTATION: start the worker as a bare thread again
+    (`threading.Thread(target=_speak_worker)`) - red (the line names no chat)."""
+    import contextvars
+
+    import vaf.core.speech as speech
+
+    class _BareThread:
+        """Runs the target at once, in an empty context, as a new thread starts."""
+
+        def __init__(self, target=None, args=(), daemon=None):
+            self.target, self.args = target, args
+
+        def start(self):
+            contextvars.Context().run(self.target, *self.args)
+
+    import threading
+    # The module's own name for threading, so no other thread of the process is affected.
+    monkeypatch.setattr(speech, "threading", SimpleNamespace(Thread=_BareThread,
+                                                             Lock=threading.Lock))
+    settings = {"speech_tts_enabled": True, "speech_tts_engine": "none"}
+    monkeypatch.setattr(speech.Config, "get", staticmethod(
+        lambda key, default=None: settings.get(key, default)))
+    monkeypatch.setattr(speech.platform, "system", lambda: "Linux")
+    monkeypatch.setattr("vaf.core.speech_api.select_tts_backend", lambda *a, **k: (None,))
+    manager = object.__new__(speech.SpeechManager)
+    manager._speech_generation = 0
+    manager._tts_lock = threading.Lock()
+    manager.on_speech_loading = None
+    ipc.set_current_session_id(CHAT_A)
+    manager.speak("Hallo")
+    lines = [(e.session_id, e.data["entry"]["source"]) for e in _lines(heard)]
+    assert (CHAT_A, "Warning") in lines, lines
+
+
+def test_every_source_vaf_names_fits_the_column():
+    """The messages start in one column: every literal speaker of a narration call in `vaf/`
+    fits `NARRATION_SOURCE_WIDTH`, the TUI wrappers included. MUTATION: narrow the column to
+    10, or give `TUI.success` a source longer than 14 characters - red."""
+    from vaf.cli.tui import NARRATION_SOURCE_WIDTH
+    long = []
+    for path in sorted((ROOT / "vaf").rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_bytes())):
+            if not (isinstance(node, ast.Call) and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and isinstance(node.args[0].value, str)):
+                continue
+            func = node.func
+            narrates = (isinstance(func, ast.Name) and func.id == "narrate") or (
+                isinstance(func, ast.Attribute) and func.attr in ("event", "echo")
+                and ast.unparse(func.value) in ("UI", "_UI", "UI_Class", "Narration", "tui",
+                                                "self", "_ui()", "self.tui"))
+            if not narrates:
+                continue
+            source = node.args[0].value.replace("|", "").strip()
+            if len(source) > NARRATION_SOURCE_WIDTH:
+                long.append(f"{path.relative_to(ROOT).as_posix()}:{node.lineno} {source}")
+    assert long == []
+
+
+def test_a_long_message_is_printed_capped_and_fast(printer):
+    """Rich lays out one long word in quadratic time on the publishing thread: the printer
+    prints the first `NARRATION_PRINT_CAP` characters and counts the rest. Pinned by growth
+    (`command_cost.best_cpu_time`): a word of 20,000 characters may cost at most 8 times one
+    of 5,000, between the linear 4 and the quadratic 16. With the cap both print 4,000
+    characters (measured: about equal); without it the long one costs about 16 times the
+    short. MUTATION: drop the cap - red."""
+    from command_cost import best_cpu_time, cpu_clock_step
+
+    from vaf.cli.tui import NARRATION_PRINT_CAP
+
+    def run(size):
+        printer.file.seek(0)
+        printer.file.truncate()
+        narrate("System", "a" * size)
+
+    short = max(best_cpu_time(lambda: run(5000)), 4 * cpu_clock_step())
+    long = best_cpu_time(lambda: run(20000), bound=8 * short)
+    assert long <= 8 * short, (short, long)
+    out = re.sub(r"\x1b\[[0-9;]*m", "", printer.file.getvalue()).replace("\n", "")
+    assert f"({20000 - NARRATION_PRINT_CAP} more characters)" in out
+    assert out.count("a") < NARRATION_PRINT_CAP + 20
+
+
+def test_the_input_of_a_person_is_never_narrated():
+    """A spoken or typed message is not a narration line (its credentials are not held yet
+    when the terminal shows it): no narration call in `vaf/` names a `User` speaker, and the
+    terminal's own echo publishes nothing. MUTATION: echo the spoken input with
+    `tui.event("User (Voice)", ...)` again - red."""
+    offenders = []
+    for path in sorted((ROOT / "vaf").rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_bytes())):
+            if (isinstance(node, ast.Call) and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and str(node.args[0].value).lower().startswith("user")
+                    and ((isinstance(node.func, ast.Name) and node.func.id == "narrate")
+                         or (isinstance(node.func, ast.Attribute)
+                             and node.func.attr == "event"))):
+                offenders.append(f"{path.relative_to(ROOT).as_posix()}:{node.lineno}")
+    assert offenders == []
+
+
+def test_the_terminal_echo_prints_and_publishes_nothing(printer, monkeypatch):
+    from vaf.cli.tui import UI
+    seen = []
+    monkeypatch.setattr(agent_events, "_listeners", (seen.append,))
+    UI.echo("User (Voice)", "Mein Passwort ist Qx7#tiger-Long99")
+    assert seen == []
+    assert "Qx7#tiger-Long99" in printer.file.getvalue()
+
+
+def test_the_spinner_line_is_not_printed_twice(printer, monkeypatch):
+    """The spinner shows its own text; the printer leaves that line out, and every other
+    listener still gets it. MUTATION: drop the `_SHOWN_ON_TERMINAL` check in
+    `_print_narration` - red."""
+    from vaf.cli.themes import ThemeManager
+    from vaf.cli.tui import TUI, _print_narration
+    seen = []
+    monkeypatch.setattr(agent_events, "_listeners", (_print_narration, seen.append))
+    tui = TUI.__new__(TUI)
+    tui.theme_name = "vaf"
+    tui.theme = ThemeManager.get_theme("vaf")
+    tui.console = _console()
+    with tui.spinner("Thinking..."):
+        pass
+    narrate("Router", "AFTER_SPINNER")
+    assert "Thinking" not in printer.file.getvalue()
+    assert "AFTER_SPINNER" in printer.file.getvalue()
+    assert [e.data["entry"]["message"] for e in seen] == ["Thinking...", "AFTER_SPINNER"]
+
+
+def test_every_narration_call_fits_the_narration_signatures():
+    """The engine calls `Narration` as the terminal's `UI` was called: `event(source, text,
+    style=...)` and `error/warning/success/info(text)`, nothing else (an `end=` or a second
+    argument would raise where a provider retry or an automation's report runs). MUTATION:
+    add `UI.error("x", end="")` to vaf/tools/document_agent.py - red."""
+    bad = []
+    for path in sorted((ROOT / "vaf").rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_bytes())):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id in ("UI", "_UI", "UI_Class", "Narration")):
+                continue
+            attr, kws = node.func.attr, {k.arg for k in node.keywords}
+            if attr in ("error", "warning", "success", "info"):
+                ok = len(node.args) == 1 and not kws
+            elif attr == "event":
+                ok = 2 <= len(node.args) + len(kws & {"title"}) <= 3 and kws <= {"style",
+                                                                                  "title"}
+            else:
+                continue
+            if not ok:
+                bad.append(f"{path.relative_to(ROOT).as_posix()}:{node.lineno}")
+    assert bad == []

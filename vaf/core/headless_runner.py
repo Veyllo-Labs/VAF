@@ -3893,14 +3893,10 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1):
                         pass
                     print(f"[Headless] Error during chat step: {e}")
                     traceback.print_exc()
-                    try:
-                        tb = traceback.format_exc()
-                        narrate("System", f"Chat_step failed for session {task.session_id}: {e}",
-                                "error", session_id=task.session_id)
-                        narrate("System", f"Traceback (chat_step):\n{tb}", "error",
-                                session_id=task.session_id)
-                    except Exception:
-                        pass
+                    # One line for the chat and the terminal; the stack trace is in the
+                    # service log once, from print_exc above.
+                    narrate("System", f"Chat_step failed for session {task.session_id}: {e}",
+                            "error", session_id=task.session_id)
                     try:
                         # Close the turn for the browser: without this, a failed
                         # chat_step leaves the stop button and loader armed until

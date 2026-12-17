@@ -1219,7 +1219,12 @@ $player.Close()
                     UI.warning(tts_unavailable_message())
                     return
 
-        threading.Thread(target=_speak_worker, daemon=True).start()
+        # In a copy of the caller's context: the worker's lines (TTS unavailable, a failed
+        # playback) are narration stamped with the chat and account the caller declared, and a
+        # bare thread starts with none of them, so they would reach no chat.
+        import contextvars
+        threading.Thread(target=contextvars.copy_context().run, args=(_speak_worker,),
+                         daemon=True).start()
 
     def listen(self, prompt: str = "Listening...", timeout: int = 10, lang: str = None,
                on_state=None, should_stop=None) -> Optional[str]:

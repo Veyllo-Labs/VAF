@@ -9,6 +9,7 @@ import os
 import sys
 import time
 import threading
+from contextvars import ContextVar
 from rich.console import Group
 from rich.panel import Panel
 from rich.text import Text
@@ -716,19 +717,19 @@ O))         O))       O))))))))
     
     def success(self, message: str):
         """Print success message."""
-        self.event("✓ Success", message, "success")
+        self.event("Success", message, "success")
     
     def error(self, message: str):
         """Print error message."""
-        self.event("✗ Error", message, "error")
+        self.event("Error", message, "error")
     
     def warning(self, message: str):
         """Print warning message."""
-        self.event("⚠ Warning", message, "warning")
+        self.event("Warning", message, "warning")
     
     def info(self, message: str):
         """Print info message."""
-        self.event("ℹ Info", message, "info")
+        self.event("Info", message, "info")
     
     def notification(self, message: str, style: str = "info"):
         """Print a subtle, non-blocking notification message."""
@@ -767,7 +768,13 @@ O))         O))       O))))))))
             def __enter__(self):
                 self.console_ctx.__enter__()
                 from vaf.core.narration import narrate
-                narrate("Agent", self.clean_msg)
+                # The spinner shows this text on the terminal already: the printer leaves it
+                # out, every other listener (the web's step list) still gets the line.
+                token = _SHOWN_ON_TERMINAL.set(True)
+                try:
+                    narrate("Agent", self.clean_msg)
+                finally:
+                    _SHOWN_ON_TERMINAL.reset(token)
                 return self
 
             def __exit__(self, exc_type, exc_val, exc_tb):
@@ -1090,6 +1097,16 @@ class UI(Narration):
     _app_mode: bool = False
 
     @staticmethod
+    def echo(type_name: str, text: str, style: str = "normal") -> None:
+        """A line in the narration look that only this terminal shows: the person's own input
+        (a spoken message), which is not narration. It is never published, so no listener
+        gets it before the turn has held its credentials for masking, and the browser shows
+        the message as the person's own."""
+        from vaf.core.narration import LEVELS
+        _print_line(str(type_name).replace("|", "").strip(), text,
+                    style if style in LEVELS else "normal")
+
+    @staticmethod
     def set_app_mode(active: bool) -> None:
         UI._app_mode = bool(active)
 
@@ -1245,6 +1262,17 @@ def get_tui(theme: str = None) -> TUI:
 # THE NARRATION PRINTER
 # ═══════════════════════════════════════════════════════════════════════════════
 
+# True while this thread publishes a line the terminal already shows another way (the
+# spinner's own text): the printer leaves it out. A context variable, because delivery runs
+# synchronously on the publishing thread and another thread's lines must still print.
+_SHOWN_ON_TERMINAL: ContextVar = ContextVar("vaf_narration_shown_on_terminal", default=False)
+
+# The source column: wide enough for every speaker VAF names (the longest, "Research Agent"
+# and "Document Agent", have 14 characters), so the messages start in one column.
+NARRATION_SOURCE_WIDTH = 14
+# The longest message the printer lays out; the rest is counted, not printed.
+NARRATION_PRINT_CAP = 4000
+
 # A narration line's level as its terminal colour; "normal" (any style the caller named that is
 # not a level) is white, as an unknown style always printed.
 _NARRATION_COLORS = {"info": "cyan", "warning": "yellow", "error": "red", "success": "green",
@@ -1267,7 +1295,7 @@ def _print_narration(event) -> None:
     if (os.environ.get("VAF_IN_WORKFLOW_TERMINAL") == "1"
             or os.environ.get("VAF_IN_SUBAGENT_TERMINAL") == "1"):
         return
-    if UI._app_mode:
+    if UI._app_mode or _SHOWN_ON_TERMINAL.get():
         return
     try:
         if "vaf.tools.coder" in sys.modules:
@@ -1276,12 +1304,24 @@ def _print_narration(event) -> None:
                 return
     except Exception:
         pass
-    color = _NARRATION_COLORS.get(entry.get("level"), "white")
-    source = str(entry.get("source") or "")
+    _print_line(str(entry.get("source") or ""), entry.get("message"), entry.get("level"))
+
+
+def _print_line(source: str, text, level) -> None:
+    """One line in the narration look on `UI.console`: the printer's, and `UI.echo`'s."""
+    color = _NARRATION_COLORS.get(level, "white")
+    text = "" if text is None else str(text)
+    if len(text) > NARRATION_PRINT_CAP:
+        # Rich lays out one long word in quadratic time on the publishing thread (measured:
+        # 2.9 s at 20,000 characters, 286 s at 200,000); the web and the other listeners keep
+        # the whole line.
+        text = (f"{text[:NARRATION_PRINT_CAP]} "
+                f"({len(text) - NARRATION_PRINT_CAP} more characters)")
     # The message is text: a page title, a search answer or an exception body in it is shown as
     # written (VAF's own file link, whose label is the path it opens, stays a link).
-    message = escape_markup(entry.get("message"))
-    UI.console.print(f"[{color}]|[/{color}][dim] {source:<7}[/dim] [{color}]{message}[/{color}]")
+    message = escape_markup(text)
+    UI.console.print(f"[{color}]|[/{color}][dim] {source:<{NARRATION_SOURCE_WIDTH}}[/dim] "
+                     f"[{color}]{message}[/{color}]")
 
 
 # Once per process, at import: every VAF lane passes `vaf.main.main()`, which imports this

@@ -1919,7 +1919,7 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                                                            terminal_chat_id, tui)
                     current_session = terminal_session
                     if terminal_session is not None:
-                        tui.event("User (Voice)", captured, style="normal")
+                        UI.echo("User (Voice)", captured)
                         _process_agent_message(agent, captured, tui, current_session)
                 
                 # Loop back immediately to skip normal input prompt logic
@@ -2962,7 +2962,7 @@ def _run_classic(message: str, verbose: bool, session_id: str = None):
     
     # Check for direct message argument
     if message:
-        UI.event("User", message, style="normal")
+        UI.echo("User", message)
         agent.chat_step(message, stream_callback=lambda x: output_stream(x))
         
     # Interactive Loop
@@ -3070,7 +3070,7 @@ def _run_classic(message: str, verbose: bool, session_id: str = None):
                 from vaf.cli.tui import get_tui
                 captured = get_tui().listen_overlay()
                 if captured:
-                    UI.event("User (Voice)", captured, style="normal")
+                    UI.echo("User (Voice)", captured)
                     agent.chat_step(captured, stream_callback=lambda x: output_stream(x))
                     # Show Usage Bar (or message count for API)
                     used, total = agent.get_token_usage()

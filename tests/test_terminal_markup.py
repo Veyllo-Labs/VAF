@@ -678,15 +678,17 @@ def test_the_funnel_sinks_still_get_the_raw_message(ui_console, monkeypatch):
 
 
 def test_a_message_without_brackets_prints_as_before(ui_console):
-    """The escape changes nothing but brackets: the line is byte for byte what the old
-    format string printed (emoji codes, highlighting and width included). MUTATION: escape
-    with a function that also changes `:`-codes or wraps - red."""
-    from vaf.cli.tui import UI
+    """The escape changes nothing but brackets: the line is byte for byte what the plain
+    format string prints (emoji codes, highlighting and width included; the source column is
+    `NARRATION_SOURCE_WIDTH` wide). MUTATION: escape with a function that also changes
+    `:`-codes or wraps - red."""
+    from vaf.cli.tui import NARRATION_SOURCE_WIDTH, UI
 
     message = "3 tools selected :CD: https://example.org/a_b 42.5s C:/path ok"
     UI.event("Router", message, style="info")
     reference = _console()
-    reference.print(f"[cyan]|[/cyan][dim] {'Router':<7}[/dim] [cyan]{message}[/cyan]")
+    reference.print(f"[cyan]|[/cyan][dim] {'Router':<{NARRATION_SOURCE_WIDTH}}[/dim] "
+                    f"[cyan]{message}[/cyan]")
     assert _out(ui_console) == _out(reference)
 
 

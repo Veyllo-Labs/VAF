@@ -7974,9 +7974,8 @@ class Agent:
         # 1. EMERGENCY PURGE (Hard Reset if > 100%)
         # If we are already over the hard limit, standard compression might be too slow or fail.
         if window_percent >= 1.0 and len(self.history) > 1:
-            msg = f"CRITICAL OVERFLOW ({current_tokens_calc}/{max_tokens}). Emergency purge active!"
-            UI.event("Context", msg, style="bold red")
-            narrate("System", "Context limit reached! Performing emergency cleanup...", "warning",
+            narrate("Context", f"Context limit reached ({current_tokens_calc}/{max_tokens} tokens). "
+                               "Performing emergency cleanup...", "warning",
                     session_id=getattr(self, "current_session_id", None))
 
             # Absolute Minimum: System Prompt + the turn's request + LAST 6 messages (or as many
@@ -11518,8 +11517,6 @@ class Agent:
             _event = ("Model health: no tool ran although the request needs one - "
                       "re-running the turn once with a tool call...")
             UI.event("System", _event, style="warning")
-            if _emit_to_web_ui():
-                narrate("System", _event, "warning")
             kept_turn_answers.append(self._clean_reasoning(reply))
             _last_kept_is_final = False   # flagged: the re-run follows
             self.history.append({"role": "assistant", "content": reply})
@@ -12013,8 +12010,6 @@ class Agent:
                         _event = (f"The provider refused the request ({_REFLEX_LABELS[_reflex_cls]}); "
                                   f"asking the model once more...")
                         UI.event("System", _event, style="warning")
-                        if _emit_to_web_ui():
-                            narrate("System", _event, "warning")
                         continue
                     if _round_failure:
                         if stream_callback and _round_failure not in full_response:
@@ -12774,11 +12769,6 @@ class Agent:
                             # appended below it. Live incident: a correct German draft was erased
                             # twice by this guard and the user ended up reading the model's own
                             # English reasoning about the correction.
-                            if _emit_to_web_ui():
-                                narrate("System",
-                                        f"Ungrounded tool-result claim detected (attempt "
-                                        f"{self._result_grounding_retries}) - keeping the reply, "
-                                        "correction follows...", "warning")
                             # Validated as shown: a later round's buffer clear keeps it, so
                             # the answer the user read cannot vanish from the stored reply.
                             kept_turn_answers.append(self._clean_reasoning(full_content))
@@ -12817,11 +12807,9 @@ class Agent:
                         # its own event. So: keep the reply, log the situation, and append a
                         # history note so the NEXT turn does not build on a false "done".
                         _ta_list = ", ".join(_await_labels)
-                        UI.event("System", f"Note: sub-agent still running ({_ta_list}) — reply kept, completion pending.", style="warning")
-                        if _emit_to_web_ui():
-                            narrate("System", f"Note: sub-agent still running ({_ta_list}) - the "
-                                              "delegated work is NOT finished yet; its result "
-                                              "arrives automatically.")
+                        UI.event("System", f"Note: sub-agent still running ({_ta_list}) - the "
+                                           "delegated work is NOT finished yet; its result "
+                                           "arrives automatically.", style="warning")
                         # Note precedes the reply the normal flow appends right after — it
                         # exists for the NEXT request: no overall-completion claims until the
                         # sub-agent result actually arrived.
@@ -13399,7 +13387,7 @@ class Agent:
                                 if is_followup:
                                     from vaf.core.narration import Narration as UI
                                     # Show full message without truncation
-                                    UI.event("( OO) Agent Chat", f"( OO) Main Agent → (OO ) Coding Agent: {tool_args_str}", style="green")
+                                    UI.event("Agent Chat", f"( OO) Main Agent → (OO ) Coding Agent: {tool_args_str}", style="green")
                             # No spinner, just run. The tool will print its own updates.
                             _outcome, _spawned = self._execute_tool_and_spawns(
                                 function_name, arguments, tool_call_id=tc.get('id'))
@@ -14001,12 +13989,9 @@ class Agent:
                     append_domain_log("backend", f"empty_response_retry full_content_preview={full_content[:100] if full_content else 'NONE'}")
                 except Exception:
                     pass
-                # Ensure Web UI shows retry message and remove the faulty assistant bubble.
+                # Remove the faulty assistant bubble (the line above told the chat why).
                 # Unconditional here, and that is the one place it is right: this branch only runs
                 # when nothing answer-shaped was produced, so there is no answer to lose.
-                if _emit_to_web_ui():
-                    narrate("System", "Empty response detected. Applying snapshot and retry...",
-                            "warning")
                 self._retract_streamed_reply(stream_callback, kept_turn_answers)
 
                 # First empty only: keep the turn, add the empty round (with its thinking) and a
@@ -14103,11 +14088,9 @@ class Agent:
                 if self.api_backend and empty_retry_count >= 3:
                     if api_empty_delay_retries < API_EMPTY_DELAY_RETRIES_MAX:
                         api_empty_delay_retries += 1
-                        UI.event("System", f"API returned empty repeatedly. Retrying in 3s ({api_empty_delay_retries}/{API_EMPTY_DELAY_RETRIES_MAX})...", style="warning")
-                        if _emit_to_web_ui():
-                            narrate("System", f"API returned empty repeatedly. Retrying in 3s "
-                                              f"(attempt {api_empty_delay_retries}/"
-                                              f"{API_EMPTY_DELAY_RETRIES_MAX})...", "warning")
+                        UI.event("System", f"API returned empty repeatedly. Retrying in 3s "
+                                           f"(attempt {api_empty_delay_retries}/"
+                                           f"{API_EMPTY_DELAY_RETRIES_MAX})...", style="warning")
                         time.sleep(3)
                         empty_retry_count = 0
                         continue
@@ -15148,12 +15131,9 @@ class Agent:
             # does. Measured: the first live test sent because of an exception here, and the
             # only trace was in a log file the switch had turned off.
             from vaf.core.narration import Narration as _UI
-            _UI.event("System", f"Outward hold skipped ({_hold_exc}); the message was sent as before.",
-                      style="warning")
+            _UI.event("System", f"The send guard could not park this message ({_hold_exc}); "
+                                "it was sent as before.", style="warning")
             append_domain_log("backend", f"[OUTBOUND_HOLD] skipped: {_hold_exc}")
-            if _emit_to_web_ui():
-                narrate("System", f"The send guard could not park this message ({_hold_exc}); "
-                                  "it was sent as before.", "warning")
         return None
 
     def _note_decided_drafts(self) -> None:

@@ -1108,3 +1108,13 @@ def test_a_line_follows_its_own_chat_not_the_registered_agents_room(web):
     assert out["a"] == [], "the line followed the registered agent's room to Alice"
     assert len(out["b"]) == 1 and len(out["a2"]) == 1
     assert "roomId" not in json.loads(out["b"][0])
+
+
+@pytest.mark.parametrize("level", ["normal", "highlight", "dim", "info"])
+def test_every_narration_level_reaches_the_chat(monkeypatch, level):
+    """The listener checks the entry, not its level: a line of any of the seven levels (a style
+    such as "bold red" arrives as "normal") is sent. MUTATION: send only info, warning and
+    error - red."""
+    calls = _recorder(monkeypatch)
+    web_interface._deliver_agent_event(_line(entry=dict(_ENTRY, level=level)))
+    assert [(c[0], c[2]["entry"]["level"]) for c in calls] == [("_push_session_update", level)]

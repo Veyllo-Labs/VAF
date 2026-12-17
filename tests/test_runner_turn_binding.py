@@ -1276,7 +1276,9 @@ def test_a_command_writes_no_chat_and_owns_none(world, monkeypatch, command, exi
 def test_a_failed_turn_narrates_its_failure_for_its_own_chat(world, monkeypatch):
     """The runner's lines are narration (`new_log` on the event port), each for the task's
     chat: the start of the turn, the memory hits and, when `chat_step` raises, the failure.
-    MUTATION: delete the runner's "Chat_step failed" line, or address it to no chat - red."""
+    The stack trace is not a line: it is printed once to the service log. MUTATION: delete
+    the runner's "Chat_step failed" line, or address it to no chat - red; narrate the
+    traceback too - red."""
     from vaf.core import agent_events
     agent = world.make()
     heard = []
@@ -1293,3 +1295,4 @@ def test_a_failed_turn_narrates_its_failure_for_its_own_chat(world, monkeypatch)
             f"Chat_step failed for session {BOB_SESSION}: BOB7QBOOM provider down") in lines
     assert (BOB_SESSION, "System", "info",
             f"Starting chat_step for session {BOB_SESSION}...") in lines
+    assert not [m for *_, m in lines if "Traceback" in m], "a stack trace became a status line"

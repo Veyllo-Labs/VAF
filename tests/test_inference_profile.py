@@ -340,11 +340,11 @@ def test_speaking_through_piper_downloads_nothing_under_the_api_profile(config, 
     manager._ensure_voice_model = lambda lang: pytest.fail("a voice download reached")
 
     class _Now:
-        def __init__(self, target=None, daemon=None, **kw):
-            self.target = target
+        def __init__(self, target=None, args=(), daemon=None, **kw):
+            self.target, self.args = target, args
 
         def start(self):
-            self.target()
+            self.target(*self.args)
 
     monkeypatch.setattr(speech.threading, "Thread", _Now)
     monkeypatch.setattr(speech.platform, "system", lambda: "Linux")

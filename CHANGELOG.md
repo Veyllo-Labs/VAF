@@ -70,9 +70,17 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 ### Changed
 
 - The terminal and the service log now also show the status lines the web chat shows.
-  Applications built on VAF hear VAF's status lines (the router, the context, the runner's
-  steps) as `new_log` events on `vaf.add_event_listener`; VAF's terminal, its terminal app
-  and its web interface are listeners of the same event.
+- The classic terminal's status lines have one look: `| Source  message` in fixed colours,
+  with the source in a column of its own, and without the theme bar and the symbols before
+  Success, Error, Warning and Info. The line "Response" before a streamed answer now ends
+  its own line.
+- A status line that belongs to no chat or account (for example "Headless agent
+  initialized") no longer appears in whichever web chat happens to be open; it shows in the
+  terminal and the service log only.
+- The debug file `stream_debug_*.txt` is no longer written.
+- Library: applications built on VAF hear VAF's status lines (the router, the context, the
+  runner's steps) as `new_log` events on `vaf.add_event_listener`; VAF's terminal, its
+  terminal app and its web interface are listeners of the same event.
 - Library: a chat saved without an owner belongs to the machine owner. With a `user_scope`
   other than the machine owner's, `Agent(session=...)` now refuses such a chat instead of
   resuming it and taking it over on the next save; VAF's web interface already refused that
@@ -217,14 +225,12 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `vaf.VoiceTurnEngine`) were shown as unknown.
 - The busy label of an open chat shows its real status, and the terminal spinner no
   longer resets a running chat to idle.
-- A newly opened web connection no longer receives the recent status lines of every
-  account; the server keeps none of them for new connections.
 
 ### Security
 
 - Status lines in the web chat (router, context, the runner's steps) now reach only the
-  chat and account they belong to. A newly opened connection no longer receives other
-  accounts' recent status lines, and a credential typed into a message is hidden in them.
+  chat and account they belong to. A newly opened connection receives no past status
+  lines, and a credential typed into a message is hidden in them.
 
 ## [0.1.0a38] - 2026-12-03
 

@@ -115,17 +115,18 @@ def _add_earlier_turn(agent, n, user, tools, answer):
 
 
 def run(label: str, only: str) -> dict:
-    from vaf.cli.tui import UI
+    import vaf
     from vaf.core.agent import Agent
 
     agent = Agent(register_signals=False, run_kind="chat")
     events: list = []
-    real_event = UI.event
 
-    def capture(type_name, title, style="info", end="\n"):
-        if type_name == "Router":
-            events.append(str(title))
-    UI.event = staticmethod(capture)
+    def capture(event):
+        # The router's lines are narration: `new_log` events of the port, source "Router".
+        entry = event.data.get("entry") if event.type == "new_log" else None
+        if isinstance(entry, dict) and entry.get("source") == "Router":
+            events.append(str(entry.get("message", "")))
+    vaf.add_event_listener(capture)
 
     results = []
     try:
@@ -152,7 +153,7 @@ def run(label: str, only: str) -> dict:
                 "router_events": list(events), "seconds": round(secs, 1),
             })
     finally:
-        UI.event = real_event
+        vaf.remove_event_listener(capture)
 
     return {"label": label, "provider": getattr(agent.api_backend, "provider_name", None),
             "results": results}

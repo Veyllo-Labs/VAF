@@ -839,8 +839,6 @@ _THREAD_START_ALLOWLIST = {
         (1, "reads or writes a local MCP server's pipe; no model call"),
     ("vaf/tools/research_agent.py", "ResearchAgentTool.run._run_research_loop", "Thread"):
         (1, "opens the finished report in a browser; no model call"),
-    ("vaf/tools/research_agent.py", "ResearchAgentTool.run", "Thread"):
-        (1, "TUI refresher; no model call"),
     ("vaf/tools/research_agent.py", "ResearchAgentTool._search_parallel", "ThreadPoolExecutor"):
         (1, "each query is submitted through contextvars.copy_context().run"),
     ("vaf/tools/workflow_executor.py", "ExecuteWorkflowTool.run", "Thread"):

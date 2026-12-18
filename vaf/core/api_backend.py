@@ -1345,6 +1345,19 @@ class APIBackendManager:
         # themselves, so an embedder's chain could never find a key. Passing the dict is
         # what makes those work; with both None (product mode) nothing changes.
         from vaf.core.api_keys import resolve_api_key
+        self._init_state(provider, config=config, caller_config=caller_config)
+        self.api_key = resolve_api_key(provider, caller_config)
+        self.provider = self._create_provider()
+
+    def _init_state(self, provider: str, *, config: Optional[dict],
+                    caller_config: Optional[dict]) -> None:
+        """The manager's own state, apart from the key and the provider client.
+
+        One place for it because two constructors need it: this class's, which then
+        resolves the key and builds the provider, and `vaf.ScriptedBackend`'s, which has
+        neither. An attribute added here reaches both, so the scripted backend cannot lack
+        one the shared methods read.
+        """
         self.provider_name = provider
         self.caller_config = caller_config
         # Still needed, and NOT about the key: `_embedded` decides whether `api_model_*` is
@@ -1352,8 +1365,6 @@ class APIBackendManager:
         # reworking the key path would have quietly taken an embedder's model choice away.
         self._embedded = config is not None
         self.config = config if config is not None else Config.load()
-        self.api_key = resolve_api_key(provider, caller_config)
-        self.provider = self._create_provider()
         self.session_usage = {"input_tokens": 0, "output_tokens": 0}
         self.last_request_usage = blank_request_usage()
         self._failover_pinned_idx = 0  # sticky link when failover_return_to_primary is off

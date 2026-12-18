@@ -157,16 +157,15 @@ def test_a_removed_listener_hears_nothing_more(agent):
     assert heard == ["tool_start", "tool_end"]
 
 
-def test_a_typed_credential_never_reaches_a_listener(agent):
+def test_a_typed_credential_never_reaches_a_listener(tmp_path, monkeypatch):
     """An application's agent serves no session: what the person typed in a credential phrase
     is hidden from the `on_event` callback and every listener all the same, from the turn's
     first event, while the answer and the conversation keep it (docs/EMBEDDING.md, "Route by
     the stamp")."""
+    monkeypatch.chdir(tmp_path)
     value = "Tr0ub4dor&3x"
     heard = []
-
-    def model(messages=None, **kw):
-        yield "Noted."
+    agent = vaf.Agent(backend=vaf.ScriptedBackend(lambda request: "Noted."))
 
     agent.on_event(lambda evt: heard.append(("sink", evt.get("type"), repr(evt))))
     agent.add_event_listener(lambda e: heard.append(("agent", e.type, repr(e.data))))
@@ -176,7 +175,6 @@ def test_a_typed_credential_never_reaches_a_listener(agent):
 
     vaf.add_event_listener(process)
     try:
-        agent.core.api_backend.chat_completion = model
         assert getattr(agent.core, "current_session_id", None) is None
         agent.run(f"my password is {value}, keep it")
     finally:
@@ -298,26 +296,17 @@ def test_a_live_view_reaches_the_listener(heard):
 
 def _retrying_model():
     """A model whose first turn generation produces nothing but reasoning, which the agent
-    retries; the retry answers. Calls outside the turn's stream (the intent) get a word."""
-    def model(messages=None, **kw):
-        if not kw.get("stream"):
-            yield "ok"
-            return
-        model.turns = getattr(model, "turns", 0) + 1
-        if model.turns == 1:
-            yield "<think>I wonder what to say here.</think>"
-            return
-        yield "Here is the answer you asked for."
-    return model
+    retries; the retry answers. Requests outside the turn's rounds (the intent) get a word."""
+    return vaf.ScriptedBackend(["<think>I wonder what to say here.</think>",
+                                "Here is the answer you asked for."], aside="ok")
 
 
 def _retraction_run(tmp_path, monkeypatch, run=None):
     monkeypatch.chdir(tmp_path)
-    agent = vaf.Agent(config={"provider": "openai", "api_key_openai": "sk-test"})
+    agent = vaf.Agent(backend=_retrying_model())
     heard = []
     agent.add_event_listener(lambda e: heard.append(e)
                              if e.type in ("round_start", "clear_last_assistant") else None)
-    agent.core.api_backend.chat_completion = _retrying_model()
     answer = (run or (lambda fn: fn()))(lambda: agent.run("Say something."))
     return answer, heard
 

@@ -40,6 +40,7 @@ EXPORTED = [
     "RoomError",
     "RoomTriggerWatch",
     "SOUL_CONTINUITY_ADDENDUM",
+    "ScriptedBackend",
     "StoreError",
     "ToolCallHooks",
     "ToolCallOutcome",

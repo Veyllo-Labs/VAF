@@ -302,18 +302,18 @@ def test_the_facade_recipe_does_not_answer_the_owners_question(monkeypatch, tmp_
     monkeypatch.delenv("VAF_NONINTERACTIVE", raising=False)
     monkeypatch.setattr(tm, "_latest_web_session_id", lambda scope: None)
     monkeypatch.setattr(tm, "_main_agent_busy", lambda scope: True)
-    facade = vaf.Agent(config={"provider": "deepseek", "api_key_deepseek": "sk-test"})
+    backend = vaf.ScriptedBackend(lambda request: _Provider().answer, aside="no")
+    facade = vaf.Agent(backend=backend)
     facade.set_allowed_tools({"web_search"})
     core = facade.core
     scope = getattr(core, "_current_user_scope_id", None)
     hb.deliver_handoff(scope, message=QUESTION, proposed_action=PROPOSAL, details=DETAILS)
     before = dict(tm.get_waiting_for_reply(scope))
-    provider = _Provider()
-    core.api_backend.chat_completion = provider
 
     facade.run("ja")
 
-    assert provider.main, "the turn never reached the model"
+    assert any(r.streamed for r in backend.requests), "the turn never reached the model"
     assert tm.get_waiting_for_reply(scope) == before
-    for text in provider.texts:
+    for request in backend.requests:
+        text = json.dumps(request.messages, ensure_ascii=False, default=str)
         assert QUESTION not in text and PROPOSAL not in text and DETAILS not in text

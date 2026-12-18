@@ -337,13 +337,12 @@ def _facade_turn(monkeypatch, tmp_path, allowed):
     monkeypatch.setattr(bg, "spawn_saved", lambda *a, **kw: spawned.append(a))
     monkeypatch.setattr(td, "run_tool_bounded",
                         lambda tool, args, tool_name=None, **kw: ran.append(tool_name) or f"ran {tool_name}")
-    facade = vaf.Agent(config={"provider": "deepseek", "api_key_deepseek": "sk-test"})
+    facade = vaf.Agent(backend=vaf.ScriptedBackend(lambda request: "Gern.", aside="Gern."))
     if allowed is not None:
         facade.set_allowed_tools(allowed)
     core = facade.core
     real = core._try_workflow
     monkeypatch.setattr(core, "_try_workflow", lambda *a, **kw: tried.append(a) or real(*a, **kw))
-    core.api_backend.chat_completion = lambda messages=None, **kw: iter(["Gern."])
     facade.run("@youtube_summary https://www.youtube.com/watch?v=abc123")
     return ran, spawned, tried
 

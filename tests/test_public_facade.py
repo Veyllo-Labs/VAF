@@ -54,7 +54,8 @@ def test_facade_exports_exactly_the_documented_surface():
         "EgressRefused", "EnvironmentManager", "NON_CONVERSATION_KINDS",
         "OfficeFileUnreadable", "PathEscape", "QueueBusy", "RECALC_REASON_CODES", "RateWindow", "ReaderUnavailable", "RemoteRefused", "RemoteRoom",
         "ResourceQueue",
-        "Room", "RoomError", "RoomTriggerWatch", "SOUL_CONTINUITY_ADDENDUM", "StoreError",
+        "Room", "RoomError", "RoomTriggerWatch", "SOUL_CONTINUITY_ADDENDUM", "ScriptedBackend",
+        "StoreError",
         "ToolCallHooks", "ToolCallOutcome", "ToolCaller", "ToolRequest", "TurnOutcome",
         "TurnRound", "TurnStatus",
         "UnsafeName", "UploadVerdict",
@@ -428,8 +429,9 @@ def test_a_documented_tool_caller_run_needs_nothing_but_a_registry():
 
 def test_agent_constructor_signature_is_stable():
     params = list(inspect.signature(Agent.__init__).parameters.values())[1:]
-    assert [p.name for p in params] == ["config", "system_prompt", "verbose", "user_scope", "session"]
-    config, system_prompt, verbose, user_scope, session = params
+    assert [p.name for p in params] == ["config", "system_prompt", "verbose", "user_scope", "session",
+                                        "backend"]
+    config, system_prompt, verbose, user_scope, session, backend = params
     assert config.default is None
     assert system_prompt.kind is inspect.Parameter.KEYWORD_ONLY
     assert system_prompt.default is None
@@ -439,6 +441,8 @@ def test_agent_constructor_signature_is_stable():
     assert user_scope.default is None
     assert session.kind is inspect.Parameter.KEYWORD_ONLY
     assert session.default is None
+    assert backend.kind is inspect.Parameter.KEYWORD_ONLY
+    assert backend.default is None
 
 
 def test_agent_run_signature_is_stable():

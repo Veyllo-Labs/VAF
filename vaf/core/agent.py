@@ -1873,6 +1873,13 @@ class Agent:
         instead of one value, and every consumer inside the backend resolves from it.
         """
         from vaf.core.api_backend import APIBackendManager
+        scripted = getattr(self, "_scripted_backend", None)
+        if scripted is not None:
+            # An injected vaf.ScriptedBackend is THE backend of this agent, whatever the
+            # provider name says: never a real manager in its place (money), never none.
+            # This is the one choke point for __init__, load_model and reload_api_backend.
+            scripted.event_sink = agent_events.backend_emitter(self)
+            return scripted
         ov = getattr(self, "_config_overrides", None) or {}
         cfg = self.config if ov else None                        # merged cfg only in embed mode
         backend = APIBackendManager(provider, config=cfg, caller_config=ov or None)
@@ -1890,6 +1897,10 @@ class Agent:
         cloud provider. Returns True when the active backend actually changed.
         Handles local->cloud, cloud->cloud (key/provider swap) and cloud->local.
         """
+        # An injected scripted backend stays: a provider change on disk would otherwise
+        # replace it with a real backend (money) or, for a change to local, load a GGUF.
+        if getattr(self, "_scripted_backend", None) is not None:
+            return False
         # A sub-agent process is pinned to a provider via VAF_PROVIDER; never override it.
         if os.environ.get("VAF_PROVIDER", "").strip():
             return False
@@ -2063,7 +2074,19 @@ class Agent:
             return True
 
     def __init__(self, verbose=False, register_signals=True, config_overrides=None, run_kind=None,
-                 host_audio=False, system_prompt=None):
+                 host_audio=False, system_prompt=None, *, backend=None):
+        # An injected model backend (docs/EMBEDDING.md, "Running without a model"): only a
+        # vaf.ScriptedBackend, checked and bound before anything else is built, so a wrong
+        # value fails here and a backend another agent owns is refused before this one
+        # exists. None keeps the configured provider, byte-identical to before.
+        self._scripted_backend = None
+        if backend is not None:
+            from vaf.core.scripted_backend import ScriptedBackend
+            if not isinstance(backend, ScriptedBackend):
+                raise TypeError("backend= takes a vaf.ScriptedBackend (or None for the "
+                                f"configured provider), not {type(backend).__name__}")
+            backend._bind(self)
+            self._scripted_backend = backend
         self.verbose = verbose
         # Embedder persona override (docs/EMBEDDING.md): when set (via the
         # library facade Agent(system_prompt=...)), it REPLACES the on-disk
@@ -2130,7 +2153,13 @@ class Agent:
         # Backend initialization (Local or API)
         # Check for provider override from environment (for sub-agents)
         env_provider = os.environ.get("VAF_PROVIDER", "").strip()
-        if env_provider:
+        if self._scripted_backend is not None:
+            # Not a provider: the name only keeps the agent's own reads in agreement (the API
+            # lane runs, the display name falls back to it). In memory only; the on-disk
+            # config is never written, and no config value or variable selects this lane.
+            self.provider = "scripted"
+            self.config = {**self.config, "provider": "scripted"}
+        elif env_provider:
             self.provider = env_provider
         else:
             self.provider = self.config.get("provider", "local")
@@ -7621,10 +7650,18 @@ class Agent:
             messages = prompt
 
         if self.provider != "local" and self.api_backend is not None:
-            return _complete(messages, provider=self.provider, backend=self.api_backend,
-                             max_tokens=max_tokens, temperature=temperature,
-                             timeout=timeout, strip_think=strip_think,
-                             caller="agent.complete")
+            import contextlib
+            aside = contextlib.nullcontext()
+            if getattr(self, "_scripted_backend", None) is not None:
+                # The one-shot primitive streams; a scripted backend takes a step of its
+                # script for every streamed request unless the request is marked an aside.
+                from vaf.core.scripted_backend import as_aside
+                aside = as_aside()
+            with aside:
+                return _complete(messages, provider=self.provider, backend=self.api_backend,
+                                 max_tokens=max_tokens, temperature=temperature,
+                                 timeout=timeout, strip_think=strip_think,
+                                 caller="agent.complete")
         # The local lanes below, as chat_step's own gate: a model loaded before a switch to
         # the api profile does not answer (vaf/core/inference_profile.py).
         from vaf.core import inference_profile

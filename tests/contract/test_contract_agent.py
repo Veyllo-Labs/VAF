@@ -107,17 +107,17 @@ def tmp_home(tmp_path, monkeypatch):
 
 def test_the_constructor_takes_config_positionally_and_the_rest_keyword_only():
     """Documented call shape: Agent(config, *, system_prompt=, verbose=,
-    user_scope=, session=). Reordering or re-kinding a parameter breaks
+    user_scope=, session=, backend=). Reordering or re-kinding a parameter breaks
     embedders' keyword calls."""
     params = inspect.signature(vaf.Agent.__init__).parameters
     assert list(params) == [
-        "self", "config", "system_prompt", "verbose", "user_scope", "session",
+        "self", "config", "system_prompt", "verbose", "user_scope", "session", "backend",
     ]
     assert params["config"].kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
     assert params["config"].default is None
     for name, default in (
         ("system_prompt", None), ("verbose", False),
-        ("user_scope", None), ("session", None),
+        ("user_scope", None), ("session", None), ("backend", None),
     ):
         assert params[name].kind is inspect.Parameter.KEYWORD_ONLY, name
         assert params[name].default is default, name

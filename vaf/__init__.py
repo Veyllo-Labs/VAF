@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from .core.fair_queue import QueueBusy, ResourceQueue, WaitInfo, queue_metrics, resource_queue
     from .core.git_runner import run_project_git
     from .core.rate_window import RateWindow
+    from .core.scripted_backend import ScriptedBackend
     from .core.office_package import OfficeFileUnreadable, open_workbook
     from .core.pdf_extract import extract_pdf_markdown
     from .core.session import (TurnRound, TurnStatus, list_sessions, model_text,
@@ -73,7 +74,7 @@ __all__ = ["__version__", "Agent", "AgentEvent", "AuditFinding", "AuditReport", 
            "NON_CONVERSATION_KINDS", "OfficeFileUnreadable",
            "PathEscape", "QueueBusy", "RateWindow", "ReaderUnavailable", "RemoteRefused",
            "RemoteRoom", "ResourceQueue", "Room", "RoomError", "RoomTriggerWatch",
-           "SOUL_CONTINUITY_ADDENDUM",
+           "SOUL_CONTINUITY_ADDENDUM", "ScriptedBackend",
            "StoreError", "ToolCallHooks", "ToolCallOutcome", "ToolCaller", "ToolRequest",
            "TurnOutcome",
            "TurnRound",
@@ -240,6 +241,16 @@ def __getattr__(name):
         # "Bounding what one person may send".
         from .core.rate_window import RateWindow
         return RateWindow
+    if name == "ScriptedBackend":
+        # A model you can run without a model: Agent(backend=ScriptedBackend([...])) answers
+        # a turn from a script (text, tool calls the engine really runs, failures) with no
+        # key and no network. Exported because VAF's own suite hand-wrote the same fake
+        # seventy times by replacing a private attribute, its vendorable contract suite and
+        # its examples among them, and an application had no way at all to test its
+        # integration offline. Loads the backend manager, no provider SDK. See
+        # docs/EMBEDDING.md, "Running without a model".
+        from .core.scripted_backend import ScriptedBackend
+        return ScriptedBackend
     if name == "is_error_reply":
         # Tell a turn that failed from a turn that answered. run() and chat_step do not
         # raise for a failing provider: the failure comes back as the turn's text, with

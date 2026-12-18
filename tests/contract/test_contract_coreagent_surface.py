@@ -46,16 +46,17 @@ def assert_params(fn, expected):
         )
 
 
-def test_the_constructor_keeps_the_five_documented_kwargs_and_their_defaults():
+def test_the_constructor_keeps_the_six_documented_kwargs_and_their_defaults():
     """CORE_AGENT.md documents exactly these constructor parameters; an
     embedder's CoreAgent(...) call spells them by keyword. Extras beyond the
-    documented five (e.g. the facade's persona seam) are permitted."""
+    documented six (e.g. the facade's persona seam) are permitted."""
     assert_params(vaf.CoreAgent.__init__, {
         "verbose": (POK, False),
         "register_signals": (POK, True),
         "config_overrides": (POK, None),
         "run_kind": (POK, None),
         "host_audio": (POK, False),
+        "backend": (KW_ONLY, None),
     })
 
 

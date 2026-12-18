@@ -37,6 +37,9 @@ Design notes
   `new_session()` starts another stored conversation, `load_session_context(id)`
   switches to one of the account's (`vaf.list_sessions` lists them), and
   `session_id` names the current one.
+- Offline by injection, never by name: `Agent(backend=vaf.ScriptedBackend([...]))` answers
+  from a script, through the same engine and the same events. No config value or variable
+  selects it, and "scripted" is not a provider.
 """
 
 from __future__ import annotations
@@ -77,6 +80,11 @@ class Agent:
         See docs/EMBEDDING.md "Setting the persona".
     verbose:
         Forwarded to the core agent (extra diagnostic output).
+    backend:
+        Optional ``vaf.ScriptedBackend``: the agent answers from your script instead of a
+        provider, with no key and no network (tests, demos, CI). Anything else raises
+        TypeError here. None (the default) uses the configured provider. One backend serves
+        one agent. See docs/EMBEDDING.md "Running without a model".
     """
 
     def __init__(
@@ -87,7 +95,16 @@ class Agent:
         verbose: bool = False,
         user_scope: Optional[str] = None,
         session: Optional[str] = None,
+        backend=None,
     ):
+        # Checked eagerly, before any engine exists: a wrong value fails at construction,
+        # where the other parameters fail too, and not at the first run().
+        if backend is not None:
+            from vaf.core.scripted_backend import ScriptedBackend
+            if not isinstance(backend, ScriptedBackend):
+                raise TypeError("backend= takes a vaf.ScriptedBackend (or None for the "
+                                f"configured provider), not {type(backend).__name__}")
+        self._backend = backend
         self._config = dict(config) if config else None
         # Persona for THIS agent: replaces the on-disk admin "Soul" in the
         # system prompt (the engine's technical instructions are kept). None
@@ -210,11 +227,15 @@ class Agent:
             # register_signals=False is mandatory when embedding: signal handlers
             # may only be installed on the main thread, so a host worker thread
             # would otherwise crash.
+            # backend= only when one was given: without it the engine is built exactly as
+            # before, by every caller that already builds one this way.
+            extra = {"backend": self._backend} if self._backend is not None else {}
             agent = CoreAgent(
                 verbose=self._verbose,
                 register_signals=False,
                 config_overrides=self._config,
                 system_prompt=self._system_prompt,
+                **extra,
             )
             # Per-instance tools go in BEFORE init_chat so the system prompt
             # and the tool schemas the model sees include them. Mirror the

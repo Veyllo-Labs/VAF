@@ -212,17 +212,17 @@ def test_a_bare_embedded_agent_answers_as_the_owner(stores, monkeypatch):
     # The facade setdefaults this; deleting it first makes monkeypatch restore the absence.
     monkeypatch.delenv("VAF_NONINTERACTIVE", raising=False)
     req = _seed_question()
-    facade = vaf.Agent(config={"provider": "deepseek", "api_key_deepseek": "sk-test"})
+    backend = vaf.ScriptedBackend(lambda request: _Provider().answer, aside="no")
+    facade = vaf.Agent(backend=backend)
     core = facade.core
     assert getattr(core, "_current_user_scope_id", None) is None
-    provider = _Provider()
-    core.api_backend.chat_completion = provider
 
     facade.run("ja")
 
     after = treq.get_request(OWNER, req["id"])
     assert after["status"] == "replied" and after["user_reply"] == "ja", after
-    assert PROPOSAL in json.dumps(provider.main[0], ensure_ascii=False)
+    main = [r.messages for r in backend.requests if r.streamed]
+    assert PROPOSAL in json.dumps(main[0], ensure_ascii=False)
 
 
 # ── AC 5-6: nobody else gains anything, the owner's own scope still works ────

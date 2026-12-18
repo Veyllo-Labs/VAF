@@ -39,7 +39,8 @@ TOOL_ROUND = TurnStatus(rounds=(TurnRound(1, ("call-1",), False),))
 NEXT = {"daily": "Die Automation läuft zum nächsten Termin wieder.",
         "once": "Diese einmalige Automation ist damit verbraucht. Lege sie bei Bedarf neu an.",
         "on_event": "Die Automation läuft beim nächsten passenden Ereignis wieder."}
-NO_ANSWER = "Das Modell hat keine Antwort geliefert. Prüfe das Modell und seine Verbindung."
+NO_ANSWER = ("Das Modell hat keine Antwort geliefert. Prüfe unter Einstellungen > KI & Modell, "
+             "ob ein Modell eingerichtet und erreichbar ist.")
 
 
 def _failed(reason, frequency="daily"):
@@ -284,6 +285,8 @@ API_ERROR = "[API Error from groq: 500]"
     pytest.param("[Error] backend down", [], _failed("[Error] backend down"), id="unstreamed"),
     pytest.param(API_ERROR, [API_ERROR], _failed(API_ERROR), id="streamed"),
     pytest.param("", [], _failed(""), id="empty"),
+    # No backend to run it on: `chat_step` returns None and marks the turn failed.
+    pytest.param(None, [], _failed(""), id="no-backend"),
 ])
 def test_failed_turn_is_failed(env, returns, chunks, shown):
     """MUTATION: drop the `returned_turn_copy` meta check, judging from the stream again."""

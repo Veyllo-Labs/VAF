@@ -189,9 +189,10 @@ the answer and returns it:
   shapes; ask it of the accumulated stream before the text goes to anybody who must
   not read internals (the raw answer can carry a masked key, a path, an id).
 - A turn that ends without the model's answer, a backend failure (either shape above,
-  the provider's sentinel arriving as its own chunk) or a loop-protection stop, commits
-  NOTHING to the history: `history[-1]` is then not an answer, the failure or stop text
-  is the return value only, and `last_turn.failed` is True. When the turn's newest kept
+  the provider's sentinel arriving as its own chunk), a loop-protection stop, or no
+  backend to run it on (`chat_step` returns None, the facade's `run()` an empty text),
+  commits NOTHING to the history: `history[-1]` is then not an answer, the failure or stop
+  text is the return value only, and `last_turn.failed` is True. When the turn's newest kept
   answer had passed the final-answer path (the pending-task auto-continue re-entered after
   it), it has answered: it returns its answers and `last_turn.failed` stays False. A turn
   whose newest kept reply was still under correction (a guard flagged it) fails.

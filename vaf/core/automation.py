@@ -772,7 +772,8 @@ _COMPLETED_STATUSES = frozenset({"ok", "paused"})
 # A failed run's own reason (a provider's failure, an exception) is raw text, so it gets a lead.
 FAILED_LEAD = "Der Lauf ist fehlgeschlagen: "
 # A failed turn that left no text of its own.
-NO_ANSWER_NOTE = "Das Modell hat keine Antwort geliefert. Prüfe das Modell und seine Verbindung."
+NO_ANSWER_NOTE = ("Das Modell hat keine Antwort geliefert. Prüfe unter Einstellungen > "
+                  "KI & Modell, ob ein Modell eingerichtet und erreichbar ist.")
 
 
 def _next_run_hint(frequency) -> str:
@@ -857,10 +858,11 @@ def _prompt_outcome(answer, turn, stream_text: Callable[[], str], *, timed_out: 
     `answer` is `chat_step`'s return value, `turn` the agent's `last_turn` read right after it
     (never needed for a timed-out run, whose worker was abandoned). The turn is judged the way
     every host judges one (`returned_turn_copy`): `turn.failed` (the backend failed, loop
-    protection stopped it) or a `[SYSTEM_LOG_ONLY]` head (the empty retries ran out) is
-    `failed`, with the turn's own text, or `NO_ANSWER_NOTE` when it has none. A turn whose
-    rounds answered, or that acknowledged a delegation (`[ASYNC_ACK]`), delivers its return
-    value: every answer of the turn, joined by the engine, without the control head.
+    protection stopped it, there was no backend to run it on) or a `[SYSTEM_LOG_ONLY]` head
+    (the empty retries ran out) is `failed`, with the turn's own text, or `NO_ANSWER_NOTE`
+    when it has none. A turn whose rounds answered, or that acknowledged a delegation
+    (`[ASYNC_ACK]`), delivers its return value: every answer of the turn, joined by the
+    engine, without the control head.
     `clean` is the agent's reasoning cleaner (`Agent._clean_reasoning`), applied to that copy:
     a delegation's acknowledgement can be a model's own translation, from a call that keeps
     its marked reasoning. A cleaner that raises leaves no text, never the uncleaned one. A

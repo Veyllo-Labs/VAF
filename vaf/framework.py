@@ -646,10 +646,11 @@ class Agent:
         ``failed`` is True when the turn produced no answer (a provider failed, there was no
         backend to run it on, or loop protection stopped it; a reply a guard had sent back for
         correction is no answer yet): ``run()`` then returned the engine's text, which is not
-        part of the conversation, or an empty text when there was no backend. ``failure`` is the failure text as ``on_token`` received it, also when
-        the turn had answered before a later round failed; ``run()`` returned the answer
-        then, and only the stream carries the failure. Read it after ``run()`` and before the
-        next one. A transcript of your own built from ``on_token`` stores
+        part of the conversation, or an empty text when there was no backend. ``failure`` is
+        the failure text as ``on_token`` received it, also when the turn had answered before
+        a later round failed; ``run()`` returned the answer then, and only the stream carries
+        the failure. Read it after ``run()`` and before the next one. A transcript of your
+        own built from ``on_token`` stores
         ``vaf.stored_turn_copy("".join(streamed), agent.last_turn)``, ``streamed`` being the
         chunks ``on_token`` received, and reads it back with ``vaf.model_text``. ``rounds``
         lists the turn's generations as ``vaf.TurnRound(round, tool_call_ids, answer)``, the

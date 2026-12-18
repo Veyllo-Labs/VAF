@@ -150,12 +150,12 @@ class TurnStatus:
     `failed`: the turn produced no answer. The backend failed (a provider's `[API Error from
     ...]`, the engine's `[Error] ...`), there was none to run it on (its text is then empty),
     or loop protection stopped it; the turn's text is the engine's, not the model's, and the
-    history does not hold it. `failure`: the failure text
-    as it was STREAMED, the tail of what the stream callback received. It is set for a failed
-    turn whose failure was streamed, and also for a turn that had answered before a later
-    round failed (the pending-task auto-continue): that turn is not failed, it returns its
-    answer, and only its stream carries the failure. A loop-protection note is never
-    streamed, so it leaves `failure` empty. Both empty: the turn answered and nothing failed.
+    history does not hold it. `failure`: the failure text as it was STREAMED, the tail of
+    what the stream callback received. It is set for a failed turn whose failure was
+    streamed, and also for a turn that had answered before a later round failed (the
+    pending-task auto-continue): that turn is not failed, it returns its answer, and only
+    its stream carries the failure. A loop-protection note is never streamed, so it leaves
+    `failure` empty. Both empty: the turn answered and nothing failed.
 
     Frozen, so a host reads the turn once, right after it, and keeps that reading while the
     same agent runs its next turn. Values are coerced here, at the boundary, because a host

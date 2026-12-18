@@ -27,6 +27,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fake_clock import only_on_thread
 from timing import wait_until
 
 import vaf.cli.tui as tui_mod
@@ -188,7 +189,9 @@ def test_one_panel_per_process_without_waiting(lives, monkeypatch):
     def _no_wait(*_a, **_k):
         raise AssertionError("time.sleep while switching panels")
 
-    monkeypatch.setattr(coder.time, "sleep", _no_wait)
+    # The switch runs on the caller's thread; only_on_thread keeps the raising fake off
+    # every other thread, since coder.time is the shared time module.
+    monkeypatch.setattr(coder.time, "sleep", only_on_thread(_no_wait))
     first, second = _panel(), _panel()
     first.open()
     second.open()

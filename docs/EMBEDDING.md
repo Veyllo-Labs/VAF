@@ -3655,7 +3655,11 @@ need only their bot token, from any process: `vaf.core.telegram_send.send_telegr
 through the Node process of the account, which only VAF's WhatsApp bridge runs, and that
 bridge is hosted by VAF's server. With the bridge running, the call works from the server's
 process and from any other process of the same OS user, through the file lane; without it,
-it answers that the bridge is not running. `vaf.core.channel_reply.reply_to_chat`, the
+it answers that the bridge is not running. A bridge of an older version, whose sender loop
+does not ask the reply rule for a request file, is never handed a send that relies on that
+rule (one without `allow_contact_send=True`): the file lane refuses it with
+`vaf.core.whatsapp_send.SERVER_WITHOUT_REPLY_RULE`, the request to restart VAF's server.
+`vaf.core.channel_reply.reply_to_chat`, the
 plain-text answer on a turn's own chat, sends through the reply callbacks the running bridges
 register, so it sends nothing in a process that runs no bridge.
 

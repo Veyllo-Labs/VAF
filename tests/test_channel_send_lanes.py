@@ -15,6 +15,8 @@ These tests pin the lanes a send takes:
   a send stays in the process, without one it becomes a request file;
 - a request file is checked against the reply rule by the bridge's sender loop unless it
   carries `allow_contact_send: true` or no key at all (a file from an older producer);
+- a bridge of an older version, whose state lacks `reply_rule`, is never handed a request
+  that relies on the rule: the file lane refuses it with the restart sentence;
 - the send tools and the main-messenger delivery work in a process that cannot import
   `vaf.api` at all;
 - the WhatsApp ingress hands the runner the chat's store key.
@@ -355,8 +357,8 @@ def admin_node(monkeypatch, tmp_path):
 
     rule = {"allowed": True}
     monkeypatch.setattr(wa, "_is_reply_allowed", reply_rule)
-    whatsapp_send.write_json_atomic(whatsapp_send.ipc_state_path(),
-                                    {"running": True, "usernames": ["admin"], "updated_at": time.time()})
+    # The bridge's own writer, so the file lane reads what a current bridge writes.
+    wa._write_bridge_state(True)
     return SimpleNamespace(written=written, asked=asked, rule=rule)
 
 
@@ -542,6 +544,176 @@ def test_the_reply_gate_fuzzed(admin_node):
     assert mismatches == []
 
 
+# -- a bridge of an older version -----------------------------------------------------------
+
+# What every released bridge up to the marker wrote: no `reply_rule`, and a sender loop that
+# sends a request file without asking the rule.
+def _older_bridge_state(running=True):
+    whatsapp_send.write_json_atomic(whatsapp_send.ipc_state_path(),
+                                    {"running": running, "usernames": ["admin"] if running else [],
+                                     "updated_at": time.time()})
+
+
+def test_the_bridge_state_says_its_sender_loop_asks_the_reply_rule(admin_node):
+    """The bridge writes the marker with every state, a stopped run included: it is a property
+    of the writer's version. MUTATION: drop the key from `_write_bridge_state` - red."""
+    for running in (True, False):
+        wa._write_bridge_state(running)
+        raw = json.loads(whatsapp_send.ipc_state_path().read_bytes())
+        assert raw["running"] is running
+        assert raw[whatsapp_send.STATE_REPLY_RULE] is True
+        assert whatsapp_send.read_bridge_state()["reply_rule"] is True
+
+
+@pytest.mark.parametrize("value", [_ABSENT, True, False, "true", 1, None, {}],
+                         ids=["absent", "true", "false", "string-true", "one", "null", "dict"])
+def test_only_json_true_marks_a_bridge_that_asks_the_rule(admin_node, value):
+    """MUTATION: `bool(data.get(...))` ("true" and 1 pass); `data.get(...) is not False` (a
+    missing key passes) - red."""
+    state = {"running": True, "usernames": ["admin"], "updated_at": time.time()}
+    if value is not _ABSENT:
+        state[whatsapp_send.STATE_REPLY_RULE] = value
+    whatsapp_send.write_json_atomic(whatsapp_send.ipc_state_path(), state)
+    assert whatsapp_send.read_bridge_state()["reply_rule"] is (value is True)
+
+
+@pytest.mark.parametrize("raw", [b"[1, 2]", b"{not json", None], ids=["list", "broken", "no-file"])
+def test_a_state_file_that_is_no_dict_marks_no_bridge(admin_node, raw):
+    path = whatsapp_send.ipc_state_path()
+    if raw is None:
+        path.unlink()
+    else:
+        path.write_bytes(raw)
+    state = whatsapp_send.read_bridge_state()
+    assert state["running"] is False and state["reply_rule"] is False
+
+
+def test_an_older_server_is_not_handed_a_send_that_needs_the_reply_rule(admin_node, monkeypatch):
+    """A process without the bridge, next to a server that still runs the older version:
+    the request would be sent unchecked, so none is written and the rule is not asked here.
+    MUTATION: remove the gate in `send_with_confirmation` (a request file appears) - red."""
+    monkeypatch.setattr(whatsapp_send, "_in_process_sender", None)
+    _older_bridge_state()
+    out = whatsapp_send.send_with_confirmation("admin", JID, "hi", timeout=0.2, user_scope_id=ADMIN_SCOPE)
+    assert out == whatsapp_send.SERVER_WITHOUT_REPLY_RULE
+    assert _requests() == [] and admin_node.asked == []
+
+
+def test_an_older_server_still_takes_a_send_to_a_named_number(admin_node, monkeypatch):
+    """A send to a named number skips the rule on every lane, so an older server sends it as
+    before. MUTATION: gate on the marker alone - red."""
+    monkeypatch.setattr(whatsapp_send, "_in_process_sender", None)
+    _older_bridge_state()
+    seen = []
+    consumer = threading.Thread(target=_consume_one, args=(seen,), daemon=True)
+    consumer.start()
+    out = whatsapp_send.send_with_confirmation("admin", JID, "hi", timeout=5.0, user_scope_id=ADMIN_SCOPE,
+                                               allow_contact_send=True)
+    consumer.join(5)
+    assert out == "Message sent via WhatsApp."
+    assert [d["allow_contact_send"] for d in seen] == [True]
+
+
+def test_the_in_process_lane_ignores_the_marker(admin_node):
+    """In the bridge's own process the sender asks the rule itself, whatever the state file
+    says. MUTATION: move the gate above the in-process sender - red."""
+    _older_bridge_state()
+    out = whatsapp_send.send_with_confirmation("admin", JID, "hi", timeout=0.05, user_scope_id=ADMIN_SCOPE)
+    assert out == whatsapp_send.SEND_UNCONFIRMED
+    assert wa._outgoing_queue.get_nowait()[:3] == ("admin", JID, "hi")
+    assert wa._outgoing_queue.empty()
+    assert admin_node.asked == [("admin", JID, ADMIN_SCOPE)] and _requests() == []
+
+    admin_node.asked.clear()
+    admin_node.rule["allowed"] = False
+    out = whatsapp_send.send_with_confirmation("admin", JID, "hi", timeout=0.05, user_scope_id=ADMIN_SCOPE)
+    assert out == whatsapp_send.REPLY_NOT_ALLOWED
+    assert admin_node.asked == [("admin", JID, ADMIN_SCOPE)]
+    assert wa._outgoing_queue.empty() and _requests() == []
+
+
+def test_a_stopped_bridge_is_reported_before_the_restart_refusal(admin_node, monkeypatch):
+    """MUTATION: move the gate before the running check - red."""
+    monkeypatch.setattr(whatsapp_send, "_in_process_sender", None)
+    _older_bridge_state(running=False)
+    out = whatsapp_send.send_with_confirmation("admin", JID, "hi", timeout=1.0, user_scope_id=ADMIN_SCOPE)
+    assert out.startswith("WhatsApp bridge is not running.")
+    assert _requests() == []
+
+
+def test_the_tool_reports_the_restart_refusal_as_not_sent(admin_node, monkeypatch):
+    """`send_whatsapp` without `to_phone` against an older server: the refusal reaches the
+    agent as it is, and the outward hold keeps the draft. MUTATION: a refusal text that starts
+    with "Message sent"; remove the gate - red."""
+    from vaf.core.outbound_hold import delivery_outcome
+    from vaf.tools.send_whatsapp import SendWhatsAppTool
+    monkeypatch.setattr(whatsapp_send, "_in_process_sender", None)
+    monkeypatch.setattr("vaf.core.messaging_connections.get_whatsapp_chat_jid", lambda scope, user: JID)
+    monkeypatch.setattr(whatsapp_send, "wait_for_external_send_result",
+                        lambda *a, **k: "Message sent via WhatsApp.")
+    _older_bridge_state()
+    tool = SendWhatsAppTool()
+    out = tool.run(message="hello", username="admin", user_scope_id=ADMIN_SCOPE)
+    assert out == whatsapp_send.SERVER_WITHOUT_REPLY_RULE
+    assert delivery_outcome(tool, out) == "failed"
+    assert _requests() == [] and admin_node.asked == []
+
+
+_RUNNING_DRAWS = (True, False, 1, 0, "x", None, _ABSENT)
+_MARKER_DRAWS = (True, False, "true", 1, 1.0, 0, None, [], {}, "", _ABSENT)
+
+
+def test_the_marker_gate_fuzzed(admin_node, monkeypatch):
+    """Seeded draw over the state file (`running`, `reply_rule`, its shape) and
+    `allow_contact_send`. Oracle: a request is written exactly when the file is a dict,
+    `running` is truthy and either `allow_contact_send` is true or the marker is JSON true; it
+    carries `bool(allow_contact_send)`; with a truthy `running`, the answer is the restart
+    sentence exactly when nothing was written. `VAF_FUZZ_DRAWS` raises the draw count outside
+    the suite, `VAF_FUZZ_SEED` changes the seed."""
+    draws = int(os.environ.get("VAF_FUZZ_DRAWS", "200"))
+    rng = random.Random(int(os.environ.get("VAF_FUZZ_SEED", "641")))
+    monkeypatch.setattr(whatsapp_send, "_in_process_sender", None)
+    monkeypatch.setattr(whatsapp_send, "wait_for_external_send_result", lambda *a, **k: "consumer answered")
+    path = whatsapp_send.ipc_state_path()
+    mismatches = []
+    for n in range(draws):
+        shape = rng.randrange(10)
+        running = rng.choice(_RUNNING_DRAWS)
+        marker = rng.choice(_MARKER_DRAWS)
+        contact = rng.choice([False, True])
+        state = {"usernames": ["admin"], "updated_at": 1.0}
+        if running is not _ABSENT:
+            state["running"] = running
+        if marker is not _ABSENT:
+            state[whatsapp_send.STATE_REPLY_RULE] = marker
+        if shape == 0:
+            path.write_bytes(json.dumps([state]).encode())
+        elif shape == 1:
+            path.write_bytes(b'{"running": true, "reply_rule": tr')
+        else:
+            path.write_bytes(json.dumps(state).encode())
+        is_dict = shape >= 2
+        live = is_dict and running is not _ABSENT and bool(running)
+        expected = live and (contact or marker is True)
+        out = whatsapp_send.send_with_confirmation("admin", JID, "hi", timeout=0.01,
+                                                   user_scope_id=ADMIN_SCOPE, allow_contact_send=contact)
+        found = _requests()
+        written = [json.loads(f.read_bytes()) for f in found]
+        for f in found:
+            f.unlink()
+        ok = bool(written) == expected
+        if written:
+            ok = ok and [w["allow_contact_send"] for w in written] == [contact]
+        if live:
+            ok = ok and (out == whatsapp_send.SERVER_WITHOUT_REPLY_RULE) == (not expected)
+            ok = ok and out in (whatsapp_send.SERVER_WITHOUT_REPLY_RULE, "consumer answered")
+        else:
+            ok = ok and out.startswith("WhatsApp bridge is not running.")
+        if not ok:
+            mismatches.append((n, shape, running, marker, contact, out, written))
+    assert mismatches == [], mismatches[:5]
+
+
 # -- a process that cannot import vaf.api ---------------------------------------------------
 
 _CHILD = textwrap.dedent('''
@@ -608,7 +780,9 @@ def test_engine_sends_without_vaf_api(tmp_path):
     (ipc / "requests").mkdir(parents=True)
     (ipc / "results").mkdir()
     (ipc / "bridge_state.json").write_text(json.dumps({"running": True, "usernames": ["alice"],
-                                                       "updated_at": time.time()}), encoding="utf-8")
+                                                       "updated_at": time.time(),
+                                                       whatsapp_send.STATE_REPLY_RULE: True}),
+                                           encoding="utf-8")
     child = subprocess.Popen([sys.executable, "-c", _CHILD, str(data)], env=env, cwd=str(tmp_path),
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     seen = []

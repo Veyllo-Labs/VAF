@@ -23,7 +23,10 @@ The reply rule (may the agent write to this chat without being asked to reach a 
 needs the Node's LID map and the running processes' scopes, which only the bridge's process
 has, so it is asked there on both lanes: by the in-process sender once it found the
 account's live Node, and by the sender loop for a request file that carries
-``allow_contact_send`` other than ``true``.
+``allow_contact_send`` other than ``true``. A bridge of an older version never asks it for a
+request file, and its state file lacks ``reply_rule`` (``STATE_REPLY_RULE``), so the file lane
+refuses a send that relies on the rule (``SERVER_WITHOUT_REPLY_RULE``) instead of writing a
+request that would go out unchecked.
 
 WhatsApp message limit: ~65536 bytes per message; we chunk at 4000 chars (like OpenClaw) for
 readability.
@@ -58,7 +61,20 @@ REPLY_NOT_ALLOWED = (
     "a contact who can reach the assistant, nor an open conversation. "
     "Register the number in Settings → Connections → WhatsApp, or address a contact with to_phone."
 )
+# What a file-lane send that relies on the reply rule answers while the running bridge is of an
+# older version, whose sender loop sends a request file without asking the rule: nothing is
+# written, and the restart brings up a bridge that asks it.
+SERVER_WITHOUT_REPLY_RULE = (
+    "WhatsApp: Cannot send - VAF's server still runs an older version that would not check "
+    "whether this chat may be written to. Restart VAF's server, then send again."
+)
 _DELIVERY_FAILED = "WhatsApp could not deliver the message: "
+
+# The key in `bridge_state.json` by which a bridge says its sender loop asks the reply rule for
+# a request file whose `allow_contact_send` is not exactly true. The bridge writes it as JSON
+# true with every state; versions before it wrote only `running`, `usernames` and
+# `updated_at`, and their sender loop sends every request file unchecked.
+STATE_REPLY_RULE = "reply_rule"
 
 # The bridge's in-process sender, registered when its module is imported; None in a process
 # that never imported it.
@@ -110,13 +126,15 @@ def write_json_atomic(path: Path, data: Dict[str, Any]) -> None:
 
 
 def read_bridge_state() -> Dict[str, Any]:
+    """The running bridge's state as processes without it see it. `reply_rule` is True only
+    for JSON true under `STATE_REPLY_RULE`, so a malformed value counts as an older bridge."""
     try:
         path = ipc_state_path()
         if not path.exists():
-            return {"running": False, "usernames": []}
+            return {"running": False, "usernames": [], "reply_rule": False}
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
-            return {"running": False, "usernames": []}
+            return {"running": False, "usernames": [], "reply_rule": False}
         usernames = data.get("usernames") or []
         if not isinstance(usernames, list):
             usernames = []
@@ -124,9 +142,10 @@ def read_bridge_state() -> Dict[str, Any]:
             "running": bool(data.get("running")),
             "usernames": [str(u).strip() for u in usernames if str(u).strip()],
             "updated_at": float(data.get("updated_at") or 0.0),
+            "reply_rule": data.get(STATE_REPLY_RULE) is True,
         }
     except Exception:
-        return {"running": False, "usernames": []}
+        return {"running": False, "usernames": [], "reply_rule": False}
 
 
 def sent_text(voice_path: Optional[str], document_path: Optional[str]) -> str:
@@ -190,7 +209,9 @@ def send_with_confirmation(
     user_scope_id, when given, is the scope the send is made for: only that scope's process
     sends it, on both lanes. Without one the send is the local admin's under the admin's own
     scope and name, or, naming anybody else, refused with NO_ACCOUNT_FOR_REQUEST
-    (`config.messenger_lane_identity`).
+    (`config.messenger_lane_identity`). On the file lane a send without allow_contact_send is
+    refused with SERVER_WITHOUT_REPLY_RULE while the running bridge is of an older version
+    (its state lacks STATE_REPLY_RULE), because its sender loop would not ask the reply rule.
     """
     from vaf.core.config import messenger_lane_identity
     ident = messenger_lane_identity(user_scope_id, username)
@@ -202,6 +223,7 @@ def send_with_confirmation(
     if voice_path or document_path:
         timeout = max(timeout, 45.0)
     scope = str(user_scope_id or "").strip() or None
+    contact_send = bool(allow_contact_send)
     sender = _in_process_sender
     if sender is not None:
         result = sender(username, chat_jid, text, voice_path=voice_path,
@@ -225,6 +247,12 @@ def send_with_confirmation(
             "Try: Settings → Connections → WhatsApp → Stop, then Start. "
             "Ensure WhatsApp is linked (QR scanned) and your number is in the whitelist."
         )
+    if not contact_send and not state.get("reply_rule"):
+        # The sender loop of this bridge would send the request without asking the reply
+        # rule, and this process cannot ask it (the rule needs the bridge's LID map).
+        logger.warning("WhatsApp: refused a send that needs the reply rule; the running bridge "
+                       "is of an older version")
+        return SERVER_WITHOUT_REPLY_RULE
     req_id = str(uuid.uuid4())
     response_path = ipc_results_dir() / f"{req_id}.json"
     request_path = ipc_requests_dir() / f"{time.time_ns()}_{req_id}.json"
@@ -243,7 +271,7 @@ def send_with_confirmation(
                 "user_scope_id": str(scope or ""),
                 # The consumer asks the reply rule unless this is exactly true (an explicit
                 # recipient); a file from an older producer has no key and was checked there.
-                "allow_contact_send": bool(allow_contact_send),
+                "allow_contact_send": contact_send,
             },
         )
     except Exception as e:

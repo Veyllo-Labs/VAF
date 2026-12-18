@@ -28,7 +28,8 @@ def test_send_whatsapp_uses_external_ipc_when_local_bridge_state_is_missing(monk
 
     whatsapp_send.write_json_atomic(
         whatsapp_send.ipc_state_path(),
-        {"running": True, "usernames": ["admin"], "updated_at": time.time()},
+        {"running": True, "usernames": ["admin"], "updated_at": time.time(),
+         whatsapp_send.STATE_REPLY_RULE: True},
     )
 
     captured = {}

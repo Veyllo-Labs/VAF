@@ -287,7 +287,12 @@ def _write_bridge_state(running: bool) -> None:
     last word. `stop_bridge`'s early write stays outside the lock; it only ever writes False.
     Measured before: with the start's True written after the bridge thread started, 39 of 200
     starts with nobody to run left the file at `running: true`, and every send from outside
-    then waited its full timeout."""
+    then waited its full timeout.
+
+    `STATE_REPLY_RULE` is written with every state, False runs included: it says what this
+    version's sender loop does with a request file (it asks the reply rule), not whether it
+    runs, and a process without the bridge refuses a send that relies on the rule while the
+    key is missing (a bridge of an older version would send it unchecked)."""
     try:
         whatsapp_send.ensure_ipc_dirs()
         with _process_lock:
@@ -298,6 +303,7 @@ def _write_bridge_state(running: bool) -> None:
                 "running": bool(running),
                 "usernames": usernames,
                 "updated_at": time.time(),
+                whatsapp_send.STATE_REPLY_RULE: True,
             },
         )
     except Exception:

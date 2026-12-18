@@ -75,9 +75,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - Library: VAF's Telegram and WhatsApp senders, used by the send tools and by delivery to your
   main messenger, now live in the framework (`vaf.core.telegram_send`, `vaf.core.whatsapp_send`)
   instead of the messenger bridges; the engine imports nothing from VAF's product package. What
-  is sent is unchanged. A WhatsApp send from a workflow or automation run outside VAF's server
-  is now checked against your registered number and allowed contacts by the running bridge
-  itself, with the same answer the server's own sends get.
+  is sent is unchanged.
+- A WhatsApp message that a workflow or automation sends outside VAF's server is now checked
+  by the running WhatsApp connection itself, so a refusal can take about a second and, with
+  WhatsApp stopped, the message says so first.
 - The terminal and the service log now also show the status lines the web chat shows.
 - The classic terminal's status lines have one look: `| Source  message` in fixed colours,
   with the source in a column of its own, and without the theme bar and the symbols before
@@ -255,6 +256,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - Status lines in the web chat (router, context, the runner's steps) now reach only the
   chat and account they belong to. A newly opened connection receives no past status
   lines, and a credential typed into a message is hidden in them.
+- A Telegram message that fails to go out because of a network error no longer puts your bot
+  token into the agent's answer or into VAF's logs. The same holds for a voice note or a file
+  VAF could not download from Telegram.
 
 ## [0.1.0a38] - 2026-12-03
 

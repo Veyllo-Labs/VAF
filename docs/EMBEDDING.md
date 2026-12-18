@@ -3646,11 +3646,18 @@ re-measured when one does). What it is built from is reachable to you as engine 
 sized one-time codes of `vaf.core.channel_pairing`, a revocation listener as above, the
 plain-text answer on a chat's own channel (`vaf.core.channel_reply.reply_to_chat`), and
 `TaskQueue.drop_queued_tasks_for_session(session_id, where=...)` to drop only some of a chat's
-queued turns. VAF's messenger senders are engine modules too, and none of them needs VAF's
-web server or is facade: `vaf.core.telegram_send.send_telegram_message` (the Bot API, from any
-process), `vaf.core.whatsapp_send.send_with_confirmation` (VAF's WhatsApp bridge, in its
-process or through the file lane from any other process of the same OS user),
-`vaf.core.discord_send.send_discord_dm` and `vaf.core.channel_reply.reply_to_chat`.
+queued turns.
+
+VAF's messenger senders are engine modules too; none of them is facade. Telegram and Discord
+need only their bot token, from any process: `vaf.core.telegram_send.send_telegram_message`
+(the Bot API) and `vaf.core.discord_send.send_discord_dm` (Discord's REST API).
+`vaf.core.whatsapp_send.send_with_confirmation` is different: a WhatsApp message leaves
+through the Node process of the account, which only VAF's WhatsApp bridge runs, and that
+bridge is hosted by VAF's server. With the bridge running, the call works from the server's
+process and from any other process of the same OS user, through the file lane; without it,
+it answers that the bridge is not running. `vaf.core.channel_reply.reply_to_chat`, the
+plain-text answer on a turn's own chat, sends through the reply callbacks the running bridges
+register, so it sends nothing in a process that runs no bridge.
 
 ---
 

@@ -29,9 +29,10 @@ And one hard zero, no baseline (``test_the_engine_imports_no_product_package``):
 ``vaf/`` outside the product (``_PRODUCT``: ``vaf/harness``, ``vaf/api``, ``vaf/cli``,
 ``vaf/tray.py``, ``vaf/main.py``) imports ``vaf.harness``, ``vaf.api``, ``vaf.tray`` or
 ``vaf.main``, in any form. The scope is the product's complement, wider than the engine of
-measurement 2: it takes in the layers the engine imports (``vaf/network``, whose ``frontend_port`` once reached the
-frontend's port record through ``vaf.harness.frontend_manager``; the record's path and reader
-now live in ``vaf.network.binding``) and every package added later. The engine reaches VAF's
+measurement 2: it takes in the layers the engine imports (``vaf/network``, whose
+``frontend_port`` once reached the frontend's port record through
+``vaf.harness.frontend_manager``; the record's path and reader now live in
+``vaf.network.binding``) and every package added later. The engine reaches VAF's
 web interface only as a listener of the event port and through the hooks the web side
 registers or passes in. ``test_no_moved_module_is_left_in_the_engine`` and
 ``test_no_old_path_is_left`` keep the six modules that moved into ``vaf/harness`` from

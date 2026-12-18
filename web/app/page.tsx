@@ -4490,6 +4490,7 @@ function VAFDashboardContent() {
         voiceCall: useVoiceCallStore.getState().active,
         // A dictation's audio is in the page until it is sent, then its text is awaited.
         recording: mediaRecorderRef.current?.state === 'recording',
+        convertingDictation: dictationConvertingRef.current,
         awaitingTranscript: sttViewsRef.current.length,
         // Set by an artifact edit, cleared by the `artifact_update` that confirms it, by a chat
         // switch or a closed socket; an echo that never comes counts for a bounded time.
@@ -4999,6 +5000,9 @@ function VAFDashboardContent() {
     // process_audio exactly once and in order on the same socket (stt_result or
     // stt_error), so the answer that arrives belongs to the head of this list.
     const sttViewsRef = useRef<OpenView[]>([]);
+    // Dictations between the end of their recording and their send (the WAV conversion and the
+    // file read): their audio exists only here, so a protocol reload waits for them.
+    const dictationConvertingRef = useRef(0);
     const openView = (): OpenView => ({
         chatId: currentSessionIdRef.current ?? null,
         roomId: roomViewRef.current?.room.roomId ?? null,
@@ -5047,7 +5051,9 @@ function VAFDashboardContent() {
         // the server would otherwise count as running forever, and hold a protocol reload. A
         // chat opened later asks the server (history_update), which knows whether it runs.
         sessionLoadingStates.current = {};
-        // An artifact edit is confirmed by its echo on this socket or never.
+        // An artifact edit is confirmed by its echo on this socket or never, and one still in
+        // its debounce cannot be sent any more: its timer sends on this closed socket, which
+        // drops the frame. So its hold and its shield of the editor end here as well.
         artifactDirtyRef.current = false;
     };
 
@@ -5154,8 +5160,13 @@ function VAFDashboardContent() {
         return picked && { ...picked, key: anchorKey(shown, picked.idx) ?? undefined };
     }, []);
 
+    // An artifact edit not confirmed by its echo yet. Two jobs: it holds a protocol reload (for
+    // ARTIFACT_CONFIRM_WINDOW_MS at most), and it shields the editor from the server's
+    // artifact_update and agent_message_update while the person's text is newer. Both end with
+    // the socket (forgetSocketAnswers): after a reconnect the server's code is shown again.
     const artifactDirtyRef = useRef(false);
     const artifactLastEditRef = useRef(0);
+    // The edit's debounce, null once it fired or was replaced by a newer edit's.
     const artifactSendTimeoutRef = useRef<NodeJS.Timeout | null>(null);
     const subAgentStepsRef = useRef<Array<{ id: string; status: string; title?: string; description?: string }>>([]);
     const lastSubAgentStatusRef = useRef<string>('');
@@ -5553,10 +5564,12 @@ function VAFDashboardContent() {
         // back (closed - reopening is the live feed's or the user's call) or idle.
         // Leaving only isOpen:false here is how session A's "running" coder kept
         // the stop button and the delegate avatar alive in session B.
+        // The leaving chat's artifact edit goes once its debounce has fired: the echo is that
+        // chat's. One still in its debounce holds until its timer fires (handleArtifactChange).
+        if (artifactSendTimeoutRef.current === null) artifactDirtyRef.current = false;
         subAgentUserClosedRef.current = false;  // Reset for new session
         handOpenedKindRef.current = null;   // the hand-opened window belongs to the previous chat
         clearBrowserStartWait();            // so does its pending browser start, dropped below
-        artifactDirtyRef.current = false;   // and its artifact edit: the echo is that chat's, never shown here
         const restoredSubAgent = sessionSubAgentStates.current[id] ?? IDLE_SUB_AGENT_STATE;
         // Restored with presence DEMOTED: while this chat was closed, its worker's
         // terminal event went to nobody, so the snapshot may claim "running" about
@@ -9489,30 +9502,45 @@ function VAFDashboardContent() {
 
             mediaRecorder.onstop = async () => {
                 const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
+                // From here until the send (or the loss) the audio is the page's alone: it holds
+                // a protocol reload, counted up once and down once on every path below.
+                dictationConvertingRef.current += 1;
+                let converted = false;
+                const conversionDone = () => {
+                    if (converted) return;
+                    converted = true;
+                    dictationConvertingRef.current = Math.max(0, dictationConvertingRef.current - 1);
+                };
+                // Read the blob as base64 and send it; the count ends once the read ends, also
+                // when it failed (loadend follows error and abort too).
+                const readAndSend = (blob: Blob, format?: 'wav') => {
+                    const reader = new FileReader();
+                    reader.onloadend = () => {
+                        try {
+                            const base64Audio = typeof reader.result === 'string' ? reader.result : '';
+                            // Remove the data:audio/...;base64, prefix
+                            if (base64Audio) sendDictationAudio(spokenIn, base64Audio.split(',')[1], format);
+                        } finally {
+                            conversionDone();
+                        }
+                    };
+                    reader.readAsDataURL(blob);
+                };
 
                 try {
                     // Convert webm/opus to WAV for better Whisper compatibility
                     console.log('[STT] Converting audio to WAV...');
                     const wavBlob = await toWav16k(audioBlob);
                     console.log('[STT] WAV conversion complete, size:', wavBlob.size);
-
-                    // Convert to base64
-                    const reader = new FileReader();
-                    reader.readAsDataURL(wavBlob);
-                    reader.onloadend = () => {
-                        const base64Audio = reader.result as string;
-                        // Remove the data:audio/wav;base64, prefix
-                        sendDictationAudio(spokenIn, base64Audio.split(',')[1], 'wav');
-                    };
+                    readAndSend(wavBlob, 'wav');
                 } catch (conversionError) {
                     console.warn('[STT] WAV conversion failed, sending original format:', conversionError);
                     // Fallback: send original format
-                    const reader = new FileReader();
-                    reader.readAsDataURL(audioBlob);
-                    reader.onloadend = () => {
-                        const base64Audio = reader.result as string;
-                        sendDictationAudio(spokenIn, base64Audio.split(',')[1]);
-                    };
+                    try {
+                        readAndSend(audioBlob);
+                    } catch {
+                        conversionDone();
+                    }
                 }
 
                 // Stop all tracks
@@ -9760,6 +9788,7 @@ function VAFDashboardContent() {
 
     const handleArtifactChange = (nextValue: string) => {
         const nextFile = subAgentState.artifactFile || subAgentState.currentFile;
+        const editedIn = currentSessionIdRef.current;
         artifactDirtyRef.current = true;
         artifactLastEditRef.current = Date.now();
         setSubAgentState(prev => ({
@@ -9774,7 +9803,11 @@ function VAFDashboardContent() {
         }
 
         artifactSendTimeoutRef.current = setTimeout(() => {
+            artifactSendTimeoutRef.current = null;
             const sessionId = currentSessionIdRef.current;
+            // The chat it was made in was left while it waited: its echo will not be shown here,
+            // so the edit stops holding a reload and shielding this chat's editor.
+            if (sessionId !== editedIn) artifactDirtyRef.current = false;
             if (!sessionId || !ws) return;
             setSubAgentState(prev => ({ ...prev, artifactStatus: 'Saving' }));
             ws.send(JSON.stringify({

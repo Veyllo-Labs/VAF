@@ -128,6 +128,9 @@ export type UnsavedWork = {
     voiceCall: boolean;
     /** A dictation being recorded: its audio exists only in the page until it is sent. */
     recording: boolean;
+    /** Dictations recorded and being converted for the send (WAV conversion, file read): their
+     *  audio is in the page alone until it is sent or lost. */
+    convertingDictation: number;
     /** Dictations sent and waiting for their text (`stt_result`). */
     awaitingTranscript: number;
     /** An artifact edit not yet confirmed by the server (its debounce, or its save), within
@@ -161,6 +164,11 @@ type DocumentLike = {
     activeElement: ElementLike | null;
 };
 
+// `role="dialog"` alone is enough here. The overlays that only carry it (Settings, the setup
+// wizards, the editors, the automation form) deliberately do NOT claim `aria-modal="true"`: it
+// tells assistive technology that focus is held inside the dialog, and these overlays neither
+// move nor trap focus, nor does web/ have a shared focus-trap primitive yet. Add the attribute
+// together with that focus management, not before.
 const DIALOG_SELECTOR = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]';
 // Input types a person types text into; a checkbox or a button holds nothing to lose.
 const TEXT_INPUT_TYPES = new Set(['', 'text', 'search', 'email', 'url', 'tel', 'password', 'number']);
@@ -195,13 +203,13 @@ export function holdsPersonWork(work: UnsavedWork): boolean {
         || work.openDialog || work.focusedFieldText.trim() !== '' || work.markedUnsaved;
 }
 
-/** Work under way that the page tracks for the server: a reply, a workflow, a sub-agent, an
- *  unconfirmed artifact edit, a queued first message, a dictation waiting for its text. Each
- *  ends with an event from the server, so it holds a reload for at most
- *  `PROTOCOL_RELOAD_CEILING_MS` in a row (`protocolReloadHold`). */
+/** Work under way: a reply, a workflow, a sub-agent, an unconfirmed artifact edit, a queued
+ *  first message, a dictation being converted or waiting for its text. Each ends by itself or
+ *  with an event from the server, so it holds a reload for at most `PROTOCOL_RELOAD_CEILING_MS`
+ *  in a row (`protocolReloadHold`). */
 export function holdsRunningWork(work: UnsavedWork): boolean {
     return work.runningWork > 0 || work.artifactSaving || work.pendingSend
-        || work.awaitingTranscript > 0;
+        || work.convertingDictation > 0 || work.awaitingTranscript > 0;
 }
 
 export function holdsUnsavedWork(work: UnsavedWork): boolean {

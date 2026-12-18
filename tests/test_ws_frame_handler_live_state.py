@@ -291,8 +291,9 @@ def test_every_dictation_records_its_view():
     start = start[:start.index("\n    };\n")]
     taken = start.index("const spokenIn = openView();")
     assert taken < start.index("await ")
+    # One send for both paths (the WAV conversion and its fallback), through `readAndSend`.
     calls = re.findall(r"sendDictationAudio\(([^,)]*)", src)
-    assert calls == ["spokenIn", "spokenIn"], calls
+    assert calls == ["spokenIn"], calls
 
 
 def test_a_view_change_cancels_the_pending_dictation_send():

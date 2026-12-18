@@ -534,7 +534,8 @@ def test_flow_doc_says_what_holds_a_reload_and_who_deletes_a_room():
     at most the named ceiling, how long an unconfirmed artifact edit counts, that markup a model
     wrote cannot pose as any of it, and says that only a room's host deletes it (`Room.delete`).
     MUTATION: drop "a live voice call" from the doc - red; drop the dictation - red; drop the
-    ceiling - red; write "its host or a leader" back - red."""
+    ceiling - red; drop the voice-call boundary - red; drop the shield sentence - red; write "its
+    host or a leader" back - red."""
     flat = " ".join(_flow_section("### Version, registry and errors").split())
     for kind in ("text, an attached image or a marked range in the composer",
                  "a draft kept for another chat", "Document Editor or Code Viewer with unsaved changes",
@@ -551,6 +552,11 @@ def test_flow_doc_says_what_holds_a_reload_and_who_deletes_a_room():
     assert "it counts for 30 seconds after the edit, `ARTIFACT_CONFIRM_WINDOW_MS`" in flat
     assert "a closed socket drops them" in flat
     assert "removes `role`, `aria-modal`, `<dialog>` and every `data-*` attribute" in flat
+    assert "a dictation between its recording and its send" in flat
+    assert ("a voice call is not ended when the socket dies (`VoiceCallLayer` has no end of its own "
+            "for that), so a call left open in an unattended tab holds the reload until it is hung up") in flat
+    assert "that shield ends with the socket too" in flat
+    assert "a chat switch drops the artifact edit once its debounce has fired" in flat
     assert "so nothing typed is lost" not in flat
     client = " ".join(_flow_section("### Client → Server").split())
     assert "(its host only; anyone else is refused with `room_refused`)" in client

@@ -562,7 +562,8 @@ def test_the_protocol_mark_and_the_one_warning():
 
 _NO_WORK = {"composerText": "", "composerImages": 0, "composerSelections": 0, "keptDrafts": 0,
             "dirtyEditors": 0, "runningWork": 0, "voiceCall": False, "recording": False,
-            "awaitingTranscript": 0, "artifactSaving": False, "pendingSend": False,
+            "convertingDictation": 0, "awaitingTranscript": 0, "artifactSaving": False,
+            "pendingSend": False,
             "openDialog": False, "focusedFieldText": "", "markedUnsaved": False}
 
 
@@ -577,6 +578,7 @@ _NO_WORK = {"composerText": "", "composerImages": 0, "composerSelections": 0, "k
     ({"runningWork": 1}, True),                       # MUTATION: ignore a running reply
     ({"voiceCall": True}, True),                      # MUTATION: ignore a live call
     ({"recording": True}, True),                      # MUTATION: ignore a recording
+    ({"convertingDictation": 1}, True),               # MUTATION: ignore a dictation's conversion
     ({"awaitingTranscript": 1}, True),                # MUTATION: ignore a dictation's wait
     ({"artifactSaving": True}, True),                 # MUTATION: ignore the artifact debounce
     ({"pendingSend": True}, True),                    # MUTATION: ignore a queued first message
@@ -593,7 +595,7 @@ def test_unsaved_work_holds_a_protocol_reload(change, holds):
 
 # Running work: flags the page keeps for work the server does, ended by a server event.
 _RUNNING = ({"runningWork": 1}, {"artifactSaving": True}, {"pendingSend": True},
-            {"awaitingTranscript": 1})
+            {"convertingDictation": 1}, {"awaitingTranscript": 1})
 # What the person holds, ended only by the person.
 _PERSON = ({"composerText": "x"}, {"composerImages": 1}, {"composerSelections": 1},
            {"keptDrafts": 1}, {"dirtyEditors": 1}, {"voiceCall": True}, {"recording": True},
@@ -711,8 +713,13 @@ def test_model_markup_cannot_pose_as_a_dialog_or_an_unsaved_edit():
     tag - red; drop `ALLOW_DATA_ATTR: false` - red."""
     src = SANITIZE.read_text(encoding="utf-8")
     fragment = _between(src, "const UNTRUSTED_FRAGMENT: Config = {", "};")
-    assert "'dialog'" in fragment and "'role', 'aria-modal'" in fragment
-    assert "ALLOW_DATA_ATTR: false," in fragment
+    # Each word under its own key: 'dialog' moved into an allow list must not pass.
+    keys = {m.group(1): m.group(2) for m in re.finditer(r"\b([A-Z_]+):\s*(\[[^\]]*\]|[^,\n]+)", fragment)}
+    assert "'dialog'" in keys.get("FORBID_TAGS", ""), keys
+    assert "'role'" in keys.get("FORBID_ATTR", "") and "'aria-modal'" in keys.get("FORBID_ATTR", ""), keys
+    assert keys.get("ALLOW_DATA_ATTR", "").strip() == "false", keys
+    for allow in ("ADD_TAGS", "ADD_ATTR", "ALLOWED_TAGS", "ALLOWED_ATTR"):
+        assert allow not in keys, keys
     sanitize_js, socket_js = _transpiled(SANITIZE), _transpiled(SOCKET)
     if not _PURIFY.is_file():
         pytest.skip("web/node_modules/dompurify is not installed")
@@ -767,7 +774,7 @@ def test_the_page_drops_stale_running_flags_and_reads_every_chats_workflow():
     onclose = _between(src, "socket.onclose = () => {", "socket.onerror")
     assert "forgetSocketAnswers();" in onclose
     switch = _between(src, "const handleSessionSwitch = (id: string) => {", "// 2b.")
-    assert "artifactDirtyRef.current = false;" in switch
+    assert "if (artifactSendTimeoutRef.current === null) artifactDirtyRef.current = false;" in switch
     listed = _between(src, "else if (data.type === 'session_list') {", "else if (data.type === 'app_room_changed')")
     assert "dropUnlisted(sessionLoadingStates.current, data.sessions as Session[], activeSessionId);" in listed
     work = _between(src, "const unsavedWorkNow = (): UnsavedWork => ({", "});")
@@ -825,6 +832,46 @@ _DIALOG_ROOTS = ("components/SettingsModal.tsx", "components/CreateAutomationPop
 _SHELL = "components/connections/SetupWizardShell.tsx"
 
 
+def test_a_dictation_holds_from_its_recording_to_its_send_on_every_path():
+    """Between the recorder's stop and the send (the WAV conversion, the file read) the audio is
+    the page's alone: the count goes up before the first await and down exactly once, in the
+    read's `finally` (loadend follows a failed read too), on the WAV path and on the fallback,
+    and also when the fallback read cannot even start. MUTATION: count up after the conversion
+    - red; drop the `finally` - red; drop the fallback's own count down - red; send the WAV
+    path without the shared reader - red."""
+    src = _page()
+    stop = _between(src, "mediaRecorder.onstop = async () => {", "// Stop all tracks")
+    assert stop.index("dictationConvertingRef.current += 1;") < stop.index("await toWav16k(audioBlob)")
+    assert "if (converted) return;" in stop
+    assert "dictationConvertingRef.current = Math.max(0, dictationConvertingRef.current - 1);" in stop
+    read = _between(stop, "const readAndSend = (blob: Blob, format?: 'wav') => {", "reader.readAsDataURL(blob);")
+    assert read.index("} finally {") < read.index("conversionDone();")
+    assert "readAndSend(wavBlob, 'wav');" in stop
+    fallback = _between(stop, "} catch (conversionError) {", "\n                }\n")
+    assert "readAndSend(audioBlob);" in fallback
+    assert "} catch {\n                        conversionDone();" in fallback
+    assert stop.count("new FileReader()") == 1
+
+
+def test_an_artifact_edit_in_its_debounce_keeps_holding_across_a_chat_switch():
+    """A chat switch drops the artifact edit only once its debounce timer has fired (the timer
+    nulls its ref when it runs); a timer that fires after the switch drops it itself, because
+    the edit's chat is no longer open. A closed socket drops it at once: the timer would send on
+    that closed socket, and the comment says so. MUTATION: clear unconditionally on the switch -
+    red; keep the ref after the timer ran - red; drop the chat check in the timer - red."""
+    src = _page()
+    change = _between(src, "const handleArtifactChange = (nextValue: string) => {", "}, 500);")
+    assert "const editedIn = currentSessionIdRef.current;" in change
+    timer = _between(change, "artifactSendTimeoutRef.current = setTimeout(() => {", "ws.send(")
+    assert timer.index("artifactSendTimeoutRef.current = null;") \
+        < timer.index("if (sessionId !== editedIn) artifactDirtyRef.current = false;") \
+        < timer.index("if (!sessionId || !ws) return;")
+    forget = _between(src, "const forgetSocketAnswers = () => {", "\n    };")
+    assert "its timer sends on this closed socket, which" in forget
+    shield = src[src.index("const artifactDirtyRef = useRef(false);") - 400:src.index("const artifactDirtyRef = useRef(false);")]
+    assert "Both end with\n    // the socket (forgetSocketAnswers)" in shield
+
+
 def test_the_forms_a_person_types_into_say_they_are_dialogs():
     """Settings, the setup wizards, the editors and the automation form carry `role="dialog"`,
     so an open one holds a protocol reload, and each is named by its own visible title
@@ -843,6 +890,9 @@ def test_the_forms_a_person_types_into_say_they_are_dialogs():
         assert re.search(r'<h[23] id="%s"' % re.escape(named[0]), src), rel
     shell = (ROOT / "web" / _SHELL).read_text(encoding="utf-8")
     assert 'role="dialog" aria-modal="true" aria-label={title}' in shell
+    socket = SOCKET.read_text(encoding="utf-8")
+    note = _between(socket, "// `role=\"dialog\"` alone is enough here.", "const DIALOG_SELECTOR")
+    assert "these overlays neither\n// move nor trap focus" in note
     card = (ROOT / "web" / "components" / "outbox" / "HeldSendCard.tsx").read_text(encoding="utf-8")
     assert "data-unsaved={dirty ? 'true' : undefined}" in card
 
@@ -894,6 +944,7 @@ def test_the_page_checks_the_protocol_first_and_reloads_one_way():
                    "isSubAgentRunningRef.current",
                    "voiceCall: useVoiceCallStore.getState().active",
                    "recording: mediaRecorderRef.current?.state === 'recording'",
+                   "convertingDictation: dictationConvertingRef.current",
                    "awaitingTranscript: sttViewsRef.current.length",
                    "artifactSaving: artifactUnconfirmed(artifactDirtyRef.current, artifactLastEditRef.current, Date.now())",
                    "pendingSend: pendingSendRef.current !== null",

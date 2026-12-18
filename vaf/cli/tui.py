@@ -1274,6 +1274,8 @@ def listen_meter(locale: str) -> Callable[..., None]:
 
     def on_state(phase: str, energy: float = 0.0, threshold: float = 0.0) -> None:
         if phase == "calibrating":
+            # A capture starts here, so the next "recording" is its header again.
+            state["header"] = False
             UI.event("Speech", f"Listening ({locale})...", style="dim")
             # UI's console removes the CR of end="\r" like every control character; the
             # recording line below starts with its own "\r\033[K" anyway.

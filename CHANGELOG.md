@@ -87,9 +87,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Changed
 
-- The classic terminal (`vaf run --classic`) shows what VAF is doing as status lines only:
-  the animated busy lines during tool routing, the intent check, the workflow match and a
-  tool call are gone, and each step keeps its line. Voice input there still shows the
+- The classic terminal (`vaf run --classic`, and a one-shot `vaf prompt` or `vaf run prompt`
+  in a terminal) shows what VAF is doing as status lines only: the animated busy lines during
+  tool routing, the intent check, the workflow match and a tool call are gone, and each step
+  keeps its line. Voice input there still shows the
   language, the level meter and "Processing...". Creating an automation now also shows an
   "Analyzing automation name" step in the web chat.
 - Library: VAF's Telegram and WhatsApp senders, used by the send tools and by delivery to your

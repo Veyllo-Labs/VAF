@@ -235,10 +235,7 @@ def delete_automation(
 def start_scheduler():
     """Start the automation scheduler daemon."""
     from vaf.core.terminal_text import TerminalConsole, escape_markup
-    from rich.live import Live
-    from rich.panel import Panel
-    from rich.text import Text
-    
+
     console = TerminalConsole()
     
     manager = get_manager()

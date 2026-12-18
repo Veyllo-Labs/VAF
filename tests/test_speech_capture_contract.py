@@ -303,6 +303,21 @@ def test_the_meter_says_the_timeout(monkeypatch, capsys):
     assert "Processing" not in out
 
 
+def test_one_meter_serves_a_second_capture(monkeypatch, capsys):
+    """A meter kept across two captures shows each capture's header: the calibration starts
+    a capture. MUTATION: drop the header reset at `calibrating` - red."""
+    from vaf.cli.tui import listen_meter
+
+    _free_terminal(monkeypatch)
+    meter = listen_meter("en-US")
+    for _capture in range(2):
+        meter("calibrating")
+        meter("recording", 0, 300)
+        meter("speaking", 20000, 300)
+        meter("processing")
+    assert capsys.readouterr().out.count("● Recording (en-US)") == 2
+
+
 def _old_painted_path(locale, stream):
     """THE ORACLE: the painted statements `SpeechManager.listen` ran before the meter moved
     into the terminal, copied verbatim, each where the capture called `_tell` beside it. The

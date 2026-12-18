@@ -20,6 +20,10 @@ A Rich `console.status(...)` spinner is a `Live` too, and it painted past
 `UI.live()`'s answer because the first guard looks for `Live(` only. The
 engine paints no spinner: what it is doing is a narration line, and a
 terminal shows that line through VAF's printer. The second guard keeps it so.
+Named boundary: it matches a status called on a name `console` (`console.`,
+`UI.console.`, `self.console.`), the only shape the engine ever used; a console
+held under another name (`term.status(`) is not seen, as the `Live(` guard does
+not see `Live` imported under another name.
 """
 import re
 from pathlib import Path

@@ -20,12 +20,14 @@ no server and no display.
 import ast
 import inspect
 import json
+import os
 import textwrap
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from timing import wait_until
 
 import vaf.cli.tui as tui_mod
 import vaf.tools.coder as coder
@@ -144,7 +146,6 @@ def test_rich_paints_the_panel_without_being_asked(monkeypatch):
     for a loaded runner).
     MUTATION: open() passes self.render() instead of self - red (the frozen snapshot never
     shows them)."""
-    import time
     monkeypatch.setattr(tui_mod.UI, "_app_mode", False)
     monkeypatch.setattr(CodingAgentTool, "_active_instance", None)
     panel = _panel()
@@ -152,15 +153,11 @@ def test_rich_paints_the_panel_without_being_asked(monkeypatch):
     try:
         panel.append_stream("line-after-open")
         panel.set_action("Action-X")
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            out = panel.console.file.getvalue()
-            if "line-after-open" in out and "Action-X" in out:
-                break
-            time.sleep(0.05)
+        painted = wait_until(lambda: "line-after-open" in panel.console.file.getvalue()
+                             and "Action-X" in panel.console.file.getvalue(), timeout=5)
     finally:
         panel.close()
-    assert "line-after-open" in out and "Action-X" in out
+    assert painted, panel.console.file.getvalue()
 
 
 def test_the_live_is_handed_the_panel_itself(lives):
@@ -474,25 +471,78 @@ def test_simple_mode_prints_model_text_without_its_escape_sequences(monkeypatch,
     assert "[Coder] model line" in out and "done\n" in out and "[Coder] Written: .py" in out
 
 
-def test_a_simple_mode_run_prints_no_escape_sequence(rig, monkeypatch, capfd):
-    """Every line a workflow terminal gets from a whole run (reply lines, a file's content in
-    a tool result, the folder name) leaves without the model's escape sequences; with no Live
-    in simple mode nothing else cleans them. Read at the file descriptors, so a print of any
-    module in this process counts. MUTATION: print `text` without terminal_text in `_say` -
-    red."""
+@pytest.mark.parametrize("case", [
+    "reply",
+    pytest.param("folder", marks=pytest.mark.skipif(
+        os.name == "nt", reason="Windows allows no control character in a file name")),
+])
+def test_a_simple_mode_run_prints_no_escape_sequence(rig, monkeypatch, tmp_path, capfd, case):
+    """Every line a workflow terminal gets from a whole run leaves without escape sequences;
+    with no Live in simple mode nothing else cleans them. Read at the file descriptors, so a
+    print of any module in this process counts.
+    `reply`: reply lines and a file's content in a tool result.
+    `folder`: a project folder whose name carries a title sequence and whose `.vaf` is a link
+    (a cloned repository can carry one): the plan store refuses to write through it, and its
+    error lines and the coder's in-memory warning name the folder.
+    MUTATION: print `text` without terminal_text in `_say` - red (reply). MUTATION: print the
+    path raw in PersistenceManager.save_state - red (folder). MUTATION: print base_dir raw in
+    the TaskManager warning - red (folder)."""
     monkeypatch.setenv("VAF_IN_WORKFLOW_TERMINAL", "1")
-    (rig.project / "main.py").write_text(f"print('hi')  # {_EVIL}\n", encoding="utf-8")
+    task = dict(rig.task)
+    if case == "folder":
+        project = tmp_path / "proj\x1b]0;folder-title\x07x"
+        project.mkdir()
+        (project / "main.py").write_text("print('hi')\n", encoding="utf-8")
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        os.symlink(elsewhere, project / ".vaf")
+        task["project_path"] = str(project)
+    else:
+        (rig.project / "main.py").write_text(f"print('hi')  # {_EVIL}\n", encoding="utf-8")
     evil = (_sse(_delta(content=f"Alpha {_EVIL}\nBeta"),
                  _call(0, "call_1", "set_todos",
                        json.dumps({"tasks": ["Write main.py with a greeting"]}))),
             _sse(_call(0, "call_2", "read_file", json.dumps({"path": "main.py"}))))
     with pytest.raises(_Stop):
-        rig.run(streams=evil, **rig.task)
+        rig.run(streams=evil, **task)
     captured = capfd.readouterr()
     assert "[Coder] Alpha" in captured.out and "print('hi')" in captured.out, captured.out
+    if case == "folder":
+        # The plan store's refusal and the coder's warning were printed, cleaned.
+        assert "[PersistenceManager] ERROR saving state to " in captured.out, captured.out
+        assert "[TaskManager] WARNING: PersistenceManager.save_state() failed for " in (
+            captured.out), captured.out
+        assert "projx" in captured.out and "folder-title" not in captured.out
     assert rig.lives == []                                     # no Live in simple mode
     assert _raw_escapes(captured.out) == [] and _raw_escapes(captured.err) == [], (
         _raw_escapes(captured.out), _raw_escapes(captured.err))
+
+
+def test_the_plan_store_prints_its_errors_without_escape_sequences(tmp_path, monkeypatch,
+                                                                  capsys):
+    """The plan store's two error lines name the project's file and the error, and both can
+    carry outside text (a folder name, a parser's message); with no Live in simple mode
+    nothing else cleans them.
+    MUTATION: print the error raw in load_state - red. MUTATION: print the path raw in
+    save_state - red."""
+    from vaf.core.persistence import PersistenceManager, ProjectState
+    pm = PersistenceManager(str(tmp_path), expect_folder=str(tmp_path))
+    (tmp_path / ".vaf" / "tasks.json").write_text("{}", encoding="utf-8")
+
+    def bad_parse(_text):
+        raise ValueError(f"bad record {_EVIL}")
+
+    def refused(path, mode):
+        raise OSError(f"refused {_EVIL}")
+
+    monkeypatch.setattr(PersistenceManager, "_parse", staticmethod(bad_parse))
+    assert pm.load_state() is None
+    monkeypatch.setattr(pm, "_open_write", refused)
+    monkeypatch.setattr(pm, "tasks_path", str(tmp_path / f"x{_EVIL}" / "tasks.json"))
+    pm.save_state(ProjectState(project_name="p"))
+    out = capsys.readouterr().out
+    assert "Error loading state: bad record" in out and "ERROR saving state to " in out, out
+    assert _raw_escapes(out) == [], repr(out)
 
 
 # ── The seam methods on their own ─────────────────────────────────────────────────────────
@@ -526,7 +576,6 @@ def test_a_frame_that_fails_to_render_does_not_stop_the_painting(monkeypatch):
     """Rich's refresh thread ends on an exception from the renderable, and the panel would
     stay frozen for the rest of the run; a failing frame is one line instead.
     MUTATION: return self.render() without the try in __rich__ - red."""
-    import time
     monkeypatch.setattr(tui_mod.UI, "_app_mode", False)
     monkeypatch.setattr(CodingAgentTool, "_active_instance", None)
     panel = _panel()
@@ -543,17 +592,13 @@ def test_a_frame_that_fails_to_render_does_not_stop_the_painting(monkeypatch):
     failed.clear()
     panel.open()
     try:
-        time.sleep(0.3)                      # the first frame fails
+        assert wait_until(lambda: failed, timeout=5), "no frame was rendered"
         panel.append_stream("drawn-after-a-failed-frame")
-        deadline, out = time.monotonic() + 5, ""
-        while time.monotonic() < deadline:
-            out = panel.console.file.getvalue()
-            if "drawn-after-a-failed-frame" in out:
-                break
-            time.sleep(0.05)
+        drawn = wait_until(
+            lambda: "drawn-after-a-failed-frame" in panel.console.file.getvalue(), timeout=5)
     finally:
         panel.close()
-    assert failed and "drawn-after-a-failed-frame" in out
+    assert drawn
 
 
 # ── 7. No display sleeps ─────────────────────────────────────────────────────────────────

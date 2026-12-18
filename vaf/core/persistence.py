@@ -8,6 +8,8 @@ from typing import List, Dict, Optional, Any, Literal
 from dataclasses import dataclass, asdict, field
 from pathlib import Path
 
+from vaf.core.terminal_text import terminal_text
+
 # Whether a folder can be made relative to a folder handle (mkdir with dir_fd): everywhere but
 # Windows. Read once, so that what the notes folder is made with does not depend on a later
 # rebinding of os.mkdir.
@@ -330,7 +332,10 @@ class PersistenceManager:
         try:
             return self._parse(self._read_file(self.tasks_path))
         except Exception as e:
-            print(f"Error loading state: {e}")
+            # The project folder's name and the error text reach a terminal: without their
+            # escape sequences (a coder in a workflow terminal prints with no console that
+            # would clean them).
+            print(f"Error loading state: {terminal_text(e)}")
             return None
 
     @staticmethod
@@ -362,7 +367,8 @@ class PersistenceManager:
             with self._open_write(self.tasks_path, "w") as f:
                 json.dump(state.to_dict(), f, indent=2, ensure_ascii=False)
         except Exception as e:
-            print(f"[PersistenceManager] ERROR saving state to {self.tasks_path}: {e}")
+            print(f"[PersistenceManager] ERROR saving state to {terminal_text(self.tasks_path)}: "
+                  f"{terminal_text(e)}")
 
     def get_codex(self) -> str:
         """Read the Codex (Long-term memory)."""

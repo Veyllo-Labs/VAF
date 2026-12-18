@@ -354,6 +354,26 @@ def test_the_sub_agent_step_completes_only_after_the_save(rig, monkeypatch):
     assert updates[-1]["presence"] == "error" and "disk full" in updates[-1]["status"]
 
 
+class _Cancel(BaseException):
+    """An interrupt or a cancel: nothing derived from Exception."""
+
+
+def test_an_interrupted_run_fails_its_sub_agent_step(rig, monkeypatch):
+    """A run ended by a BaseException (Ctrl+C, a cancel) sends `error` before the interrupt
+    goes on; before, only an Exception did, and the chat's Sub-Agent step stayed running.
+    MUTATION: drop the `except BaseException` branch of run() - red."""
+    def cancel(*a, **k):
+        raise _Cancel()
+
+    monkeypatch.setattr(rig.ra.ResearchAgentTool, "_assemble_html", cancel)
+    with pytest.raises(_Cancel):
+        rig.run()
+    updates = _subagent_updates(rig)
+    assert updates and updates[-1]["presence"] == "error", updates
+    assert "idle" not in [u["presence"] for u in updates], updates
+    assert rig.frames()[-1]["stage"] == "Stopped"
+
+
 def test_the_config_event_reports_the_process_terminal(rig, monkeypatch):
     """Diagnostics name the terminal the piped decision uses, not the panel's proxy. MUTATION:
     `is_tty` from `sys.stdout.isatty()` again - red."""

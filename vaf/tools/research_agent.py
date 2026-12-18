@@ -1334,6 +1334,11 @@ class ResearchAgentTool(BaseTool):
             UI.event("Research Agent", f"Error: {str(e)[:100]}", style="error")
             _publish_presence(f"Error: {str(e)[:100]}", "error")
             raise
+        except BaseException:
+            # An interrupt or a cancel: the chat's Sub-Agent step is failed, or it stays
+            # running with nothing left to end it.
+            _publish_presence("Stopped.", "error")
+            raise
         finally:
             # A run that ends early says so: the live view's last frame is the one a screen
             # keeps, and a terminal panel closes on it.

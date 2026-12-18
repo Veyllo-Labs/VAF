@@ -108,6 +108,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - In the web UI's research window, a section's word count now grows while it is written, and
   a run that ends early, or whose report could not be saved, says `Stopped`; the chat's
   Sub-Agent window then shows the run as failed instead of completed.
+- The coder's terminal panel no longer slows the run down. About a tenth of a second of
+  waiting per step and up to a second at the start are gone. The panel shows each reply once
+  and no longer shows the model's reasoning, in a terminal window and in the web UI's
+  Sub-Agent output.
 - Library: VAF's Telegram and WhatsApp senders, used by the send tools and by delivery to your
   main messenger, now live in the framework (`vaf.core.telegram_send`, `vaf.core.whatsapp_send`)
   instead of the messenger bridges; the engine imports nothing from VAF's product package. What
@@ -170,6 +174,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- A coder run now closes its terminal panel when it ends, a run that fails included, so
+  VAF's terminal lines come back afterwards. A sub-agent window or a research run that is
+  interrupted now marks its step in the chat's Sub-Agent window as failed instead of leaving
+  it running.
 - In the web UI's research window, every section after the first stayed on "planned" during
   its whole web search (up to a minute): the step it started with was dropped as too soon
   after the previous section's last update. Every change of a section's step now shows as

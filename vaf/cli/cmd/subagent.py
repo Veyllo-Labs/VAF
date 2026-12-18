@@ -309,6 +309,28 @@ def run_subagent(
             traceback.print_exc()
         except (BrokenPipeError, OSError):
             pass
+    except BaseException as e:
+        # An interrupt (Ctrl+C in this window) or a cancel. The task is failed and the
+        # window's step closes as failed before the interrupt goes on: otherwise the runner
+        # waits on a heartbeat that has stopped, and the chat's step stays running.
+        # SystemExit is not one: finish_terminal raises it inside this try for an unknown
+        # agent type, whose task is failed already.
+        if isinstance(e, SystemExit):
+            raise
+        stopped = f"Stopped: {type(e).__name__}"
+        if ipc and task_id:
+            try:
+                ipc.fail_task(task_id, stopped)
+                if lg:
+                    lg.event("ipc_fail_task", ok=True, error=stopped)
+            except Exception:
+                pass
+        if session_id:
+            try:
+                _publish_window_line(session_id, task_id, agent_type, stopped, "error")
+            except Exception:
+                pass
+        raise
     
     # The window closes on success and holds on failure, so an error stays readable.
     finish_terminal(success=bool(success), no_auto_close=no_auto_close)

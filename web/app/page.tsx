@@ -27,7 +27,8 @@ import { type NativeDocxDocument, flattenNativeDocxText, replaceTextInNativeDocx
 import { EMPTY_FILE_INFO, type EditorFileInfo } from '@/lib/editorFile';
 import type { SheetDraft } from '@/lib/workbookEdit';
 import { cacheChat, purgeLegacySessionCache } from '@/lib/sessionCache';
-import { connectAccount, markMissingBaselineReload, MISSING_BASELINE_RELOAD_KEY } from '@/lib/socketAccount';
+import { connectAccount, markMissingBaselineReload, markProtocolReload, MISSING_BASELINE_RELOAD_KEY, PROTOCOL_RELOAD_KEY, protocolVerdict, warnProtocolOnce } from '@/lib/socketAccount';
+import { WS_PROTOCOL_VERSION, type WsErrorCode } from '@/lib/wsProtocol';
 import { historyMessage, entryActivity, keepCachedOrphan, ComposerDrafts, LiveHistoryHold, planReplay, closesOwnWorkflow, dictationLanding, sameView, type OpenView } from '@/components/chat/liveView';
 import { anchoredScrollTop, anchorKey, pickAnchor, resolveAnchor, type ChatAnchor, type ChatAnchorRow } from '@/components/chat/chatAnchor';
 import SettingsModal, { type SettingsModalProps } from '@/components/SettingsModal';
@@ -7748,7 +7749,10 @@ function VAFDashboardContent() {
                     // with (`client_id`): only THAT write is settled. A refused line leaves the
                     // pending list and goes back into the box if the box is empty; a refused
                     // reaction or ballot restores nothing. Every other line on its way stays.
-                    if (data.code === 'room_rate') {
+                    // Typed by the registry (web/lib/wsProtocol.ts): a code that leaves it fails
+                    // the build here instead of never matching.
+                    const code = data.code as WsErrorCode | undefined;
+                    if (code === 'room_rate') {
                         // Only in the room it was written in: a refusal that arrives after a
                         // switch drops the pending copy and puts nothing into the other room's
                         // box, where it could go to the wrong room (`boxAfterRefusal`).
@@ -8284,6 +8288,40 @@ function VAFDashboardContent() {
             // The connection's first frame says whose it is. Another account than this page
             // load's first connect: reload before anything else of this socket is applied.
             if (data?.type === 'auth_state') {
+                // The one way out of this document, for either reload below.
+                const reloadPage = () => {
+                    reloadingRef.current = true;
+                    // The old document sends nothing more: its socket closes at once, so a timer or
+                    // an effect of this document (an autosuggest ask with the typed text, a
+                    // run-state ask) cannot reach the next account's connection.
+                    try { socket.close(); } catch { /* already closed */ }
+                    // Nothing of the first account stays drawn or stored for the next document:
+                    // the screen is hidden at once (no React round trip), and the workflow panel
+                    // the tab keeps in sessionStorage (a reload keeps sessionStorage) goes.
+                    document.documentElement.style.visibility = 'hidden';
+                    forgetWorkflowState();
+                    window.location.reload();
+                };
+                // The protocol first: a server newer than this page's code is answered by one
+                // reload per server version, which fetches the matching bundle; any other
+                // difference is reported in the console and the page goes on.
+                let protocolMark: string | null = null;
+                try { protocolMark = sessionStorage.getItem(PROTOCOL_RELOAD_KEY); } catch { /* blocked */ }
+                const protocol = protocolVerdict(data.protocolVersion, WS_PROTOCOL_VERSION, protocolMark);
+                if (protocol === 'reload') {
+                    let storage: Storage | null = null;
+                    try { storage = sessionStorage; } catch { /* blocked */ }
+                    // No mark, no reload: without it the reload could repeat forever.
+                    if (markProtocolReload(storage, data.protocolVersion)) {
+                        reloadPage();
+                        return;
+                    }
+                }
+                if (protocol === 'same') {
+                    try { sessionStorage.removeItem(PROTOCOL_RELOAD_KEY); } catch { /* blocked */ }
+                } else {
+                    warnProtocolOnce(data.protocolVersion, WS_PROTOCOL_VERSION);
+                }
                 let reloadedOnce = false;
                 try { reloadedOnce = sessionStorage.getItem(MISSING_BASELINE_RELOAD_KEY) === '1'; } catch { /* blocked */ }
                 const noBaseline = firstAccountRef.current === undefined;
@@ -8298,17 +8336,7 @@ function VAFDashboardContent() {
                     if (!markMissingBaselineReload(storage)) verdict = 'adopt';
                 }
                 if (verdict === 'reload') {
-                    reloadingRef.current = true;
-                    // The old document sends nothing more: its socket closes at once, so a timer or
-                    // an effect of this document (an autosuggest ask with the typed text, a
-                    // run-state ask) cannot reach the next account's connection.
-                    try { socket.close(); } catch { /* already closed */ }
-                    // Nothing of the first account stays drawn or stored for the next document:
-                    // the screen is hidden at once (no React round trip), and the workflow panel
-                    // the tab keeps in sessionStorage (a reload keeps sessionStorage) goes.
-                    document.documentElement.style.visibility = 'hidden';
-                    forgetWorkflowState();
-                    window.location.reload();
+                    reloadPage();
                     return;
                 }
                 if (verdict === 'adopt') {

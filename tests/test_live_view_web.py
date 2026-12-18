@@ -267,7 +267,7 @@ def test_replayed_frames_are_quiet(guard):
 def test_the_replay_goes_through_the_one_dispatch():
     src = _page()
     assert "const handleFrame = (data: any) => {" in src
-    assert "handleFrame(data);" in _between(src, "socket.onmessage = (event) => {", "};")
+    assert "handleFrame(data);" in _between(src, "socket.onmessage = (event) => {", "socket.onclose")
     # Never a replay inside a replay. A replayed message_complete (a turn that ended and is not
     # stored yet) is quiet by the guards above.
     assert "ev.type !== 'live_replay'" in src
@@ -508,6 +508,70 @@ def test_a_mark_that_cannot_be_written_is_reported():
     })()""")
     assert out == {"ok": True, "blocked": False, "none": False,
                    "store": {"vaf_socket_baseline_reload": "1"}}
+
+
+def test_a_newer_server_reloads_once_and_nothing_else_reloads():
+    """The page's protocol version against the server's: only a server NEWER than the page
+    reloads, once per server version; an older server, no version, a malformed one and the
+    second time for the same version go on. MUTATION: reload when the server is older - red;
+    skip the mark check (reload again for the version already reloaded for) - red."""
+    verdict = lambda server, mark: _run(
+        SOCKET, f"m.protocolVerdict({server}, 1, {json.dumps(mark)})")
+    assert verdict("1", None) == "same"
+    assert verdict("2", None) == "reload"
+    assert verdict("2", "2") == "differs"
+    assert verdict("3", "2") == "reload"              # a later bump reloads once more
+    assert verdict("undefined", None) == "differs"
+    assert verdict("0", None) == "differs"            # an older server: a reload cannot help
+    assert verdict("'2'", None) == "differs"          # a version that is no number
+    assert verdict("2.5", None) == "differs"
+    assert verdict("null", None) == "differs"
+
+
+def test_the_protocol_mark_and_the_one_warning():
+    """The mark names the version reloaded for, and a mark that cannot be written is
+    reported (then the page must not reload). The console warning comes once per page load.
+    MUTATION: report success when setItem throws - red; warn on every call - red."""
+    out = _run(SOCKET, """(() => {
+        const store = {};
+        const ok = m.markProtocolReload({setItem: (k, v) => { store[k] = v; }}, 2);
+        const blocked = m.markProtocolReload({setItem: () => { throw new Error('QuotaExceeded'); }}, 2);
+        const none = m.markProtocolReload(null, 2);
+        const said = [];
+        const first = m.warnProtocolOnce(0, 1, (line) => said.push(line));
+        const second = m.warnProtocolOnce(3, 1, (line) => said.push(line));
+        return {ok, blocked, none, store, first, second, said};
+    })()""")
+    assert out["store"] == {"vaf_ws_protocol_reload": "2"}
+    assert (out["ok"], out["blocked"], out["none"]) == (True, False, False)
+    assert (out["first"], out["second"]) == (True, False)
+    assert len(out["said"]) == 1 and "protocol 0" in out["said"][0] and "for 1" in out["said"][0]
+
+
+def test_the_page_checks_the_protocol_first_and_reloads_one_way():
+    """The version is decided in the `auth_state` branch before the account, from the
+    generated registry, and both reloads go through ONE function (a second copy of the reload
+    steps is how one of them would forget the close or the hidden screen).
+    MUTATION: inline a second copy of the reload steps - red; decide the account first - red;
+    reload for the protocol without writing the mark - red."""
+    src = _page()
+    assert "import { WS_PROTOCOL_VERSION, type WsErrorCode } from '@/lib/wsProtocol';" in src
+    onmsg = _between(src, "socket.onmessage = (event) => {", "socket.onclose")
+    branch = _between(onmsg, "if (data?.type === 'auth_state') {", "handleFrame(data);")
+    assert branch.index("protocolVerdict(data.protocolVersion, WS_PROTOCOL_VERSION, protocolMark)") \
+        < branch.index("connectAccount(firstAccountRef.current, data.accountId,")
+    assert onmsg.count("window.location.reload();") == 1
+    assert onmsg.count("reloadPage();") == 2
+    reload_fn = _between(onmsg, "const reloadPage = () => {", "};")
+    for step in ("reloadingRef.current = true;", "try { socket.close(); } catch { /* already closed */ }",
+                 "document.documentElement.style.visibility = 'hidden';", "forgetWorkflowState();",
+                 "window.location.reload();"):
+        assert step in reload_fn, step
+    protocol = _between(branch, "if (protocol === 'reload') {", "let reloadedOnce = false;")
+    assert protocol.index("if (markProtocolReload(storage, data.protocolVersion)) {") \
+        < protocol.index("reloadPage();")
+    assert "sessionStorage.removeItem(PROTOCOL_RELOAD_KEY)" in protocol
+    assert "warnProtocolOnce(data.protocolVersion, WS_PROTOCOL_VERSION);" in protocol
 
 
 def test_the_page_decides_before_any_other_frame():

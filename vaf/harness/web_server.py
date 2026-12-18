@@ -27,6 +27,7 @@ from datetime import date as _date, datetime as _datetime
 log("WebServer", "Basic imports done")
 
 from vaf.harness.web_interface import get_web_interface
+from vaf.harness.ws_protocol import PROTOCOL_VERSION, error_frame, read_command, refusal_frame
 from vaf.core.parent_relay import FILE_RECORD, address
 from vaf.core.session import (CREATED_FILES_KEY, TURN_ID_KEY, TURN_ROUNDS_KEY, SessionManager, Session,
                               default_session_id)
@@ -5398,8 +5399,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
     # Use cookie if frontend didn't pass token in URL (e.g. after login from same host)
     if not token and hasattr(websocket, "cookies") and websocket.cookies:
         token = websocket.cookies.get(VAF_TOKEN_COOKIE)
-    # Prefer X-Forwarded-For (set by the integrated HTTPS proxy) so a LAN device shows its REAL IP in the
-    # network map, not 127.0.0.1 (the proxy). Fall back to the direct peer for the desktop/localhost path.
+    # The real client through the shared resolver (`connection_client_ip`): X-Forwarded-For only
+    # when the peer is the integrated proxy on loopback, else the direct peer.
     client_ip = _ws_client_ip(websocket)
     print(f"[WebSocket] Connection attempt from {client_ip}")
     log("API", f"WebSocket connection attempt from {client_ip}")
@@ -5648,6 +5649,9 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
             "accountId": str(_account_id) if _account_id else None,
             "username": (user_context or {}).get("username"),
             "role": (user_context or {}).get("role"),
+            # The /ws protocol's version (vaf/harness/ws_protocol.py): a page built for an
+            # older one reloads once to fetch the matching bundle (web/lib/socketAccount.ts).
+            "protocolVersion": PROTOCOL_VERSION,
         })
         # Store user_scope_id for RAG/task metadata (memory_save, memory search). Fallback to user_id if no scope in token.
         if user_context and (user_context.get("user_scope_id") or user_context.get("user_id")):
@@ -5811,7 +5815,13 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
             data_str = await _rx.next_frame()
             tray_context.register_websocket_activity()
             try:
-                cmd = json.loads(data_str)
+                # The gate (vaf/harness/ws_protocol.py): a frame that is no JSON object, or whose
+                # type is not registered, is answered with an error frame and the socket stays
+                # open; the chain below only ever sees a registered type.
+                cmd, refused = read_command(data_str)
+                if refused is not None:
+                    await websocket.send_json(refusal_frame(refused))
+                    continue
                 # Several handlers below read the incoming message via `data`; keep it as an alias of
                 # `cmd` so they work on a fresh connection. (Handlers that fetch over HTTP locally
                 # rebind `data = resp.json()`, which is unaffected by this alias.)
@@ -5861,8 +5871,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         history = await asyncio.get_running_loop().run_in_executor(
                             _room_lane_pool(), _history)
                         if history is None:
-                            await websocket.send_json({"type": "error",
-                                                       "message": "Access denied"})
+                            await websocket.send_json(error_frame("access_denied", "Access denied"))
                             continue
                     except Exception as _hist_err:
                         log("API", f"room_task_history failed: {_hist_err}")
@@ -5893,7 +5902,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             _room_lane_pool(), _open_row)
                         if row is None:
                             log("API", f"Access denied: open_room for a room the user has not joined")
-                            await websocket.send_json({"type": "error", "message": "Access denied"})
+                            await websocket.send_json(error_frame("access_denied", "Access denied"))
                             continue
 
                         if row.get("invited"):
@@ -5907,7 +5916,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                                    user_scope_id=user_scope_id)
                     except Exception as e:
                         log("API", f"open_room failed: {e}", "ERROR")
-                        await websocket.send_json({"type": "error", "message": "Room could not be opened"})
+                        await websocket.send_json(error_frame("room_failed", "Room could not be opened"))
 
                 elif type == "open_app_room":
                     # The Veyllo App room (vaf/core/app_link/room.py): answered as a room view,
@@ -5918,8 +5927,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         from vaf.core.app_link import room as app_room
                         payload = await asyncio.to_thread(app_room.view, user_scope_id)
                         if not payload["room"]["appRoom"]["devices"]:
-                            await websocket.send_json({"type": "error",
-                                                       "message": "No Veyllo App is paired"})
+                            await websocket.send_json(error_frame("app_not_paired", "No Veyllo App is paired"))
                             continue
                         await websocket.send_json({"type": "room_transcript", **payload})
                         # Read up to the newest line of what was SENT, after it went out: a
@@ -5935,8 +5943,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             app_room.changed(user_scope_id)
                     except Exception as e:
                         log("API", f"open_app_room failed: {e}", "ERROR")
-                        await websocket.send_json({"type": "error",
-                                                   "message": "The Veyllo App room could not be opened"})
+                        await websocket.send_json(error_frame("room_failed",
+                                                             "The Veyllo App room could not be opened"))
 
                 elif type == "room_typing":
                     # A keypress in the room's input box. Presence, not
@@ -5995,22 +6003,23 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             # `code` for the page, which words it from its catalogues
                             # (`appRoomRateLimited`); `message` for any other client;
                             # `client_id` names the write that was refused.
-                            await websocket.send_json({"type": "error", "code": "room_rate",
-                                                       "message": ROOM_WRITES_REFUSED,
-                                                       "client_id": write_id})
+                            await websocket.send_json(error_frame("room_rate", ROOM_WRITES_REFUSED,
+                                                                 client_id=write_id))
                             continue
 
                         # The store work runs on the room lane's threads (`_room_lane_pool`), not
                         # on the loop every connection shares. It answers None when the command
-                        # was carried out, the message of a refusal, or "" for a command that
-                        # does nothing.
+                        # was carried out, the message of a refusal, `not_member` for a caller
+                        # outside the room, or "" for a command that does nothing.
+                        not_member = object()
+
                         def _act():
                             # Members only. An INVITED person has a row in the sidebar
                             # too, and speaking here would join them past the door they
                             # have not answered - the filter keeps them at it.
                             if wanted not in member_room_ids(user_scope_id):
                                 log("API", f"Access denied: {type} for a room the user is not in")
-                                return "Access denied"
+                                return not_member
 
                             room = Room.open(wanted)
                             key = participant_key("cli", user_scope_id)
@@ -6127,8 +6136,10 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         refusal = await asyncio.get_running_loop().run_in_executor(
                             _room_lane_pool(), _act)
                         if refusal is not None:
-                            if refusal:
-                                await websocket.send_json({"type": "error", "message": refusal})
+                            if refusal is not_member:
+                                await websocket.send_json(error_frame("access_denied", "Access denied"))
+                            elif refusal:
+                                await websocket.send_json(error_frame("room_refused", refusal))
                             continue
 
                         # Answer with the room as it now stands, so the view repaints
@@ -6156,10 +6167,10 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                     await _sidebar_sessions(user_scope_id)),
                             })
                     except RoomError as e:
-                        await websocket.send_json({"type": "error", "message": str(e)})
+                        await websocket.send_json(error_frame("room_refused", str(e)))
                     except Exception as e:
                         log("API", f"{type} failed: {e}", "ERROR")
-                        await websocket.send_json({"type": "error", "message": "Room action failed"})
+                        await websocket.send_json(error_frame("room_failed", "Room action failed"))
 
                 elif type in ("accept_room_invite", "decline_room_invite"):
                     # The invitee answering at the door. Membership is exactly what
@@ -6207,9 +6218,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         room = await asyncio.get_running_loop().run_in_executor(
                             _room_lane_pool(), _answer)
                         if room is None:
-                            await websocket.send_json({
-                                "type": "error",
-                                "message": "There is no open invitation for you here"})
+                            await websocket.send_json(error_frame(
+                                "invitation_closed", "There is no open invitation for you here"))
                             continue
                         # The sidebar first: the row changes from a door into a room
                         # (or leaves the list), and the same person may have the app
@@ -6233,11 +6243,10 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         except Exception:
                             pass
                     except (TicketInvalid, RoomError) as e:
-                        await websocket.send_json({"type": "error", "message": str(e)})
+                        await websocket.send_json(error_frame("room_refused", str(e)))
                     except Exception as e:
                         log("API", f"{type} failed: {e}", "ERROR")
-                        await websocket.send_json({"type": "error",
-                                                   "message": "Room action failed"})
+                        await websocket.send_json(error_frame("room_failed", "Room action failed"))
 
                 elif type in ("invite_account", "revoke_room_invite", "room_invite_agent",
                               "room_invitation_text", "room_invite_candidates"):
@@ -6265,7 +6274,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         room, identity = await asyncio.get_running_loop().run_in_executor(
                             _room_lane_pool(), _enter)
                         if room is None or identity is None:
-                            await websocket.send_json({"type": "error", "message": "Access denied"})
+                            await websocket.send_json(error_frame("access_denied", "Access denied"))
                             continue
 
                         if type == "room_invite_candidates":
@@ -6295,13 +6304,11 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             scope = await asyncio.get_running_loop().run_in_executor(
                                 None, scope_id_for_username, account)
                             if not scope:
-                                await websocket.send_json({
-                                    "type": "error",
-                                    "message": f"There is no account called '{account}'"})
+                                await websocket.send_json(error_frame(
+                                    "unknown_account", f"There is no account called '{account}'"))
                                 continue
                             if str(scope) == str(user_scope_id):
-                                await websocket.send_json({
-                                    "type": "error", "message": "That is your own account"})
+                                await websocket.send_json(error_frame("own_account", "That is your own account"))
                                 continue
                             # The first invitation OPENS a one-account room to other
                             # accounts. The browser warned before the click (the
@@ -6362,17 +6369,15 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 _room_lane_pool(), room.invitations, identity)
                             record = next((r for r in listed if r["id"] == invitation_id), None)
                             if record is None:
-                                await websocket.send_json({
-                                    "type": "error",
-                                    "message": "That invitation is not open any more"})
+                                await websocket.send_json(error_frame(
+                                    "invitation_closed", "That invitation is not open any more"))
                                 continue
                             try:
                                 # Off the loop for the same reason as the minting above.
                                 text = await asyncio.get_running_loop().run_in_executor(
                                     _room_invite_pool(), invitation_text, room, record)
                             except ValueError as _text_err:
-                                await websocket.send_json({"type": "error",
-                                                           "message": str(_text_err)})
+                                await websocket.send_json(error_frame("room_refused", str(_text_err)))
                                 continue
                             await websocket.send_json({
                                 "type": "room_invitation",
@@ -6392,11 +6397,10 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             _room_lane_pool(), Room.open, wanted)
                         await _send_room_transcript(websocket, reopened, user_scope_id)
                     except RoomError as e:
-                        await websocket.send_json({"type": "error", "message": str(e)})
+                        await websocket.send_json(error_frame("room_refused", str(e)))
                     except Exception as e:
                         log("API", f"{type} failed: {e}", "ERROR")
-                        await websocket.send_json({"type": "error",
-                                                   "message": "Room action failed"})
+                        await websocket.send_json(error_frame("room_failed", "Room action failed"))
 
                 elif type == "load_session":
                     sid = cmd.get("id")
@@ -6406,7 +6410,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         allowed, loaded = _ws_session_owner_ok(websocket, sid)
                         if not allowed:
                             log("API", f"Access denied: load_session {sid} does not belong to user {user_scope_id}")
-                            await websocket.send_json({"type": "error", "message": "Access denied"})
+                            await websocket.send_json(error_frame("access_denied", "Access denied"))
                             continue
                         if loaded is None:
                             loaded = session_mgr.load(sid)
@@ -6521,7 +6525,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     allowed, loaded = _ws_session_owner_ok(websocket, sid)
                     if not allowed:
                         log("API", f"Access denied: delete_session {sid} not owned by {user_scope_id}")
-                        await websocket.send_json({"type": "error", "message": "Access denied"})
+                        await websocket.send_json(error_frame("access_denied", "Access denied"))
                         continue
                     # WHETHER TO ASK IS DECIDED HERE, not in the browser.
                     #
@@ -6585,7 +6589,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     allowed, loaded = _ws_session_owner_ok(websocket, sid)
                     if not allowed:
                         log("API", f"Access denied: hide_session {sid} not owned by {user_scope_id}")
-                        await websocket.send_json({"type": "error", "message": "Access denied"})
+                        await websocket.send_json(error_frame("access_denied", "Access denied"))
                         continue
                     # A thinking run leaves the list the same way a chat leaves the
                     # store, so it is asked about the same way. Hiding keeps the
@@ -6648,7 +6652,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         allowed, _ = _ws_session_owner_ok(websocket, sid)
                         if not allowed:
                             log("API", f"Access denied: rename_session {sid} not owned by {user_scope_id}")
-                            await websocket.send_json({"type": "error", "message": "Access denied"})
+                            await websocket.send_json(error_frame("access_denied", "Access denied"))
                             continue
                         session_mgr.rename(sid, new_name)
                         # Notify Main Loop to update in-memory object
@@ -7146,7 +7150,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     allowed, _ = _ws_session_owner_ok(websocket, session_id, allow_missing=True)
                     if not allowed:
                         log("API", f"Access denied: artifact_edit {session_id} not owned by {user_scope_id}")
-                        await websocket.send_json({"type": "error", "message": "Access denied"})
+                        await websocket.send_json(error_frame("access_denied", "Access denied"))
                         continue
                     file = cmd.get("file", "")
                     code = cmd.get("code", "")
@@ -7335,7 +7339,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         _chat_allowed, _ = _ws_session_owner_ok(websocket, session_id, allow_missing=True)
                         if not _chat_allowed:
                             log("API", f"Access denied: chat into {session_id} not owned by {user_scope_id}")
-                            await websocket.send_json({"type": "error", "message": "Access denied"})
+                            await websocket.send_json(error_frame("access_denied", "Access denied"))
                             continue
 
                         # Ensure this connection is subscribed to the session we're queueing for,
@@ -10465,7 +10469,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     _ok_regen, _ = _ws_session_owner_ok(websocket, session_id)
                     if not _ok_regen:
                         log("API", f"Access denied: regenerate_last_reply {session_id} not owned by caller")
-                        await websocket.send_json({"type": "error", "message": "Access denied"})
+                        await websocket.send_json(error_frame("access_denied", "Access denied"))
                         continue
                     _tq_regen = TaskQueue()
                     # Never mid-run. The running turn holds an index into the live
@@ -10662,6 +10666,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         })
 
             except json.JSONDecodeError:
+                # Not the frame (`read_command` parsed it): a handler's callee that decodes
+                # JSON of its own and fails keeps the socket open, as it always did.
                 pass
                 
     except WebSocketDisconnect:

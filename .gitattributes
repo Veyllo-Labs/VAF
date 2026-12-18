@@ -17,3 +17,5 @@ vaf/auth/data/*.txt text eol=lf
 tests/fixtures/app_link/*.json text eol=lf
 # The web server's wire snapshot, which scripts/wire_contract.py reproduces byte for byte.
 tests/fixtures/wire_contract/*.json text eol=lf
+# The /ws registry as TypeScript, which the same script reproduces byte for byte.
+web/lib/wsProtocol.ts text eol=lf

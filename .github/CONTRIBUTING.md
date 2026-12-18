@@ -174,16 +174,23 @@ before a tag.
 The web server's wire is pinned by `tests/test_wire_contract_snapshot.py`: the OpenAPI spec of
 every HTTP route (prose stripped, so a docstring edit does not count) and the message types of
 the `/ws` socket on both sides, the server's handler and the web UI's listeners. The snapshot in
-`tests/fixtures/wire_contract/` records what the code does today, known mismatches included; it
-is not the versioned protocol. When you add, remove or change a route, a request or response
-model or a message type on purpose:
+`tests/fixtures/wire_contract/` records what the code does today, known mismatches included. The
+versioned `/ws` protocol is the registry beside it, `vaf/harness/ws_protocol.py` (the message
+types on both sides, the protocol version and the error codes), documented in "Message Types" of
+[WEBUI_WEBSOCKET_FLOW.md](../docs/web-ui/WEBUI_WEBSOCKET_FLOW.md#message-types). When you add,
+remove or change a route, a request or response model or a message type on purpose:
 
-1. Make the change.
-2. Run `venv/bin/python scripts/wire_contract.py --write`. It rewrites both files and prints
-   what changed (`BREAKING:` first when something left the wire: a route, a schema, a message
-   type the handler dispatches on, or a message the server no longer sends), a 12-character
-   digest and the marker to add. Review `git diff tests/fixtures/wire_contract/` for the
-   details of each change.
+1. Make the change. A new `/ws` message type is registered in `vaf/harness/ws_protocol.py`
+   (`CLIENT_TYPES` for one the browser sends; `SERVER_OWN_TYPES` for a frame the server builds)
+   and gets a line in its direction's subsection of the protocol doc; the server answers an
+   unregistered type with an error and never dispatches it. Raise `PROTOCOL_VERSION` only for a
+   break (a type or a field a client reads removed or renamed, a field whose meaning changed).
+2. Run `venv/bin/python scripts/wire_contract.py --write`. It rewrites both files and
+   `web/lib/wsProtocol.ts` (the registry as TypeScript; never edit it by hand) and prints what
+   changed (`BREAKING:` first when something left the wire: a route, a schema, a message type
+   the handler dispatches on, a message the server no longer sends or an error code, and when
+   the protocol version changed), a 12-character digest and the marker to add. Review
+   `git diff tests/fixtures/wire_contract/` for the details of each change.
 3. Add a line under `CHANGELOG.md [Unreleased]` that says what changed and contains the
    marker, ``wire contract `<digest>` ``. A removal goes under `### Changed` and starts with
    "Breaking:".

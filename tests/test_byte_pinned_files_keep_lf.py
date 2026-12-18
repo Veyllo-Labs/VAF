@@ -122,6 +122,8 @@ def test_the_scan_sees_the_known_case():
     assert "tests/fixtures/app_link/qr_vectors.json" in _tracked_files("tests/fixtures/app_link/*")
     # The same shape: the web server's wire snapshot (tests/test_wire_contract_snapshot.py).
     assert "tests/fixtures/wire_contract/*" in found
+    # Its generated TypeScript: one named file, compared with the generator's bytes.
+    assert "web/lib/wsProtocol.ts" in found
 
 
 def test_a_tracked_name_with_a_space_stays_one_name(monkeypatch):

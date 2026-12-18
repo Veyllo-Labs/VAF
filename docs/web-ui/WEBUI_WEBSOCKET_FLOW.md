@@ -74,7 +74,7 @@ directly and never passes through the proxy at all. **A new socket is tested ove
 ## Connection Sequence (Happy Path)
 
 1. WebUI opens its WebSocket. Any HTTPS page, and an HTTP page on port 80 or with no explicit port in its URL, dials its own origin (`/ws`): it came through a proxy, and the integrated one relays `/ws` itself. Asking the server instead would name the port the proxy bound, which is not the port the browser dialled once a port forward, a NAT or a load balancer sits in between (measured: a page on a forwarded `:18443` dialled `:8443` and never connected). Every other page asks `/api/network/ws-config`: `ws://<host>:<local_network_port>/ws` when TLS is off (8001 unless that key says otherwise), and plain `ws://127.0.0.1:8005/ws` for the local desktop (which loads `http://127.0.0.1:3000` and cannot use the proxy's self-signed cert). Pinned by `tests/test_ws_config.py`.
-2. Backend sends `auth_state` first, before anything else on that connection (`{authenticated, accountId, username, role}`; `accountId` is the account the ownership checks use: the token's scope, or the local admin's on the tokenless localhost lane), then `session_list` and then `history_update` (auto-load latest session, marked `autoLoad: true`; the first CONVERSATION of the list, `first_conversation_id`, never the Veyllo App room's row or an agent room's, which name no session) followed by that chat's `live_replay`. A page that already shows a chat (a reconnect) ignores the auto-loaded one and sends `load_session` for its own chat.
+2. Backend sends `auth_state` first, before anything else on that connection (`{authenticated, accountId, username, role, protocolVersion}`; `accountId` is the account the ownership checks use: the token's scope, or the local admin's on the tokenless localhost lane; `protocolVersion` is the version of this protocol, see [Version, registry and errors](#version-registry-and-errors)), then `session_list` and then `history_update` (auto-load latest session, marked `autoLoad: true`; the first CONVERSATION of the list, `first_conversation_id`, never the Veyllo App room's row or an agent room's, which name no session) followed by that chat's `live_replay`. A page that already shows a chat (a reconnect) ignores the auto-loaded one and sends `load_session` for its own chat.
 3. Frontend sets `currentSessionId` and starts sending `chat` messages with session ID.
 4. Backend queues the task with metadata (`origin_channel`, `task_class`, `enqueue_session_id`).
 5. Headless agent processes and streams `agent_message_update`.
@@ -287,21 +287,76 @@ Key rules:
   was computed before the chat frame reached the queue); the send-time ref is zeroed
   on every session switch, so a stale flag can never survive a switch-back.
 - WebUI enqueue path rejects implicit fallback into messenger sessions (`telegram_*`, `discord_*`, `whatsapp_*`) when `sessionId` is missing, to prevent cross-channel routing.
-- **Server-side ownership gate:** The Veyllo App room's row id (`app:veyllo_app`) names no session and is refused for everyone, the admin included (`is_app_row_id`). Beyond frontend `sessionId` filtering, the backend enforces ownership before the first side effect of every session command - `chat` (before subscribing to the session stream), `load_session`, `delete_session`, `rename_session`, `hide_session`, `artifact_edit`, and `regenerate_last_reply` (which deletes stored messages, so it takes the strict form of the gate: a session that does not exist is refused rather than allowed through). The caller must own the session (`metadata.user_scope_id` matches) or be admin (connection role `admin` or local-admin scope); a session with no recorded scope is admin-only. An id that cannot name a session file (a path separator, `.` or `..`, a leading dot, a control character, a drive prefix, surrounding spaces; `check_session_id`) is refused for everyone, and for an id with no file yet a non-admin passes only with an id the server hands out (a minted `<colour><6 digits>` or their own default chat), so the first message cannot claim a channel chat's id or a variant of someone else's. On denial the server sends `{"type":"error","message":"Access denied"}` and continues the receive loop (it does not close the socket). The `session_list` agrees with the gate on no-scope sessions: it lists them for the machine owner's scope only (`SessionManager.list_ui`, `is_session_owner`), so no account is shown a chat the gate refuses it.
+- **Server-side ownership gate:** The Veyllo App room's row id (`app:veyllo_app`) names no session and is refused for everyone, the admin included (`is_app_row_id`). Beyond frontend `sessionId` filtering, the backend enforces ownership before the first side effect of every session command - `chat` (before subscribing to the session stream), `load_session`, `delete_session`, `rename_session`, `hide_session`, `artifact_edit`, and `regenerate_last_reply` (which deletes stored messages, so it takes the strict form of the gate: a session that does not exist is refused rather than allowed through). The caller must own the session (`metadata.user_scope_id` matches) or be admin (connection role `admin` or local-admin scope); a session with no recorded scope is admin-only. An id that cannot name a session file (a path separator, `.` or `..`, a leading dot, a control character, a drive prefix, surrounding spaces; `check_session_id`) is refused for everyone, and for an id with no file yet a non-admin passes only with an id the server hands out (a minted `<colour><6 digits>` or their own default chat), so the first message cannot claim a channel chat's id or a variant of someone else's. On denial the server sends `{"type":"error","code":"access_denied","message":"Access denied"}` and continues the receive loop (it does not close the socket). The `session_list` agrees with the gate on no-scope sessions: it lists them for the machine owner's scope only (`SessionManager.list_ui`, `is_session_owner`), so no account is shown a chat the gate refuses it.
 
 ## Message Types
 
-The type names on both sides are pinned by `tests/test_wire_contract_snapshot.py` against
-`tests/fixtures/wire_contract/ws_types.json`, which records what the `/ws` handler dispatches on
-(`client_to_server`), what the web UI's three listeners handle (`page.tsx`, `VoiceCallLayer.tsx`,
-`VoiceEnrollmentCall.tsx`; `server_to_client.handled_by_the_web_ui`), and the known mismatches:
-types the UI handles that nothing in `vaf/` sends (`handled_without_a_sender`), and frames the
-web modules send that no listener handles (`sent_without_a_handler`). The test also requires every
-type the UI sends as a literal to be one the handler dispatches on, because the handler's
-if/elif chain has no final `else` and drops an unknown type without a word. A change is accepted
-with `scripts/wire_contract.py --write` plus a `CHANGELOG.md` line naming the digest it prints.
-The lists below are prose and may be incomplete; the snapshot is the measured truth, and it is
-not the versioned protocol.
+This section is the `/ws` protocol: every message type the server dispatches on and every
+frame it sends, each with at least one line below. Three pieces keep it true. The registry,
+`vaf/harness/ws_protocol.py`, DECLARES the types, the version and the error codes. The snapshot,
+`tests/fixtures/wire_contract/ws_types.json` (written by `scripts/wire_contract.py --write`),
+MEASURES what the code does: what the `/ws` handler dispatches on (`client_to_server`), what the
+web UI's three listeners handle (`page.tsx`, `VoiceCallLayer.tsx`, `VoiceEnrollmentCall.tsx`;
+`server_to_client.handled_by_the_web_ui`), and the known mismatches (types the UI handles that
+nothing in `vaf/` sends, `handled_without_a_sender`; frames the web modules send that no listener
+handles, `sent_without_a_handler`). The tests TIE them: `tests/test_ws_protocol.py` requires the
+registry's client types to be exactly what the handler dispatches on, its server types to hold
+every sender, every error frame to carry a registered code, and this section to name every
+registered type in its direction's subsection; `tests/test_wire_contract_snapshot.py` requires
+the snapshot and `web/lib/wsProtocol.ts` to equal the generator's output and `CHANGELOG.md` to
+name the snapshot's digest.
+
+### Version, registry and errors
+
+- **The version.** `protocolVersion` in `auth_state`, the first frame of every connection, is
+  version 1 (`PROTOCOL_VERSION`). It goes up only for a break: a type or a field a client reads
+  removed or renamed, or a field whose meaning changed. A new type, a new optional field or a
+  new error code keeps the version. Every change of the registry, breaking or not, changes the
+  snapshot's digest and therefore needs a `CHANGELOG.md` line; a version change or a removed
+  code is reported by the generator as `BREAKING:`.
+- **The web UI's side.** `web/lib/wsProtocol.ts` is the registry as TypeScript, generated by
+  `scripts/wire_contract.py --write` and never edited by hand: `WS_PROTOCOL_VERSION`,
+  `CLIENT_FRAME_TYPES`, `SERVER_FRAME_TYPES` and `WS_ERROR_CODES`, each list with its union type
+  (`ClientFrameType`, `ServerFrameType`, `WsErrorCode`). The page compares the server's version
+  with its own in the `auth_state` branch, before the account check
+  (`protocolVerdict` in `web/lib/socketAccount.ts`): a server NEWER than the page reloads the
+  page once per server version (marked in sessionStorage, `vaf_ws_protocol_reload`, and never
+  without the mark), which fetches the matching bundle; any other difference (an older server, a
+  server that names no version, the one reload already done) is reported once in the browser
+  console and the page goes on. Nothing visible changes.
+- **The gate.** Every text frame passes `read_command` before the handler's if/elif chain: a
+  frame that is not JSON, nests past the parser's limit or is not a JSON object is answered
+  `bad_frame`; an object whose `type` is missing, not a string or not registered is answered
+  `unknown_type`. The answer is one error frame with a fixed sentence (the received type is not
+  echoed), and the socket stays open: the next valid command is answered as always. A frame
+  that was dropped without a word before (an unknown type) or that closed the socket (`[1]`,
+  deep nesting) now gets this answer. The page's `error` branch also runs its reconnect fallback
+  on any error frame, so a type the page sends must be registered first (the tests require
+  every literal type the web UI sends to be).
+- **Error frames.** `{"type": "error", "code": "<code>", "message": "<text>"}`, built by
+  `error_frame` (which refuses an unregistered code); `room_rate` adds `client_id`. A client
+  decides by `code`; `message` is for a person and may be reworded. The codes:
+
+| code | meaning |
+|---|---|
+| `access_denied` | the connection's account may not act on that chat, room or setting |
+| `room_rate` | too many room lines, reactions and ballots in a minute; `client_id` names the refused write |
+| `room_failed` | a room command failed on the server; the server logged why |
+| `room_refused` | the room refused the action; the message is the room's own reason |
+| `app_not_paired` | no Veyllo App is paired with this account |
+| `invitation_closed` | the invitation is not open (any more) |
+| `unknown_account` | an invitation names no VAF account |
+| `own_account` | an invitation names the inviting account itself |
+| `unknown_type` | the frame's type is missing, not text, or not one this server knows |
+| `bad_frame` | the frame is not a JSON object |
+
+- **Named boundary:** the `error`/`reason` texts inside the other answer frames (`skill_error`,
+  `custom_tool_error`, `stt_error`, `trusted_source_updated` and the like) carry no code yet,
+  and the payload fields of each type are described here, not declared in the registry.
+- **Adding a type.** Register it in `vaf/harness/ws_protocol.py` (`CLIENT_TYPES`, or
+  `SERVER_OWN_TYPES` for a frame the server builds; an agent event is registered by being in
+  `vaf.UI_EVENT_TYPES`), give it a line below, run `scripts/wire_contract.py --write` (the
+  fixtures and the TypeScript) and add the `CHANGELOG.md` line with the printed digest.
 
 ### Client → Server
 
@@ -515,6 +570,158 @@ not the versioned protocol.
   the emoji at compose), so the browser sends the emoji and the id and nothing else;
   a reaction wakes nobody and counts as unread for nobody. Answers with a fresh
   `room_transcript`, where the chip appears under its message.
+- `stop_generation` (`{ sessionId?, scope? }`): the Stop button. Without `sessionId` the
+  connection's current session is used, and with neither nothing happens and no frame is sent. A
+  session the caller does not own is dropped with a log line and no reply (`_ws_session_owner_ok`,
+  `allow_missing`). The call goes to `vaf.stop_session` (the generation, queued follow-ups, a
+  waiting confirmation) and cancels the session's in-flight attachment indexing. A running
+  sub-agent is stopped only with `scope: "all"`. Answered with `generation_stopped`
+  (`{ sessionId, subagentsKept }`).
+- `artifact_edit` (`{ sessionId?, file, code, source? }`): the artifact panel saving an edit
+  (debounced 500 ms in `page.tsx`). Ownership-gated like the session commands (`allow_missing`);
+  a refusal answers `error` (`code: "access_denied"`). Stores `{ file, code, updatedAt, source }`
+  (`source` defaults to `"web"`) in `runtime_state["artifact"]` and sends `artifact_update` to
+  every connection on that session (`broadcast_to_session`). A failed load or save is only
+  logged: no reply.
+- `get_autosuggest` (`{ text }`): the inline completion of the chat input, suggested only from
+  what this account has typed (`autosuggest_for`). Answered with `autosuggest_result`
+  (`{ suggestion }`). An empty `text`, or a connection without an account, gets no reply.
+- `learn_document_start` (`{ sessionId?, name }`): the learn button of the Document Viewer (see
+  [WEB_UI.md](WEB_UI.md)). Ownership-gated. The file is the stored path of the
+  `sidebar_documents` entry called `name` and must lie inside the session's attachments
+  directory; a path from the client is never used. Spawns a `learn_agent` sub-agent and answers
+  `learn_started` (`{ sessionId, name, taskId }`). A refusal answers `learn_denied`
+  (`{ sessionId, name, reason }`, `reason` one of `missing_session_or_name`, `not_owned`,
+  `no_persisted_file`, `already_learning`, `already_learned` with a `message`, `spawn_failed`).
+- `learn_document_cancel` (`{ sessionId?, taskId }`): touches the job's cancel flag file, which
+  the job reads at its next batch boundary. It does this only when the caller owns the session
+  and `taskId` is an active task of that session. Never answered, not even on refusal.
+- `save_config` (`{ config }`): the Settings save; it runs the same `Config` steps as
+  `PATCH /api/config`. A body that is not an object, nests too deep or holds text UTF-8 cannot
+  encode is answered `config_saved` with `status: "error"`. Route-owned keys are dropped for
+  everyone. For a non-admin, `split_connection_toggles` keeps only the non-global keys plus the
+  account's own channel switches; the global keys it removes go without a word and the reply
+  still says `success`. API keys move into the encrypted store, and a key the key ring refuses
+  saves nothing (`status: "error"`). On success the server queues `RELOAD_CONFIG` (priority 1,
+  ahead of waiting chats) and answers `config_saved` (`{ status: "success", requires_refresh }`,
+  true when `provider` changed). An empty object `{}` gets no reply.
+- `get_api_models` (`{ provider?, api_key? }`, `provider` defaults to `"openai"`): the Settings
+  model picker, read from the provider's discovery URL (`provider_registry.models_discovery`).
+  When the payload has no `api_key`, the stored key is used (`resolve_api_key`); the key never
+  leaves the server. Answered with `api_models_list` (`{ provider, models }`). A provider with no
+  remote listing, a missing key, an HTTP error and an exception all give an empty `models` list
+  with no error field.
+- **Local models:** `get_model_preview` (`{ repo_id }`) answers `model_preview`
+  (`{ repo_id, card_content, gguf_files }`, the files as `{ filename, size_bytes }` sorted by
+  size, or `error`). The Hugging Face calls run directly on the server's event loop, not in an
+  executor. `download_model` (`{ repo_id, filename? }`) is admin-only and is refused while the
+  installation profile forbids local inference. Without `filename` it downloads the smallest
+  GGUF in the repo. It streams `model_download_progress`
+  (`{ progress_pct, bytes_done, bytes_total, speed_str }`) and ends with `model_download_done`
+  (`{ success, error, models }`); every refusal is a `model_download_done` with
+  `success: false`. `cancel_model_download` (no payload) cancels this socket's own download.
+  Any other running download (the first-run GGUF, a vLLM model of an engine switch) can be
+  cancelled only by an admin. It is never answered: a refused cancel is silent.
+- `get_maintenance_status` (no payload): the snapshot for a client that connects during a
+  maintenance job; `page.tsx` sends it on connect. Answered with `maintenance_progress`
+  (`{ kind, active, done, total, pct, phase, error }`). A finished job is answered as no job
+  (`kind: ""`, `active: false`), so a reload does not show its closing banner again.
+- **Custom tools (admin):** `create_custom_tool` (`{ name, code, shared_with? }`, `name` in
+  lowercase snake_case, `shared_with` defaulting to `["*"]`) writes `<name>.py` and registers it
+  once it holds a `BaseTool` subclass. `update_custom_tool` (`{ name, code }`) replaces a
+  registered tool's source, and `delete_custom_tool` (`{ name }`) removes it.
+  `update_custom_tool_permissions` (`{ name, shared_with }`) sets who sees the tool: `["*"]`
+  everyone, `[]` admins only, or a list of scope ids. Each write hot-reloads the agent's tools.
+  The replies are `custom_tool_created`, `custom_tool_updated`, `custom_tool_deleted` (`{ name }`)
+  or `custom_tool_permissions_updated` (`{ name, shared_with }`), followed by a fresh `tools_list`
+  to every connection, filtered per account.
+- `get_custom_tool_source` (`{ name }`) answers `custom_tool_source` (`{ name, source }`), and
+  `get_custom_tool_users` (no payload) answers `custom_tool_users` (`{ users }`: the active
+  non-admin accounts as `{ id, username, user_scope_id, role }`, or an empty list when the
+  account database cannot be read). For all six custom-tool types, a non-admin and every failure
+  get `custom_tool_error` (`{ error }`). The editor also sends `shared_with` with
+  `update_custom_tool`, but that branch does not read it. No browser code sends
+  `get_custom_tool_source` or `update_custom_tool_permissions`.
+- **Workflows (admin):** `create_workflow` (`{ workflow_id, name, description?, triggers?,
+  steps }`) writes `~/.vaf/workflows/<workflow_id>.py` (`workflow_id` in lowercase snake_case, a
+  taken id refused). `update_workflow` (the same fields) and `delete_workflow`
+  (`{ workflow_id }`) act only on such user files, so a built-in workflow is refused. A non-empty
+  `name` and at least one step are required. The replies are `workflow_created`,
+  `workflow_updated` or `workflow_deleted` (`{ workflow_id }`), followed by a fresh
+  `workflows_list` to this socket only. A non-admin and every failure get `workflow_error`
+  (`{ error }`).
+- **Skills:** `get_skills` (no payload) is answered for every account with `skills_list`
+  (`{ skills }`). An admin gets every skill, invalid ones included, each with its SKILL.md
+  `source` and `can_manage: true`. Any other account gets only the skills shared with its scope,
+  with `can_manage: false`. All other skill types are admin-only and answer a non-admin, and every
+  failure, with `skill_error` (`{ error }`). After a successful write every connection gets a
+  fresh `skills_list`, filtered per account.
+- `create_skill` / `update_skill` (`{ skill_id, skill_md? }` or
+  `{ skill_id, name, description, body }`, plus `shared_with?` and `override?`) check the
+  SKILL.md before writing. Separate fields are merged into the existing frontmatter rather than
+  replacing it. Creating under a taken id, a shipped one included, is refused; updating a shipped
+  skill saves a user copy that replaces it. A HIGH scan result blocks unless `override` is set
+  and answers `skill_error` with `scan` and `can_override: true`. Success answers `skill_created`
+  or `skill_updated` (`{ skill_id }`); `update_skill` without `shared_with` keeps the stored
+  sharing. `upload_skill` (`{ data: base64 zip, shared_with?, override? }`) imports a folder
+  bundle under the same scan rule and answers `skill_created`.
+- `delete_skill` (`{ skill_id }`) answers `skill_deleted`. `update_skill_permissions`
+  (`{ skill_id, shared_with }`) answers `skill_permissions_updated`. `get_skill_source`
+  (`{ skill_id }`) answers `skill_source` (`{ skill_id, source }`). No browser code sends the last
+  two; an admin's `skills_list` already carries the source.
+- **Trusted sources:** `get_trusted_sources` (no payload) answers `trusted_sources_list`
+  (`{ categories }`, custom categories first, each `{ id, name, description, is_custom, sources }`).
+  Four types change the list: `add_trusted_source` (`{ category_id?, name, url }`; `category_id`
+  defaults to `custom`, the domain is taken from the URL, the trust score is 6),
+  `create_trusted_category` (`{ name }`; an existing name is refused),
+  `delete_trusted_category` (`{ category_id }`, also read as `categoryId`; custom categories
+  only) and `remove_trusted_source` (`{ domain, is_custom? }`; deletes a custom source, or adds a
+  shipped one to `trusted_sources_disabled`). All four answer `trusted_source_updated`
+  (`{ ok, categories }` or `{ ok: false, error }`).
+- **Voice calls** (the turn pipeline and every server frame:
+  [VOICE_AGENT.md](../agents/VOICE_AGENT.md#websocket-events)). A call is keyed on the
+  connection. Its scope is the connection's account, or the local admin's scope for a connection
+  without one. `voice_call_start` (`{ ui_lang?, sessionId? }`) answers `voice_call_started`
+  (`{ ok, lang, exclusive, reason, server_endpoint }`); it may push `model_state` while a local
+  model loads, and when the lane is ready it sends a greeting `voice_call_reply`
+  (`greeting: true`). The language is the account's preferred language, then
+  `default_language`, then `ui_lang`; `sessionId` only feeds a digest of the open chat, built
+  only when the caller owns that chat. `voice_call_turn` (`{ audio, format: "wav", sessionId?,
+  main_busy?, pending_task?, timings? }`) answers `voice_call_reply` or `voice_call_error`
+  (`no_call`, `bad_format`, `busy`, an error of the turn engine, or `session_not_owned` when a
+  delegation would be queued into a chat the caller does not own). `voice_call_chunk`
+  (`{ pcm }`) feeds the semantic endpointer and answers only `voice_turn_end`
+  (`{ reason: "semantic" }`); it is ignored with no call or with that lane off.
+  `voice_call_reset` (no payload, no reply) clears the endpointer state. `voice_call_speak`
+  (`{ text }`) speaks a delegated result with its reasoning stripped, adds it to the call
+  history and answers `speaker_enroll_tts` (`{ audio }`, null when TTS failed or ran out of
+  time). `voice_call_end` (no payload) drops the call and its transcript and always answers
+  `voice_call_ended`.
+- **Speaker enrollment and profile** (see
+  [SPEECH_FEATURES.md](SPEECH_FEATURES.md#speaker-identification-and-the-confirmation-flow)):
+  `speaker_enroll_start` (`{ ui_lang? }`, default `"en"`) answers `speaker_enroll_started`
+  (`{ target_seconds, max_rounds, lang, lines }`); `speaker_enroll_round`
+  (`{ audio, format: "wav" }`) answers `speaker_enroll_round_result` (`ok: false,
+  quality: "bad_format"` without a WAV); `speaker_enroll_finalize` (`{ display_name? }`)
+  answers `speaker_profile` (`{ profile, saved }`); `speaker_enroll_abort` answers
+  `speaker_enroll_aborted`; `speaker_enroll_speak` (`{ text }`) answers `speaker_enroll_tts`
+  (`{ audio }`, null on failure); `speaker_profile_get` answers `speaker_profile`
+  (`{ profile, enabled }`); `speaker_profile_delete` deletes the profile, abandons a running
+  enrollment and answers `speaker_profile` (`{ profile: null }`). All of these act on the
+  connection's own scope, or the local admin's for a connection without an account; the
+  payload never names a scope.
+- An example `chat` frame, with the optional fields of the Document Editor:
+
+  ```json
+  {
+    "type": "chat",
+    "content": "User message text",
+    "sessionId": "web-chat-1",
+    "sidebarDocuments": [],
+    "editorDocument": { "name": "Document title", "content": "Plain text of editor body" },
+    "editorSelections": [{ "start": 0, "end": 10, "text": "selected text" }]
+  }
+  ```
 
 ### Server → Client
 
@@ -824,6 +1031,129 @@ not the versioned protocol.
 - `speaker_confirm_pending`: a voice segment scored "unsure" and the owner should confirm (web fallback lane; the primary lane is the main messenger). Payload: `{ confirmId, question, audioPath, score }` - no `sessionId`, so it passes the session filter globally. Published as an account event on the port and sent per user by the web listener via `push_update_to_user` (never broadcast). The UI shows an audio player + yes/no buttons + an optional name field and replies with `speaker_confirm_reply`.
 - `speaker_confirm_result`: response to `speaker_confirm_reply`. Payload: `{ ok, outcome ("self"|"other"|"named"|"expired"), ack, confirmId, error? }`. Removes the card.
 
+- **Models:** `models_list` (`{ models }`) answers `get_models` with the selectable `.gguf`
+  file names in the installation's `models/` folder; `model_preview` (`{ repo_id,
+  card_content?, gguf_files, error? }`, each file `{ filename, size_bytes }`) answers
+  `get_model_preview` from Hugging Face; `api_models_list` (`{ provider, models }`) answers
+  `get_api_models`, empty when no key is stored or the listing failed (logged, not sent).
+  All three go to the asking socket; the page fills the Settings model pickers and the
+  download preview.
+- `config_update` (`{ config }`): answers `get_config` on the asking socket with the
+  account's own view (`Config.config_for_user`; a non-admin sees only its own connections).
+  The page replaces its settings state.
+- `tools_list` (`{ tools, error? }`, each `{ name, description, category, account_opt_in,
+  is_custom?, can_manage?, shared_with?, created_by?, updated_at?, learned_state?,
+  requires_config?, configured? }`): sent on connect and in answer to `get_tools`, to the
+  asking socket and filtered by `account_allows_tool`; after a custom tool or MCP server
+  change every connection gets its own filtered list (`_broadcast_tools_update`). The page
+  replaces its tool list (Settings, the `/` suggestions, the sub-agent hotbar).
+- **Custom tools (admin only):** `custom_tool_created`, `custom_tool_updated` and
+  `custom_tool_deleted` (`{ name }`) and `custom_tool_permissions_updated` (`{ name,
+  shared_with }`) confirm the matching command to the asking socket, followed by the
+  per-connection `tools_list` refresh; `custom_tool_source` (`{ name, source }`) answers
+  `get_custom_tool_source`, `custom_tool_users` (`{ users }`, each `{ id, username,
+  user_scope_id, role }`, active non-admin accounts) answers `get_custom_tool_users`. A
+  non-admin or a failed operation gets `custom_tool_error` (`{ error }`). The page clears the
+  editor's saving state or shows the error, fills the share picker, and passes the source on as
+  the DOM event `vaf:custom_tool_source`.
+- **Workflows (admin only):** `workflow_updated` and `workflow_deleted` (`{ workflow_id }`)
+  confirm `update_workflow` and `delete_workflow` (as `workflow_created` does for
+  `create_workflow`), each followed by a fresh `workflows_list`; `workflow_error`
+  (`{ error }`) answers a non-admin or a refused save (a bad id, a built-in workflow).
+  Asking socket only; the page clears the editor's saving state or shows the error.
+- **Skills:** `skills_list` (`{ skills, error? }`) answers `get_skills` filtered by the
+  account (admins also get invalid skills, `can_manage` and each skill's `source`); after
+  every skill change each connection gets its own list (`_broadcast_skills_update`).
+  `skill_created` (`create_skill`, `upload_skill`), `skill_updated`, `skill_deleted`
+  (`{ skill_id }`) and `skill_permissions_updated` (`{ skill_id, shared_with }`) confirm an
+  admin's change to the asking socket; `skill_error` (`{ error, scan?, can_override? }`)
+  answers a non-admin, a failure, or a HIGH security-scan block (`scan` is `{ score, level,
+  findings }`, with `can_override: true`). `skill_source` (`{ skill_id, source }`) answers
+  `get_skill_source`; the web UI does not handle it (admins read `source` from
+  `skills_list`). The page refreshes the grid, closes the editor on success, and shows
+  `error` (not `scan`).
+- **Trusted sources:** `trusted_sources_list` (`{ categories, error? }`, each category
+  `{ id, name, description, is_custom, sources }`) answers `get_trusted_sources`;
+  `trusted_source_updated` (`{ ok, categories?, error? }`) answers `add_trusted_source`,
+  `remove_trusted_source`, `create_trusted_category` and `delete_trusted_category` with the
+  new list. Asking socket only; the page replaces the Settings list or shows the error.
+- **Automations:** `create_automation_result` and `update_automation_result` (`{ ok,
+  automation?, error? }`, `automation` as `_automation_wire` builds it) and
+  `delete_automation_result` (`{ ok, error? }`) answer their commands on the asking socket;
+  see **Automations** above. The page resolves the pending create or update form and
+  refetches `get_automations` after a successful update or delete.
+- `artifact_update` (`{ file, code, updatedAt, source, sessionId? }`): the chat's stored
+  artifact, sent with `sessionId` to the socket that connects or runs `load_session` when
+  the chat has one, and without it to every subscriber of the chat after an `artifact_edit`
+  (`broadcast_to_session`). The page puts file and code into the sub-agent window's
+  artifact editor, unless the person has unsaved edits there.
+- `autosuggest_result` (`{ suggestion }`): answers `get_autosuggest` on the asking socket,
+  suggested from what this account typed; there is no answer for an empty text or an account
+  without a suggester. The page shows it as the chat input's completion.
+- **Attachment index:** `attachment_indexing` (`{ sessionId, count }`) when indexing of the
+  chat's attachments starts (`set_sidebar_documents`, a report opened in the viewer; only
+  with `attachment_rag_enabled`), then `attachment_indexed` (`{ sessionId, count }`),
+  `attachment_index_error` or `attachment_index_cancelled` (Stop cancelled the task), both
+  `{ sessionId }`. Sent to the chat's subscribers (`broadcast_to_session`); the page drives
+  the Document Viewer's indexing banner and the learn button's ready state.
+- `sidebar_documents_denied` (`{ sessionId, reason: "not_owned_or_unreadable" }`): answers
+  `set_sidebar_documents` on the asking socket when the ownership check fails (another
+  account's chat, or a session file that cannot be read). The web UI does not handle it.
+- `learn_started` (`{ sessionId, name, taskId }`) and `learn_denied` (`{ sessionId, name,
+  reason, message? }`) answer `learn_document_start` on the asking socket; see that command
+  above for the reasons. The page sets the document's learn button state and adds a system
+  line (a success line for `already_learned`).
+- `rag_results` (`{ sources }`, each `{ text, full_text, score, metadata }`, `text` cut at
+  200 characters): the memory search's hits (`vaf/memory/rag.py`), without the query. An
+  account frame (`announce_to_account`): to that account's connections only, nothing
+  without an account. The page shows the top ten by score in the RAG hits panel.
+- `gate_required` (`{ gate_id, sessionId, tool, reason, ... }`: the full set, with the
+  argument preview and `command_categories` for a shell command, is built in
+  `vaf/core/tool_dispatch.py`), `gate_decision` (`{ gate_id, sessionId, tool, decision }`)
+  and `gate_expired` (`{ gate_id, sessionId }`): see `gate_response` above. The page opens the
+  confirmation dialog, and closes only the dialog of that `gate_id`.
+- `regenerate_refused` (`{ sessionId, reason }`): see `regenerate_last_reply` above. The
+  page drops the armed regenerate action and shows a four-second notice for the reason.
+- `room_task_history` (`{ roomId, tasks }`): see `room_task_history` among the room
+  commands above. The page fills the room's task record view, kept apart from the polled
+  room view.
+- **Speaker enrollment:** answers to the `speaker_enroll_*` and `speaker_profile_*`
+  commands, on the asking socket, for the connection's account (the local admin scope
+  without one). `speaker_enroll_started` (`{ target_seconds, max_rounds, lang, lines }`);
+  `speaker_enroll_round_result` (`{ ok, quality, gained_seconds, net_seconds, rounds,
+  confidence, done, target_seconds?, max_rounds? }`, only `{ ok, quality }` for a bad
+  format); `speaker_profile` (`{ profile, saved }` after `speaker_enroll_finalize`,
+  `{ profile, enabled }` for `speaker_profile_get`, `{ profile: null }` after
+  `speaker_profile_delete`); `speaker_enroll_aborted` (no payload) after
+  `speaker_enroll_abort`, which the web UI does not handle. `VoiceEnrollmentCall.tsx` reads
+  the first three on its own listener; `page.tsx` keeps `speaker_profile` for Settings.
+- **Live call:** `voice_call_started` (`{ ok, lang, exclusive, reason, server_endpoint }`,
+  `reason` null, `model_loading` or `no_model`) answers `voice_call_start`;
+  `VoiceCallLayer.tsx` shows the muted or loading state and the time-sharing flag, and arms
+  the PCM stream when `server_endpoint` is true. `voice_call_ended` (no payload) answers
+  `voice_call_end`; the web UI does not handle it. `voice_turn_end` (`{ reason: "semantic"
+  }`): see **Live call (voice agent)** above. All go to the asking socket.
+- `tasks_update` (`{ tasks, sessionId? }`): `WebInterfaceManager.set_tasks` would send it
+  through `_push_session_update`, but nothing calls that method, so it is never sent. The web
+  UI does not handle it.
+- More about frames described above, kept from the web UI guide: a `session_list` room row
+  carries more than a chat row (`roomId`, `roomKind`, `role`, `unread`, `members`, `closed`),
+  and `kind` is what keeps a room out of the session loader; every row comes from the one
+  projection (`session_list_payload` in `vaf/core/session.py`), and a hand-built row that
+  dropped these fields once made every chat in the sidebar look empty. A
+  `browser_interactive_state` of `busy` with the reason `transfer_running` means the previous
+  holder's file transfer or sign-off on the shared browser is still running; the window says
+  so (`main.browserTransferRunning`) and the person tries again in a moment. `new_log`'s
+  `level` takes the seven values of `vaf.core.narration.LEVELS`; the page does not read it and
+  shows a line as a system step by its `source` alone. `cross_chat_hints` (`{ hints }`, each
+  `{ session_id, session_name, age, score, text }`) are pointers into the person's OTHER chats
+  that were added to this turn's prompt below the retrieved memories; the page shows them as a
+  section of their own in the RAG snippets panel rather than inside `rag_results`' `sources`,
+  which is sorted by score and cut at ten. They are sent on every turn the lane runs, with an
+  empty list when nothing matched so the panel stops showing the previous turn's hints, and
+  routed to the account only (dropped when the scope is unknown): they carry text out of
+  another conversation.
+
 ## Native DOCX Editor Endpoints
 
 The native DOCX editor uses dedicated backend endpoints instead of the legacy HTML roundtrip:
@@ -990,6 +1320,7 @@ per-file gate on both sides (client before base64, server after decoding).
 - `vaf/core/headless_runner.py` (WebUI agent loop)
 - `vaf/network/https_proxy.py` (integrated HTTPS reverse proxy: streaming relay, WebSocket relay that asks the backend first)
 - `web/app/page.tsx` (frontend session filtering, message ordering & render)
+- `vaf/harness/ws_protocol.py` (the `/ws` registry: version, types, error codes, the gate) + `web/lib/wsProtocol.ts` (its generated TypeScript)
 - `scripts/wire_contract.py` + `tests/fixtures/wire_contract/` (the snapshot of the HTTP routes and the `/ws` message types; see Message Types)
 
-*Last updated: 2026-12-10*
+*Last updated: 2026-12-18*

@@ -306,7 +306,7 @@ def test_another_account_gets_neither_history_nor_replay(world, _fresh_queue):
         _send(ws, {"type": "load_session", "id": OLDER})
         _send(ws, {"type": "get_sessions"})
         frames = _until(ws, "session_list")
-        assert {"type": "error", "message": "Access denied"} in frames
+        assert {"type": "error", "code": "access_denied", "message": "Access denied"} in frames
         leaked = [f for f in frames if f.get("type") in ("history_update", "live_replay")
                   or f.get("sessionId") == OLDER]
         assert leaked == [], leaked
@@ -621,3 +621,35 @@ def test_the_first_frame_names_the_connections_account(world):
     with _connect(server, ALICE, "alice") as ws:
         first = ws.receive_json()
         assert first["type"] == "auth_state" and first["accountId"] == ALICE
+
+
+# ── the protocol's gate, through the real /ws handler ──────────────────────────────────────
+
+def test_the_first_frame_names_the_protocol_version(world):
+    """Every connection opens with `auth_state`, and it carries the registry's version.
+    MUTATION: drop `protocolVersion` from the greeting - red."""
+    from vaf.harness import ws_protocol
+    with _connect(world, BOB, "bob") as ws:
+        first = ws.receive_json()
+    assert first["type"] == "auth_state"
+    assert first["protocolVersion"] == ws_protocol.PROTOCOL_VERSION == 1
+
+
+def test_a_malformed_or_unknown_frame_is_answered_and_the_socket_stays(world):
+    """Text that is no JSON, JSON nested past the parser's limit, JSON that is no object: one
+    `bad_frame` each. An object whose type is a list, missing, or not registered: one
+    `unknown_type` each. In that order, nothing of the frame echoed, and the next command is
+    answered as always. MUTATION: remove the gate (silence, and `[1]` closes the socket) - red;
+    test `type in CLIENT_TYPES` without the string check (the list type closes the socket) -
+    red."""
+    with _connect(world, BOB, "bob") as ws:
+        _replay_of(ws, SID)                       # the auto-load's pair
+        for raw in ("not json", "[1]", "[" * 100000, json.dumps({"type": ["chat"]}), "{}",
+                    json.dumps({"type": "no_such_probe"})):
+            ws.send_text(raw)
+        _send(ws, {"type": "get_sessions"})
+        frames = _until(ws, "session_list")
+    errors = [f for f in frames if f.get("type") == "error"]
+    assert [e["code"] for e in errors] == ["bad_frame"] * 3 + ["unknown_type"] * 3, errors
+    assert all(set(e) == {"type", "code", "message"} for e in errors), errors
+    assert "no_such_probe" not in json.dumps(errors)

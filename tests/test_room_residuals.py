@@ -463,7 +463,10 @@ def test_the_page_says_a_refused_room_write_and_keeps_its_text():
         encoding="utf-8")
     branch = page.split("else if (data.type === 'error') {", 1)[1].split(
         "// The server refused the chat a reconnect asked for again", 1)[0]
-    assert "if (data.code === 'room_rate') {" in branch
+    # The code is compared through the registry's type (web/lib/wsProtocol.ts), so the build
+    # fails when `room_rate` leaves it. MUTATION: compare `data.code` untyped again - red.
+    assert "const code = data.code as WsErrorCode | undefined;" in branch
+    assert "if (code === 'room_rate') {" in branch
     assert "const settled = afterRefusal(liveWrites(roomWritesInFlightRef.current, Date.now()), cid);" \
         in branch
     assert "setPendingRoomSays(prev => prev.filter(p => p.cid !== refused.cid));" in branch

@@ -1,0 +1,179 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""VAF's /ws protocol, version 1: every message type on both sides, the error codes, and the
+gate every frame of a browser passes before the handler dispatches on it.
+
+The table, in one place:
+
+* ``CLIENT_TYPES``: what ``websocket_endpoint`` in vaf/harness/web_server.py dispatches on.
+* ``SERVER_TYPES``: what the server and VAF's modules send to a browser, made of the port's
+  vocabulary (``vaf.UI_EVENT_TYPES`` minus ``NOT_ON_THE_WIRE``, the agent events the web
+  listener turns into frames) and ``SERVER_OWN_TYPES`` (the frames the server builds itself:
+  answers, lists, the voice and speech lanes, the greeting).
+* ``ERROR_CODES``: the ``code`` of every ``{"type": "error"}`` frame, beside its ``message``
+  text. A client decides by the code; the text is for a person and may be reworded.
+* ``PROTOCOL_VERSION``: sent in the first frame of every connection (``auth_state``,
+  ``protocolVersion``). The version rule: it goes up only for a break, a type or a field a
+  client reads removed or renamed, or a field whose meaning changed. A new type, a new
+  optional field or a new error code keeps it. Every change of the table, breaking or not,
+  changes the digest of tests/fixtures/wire_contract/ws_types.json and so needs a CHANGELOG
+  line (scripts/wire_contract.py).
+
+What ties the table to the code (tests/test_ws_protocol.py): ``CLIENT_TYPES`` equals what the
+snapshot's extractor reads off the handler's if/elif chain; ``SERVER_TYPES`` holds every type
+the web UI's listeners handle that something sends, every frame literal of the two web modules
+and every literal frame type at a web sink call anywhere in vaf/, and every own type is a
+string constant somewhere in vaf/ (no dead entry); every error frame of web_server.py is built
+by ``error_frame`` with a literal registered code. The registry declares, the snapshot
+measures, the test ties them. web/lib/wsProtocol.ts is generated from this module
+(``scripts/wire_contract.py --write``); the protocol doc is the "Message Types" section of
+docs/web-ui/WEBUI_WEBSOCKET_FLOW.md.
+
+Named boundaries: the payload fields of each type are not declared here (the doc describes
+them); the ``error``/``reason`` texts inside the other answer frames (``skill_error``,
+``stt_error`` and the like) carry no code yet; a type is registered once, not per direction
+of a reply.
+
+Harness, not framework: /ws is VAF's product wire. A stranger's own harness never speaks it;
+a stranger's own UI against VAF's server does, and reads this table through the doc and the
+generated TypeScript. Stdlib and the ``vaf`` facade only, so the generator's child can import
+it without the web server.
+"""
+from __future__ import annotations
+
+import json
+from typing import Any, Dict, Optional, Tuple
+
+from vaf import UI_EVENT_TYPES
+
+PROTOCOL_VERSION = 1
+
+# The types the browser may send. A frame whose type is not here is answered `unknown_type`
+# and never reaches the handler's chain.
+CLIENT_TYPES = frozenset({
+    "accept_room_invite", "add_trusted_source", "approve_thinking_workspace_handoff",
+    "artifact_edit", "browser_interactive_start", "browser_interactive_stop",
+    "cancel_model_download", "cast_room_vote", "chat", "close_room",
+    "contact_reply_decision", "create_automation", "create_automation_note",
+    "create_automation_todo", "create_custom_tool", "create_mcp_server", "create_skill",
+    "create_trusted_category", "create_workflow", "decline_room_invite",
+    "delete_automation", "delete_automation_note", "delete_automation_todo",
+    "delete_custom_tool", "delete_mcp_server", "delete_room", "delete_session",
+    "delete_skill", "delete_trusted_category", "delete_workflow", "download_model",
+    "gate_response", "get_api_models", "get_automation_notes", "get_automation_todos",
+    "get_automations", "get_autosuggest", "get_config", "get_custom_tool_source",
+    "get_custom_tool_users", "get_maintenance_status", "get_mcp_servers",
+    "get_model_preview", "get_models", "get_notifications", "get_sessions",
+    "get_skill_source", "get_skills", "get_thinking_workspace_handoffs", "get_tools",
+    "get_trusted_sources", "get_workflow_run_state", "get_workflows", "hide_session",
+    "invite_account", "kick_peer", "learn_document_cancel", "learn_document_start",
+    "load_session", "new_session", "open_app_room", "open_room", "process_audio",
+    "regenerate_last_reply", "reject_thinking_workspace_handoff", "remove_trusted_source",
+    "rename_room", "rename_session", "revoke_room_invite", "room_invitation_text",
+    "room_invite_agent", "room_invite_candidates", "room_react", "room_say",
+    "room_task_history", "room_typing", "save_config", "set_room_agent_mode",
+    "set_sidebar_documents", "speak", "speaker_confirm_reply", "speaker_enroll_abort",
+    "speaker_enroll_finalize", "speaker_enroll_round", "speaker_enroll_speak",
+    "speaker_enroll_start", "speaker_profile_delete", "speaker_profile_get",
+    "stop_generation", "stop_speech", "test_mcp_server", "update_automation",
+    "update_automation_todo", "update_custom_tool", "update_custom_tool_permissions",
+    "update_mcp_server", "update_skill", "update_skill_permissions", "update_workflow",
+    "upload_skill", "voice_call_chunk", "voice_call_end", "voice_call_reset",
+    "voice_call_speak", "voice_call_start", "voice_call_turn",
+})
+
+# The port's one member that is no frame: the web listener clears the chat's live record on it
+# and sends nothing.
+NOT_ON_THE_WIRE = frozenset({"turn_left_queue"})
+PORT_FRAME_TYPES = UI_EVENT_TYPES - NOT_ON_THE_WIRE
+
+# The frames the server and VAF's modules build themselves, outside the port's vocabulary.
+SERVER_OWN_TYPES = frozenset({
+    "api_models_list", "artifact_update", "attachment_index_cancelled",
+    "attachment_index_error", "attachment_indexed", "attachment_indexing", "auth_state",
+    "automation_notes_list", "automation_todos_list", "automations_list",
+    "autosuggest_result", "chat_wait", "config", "config_saved", "config_update",
+    "contact_reply_result", "create_automation_note_result", "create_automation_result",
+    "create_automation_todo_result", "custom_tool_created", "custom_tool_deleted",
+    "custom_tool_error", "custom_tool_permissions_updated", "custom_tool_source",
+    "custom_tool_updated", "custom_tool_users", "delete_automation_note_result",
+    "delete_automation_result", "delete_automation_todo_result", "document_preview_busy",
+    "document_preview_wait", "error", "gate_decision", "gate_expired", "gate_required",
+    "generation_stopped", "history_update", "learn_denied", "learn_started", "live_replay",
+    "maintenance_progress", "mcp_server_deleted", "mcp_server_error", "mcp_server_saved",
+    "mcp_server_test_result", "mcp_servers", "model_preview", "models_list",
+    "notifications_list", "regenerate_refused", "room_invitation",
+    "room_invite_candidates", "room_task_history", "room_transcript",
+    "session_delete_result", "session_list", "sidebar_documents_denied",
+    "sidebar_documents_restored", "skill_created", "skill_deleted", "skill_error",
+    "skill_permissions_updated", "skill_source", "skill_updated", "skills_list",
+    "speaker_confirm_result", "speaker_enroll_aborted", "speaker_enroll_round_result",
+    "speaker_enroll_started", "speaker_enroll_tts", "speaker_profile", "state_full",
+    "stt_error", "stt_result", "stt_wait", "tasks_update",
+    "thinking_workspace_handoff_result", "thinking_workspace_handoffs_list", "tools_list",
+    "trusted_source_updated", "trusted_sources_list", "tts_audio", "tts_state",
+    "update_automation_result", "update_automation_todo_result", "voice_call_ended",
+    "voice_call_error", "voice_call_reply", "voice_call_started", "voice_call_wait",
+    "voice_turn_end", "workflow_deleted", "workflow_error", "workflow_run_state",
+    "workflow_updated",
+})
+
+SERVER_TYPES = PORT_FRAME_TYPES | SERVER_OWN_TYPES
+
+# The `code` of an error frame, and what it means. A client decides by the code.
+ERROR_CODES: Dict[str, str] = {
+    "access_denied": "the connection's account may not act on that chat, room or setting",
+    "room_rate": "too many room lines, reactions and ballots in a minute; `client_id` names "
+                 "the refused write",
+    "room_failed": "a room command failed on the server; the server logged why",
+    "room_refused": "the room refused the action; the message is the room's own reason",
+    "app_not_paired": "no Veyllo App is paired with this account",
+    "invitation_closed": "the invitation is not open (any more)",
+    "unknown_account": "an invitation names no VAF account",
+    "own_account": "an invitation names the inviting account itself",
+    "unknown_type": "the frame's type is missing, not text, or not one this server knows",
+    "bad_frame": "the frame is not a JSON object",
+}
+
+# The fixed sentences of the gate's two answers. The received type is not echoed: the client
+# holds what it sent, and an echo would hand back whatever text the frame carried.
+COMMAND_REFUSALS: Dict[str, str] = {
+    "unknown_type": "This server does not know that message type.",
+    "bad_frame": "A message must be a JSON object with a type.",
+}
+
+
+def error_frame(code: str, message: str, **extra: Any) -> Dict[str, Any]:
+    """The error frame: ``{"type": "error", "code": code, "message": message, **extra}``.
+    Refuses a code that is not registered, so a typo fails a test instead of reaching a
+    client that decides by the code."""
+    if code not in ERROR_CODES:
+        raise ValueError(f"unregistered /ws error code: {code!r}")
+    return {"type": "error", "code": code, "message": message, **extra}
+
+
+def refusal_frame(code: str) -> Dict[str, Any]:
+    """The answer to a frame the gate refused (``read_command``'s code)."""
+    return error_frame(code, COMMAND_REFUSALS[code])
+
+
+def read_command(text: str) -> Tuple[Optional[dict], Optional[str]]:
+    """One text frame of a browser, classified: ``(cmd, None)`` for a JSON object whose
+    ``type`` is a registered client type; ``(None, "bad_frame")`` for text that does not parse
+    (any parse failure, nesting too deep and an over-long integer included) or parses to
+    something that is not an object; ``(None, "unknown_type")`` for an object whose type is
+    missing, not a string, or not registered. Never raises. The cost is the parse the handler
+    always paid plus one set lookup: frames are bounded by the socket's size ceiling
+    (``WS_MAX_SIZE_BYTES``), and deep nesting stops in the parser's recursion limit."""
+    try:
+        value = json.loads(text)
+    except Exception:
+        return None, "bad_frame"
+    if not isinstance(value, dict):
+        return None, "bad_frame"
+    kind = value.get("type")
+    # The string check first: a list as type would raise in the set lookup (unhashable).
+    if not isinstance(kind, str) or kind not in CLIENT_TYPES:
+        return None, "unknown_type"
+    return value, None

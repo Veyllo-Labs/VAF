@@ -107,7 +107,20 @@
   "voice_call_start",
   "voice_call_turn"
  ],
- "note": "Characterisation snapshot of the /ws message types, not the versioned protocol. Regenerate with scripts/wire_contract.py --write and name the printed digest in CHANGELOG.md.",
+ "error_codes": [
+  "access_denied",
+  "app_not_paired",
+  "bad_frame",
+  "invitation_closed",
+  "own_account",
+  "room_failed",
+  "room_rate",
+  "room_refused",
+  "unknown_account",
+  "unknown_type"
+ ],
+ "note": "Characterisation snapshot of the /ws message types: the lists are measured from the code, protocol_version and error_codes are the versioned registry's (vaf/harness/ws_protocol.py). Regenerate with scripts/wire_contract.py --write and name the printed digest in CHANGELOG.md.",
+ "protocol_version": 1,
  "server_to_client": {
   "handled_by_the_web_ui": [
    "agent_message_append",

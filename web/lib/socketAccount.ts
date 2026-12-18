@@ -24,6 +24,15 @@
  * the flag cannot be written (storage blocked), there is no reload for a missing baseline at
  * all (a reload without the flag could repeat forever); a reload for a KNOWN other account
  * never depends on it.
+ *
+ * The same first frame names the /ws protocol's version (`protocolVersion`,
+ * vaf/harness/ws_protocol.py), and the page compares it with the version it was built for
+ * (`WS_PROTOCOL_VERSION`, web/lib/wsProtocol.ts) before the account. A server NEWER than the
+ * page is the one case a reload fixes (it fetches the bundle that matches the server), so the
+ * page reloads once per server version, marked in sessionStorage like the reload above and
+ * never without the mark. Every other difference (an older server, a server that names no
+ * version, or a reload for that version already done) is reported in the console and the page
+ * goes on: a reload cannot help there, and a loop would be worse than a stale tab.
  */
 
 export type ConnectVerdict = 'adopt' | 'same' | 'reload';
@@ -38,15 +47,50 @@ export type ConnectContext = {
 /** The sessionStorage key of that one reload. */
 export const MISSING_BASELINE_RELOAD_KEY = 'vaf_socket_baseline_reload';
 
-/** Write the one-reload flag; false when storage refuses it (then the page must not reload). */
-export function markMissingBaselineReload(storage: { setItem: (k: string, v: string) => void } | null | undefined): boolean {
+/** The sessionStorage key of the one reload for a newer server; its value is that version. */
+export const PROTOCOL_RELOAD_KEY = 'vaf_ws_protocol_reload';
+
+type MarkStorage = { setItem: (k: string, v: string) => void } | null | undefined;
+
+/** One reload mark written; false when storage refuses it (then the page must not reload). */
+function writeMark(storage: MarkStorage, key: string, value: string): boolean {
     try {
         if (!storage) return false;
-        storage.setItem(MISSING_BASELINE_RELOAD_KEY, '1');
+        storage.setItem(key, value);
         return true;
     } catch {
         return false;
     }
+}
+
+/** Write the one-reload flag; false when storage refuses it (then the page must not reload). */
+export function markMissingBaselineReload(storage: MarkStorage): boolean {
+    return writeMark(storage, MISSING_BASELINE_RELOAD_KEY, '1');
+}
+
+/** Mark the one reload for server version `server`; false when storage refuses it. */
+export function markProtocolReload(storage: MarkStorage, server: number): boolean {
+    return writeMark(storage, PROTOCOL_RELOAD_KEY, String(server));
+}
+
+export type ProtocolVerdict = 'same' | 'reload' | 'differs';
+
+/**
+ * The server's protocol version against the page's. `reloadedFor`: the mark's value, the
+ * server version this tab already reloaded for (null when none).
+ * - `same`: equal.
+ * - `reload`: the server's is an integer greater than the page's and this tab has not reloaded
+ *   for it yet (a tab with older code than its server: a reload fetches the matching bundle).
+ * - `differs`: anything else (an older server, no or a malformed version, or the one reload
+ *   for that version already done): a reload cannot help.
+ */
+export function protocolVerdict(server: unknown, client: number, reloadedFor: string | null): ProtocolVerdict {
+    if (server === client) return 'same';
+    if (typeof server === 'number' && Number.isInteger(server) && server > client
+        && reloadedFor !== String(server)) {
+        return 'reload';
+    }
+    return 'differs';
 }
 
 /** `first`: the account of this page load's first `auth_state`, `undefined` before one came. */
@@ -57,4 +101,19 @@ export function connectAccount(first: string | null | undefined, incoming: unkno
         return (ctx.firstSocket || ctx.reloadedForMissingBaseline) ? 'adopt' : 'reload';
     }
     return id === first ? 'same' : 'reload';
+}
+
+let protocolWarned = false;
+
+/**
+ * Report a protocol difference the page goes on with, once per page load and only in the
+ * console: nothing visible changes. Returns whether it reported.
+ */
+export function warnProtocolOnce(server: unknown, client: number,
+                                 log: (message: string) => void = (m) => console.warn(m)): boolean {
+    if (protocolWarned) return false;
+    protocolWarned = true;
+    log(`VAF: the server speaks WebSocket protocol ${String(server)}, this page was built for ${client}. `
+        + 'Reload the page after an update if something does not work.');
+    return true;
 }

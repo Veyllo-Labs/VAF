@@ -45,7 +45,11 @@ def test_the_badge_and_the_window_follow_the_signal_not_a_timer():
     assert "setInboxVersion(v => v + 1);" in rooms
     assert "fetch(`${getApiBase()}/api/inbox/summary`" in page
     assert "}, [inboxVersion, isConnected]);" in page
-    assert page.count("setInterval(") == 9, "no new interval; the inbox is a signal, not a poll"
+    # The one interval that is not counted: a protocol reload waiting for unsaved work asks
+    # local state, never the server (web/lib/socketAccount.ts).
+    waiting = page.count("protocolReloadWaitRef.current = setInterval(")
+    assert waiting == 1
+    assert page.count("setInterval(") - waiting == 9, "no new interval; the inbox is a signal, not a poll"
     window = _read(WINDOW)
     assert "setInterval(" not in window
     assert "}, [version, isOpen]);" in window and "setTimeout(() => { void loadRef.current(); }, 400);" in window

@@ -558,20 +558,89 @@ def test_the_protocol_mark_and_the_one_warning():
     assert len(out["said"]) == 1 and "protocol 0" in out["said"][0] and "for 1" in out["said"][0]
 
 
-def test_unsaved_work_holds_a_protocol_reload():
-    """Typed text, an attached image, a marked range, a kept draft of another chat or an editor
-    with unsaved changes is work only in memory; blanks and nothing are not.
-    MUTATION: ignore the kept drafts - red; count whitespace as text - red."""
-    empty = {"composerText": "", "composerImages": 0, "composerSelections": 0,
-             "keptDrafts": 0, "dirtyEditors": 0}
-    holds = lambda **change: _run(SOCKET, f"m.holdsUnsavedWork({json.dumps({**empty, **change})})")
-    assert holds() is False
-    assert holds(composerText="  \n ") is False
-    assert holds(composerText="half a sentence") is True
-    assert holds(composerImages=1) is True
-    assert holds(composerSelections=1) is True
-    assert holds(keptDrafts=1) is True
-    assert holds(dirtyEditors=1) is True
+_NO_WORK = {"composerText": "", "composerImages": 0, "composerSelections": 0, "keptDrafts": 0,
+            "dirtyEditors": 0, "runningWork": 0, "voiceCall": False, "artifactSaving": False,
+            "pendingSend": False, "openDialog": False, "focusedFieldText": "", "markedUnsaved": False}
+
+
+@pytest.mark.parametrize("change,holds", [
+    ({}, False),
+    ({"composerText": "  \n "}, False),               # MUTATION: count whitespace as text
+    ({"composerText": "half a sentence"}, True),
+    ({"composerImages": 1}, True),
+    ({"composerSelections": 1}, True),
+    ({"keptDrafts": 1}, True),                        # MUTATION: ignore the kept drafts
+    ({"dirtyEditors": 1}, True),
+    ({"runningWork": 1}, True),                       # MUTATION: ignore a running reply
+    ({"voiceCall": True}, True),                      # MUTATION: ignore a live call
+    ({"artifactSaving": True}, True),                 # MUTATION: ignore the artifact debounce
+    ({"pendingSend": True}, True),                    # MUTATION: ignore a queued first message
+    ({"openDialog": True}, True),                     # MUTATION: ignore an open dialog
+    ({"focusedFieldText": "a token"}, True),          # MUTATION: ignore the focused field
+    ({"focusedFieldText": "   "}, False),             # an empty focused field holds nothing
+    ({"markedUnsaved": True}, True),                  # MUTATION: ignore data-unsaved
+])
+def test_unsaved_work_holds_a_protocol_reload(change, holds):
+    """Each kind of work a reload would destroy holds it alone; nothing, or only blanks, holds
+    nothing. Each row names the mutation that turns it red."""
+    assert _run(SOCKET, f"m.holdsUnsavedWork({json.dumps({**_NO_WORK, **change})})") is holds
+
+
+def test_the_document_shows_open_dialogs_fields_and_marked_edits():
+    """`documentWork` on a stand-in document: a rendered dialog counts, one that is not rendered
+    does not; the focused textarea, text input or contenteditable gives its text, a focused
+    checkbox none; `data-unsaved` is seen. MUTATION: count a dialog that is not rendered - red;
+    read a checkbox's value as text - red; drop the dialog query - red."""
+    out = _run(SOCKET, """(() => {
+        const doc = (dialogs, active, marked) => ({
+            querySelectorAll: (sel) => sel.includes('data-unsaved') ? marked : dialogs,
+            activeElement: active,
+        });
+        const shown = {getClientRects: () => ({length: 1})};
+        const hidden = {getClientRects: () => ({length: 0})};
+        return {
+            none: m.documentWork(null),
+            open: m.documentWork(doc([shown], null, [])).openDialog,
+            notRendered: m.documentWork(doc([hidden], null, [])).openDialog,
+            area: m.documentWork(doc([], {tagName: 'TEXTAREA', value: 'draft'}, [])).focusedFieldText,
+            input: m.documentWork(doc([], {tagName: 'INPUT', type: 'password', value: 'tok'}, [])).focusedFieldText,
+            emptyInput: m.documentWork(doc([], {tagName: 'INPUT', type: 'text', value: ''}, [])).focusedFieldText,
+            checkbox: m.documentWork(doc([], {tagName: 'INPUT', type: 'checkbox', value: 'on'}, [])).focusedFieldText,
+            editable: m.documentWork(doc([], {tagName: 'DIV', isContentEditable: true, textContent: 'note'}, [])).focusedFieldText,
+            marked: m.documentWork(doc([], null, [{}])).markedUnsaved,
+        };
+    })()""")
+    assert out["none"] == {"openDialog": False, "focusedFieldText": "", "markedUnsaved": False}
+    assert out["open"] is True and out["notRendered"] is False
+    assert (out["area"], out["input"], out["emptyInput"], out["checkbox"], out["editable"]) == (
+        "draft", "tok", "", "", "note")
+    assert out["marked"] is True
+
+
+# The overlays a person types into, which the generic dialog rule has to see.
+_DIALOG_ROOTS = ("components/SettingsModal.tsx", "components/CreateAutomationPopup.tsx",
+                 "components/SoulWizard.tsx", "components/settings/SkillsEditor.tsx",
+                 "components/settings/McpServerEditor.tsx", "components/settings/CustomToolEditor.tsx",
+                 "components/settings/WorkflowCreator.tsx",
+                 "components/connections/CalendarSetupWizard.tsx",
+                 "components/connections/WhatsAppSetupWizard.tsx",
+                 "components/connections/CloudSetupWizard.tsx",
+                 "components/connections/DiscordSetupWizard.tsx",
+                 "components/connections/GitHubSetupWizard.tsx",
+                 "components/connections/TelegramSetupWizard.tsx",
+                 "components/connections/SetupWizardShell.tsx")
+
+
+def test_the_forms_a_person_types_into_say_they_are_dialogs():
+    """Settings, the setup wizards, the editors and the automation form carry `role="dialog"`
+    and `aria-modal`, so an open one holds a protocol reload; a held draft being edited marks
+    itself `data-unsaved`. MUTATION: drop the role from SettingsModal - red; drop the marker from
+    HeldSendCard - red."""
+    for rel in _DIALOG_ROOTS:
+        src = (ROOT / "web" / rel).read_text(encoding="utf-8")
+        assert 'role="dialog"' in src and 'aria-modal="true"' in src, rel
+    card = (ROOT / "web" / "components" / "outbox" / "HeldSendCard.tsx").read_text(encoding="utf-8")
+    assert "data-unsaved={dirty ? 'true' : undefined}" in card
 
 
 def test_the_page_checks_the_protocol_first_and_reloads_one_way():
@@ -613,10 +682,36 @@ def test_the_page_checks_the_protocol_first_and_reloads_one_way():
     work = _between(src, "const unsavedWorkNow = (): UnsavedWork => ({", "});")
     for source in ("inputValueRef.current", "attachedImagesRef.current.length",
                    "insertedSelectionsRef.current.length", "composerDraftsRef.current.size",
-                   "sessionEditorStateRef.current", "codeViewerStateRef.current.dirty"):
+                   "sessionEditorStateRef.current", "codeViewerStateRef.current.dirty",
+                   "isGeneratingRef.current", "sessionLoadingStates.current",
+                   "isWorkflowRunningRef.current", "isSubAgentRunningRef.current",
+                   "voiceCall: useVoiceCallStore.getState().active",
+                   "artifactSaving: artifactDirtyRef.current",
+                   "pendingSend: pendingSendRef.current !== null",
+                   "...documentWork(typeof document === 'undefined' ? null : document)"):
         assert source in work, source
+    assert "useEffect(() => { isGeneratingRef.current = isGenerating; }, [isGenerating]);" in src
+    assert "useEffect(() => { isSubAgentRunningRef.current = isSubAgentRunning; }, [isSubAgentRunning]);" in src
     assert "useEffect(() => { sessionEditorStateRef.current = sessionEditorState; }, [sessionEditorState]);" in src
     assert "useEffect(() => { codeViewerStateRef.current = codeViewerState; }, [codeViewerState]);" in src
+
+
+def test_the_waiting_reload_ends_with_its_socket_or_a_server_that_asks_for_none():
+    """The retry timer of a waiting protocol reload is cleared when the socket effect is torn
+    down (unmount, logout, reconnect) and when a later socket's server asks for no reload
+    (the same, an older or no version), not only for the same version.
+    MUTATION: drop the clear in the effect cleanup - red; clear only on `same` - red."""
+    src = _page()
+    onmsg = _between(src, "socket.onmessage = (event) => {", "socket.onclose")
+    branch = _between(onmsg, "if (data?.type === 'auth_state') {", "handleFrame(data);")
+    stop = _between(branch, "if (protocol !== 'reload' && protocolReloadWaitRef.current !== null) {",
+                    "if (protocol === 'same') {")
+    assert "clearInterval(protocolReloadWaitRef.current);" in stop
+    assert "protocolReloadWaitRef.current = null;" in stop
+    cleanup = _between(src, "        return () => {\n            cancelled = true;\n            if (reconnectTimeout)",
+                       "forgetSocketAnswers();")
+    assert "if (protocolReloadWaitRef.current !== null) clearInterval(protocolReloadWaitRef.current);" in cleanup
+    assert "protocolReloadWaitRef.current = null;" in cleanup
 
 
 def test_the_page_decides_before_any_other_frame():

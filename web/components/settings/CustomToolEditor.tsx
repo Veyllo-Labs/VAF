@@ -205,6 +205,8 @@ export default function CustomToolEditor({
   // ── UI ───────────────────────────────────────────────────────────────────
   return (
     <div
+      role="dialog"
+      aria-modal="true"
       className="fixed inset-0 z-[80] flex items-center justify-center p-4 max-md:p-0"
       onClick={onClose}
     >

@@ -301,7 +301,10 @@ function WaitingDraft({ row, apiBase, onChanged }: CardProps) {
     const dirty = body !== saved.current.body || (isMail && subject !== saved.current.subject);
 
     return (
-        <div className="relative max-w-2xl min-w-0 rounded-2xl border border-gray-200 dark:border-[#2e2e2e] bg-gray-50 dark:bg-[#1f1f1f] px-4 py-3 flex flex-col gap-2">
+        // `data-unsaved`: an edit the store does not hold yet. A protocol reload waits for it
+        // (web/lib/socketAccount.ts, documentWork); the card is no dialog that would say so.
+        <div data-unsaved={dirty ? 'true' : undefined}
+            className="relative max-w-2xl min-w-0 rounded-2xl border border-gray-200 dark:border-[#2e2e2e] bg-gray-50 dark:bg-[#1f1f1f] px-4 py-3 flex flex-col gap-2">
             {/* The rim that says "read me", while the send button is still locked. Its own
                 element with a fixed shadow, breathing in OPACITY only: animating the card's
                 own border or shadow would repaint the card on every frame (the repaint rule

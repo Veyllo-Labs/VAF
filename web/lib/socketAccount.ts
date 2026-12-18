@@ -34,10 +34,8 @@
  * there is no reload without the mark. Every other difference (an older server, a server that
  * names no version, or a reload for that version already done) is reported in the console and
  * the page goes on: a reload cannot help there, and a loop would be worse than a stale tab.
- * The same account stays signed in across that reload, so it waits while the page holds work
- * that is only in memory (`holdsUnsavedWork`: typed text, attached images, a kept draft of
- * another chat, an editor with unsaved changes) and is asked again every
- * `PROTOCOL_RELOAD_RETRY_MS`.
+ * That reload waits while the page holds work a reload would destroy (`holdsUnsavedWork`, the
+ * list is `UnsavedWork`) and is asked again every `PROTOCOL_RELOAD_RETRY_MS`.
  */
 
 export type ConnectVerdict = 'adopt' | 'same' | 'reload';
@@ -92,7 +90,7 @@ export function markProtocolReload(storage: MarkStorage, server: number,
     return writeMark(storage, PROTOCOL_RELOAD_KEY, versions.join(','));
 }
 
-/** What a page holds only in memory, which a reload would drop. */
+/** What a reload would destroy: work the page holds only in memory, or work still under way. */
 export type UnsavedWork = {
     /** The open composer's text, attached images and marked editor ranges. */
     composerText: string;
@@ -102,11 +100,70 @@ export type UnsavedWork = {
     keptDrafts: number;
     /** Open editors (the Document Editor of any chat, the Code Viewer) with unsaved changes. */
     dirtyEditors: number;
+    /** Replies still streaming or awaited in any chat, a running workflow, a running sub-agent:
+     *  a reload would erase what is being shown. */
+    runningWork: number;
+    /** A live voice call. */
+    voiceCall: boolean;
+    /** An artifact edit not yet confirmed by the server (its debounce, or its save). */
+    artifactSaving: boolean;
+    /** A first message waiting for its chat before it is sent. */
+    pendingSend: boolean;
+} & DocumentWork;
+
+/** What the document itself shows of open work (`documentWork`). */
+export type DocumentWork = {
+    /** A rendered dialog (`role="dialog"`, `role="alertdialog"`, `aria-modal="true"`, an open
+     *  `<dialog>`): settings, a wizard, an editor, a form the person may be typing into. */
+    openDialog: boolean;
+    /** The text of the focused editable field (input, textarea, contenteditable), "" when none. */
+    focusedFieldText: string;
+    /** An element marked `data-unsaved="true"`: an inline edit no dialog shows (a held draft). */
+    markedUnsaved: boolean;
 };
+
+type ElementLike = {
+    tagName?: string;
+    type?: string;
+    value?: unknown;
+    isContentEditable?: boolean;
+    textContent?: string | null;
+    getClientRects?: () => { length: number };
+};
+type DocumentLike = {
+    querySelectorAll: (selector: string) => ArrayLike<ElementLike>;
+    activeElement: ElementLike | null;
+};
+
+const DIALOG_SELECTOR = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]';
+// Input types a person types text into; a checkbox or a button holds nothing to lose.
+const TEXT_INPUT_TYPES = new Set(['', 'text', 'search', 'email', 'url', 'tel', 'password', 'number']);
+
+/** Read the open dialogs, the focused field and the marked inline edits off a document. A
+ *  dialog that is not rendered (`display: none`) does not count. */
+export function documentWork(doc: DocumentLike | null | undefined): DocumentWork {
+    if (!doc) return { openDialog: false, focusedFieldText: '', markedUnsaved: false };
+    const dialogs = Array.from(doc.querySelectorAll(DIALOG_SELECTOR));
+    const openDialog = dialogs.some(el => !el.getClientRects || el.getClientRects().length > 0);
+    const markedUnsaved = doc.querySelectorAll('[data-unsaved="true"]').length > 0;
+    let focusedFieldText = '';
+    const active = doc.activeElement;
+    const tag = String(active?.tagName || '').toUpperCase();
+    if (active && tag === 'TEXTAREA') {
+        focusedFieldText = String(active.value ?? '');
+    } else if (active && tag === 'INPUT' && TEXT_INPUT_TYPES.has(String(active.type || '').toLowerCase())) {
+        focusedFieldText = String(active.value ?? '');
+    } else if (active && active.isContentEditable) {
+        focusedFieldText = String(active.textContent ?? '');
+    }
+    return { openDialog, focusedFieldText, markedUnsaved };
+}
 
 export function holdsUnsavedWork(work: UnsavedWork): boolean {
     return work.composerText.trim() !== '' || work.composerImages > 0
-        || work.composerSelections > 0 || work.keptDrafts > 0 || work.dirtyEditors > 0;
+        || work.composerSelections > 0 || work.keptDrafts > 0 || work.dirtyEditors > 0
+        || work.runningWork > 0 || work.voiceCall || work.artifactSaving || work.pendingSend
+        || work.openDialog || work.focusedFieldText.trim() !== '' || work.markedUnsaved;
 }
 
 export type ProtocolVerdict = 'same' | 'reload' | 'differs';

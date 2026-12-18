@@ -160,7 +160,7 @@ export default function SkillsEditor({
 
   // ─── render ─────────────────────────────────────────────────────────────────
   return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center p-4 max-md:p-0">
+    <div role="dialog" aria-modal="true" className="fixed inset-0 z-[80] flex items-center justify-center p-4 max-md:p-0">
       <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
 
       <div

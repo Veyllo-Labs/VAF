@@ -27,7 +27,7 @@ import { type NativeDocxDocument, flattenNativeDocxText, replaceTextInNativeDocx
 import { EMPTY_FILE_INFO, type EditorFileInfo } from '@/lib/editorFile';
 import type { SheetDraft } from '@/lib/workbookEdit';
 import { cacheChat, purgeLegacySessionCache } from '@/lib/sessionCache';
-import { connectAccount, holdsUnsavedWork, markMissingBaselineReload, markProtocolReload, MISSING_BASELINE_RELOAD_KEY, PROTOCOL_RELOAD_KEY, PROTOCOL_RELOAD_RETRY_MS, protocolVerdict, reloadedVersions, warnProtocolOnce, type UnsavedWork } from '@/lib/socketAccount';
+import { connectAccount, documentWork, holdsUnsavedWork, markMissingBaselineReload, markProtocolReload, MISSING_BASELINE_RELOAD_KEY, PROTOCOL_RELOAD_KEY, PROTOCOL_RELOAD_RETRY_MS, protocolVerdict, reloadedVersions, warnProtocolOnce, type UnsavedWork } from '@/lib/socketAccount';
 import { WS_PROTOCOL_VERSION, type WsErrorCode } from '@/lib/wsProtocol';
 import { historyMessage, entryActivity, keepCachedOrphan, ComposerDrafts, LiveHistoryHold, planReplay, closesOwnWorkflow, dictationLanding, sameView, type OpenView } from '@/components/chat/liveView';
 import { anchoredScrollTop, anchorKey, pickAnchor, resolveAnchor, type ChatAnchor, type ChatAnchorRow } from '@/components/chat/chatAnchor';
@@ -3346,6 +3346,8 @@ function VAFDashboardContent() {
     const wsSocketRef = useRef<WebSocket | null>(null); // so cleanup can close when effect re-runs before async completes
     const [loading, setLoading] = useState(false);
     const [isGenerating, setIsGenerating] = useState(false);
+    const isGeneratingRef = useRef(false);
+    useEffect(() => { isGeneratingRef.current = isGenerating; }, [isGenerating]);
     const [isStoppingGeneration, setIsStoppingGeneration] = useState(false);
     const [stopHovered, setStopHovered] = useState(false);
     const [stopPulsing, setStopPulsing] = useState(false);
@@ -4477,6 +4479,17 @@ function VAFDashboardContent() {
         keptDrafts: composerDraftsRef.current.size,
         dirtyEditors: Object.values(sessionEditorStateRef.current).filter(state => state?.dirty).length
             + (codeViewerStateRef.current.isOpen && codeViewerStateRef.current.dirty ? 1 : 0),
+        // A reply still streaming or awaited in any chat, a workflow run, a sub-agent: a reload
+        // would erase what is being shown.
+        runningWork: (isGeneratingRef.current ? 1 : 0)
+            + Object.values(sessionLoadingStates.current).filter(state => state?.isGenerating || state?.loading).length
+            + (isWorkflowRunningRef.current ? 1 : 0) + (isSubAgentRunningRef.current ? 1 : 0),
+        voiceCall: useVoiceCallStore.getState().active,
+        // Set by an artifact edit, cleared by the `artifact_update` that confirms it.
+        artifactSaving: artifactDirtyRef.current,
+        pendingSend: pendingSendRef.current !== null,
+        // Open dialogs, the focused field, inline edits marked `data-unsaved`.
+        ...documentWork(typeof document === 'undefined' ? null : document),
     });
     // A protocol reload waiting for that work to go (the retry timer), at most one per page.
     const protocolReloadWaitRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -8355,9 +8368,13 @@ function VAFDashboardContent() {
                         }, PROTOCOL_RELOAD_RETRY_MS);
                     }
                 }
-                if (protocol === 'same') {
-                    if (protocolReloadWaitRef.current !== null) clearInterval(protocolReloadWaitRef.current);
+                if (protocol !== 'reload' && protocolReloadWaitRef.current !== null) {
+                    // This server asks for no reload (the same, an older or no version): a
+                    // waiting one from an earlier socket goes.
+                    clearInterval(protocolReloadWaitRef.current);
                     protocolReloadWaitRef.current = null;
+                }
+                if (protocol === 'same') {
                     try { sessionStorage.removeItem(PROTOCOL_RELOAD_KEY); } catch { /* blocked */ }
                 } else {
                     warnProtocolOnce(data.protocolVersion, WS_PROTOCOL_VERSION);
@@ -8444,6 +8461,9 @@ function VAFDashboardContent() {
         return () => {
             cancelled = true;
             if (reconnectTimeout) clearTimeout(reconnectTimeout);
+            // A protocol reload still waiting belongs to this socket; the next one decides anew.
+            if (protocolReloadWaitRef.current !== null) clearInterval(protocolReloadWaitRef.current);
+            protocolReloadWaitRef.current = null;
             if (memoryLearningTimeoutRef.current) clearTimeout(memoryLearningTimeoutRef.current);
             memoryLearningTimeoutRef.current = null;
             wsSocketRef.current?.close();
@@ -9670,6 +9690,9 @@ function VAFDashboardContent() {
             hasActiveSubAgentStep ||
             (subAgentState.steps.length === 0 &&
                 (subAgentStatusLower.includes('running') || subAgentStatusLower.includes('pending'))));
+    // For the socket handler's closure (a protocol reload waits while a sub-agent runs).
+    const isSubAgentRunningRef = useRef(isSubAgentRunning);
+    useEffect(() => { isSubAgentRunningRef.current = isSubAgentRunning; }, [isSubAgentRunning]);
     const hasCompletedOrDoneStep = subAgentState.steps.some(
         (step: { status?: string }) =>
             step.status === 'completed' || step.status === 'failed' || step.status === 'timeout'

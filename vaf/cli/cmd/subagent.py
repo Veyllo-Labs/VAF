@@ -319,10 +319,22 @@ def run_subagent(
         # waits on a heartbeat that has stopped, and the chat's step stays running.
         # SystemExit is not one: finish_terminal raises it inside this try for an unknown
         # agent type, whose task is failed already.
-        # An interrupt after the task was reported complete (while the window prints its
-        # success line) leaves the completed step alone.
-        if isinstance(e, SystemExit) or delivered:
+        if isinstance(e, SystemExit):
             raise
+        if not delivered and ipc and task_id:
+            # An interrupt inside complete_task, after its result was written and before it
+            # returned, is after the delivery too: the queue says so.
+            try:
+                from vaf.core.subagent_ipc import SubAgentStatus
+                delivered = ipc.get_task_status(task_id) == SubAgentStatus.COMPLETED.value
+            except Exception:
+                pass
+        if delivered:
+            # An interrupt after the task was delivered (while the window prints its success
+            # line) leaves the completed step alone, and the process ends like a finished run:
+            # exit code 0, because a parent that watches the exit code (the piped lane of
+            # Platform.open_new_terminal) reports any other code as an error of the step.
+            finish_terminal(success=True, no_auto_close=no_auto_close)
         stopped = ("Stopped: interrupted in the window (Ctrl+C)"
                    if isinstance(e, KeyboardInterrupt) else "Stopped")
         if lg:

@@ -64,9 +64,12 @@ turn, and a room turn's child without a chat still reaches the room's proven ten
 child, `vaf subagent run` publishes its completion and its error line, and, when it is
 interrupted before its task was reported complete, fails its IPC task and sends an error line
 before the interrupt goes on (`Stopped: interrupted in the window (Ctrl+C)` for a
-`KeyboardInterrupt`, `Stopped` for anything else; the class name goes to its debug log). An
-interrupt after the completion leaves the completed step alone. The research agent publishes
-its progress. Each is a `subagent_update`; the child's web listener relays them to the parent
+`KeyboardInterrupt`, `Stopped` for anything else; the class name goes to its debug log); the
+process then exits with code 130. An interrupt after the completion (while the window prints
+its success line, or inside `complete_task` after the result was written, which the handler
+asks the queue about) fails nothing, sends no error line and ends the process like a finished
+run, with exit code 0: the piped lane's parent reports any other exit code as an error of the
+step. The research agent publishes its progress. Each is a `subagent_update`; the child's web listener relays them to the parent
 like every live view. No sub-agent lane posts to the server by hand
 (`tests/test_agent_events.py::test_only_the_listener_posts_to_the_server`).
 

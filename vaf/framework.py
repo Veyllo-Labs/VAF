@@ -649,8 +649,8 @@ class Agent:
         part of the conversation, or an empty text when there was no backend. ``failure`` is
         the failure text as ``on_token`` received it, also when the turn had answered before
         a later round failed; ``run()`` returned the answer then, and only the stream carries
-        the failure. Read it after ``run()`` and before the next one. A transcript of your
-        own built from ``on_token`` stores
+        the failure. Read it after ``run()`` and before the next one. A transcript of your own
+        built from ``on_token`` stores
         ``vaf.stored_turn_copy("".join(streamed), agent.last_turn)``, ``streamed`` being the
         chunks ``on_token`` received, and reads it back with ``vaf.model_text``. ``rounds``
         lists the turn's generations as ``vaf.TurnRound(round, tool_call_ids, answer)``, the

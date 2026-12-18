@@ -169,7 +169,9 @@ def test_example_05_echoes_the_person_not_the_engines_turn_block():
     """A guard's retry round ends with the engine's own `<turn>` block, a user message that
     is data for the model, not something the person typed; the offline echo repeats the line
     the example passed to `run()`, also one that says "<turn>". The request is the second
-    round's (measured). MUTATION: have `echo` read the request's last message - red."""
+    round's (measured). The reply count comes from the request's own assistant messages, one
+    here, not from the number the earlier reply quotes. MUTATION: have `echo` read the
+    request's last message - red."""
     import runpy
     from types import SimpleNamespace
 

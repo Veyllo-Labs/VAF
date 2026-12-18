@@ -149,9 +149,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
-- An automation whose model is not set up (an API provider without a working key, or a
-  local model on an installation without local models) is now reported as failed, with a note
-  that points to Settings > AI & Model. Before, it ended as completed with an empty result.
+- An automation whose model is not set up (an API provider that could not be set up, for
+  example without a key, or a local model on an installation without local models) is now
+  reported as failed, with a note that points to Settings > AI & Model. Before, it ended as
+  completed with an empty result.
 - **Background work runs once with HTTPS on.** With Local Network and HTTPS on, VAF no
   longer checks the WhatsApp connection and syncs with the cloud twice at the same time, and
   the Veyllo App connection no longer drops when VAF's internal connection (port 8005) fails

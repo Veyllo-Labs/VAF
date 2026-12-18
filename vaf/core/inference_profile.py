@@ -68,11 +68,10 @@ model, also where a child process brings its own home and ``config.json`` (the e
 do). The refusal and the status sentences below name the variable when it is the reason,
 and ``vaf profile`` says so too: ``vaf profile local`` cannot lift it. They tell a person
 to unset it only where the configuration's profile is ``local``, the one case where that
-gives local models back. A value can never
-switch an ``api`` installation to ``local``. Not the
-Windows bootstrap's ``VAF_INFERENCE_PROFILE``, which chooses the profile at installation in
-either direction: a value left in a shell after an install must not refuse a later
-``vaf profile local`` there.
+gives local models back. A value can never switch an ``api`` installation to ``local``.
+Not the Windows bootstrap's ``VAF_INFERENCE_PROFILE``, which chooses the profile at
+installation in either direction: a value left in a shell after an install must not refuse
+a later ``vaf profile local`` there.
 """
 from __future__ import annotations
 

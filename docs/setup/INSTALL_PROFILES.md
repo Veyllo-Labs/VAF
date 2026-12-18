@@ -156,9 +156,10 @@ reason, and tell you to unset it only where the configuration's profile is `loca
 `api` installation unsetting it gives no local models); `vaf profile local` still writes
 the setting, which holds once the variable is unset, and says that it does not apply while
 it is set. It only narrows. No value of it gives an `api` installation local models back,
-and `0`, `false`, `no`, `off` or an empty value leave the profile to the configuration. It is meant for a test run or a CI job, including one whose
-child processes bring a home and a `config.json` of their own (VAF's examples do), and
-VAF's own test suite sets it wherever a test builds on a scripted model. It is not the
+and `0`, `false`, `no`, `off` or an empty value leave the profile to the configuration. It
+is meant for a test run or a CI job, including one whose child processes bring a home and a
+`config.json` of their own (VAF's examples do), and VAF's own test suite sets it wherever a
+test builds on a scripted model. It is not the
 Windows bootstrap's `VAF_INFERENCE_PROFILE`, which chooses the profile at installation in
 either direction: a value left in a shell after an install must not refuse a later
 `vaf profile local` there.

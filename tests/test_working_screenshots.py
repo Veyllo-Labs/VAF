@@ -20,7 +20,7 @@ MUTATIONS, each turns the named test red:
 - store the id without coercing "" to None -> test_an_empty_call_id_declares_no_step;
 - send `purpose` unconditionally -> test_only_a_known_purpose_is_sent;
 - drop tool_call_context from _execute_tool_and_spawns -> test_the_agent_declares_the_call_for_its_tool;
-- drop the kwarg at one call site -> test_every_dispatch_passes_the_call_id;
+- drop the kwarg at the call site -> test_every_dispatch_passes_the_call_id;
 - remove purpose="check" in render_check -> test_render_check_announces_a_check_picture;
 - write VAF_TOOL_CALL_ID into os.environ in the coder spawn -> test_the_coder_child_gets_the_step;
 - extra="ignore" on WorkflowUpdate -> test_the_subprocess_lane_keeps_both_fields.
@@ -158,9 +158,13 @@ def test_the_agent_declares_the_call_for_its_tool():
 
 
 def test_every_dispatch_passes_the_call_id():
+    """`chat_step` dispatches every tool call at one site (the engine paints no spinner
+    around a call, so orchestrators, gated and plain tools share it); that site, and any
+    added later, passes the call's id. That there is exactly one is pinned by
+    tests/test_engine_terminal_decorations.py."""
     src = (_REPO / "vaf" / "core" / "agent.py").read_bytes().decode("utf-8").replace("\r\n", "\n")
     starts = [m.end() for m in re.finditer(r"self\._execute_tool_and_spawns\(", src)]
-    assert len(starts) == 3, starts
+    assert len(starts) >= 1, "no dispatch site found: the pattern no longer matches the code"
     for at in starts:
         call = src[at:src.index("\n", src.index("\n", at) + 1)]  # the call spans two lines
         assert "tool_call_id=tc.get('id')" in call, call

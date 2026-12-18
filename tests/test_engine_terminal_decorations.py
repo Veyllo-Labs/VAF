@@ -21,8 +21,6 @@ the ratchet's (`tests/test_engine_upward_calls_ratchet.py`), the spinner ban is
 `tests/test_speech_capture_contract.py`.
 """
 import ast
-import copy
-import json
 from pathlib import Path
 
 import pytest
@@ -119,10 +117,12 @@ class _Stand(vaf.BaseTool):
 
 
 @pytest.fixture
-def agent(monkeypatch, tmp_path):
-    """The real Agent on the API lane, with the provider scripted to call one tool and then
-    answer, and `_execute_tool_and_spawns` recording each call. `load_model` refuses: the
-    lane must never reach a local model."""
+def run_tool(monkeypatch, tmp_path):
+    """`run_tool(name, arguments)`: one turn of the real Agent whose model
+    (`vaf.ScriptedBackend`) calls that tool and then answers, with
+    `_execute_tool_and_spawns` recording each call. Returns (the dispatches, the tool
+    results in the history, the call's id). `load_model` refuses: the turn must never reach
+    a local model."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
     for var in ("VAF_IN_SUBAGENT_TERMINAL", "VAF_THINKING_MODE", "VAF_IN_AUTOMATION"):
@@ -133,51 +133,38 @@ def agent(monkeypatch, tmp_path):
         raise AssertionError("a test agent must never load a local model")
 
     monkeypatch.setattr(Agent, "load_model", refuse)
-    a = Agent(register_signals=False, run_kind="chat",
-              config_overrides={"provider": "deepseek", "api_key_deepseek": "sk-test",
-                                "inference_profile": "api"})
-    monkeypatch.setattr(a, "_try_workflow", lambda *x, **k: None)
-    monkeypatch.setattr(a, "get_token_usage", lambda **k: (1000, 128000))
-    monkeypatch.setattr(a, "analyze_intent", lambda *x, **k: 0.7)
-    monkeypatch.setattr(a, "_detect_ungrounded_result_claim", lambda text, res: (False, None))
-    a.current_session_id = SESSION
-    a._bind_session_persistence(SESSION)
-    a.dispatched = []
-
-    def dispatch(name, args, tool_call_id=None):
-        a.dispatched.append((name, tool_call_id))
-        return ToolCallOutcome(result=f"result of {name}", dispatched=True), frozenset()
-
-    monkeypatch.setattr(a, "_execute_tool_and_spawns", dispatch)
 
     def run(tool, arguments):
-        a.tools[tool] = type("Stand", (_Stand,), {"name": tool})()
+        model = vaf.ScriptedBackend([vaf.ScriptedBackend.tool_call(tool, arguments),
+                                     "Fertig."])
+        a = Agent(register_signals=False, run_kind="chat",
+                  config_overrides={"inference_profile": "api"}, backend=model)
+        monkeypatch.setattr(a, "_try_workflow", lambda *x, **k: None)
         monkeypatch.setattr(a, "_route_tools", lambda text: [tool])
-        requests = []
+        monkeypatch.setattr(a, "get_token_usage", lambda **k: (1000, 128000))
+        monkeypatch.setattr(a, "analyze_intent", lambda *x, **k: 0.7)
+        monkeypatch.setattr(a, "_detect_ungrounded_result_claim",
+                            lambda text, res: (False, None))
+        a.current_session_id = SESSION
+        a._bind_session_persistence(SESSION)
+        a.tools[tool] = type("Stand", (_Stand,), {"name": tool})()
+        dispatched = []
 
-        def provider(messages=None, **kw):
-            if not kw.get("tools"):
-                yield "ok"
-                return
-            requests.append(copy.deepcopy(messages))
-            if len(requests) > 4:
-                raise AssertionError("runaway turn")
-            if len(requests) == 1:
-                yield json.dumps({"tool_calls": [{
-                    "index": 0, "id": "c1", "type": "function",
-                    "function": {"name": tool, "arguments": json.dumps(arguments)}}]})
-                yield json.dumps({"finish_reason": "tool_calls"})
-                return
-            yield "Fertig."
+        def dispatch(name, args, tool_call_id=None):
+            dispatched.append((name, tool_call_id))
+            return ToolCallOutcome(result=f"result of {name}", dispatched=True), frozenset()
 
-        a.api_backend.chat_completion = provider
+        monkeypatch.setattr(a, "_execute_tool_and_spawns", dispatch)
         a.chat_step(user_input="Bitte erledige das", raw_user_input="Bitte erledige das",
                     stream_callback=lambda t: None)
+        streamed = [r for r in model.requests if r.streamed]
+        assert len(streamed) == 2, "the turn did not run the call and then answer"
+        calls = [c for m in a.history if m.get("role") == "assistant"
+                 for c in (m.get("tool_calls") or [])]
         results = [m for m in a.history if m.get("role") == "tool"]
-        return results
+        return dispatched, results, [c["id"] for c in calls]
 
-    a.run = run
-    return a
+    return run
 
 
 @pytest.mark.parametrize("tool, arguments", [
@@ -185,12 +172,13 @@ def agent(monkeypatch, tmp_path):
     ("move_file", {"source": "a.txt", "destination": "b.txt"}),  # a gated tool
     ("zz_plain_probe", {}),                                    # any other tool
 ])
-def test_every_tool_goes_through_the_one_dispatch(agent, tool, arguments):
-    """Orchestrator, gated or plain: one dispatch call each, and its result is the call's
-    answer in the history."""
-    results = agent.run(tool, arguments)
-    assert agent.dispatched == [(tool, "c1")]
-    assert [m["tool_call_id"] for m in results] == ["c1"]
+def test_every_tool_goes_through_the_one_dispatch(run_tool, tool, arguments):
+    """Orchestrator, gated or plain: one dispatch call each, with the call's id, and its
+    result is the call's answer in the history."""
+    dispatched, results, ids = run_tool(tool, arguments)
+    assert len(ids) == 1, ids
+    assert dispatched == [(tool, ids[0])]
+    assert [m["tool_call_id"] for m in results] == ids
     assert f"result of {tool}" in results[0]["content"]
 
 

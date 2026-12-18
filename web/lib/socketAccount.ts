@@ -29,10 +29,15 @@
  * vaf/harness/ws_protocol.py), and the page compares it with the version it was built for
  * (`WS_PROTOCOL_VERSION`, web/lib/wsProtocol.ts) before the account. A server NEWER than the
  * page is the one case a reload fixes (it fetches the bundle that matches the server), so the
- * page reloads once per server version, marked in sessionStorage like the reload above and
- * never without the mark. Every other difference (an older server, a server that names no
- * version, or a reload for that version already done) is reported in the console and the page
- * goes on: a reload cannot help there, and a loop would be worse than a stale tab.
+ * page reloads once per server version: the mark in sessionStorage holds every version this
+ * tab already reloaded for, so servers that alternate (2, 3, 2) cost one reload each, and
+ * there is no reload without the mark. Every other difference (an older server, a server that
+ * names no version, or a reload for that version already done) is reported in the console and
+ * the page goes on: a reload cannot help there, and a loop would be worse than a stale tab.
+ * The same account stays signed in across that reload, so it waits while the page holds work
+ * that is only in memory (`holdsUnsavedWork`: typed text, attached images, a kept draft of
+ * another chat, an editor with unsaved changes) and is asked again every
+ * `PROTOCOL_RELOAD_RETRY_MS`.
  */
 
 export type ConnectVerdict = 'adopt' | 'same' | 'reload';
@@ -47,8 +52,12 @@ export type ConnectContext = {
 /** The sessionStorage key of that one reload. */
 export const MISSING_BASELINE_RELOAD_KEY = 'vaf_socket_baseline_reload';
 
-/** The sessionStorage key of the one reload for a newer server; its value is that version. */
+/** The sessionStorage key of the reloads for a newer server; its value lists those versions
+ *  ("2,3"). */
 export const PROTOCOL_RELOAD_KEY = 'vaf_ws_protocol_reload';
+
+/** How often a protocol reload that waits for unsaved work asks again. */
+export const PROTOCOL_RELOAD_RETRY_MS = 5000;
 
 type MarkStorage = { setItem: (k: string, v: string) => void } | null | undefined;
 
@@ -68,26 +77,53 @@ export function markMissingBaselineReload(storage: MarkStorage): boolean {
     return writeMark(storage, MISSING_BASELINE_RELOAD_KEY, '1');
 }
 
-/** Mark the one reload for server version `server`; false when storage refuses it. */
-export function markProtocolReload(storage: MarkStorage, server: number): boolean {
-    return writeMark(storage, PROTOCOL_RELOAD_KEY, String(server));
+/** The server versions the mark names (its text, "2,3"); anything else in it is ignored. */
+export function reloadedVersions(mark: string | null | undefined): number[] {
+    if (!mark) return [];
+    return mark.split(',').map(part => Number(part.trim()))
+        .filter(n => Number.isInteger(n));
+}
+
+/** Add server version `server` to the versions already reloaded for (`already`); false when
+ *  storage refuses it. */
+export function markProtocolReload(storage: MarkStorage, server: number,
+                                   already: readonly number[] = []): boolean {
+    const versions = already.includes(server) ? [...already] : [...already, server];
+    return writeMark(storage, PROTOCOL_RELOAD_KEY, versions.join(','));
+}
+
+/** What a page holds only in memory, which a reload would drop. */
+export type UnsavedWork = {
+    /** The open composer's text, attached images and marked editor ranges. */
+    composerText: string;
+    composerImages: number;
+    composerSelections: number;
+    /** Drafts kept for the chats the person left (`ComposerDrafts`). */
+    keptDrafts: number;
+    /** Open editors (the Document Editor of any chat, the Code Viewer) with unsaved changes. */
+    dirtyEditors: number;
+};
+
+export function holdsUnsavedWork(work: UnsavedWork): boolean {
+    return work.composerText.trim() !== '' || work.composerImages > 0
+        || work.composerSelections > 0 || work.keptDrafts > 0 || work.dirtyEditors > 0;
 }
 
 export type ProtocolVerdict = 'same' | 'reload' | 'differs';
 
 /**
- * The server's protocol version against the page's. `reloadedFor`: the mark's value, the
- * server version this tab already reloaded for (null when none).
+ * The server's protocol version against the page's. `reloadedFor`: the server versions this
+ * tab already reloaded for (`reloadedVersions` of the mark).
  * - `same`: equal.
  * - `reload`: the server's is an integer greater than the page's and this tab has not reloaded
  *   for it yet (a tab with older code than its server: a reload fetches the matching bundle).
  * - `differs`: anything else (an older server, no or a malformed version, or the one reload
  *   for that version already done): a reload cannot help.
  */
-export function protocolVerdict(server: unknown, client: number, reloadedFor: string | null): ProtocolVerdict {
+export function protocolVerdict(server: unknown, client: number, reloadedFor: readonly number[]): ProtocolVerdict {
     if (server === client) return 'same';
     if (typeof server === 'number' && Number.isInteger(server) && server > client
-        && reloadedFor !== String(server)) {
+        && !reloadedFor.includes(server)) {
         return 'reload';
     }
     return 'differs';

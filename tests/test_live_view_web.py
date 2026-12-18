@@ -512,15 +512,19 @@ def test_a_mark_that_cannot_be_written_is_reported():
 
 def test_a_newer_server_reloads_once_and_nothing_else_reloads():
     """The page's protocol version against the server's: only a server NEWER than the page
-    reloads, once per server version; an older server, no version, a malformed one and the
-    second time for the same version go on. MUTATION: reload when the server is older - red;
-    skip the mark check (reload again for the version already reloaded for) - red."""
+    reloads, once per server version; an older server, no version, a malformed one and a
+    version already reloaded for go on, also when servers alternate (2, 3, 2).
+    MUTATION: reload when the server is older - red; skip the mark check (reload again for a
+    version already reloaded for) - red."""
     verdict = lambda server, mark: _run(
-        SOCKET, f"m.protocolVerdict({server}, 1, {json.dumps(mark)})")
+        SOCKET, f"m.protocolVerdict({server}, 1, m.reloadedVersions({json.dumps(mark)}))")
     assert verdict("1", None) == "same"
     assert verdict("2", None) == "reload"
     assert verdict("2", "2") == "differs"
     assert verdict("3", "2") == "reload"              # a later bump reloads once more
+    assert verdict("2", "2,3") == "differs"           # back to 2: already reloaded for it
+    assert verdict("4", "2,3") == "reload"
+    assert verdict("2", "junk, 2 ,x") == "differs"    # the mark's other text is ignored
     assert verdict("undefined", None) == "differs"
     assert verdict("0", None) == "differs"            # an older server: a reload cannot help
     assert verdict("'2'", None) == "differs"          # a version that is no number
@@ -529,49 +533,90 @@ def test_a_newer_server_reloads_once_and_nothing_else_reloads():
 
 
 def test_the_protocol_mark_and_the_one_warning():
-    """The mark names the version reloaded for, and a mark that cannot be written is
-    reported (then the page must not reload). The console warning comes once per page load.
-    MUTATION: report success when setItem throws - red; warn on every call - red."""
+    """The mark keeps every version reloaded for (2, then 3: "2,3"; 2 again adds nothing), and
+    a mark that cannot be written is reported (then the page must not reload). The console
+    warning comes once per page load. MUTATION: write only the newest version - red; report
+    success when setItem throws - red; warn on every call - red."""
     out = _run(SOCKET, """(() => {
         const store = {};
-        const ok = m.markProtocolReload({setItem: (k, v) => { store[k] = v; }}, 2);
-        const blocked = m.markProtocolReload({setItem: () => { throw new Error('QuotaExceeded'); }}, 2);
-        const none = m.markProtocolReload(null, 2);
+        const ok = m.markProtocolReload({setItem: (k, v) => { store[k] = v; }}, 2, []);
+        const first = store['vaf_ws_protocol_reload'];
+        m.markProtocolReload({setItem: (k, v) => { store[k] = v; }}, 3, m.reloadedVersions(first));
+        const both = store['vaf_ws_protocol_reload'];
+        m.markProtocolReload({setItem: (k, v) => { store[k] = v; }}, 2, m.reloadedVersions(both));
+        const again = store['vaf_ws_protocol_reload'];
+        const blocked = m.markProtocolReload({setItem: () => { throw new Error('QuotaExceeded'); }}, 2, []);
+        const none = m.markProtocolReload(null, 2, []);
         const said = [];
-        const first = m.warnProtocolOnce(0, 1, (line) => said.push(line));
+        const warned = m.warnProtocolOnce(0, 1, (line) => said.push(line));
         const second = m.warnProtocolOnce(3, 1, (line) => said.push(line));
-        return {ok, blocked, none, store, first, second, said};
+        return {ok, first, both, again, blocked, none, warned, second, said};
     })()""")
-    assert out["store"] == {"vaf_ws_protocol_reload": "2"}
+    assert (out["first"], out["both"], out["again"]) == ("2", "2,3", "2,3")
     assert (out["ok"], out["blocked"], out["none"]) == (True, False, False)
-    assert (out["first"], out["second"]) == (True, False)
+    assert (out["warned"], out["second"]) == (True, False)
     assert len(out["said"]) == 1 and "protocol 0" in out["said"][0] and "for 1" in out["said"][0]
+
+
+def test_unsaved_work_holds_a_protocol_reload():
+    """Typed text, an attached image, a marked range, a kept draft of another chat or an editor
+    with unsaved changes is work only in memory; blanks and nothing are not.
+    MUTATION: ignore the kept drafts - red; count whitespace as text - red."""
+    empty = {"composerText": "", "composerImages": 0, "composerSelections": 0,
+             "keptDrafts": 0, "dirtyEditors": 0}
+    holds = lambda **change: _run(SOCKET, f"m.holdsUnsavedWork({json.dumps({**empty, **change})})")
+    assert holds() is False
+    assert holds(composerText="  \n ") is False
+    assert holds(composerText="half a sentence") is True
+    assert holds(composerImages=1) is True
+    assert holds(composerSelections=1) is True
+    assert holds(keptDrafts=1) is True
+    assert holds(dirtyEditors=1) is True
 
 
 def test_the_page_checks_the_protocol_first_and_reloads_one_way():
     """The version is decided in the `auth_state` branch before the account, from the
-    generated registry, and both reloads go through ONE function (a second copy of the reload
-    steps is how one of them would forget the close or the hidden screen).
-    MUTATION: inline a second copy of the reload steps - red; decide the account first - red;
-    reload for the protocol without writing the mark - red."""
+    generated registry, and every reload goes through ONE function (a second copy of the
+    reload steps is how one of them would forget the close or the hidden screen). A reload
+    for a newer server waits while the page holds unsaved work, read through refs (the
+    handler's closure is an older render's), asks again on a timer, and keeps the screen only
+    for the page's own account. MUTATION: inline a second copy of the reload steps - red;
+    decide the account first - red; reload for the protocol without writing the mark - red;
+    reload without asking for unsaved work - red; keep the screen for another account - red."""
     src = _page()
     assert "import { WS_PROTOCOL_VERSION, type WsErrorCode } from '@/lib/wsProtocol';" in src
     onmsg = _between(src, "socket.onmessage = (event) => {", "socket.onclose")
     branch = _between(onmsg, "if (data?.type === 'auth_state') {", "handleFrame(data);")
-    assert branch.index("protocolVerdict(data.protocolVersion, WS_PROTOCOL_VERSION, protocolMark)") \
+    assert branch.index("protocolVerdict(data.protocolVersion, WS_PROTOCOL_VERSION, reloadedFor)") \
         < branch.index("connectAccount(firstAccountRef.current, data.accountId,")
     assert onmsg.count("window.location.reload();") == 1
-    assert onmsg.count("reloadPage();") == 2
-    reload_fn = _between(onmsg, "const reloadPage = () => {", "};")
+    reload_fn = _between(onmsg, "const reloadPage = (keepScreen = false) => {", "window.location.reload();")
     for step in ("reloadingRef.current = true;", "try { socket.close(); } catch { /* already closed */ }",
-                 "document.documentElement.style.visibility = 'hidden';", "forgetWorkflowState();",
-                 "window.location.reload();"):
+                 "if (!keepScreen) {", "document.documentElement.style.visibility = 'hidden';",
+                 "forgetWorkflowState();"):
         assert step in reload_fn, step
+    assert reload_fn.index("if (!keepScreen) {") < reload_fn.index("document.documentElement.style.visibility")
     protocol = _between(branch, "if (protocol === 'reload') {", "let reloadedOnce = false;")
-    assert protocol.index("if (markProtocolReload(storage, data.protocolVersion)) {") \
-        < protocol.index("reloadPage();")
+    ask = _between(protocol, "const reloadForServer = ", "const outcome = reloadForServer();")
+    assert ask.index("if (holdsUnsavedWork(unsavedWorkNow())) return 'waits';") \
+        < ask.index("if (!markProtocolReload(storage, serverVersion, reloadedFor)) return 'refused';") \
+        < ask.index("reloadPage(connectAccount(firstAccountRef.current, accountId) === 'same');")
+    assert "if (outcome === 'reloaded') return;" in protocol
+    assert "protocolReloadWaitRef.current = setInterval(() => {" in protocol
+    assert "}, PROTOCOL_RELOAD_RETRY_MS);" in protocol
     assert "sessionStorage.removeItem(PROTOCOL_RELOAD_KEY)" in protocol
     assert "warnProtocolOnce(data.protocolVersion, WS_PROTOCOL_VERSION);" in protocol
+    # The account reload stays immediate, with its cleanup (the default).
+    account = _between(branch, "if (verdict === 'reload') {", "return;")
+    assert "reloadPage();" in account
+    # The unsaved work is read through refs, never through the state of the closure's render.
+    work = _between(src, "const unsavedWorkNow = (): UnsavedWork => ({", "});")
+    for source in ("inputValueRef.current", "attachedImagesRef.current.length",
+                   "insertedSelectionsRef.current.length", "composerDraftsRef.current.size",
+                   "sessionEditorStateRef.current", "codeViewerStateRef.current.dirty"):
+        assert source in work, source
+    assert "useEffect(() => { sessionEditorStateRef.current = sessionEditorState; }, [sessionEditorState]);" in src
+    assert "useEffect(() => { codeViewerStateRef.current = codeViewerState; }, [codeViewerState]);" in src
 
 
 def test_the_page_decides_before_any_other_frame():

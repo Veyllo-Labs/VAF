@@ -27,7 +27,7 @@ import { type NativeDocxDocument, flattenNativeDocxText, replaceTextInNativeDocx
 import { EMPTY_FILE_INFO, type EditorFileInfo } from '@/lib/editorFile';
 import type { SheetDraft } from '@/lib/workbookEdit';
 import { cacheChat, purgeLegacySessionCache } from '@/lib/sessionCache';
-import { connectAccount, markMissingBaselineReload, markProtocolReload, MISSING_BASELINE_RELOAD_KEY, PROTOCOL_RELOAD_KEY, protocolVerdict, warnProtocolOnce } from '@/lib/socketAccount';
+import { connectAccount, holdsUnsavedWork, markMissingBaselineReload, markProtocolReload, MISSING_BASELINE_RELOAD_KEY, PROTOCOL_RELOAD_KEY, PROTOCOL_RELOAD_RETRY_MS, protocolVerdict, reloadedVersions, warnProtocolOnce, type UnsavedWork } from '@/lib/socketAccount';
 import { WS_PROTOCOL_VERSION, type WsErrorCode } from '@/lib/wsProtocol';
 import { historyMessage, entryActivity, keepCachedOrphan, ComposerDrafts, LiveHistoryHold, planReplay, closesOwnWorkflow, dictationLanding, sameView, type OpenView } from '@/components/chat/liveView';
 import { anchoredScrollTop, anchorKey, pickAnchor, resolveAnchor, type ChatAnchor, type ChatAnchorRow } from '@/components/chat/chatAnchor';
@@ -4464,6 +4464,22 @@ function VAFDashboardContent() {
     const [codeViewerState, setCodeViewerState] = useState<CodeViewerOpenState>({
         isOpen: false, filePath: '',
     });
+    // What the page holds only in memory, read from refs: the socket handler that asks keeps
+    // the closure of an earlier render (a protocol reload waits for it, web/lib/socketAccount.ts).
+    const sessionEditorStateRef = useRef(sessionEditorState);
+    useEffect(() => { sessionEditorStateRef.current = sessionEditorState; }, [sessionEditorState]);
+    const codeViewerStateRef = useRef(codeViewerState);
+    useEffect(() => { codeViewerStateRef.current = codeViewerState; }, [codeViewerState]);
+    const unsavedWorkNow = (): UnsavedWork => ({
+        composerText: inputValueRef.current,
+        composerImages: attachedImagesRef.current.length,
+        composerSelections: insertedSelectionsRef.current.length,
+        keptDrafts: composerDraftsRef.current.size,
+        dirtyEditors: Object.values(sessionEditorStateRef.current).filter(state => state?.dirty).length
+            + (codeViewerStateRef.current.isOpen && codeViewerStateRef.current.dirty ? 1 : 0),
+    });
+    // A protocol reload waiting for that work to go (the retry timer), at most one per page.
+    const protocolReloadWaitRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
     // HTML Viewer state (native iframe preview for .html/.htm files)
     const [htmlViewerState, setHtmlViewerState] = useState<{ isOpen: boolean; filePath: string; title?: string; initialContent?: string }>({
@@ -8288,18 +8304,22 @@ function VAFDashboardContent() {
             // The connection's first frame says whose it is. Another account than this page
             // load's first connect: reload before anything else of this socket is applied.
             if (data?.type === 'auth_state') {
-                // The one way out of this document, for either reload below.
-                const reloadPage = () => {
+                // The one way out of this document, for every reload below. `keepScreen`: the
+                // same account stays signed in (a reload for a newer server), so nothing of
+                // another account is on screen or in the tab's storage.
+                const reloadPage = (keepScreen = false) => {
                     reloadingRef.current = true;
                     // The old document sends nothing more: its socket closes at once, so a timer or
                     // an effect of this document (an autosuggest ask with the typed text, a
                     // run-state ask) cannot reach the next account's connection.
                     try { socket.close(); } catch { /* already closed */ }
-                    // Nothing of the first account stays drawn or stored for the next document:
-                    // the screen is hidden at once (no React round trip), and the workflow panel
-                    // the tab keeps in sessionStorage (a reload keeps sessionStorage) goes.
-                    document.documentElement.style.visibility = 'hidden';
-                    forgetWorkflowState();
+                    if (!keepScreen) {
+                        // Nothing of the first account stays drawn or stored for the next document:
+                        // the screen is hidden at once (no React round trip), and the workflow panel
+                        // the tab keeps in sessionStorage (a reload keeps sessionStorage) goes.
+                        document.documentElement.style.visibility = 'hidden';
+                        forgetWorkflowState();
+                    }
                     window.location.reload();
                 };
                 // The protocol first: a server newer than this page's code is answered by one
@@ -8307,17 +8327,37 @@ function VAFDashboardContent() {
                 // difference is reported in the console and the page goes on.
                 let protocolMark: string | null = null;
                 try { protocolMark = sessionStorage.getItem(PROTOCOL_RELOAD_KEY); } catch { /* blocked */ }
-                const protocol = protocolVerdict(data.protocolVersion, WS_PROTOCOL_VERSION, protocolMark);
+                const reloadedFor = reloadedVersions(protocolMark);
+                const protocol = protocolVerdict(data.protocolVersion, WS_PROTOCOL_VERSION, reloadedFor);
                 if (protocol === 'reload') {
-                    let storage: Storage | null = null;
-                    try { storage = sessionStorage; } catch { /* blocked */ }
-                    // No mark, no reload: without it the reload could repeat forever.
-                    if (markProtocolReload(storage, data.protocolVersion)) {
-                        reloadPage();
-                        return;
+                    const serverVersion = data.protocolVersion as number;
+                    const accountId = data.accountId;
+                    // 'waits' while the page holds work only in memory (typed text, a kept
+                    // draft, an unsaved editor): a reload would drop it.
+                    const reloadForServer = (): 'reloaded' | 'waits' | 'refused' => {
+                        if (holdsUnsavedWork(unsavedWorkNow())) return 'waits';
+                        let storage: Storage | null = null;
+                        try { storage = sessionStorage; } catch { /* blocked */ }
+                        // No mark, no reload: without it the reload could repeat forever.
+                        if (!markProtocolReload(storage, serverVersion, reloadedFor)) return 'refused';
+                        // The account screen goes only when the account is not the page's own.
+                        reloadPage(connectAccount(firstAccountRef.current, accountId) === 'same');
+                        return 'reloaded';
+                    };
+                    const outcome = reloadForServer();
+                    if (outcome === 'reloaded') return;
+                    if (outcome === 'waits' && protocolReloadWaitRef.current === null) {
+                        protocolReloadWaitRef.current = setInterval(() => {
+                            if (reloadingRef.current || reloadForServer() !== 'waits') {
+                                if (protocolReloadWaitRef.current !== null) clearInterval(protocolReloadWaitRef.current);
+                                protocolReloadWaitRef.current = null;
+                            }
+                        }, PROTOCOL_RELOAD_RETRY_MS);
                     }
                 }
                 if (protocol === 'same') {
+                    if (protocolReloadWaitRef.current !== null) clearInterval(protocolReloadWaitRef.current);
+                    protocolReloadWaitRef.current = null;
                     try { sessionStorage.removeItem(PROTOCOL_RELOAD_KEY); } catch { /* blocked */ }
                 } else {
                     warnProtocolOnce(data.protocolVersion, WS_PROTOCOL_VERSION);

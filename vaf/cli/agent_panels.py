@@ -17,8 +17,9 @@ interface sends to a chat's browsers:
 * ``new_log`` (``vaf.core.narration``) is a line of that log while the panel is open. The
   narration printer stays silent for that time (``vaf.cli.tui._terminal_free``), so a line is
   shown once.
-* ``librarian_state`` with stage ``scanning`` prints the librarian's header once per run, and
-  stage ``done`` ends the run.
+* ``librarian_state`` with stage ``scanning``, which a librarian run publishes once at its
+  start, prints the librarian's header; a window that printed it already does not print it
+  twice. A run that raised before its ``done`` frame leaves nothing behind for the next one.
 
 A panel opens only where the terminal is this process's own (``terminal_is_ours``): a tty,
 not ``VAF_NONINTERACTIVE`` and not while a full-screen app owns the screen. So it shows in a
@@ -37,6 +38,11 @@ Named boundaries, so nobody looks for them elsewhere:
   one to finish closes it.
 * Research runs nested inline (``repair_report`` with spawning off) leave one finished panel
   each on the terminal, which is what ``transient=False`` keeps.
+* A panel opened by a frame closes on the run's final frame, which the run publishes on every
+  way out. Should it never come, the panel ends once nothing reached it (no frame, no line)
+  for longer than the research tool's own budget (``bounded_run.tool_budget_seconds``), so
+  a lost frame cannot keep the narration printer silent for the rest of the process. A
+  window's panel closes with its window.
 
 The coder still paints its own panel (``vaf.tools.coder.CoderTUI``).
 """
@@ -58,6 +64,9 @@ LOG_LINES = 14
 # The most section entries a frame is read for: the research agent plans 6 to 8, and the
 # bound keeps the work per frame linear in something small.
 SECTIONS_READ = 200
+# The largest count shown. A bigger int from the wire would overflow the word bar's float
+# division (10**400) or Python's int-to-text limit (10**5000) on Rich's refresh thread.
+COUNT_CAP = 10**9
 _BAR_WIDTH = 28
 FINAL_STAGES = frozenset({"Completed", "Stopped"})
 _ACTIVE = ("searching", "writing")
@@ -85,9 +94,9 @@ def terminal_is_ours(*, console=None, stdout=None) -> bool:
 
 
 def _count(value) -> int:
-    """A count from the wire: an int, or 0 for anything that is not one."""
+    """A count from the wire: an int from 0 to ``COUNT_CAP``, or 0 for anything that is not one."""
     try:
-        return max(0, int(value))
+        return min(max(0, int(value)), COUNT_CAP)
     except Exception:
         return 0
 
@@ -118,6 +127,7 @@ class ResearchPanel:
         self._header = _StaticHeader("Collaboration Mode Active", "Main Agt", "Researcher")
         self._opened = time.time()
         self.last_update = self._opened
+        self._last_activity = time.monotonic()
         self._stage = ""
         self._loop = 0
         self._sections: list = []      # (title, status, words, targetWords)
@@ -139,6 +149,7 @@ class ResearchPanel:
         topic = _line(data.get("topic"))
         with self._lock:
             self.last_update = time.time()
+            self._last_activity = time.monotonic()
             self._stage = _line(data.get("stage"))
             self._loop = _count(data.get("loop"))
             self._sections = sections
@@ -160,8 +171,14 @@ class ResearchPanel:
             return
         line = f"{_clock(entry.get('timestamp'))} {text}"
         with self._lock:
+            self._last_activity = time.monotonic()
             self._logs.append(line)
             del self._logs[:-LOG_LINES]
+
+    def idle_seconds(self) -> float:
+        """Seconds since the last frame or line reached the panel."""
+        with self._lock:
+            return time.monotonic() - self._last_activity
 
     def log_lines(self) -> list:
         with self._lock:
@@ -223,30 +240,53 @@ class ResearchPanel:
         return self.render()
 
 
-# The one open panel of this process, (panel, live), and whether this run's librarian header
-# is on the terminal. Written under the lock; `panel_open` reads the reference without it.
+# The one open panel of this process, (panel, live, seconds of silence after which it ends or
+# None), and whether a window printed the librarian header that its run's `scanning` frame
+# would print again. Written under the lock; `panel_open` reads the reference without it.
 _lock = threading.Lock()
 _open = None
-_librarian_shown = False
+_librarian_pending = False
+
+
+def _stale_after():
+    """The research tool's own budget, which no run of it outlives; None (never) when it
+    cannot be read."""
+    try:
+        from vaf.core.bounded_run import tool_budget_seconds
+        from vaf.tools.research_agent import ResearchAgentTool
+        # The budget is a class-level declaration; no tool needs to be built to read it.
+        return tool_budget_seconds(ResearchAgentTool.__new__(ResearchAgentTool), {})
+    except Exception:
+        return None
 
 
 def panel_open() -> bool:
-    """Whether a research panel draws on this terminal now."""
-    return _open is not None
+    """Whether a research panel draws on this terminal now. A panel opened by a frame that
+    heard nothing for longer than the research tool's budget is closed here (module
+    docstring)."""
+    current = _open
+    if current is None:
+        return False
+    if current[2] is not None and current[0].idle_seconds() > current[2]:
+        close_panel()
+        return False
+    return True
 
 
-def open_research_panel(data=None) -> ResearchPanel:
+def open_research_panel(data=None, *, expires: bool = False) -> ResearchPanel:
     """The open research panel, opened now with ``data`` as its first frame if none is.
-    Rich's own refresh thread renders it, four times a second."""
+    Rich's own refresh thread renders it, four times a second. ``expires``: the panel ends
+    after the research tool's budget of silence, for a panel no window closes."""
     global _open
     with _lock:
         if _open is None:
             panel = ResearchPanel()
             if data is not None:
                 panel.apply_state(data)
+            stale_after = _stale_after() if expires else None
             live = UI.live(panel, console=UI.console, refresh_per_second=4, transient=False)
             live.start()
-            _open = (panel, live)
+            _open = (panel, live, stale_after)
         return _open[0]
 
 
@@ -265,54 +305,53 @@ def close_panel() -> None:
 @contextmanager
 def research_window():
     """A research run's own terminal window: the panel from the start when the terminal is
-    ours, closed on the way out whatever happened."""
+    ours, closed on the way out whatever happened. A panel that cannot start costs the run
+    nothing: its steps then print as narration lines."""
     try:
         if terminal_is_ours():
-            open_research_panel()
+            try:
+                open_research_panel()
+            except Exception:
+                pass
         yield
     finally:
         close_panel()
 
 
 def librarian_header() -> None:
-    """Print the librarian's header, once per run."""
-    global _librarian_shown
-    with _lock:
-        if _librarian_shown:
-            return
-        _librarian_shown = True
+    """Print the librarian's header."""
     try:
         UI.console.print(_StaticHeader("Collaboration Mode Active", "Main Agt", "Librarian"))
     except Exception:
         pass
 
 
-def _librarian_ended() -> None:
-    global _librarian_shown
-    with _lock:
-        _librarian_shown = False
-
-
 @contextmanager
 def librarian_window():
-    """A librarian run's own terminal window: the header first when the terminal is ours."""
+    """A librarian run's own terminal window: the header first when the terminal is ours, and
+    not a second time for the run's own ``scanning`` frame."""
+    global _librarian_pending
     try:
         if terminal_is_ours():
             librarian_header()
+            with _lock:
+                _librarian_pending = True
         yield
     finally:
-        _librarian_ended()
+        with _lock:
+            _librarian_pending = False
 
 
 def _on_event(event) -> None:
     """This module's listener of the event port (module docstring). Never raises."""
+    global _librarian_pending
     try:
         kind = getattr(event, "type", None)
         data = getattr(event, "data", None)
         data = data if isinstance(data, dict) else {}
         if kind == "new_log":
             current = _open
-            if current is not None:
+            if current is not None and panel_open():
                 current[0].add_line(data.get("entry"))
         elif kind == "research_state":
             stage = data.get("stage")
@@ -320,17 +359,16 @@ def _on_event(event) -> None:
             current = _open
             if current is None:
                 if not final and terminal_is_ours():
-                    open_research_panel(data)
+                    open_research_panel(data, expires=True)
             else:
                 current[0].apply_state(data)
                 if final:
                     close_panel()
-        elif kind == "librarian_state":
-            stage = data.get("stage")
-            if stage == "scanning" and terminal_is_ours():
+        elif kind == "librarian_state" and data.get("stage") == "scanning":
+            with _lock:
+                pending, _librarian_pending = _librarian_pending, False
+            if not pending and terminal_is_ours():
                 librarian_header()
-            elif stage == "done":
-                _librarian_ended()
     except Exception:
         pass
 

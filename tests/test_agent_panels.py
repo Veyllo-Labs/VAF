@@ -158,6 +158,20 @@ def test_a_long_log_line_is_cut_like_the_printer_cuts():
     assert len(line) < NARRATION_PRINT_CAP + 60
 
 
+def test_a_huge_count_is_capped():
+    """A count past what a float or Python's int-to-text limit takes would raise on Rich's
+    refresh thread. MUTATION: drop `COUNT_CAP` from `_count` - red."""
+    from vaf.cli.agent_panels import COUNT_CAP, ResearchPanel
+
+    panel = ResearchPanel()
+    for words, target in ((10**400, 1), (10**5000, 10**5000), (5, 10**400)):
+        panel.apply_state(_frame(sections=[{"title": "A", "status": "writing",
+                                            "words": words, "targetWords": target}]))
+        console = _console()
+        console.print(panel)
+        assert f"{COUNT_CAP}" in _plain(console)
+
+
 def test_the_log_keeps_the_last_fourteen_lines():
     from vaf.cli.agent_panels import LOG_LINES, ResearchPanel
 
@@ -182,7 +196,8 @@ def _rand_text(rng, top):
 def _rand_number(rng):
     return rng.choice([lambda: rng.randint(-10, 10**9), lambda: rng.random() * 1e6,
                        lambda: str(rng.randint(0, 99)), lambda: None,
-                       lambda: float("nan"), lambda: float("inf")])()
+                       lambda: float("nan"), lambda: float("inf"),
+                       lambda: rng.choice([10**400, 10**5000, -10**400])])()
 
 
 def _rand_section(rng):
@@ -245,7 +260,7 @@ def test_the_panel_survives_any_wire_data():
     suite. Invariants: no exception, the section index within 1..n (n = the dict entries read,
     at most 200) or `Section: -`, at most 14 log lines each cut, and the render completes.
     MUTATION: drop the dict check on a section entry - red; drop the `[:SECTIONS_READ]` bound -
-    red."""
+    red; drop `COUNT_CAP` from `_count` - red (a count of 10**400 overflows the word bar)."""
     assert _fuzz(int(os.environ.get("VAF_FUZZ_DRAWS", "300"))) == 0
 
 
@@ -272,7 +287,7 @@ def panels(monkeypatch):
 
     log, headers = [], []
     monkeypatch.setattr(agent_panels, "_open", None)
-    monkeypatch.setattr(agent_panels, "_librarian_shown", False)
+    monkeypatch.setattr(agent_panels, "_librarian_pending", False)
     monkeypatch.setattr(agent_panels, "terminal_is_ours", lambda **k: True)
     monkeypatch.setattr(UI, "live", staticmethod(lambda r=None, **k: _RecLive(log, r)))
     monkeypatch.setattr(agent_events, "_listeners", (agent_panels._on_event,))
@@ -296,7 +311,8 @@ def test_the_listener_opens_fills_and_closes_one_panel(panels):
     assert panels.log == ["start"] and panels.panel_open()
     panel = panels._open[0]
     narrate("Research", "LINE_PROBE one")
-    narrate("Research", "LINE_PROBE two")
+    narrate("Librarian", "LINE_PROBE two")
+    # Every source's line, the librarian's included: the printer is silent meanwhile.
     assert [line.split(" ", 1)[1] for line in panel.log_lines()] == [
         "Start: Topic", "LINE_PROBE one", "LINE_PROBE two"]
     assert panel.current_section()[2] == "Beta"
@@ -323,11 +339,26 @@ def test_no_panel_when_the_terminal_is_not_ours(panels, monkeypatch):
 
 
 def test_the_librarian_header_prints_once_per_run(panels):
-    """MUTATION: drop the header flag - red."""
-    _send("librarian_state", {"stage": "scanning"})
+    """A librarian run publishes one `scanning` frame, at its start. A run that raised before
+    its `done` frame must not hide the next run's header. MUTATION: hold a "shown" flag until
+    `done` again - red (the second run prints nothing)."""
     _send("librarian_state", {"stage": "scanning"})
     assert len(panels.headers) == 1
+    # This run raised: no done frame. The next run still gets its header.
+    _send("librarian_state", {"stage": "scanning"})
+    assert len(panels.headers) == 2
     _send("librarian_state", {"stage": "done"})
+    assert len(panels.headers) == 2
+
+
+def test_a_window_prints_the_librarian_header_once(panels):
+    """The window prints the header at its start; its run's own `scanning` frame does not
+    print it again, and a run after the window does. MUTATION: drop the pending flag that
+    `librarian_window` sets - red (two headers in the window)."""
+    with panels.librarian_window():
+        assert len(panels.headers) == 1
+        _send("librarian_state", {"stage": "scanning"})
+        assert len(panels.headers) == 1
     _send("librarian_state", {"stage": "scanning"})
     assert len(panels.headers) == 2
 
@@ -343,6 +374,40 @@ def test_the_windows_open_and_close_their_panels(panels):
         with panels.research_window():
             raise RuntimeError("boom")
     assert not panels.panel_open()
+
+
+def test_a_panel_that_cannot_start_costs_the_run_nothing(panels, monkeypatch):
+    """MUTATION: drop the try around `open_research_panel()` in `research_window` - red."""
+    from vaf.cli.tui import UI
+
+    def broken(*a, **k):
+        raise RuntimeError("Only one live display may be active at once")
+
+    monkeypatch.setattr(UI, "live", staticmethod(broken))
+    ran = []
+    with panels.research_window():
+        ran.append(True)
+    assert ran == [True] and not panels.panel_open()
+
+
+def test_a_silent_frame_panel_ends_after_the_research_budget(panels, monkeypatch):
+    """A panel opened by a frame whose final frame never comes must not keep the printer
+    silent for the rest of the process. MUTATION: drop the expiry in `panel_open` - red.
+    A window's panel never expires: its window closes it."""
+    from vaf.core.bounded_run import tool_budget_seconds
+    from vaf.tools.research_agent import ResearchAgentTool
+
+    _send("research_state", _frame())
+    panel, _live, stale_after = panels._open
+    assert stale_after == tool_budget_seconds(ResearchAgentTool.__new__(ResearchAgentTool), {})
+    assert panels.panel_open()
+    monkeypatch.setattr(panel, "idle_seconds", lambda: stale_after + 1)
+    assert not panels.panel_open() and panels.log == ["start", "stop"]
+
+    with panels.research_window():
+        window_panel = panels._open[0]
+        monkeypatch.setattr(window_panel, "idle_seconds", lambda: 10**9)
+        assert panels.panel_open()
 
 
 def test_the_listener_never_raises_on_odd_events(panels):

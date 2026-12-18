@@ -220,3 +220,101 @@ def test_a_noninteractive_lane_still_prints_its_lines(rig, monkeypatch, capsys):
     rig.run()
     assert "[Research] [1/1] Intro: (resumed from cache)" in capsys.readouterr().out
     assert ("Research", "[1/1] Intro: (resumed from cache)") not in rig.narration()
+
+
+def test_a_save_that_raises_ends_the_run_as_stopped(rig, monkeypatch):
+    """`Completed` comes only after the report is written and the answer built. MUTATION: set
+    `Completed` right after the first assembly again - red (the last frame stays Completed)."""
+    calls = []
+    real = rig.ra.ResearchAgentTool._assemble_html
+
+    def second_fails(self, *a, **k):
+        calls.append(1)
+        if len(calls) > 1:
+            raise OSError("disk full")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(rig.ra.ResearchAgentTool, "_assemble_html", second_fails)
+    with pytest.raises(OSError):
+        rig.run()
+    assert len(calls) == 2
+    assert rig.frames()[-1]["stage"] == "Stopped"
+    assert "Completed" not in [f["stage"] for f in rig.frames()]
+
+
+class _Tty:
+    def isatty(self):
+        return True
+
+
+class _SwapLive:
+    """Rich's Live as the window sees it: while it runs, ``sys.stdout`` is a proxy that is no
+    terminal."""
+
+    def __init__(self, renderable):
+        self.saved = None
+
+    def start(self):
+        import io
+        import sys
+        self.saved, sys.stdout = sys.stdout, io.StringIO()
+
+    def stop(self):
+        import sys
+        sys.stdout = self.saved
+
+
+def test_a_sub_agent_window_shows_the_steps_in_its_panel(rig, monkeypatch, capsys):
+    """`vaf subagent run` opens the panel before the run, and the panel's Live swaps
+    `sys.stdout` for a proxy that is no tty; the window is still no pipe, so the steps go to
+    the panel's log as narration, not past it as printed `[Research]` lines. MUTATION: decide
+    `_is_piped_subprocess` by `sys.stdout.isatty()` again - red."""
+    import sys
+
+    from vaf.cli import agent_panels
+    from vaf.cli.tui import UI
+    from vaf.core import agent_events
+
+    monkeypatch.setenv("VAF_IN_SUBAGENT_TERMINAL", "1")
+    # A workflow child returns its report instead of saving a .docx into a chat folder.
+    monkeypatch.setenv("VAF_IN_WORKFLOW", "1")
+    monkeypatch.setattr(sys, "__stdout__", _Tty())
+    monkeypatch.setattr(agent_panels, "_open", None)
+    monkeypatch.setattr(agent_panels, "terminal_is_ours", lambda **k: True)
+    monkeypatch.setattr(UI, "live", staticmethod(lambda r=None, **k: _SwapLive(r)))
+    monkeypatch.setattr(agent_events, "_listeners", (rig.heard.append, agent_panels._on_event))
+    seen = {}
+
+    def run_in_window():
+        with agent_panels.research_window():
+            panel = agent_panels._open[0]
+            rig.run(sections=("Intro", "Second"))
+            seen["log"] = panel.log_lines()
+
+    run_in_window()
+    log = " | ".join(seen["log"])
+    assert "[1/2] Intro: (resumed from cache)" in log, log
+    assert "[2/2] Second: searching sources..." in log, log
+    assert "[Research]" not in capsys.readouterr().out
+
+
+def test_overlapping_runs_leave_no_suppression_behind(monkeypatch):
+    """Two runs that end in the other order than they started: the flag stays on while either
+    runs and is gone after both. MUTATION: each run restores the value it found (`if True:`
+    in `__exit__`) - red."""
+    import os
+
+    from vaf.tools.research_agent import _web_search_events_suppressed
+
+    monkeypatch.delenv("VAF_SUPPRESS_WEB_SEARCH_EVENTS", raising=False)
+    first, second = _web_search_events_suppressed(), _web_search_events_suppressed()
+    first.__enter__()
+    second.__enter__()
+    first.__exit__(None, None, None)
+    assert os.environ.get("VAF_SUPPRESS_WEB_SEARCH_EVENTS") == "1"
+    second.__exit__(None, None, None)
+    assert "VAF_SUPPRESS_WEB_SEARCH_EVENTS" not in os.environ
+    monkeypatch.setenv("VAF_SUPPRESS_WEB_SEARCH_EVENTS", "yes")
+    with _web_search_events_suppressed():
+        assert os.environ["VAF_SUPPRESS_WEB_SEARCH_EVENTS"] == "1"
+    assert os.environ["VAF_SUPPRESS_WEB_SEARCH_EVENTS"] == "yes"

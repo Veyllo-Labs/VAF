@@ -106,7 +106,10 @@ second turn implementation:
   (`vaf/cli/agent_panels.py`), painted from the agents' live views
   (`research_state`, `librarian_state`) and the narration, in a plain terminal
   and a sub-agent window. They stay off in app mode, and the printer is silent
-  while a panel draws, so a line shows once, in the panel's log.
+  while a panel draws, so a line shows once, in the panel's log. The classic
+  lane (`vaf run --classic`) binds no chat, so it publishes no
+  live view: its own runs show plain step lines, and a research window it
+  spawns shows the panel's header and log without the section, stage and loop.
 - **The confirmation gate**: an agent bound to a chat puts a question that
   needs a person on the framework's store of open questions
   (`vaf.wait_for_confirmation`) and waits up to 300 s. The app shows its gate

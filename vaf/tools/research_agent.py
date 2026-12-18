@@ -66,6 +66,50 @@ def _publish_progress(session_id: str, task_id: str, message: str, presence: str
     publish(None, "subagent_update", data, session_id=session_id)
 
 
+def _process_stdout_is_tty() -> bool:
+    """Whether this process's own stdout is a terminal, whatever ``sys.stdout`` is swapped for
+    (a terminal panel's Live, a captured output). False when there is none."""
+    stream = sys.__stdout__
+    try:
+        return bool(stream is not None and stream.isatty())
+    except Exception:
+        return False
+
+
+# VAF_SUPPRESS_WEB_SEARCH_EVENTS is one flag for the whole process, and research runs overlap
+# (fan-out, several chats in one server). Each run used to save the value it found and put it
+# back on its way out, so a run that ended second restored the "1" the first one had set and
+# the flag stayed on after both. The flag is now on while ANY run is, and the value found by
+# the first run comes back after the last.
+_suppress_lock = threading.Lock()
+_suppress_runs = 0
+_suppress_before: Optional[str] = None
+
+
+class _web_search_events_suppressed:
+    """While a research run is active, the web search tool prints no "Reading ..." lines."""
+
+    def __enter__(self):
+        global _suppress_runs, _suppress_before
+        with _suppress_lock:
+            if _suppress_runs == 0:
+                _suppress_before = os.environ.get("VAF_SUPPRESS_WEB_SEARCH_EVENTS")
+                os.environ["VAF_SUPPRESS_WEB_SEARCH_EVENTS"] = "1"
+            _suppress_runs += 1
+        return self
+
+    def __exit__(self, *exc):
+        global _suppress_runs
+        with _suppress_lock:
+            _suppress_runs -= 1
+            if _suppress_runs == 0:
+                if _suppress_before is None:
+                    os.environ.pop("VAF_SUPPRESS_WEB_SEARCH_EVENTS", None)
+                else:
+                    os.environ["VAF_SUPPRESS_WEB_SEARCH_EVENTS"] = _suppress_before
+        return False
+
+
 @dataclass(frozen=True)
 class SectionSpec:
     title: str
@@ -536,9 +580,13 @@ class ResearchAgentTool(BaseTool):
         _SECTION_TIMEOUT = int(Config.get("research_section_timeout_seconds", 180) or 180)
         _OVERALL_TIMEOUT = int(Config.get("research_overall_timeout_seconds", 900) or 900)
 
+        # Piped means the PROCESS's stdout is no terminal (the parent reads it). Asked of
+        # sys.__stdout__, not sys.stdout: a sub-agent window opens its terminal panel before
+        # this run starts, and Rich's Live swaps sys.stdout for a proxy that is no tty, which
+        # sent the window's step lines past the panel's log as printed "[Research]" lines.
         _is_piped_subprocess = (
             os.environ.get("VAF_IN_SUBAGENT_TERMINAL", "").strip() in ("1", "true", "yes")
-            and not sys.stdout.isatty()
+            and not _process_stdout_is_tty()
         )
 
         def _emit_progress(message: str, style: str = "dim", presence: str = "online") -> None:
@@ -1076,7 +1124,6 @@ class ResearchAgentTool(BaseTool):
             # Assemble and Save
             _rs_set_stage("Finalizing")
             html = self._assemble_html(topic, rendered_sections, all_sources, lang, global_quality_warning)
-            _rs_set_stage("Completed")
 
             try:
                 for idx, spec in enumerate(specs, 1):
@@ -1264,19 +1311,18 @@ class ResearchAgentTool(BaseTool):
             _logging.getLogger(_noisy).setLevel(_logging.WARNING)
         if _is_piped_subprocess:
             _logging.getLogger().setLevel(_logging.WARNING)
-        # The search tool's own "Reading ..." lines would repeat the steps this run narrates.
-        prev_suppress = os.environ.get("VAF_SUPPRESS_WEB_SEARCH_EVENTS")
-        os.environ["VAF_SUPPRESS_WEB_SEARCH_EVENTS"] = "1"
         try:
-            return _run_research_loop()
+            # The search tool's own "Reading ..." lines would repeat the steps this run narrates.
+            with _web_search_events_suppressed():
+                result = _run_research_loop()
+            # Completed only once the report is written and the answer built: a save that
+            # raises ends the run as Stopped, not as a success a screen keeps showing.
+            _rs_set_stage("Completed")
+            return result
         except Exception as e:
             UI.event("Research Agent", f"Error: {str(e)[:100]}", style="error")
             raise
         finally:
-            if prev_suppress is None:
-                os.environ.pop("VAF_SUPPRESS_WEB_SEARCH_EVENTS", None)
-            else:
-                os.environ["VAF_SUPPRESS_WEB_SEARCH_EVENTS"] = prev_suppress
             # A run that ends early says so: the live view's last frame is the one a screen
             # keeps, and a terminal panel closes on it.
             if _rs_state["stage"] != "Completed":

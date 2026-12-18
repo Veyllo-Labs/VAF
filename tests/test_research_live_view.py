@@ -294,6 +294,9 @@ def test_a_sub_agent_window_shows_the_steps_in_its_panel(rig, monkeypatch, capsy
     run_in_window()
     log = " | ".join(seen["log"])
     assert "[1/2] Intro: (resumed from cache)" in log, log
+    # The window's panel heard the run's own start line; it writes no second one. MUTATION:
+    # seed every panel's start line again (`ResearchPanel(seed_start=True)` in the window) - red.
+    assert seen["log"][0].endswith("Starting research: Topic") and "Start: Topic" not in log, log
     assert "[2/2] Second: searching sources..." in log, log
     assert "[Research]" not in capsys.readouterr().out
 
@@ -318,3 +321,57 @@ def test_overlapping_runs_leave_no_suppression_behind(monkeypatch):
     with _web_search_events_suppressed():
         assert os.environ["VAF_SUPPRESS_WEB_SEARCH_EVENTS"] == "1"
     assert os.environ["VAF_SUPPRESS_WEB_SEARCH_EVENTS"] == "yes"
+
+
+def _subagent_updates(rig):
+    return [e.data for e in rig.heard if e.type == "subagent_update"]
+
+
+def test_the_sub_agent_step_completes_only_after_the_save(rig, monkeypatch):
+    """`idle` closes the chat's Sub-Agent step as completed, and the web keeps a completed step
+    whatever comes after, so it goes out only once the report is saved; a failing save sends
+    `error` instead. MUTATION: put `presence="idle"` back on the loop's "Research completed"
+    line - red."""
+    rig.run()
+    presences = [u["presence"] for u in _subagent_updates(rig)]
+    assert presences[-1] == "idle" and presences.count("idle") == 1, presences
+
+    rig.heard.clear()
+    calls = []
+    real = rig.ra.ResearchAgentTool._assemble_html
+
+    def second_fails(self, *a, **k):
+        calls.append(1)
+        if len(calls) > 1:
+            raise OSError("disk full")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(rig.ra.ResearchAgentTool, "_assemble_html", second_fails)
+    with pytest.raises(OSError):
+        rig.run()
+    updates = _subagent_updates(rig)
+    assert "idle" not in [u["presence"] for u in updates], updates
+    assert updates[-1]["presence"] == "error" and "disk full" in updates[-1]["status"]
+
+
+def test_the_config_event_reports_the_process_terminal(rig, monkeypatch):
+    """Diagnostics name the terminal the piped decision uses, not the panel's proxy. MUTATION:
+    `is_tty` from `sys.stdout.isatty()` again - red."""
+    import io
+    import sys
+
+    import vaf.core.subagent_debug as subagent_debug
+
+    events = []
+
+    class _Logger:
+        def event(self, name, **fields):
+            events.append((name, fields))
+
+    monkeypatch.setattr(subagent_debug, "get_subagent_logger_from_env",
+                        lambda *a, **k: _Logger())
+    monkeypatch.setattr(sys, "__stdout__", _Tty())
+    monkeypatch.setattr(sys, "stdout", io.StringIO())
+    rig.run()
+    (config,) = [fields for name, fields in events if name == "research_agent_config"]
+    assert config["is_tty"] is True

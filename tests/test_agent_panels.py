@@ -16,6 +16,7 @@ import random
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -390,24 +391,64 @@ def test_a_panel_that_cannot_start_costs_the_run_nothing(panels, monkeypatch):
     assert ran == [True] and not panels.panel_open()
 
 
+class _Clock:
+    """The panels module's clock: `monotonic` is set by the test, the rest is the real one."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def monotonic(self):
+        return self.now
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
 def test_a_silent_frame_panel_ends_after_the_research_budget(panels, monkeypatch):
     """A panel opened by a frame whose final frame never comes must not keep the printer
-    silent for the rest of the process. MUTATION: drop the expiry in `panel_open` - red.
-    A window's panel never expires: its window closes it."""
+    silent for the rest of the process; a frame or a line restarts the silence. MUTATIONS:
+    drop the expiry in `panel_open` - red; drop the activity stamp in `apply_state` - red;
+    drop it in `add_line` - red. A window's panel never expires: its window closes it."""
     from vaf.core.bounded_run import tool_budget_seconds
+    from vaf.core.narration import narrate
     from vaf.tools.research_agent import ResearchAgentTool
 
+    clock = _Clock()
+    monkeypatch.setattr(panels, "time", clock)
     _send("research_state", _frame())
-    panel, _live, stale_after = panels._open
+    stale_after = panels._open[2]
     assert stale_after == tool_budget_seconds(ResearchAgentTool.__new__(ResearchAgentTool), {})
-    assert panels.panel_open()
-    monkeypatch.setattr(panel, "idle_seconds", lambda: stale_after + 1)
+    clock.now += stale_after - 1
+    narrate("Research", "a line just in time")
+    clock.now += stale_after - 1
+    assert panels.panel_open(), "a line restarts the silence"
+    _send("research_state", _frame(stage="Summarizing 2/3"))
+    clock.now += stale_after - 1
+    assert panels.panel_open(), "a frame restarts the silence"
+    clock.now += 2
     assert not panels.panel_open() and panels.log == ["start", "stop"]
 
     with panels.research_window():
-        window_panel = panels._open[0]
-        monkeypatch.setattr(window_panel, "idle_seconds", lambda: 10**9)
+        clock.now += 10**9
         assert panels.panel_open()
+
+
+def test_a_stale_check_closes_only_the_panel_it_found(panels):
+    """Between finding panel A stale and closing it, another thread may close A and open B;
+    the stale check must not close B. MUTATION: `close_panel` without the identity check -
+    red."""
+    _send("research_state", _frame())
+    first = panels._open[0]
+    second = panels.ResearchPanel()
+    replaced = (second, _RecLive(panels.log, second), None)
+
+    def stale_and_replaced():
+        panels._open = replaced
+        return 10**9
+
+    first.idle_seconds = stale_and_replaced
+    assert panels.panel_open()
+    assert panels._open is replaced and panels.log == ["start"]
 
 
 def test_the_listener_never_raises_on_odd_events(panels):

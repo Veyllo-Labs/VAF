@@ -97,7 +97,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - A research run in its own terminal window now also shows its steps in the chat's Sub-Agent
   window, and the panel in that terminal window lists the same steps.
 - In the web UI's research window, a section's word count now grows while it is written, and
-  a run that ends early, or whose report could not be saved, says `Stopped`.
+  a run that ends early, or whose report could not be saved, says `Stopped`; the chat's
+  Sub-Agent window then shows the run as failed instead of completed.
 - Library: VAF's Telegram and WhatsApp senders, used by the send tools and by delivery to your
   main messenger, now live in the framework (`vaf.core.telegram_send`, `vaf.core.whatsapp_send`)
   instead of the messenger bridges; the engine imports nothing from VAF's product package. What

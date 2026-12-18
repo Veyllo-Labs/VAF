@@ -570,7 +570,7 @@ class ResearchAgentTool(BaseTool):
 
         if _debug_lg:
             _debug_lg.event("research_agent_config",
-                            is_tty=bool(getattr(sys.stdout, "isatty", lambda: False)()),
+                            is_tty=_process_stdout_is_tty(),
                             noninteractive=noninteractive, in_workflow=in_workflow,
                             is_fragment_mode=(out_format == "html_fragment"),
                             webui_active=os.environ.get("VAF_WEBUI_ACTIVE", ""),
@@ -588,6 +588,14 @@ class ResearchAgentTool(BaseTool):
             os.environ.get("VAF_IN_SUBAGENT_TERMINAL", "").strip() in ("1", "true", "yes")
             and not _process_stdout_is_tty()
         )
+
+        def _publish_presence(message: str, presence: str) -> None:
+            """The chat's Sub-Agent window alone: how the run ended (``idle`` closes its step as
+            completed, ``error`` fails it), with no narration line of its own."""
+            session_id = (get_current_session_id() or "").strip()
+            if session_id:
+                _publish_progress(session_id, os.environ.get("VAF_TASK_ID", "").strip(),
+                                  message, presence)
 
         def _emit_progress(message: str, style: str = "dim", presence: str = "online") -> None:
             """One progress line: the chat's Sub-Agent window (``subagent_update``), and a
@@ -1111,11 +1119,12 @@ class ResearchAgentTool(BaseTool):
 
             total_elapsed = time.time() - _loop_start
             total_words = sum(_visible_word_count(s) for s in rendered_sections)
+            # Still "online": the step is closed as completed only once the report is saved
+            # (run(), with the Completed frame).
             _emit_progress(
                 f"Research completed: {len(rendered_sections)} sections, ~{total_words} words, "
                 f"{len(all_sources)} sources ({int(total_elapsed)}s)",
                 style="success",
-                presence="idle",
             )
             if _debug_lg:
                 _debug_lg.event("research_loop_complete", sections=len(rendered_sections),
@@ -1316,11 +1325,14 @@ class ResearchAgentTool(BaseTool):
             with _web_search_events_suppressed():
                 result = _run_research_loop()
             # Completed only once the report is written and the answer built: a save that
-            # raises ends the run as Stopped, not as a success a screen keeps showing.
+            # raises ends the run as Stopped, and its Sub-Agent step as failed, not as a
+            # success a screen keeps showing.
             _rs_set_stage("Completed")
+            _publish_presence("Research completed.", "idle")
             return result
         except Exception as e:
             UI.event("Research Agent", f"Error: {str(e)[:100]}", style="error")
+            _publish_presence(f"Error: {str(e)[:100]}", "error")
             raise
         finally:
             # A run that ends early says so: the live view's last frame is the one a screen

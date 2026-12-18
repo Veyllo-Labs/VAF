@@ -122,7 +122,7 @@ class ResearchPanel:
     """The research run's panel, built from ``research_state`` frames and ``new_log`` lines.
     Rich renders it through ``__rich__`` at every refresh of its ``Live``."""
 
-    def __init__(self):
+    def __init__(self, *, seed_start: bool = True):
         self._lock = threading.RLock()
         self._header = _StaticHeader("Collaboration Mode Active", "Main Agt", "Researcher")
         self._opened = time.time()
@@ -132,7 +132,10 @@ class ResearchPanel:
         self._loop = 0
         self._sections: list = []      # (title, status, words, targetWords)
         self._logs: list = []
-        self._seeded = False
+        # A panel a frame opened missed the run's "Starting research" line, which the printer
+        # showed before the panel was up; it writes its own. A window's panel was up first
+        # and hears that line, so it writes none.
+        self._seeded = not seed_start
 
     def apply_state(self, data) -> None:
         """Take one ``research_state`` frame. A malformed field reads as empty, never raises."""
@@ -268,33 +271,39 @@ def panel_open() -> bool:
     if current is None:
         return False
     if current[2] is not None and current[0].idle_seconds() > current[2]:
-        close_panel()
-        return False
+        # Only the panel found stale: another thread may have replaced it meanwhile.
+        close_panel(current[0])
+        return _open is not None
     return True
 
 
-def open_research_panel(data=None, *, expires: bool = False) -> ResearchPanel:
+def open_research_panel(data=None, *, by_frame: bool = False) -> ResearchPanel:
     """The open research panel, opened now with ``data`` as its first frame if none is.
-    Rich's own refresh thread renders it, four times a second. ``expires``: the panel ends
-    after the research tool's budget of silence, for a panel no window closes."""
+    Rich's own refresh thread renders it, four times a second. ``by_frame``: a run's live view
+    opened it, not a window, so no window will close it: it ends after the research tool's
+    budget of silence, and it writes the run's start line itself."""
     global _open
     with _lock:
         if _open is None:
-            panel = ResearchPanel()
+            panel = ResearchPanel(seed_start=by_frame)
             if data is not None:
                 panel.apply_state(data)
-            stale_after = _stale_after() if expires else None
+            stale_after = _stale_after() if by_frame else None
             live = UI.live(panel, console=UI.console, refresh_per_second=4, transient=False)
             live.start()
             _open = (panel, live, stale_after)
         return _open[0]
 
 
-def close_panel() -> None:
-    """Stop the open panel, leaving its last frame on the terminal."""
+def close_panel(panel=None) -> None:
+    """Stop the open panel, leaving its last frame on the terminal. With ``panel``, only if
+    that one is still the open one, decided under the lock."""
     global _open
     with _lock:
-        current, _open = _open, None
+        current = _open
+        if current is None or (panel is not None and current[0] is not panel):
+            return
+        _open = None
     if current is not None:
         try:
             current[1].stop()
@@ -359,11 +368,11 @@ def _on_event(event) -> None:
             current = _open
             if current is None:
                 if not final and terminal_is_ours():
-                    open_research_panel(data, expires=True)
+                    open_research_panel(data, by_frame=True)
             else:
                 current[0].apply_state(data)
                 if final:
-                    close_panel()
+                    close_panel(current[0])
         elif kind == "librarian_state" and data.get("stage") == "scanning":
             with _lock:
                 pending, _librarian_pending = _librarian_pending, False

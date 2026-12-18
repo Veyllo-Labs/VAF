@@ -643,10 +643,10 @@ class Agent:
         """How the most recent ``run()`` ended, beside its text: a frozen
         ``vaf.TurnStatus(failed, failure, rounds)``. Same name on the engine.
 
-        ``failed`` is True when the turn produced no answer (a provider failed, or loop
-        protection stopped it; a reply a guard had sent back for correction is no answer
-        yet): ``run()`` then returned the engine's text, which is not part of the
-        conversation. ``failure`` is the failure text as ``on_token`` received it, also when
+        ``failed`` is True when the turn produced no answer (a provider failed, there was no
+        backend to run it on, or loop protection stopped it; a reply a guard had sent back for
+        correction is no answer yet): ``run()`` then returned the engine's text, which is not
+        part of the conversation, or an empty text when there was no backend. ``failure`` is the failure text as ``on_token`` received it, also when
         the turn had answered before a later round failed; ``run()`` returned the answer
         then, and only the stream carries the failure. Read it after ``run()`` and before the
         next one. A transcript of your own built from ``on_token`` stores

@@ -63,6 +63,8 @@ def profile_cmd(
                 + ("local models and speech run on this machine" if current == ip.LOCAL
                    else "no local models; chat and speech through the providers in Settings")
                 + ")")
+        if ip.environment_note():
+            UI.warning(ip.environment_note())
         UI.info("Services: " + ", ".join(s.service_key for s in ss.needed_services()))
         left_out = [s.service_key for s in ss.SERVICES if s not in ss.needed_services()]
         if left_out:
@@ -79,7 +81,11 @@ def profile_cmd(
     except ValueError as e:
         UI.error(str(e))
         raise typer.Exit(2)
-    if wanted == ip.LOCAL and not no_stack:
+    # The variable outranks the configuration for this process and its children: the
+    # setting is still written (it holds once the variable is gone), but nothing local
+    # starts now, and the person is told why instead of reading "set to local".
+    held_by_environment = wanted == ip.LOCAL and bool(ip.environment_note())
+    if wanted == ip.LOCAL and not no_stack and not held_by_environment:
         UI.info("Starting the speech containers (the first start downloads their images)...")
     try:
         result = ip.apply(wanted, prune=prune, stack=not no_stack)
@@ -92,6 +98,8 @@ def profile_cmd(
                  "is fixed.")
         raise typer.Exit(1)
     UI.success(f"Profile set to {wanted}." + ("" if result["previous"] != wanted else " (unchanged)"))
+    if held_by_environment:
+        UI.warning("This process still runs no local models: " + ip.environment_note())
     if no_stack:
         return
     if wanted == ip.API:
@@ -102,6 +110,8 @@ def profile_cmd(
         if _local_models():
             UI.info(f"{_gb(_local_models())} of local models stay in the models folder; "
                     "delete them yourself when you need the space.")
+    elif held_by_environment:
+        pass                    # the warning above says why no speech container started
     elif result["started"]:
         UI.success("The stack runs with the speech containers.")
     elif not result["errors"]:

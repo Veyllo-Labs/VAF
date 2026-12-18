@@ -650,6 +650,16 @@ class Platform:
         # here for every spawn site; the child adopts it via adopt_parent_cwd().
         # setdefault: an explicit caller value wins.
         _ee.setdefault("VAF_PARENT_CWD", os.getcwd())
+        # A process that refuses local inference by its environment keeps refusing it in the
+        # children it opens: a terminal window's shell does not inherit this environment
+        # (below), so the variable travels in the per-spawn values. Set, never setdefault:
+        # it only narrows, and a caller's value must not lift it for the child.
+        try:
+            from vaf.core.inference_profile import NO_LOCAL_ENV, refused_by_environment
+            if refused_by_environment():
+                _ee[NO_LOCAL_ENV] = "1"
+        except Exception:
+            pass
         # A child spawned from inside a background run belongs to that run: it carries the run
         # (pro routing, the run id) and the run's own provider/model pins in ITS environment.
         # The run declares itself per context, never in this process's environment, so the

@@ -506,7 +506,9 @@ a round).
 
 **When the script runs out**, the round fails with `no scripted reply left for round <n>
 (the script had <m> steps)`: `last_turn.failed` is True and `vaf.is_error_reply(answer)` is
-True. A callable step that raises, or returns something that is not a step, fails its round
+True. The engine counts some very short replies as empty and asks the model again, a bare
+`"ok"` among them, so `ScriptedBackend(["ok"])` fails its second round; script a reply of a
+few words, or a step for the retry. A callable step that raises, or returns something that is not a step, fails its round
 the same way, with a text that names the round (`the scripted step for round <n> raised
 ...`).
 
@@ -536,18 +538,24 @@ key in `config=` or on disk are not used for the agent's turns: `Agent(config={"
   turn, image description, the librarian, and sub-agents or workflows that run in a process
   of their own use the configured provider. A scripted turn that reaches one of them spends
   real money when a key is configured.
-- One loopback request is the engine's own, not the model's: on an installation whose main
-  provider is `local` and that sets no `vision_provider`, a turn that picks its tools asks
-  the local model server whether it can see images (`GET http://127.0.0.1:8080/v1/models`,
-  read-only, two seconds at most) to decide whether to offer `analyze_image`. Scripted or
-  not, the same request; nothing else leaves the process for the model.
+- One loopback request is the engine's own, not the model's: on an installation that runs
+  local models, whose main provider is `local` and that sets no `vision_provider`, a turn
+  that picks its tools asks the local model server whether it can see images (`GET
+  http://127.0.0.1:8080/v1/models`, read-only, two seconds at most) to decide whether to
+  offer `analyze_image`. Scripted or not, the same request; nothing else leaves the process
+  for the model. Under the `api` profile and with `VAF_NO_LOCAL_INFERENCE` (below) it is
+  not made.
 - An agent you build WITHOUT `backend=` uses the configured provider, and on an installation
   that runs local models that means downloading and starting one. A test or a CI job that
   must never do that, also through a child process with a home of its own, sets
-  `VAF_NO_LOCAL_INFERENCE=1`: the process and its children then run no local model, download
-  none and install no GPU build, whatever `config.json` says, and such an agent's turn is
-  refused instead. VAF's own suite sets it for every test that builds on a scripted model,
-  and the contract suite sets it for all of its tests ([INSTALL_PROFILES.md](setup/INSTALL_PROFILES.md)).
+  `VAF_NO_LOCAL_INFERENCE=1`: the process and its children then start no local chat,
+  voice-call or speech model, download none and install no GPU build, whatever
+  `config.json` says (the memory's small embedding model is not one of them, see the `api`
+  profile in [INSTALL_PROFILES.md](setup/INSTALL_PROFILES.md)). Such an agent's turn runs
+  nothing: `run()` returns an empty text, `last_turn.failed` is True, and VAF's terminal
+  printer prints the reason, which names the variable. VAF's own suite sets it for every
+  test that builds on a scripted model, and the contract suite sets it for all of its
+  tests.
 
 Examples 01, 02, 04, 05 and 06 take `--offline` and run this way, and
 [examples/14_own_ui.py](../examples/14_own_ui.py) is built on it (see "Build your own UI").
@@ -699,7 +707,8 @@ returns the same text or marker alone.
 
 `agent.last_turn`, read after `run()`, says which of these happened: a frozen
 `vaf.TurnStatus` whose `failed` is True when the turn produced no answer (a provider
-failure or a loop-protection stop; a reply that a guard had sent back for correction is no
+failure, no backend to run it on, when `run()` returns an empty text, or a loop-protection
+stop; a reply that a guard had sent back for correction is no
 answer yet), and whose `failure` is the failure text exactly as
 `on_token` received it, also for a turn that answered first. If you store `run()`'s return
 value, `failed` is all you need: that value never holds a failure that followed an answer.
@@ -901,7 +910,7 @@ confirmations through the same names. What each part of a UI uses:
 | "Allow this tool?" | `Agent.set_confirmation_responder` (a modal you wait on), or `vaf.wait_for_confirmation` with `vaf.add_confirmation_listener` and `vaf.answer_confirmation` (a UI that answers later, from another thread) | "Asking your users" |
 | The chat list | `vaf.list_sessions` (one account's chats, newest first) | "Persistent conversations" |
 | A new chat, a switch, saving | `Agent.new_session`, `Agent.load_session_context`, `Agent.save_session`, `Agent.session_id` | "Persistent conversations" |
-| A Stop button | `vaf.stop_session` with `Agent.session_id` | "Taking access away" |
+| A Stop button | `vaf.stop_session` with `Agent.session_id` (from the UI thread, while `run()` is going) | "Taking access away" |
 | Model text on a terminal | `vaf.terminal_text` | "Showing text on a terminal" |
 
 A runnable version is [examples/14_own_ui.py](../examples/14_own_ui.py): a plain-text UI

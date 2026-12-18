@@ -11130,6 +11130,11 @@ class Agent:
         _no_backend = self._no_backend_reason()
         if _no_backend:
             UI.error(_no_backend)
+            # A turn with no backend to run on produced no answer: it is failed like one
+            # whose backend failed, so a host that reads `last_turn` (an embedder's CI, an
+            # automation's outcome) sees a failure, not an empty answer. Nothing streamed,
+            # so `_turn_failure` stays empty; the return stays None.
+            self._turn_failed = True
             return
         
         # Clean old workflow messages from context (prevents clutter)
@@ -15527,9 +15532,10 @@ class Agent:
         """How this agent's most recent turn ended, beside its text: a frozen
         ``vaf.TurnStatus(failed, failure, rounds)``.
 
-        ``failed``: the turn produced no answer (the backend failed, or loop protection
-        stopped it; a reply a guard had sent back for correction is no answer yet); its
-        return value is the engine's text, which the history does not hold.
+        ``failed``: the turn produced no answer (the backend failed, there was none to run
+        it on, or loop protection stopped it; a reply a guard had sent back for correction is
+        no answer yet); its return value is the engine's text, which the history does not
+        hold, or None when there was no backend.
         ``failure``: the failure text as it was streamed, the tail of what the stream
         callback received, also for a turn that answered before a later round failed (that
         turn is not failed and returns its answer). ``rounds``: one ``vaf.TurnRound(round,

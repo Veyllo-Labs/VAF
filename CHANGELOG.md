@@ -14,10 +14,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 ### Added
 
 - `VAF_NO_LOCAL_INFERENCE=1` in the environment keeps a process and the processes it
-  starts from downloading or starting a local model, whatever the configuration says. For a
-  test run or a CI job: an agent that ends up on the local model there fails its turn instead
-  of downloading gigabytes. It only narrows; it never gives local models back to an
-  installation without them.
+  starts from downloading or starting a local chat, voice-call or speech model, whatever the
+  configuration says. For a test run or a CI job: an agent that ends up on the local model
+  there downloads nothing, its `run()` returns an empty text and `last_turn.failed` is True.
+  The refusal and `vaf profile` name the variable when it is the reason. It only narrows; it
+  never gives local models back to an installation without them.
 - Applications built on VAF can run their agent without a model: `vaf.ScriptedBackend`
   answers from a script you write (text replies, tool calls, failures) when passed as
   `Agent(backend=...)`. The model's requests then need no key, reach no network and count

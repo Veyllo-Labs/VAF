@@ -17,6 +17,8 @@ import subprocess as real_subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from vaf.core.platform import Platform
 
 
@@ -58,6 +60,39 @@ def test_an_explicit_caller_value_wins(monkeypatch, tmp_path):
     env = _spawn_captured(monkeypatch, {"VAF_SPAWN_MODE": "piped",
                                         "VAF_PARENT_CWD": "/elsewhere"})
     assert env.get("VAF_PARENT_CWD") == "/elsewhere"
+
+
+@pytest.mark.parametrize("parent, caller, carried", [
+    ("1", {}, True),
+    ("1", {"VAF_NO_LOCAL_INFERENCE": "0"}, True),     # a caller's value cannot lift it
+    ("", {}, False),
+])
+def test_a_terminal_window_child_keeps_refusing_local_inference(monkeypatch, tmp_path, parent,
+                                                                caller, carried):
+    """A terminal window's shell does not inherit the parent's environment (gnome-terminal
+    is a D-Bus client, Terminal.app an Apple event), so a parent that refuses local inference
+    by VAF_NO_LOCAL_INFERENCE opened a sub-agent that could start one. MUTATION: drop the
+    forwarding in `open_new_terminal` - red."""
+    launched = []
+
+    def fake_popen(args, *a, **kw):
+        launched.append(args)
+        return _FakeProc()
+
+    monkeypatch.setattr(real_subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(Platform, "open_new_terminal", Platform._real_open_new_terminal)
+    monkeypatch.setattr(Platform, "is_windows", staticmethod(lambda: False))
+    monkeypatch.setattr(Platform, "is_macos", staticmethod(lambda: False))
+    monkeypatch.setattr(Platform, "has_command", staticmethod(lambda name: name == "xterm"))
+    monkeypatch.setenv("VAF_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("VAF_NO_LOCAL_INFERENCE", parent)
+    monkeypatch.chdir(tmp_path)
+    assert Platform.open_new_terminal("echo x", extra_env={"VAF_SPAWN_MODE": "terminal",
+                                                           **caller})
+    command = launched[-1][-1]                 # xterm -e bash -c <command>
+    assert command.endswith("echo x")
+    assert ("VAF_NO_LOCAL_INFERENCE=1 " in command) is carried, command
+    assert "VAF_NO_LOCAL_INFERENCE=0" not in command
 
 
 # ── the consumer ────────────────────────────────────────────────────────────────────

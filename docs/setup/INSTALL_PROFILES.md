@@ -147,8 +147,13 @@ each, not by checks spread over the code:
 ## One process without local models: `VAF_NO_LOCAL_INFERENCE`
 
 `VAF_NO_LOCAL_INFERENCE=1` in the environment makes the profile `api` for that process and
-for every process it starts, whatever `config.json` says: no local model is downloaded or
-started there, and no GPU build is installed. It only narrows. No value of it gives an `api`
+for every process it starts, whatever `config.json` says: no chat, voice-call or speech
+model is downloaded or started there, and no GPU build is installed (what stays local is
+what the `api` profile keeps, above). A sub-agent opened in a terminal window of its own
+gets the variable in its command, because that window's shell does not inherit the
+environment. A refusal, the status and `vaf profile` name the variable when it is the
+reason; `vaf profile local` still writes the setting, which holds once the variable is
+unset, and says that it does not apply while it is set. It only narrows. No value of it gives an `api`
 installation local models back, and `0`, `false`, `no`, `off` or an empty value leave the
 profile to the configuration. It is meant for a test run or a CI job, including one whose
 child processes bring a home and a `config.json` of their own (VAF's examples do), and

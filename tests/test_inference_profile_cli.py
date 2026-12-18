@@ -375,3 +375,30 @@ def test_no_hint_in_the_code_starts_the_stack_without_vafs_env_file():
             if "docker-compose.memory.yml up" in line and "--env-file" not in line:
                 offenders.append(f"{path.relative_to(ROOT).as_posix()}:{n}: {line.strip()}")
     assert offenders == []
+
+
+def test_the_environment_switch_is_named_where_the_profile_is_shown_and_set(config,
+                                                                          monkeypatch):
+    """With VAF_NO_LOCAL_INFERENCE set, `vaf profile` said "Profile: api" over a config that
+    says local, and `vaf profile local` said "Profile set to local." while nothing local could
+    run, both without a word about the variable. MUTATION: drop the environment line from
+    the display, or the warning after the switch - red."""
+    from vaf.core import inference_profile as ip
+    monkeypatch.setattr(ss, "ensure_service_stack", lambda log=None: True)
+    monkeypatch.setenv(ip.NO_LOCAL_ENV, "1")
+    config["inference_profile"] = "local"
+    shown = " ".join(CliRunner().invoke(_app(), []).output.split())
+    assert "Profile: api" in shown and "VAF_NO_LOCAL_INFERENCE is set" in shown
+    out = CliRunner().invoke(_app(), ["local"])
+    said = " ".join(out.output.split())
+    assert out.exit_code == 0 and config["inference_profile"] == "local"
+    assert "Profile set to local." in said
+    assert "still runs no local models: VAF_NO_LOCAL_INFERENCE is set" in said
+    assert "Starting the speech containers" not in said
+    assert "The stack runs with the speech containers" not in said
+    # Without the variable, neither line.
+    monkeypatch.delenv(ip.NO_LOCAL_ENV)
+    shown = " ".join(CliRunner().invoke(_app(), []).output.split())
+    assert "Profile: local" in shown and "VAF_NO_LOCAL_INFERENCE" not in shown
+    said = " ".join(CliRunner().invoke(_app(), ["local"]).output.split())
+    assert "VAF_NO_LOCAL_INFERENCE" not in said and "Starting the speech containers" in said

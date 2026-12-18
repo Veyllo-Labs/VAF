@@ -60,10 +60,14 @@ an installation of the product carries.
 
 The environment can narrow it, never widen it: with ``VAF_NO_LOCAL_INFERENCE`` set (to
 anything but ``0``, ``false``, ``no`` or ``off``) the profile is ``api`` for this process
-and every child that inherits its environment, whatever ``config.json`` says. For a test
-run or a CI job that must never start a local model server, install a CUDA build or
-download a model, also where a child process brings its own home and ``config.json``
-(the examples do). A value can never switch an ``api`` installation to ``local``. Not the
+and every child that inherits its environment, whatever ``config.json`` says; a sub-agent
+opened in a terminal window of its own, whose shell does not inherit it, gets it in its
+command (``Platform.open_new_terminal``). For a test run or a CI job that must never
+start a local model server, install a CUDA build or download a chat, voice-call or speech
+model, also where a child process brings its own home and ``config.json`` (the examples
+do). The refusal and the status sentences below name the variable when it is the reason,
+and ``vaf profile`` says so too: ``vaf profile local`` cannot lift it. A value can never
+switch an ``api`` installation to ``local``. Not the
 Windows bootstrap's ``VAF_INFERENCE_PROFILE``, which chooses the profile at installation in
 either direction: a value left in a shell after an install must not refuse a later
 ``vaf profile local`` there.
@@ -116,8 +120,21 @@ def local_inference_allowed(config: Optional[Dict] = None) -> bool:
     return current(config) == LOCAL
 
 
+def environment_note() -> str:
+    """The clause that names the environment as the reason, or "" when it is not: a person
+    who left the variable in a shell profile, a service unit or a CI recipe sees where the
+    refusal comes from, and that `vaf profile local` cannot lift it."""
+    if not refused_by_environment():
+        return ""
+    return (f"{NO_LOCAL_ENV} is set in this process's environment, which keeps local models "
+            "off whatever the profile in the configuration says; unset it to use them.")
+
+
 def refusal(what: str = "a local model") -> str:
     """The sentence every choke point says, so a person sees one reason in one wording."""
+    if refused_by_environment():
+        return (f"This process runs without local models, so {what} is not used here: "
+                + environment_note() + " Or choose an AI provider under Settings > AI & Model.")
     return (f"This installation runs without local models (profile \"api\"), so {what} is "
             "not used here. Choose an AI provider under Settings > AI & Model, or switch "
             "the profile with `vaf profile local`.")
@@ -125,7 +142,10 @@ def refusal(what: str = "a local model") -> str:
 
 def not_used() -> str:
     """The status sentence for something the profile keeps off (a container, the local
-    engine): a state, not a fault, so it carries no instruction."""
+    engine): a state, not a fault, so it carries no instruction beyond naming the
+    environment when that is the reason."""
+    if refused_by_environment():
+        return f"Not used: {NO_LOCAL_ENV} is set in this process's environment."
     return "Not used: this installation runs without local models (profile \"api\")."
 
 

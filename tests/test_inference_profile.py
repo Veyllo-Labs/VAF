@@ -101,10 +101,51 @@ def test_an_agent_without_a_backend_starts_nothing_when_the_environment_refuses(
     config.update({"provider": "local", "inference_profile": "local"})
 
     agent = vaf.Agent()
-    agent.run("hello")
+    answer = agent.run("hello")
     assert reached == []
     assert agent.core.provider == "local" and agent.core.api_backend is None
     assert agent.core._no_backend_reason() == ip.refusal("the local model")
+    # Observable to the embedder: no answer and a failed turn, not an empty success.
+    # MUTATION: leave the turn unmarked on the no-backend return in chat_step - red.
+    assert answer == "" and agent.last_turn.failed is True
+
+
+@pytest.mark.parametrize("env, configured, names_env", [
+    ("1", "local", True), ("1", "api", True), ("", "api", False), ("0", "api", False),
+])
+def test_a_refusal_names_the_environment_when_it_is_the_reason(config, monkeypatch, env,
+                                                               configured, names_env):
+    """Under VAF_NO_LOCAL_INFERENCE the refusal told the person to run `vaf profile local`,
+    which cannot help while the variable is set. MUTATION: drop the environment branch from
+    `refusal` or `not_used` - red."""
+    monkeypatch.setenv(ip.NO_LOCAL_ENV, env)
+    config["inference_profile"] = configured
+    for text in (ip.refusal("the local model"), ip.not_used()):
+        assert ("VAF_NO_LOCAL_INFERENCE is set" in text) is names_env, text
+    assert ("vaf profile local" in ip.refusal()) is not names_env
+    assert bool(ip.environment_note()) is names_env
+
+
+@pytest.mark.parametrize("profile, env, probed", [
+    ("local", "", True), ("api", "", False), ("local", "1", False),
+])
+def test_the_vision_row_asks_no_local_server_where_local_models_are_off(
+        monkeypatch, profile, env, probed):
+    """The vision row asked 127.0.0.1:8080 whether the local model sees images also where
+    the profile rules local models out. MUTATION: probe whatever the profile - red."""
+    import requests
+
+    from vaf.core.model_roles import resolve_role
+    asked = []
+
+    def get(url, *args, **kwargs):
+        asked.append(url)
+        raise requests.ConnectionError("no server in a test")
+
+    monkeypatch.setattr(requests, "get", get)
+    monkeypatch.setenv(ip.NO_LOCAL_ENV, env)
+    resolve_role("vision", {"provider": "local", "inference_profile": profile}, warn=False)
+    assert bool(asked) is probed, asked
 
 
 def test_no_model_is_downloaded_under_the_api_profile(config, monkeypatch, tmp_path):

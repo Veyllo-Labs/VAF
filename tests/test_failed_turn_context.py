@@ -654,8 +654,10 @@ def test_the_hosts_that_store_the_stream_mark_a_failed_turn():
 
 def test_every_engine_failure_exit_goes_through_the_one_closure():
     """Every exit that ends a turn on the engine's text returns through
-    `_end_turn_without_answer`, which alone sets `_turn_failed`, and none of them appends
-    that text to the history. MUTATION: return one exit's text directly - red."""
+    `_end_turn_without_answer`, which sets `_turn_failed`, and none of them appends that text
+    to the history. The one other writer is the exit before the loop for a turn with no
+    backend to run on: it has no text, streamed nothing and kept no answer, and it returns
+    before the closure exists. MUTATION: return one exit's text directly - red."""
     src = (ROOT / "vaf" / "core" / "agent.py").read_text(encoding="utf-8")
     for exit_text in ("_end_turn_without_answer(_round_failure, streamed=bool(stream_callback))",
                       "_end_turn_without_answer(err_msg, streamed=bool(stream_callback))",
@@ -670,7 +672,9 @@ def test_every_engine_failure_exit_goes_through_the_one_closure():
     assert src.count("return _end_turn_without_answer(err_msg, streamed=bool(stream_callback))") == 2
     # The local server's statuses are returned, never streamed.
     assert src.count('", streamed=False)') == 3
-    assert src.count("self._turn_failed = True") == 1
+    assert src.count("self._turn_failed = True") == 2
+    no_backend = src.split("        if _no_backend:\n", 1)[1][:700]
+    assert "self._turn_failed = True\n            return\n" in no_backend
     for bare in ("return err_msg", "return _sp_msg", "return _wc_msg", "return _kill_msg",
                  'return "[Error] Server'):
         assert bare not in src, bare

@@ -241,7 +241,13 @@ def _vision(r: _Reader, explain: bool) -> RoleAssignment:
         mp = r.text("provider", "local") or "local"
         snap = r.snapshot()
         mm = (snap.get(f"api_model_{mp}", "") if mp != "local" else snap.get("model", "")) or ""
-        if model_supports_vision(mp, mm, probe_local=r.probe_local):
+        # No probe where local models are off: there is no local server to ask, and the row
+        # is the same as for one that does not answer (_resolve then names the profile).
+        probe = r.probe_local
+        if probe and mp.lower() == "local":
+            from vaf.core.inference_profile import local_inference_allowed
+            probe = local_inference_allowed(r.config)
+        if model_supports_vision(mp, mm, probe_local=probe):
             row = _row("vision", mp, mm or None, "follows_main")
         else:
             row = _row("vision", None, None, "unavailable", "main_cannot_see")

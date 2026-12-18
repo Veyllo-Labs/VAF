@@ -148,8 +148,9 @@ class TurnStatus:
     `CoreAgent.last_turn` (on the facade as `vaf.TurnStatus`).
 
     `failed`: the turn produced no answer. The backend failed (a provider's `[API Error from
-    ...]`, the engine's `[Error] ...`) or loop protection stopped it; the turn's text is the
-    engine's, not the model's, and the history does not hold it. `failure`: the failure text
+    ...]`, the engine's `[Error] ...`), there was none to run it on (its text is then empty),
+    or loop protection stopped it; the turn's text is the engine's, not the model's, and the
+    history does not hold it. `failure`: the failure text
     as it was STREAMED, the tail of what the stream callback received. It is set for a failed
     turn whose failure was streamed, and also for a turn that had answered before a later
     round failed (the pending-task auto-continue): that turn is not failed, it returns its

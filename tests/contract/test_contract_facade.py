@@ -49,6 +49,7 @@ EXPORTED = [
     "TurnOutcome",
     "TurnRound",
     "TurnStatus",
+    "UI_EVENT_TYPES",
     "UnsafeName",
     "UploadVerdict",
     "VoiceTurnEngine",

@@ -97,8 +97,9 @@ and payload fields, minus what the web interface adds for routing (``sessionId``
 on ``tool_update`` its ``timestamp`` and ``turnId``, and on ``agent_message_update``,
 ``agent_message_append`` and ``message_complete`` the ``turnId`` of the publishing thread,
 which is the stamp's). One vocabulary, so a registry of the wire can be derived from this one
-without a rename table. One exception: ``turn_left_queue`` is no wire frame at all; the web
-interface acts on it and sends nothing.
+without a rename table, and VAF's is (``vaf/harness/ws_protocol.py``). One exception:
+``turn_left_queue`` is no wire frame at all; the web interface acts on it and sends nothing.
+``UI_EVENT_TYPES`` (on the facade as ``vaf.UI_EVENT_TYPES``) is that vocabulary as one set.
 
 Delivery, in this order and synchronously on the publishing thread (the turn's thread, or a
 backend worker for ``llm_*``): the sink, then the agent's listeners, then the process's, each
@@ -170,8 +171,8 @@ worker's room turn does not take another worker's frames. Named boundaries, so
 nobody looks for them here: what VAF's own code still sends to the web interface directly,
 without an event (the terminal's session list), still routes by the agent the server
 registered; and the sink and the stream-json lane keep the sink vocabulary only.
-Stdlib-only at import: ``vaf.core.subagent_ipc`` is imported when an event is stamped, never
-at import.
+Stdlib-only at import: ``vaf.core.progress`` (the live view set) is stdlib-only at import
+itself, and ``vaf.core.subagent_ipc`` is imported when an event is stamped, never at import.
 """
 import contextlib
 import copy
@@ -182,6 +183,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
+
+from vaf.core.progress import VAF_LIVE_VIEW_TYPES
 
 _log = logging.getLogger("vaf.core.agent_events")
 
@@ -212,6 +215,38 @@ OPEN_MODES = frozenset({"editor", "viewer"})
 # publishes nothing instead of a type no screen handles.
 CHANGE_SIGNALS = frozenset({"inbox_changed", "rooms_changed", "calendar_changed",
                             "app_room_changed"})
+
+# Every type ``publish`` carries for a UI, as the sections above name them: what a listener's
+# switch has to know, so a stranger's UI does not copy the list out of the prose. The sink's
+# vocabulary (``emit``) is not in it. ``turn_left_queue`` is the one member that is no wire
+# frame (the web interface acts on it and sends nothing). Not a closed gate: ``publish`` stays
+# open, and an application's own ``StatePublisher`` type outside this set is legal.
+# Named boundary: the two routing classes inside it, ``progress.VAF_LIVE_VIEW_TYPES`` and
+# ``CHANGE_SIGNALS``, stay internal. They are how VAF's own listener routes (one product
+# importer, the web interface, for the first; none for the second); the whole set is what a
+# stranger's switch needs.
+UI_EVENT_TYPES = frozenset({
+    # A tool card, the context panels, the files and documents a tool announces.
+    "tool_update", "context_status", "context_checkpoint", "real_context_payload",
+    "cross_chat_hints", "file_created", "document_ready",
+    # Account and chat signals with a payload, and the three chat signals.
+    "notification", "speaker_confirm_pending", "rag_results",
+    "memory_learning", "session_unread", "outbound_held",
+    # A delivered sub-agent result's output block, and VAF's narration line.
+    "subagent_output", "new_log",
+    # A chat turn as a UI shows it.
+    "agent_message_update", "agent_message_append", "clear_last_assistant",
+    "message_complete", "stats", "model_state", "status_update",
+    # The session view commands: the Workflow Runtime panel, the document panel, a piped
+    # sub-agent's output lines.
+    "workflow_start", "workflow_update", "workflow_output_stream", "workflow_done",
+    "workflow_created", "workflows_list", "sidebar_documents_set", "editor_apply_edit",
+    "cursor_animation", "subagent_output_stream",
+    # The machine's local model downloads.
+    "model_download_progress", "model_download_done",
+    # The runner is done with a chat turn: no frame.
+    "turn_left_queue",
+}) | VAF_LIVE_VIEW_TYPES | CHANGE_SIGNALS
 
 # The agent whose tool call this context is running, with what it was serving when the call
 # started (``_agent_fields``): the agent and stamp of an event published without an agent. A

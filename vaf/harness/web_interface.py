@@ -26,7 +26,7 @@ from fastapi import WebSocket
 from vaf.core.platform import Platform
 from vaf.core.log_helper import append_domain_log
 from vaf.core.outage import OutageMemory
-from vaf import add_event_listener, own_links_as_labels
+from vaf import add_event_listener, own_links_as_labels, UI_EVENT_TYPES
 from vaf.core.agent_events import set_chat_in_view_resolver
 from vaf.core.composer_lane import set_local_model_loader
 from vaf.core.parent_relay import address, internal_api_base, post, relay, send
@@ -1104,20 +1104,18 @@ def _is_connect_failure(exc: BaseException) -> bool:
 # downloads, and the runner's word that a chat turn left the queue, which clears the chat's
 # live record and sends no frame (`turn_left_queue`, vaf/core/headless_runner.py). The type and
 # field names are the wire's own (vaf/core/agent_events.py), so the mapping adds routing and
-# nothing else. Every frame made here is routed by the event's stamp: a room turn is the
+# nothing else, and the set it maps is the framework's (`vaf.UI_EVENT_TYPES`), not a copy
+# kept here. Every frame made here is routed by the event's stamp: a room turn is the
 # producing agent's (`_LISTENER_ROUTE`), never the agent the server registered. Registered
 # once, at import: the server imports this module at start, and every CLI lane that runs
 # tools installs it first (vaf/cli/web_listener.py). A module function rather than a method, so
 # the singleton is looked up per event and a test that replaces `get_web_interface` is
 # honoured.
 _LIVE_VIEW_FRAMES = VAF_LIVE_VIEW_TYPES
-# The chat turn as the browser shows it (vaf/core/agent_events.py, "a chat turn").
-_TURN_FRAMES = frozenset({"agent_message_update", "agent_message_append",
-                          "clear_last_assistant", "message_complete", "stats", "model_state",
-                          "status_update"})
-# The turn frames that carry or change a chat's text: without a chat and without a room they
-# belong to no person and go nowhere. `stats` and `model_state` without either are the
-# machine's own figures, for every connection.
+# The frames of a chat turn (vaf/core/agent_events.py, "a chat turn") that carry or change a
+# chat's text: without a chat and without a room they belong to no person and go nowhere.
+# `stats` and `model_state` without either are the machine's own figures, for every
+# connection.
 _CHAT_TEXT_FRAMES = frozenset({"agent_message_update", "agent_message_append",
                                "clear_last_assistant", "message_complete"})
 # What a chat's panels are told to show (vaf/core/agent_events.py, "session view commands"):
@@ -1133,18 +1131,6 @@ _VIEW_COMMAND_FRAMES = frozenset({"workflow_start", "workflow_update", "workflow
 # The machine's model downloads (`model_download_state.downloading`): the download banner of
 # every connection, like `model_state`.
 _MODEL_DOWNLOAD_FRAMES = frozenset({"model_download_progress", "model_download_done"})
-_AGENT_EVENT_FRAMES = frozenset({"tool_update", "context_status", "context_checkpoint",
-                                 "real_context_payload", "cross_chat_hints",
-                                 "file_created", "document_ready",
-                                 "inbox_changed", "rooms_changed", "calendar_changed",
-                                 "app_room_changed", "notification", "speaker_confirm_pending",
-                                 "rag_results", "memory_learning", "session_unread",
-                                 "outbound_held",
-                                 "subagent_output", "new_log",
-                                 # Not a frame: the runner is done with a chat turn, and the
-                                 # chat's live record lets it go (`turn_left_queue`).
-                                 "turn_left_queue"}) | _LIVE_VIEW_FRAMES | _TURN_FRAMES | (
-                                     _VIEW_COMMAND_FRAMES | _MODEL_DOWNLOAD_FRAMES)
 _FILE_FRAMES = ("file_created", "document_ready")
 # One account's frames: to that account's connections only, and nowhere without an account.
 _ACCOUNT_FRAMES = frozenset({"real_context_payload", "cross_chat_hints", "inbox_changed",
@@ -1297,7 +1283,10 @@ def _deliver_agent_event(event) -> None:
     lane reads the event's room and account (`_LISTENER_ROUTE`), reset on every exit. Never
     raises."""
     event_type = getattr(event, "type", None)
-    if event_type not in _AGENT_EVENT_FRAMES:
+    # The framework's vocabulary, every type `publish` carries for a UI (`vaf.UI_EVENT_TYPES`):
+    # this listener maps all of them and nothing else. `turn_left_queue` is among them and
+    # sends no frame (it clears the chat's live record).
+    if not isinstance(event_type, str) or event_type not in UI_EVENT_TYPES:
         return
     token = _LISTENER_ROUTE.set((getattr(event, "room_id", None) or None,
                                  getattr(event, "user_scope_id", None) or None))

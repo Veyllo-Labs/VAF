@@ -108,8 +108,10 @@ def test_the_web_listener_maps_exactly_the_declared_set() -> None:
     list would be a second place to forget a view."""
     from vaf.harness import web_interface
 
+    import vaf
+
     assert web_interface._LIVE_VIEW_FRAMES is VAF_LIVE_VIEW_TYPES
-    assert VAF_LIVE_VIEW_TYPES <= web_interface._AGENT_EVENT_FRAMES
+    assert VAF_LIVE_VIEW_TYPES <= vaf.UI_EVENT_TYPES
 
 
 def test_the_wire_type_is_never_derived_from_a_name() -> None:

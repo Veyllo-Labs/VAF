@@ -153,13 +153,19 @@ _DOC = {"filePath": "/home/user/VAF_Projects/ab12cd34/web-chat-a/report.md",
         "title": "report.md", "openMode": "editor"}
 
 
-def test_the_sink_maps_exactly_forty_nine_types(monkeypatch):
-    """The seventeen UI and signal types, a delivered sub-agent result's output block, the
-    narration line, the ten live views, the seven of the chat turn, the ten session view
-    commands, the two of a model download and the runner's turn leaving the queue.
-    MUTATION: map any other type, remove one type from `_VIEW_COMMAND_FRAMES`, remove
-    `turn_left_queue` from `_AGENT_EVENT_FRAMES`, or send context_status with its keys
-    reordered - red."""
+def test_the_sink_maps_exactly_the_framework_vocabulary(monkeypatch):
+    """The listener maps `vaf.UI_EVENT_TYPES` and nothing else: the seventeen UI and signal
+    types, a delivered sub-agent result's output block, the narration line, the ten live views,
+    the seven of the chat turn, the ten session view commands, the two of a model download and
+    the runner's turn leaving the queue. The set is the framework's, imported: web_interface.py
+    holds no list of event names of its own beside its routing classes.
+    MUTATION: put the literal union back in web_interface.py and filter by it without
+    `tool_update` - red; remove one type from `_VIEW_COMMAND_FRAMES`, or send context_status
+    with its keys reordered - red."""
+    import ast
+    from pathlib import Path
+
+    import vaf
     from vaf.core.progress import VAF_LIVE_VIEW_TYPES
     turn = {"agent_message_update", "agent_message_append", "clear_last_assistant",
             "message_complete", "stats", "model_state", "status_update"}
@@ -167,7 +173,7 @@ def test_the_sink_maps_exactly_forty_nine_types(monkeypatch):
              "workflow_created", "workflows_list", "sidebar_documents_set", "editor_apply_edit",
              "cursor_animation", "subagent_output_stream"}
     assert web_interface._VIEW_COMMAND_FRAMES == frozenset(views)
-    assert web_interface._AGENT_EVENT_FRAMES == frozenset({
+    assert vaf.UI_EVENT_TYPES == frozenset({
         "tool_update", "context_status", "context_checkpoint", "real_context_payload",
         "cross_chat_hints", "file_created", "document_ready",
         "inbox_changed", "rooms_changed", "calendar_changed", "app_room_changed",
@@ -175,7 +181,21 @@ def test_the_sink_maps_exactly_forty_nine_types(monkeypatch):
         "session_unread", "outbound_held", "subagent_output", "new_log",
         "model_download_progress", "model_download_done", "turn_left_queue"}) | (
             VAF_LIVE_VIEW_TYPES | turn | views)
-    assert len(web_interface._AGENT_EVENT_FRAMES) == 49
+    assert len(vaf.UI_EVENT_TYPES) == 49
+    assert web_interface.UI_EVENT_TYPES is vaf.UI_EVENT_TYPES
+    # No module-level set or list of event names in the listener beyond its routing classes,
+    # the largest of which names ten: a second copy of the vocabulary (the 22 literal names
+    # this replaced) is what the facade name exists to remove. A map from a type to what it
+    # needs (`_REQUIRED_FIELD`) is routing data, not a list of types, and is not counted.
+    tree = ast.parse(Path(web_interface.__file__).read_bytes())
+    for node in tree.body:
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.value is None:
+            continue
+        values = {e.value for c in ast.walk(node.value) if isinstance(c, (ast.Set, ast.List, ast.Tuple))
+                  for e in c.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)}
+        assert len(values & vaf.UI_EVENT_TYPES) <= 12, (
+            f"web_interface.py:{node.lineno} lists event names of its own; filter by "
+            "vaf.UI_EVENT_TYPES instead")
     assert web_interface._ACCOUNT_FRAMES == frozenset({
         "real_context_payload", "cross_chat_hints", "inbox_changed", "rooms_changed",
         "calendar_changed", "app_room_changed", "notification", "speaker_confirm_pending",

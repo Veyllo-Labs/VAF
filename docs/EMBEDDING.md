@@ -3293,8 +3293,9 @@ worker after its deadline while the agent already serves another turn.
 
 **What arrives.** Everything the event sink carries (`round_start`, `tool_start`,
 `tool_end`, `gate_required`, `gate_decision`, `gate_bypassed`, `llm_start`, `llm_end`,
-with the fields of [OBSERVABILITY.md](OBSERVABILITY.md)), and forty-nine events only a
-UI wants, which the sink never receives:
+with the fields of [OBSERVABILITY.md](OBSERVABILITY.md)), and the events only a UI wants,
+which the sink never receives. Their types are one set you can import and switch on,
+`vaf.UI_EVENT_TYPES` (a `frozenset`), one row each:
 
 | type | `data` | when |
 |---|---|---|
@@ -3348,7 +3349,9 @@ UI wants, which the sink never receives:
 | `subagent_output_stream` | `taskId`, `agentType` (each only when known), `line` | an output line of a piped VAF sub-agent, published by VAF's spawn in the parent; for a room turn that holds no chat, `session_id` is None and the stamp's `room_id` is the address |
 | `new_log` | `entry`: `timestamp` (local time, ISO 8601), `message` (text, never markup), `level` (`info` \| `warning` \| `error` \| `success` \| `highlight` \| `dim` \| `normal`), `source` (the speaker: `Router`, `Context`, `System`, ...) | VAF's narration (`vaf.core.narration`): the router's choice, the context compression, the steps of VAF's chat runner, a tool's progress line, one event per line. Outside a tool call it has no agent, so only `vaf.add_event_listener` hears it there, stamped with what the publishing thread declared for its turn (the chat, the account of `set_log_scope`, the room, a background run); inside a tool call it is the producing agent's. A line with neither chat, room nor account belongs to no person: VAF's web interface sends it nowhere |
 
-The type and field names are the web socket's own: VAF's web interface adds routing
+The type and field names are the web socket's own (VAF's `/ws` protocol, its version and
+its error codes: [WEBUI_WEBSOCKET_FLOW.md](web-ui/WEBUI_WEBSOCKET_FLOW.md#message-types)):
+VAF's web interface adds routing
 (`sessionId`, `roomId`, on `tool_update` a `timestamp` and a `turnId`, and on
 `agent_message_update`, `agent_message_append` and `message_complete` the `turnId` of the
 event's stamp) and nothing else, so the frame your browser would get is these fields under this type. The ten live views
@@ -4589,8 +4592,9 @@ Stable public surface (safe to build on):
   `CoreAgent` - the stamped event stream. The promise: the nine fields of `AgentEvent` in
   their order, the delivery order (sink, the agent's listeners, the process's, each in the
   order added), a copy per listener, a raising listener skipped, `TypeError` for what
-  cannot be called synchronously, the sink never receiving the forty-nine UI types, and
-  those types' names and fields as tabled in "Showing what the agent does in your own UI"
+  cannot be called synchronously, the sink never receiving the UI types, and those types'
+  names (`vaf.UI_EVENT_TYPES`, which holds exactly the tabled rows) and fields as tabled in
+  "Showing what the agent does in your own UI"
   (a live view's `data` is that view's own state and is not promised). The
   sink vocabulary's fields are OBSERVABILITY.md's. When an event is published within a
   turn may move.
@@ -4895,8 +4899,8 @@ from `vaf.joined_rooms` / `vaf.invited_rooms` / `vaf.unread_counts`.
 `vaf.core.subagent_ipc.get_current_session_id` stays internal too: read
 `Agent.session_id`, or the `session_id` an event carries.
 `vaf.ToolCaller`, `vaf.ToolCallOutcome`, `vaf.advise_tools`, `vaf.ToolRequest`, `vaf.set_account_allowlist_resolver`,
-`vaf.AgentEvent`, `vaf.add_event_listener`, `vaf.remove_event_listener`, `vaf.announce_file`,
-`vaf.announce_document`, `vaf.announce_change`, `vaf.extract_pdf_markdown`, `vaf.read_workbook`, `vaf.workbook_text`, `vaf.WorkbookModel`, `vaf.open_workbook`,
+`vaf.AgentEvent`, `vaf.add_event_listener`, `vaf.remove_event_listener`, `vaf.UI_EVENT_TYPES`,
+`vaf.announce_file`, `vaf.announce_document`, `vaf.announce_change`, `vaf.extract_pdf_markdown`, `vaf.read_workbook`, `vaf.workbook_text`, `vaf.WorkbookModel`, `vaf.open_workbook`,
 `vaf.OfficeFileUnreadable`, `vaf.WorkbookStream`, `vaf.ReaderUnavailable`, `vaf.install_thread_excepthook`, `vaf.is_error_reply`, `vaf.ScriptedBackend`,
 `vaf.strip_think_blocks`, `vaf.terminal_text`, `vaf.own_links_as_labels`, `vaf.TurnStatus`, `vaf.TurnRound`,
 `vaf.stored_turn_copy`, `vaf.returned_turn_copy`, `vaf.model_text`, `vaf.list_sessions`,

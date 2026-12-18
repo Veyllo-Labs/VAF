@@ -25,6 +25,10 @@ And that a reply the agent takes back (the empty-response retry) reaches the age
 as `clear_last_assistant` with `data` `{"round": n}` and the agent's stamp, never during a
 thinking run.
 
+And the vocabulary as one set (the same section, "What arrives."): `vaf.UI_EVENT_TYPES`, a
+frozenset holding every type the table names and none of the sink's, so a UI's switch is
+written against a name instead of a copied list. A new type may join it; none of these leaves.
+
 The delivery pins run one real tool call on a real engine (an API provider with a dummy key,
 no network: the call is `execute_tool`, not a model turn), in a temporary working directory.
 """
@@ -420,3 +424,51 @@ def test_another_accounts_change_is_not_the_agents(agent):
     assert [e for e in mine if e.type == "rooms_changed"] == []
     assert [(e.user_scope_id, e.session_id) for e in process if e.type == "rooms_changed"] == [
         ("account-b", None)]
+
+
+# ── the vocabulary as one set ──────────────────────────────────────────────────
+
+# The rows of the table in docs/EMBEDDING.md, "What arrives.": a promise, so spelled out.
+TABLED_UI_TYPES = frozenset({
+    "tool_update", "context_status", "context_checkpoint", "real_context_payload",
+    "cross_chat_hints", "file_created", "document_ready", "inbox_changed", "rooms_changed",
+    "calendar_changed", "app_room_changed", "notification", "speaker_confirm_pending",
+    "rag_results", "memory_learning", "session_unread", "outbound_held", "coder_state",
+    "subagent_update", "subagent_output", "research_state", "document_state",
+    "librarian_state", "learn_state", "browser_state", "browser_frame_update",
+    "browser_step_update", "browser_interactive_state", "clear_last_assistant",
+    "agent_message_update", "agent_message_append", "message_complete", "stats", "model_state",
+    "model_download_progress", "model_download_done", "turn_left_queue", "status_update",
+    "workflow_start", "workflow_update", "workflow_output_stream", "workflow_done",
+    "workflow_created", "workflows_list", "sidebar_documents_set", "editor_apply_edit",
+    "cursor_animation", "subagent_output_stream", "new_log"})
+
+
+def test_the_ui_event_types_are_one_set_on_the_facade(tmp_path):
+    """In a fresh interpreter: the name resolves to a frozenset without the engine or the web
+    stack, holds every tabled type and none of the sink's."""
+    code = ("import sys, vaf\n"
+            "assert 'UI_EVENT_TYPES' in vaf.__all__\n"
+            "assert isinstance(vaf.UI_EVENT_TYPES, frozenset)\n"
+            "assert not {'round_start', 'tool_start', 'tool_end', 'gate_required',\n"
+            "            'gate_decision', 'gate_bypassed', 'llm_start', 'llm_end'} & vaf.UI_EVENT_TYPES\n"
+            "print(','.join(m for m in ('vaf.core.agent', 'vaf.harness.web_interface', 'fastapi')\n"
+            "               if m in sys.modules))\n")
+    env = dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path))
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         env=env, timeout=120, cwd=str(Path(__file__).resolve().parents[2]))
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert out.stdout.strip() == ""
+    assert TABLED_UI_TYPES <= vaf.UI_EVENT_TYPES, sorted(TABLED_UI_TYPES - vaf.UI_EVENT_TYPES)
+
+
+def test_what_a_listener_hears_for_a_screen_is_in_the_set(heard, tmp_path):
+    """The announcers' types are members: a switch over the set sees them."""
+    path = tmp_path / "out.csv"
+    path.write_text("a,b\n", encoding="utf-8")
+    vaf.announce_file("web-chat-1", str(path))
+    vaf.announce_document("web-chat-1", str(path))
+    vaf.announce_change("account-1", "inbox_changed")
+    types = {e.type for e in heard}
+    assert {"file_created", "document_ready", "inbox_changed"} <= types
+    assert types <= vaf.UI_EVENT_TYPES

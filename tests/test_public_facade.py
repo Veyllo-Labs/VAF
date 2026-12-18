@@ -58,7 +58,7 @@ def test_facade_exports_exactly_the_documented_surface():
         "StoreError",
         "ToolCallHooks", "ToolCallOutcome", "ToolCaller", "ToolRequest", "TurnOutcome",
         "TurnRound", "TurnStatus",
-        "UnsafeName", "UploadVerdict",
+        "UI_EVENT_TYPES", "UnsafeName", "UploadVerdict",
         "VoiceTurnEngine", "WaitInfo", "WorkbookEdit", "WorkbookModel",
         "WorkbookOperationError", "WorkbookRecalc", "WorkbookStream", "WriteRefused",
         "__version__",

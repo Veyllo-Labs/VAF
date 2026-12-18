@@ -970,16 +970,10 @@ class CoderTUI:
             from vaf.cli.tui import _StaticHeader
             self._header = _StaticHeader("Collaboration Mode Active", "Main Agt", "Coder")
             
-        self._live_started = False  # Track if Live has been started
         self._header_visible = False  # Track if header has been shown (sticky - once shown, stays visible)
         
-        # Store Live and animation_running so they can be stopped from outside
-        self._live = None  # Will be set when Live is created
-        self._animation_running = None  # Will be set when animation thread starts
-        self._live_update_callback = None  # Callback to trigger live updates
-        self._last_update_time = 0  # Throttle updates to prevent deadlocks
-        self._update_throttle_ms = 50  # Minimum 50ms between updates (20 FPS max)
-        self._needs_update = False  # Flag to signal that update is needed
+        # The Live that paints this panel, set by open() and stopped by close()
+        self._live = None
         
         # Last meaningful status update time (for static display)
         self.last_status_update_time = time.time()
@@ -1088,15 +1082,6 @@ class CoderTUI:
     # STREAMING METHODS (Cursor-style live output)
     # ═══════════════════════════════════════════════════════════════════
     
-    def start_stream(self):
-        """Start a new stream (agent is generating)."""
-        with self._lock:
-            self._touch()
-            self.stream_active = True
-            self.current_stream = ""
-            # Clear old preview to avoid confusion
-            self.active_code_preview = None
-    
     def append_stream(self, chunk: str):
         """Append text to the current stream (each chunk is a new line)."""
         # In simple_mode (workflow terminal), just print directly without buffering
@@ -1132,31 +1117,80 @@ class CoderTUI:
             # Remove trailing empty lines (but keep at least one line if buffer is not empty)
             while len(self.stream_buffer) > 1 and not self.stream_buffer[-1].strip():
                 self.stream_buffer.pop()
-        
-        # CRITICAL: Set flag for animation thread to update
-        # DON'T call render() here - it would cause deadlock (we're inside lock)
-        # Instead, set a flag that animation thread will check
-        current_time = time.time() * 1000  # Convert to milliseconds
-        time_since_last_update = current_time - self._last_update_time
-        
-        # Only set flag if throttle time has passed
-        if time_since_last_update >= self._update_throttle_ms:
-            self._last_update_time = current_time
-            self._needs_update = True  # Signal animation thread to update
     
     def end_stream(self):
         """End the current stream."""
         with self._lock:
             self._touch()
             self.stream_active = False
-    
-    def clear_stream(self):
-        """Clear the stream buffer for fresh output."""
+
+    def begin_response(self):
+        """A model response starts: the stream is live, and a timestamp line separates it from
+        the previous one. A separator that nothing followed is replaced rather than stacked."""
         with self._lock:
             self._touch()
-            self.stream_buffer = []
+            self.stream_active = True
             self.current_stream = ""
-            self.current_line_buffer = ""
+            self.active_code_preview = None
+            separator = f"[NOTE] Response at {time.strftime('%H:%M:%S')}"
+            if self.stream_buffer and str(self.stream_buffer[-1]).startswith("[NOTE] Response at "):
+                self.stream_buffer[-1] = separator
+            else:
+                self.stream_buffer.append(separator)
+                if len(self.stream_buffer) > self.STREAM_LINES * 2:
+                    self.stream_buffer = self.stream_buffer[-self.STREAM_LINES * 2:]
+
+    def set_partial_line(self, text: str):
+        """The line the model is typing, before its newline arrives (shown under the stream)."""
+        with self._lock:
+            self.current_line_buffer = text
+
+    def note_writing(self, filename: str):
+        """List a file the model has started writing, once."""
+        with self._lock:
+            if filename not in self.files:
+                self.add_file(filename, 0, "writing")
+
+    def set_task(self, task: str):
+        """The request the panel's header names."""
+        with self._lock:
+            self.task = task
+
+    def open(self):
+        """Show the panel, and make it the process's one coder panel.
+
+        Rich's own refresh thread paints it: the Live gets the panel itself as its
+        renderable, so every frame is a fresh `render()` and the run never paints, waits
+        for a paint or touches display state. A panel still open from an earlier run in
+        this process is closed first. Simple mode starts no Live: its lines are printed
+        by `_say`, and a panel would land in a workflow terminal's output as frames."""
+        with CodingAgentTool._instance_lock:
+            previous = CodingAgentTool._active_instance
+            if previous is not None and previous is not self:
+                previous._stop_live()
+            CodingAgentTool._active_instance = self
+        if self.simple_mode or self._live is not None:
+            return
+        from vaf.cli.tui import UI as _UI
+        self._live = _UI.live(self, console=self.console, refresh_per_second=12,
+                              transient=False)
+        self._live.start()
+
+    def close(self):
+        """Stop the panel and give the terminal back. Idempotent; another panel that
+        became the process's active one stays so."""
+        self._stop_live()
+        with CodingAgentTool._instance_lock:
+            if CodingAgentTool._active_instance is self:
+                CodingAgentTool._active_instance = None
+
+    def _stop_live(self):
+        live, self._live = self._live, None
+        if live is not None:
+            try:
+                live.stop()
+            except Exception:
+                pass
     
     def get_stream_text(self) -> str:
         """Get the current stream text for display."""
@@ -3748,20 +3782,28 @@ def _coder_dispatch_refusal(fn_name: str, tool, *, coder_allowed, caller_allowed
     return None
 
 
-def _ends_background_with_the_run(run):
-    """Background processes a run started in its sandbox environment end with the run on
-    EVERY exit. The summary at the end of run() stops them and names the kept ones, but
-    run() has many earlier returns (a provider that keeps failing, a stop request) and can
-    raise; a dev server left behind there ran on until sandbox_env_process_max_hours, and
-    kept its project environment from ever going idle. A wrapper, because the body is
-    thousands of lines long. Only the bash tool THIS call bound is asked (not a leftover
-    from an earlier run), and stop_unkept forgets what it stopped, so after the normal
-    summary this finds nothing more to do."""
+def _ends_with_the_run(run):
+    """Background processes and the run's panel end with the run, on EVERY exit.
+
+    The summary at the end of run() stops the background processes a run started in its
+    sandbox environment and names the kept ones, but run() has many earlier returns (a
+    provider that keeps failing, a stop request) and can raise; a dev server left behind
+    there ran on until sandbox_env_process_max_hours, and kept its project environment from
+    ever going idle. The panel is the same shape: a run that raised left it open, and an
+    open panel is the process's `_active_instance`, which keeps VAF's narration and the main
+    agent's terminal output silent for the life of the process.
+
+    A wrapper, because the body is thousands of lines long. Only what THIS call bound is
+    asked: the bash tool and the panel are read from the instance before and after the call,
+    so a leftover from an earlier run is not touched. stop_unkept forgets what it stopped,
+    and close() is idempotent, so after the normal summary this finds nothing more to do.
+    Both live on the tool instance, so one instance runs one run at a time."""
     import functools
 
     @functools.wraps(run)
     def wrapper(self, **kwargs):
         before = (getattr(self, "local_tools", None) or {}).get("bash")
+        before_panel = getattr(self, "_panel", None)
         try:
             return run(self, **kwargs)
         finally:
@@ -3769,6 +3811,12 @@ def _ends_background_with_the_run(run):
             if bash is not None and bash is not before and hasattr(bash, "stop_unkept"):
                 try:
                     bash.stop_unkept()
+                except Exception:
+                    pass
+            panel = getattr(self, "_panel", None)
+            if panel is not None and panel is not before_panel:
+                try:
+                    panel.close()
                 except Exception:
                     pass
     return wrapper
@@ -4244,7 +4292,7 @@ Thumbs.db
         except Exception:
             return ""  # documentation is best-effort; never break the run
 
-    @_ends_background_with_the_run
+    @_ends_with_the_run
     def run(self, **kwargs) -> str:
         # Accept 'prompt' as an alias for 'task' (LLMs sometimes use either name)
         task = kwargs.get('task', '') or kwargs.get('prompt', '')
@@ -4448,34 +4496,7 @@ Thumbs.db
             # Fallback: run normally if terminal opening fails (task already cancelled).
         
         # ═══════════════════════════════════════════════════════════════════
-        # PREVENT MULTIPLE INSTANCES - Stop previous instance if running
-        # ═══════════════════════════════════════════════════════════════════
-        
-        with CodingAgentTool._instance_lock:
-            # If there's an active instance, stop it cleanly before starting new one
-            if CodingAgentTool._active_instance is not None:
-                try:
-                    old_tui = CodingAgentTool._active_instance
-                    # Stop the previous instance's Live display completely
-                    old_tui._live_started = False
-                    # Stop animation thread
-                    if old_tui._animation_running is not None:
-                        old_tui._animation_running.clear()
-                    # Stop Live display
-                    if old_tui._live is not None:
-                        try:
-                            old_tui._live.stop()
-                        except Exception:
-                            pass
-                    
-                    # Give Rich time to clear the screen
-                    time.sleep(0.5)
-                except Exception:
-                    pass  # Ignore errors when stopping previous instance
-            # Mark this as the new active instance (will be set after TUI creation)
-
-        # ═══════════════════════════════════════════════════════════════════
-        # START TUI - SMOOTH UPDATES (like OpenCode)
+        # THE PANEL - painted by Rich's refresh thread, closed by _ends_with_the_run
         # ═══════════════════════════════════════════════════════════════════
         
         # Task Manager for structured TODO workflow
@@ -4484,67 +4505,11 @@ Thumbs.db
         # Create a fresh console for the Coder to avoid conflicts
         local_console = TerminalConsole(force_terminal=True)
 
-        from vaf.cli.tui import UI as _UI
-
-        # Disable animation to prevent terminal spam/flicker
         tui = CoderTUI(local_console, task, task_mgr, animate=False,
                        simple_mode=CodingAgentTool.quiet_output_mode())
-
-        # Mark this as the active instance
-        with CodingAgentTool._instance_lock:
-            CodingAgentTool._active_instance = tui
-
-        live = _UI.live(tui, console=local_console, refresh_per_second=12,
-                        transient=False)
-        tui._live = live          # so it can be stopped from outside
-        live.start()
-        tui._say(f"Starting coding agent for: {task[:80]}...")
-
-        # CRITICAL: Start animation thread IMMEDIATELY after live.start()
-        # This ensures animation continues even during blocking operations (like template selection)
-        import threading
-        animation_running = threading.Event()
-        animation_running.set()
-
-        # Store for cleanup
-        tui._animation_running = animation_running
-        
-        def animation_updater():
-            while animation_running.is_set():
-                try:
-                    # Update live display
-                    # Check if update is needed (set by append_stream) or always update for animation
-                    needs_update = tui._needs_update
-                    if needs_update:
-                        tui._needs_update = False  # Clear flag
-                    
-                    # Always update (for smooth animation), but check flag for immediate updates
-                    try:
-                        # Render with lock (safe - we're in separate thread)
-                        rendered = tui.render()
-                        live.update(rendered)
-                    except Exception:
-                        pass  # Don't fail if render is blocked
-                    
-                    # Sleep shorter if update was needed, longer otherwise
-                    sleep_time = 0.05 if needs_update else 0.1
-                    time.sleep(sleep_time)
-                except:
-                    break
-        
-        animation_thread = threading.Thread(target=animation_updater, daemon=True)
-        animation_thread.start()
-        
-        # CRITICAL: Callback is no longer needed - we use flag-based updates instead
-        # Animation thread will check _needs_update flag to trigger immediate updates
-        # This prevents deadlocks (callback won't call render() while lock is held)
-        
-        def stop_live():
-            """Stop live display cleanly."""
-            try:
-                live.stop()
-            except Exception:
-                pass
+        self._panel = tui
+        tui.open()
+        tui.append_stream(f"Starting coding agent for: {task[:80]}...")
 
         # ── Resolve LLM endpoint ─────────────────────────────────────────────
         # When VAF runs in API mode (DeepSeek, OpenRouter, …) the local
@@ -4602,31 +4567,23 @@ Thumbs.db
 
         # Server health check (local llama-server only; API providers are always reachable)
         tui.set_action("Checking server...")
-        live.update(tui.render())  # Force immediate update
-        time.sleep(0.05) # Prevent lock contention
         if not _is_api_mode:
             try:
                 health = requests.get("http://127.0.0.1:8080/health", timeout=5)
                 if health.status_code != 200:
                     return f"❌ Server Error: VAF Server not ready (Status {health.status_code}). Please start VAF Server on port 8080."
                 tui.set_action("Server ready")
-                live.update(tui.render())  # Force immediate update
-                time.sleep(0.05)
             except requests.exceptions.ConnectionError:
                 return "❌ Connection Error: VAF Server unreachable (Port 8080). Please start VAF Server."
             except Exception as e:
                 return f"❌ Server Check Failed: {e}. Please check if VAF Server is running."
         else:
             tui.set_action(f"API mode ({_provider})")
-            live.update(tui.render())
-            time.sleep(0.05)
         
         # ═══════════════════════════════════════════════════════════════════
         # TOOLS - File tools + TODO management (NOT coding_agent!)
         # ═══════════════════════════════════════════════════════════════════
         tui.set_action("Loading tools...")
-        live.update(tui.render())  # Force immediate update
-        time.sleep(0.05)
         
         # IMPORTANT: coding_agent must NOT have access to itself!
         # ... imports ...
@@ -4645,8 +4602,6 @@ Thumbs.db
 
         # Setup working directory
         tui.set_action("Creating project...")
-        live.update(tui.render())  # Force immediate update
-        time.sleep(0.05)
         
         # ═══════════════════════════════════════════════════════════════════
         # CHECK FOR CONTENT_ONLY MODE (before creating project directory)
@@ -4679,10 +4634,6 @@ Thumbs.db
         # directory. Flows into the system prompts so the model writes exactly this file.
         _target_file_hint = _choice.target_file_hint
         if _choice.refusal:
-            # The display and its animation thread are running by now: end them, or an
-            # in-process run leaves them drawing over the chat.
-            animation_running.clear()
-            stop_live()
             return _choice.refusal
         if resume and (_choice.source != "project_path" or not os.path.isdir(_choice.base_dir)
                        or not TaskManager.stored_unfinished_plan(_choice.base_dir)):
@@ -4691,8 +4642,6 @@ Thumbs.db
             # folder above, a missing one would be created below, and the repository and the
             # plan store would be written into a folder with nothing to continue, after which
             # the same call would find an empty plan and plan freely.
-            animation_running.clear()
-            stop_live()
             return _nothing_to_resume(kwargs.get("project_path"))
         base_dir = _choice.base_dir
         if _choice.source == "project_path":
@@ -4727,8 +4676,6 @@ Thumbs.db
                     f"pass an actual directory via project_path."
                 )
             tui.append_stream(f"Project directory: {os.path.basename(base_dir)}")
-        
-        time.sleep(0.05)
         
         # Initialize Git repository if not already initialized (skip for CONTENT_ONLY)
         # _run_start_sha is the DOCUMENT phase's baseline: HEAD right after the initial
@@ -4767,10 +4714,6 @@ Thumbs.db
         # instead of resuming a leftover/failed plan from a previous, different request).
         task_mgr.initialize(base_dir, current_task=task, resume=resume)
         if resume and not task_mgr.resumed:
-            # The display and its animation thread are running by now: end them, or an
-            # in-process run leaves them drawing over the chat.
-            animation_running.clear()
-            stop_live()
             return _nothing_to_resume(base_dir)
         # A kept plan works for the request it was made for: every prompt below (template
         # choice, the system prompt, each task's "Original Project Task", the final commit)
@@ -4779,7 +4722,7 @@ Thumbs.db
         _stored_request = ((task_mgr.state.task if task_mgr.state else "") or "").strip()
         if task_mgr.resumed and _stored_request and task.strip() != _stored_request:
             task = f"{_stored_request}\n\n[Continuation note from the caller]\n{task}"
-            tui.task = task
+            tui.set_task(task)
         # Where a kept plan (a resume, or a crash-resume of the same request) continues: its
         # failed tasks are open again and the cursor stands on the first open task.
         _resume_failed = task_mgr.failed_tasks() if task_mgr.todos else []
@@ -4839,10 +4782,6 @@ Thumbs.db
                     _env_refusal = f"Error: the sandbox environment could not be reached ({_env_err})"
                 _env_binding = None
             if _env_refusal:
-                # The display and its animation thread are running by now: end them, or an
-                # in-process run leaves them drawing over the chat.
-                animation_running.clear()
-                stop_live()
                 return _env_refusal
             if _env_binding is not None:
                 tui.append_stream(f"Working in sandbox environment {_env_binding.id} "
@@ -4964,7 +4903,6 @@ Thumbs.db
         if (not skip_template and not _is_api_mode and not _existing_code_files
                 and _kept_plan_start is None):
             tui.set_action("Analyzing task for template...")
-            # CRITICAL: Force immediate update BEFORE blocking operation
             tui.append_stream("[INFO] Starting template selection...")
             if user_template_preference:
                 pref_labels = {
@@ -4973,13 +4911,6 @@ Thumbs.db
                     "simple": "User wants SIMPLE/MINIMAL"
                 }
                 tui.append_stream(f"[HINT] {pref_labels.get(user_template_preference, user_template_preference)} (LLM will decide)")
-            tui._needs_update = True  # Force animation thread to update immediately
-            # CRITICAL: Force immediate update (outside lock, safe)
-            try:
-                live.update(tui.render())
-            except Exception:
-                pass  # Don't fail if render is blocked
-            time.sleep(0.15)  # Give animation thread time to render before blocking operation
             
             # Use LLM to intelligently detect template type (has its own context)
             # This runs BEFORE the main coding work begins
@@ -5017,7 +4948,6 @@ Thumbs.db
                     tui.append_stream("[FALLBACK] Keyword match detected → Forcing 'python_script' template")
 
             # Output detailed decision process
-            # CRITICAL: Force immediate update to show template selection
             tui.append_stream("─" * 60)
             tui.append_stream("[SEARCH] Template Selection Process:")
             for line in decision_info.split('\n'):
@@ -5032,39 +4962,10 @@ Thumbs.db
                 tui.append_stream("-> Will use web_deep_search to research implementation")
                 tui.append_stream("-> Then create TODO list and implement from scratch")
             
-            # CRITICAL: Force immediate update after all messages
-            tui._needs_update = True  # Force animation thread to update
-            time.sleep(0.3)  # Give animation thread time to render all messages
-            
-            # DEBUG: Verify buffer has content (only in development)
-            with tui._lock:
-                if not tui.stream_buffer:
-                    # Buffer is empty - this shouldn't happen!
-                    tui.append_stream("[WARN] WARNING: Buffer was empty after template selection!")
-                    tui._needs_update = True  # Force update
-                    time.sleep(0.1)  # Give time to render
-        
-        # ═══════════════════════════════════════════════════════════════════
-        # Template-selection messages during blocking LLM calls
-        # ═══════════════════════════════════════════════════════════════════
-        # The blocking LLM request (detect_template_type_with_llm) holds the main
-        # thread, so template-selection messages must be rendered by the animation
-        # thread rather than directly, to keep them visible during that call:
-        # 1. Flag-based updates: instead of direct live.update() calls (which can
-        #    deadlock), set tui._needs_update = True and let the animation thread
-        #    apply the updates.
-        # 2. The animation thread starts right after live.start(), not only after
-        #    template selection, so the animation keeps running during blocking
-        #    operations.
-        # 3. Short waits (0.2-0.3s) give the animation thread time to render the
-        #    messages before the next blocking operation begins.
-        # 4. All template-selection messages are added via append_stream() and stay
-        #    in stream_buffer even while the LLM request blocks.
-        # ═══════════════════════════════════════════════════════════════════
+        # Rich's refresh thread keeps painting the panel while an LLM call blocks.
         
         if template_type:
             tui.set_action(f"Template: {template_type}")
-            live.update(tui.render())
             
             # Extract placeholders from task
             placeholders = TemplateManager.extract_placeholders_from_task(task, template_type)
@@ -5078,7 +4979,6 @@ Thumbs.db
                 tui.add_file(fname, size, "done")
             
             tui.append_stream(f"{len(template_files)} template files")
-            # append_stream() now triggers live.update() automatically via callback
 
         # ═══════════════════════════════════════════════════════════════════
         # GUIDED TEMPLATE MODE - Helper Functions
@@ -5191,24 +5091,10 @@ Tools: read_file, task_done"""
 **Tools available:** read_file, write_file, task_done"""
 
         # ═══════════════════════════════════════════════════════════════════
-        # Animation thread is already started immediately after live.start()
-        # No need to start it again here
-        # ═══════════════════════════════════════════════════════════════════
-
-        def stop_live():
-            """Stop live display cleanly."""
-            animation_running.clear()
-            try:
-                live.stop()
-            except Exception:
-                pass
-
-        # ═══════════════════════════════════════════════════════════════════
         # SYSTEM PROMPT
         # ═══════════════════════════════════════════════════════════════════
         
         tui.set_action("Building prompt...")
-        live.update(tui.render())
         existing_files_info = ""
         
         if template_files:
@@ -6871,11 +6757,9 @@ Task {task_idx + 1}: {current_task}
         
         tui.set_action("Agentic Loop")
         tui.append_stream(f"[INFO] Starting agentic loop for: {os.path.basename(base_dir)}")
-        live.update(tui.render())
         
         # CRITICAL: Debug output to show loop is starting
         tui.append_stream("[INFO] Loop initialized - waiting for first LLM response...")
-        live.update(tui.render())
         
         # GLOBAL TRACE LOGGER (repo-local via subagent debug logger; no thoughts/prompts)
         def _trace(msg):
@@ -6971,7 +6855,6 @@ Task {task_idx + 1}: {current_task}
             
             # Update TUI
             tui.set_action(f"Loop {loop.loop_count}")
-            live.update(tui.render())
             
             # ═══════════════════════════════════════════════════════════════
             # CONTEXT MANAGEMENT - Prevent token overflow (per context)
@@ -6982,7 +6865,6 @@ Task {task_idx + 1}: {current_task}
             estimated_tokens = current_state.context_manager.estimate_tokens(current_state.history)
             if estimated_tokens > int(current_state.context_manager.max_tokens * 0.85):
                 tui.set_action(f"Proactive compression: {estimated_tokens}/{current_state.context_manager.max_tokens} tokens...")
-                live.update(tui.render())
 
                 # Compress with Context Glue preservation
                 current_state.history = current_state.context_manager.compress(current_state.history)
@@ -6998,7 +6880,6 @@ Task {task_idx + 1}: {current_task}
             # Also check normal threshold
             elif current_state.context_manager.should_compress(current_state.history):
                 tui.set_action("Compressing context...")
-                live.update(tui.render())
 
                 # Compress with Context Glue preservation
                 current_state.history = current_state.context_manager.compress(current_state.history)
@@ -7009,7 +6890,6 @@ Task {task_idx + 1}: {current_task}
                 # Sync legacy vars
                 sync_legacy_vars()
             tui.set_action(f"Loop {loop.loop_count}")
-            live.update(tui.render())
 
             # ═══════════════════════════════════════════════════════════════
             # PROACTIVE AUTO-EXIT CHECK - Break immediately if all tasks done
@@ -7161,7 +7041,6 @@ Task {task_idx + 1}: {current_task}
                     tui.append_stream(msg)
             
             append_with_context(f"[INFO] Preparing LLM request (Loop {loop.loop_count}, context={context_info})...")
-            live.update(tui.render())
             
             # Rebuild tools_schema dynamically based on context
             tools_schema = get_tools_schema_for_context(is_main_context)
@@ -7411,54 +7290,7 @@ Task {task_idx + 1}: {current_task}
             # where filtering sees the whole of it.
             tools_schema = _apply_tool_allowlists(_dedupe_tools_schema(tools_schema))
             
-            # Only clear stream if buffer is empty or only has separator
-            # CRITICAL: Do NOT clear if buffer has template selection or other important messages
-            # This prevents clearing content that was just added (like template selection)
-            with tui._lock:
-                # CRITICAL: Check if buffer has important content BEFORE clearing
-                # Convert buffer to string for keyword checking
-                buffer_text = " ".join(str(line) for line in tui.stream_buffer)
-                has_important_content = any(
-                    keyword in buffer_text 
-                    for keyword in [
-                        "Template Selection", "Selected template", "Template:", 
-                        "Analyzing task", "template files", "New project",
-                        "Creating project", "Loading tools", "Checking server",
-                        "[SEARCH]", "[OK]", "[INFO]", "[WARN]", "[ERROR]", "[TOOL]", "─"  # Text markers and separators indicate important content
-                    ]
-                )
-                
-                buffer_has_content = len(tui.stream_buffer) > 1 or (
-                    len(tui.stream_buffer) == 1 and 
-                    tui.stream_buffer[0] != "--- New response ---" and
-                    not tui.stream_buffer[0].startswith("📝 Response at")
-                )
-                
-                # NEVER clear if buffer has important content
-                if not buffer_has_content and not has_important_content:
-                    # Only clear if buffer is truly empty (no important content)
-                    tui.stream_buffer = []
-                    tui.current_stream = ""
-                    tui.current_line_buffer = ""
-            
-            tui.start_stream()  # Mark stream as active!
-            # Only add separator if buffer is empty
-            # Use timestamp instead of "--- New response ---"
-            timestamp = time.strftime("%H:%M:%S")
-            separator = f"[NOTE] Response at {timestamp}"
-            with tui._lock:
-                if not tui.stream_buffer or tui.stream_buffer == ["--- New response ---"] or (len(tui.stream_buffer) == 1 and tui.stream_buffer[0].startswith("[NOTE] Response at")):
-                    tui.stream_buffer = [separator]
-                else:
-                    # Add separator before new content
-                    tui.stream_buffer.append(separator)
-            # CRITICAL: Force immediate update to show separator
-            # Use try/except to prevent deadlocks
-            try:
-                live.update(tui.render())
-            except Exception:
-                pass  # Don't fail if render is blocked
-            time.sleep(0.01)  # Small delay to ensure render happens
+            tui.begin_response()
             
             # Streaming request for live output
             # CRITICAL: Force tool calls when no TODOs are set!
@@ -7474,13 +7306,6 @@ Task {task_idx + 1}: {current_task}
             try:
                 # CRITICAL: Add debug output before LLM request with context info
                 append_with_context(f"[INFO] Sending LLM request (Loop {loop.loop_count}, temp={current_temp:.2f}, timeout=180s, context={context_info})...")
-                tui._needs_update = True
-                # CRITICAL: Force immediate update (outside lock, safe)
-                try:
-                    live.update(tui.render())
-                except Exception:
-                    pass  # Don't fail if render is blocked
-                time.sleep(0.1)  # Give animation thread time to render
                 
                 _trace("Sending LLM request...")
                 _req_headers = {"Content-Type": "application/json"}
@@ -7570,7 +7395,6 @@ Task {task_idx + 1}: {current_task}
                         append_with_context(
                             f"[WARN] Request limit reached - waiting {_secs:.0f}s before sending "
                             f"({loop.rate_limit_waited:.0f}s/{_rate_budget:.0f}s used)")
-                        live.update(tui.render())
                     except Exception:
                         pass
 
@@ -7625,12 +7449,6 @@ Task {task_idx + 1}: {current_task}
                                      model=model_name, provider=_provider, body=_err_body)
                     except Exception:
                         pass
-                tui._needs_update = True
-                # CRITICAL: Force immediate update (outside lock, safe)
-                try:
-                    live.update(tui.render())
-                except Exception:
-                    pass  # Don't fail if render is blocked
                 
                 # Handle Context Size Error (400) - automatically compress and retry
                 if stream_response.status_code == 400:
@@ -7649,7 +7467,6 @@ Task {task_idx + 1}: {current_task}
                                 f"[WARN] {model_name} refuses tools with reasoning; "
                                 "retrying with reasoning_effort=none")
                             tui.set_action("Adjusting request shape...")
-                            live.update(tui.render())
                             continue
 
                         # Only compress for actual context-size errors, not other 400s.
@@ -7687,7 +7504,6 @@ Task {task_idx + 1}: {current_task}
 
                             tui.set_action(f"Context error (400). Compression Level {loop.consecutive_400}...")
                             append_with_context(f"[WARN] Context limit reached (Level {loop.consecutive_400}). Compressing...")
-                            live.update(tui.render())
                             
                             new_history = []
                             
@@ -7741,7 +7557,6 @@ Task {task_idx + 1}: {current_task}
                             context_states[current_state.phase] = current_state
                                         
                             tui.set_action(f"Compressed to {len(history)} msgs. Retrying...")
-                            live.update(tui.render())
                             time.sleep(1) # Breathe
                             continue
                     except Exception as e:
@@ -7773,7 +7588,6 @@ Task {task_idx + 1}: {current_task}
                         append_with_context(
                             f"[WARN] Rate limit (429) - waiting {_wait:.1f}s "
                             f"({loop.rate_limit_waited:.0f}s/{_rl_budget:.0f}s used)")
-                        live.update(tui.render())
                         time.sleep(_wait)
                         continue
                     _rl_text = (stream_response.text or "")[:300]
@@ -7801,8 +7615,6 @@ Task {task_idx + 1}: {current_task}
                 if stream_response.status_code != 200:
                     error_text = stream_response.text[:200] if stream_response.text else "No error details"
                     append_with_context(f"[ERROR] Server returned {stream_response.status_code}: {error_text}")
-                    tui._needs_update = True
-                    time.sleep(0.1)
                     return f"Error: Server {stream_response.status_code} - {error_text}"
                 
                 # Collect streamed response
@@ -7845,13 +7657,13 @@ Task {task_idx + 1}: {current_task}
                         except Exception:
                             pass
                     if data_str == '[DONE]':
-                        # Flush remaining line
+                        # Flush remaining line. It is a suffix of collected_content already,
+                        # so it is shown here and not again after the loop.
                         if current_line.strip():
                             tui.append_stream(current_line)
-                        with tui._lock:
-                            tui.current_line_buffer = ""  # Clear after flushing
+                        current_line = ""
+                        tui.set_partial_line("")
                         tui.end_stream()  # Mark stream as finished
-                        live.update(tui.render())
                         break
                     
                     try:
@@ -7985,9 +7797,8 @@ Task {task_idx + 1}: {current_task}
                         if text_chunk and not is_reasoning:
                             current_line += text_chunk
 
-                            # Update TUI's current line buffer for live display
-                            with tui._lock:
-                                tui.current_line_buffer = current_line
+                            # The partial line, for the panel's live typing
+                            tui.set_partial_line(current_line)
 
                             # If we have a newline, flush the complete line to buffer
                             if '\n' in current_line:
@@ -7996,16 +7807,9 @@ Task {task_idx + 1}: {current_task}
                                 # Add complete line to stream buffer - ALWAYS add
                                 tui.append_stream(line_to_add)
                                 current_line = parts[1] if len(parts) > 1 else ""
-
-                                # Update current line buffer after flushing
-                                with tui._lock:
-                                    tui.current_line_buffer = current_line
-                            # NOTE: If no newline yet, content stays in current_line_buffer
-                            # and is displayed via render() - it will be flushed at stream end
-
-                            # Update immediately for live feel (shows current_line_buffer)
-                            # This ensures content is visible even without newlines
-                            live.update(tui.render())
+                                tui.set_partial_line(current_line)
+                            # NOTE: If no newline yet, the panel shows the partial line, and
+                            # it is flushed at stream end
                         
                         # Handle tool calls
                         if 'tool_calls' in delta:
@@ -8048,13 +7852,11 @@ Task {task_idx + 1}: {current_task}
                                                 current_task_idx = current_state.get_task_idx()
                                                 prefix = f"[TASK {current_task_idx + 1}]" if current_task_idx is not None else "[TASK]"
                                             tui.append_stream(f"{prefix} {tool_msg}")
-                                        live.update(tui.render())
                                     if 'arguments' in tc_delta['function']:
                                         tc['function']['arguments'] += tc_delta['function']['arguments']
                                         # Update UI to show activity
                                         tool_name = tc['function']['name']
                                         tui.set_action(f"Building args for {tool_name}...")
-                                        tui._needs_update = True  # Force update
                                         
                                         # STREAMING CODE PREVIEW: If writing file, show content live!
                                         if tool_name == 'write_file':
@@ -8069,9 +7871,7 @@ Task {task_idx + 1}: {current_task}
                                                 if path_hint:
                                                     fname_preview = os.path.basename(path_hint)
                                                     # Add file to list immediately
-                                                    if fname_preview not in tui.files:
-                                                        tui.add_file(fname_preview, 0, "writing")
-                                                        tui._needs_update = True
+                                                    tui.note_writing(fname_preview)
 
                                             # 2. Try to extract CONTENT for preview
                                             # Try to find "content": "..."
@@ -8102,24 +7902,13 @@ Task {task_idx + 1}: {current_task}
                     collected_content += "</think>"
                     _in_reasoning_phase = False
 
-                # Flush any remaining line after stream ends
-                # CRITICAL: ALWAYS add current_line to buffer if it has content
-                # This ensures content that didn't have a newline is still visible
+                # Flush any remaining line after the stream ends (one that ended without
+                # [DONE]): shown once, and added to the answer if it is not in it yet
                 if current_line and current_line.strip():
-                    # Add directly to buffer to ensure it's there
-                    with tui._lock:
-                        tui.stream_buffer.append(current_line)
-                        # Also add to collected_content if it's not already there
-                        if current_line not in collected_content:
-                            collected_content += current_line
-                        tui.current_line_buffer = ""  # Clear after flushing
-                        # Keep buffer size manageable
-                        if len(tui.stream_buffer) > tui.STREAM_LINES * 2:
-                            tui.stream_buffer = tui.stream_buffer[-tui.STREAM_LINES * 2:]
-                else:
-                    # Clear current_line_buffer even if empty
-                    with tui._lock:
-                        tui.current_line_buffer = ""
+                    tui.append_stream(current_line)
+                    if current_line not in collected_content:
+                        collected_content += current_line
+                tui.set_partial_line("")
                 
                 # Build final message object
                 msg = {
@@ -8130,6 +7919,9 @@ Task {task_idx + 1}: {current_task}
                 
                 content = collected_content
                 tool_calls = collected_tool_calls if collected_tool_calls else []
+                # The calls that arrived as stream deltas, announced while streaming; a call
+                # the fallbacks below extract from the text is not among them.
+                _streamed_calls = {id(tc) for tc in collected_tool_calls}
                 
                 # DEBUG: Log what we actually got from the stream
                 debug_msg = f"[DEBUG] Stream end. Content: {len(content or '')} chars. Tool calls: {len(tool_calls)}."
@@ -8366,124 +8158,42 @@ Task {task_idx + 1}: {current_task}
                     if extracted_tool_call:
                         tool_calls = [extracted_tool_call]
                         tui.append_stream("Tool call extracted from text response!")
-                        live.update(tui.render())
                 
                 # EXTRACT content from msg if collected_content is empty (fallback)
                 if not content and msg.get('content'):
                     content = msg['content']
                 
-                # CRITICAL: Before ending stream, ensure current_line_buffer is flushed
-                # This ensures content that didn't have a newline is still added to buffer
-                with tui._lock:
-                    if tui.current_line_buffer and tui.current_line_buffer.strip():
-                        # Add current_line_buffer to stream_buffer before ending stream
-                        tui.stream_buffer.append(tui.current_line_buffer)
-                        # Also add to collected_content if it's not already there
-                        if tui.current_line_buffer not in collected_content:
-                            collected_content += tui.current_line_buffer
-                        tui.current_line_buffer = ""  # Clear after flushing
-                        # Keep buffer size manageable
-                        if len(tui.stream_buffer) > tui.STREAM_LINES * 2:
-                            tui.stream_buffer = tui.stream_buffer[-tui.STREAM_LINES * 2:]
-                
                 # Mark stream as finished
                 tui.end_stream()
-                
-                # CRITICAL: ALWAYS add content to buffer - NO duplicate checks, just add it
-                # This ensures content is ALWAYS visible, even if it was partially added during streaming
-                with tui._lock:
-                    # Get all possible content sources
-                    all_content = collected_content or content or msg.get('content', '') or ''
-                    
-                    if all_content and all_content.strip():
-                        # SIMPLE: Just add all content lines to buffer
-                        # Don't check for duplicates - if content exists, show it
-                        for line in all_content.split('\n'):
-                            tui.stream_buffer.append(line)
-                        # Keep buffer size manageable
-                        if len(tui.stream_buffer) > tui.STREAM_LINES * 2:
-                            tui.stream_buffer = tui.stream_buffer[-tui.STREAM_LINES * 2:]
-                        # CRITICAL: Update display immediately after adding content
-                        live.update(tui.render())
-                    elif tool_calls:
-                        # If we have tool calls but no content, show that we're executing tools
-                        # Show tool names and parameters (truncated if too long)
-                        # CRITICAL: Check if tool calls are already in buffer (from streaming)
-                        tool_infos = []
-                        for tc in tool_calls:
-                            fn_name = tc.get('function', {}).get('name', 'unknown')
-                            fn_args = tc.get('function', {}).get('arguments', '')
-                            
-                            # Check if this tool call is already in buffer (from streaming detection)
-                            tool_already_shown = False
-                            with tui._lock:
-                                for line in tui.stream_buffer:
-                                    if f"[TOOL] Calling {fn_name}" in line:
-                                        tool_already_shown = True
-                                        break
-                            
-                            # Only add if not already shown
-                            if not tool_already_shown:
-                                # Try to parse arguments as JSON to show them nicely
-                                try:
-                                    if fn_args:
-                                        args_dict = json.loads(fn_args)
-                                        # Format arguments nicely (truncate long values)
-                                        args_str = ", ".join([
-                                            f"{k}={str(v)[:50]}{'...' if len(str(v)) > 50 else ''}"
-                                            for k, v in args_dict.items()
-                                        ])
-                                        tool_infos.append(f"[TOOL] {fn_name}({args_str})")
-                                    else:
-                                        tool_infos.append(f"[TOOL] {fn_name}()")
-                                except (ValueError, TypeError, AttributeError, RecursionError):
-                                    # If parsing fails, just show the raw arguments (truncated).
-                                    # Text too deep to decode raises RecursionError and a bare
-                                    # list has no items(); both used to escape to the stream
-                                    # handler below, which ends the whole run.
-                                    args_display = fn_args[:100] + "..." if len(fn_args) > 100 else fn_args
-                                    tool_infos.append(f"[TOOL] {fn_name}({args_display})")
-                        
-                        # Add each tool call as a separate line (only if not already shown)
-                        if tool_infos:
-                            with tui._lock:
-                                for tool_info in tool_infos:
-                                    # Add context prefix to tool calls
-                                    if not tool_info.startswith(context_prefix):
-                                        tui.stream_buffer.append(f"{context_prefix} {tool_info}")
-                                    else:
-                                        tui.stream_buffer.append(tool_info)
-                                # Keep buffer size manageable
-                                if len(tui.stream_buffer) > tui.STREAM_LINES * 2:
-                                    tui.stream_buffer = tui.stream_buffer[-tui.STREAM_LINES * 2:]
-                            # CRITICAL: Update display immediately after adding tool info
-                            live.update(tui.render())
-                    else:
-                        # No content and no tool calls - this is an empty response
-                        # Only show info if buffer is empty (just separator)
-                        with tui._lock:
-                            # Check if buffer only has separator (old or new format)
-                            buffer_only_separator = (
-                                len(tui.stream_buffer) <= 1 or 
-                                (len(tui.stream_buffer) == 1 and (
-                                    tui.stream_buffer[0] == "--- New response ---" or
-                                    tui.stream_buffer[0].startswith("📝 Response at")
-                                ))
-                            )
-                            if buffer_only_separator:
-                                # Show that this was an empty response (no content, no tool calls)
-                                # This is normal when the agent is waiting for tool results
-                                empty_info = "⏳ Waiting for tool results..."
-                                # Replace separator with info if buffer only has separator
-                                if len(tui.stream_buffer) == 1 and tui.stream_buffer[0].startswith("📝 Response at"):
-                                    tui.stream_buffer[0] = f"{tui.stream_buffer[0]} - {empty_info}"
-                                else:
-                                    tui.stream_buffer.append(empty_info)
-                                # Keep buffer size manageable
-                                if len(tui.stream_buffer) > tui.STREAM_LINES * 2:
-                                    tui.stream_buffer = tui.stream_buffer[-tui.STREAM_LINES * 2:]
-                                # CRITICAL: Update display immediately after adding info
-                                live.update(tui.render())
+
+                # Every visible line of the reply was shown while it streamed, and every
+                # streamed call was announced then; only a call extracted from the text is
+                # shown here.
+                for tc in tool_calls:
+                    if id(tc) in _streamed_calls:
+                        continue
+                    fn_name = tc.get('function', {}).get('name', 'unknown')
+                    fn_args = tc.get('function', {}).get('arguments', '')
+                    # Try to parse arguments as JSON to show them nicely
+                    try:
+                        if fn_args:
+                            args_dict = json.loads(fn_args)
+                            # Format arguments nicely (truncate long values)
+                            args_str = ", ".join([
+                                f"{k}={str(v)[:50]}{'...' if len(str(v)) > 50 else ''}"
+                                for k, v in args_dict.items()
+                            ])
+                            tool_info = f"[TOOL] {fn_name}({args_str})"
+                        else:
+                            tool_info = f"[TOOL] {fn_name}()"
+                    except (ValueError, TypeError, AttributeError, RecursionError):
+                        # If parsing fails, just show the raw arguments (truncated).
+                        # Text too deep to decode raises RecursionError and a bare
+                        # list has no items(); both used to escape to the stream
+                        # handler below, which ends the whole run.
+                        args_display = fn_args[:100] + "..." if len(fn_args) > 100 else fn_args
+                        tool_info = f"[TOOL] {fn_name}({args_display})"
+                    append_with_context(tool_info)
                 
                 # Show summary of what was received
                 content_len = len(collected_content.strip()) if collected_content else 0
@@ -8501,16 +8211,6 @@ Task {task_idx + 1}: {current_task}
                 else:
                     append_with_context(f"[WARN] Empty response received (no content, no tool calls)")
                 
-                tui._needs_update = True
-                # CRITICAL: Force immediate update (outside lock, safe)
-                try:
-                    live.update(tui.render())
-                except Exception:
-                    pass  # Don't fail if render is blocked
-                
-                # Final update to ensure everything is displayed
-                live.update(tui.render())
-                
             except requests.exceptions.Timeout:
                 try:
                     if lg:
@@ -8519,8 +8219,6 @@ Task {task_idx + 1}: {current_task}
                     pass
                 tui.end_stream()
                 append_with_context(f"[ERROR] Request timed out after 180s - no response from server")
-                tui._needs_update = True
-                time.sleep(0.1)
                 return "Error: Request timed out after 180 seconds"
             except requests.exceptions.ConnectionError:
                 try:
@@ -8569,36 +8267,10 @@ Task {task_idx + 1}: {current_task}
             # ═══════════════════════════════════════════════════════════════
             
             tui.set_action("Processing...")
-            live.update(tui.render())
             
-            # FINAL FALLBACK: Always show content if we have it
-            # Extract from msg if content is still empty
+            # FINAL FALLBACK: Extract from msg if content is still empty
             if not content and 'msg' in locals() and msg.get('content'):
                 content = msg['content']
-            
-            # Always show content if we have it - DIRECTLY to buffer, no checks
-            if content and content.strip():
-                # Add content directly to buffer - ensures it stays visible
-                with tui._lock:
-                    # Check if content is already in buffer
-                    content_already_there = False
-                    for line in tui.stream_buffer:
-                        if content[:50].strip() in line:
-                            content_already_there = True
-                            break
-                    
-                    if not content_already_there:
-                        # Add ALL content lines directly to buffer
-                        for line in content.split('\n'):
-                            tui.stream_buffer.append(line)
-                            # Keep buffer size manageable
-                            if len(tui.stream_buffer) > tui.STREAM_LINES * 2:
-                                tui.stream_buffer = tui.stream_buffer[-tui.STREAM_LINES * 2:]
-                        live.update(tui.render())
-            
-            # Tool calls are already displayed above (line 1272-1304)
-            # Only display here if they weren't already shown (shouldn't happen, but safety check)
-            # This prevents duplicate tool call displays
 
             history.append(msg)
             # Update context state
@@ -8738,12 +8410,6 @@ Task {task_idx + 1}: {current_task}
                     tool_count = len(tool_calls) if tool_calls else 0
                     append_with_context(f"[WARN] Empty response detected (content_len={len(clean_content)}, tool_calls={tool_count})")
                     append_with_context(f"[INFO] Retrying with increased temperature: {current_temp:.2f} (attempt {consecutive_empty})")
-                    tui._needs_update = True
-                    # CRITICAL: Force immediate update (outside lock, safe)
-                    try:
-                        live.update(tui.render())
-                    except Exception:
-                        pass  # Don't fail if render is blocked
                 
                 # ═══════════════════════════════════════════════════════════════
                 # NEW: Tool-Intent Detection (like main agent)
@@ -8774,8 +8440,6 @@ Task {task_idx + 1}: {current_task}
                         tool_hint = mentioned_tools[0]
                         tui.set_action(f"Tool-Intent detected for '{tool_hint}' without action - resetting...")
                         append_with_context(f"[WARN] Tool mentioned ('{tool_hint}') but not called - resetting context...")
-                        tui._needs_update = True
-                        time.sleep(0.1)
                         
                         # Find the last tool call or user message to restart from
                         last_tool_idx = None
@@ -8838,7 +8502,6 @@ Task {task_idx + 1}: {current_task}
                         
                         if removed_count > 0:
                             tui.set_action(f"Reset to {restart_from} (Tool-Intent: {tool_hint})")
-                            live.update(tui.render())
                             # CRITICAL: Update history in appropriate dict after reset
                             # Update context state
                             current_state.history = history
@@ -8932,7 +8595,6 @@ Task {task_idx + 1}: {current_task}
                     
                     if removed_count > 0:
                         tui.set_action(f"Removed {removed_count} response(s) without final answer, restarting from {restart_from}...")
-                        live.update(tui.render())
                         # CRITICAL: Update context state after reset
                         current_state.history = history
                         context_states[current_state.phase] = current_state
@@ -9005,20 +8667,6 @@ Task {task_idx + 1}: {current_task}
             
             if all_text_to_check:
                 completion_signals = any(s in all_text_to_check for s in ["DONE", "COMPLETE", "FINISHED", "FERTIG", "ALL TASKS COMPLETED", "TASK COMPLETED", "ALL DONE"])
-            
-            if msg_content and msg_content.strip():
-                # Always show content - platform-independent, no complex checks
-                with tui._lock:
-                    # Simple check: if buffer only has separator, add content
-                    if len(tui.stream_buffer) <= 1:
-                        # Force add ALL content - works on Windows, macOS, Linux
-                        for line in msg_content.split('\n'):
-                            # Filter out redacted tags from each line
-                            clean_line = re.sub(r'</?redacted_reasoning>', '', line, flags=re.IGNORECASE)
-                            clean_line = re.sub(r'</?think>', '', clean_line, flags=re.IGNORECASE)
-                            if clean_line.strip() or clean_line == '':
-                                tui.append_stream(clean_line)
-                        live.update(tui.render())
             
             # ═══════════════════════════════════════════════════════════════
             # TODO FEEDBACK: If agent had a chance to set TODOs but didn't, tell it
@@ -9273,13 +8921,6 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                     for i, t in enumerate(auto_todos, 1):
                         tui.append_stream(f"   {i}. {t}")
                     
-                    # CRITICAL: Force immediate TUI update to show TODOs
-                    tui._needs_update = True
-                    try:
-                        live.update(tui.render())
-                    except Exception:
-                        pass
-                    time.sleep(0.1)  # Give animation thread time to render
                     
                     # CRITICAL: Switch to task context for first task (same as in set_todos handler)
                     if task_mgr.current_task_idx == 0:
@@ -9296,13 +8937,6 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                             # Debug: Verify context switch worked
                             is_now_task = (current_context_manager != main_context_manager)
                             tui.append_stream(f"[DEBUG] Context switch verified: is_task_context={is_now_task}")
-                            # Force update after context switch
-                            tui._needs_update = True
-                            try:
-                                live.update(tui.render())
-                            except Exception:
-                                pass
-                            time.sleep(0.1)
                     
                     # CRITICAL: Nudge the model to start working on the TODOs
                     current_task = task_mgr.get_current_task()
@@ -10269,26 +9903,12 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
 
                         result = f"✅ TODO list set: {len(tasks)} tasks. Current: {task_mgr.get_current_task()}"
 
-                        # CRITICAL: Force immediate TUI update to show TODOs
-                        tui._needs_update = True
-                        try:
-                            live.update(tui.render())
-                        except Exception:
-                            pass
-                        time.sleep(0.1)  # Give animation thread time to render
 
                         # Switch to task context for first task using new switch function
                         if task_mgr.current_task_idx == 0:
                             first_task = task_mgr.get_current_task()
                             if first_task and switch_to_task_context(0, first_task):
                                 tui.append_stream(f"🔄 Switched to Task 1 context: {first_task[:40]}")
-                                # Force update after context switch
-                                tui._needs_update = True
-                                try:
-                                    live.update(tui.render())
-                                except Exception:
-                                    pass
-                                time.sleep(0.1)
                     else:
                         result = "⚠️ No tasks provided!"
                         
@@ -10910,7 +10530,6 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                     url = fn_args.get("url", "")
                     selector = fn_args.get("selector", "")
                     tui.set_action(f"🌐 Fetching: {url[:30]}...")
-                    live.update(tui.render())
                     
                     try:
                         # The URL is the model's: through the destination guard, which also
@@ -10936,7 +10555,6 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                     query = fn_args.get("query", "")
                     max_results = min(fn_args.get("max_results", 5), 10)  # Max 10 results
                     tui.set_action(f"🔍 Deep search: {query[:40]}...")
-                    live.update(tui.render())
 
                     # DEBUG: Log that we're executing web_deep_search
                     _log_to_file(f"[DEBUG-X] web_deep_search EXEC START: query='{query[:50]}'")
@@ -10969,7 +10587,6 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                                 content = ""
                                 if i <= 3:
                                     tui.set_action(f"📖 Reading {link[:30]}...")
-                                    live.update(tui.render())
                                     page_text = fetch_summary(link)
                                     if page_text:
                                         content = f"\n  [Content]: {page_text}..."
@@ -11108,14 +10725,7 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                             
                             # CRITICAL: Add file to display IMMEDIATELY, before any validation or execution
                             # This ensures it appears in "Waiting for files..." section right away
-                            if fname not in tui.files:
-                                tui.add_file(fname, 0, "writing")
-                                tui._needs_update = True  # Force immediate update
-                                # Force immediate render to show file
-                                try:
-                                    live.update(tui.render())
-                                except Exception:
-                                    pass  # Don't fail if render is blocked
+                            tui.note_writing(fname)
                             
                             # GUARD: block scratch/meta files (every phase) and README
                             # outside the dedicated documentation phase. Phase-aware, so the
@@ -11172,7 +10782,6 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                                     "name": fn_name,
                                     "content": result
                                 })
-                                live.update(tui.render())
                                 continue  # Skip this tool call
                             
                             # OS-independent path handling using Path
@@ -11279,7 +10888,6 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                             
                             # Note that template file is being overwritten
                             tui.append_stream(f"Updating template file {fname}")
-                            live.update(tui.render())
                         
                         tui.add_file(fname, 0, "writing")
                         tui.set_action(f"📝 Writing: {fname}")
@@ -11295,19 +10903,14 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                         else:
                             tui.append_stream(f"Writing {fname}...")
                         
-                        live.update(tui.render())
                     elif fn_name == "read_file":
                         tui.set_action(f"📖 Reading...")
-                        live.update(tui.render())
                     elif fn_name == "bash":
                         tui.set_action(f"⚡ {fn_args.get('command', '')[:25]}")
-                        live.update(tui.render())
                     elif fn_name == "run_tests":
                         tui.set_action("🧪 Running tests...")
-                        live.update(tui.render())
                     elif fn_name == "render_check":
                         tui.set_action("🖥️ Render check...")
-                        live.update(tui.render())
                     elif fn_name.startswith("git_"):
                         # Git tools
                         if fn_name == "git_init":
@@ -11319,13 +10922,10 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                             tui.set_action("🔧 Checking Git status...")
                         elif fn_name == "git_log":
                             tui.set_action("🔧 Viewing Git log...")
-                        live.update(tui.render())
                     elif fn_name == "project_history":
                         tui.set_action("🔧 Reading version history...")
-                        live.update(tui.render())
                     elif fn_name == "project_rollback":
                         tui.set_action(f"🔧 Rollback to {fn_args.get('commit', '')[:10]}...")
-                        live.update(tui.render())
                     
                     try:
                         # GUARD: Block python_sandbox from reading/writing project files.
@@ -11655,7 +11255,6 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                                 try:
                                     if self.local_tools.get("linter"):
                                         tui.set_action("🔍 Linting...")
-                                        live.update(tui.render())
                                     _lmsg, _lfail = _lint_feedback_message(path, self.local_tools)
                                     if _lmsg is not None:
                                         _post_tool_messages.append(_lmsg)
@@ -11717,7 +11316,6 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                                     break
                 
                 # Update TUI after tool execution
-                live.update(tui.render())
                 
                 # What goes into the history is the call's FINAL result. Deliberately
                 # unconditional: `'result_str' in locals()` was always true after the first local
@@ -12098,15 +11696,6 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
                 f"`coding_agent(task=\"your task\", project_path=\"{base_dir}\")`"
             ))
 
-        # CRITICAL: Always stop Live display at the end of the method
-        # This prevents "zombie" TUI threads that cause multiple header boxes
-        stop_live()
-        
-        # Clear active instance when done
-        with CodingAgentTool._instance_lock:
-            if CodingAgentTool._active_instance == tui:
-                CodingAgentTool._active_instance = None
-
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # VAF CODER STABILITY NOTES
@@ -12115,17 +11704,21 @@ Call `write_file`, `read_file`, or `task_done` RIGHT NOW."""
 # Reference for the main stability guards in the coding sub-agent and why they
 # exist. Each entry describes what the code does now.
 #
-# 1.  SINGLE ACTIVE TUI INSTANCE
-#    - A Singleton-like pattern using `_instance_lock` and `_active_instance`
-#      ensures only one TUI is active. When a new `run()` starts, it stops the
-#      previous instance's `Live` context and thread, so concurrent UI threads do
-#      not contend for `stdout`.
+# 1.  SINGLE ACTIVE PANEL
+#    - `CoderTUI.open()` makes its panel the process's `_active_instance` (under
+#      `_instance_lock`) and stops the Live of a panel still open from an earlier
+#      run, without waiting. `close()` stops its own Live and clears the attribute
+#      only while it is its own. The run's wrapper `_ends_with_the_run` closes the
+#      panel on every exit, a raising run included, so VAF's narration gets the
+#      terminal back.
 #
-# 2.  INITIALIZATION RENDER
-#    - Rendering uses Rich's native `refresh_per_second` + `__rich__` method
-#      instead of a manual animation thread, avoiding lock contention on the TUI's
-#      `RLock` during startup logging. Small `time.sleep(0.05)` pauses during init
-#      give the render thread time to draw.
+# 2.  RENDERING
+#    - Rich's own refresh thread paints the panel: the Live gets the panel itself
+#      as its renderable (`refresh_per_second=12`, `__rich__` renders fresh), so
+#      there is no animation thread, no manual update and no wait for a paint. The
+#      run talks to the panel only through its seam methods (append_stream,
+#      set_action, begin_response, set_partial_line, ...), pinned by
+#      tests/test_coder_panel_seam.py.
 #
 # 3.  AGENTIC LOOP STABILITY
 #    - To avoid repeated empty responses, the main agent uses an adaptive

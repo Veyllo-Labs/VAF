@@ -828,8 +828,6 @@ _THREAD_START_ALLOWLIST = {
         (1, "stop watchdog: polls the stop flag; no model call"),
     ("vaf/tools/browser_agent.py", "BrowserAgentTool._run_browser", "run_in_executor"):
         (5, "browser handover, workspace mirror, CDP resolution and idle parking; no model call"),
-    ("vaf/tools/coder.py", "CodingAgentTool.run", "Thread"):
-        (1, "terminal animation; no model call"),
     ("vaf/tools/learn_job.py", "start_background_learn", "Thread"):
         (1, "a learn started by a route, outliving the request and belonging to no turn or run; "
             "it books under its own account (usage_context in _run)"),

@@ -403,7 +403,6 @@ def test_the_run_initializes_with_resume_and_answers_nothing_to_resume():
     assert {k.arg: ast.unparse(k.value) for k in init[0].keywords}.get("resume") == "resume"
     nothing = _ifs_naming(tree, "resume", "task_mgr.resumed")
     assert len(nothing) == 1 and nothing[0].lineno > init[0].lineno
-    assert _calls(nothing[0], "stop_live") and _calls(nothing[0], "animation_running.clear")
     assert isinstance(nothing[0].body[-1], ast.Return)
     assert _calls(nothing[0].body[-1], "_nothing_to_resume")
     assert _nothing_to_resume("/p").startswith("Error: nothing to resume in '/p'")
@@ -419,7 +418,6 @@ def test_a_resume_is_decided_by_reading_before_anything_is_written():
                         "TaskManager.stored_unfinished_plan")
     assert len(early) == 1
     assert _calls(early[0].body[-1], "_nothing_to_resume")
-    assert _calls(early[0], "stop_live")
     for later in ("os.makedirs", "self._ensure_git_repo", "task_mgr.initialize"):
         assert early[0].lineno < _first_call(tree, later), later
 
@@ -467,11 +465,14 @@ def test_a_refused_resume_leaves_the_folder_as_it_was(tmp_path, monkeypatch):
                                         project_path=str(folder), resume=True)
             assert out.startswith("Error: nothing to resume in "), out
             assert _listing(folder) == before, folder.name
+            # The early return closes the panel (the run's wrapper does, on every exit).
+            assert CodingAgentTool._active_instance is None
     assert not (no_plan / ".git").exists() and not (no_plan / ".vaf").exists()
 
 
 def test_the_run_works_for_the_stored_request():
-    """MUTATION: drop the replacement of `task` - red."""
+    """MUTATION: drop the replacement of `task` - red. MUTATION: drop `tui.set_task(task)`
+    (the panel's header keeps the continuation text alone) - red."""
     tree = _run_tree()
     keep = _ifs_naming(tree, "task_mgr.resumed", "_stored_request")
     assert len(keep) == 1
@@ -480,7 +481,7 @@ def test_the_run_works_for_the_stored_request():
     assert len(assign) == 1
     assert {"_stored_request", "task"} <= _mentions(assign[0].value)
     assert any("[Continuation note from the caller]" in s for s in _strings(assign[0].value))
-    assert any(isinstance(s, ast.Assign) and ast.unparse(s.targets[0]) == "tui.task"
+    assert any(isinstance(s, ast.Expr) and ast.unparse(s) == "tui.set_task(task)"
                for s in keep[0].body)
 
 

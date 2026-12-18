@@ -252,7 +252,7 @@ def test_the_gate_stands_before_the_shortcut_and_the_spawn():
     assert src.index("_pp_refusal = _project_path_refusal(") < gate
     assert gate < src.index("_detect_history_rollback_intent(task)")
     assert gate < src.index("spawned = spawn_subagent(")
-    assert gate < src.index("live.start()")
+    assert gate < src.index("tui.open()")
 
 
 def test_a_gate_that_cannot_ask_the_jail_refuses(world, spawn_recorder, monkeypatch):

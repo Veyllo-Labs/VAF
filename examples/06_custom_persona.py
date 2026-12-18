@@ -21,6 +21,9 @@ from vaf import Agent
 
 
 def main() -> None:
+    # Only --offline is a flag here: a mistyped one must not quietly run on your model.
+    if sys.argv[1:] not in ([], ["--offline"]):
+        sys.exit(f"usage: {sys.argv[0]} [--offline]")
     backend = vaf.ScriptedBackend([
         "- Bug: add() subtracts.",
         "- Fix: def add(a, b): return a + b",

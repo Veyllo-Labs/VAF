@@ -5,7 +5,8 @@
 
 Pass one to `vaf.Agent(backend=...)` (or `CoreAgent(backend=...)`) and the agent's turns are
 answered from a script you write instead of a provider: text, tool calls the engine really
-runs, failures. No key, no network, nothing booked as spend. What it is for: testing an
+runs, failures. The model's requests need no key, reach no network and book nothing as
+spend (the tools, and the lanes named below, do what they always do). What it is for: testing an
 integration offline, running a demo or an example in CI, building a UI before a model is
 configured. See docs/EMBEDDING.md, "Running without a model: `vaf.ScriptedBackend`".
 
@@ -95,13 +96,18 @@ def text_chunks(text: str) -> list:
     """
     chunks = []
     for word in _WORDS.findall(text):
-        while word:
-            lead = len(word) - len(word.lstrip())
-            if word[lead:lead + 1] in _FRAME_STARTS:
-                chunks.append(word[:lead + 1])
-                word = word[lead + 1:]
+        # Walked by index, never by slicing off the rest: a run of n brackets with no blank
+        # between them is n chunks, and re-slicing the remainder for each made it O(n^2).
+        pos, end = 0, len(word)
+        while pos < end:
+            lead = pos
+            while lead < end and word[lead].isspace():
+                lead += 1
+            if lead < end and word[lead] in _FRAME_STARTS:
+                chunks.append(word[pos:lead + 1])
+                pos = lead + 1
                 continue
-            chunks.append(word)
+            chunks.append(word[pos:])
             break
     return chunks
 
@@ -186,6 +192,7 @@ class ScriptedBackend(APIBackendManager):
                 self._check_step(step)
             self._reply = None
             self._steps = steps
+        self._script_len = len(self._steps)
         if not (isinstance(aside, str) or callable(aside)):
             raise TypeError("aside must be a str or a callable")
         self._aside = aside
@@ -244,7 +251,9 @@ class ScriptedBackend(APIBackendManager):
                 elif self._steps:
                     step = self._steps.pop(0)
                 else:
-                    step = ScriptedBackend.Failure(f"no scripted reply left for round {round_no}")
+                    step = ScriptedBackend.Failure(
+                        f"no scripted reply left for round {round_no} (the script had "
+                        f"{self._script_len} step{'' if self._script_len == 1 else 's'})")
         if not is_round:
             text = self._aside(request) if callable(self._aside) else self._aside
             if text is None:
@@ -252,13 +261,30 @@ class ScriptedBackend(APIBackendManager):
             if not isinstance(text, str):
                 raise TypeError("aside(request) must return a str")
             if text:
-                yield text
+                if stream:
+                    # complete(), the one streamed aside: its collector reads the deltas the
+                    # way a round's are read, so the text is chunked like a round's. One
+                    # chunk that looks like a control frame would be dropped as one.
+                    yield from text_chunks(text)
+                else:
+                    yield text
             return
         # A callable is asked when its round comes, outside the lock: it is the
-        # application's code and may take its time.
+        # application's code and may take its time. What it raises or returns wrongly fails
+        # the round, and the failure names the round, so the script's author finds the step.
         if callable(step):
-            step = step(request)
-        self._check_step(step)
+            try:
+                step = step(request)
+            except Exception as exc:
+                raise RuntimeError(f"the scripted step for round {round_no} raised "
+                                   f"{type(exc).__name__}: {exc}") from exc
+            if callable(step) and not isinstance(step, (str, list, tuple)):
+                raise TypeError(f"the scripted step for round {round_no} returned another "
+                                "callable; it must return a step")
+        try:
+            self._check_step(step)
+        except TypeError as exc:
+            raise TypeError(f"the scripted step for round {round_no}: {exc}") from None
         yield from self._stream_step(step)
 
     def _record_call_usage(self, before, model, *, messages=None, out_units: int = 0,
@@ -297,13 +323,14 @@ class ScriptedBackend(APIBackendManager):
         if isinstance(step, (list, tuple)) and step and all(
                 isinstance(call, ScriptedBackend.ToolCall) for call in step):
             return
+        if isinstance(step, (list, tuple)):
+            raise TypeError("a scripted step that is a list must be a non-empty list of "
+                            "tool_call(...) steps")
         raise TypeError(
-            "a scripted step is a str, a tool_call(...), a list of tool_call(...), "
+            "a scripted step is a str, a tool_call(...), a non-empty list of tool_call(...), "
             f"a failure(...) or a callable, not {type(step).__name__}")
 
     def _stream_step(self, step):
-        if callable(step) and not isinstance(step, (str, list, tuple)):
-            raise TypeError("a callable step must return a step, not another callable")
         if isinstance(step, str):
             yield from text_chunks(step)
             return

@@ -13,10 +13,17 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Added
 
+- `VAF_NO_LOCAL_INFERENCE=1` in the environment keeps a process and the processes it
+  starts from downloading or starting a local model, whatever the configuration says. For a
+  test run or a CI job: an agent that ends up on the local model there fails its turn instead
+  of downloading gigabytes. It only narrows; it never gives local models back to an
+  installation without them.
 - Applications built on VAF can run their agent without a model: `vaf.ScriptedBackend`
   answers from a script you write (text replies, tool calls, failures) when passed as
-  `Agent(backend=...)`, so a test or a demo runs with no key and no network, and a scripted
-  agent never falls over to a real provider or counts toward your spend. Examples 01, 02, 04,
+  `Agent(backend=...)`. The model's requests then need no key, reach no network and count
+  nothing toward your spend, and a scripted agent never falls over to a real provider; the
+  tools it calls, and lanes that build their own model backend (voice, image description,
+  sub-agents in a process of their own), still work as configured. Examples 01, 02, 04,
   05 and 06 take `--offline`, and the new `examples/14_own_ui.py` shows an interface of your
   own (streamed text, tool cards, confirmations, a chat list with switching, and Stop)
   running offline. docs/EMBEDDING.md has a new section, "Build your own UI".

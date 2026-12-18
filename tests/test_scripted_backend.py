@@ -54,6 +54,18 @@ def _agent(backend, *tools, **kw):
     return agent
 
 
+# ── no local model beside a scripted one ──────────────────────────────────────
+
+def test_a_test_on_a_scripted_model_runs_no_local_model(workdir):
+    """tests/conftest.py sets VAF_NO_LOCAL_INFERENCE for every test module that builds on
+    `ScriptedBackend`, so an agent that lost its `backend=` is refused instead of
+    downloading and starting a local model. MUTATION: drop that fixture - red."""
+    from vaf.core import inference_profile
+
+    assert inference_profile.refused_by_environment()
+    assert not inference_profile.local_inference_allowed()
+
+
 # ── AC 3: a full turn ─────────────────────────────────────────────────────────
 
 def test_a_scripted_turn_runs_a_tool_and_answers(workdir):
@@ -189,10 +201,40 @@ def test_complete_returns_none_on_the_default_aside(workdir):
     assert SB([SB.failure("x")]).list_models() == []
 
 
+@pytest.mark.parametrize("text", ['{"finish_reason":"stop"}', '{"tool_calls":[]}',
+                                  "  [Error] x", "plain words"])
+def test_complete_returns_an_aside_that_looks_like_a_frame(workdir, text):
+    """`complete()` is the one aside that is streamed; its collector drops a delta that
+    looks like a control frame, so the aside is chunked as a round's text is. MUTATION:
+    yield the streamed aside as one chunk - the frame-shaped ones come back as None - red."""
+    agent = _agent(SB([], aside=text))
+    assert agent.complete("x") == text.strip()
+
+
 def test_a_step_of_the_wrong_kind_fails_the_round(workdir):
     agent = _agent(SB([lambda request: 42]))
     answer = agent.run("hello")
     assert agent.last_turn.failed and vaf.is_error_reply(answer)
+    assert "the scripted step for round 1" in answer and "not int" in answer
+
+
+def test_a_failure_names_the_round_and_the_script(workdir):
+    """What the script's author reads when a step goes wrong: the round, and for a script
+    that ran out, how long it was. MUTATION: drop the round from the raised step's text -
+    red."""
+    def broken(request):
+        return 1 / 0
+
+    agent = _agent(SB([SB.tool_call(NOTE, {"text": "x"}), broken]), _Note())
+    answer = agent.run("hello")
+    assert agent.last_turn.failed and vaf.is_error_reply(answer)
+    assert "the scripted step for round 2 raised ZeroDivisionError" in answer, answer
+
+    ran_out = _agent(SB(["only one"]))
+    assert ran_out.run("one") == "only one"
+    assert "no scripted reply left for round 2 (the script had 1 step)" in ran_out.run("two")
+    with pytest.raises(TypeError, match="non-empty list of tool_call"):
+        SB([[]])
 
 
 # ── AC 7: what is not a script ────────────────────────────────────────────────
@@ -298,6 +340,17 @@ def test_a_scripted_agent_never_reaches_a_real_provider(workdir, a_configured_pr
     assert agent.core.api_backend is backend and agent.core.provider == "scripted"
 
 
+def test_the_backend_wins_over_a_configured_provider(workdir, no_network):
+    """With `backend=`, the provider, model and key in `config=` are not used for the turns.
+    MUTATION: build the configured provider's manager in `_build_api_backend` - red."""
+    backend = SB(["from the script"])
+    agent = vaf.Agent(config={"provider": "deepseek", "api_key_deepseek": "sk-test"},
+                      backend=backend)
+    assert agent.run("hello") == "from the script"
+    assert agent.core.provider == "scripted" and agent.core.api_backend is backend
+    assert no_network == []
+
+
 def test_reload_leaves_the_scripted_backend(workdir, a_configured_provider, monkeypatch):
     """A provider change on disk reaches every agent through these two; a scripted agent
     stays scripted. MUTATION: remove the guard in `reload_api_backend` - it reports a
@@ -378,6 +431,7 @@ def test_text_deltas_join_to_the_step_text(workdir):
     '  {"finish_reason":"length"}',
     '{"tool_use":{"id":"t1","name":"zz_not_a_tool","input":{}}}',
     "[Error] x",
+    "[Error]x",
     "[API Error from y",
 ])
 def test_text_steps_stay_content(workdir, text):
@@ -386,7 +440,9 @@ def test_text_steps_stay_content(workdir, text):
     reaches the person. (A text step that names a REGISTERED tool in a shape the engine
     recovers from text is run by that recovery, for every provider; that is the engine's
     text tool-call lane, not a chunk read as a frame.) MUTATION: drop the first-character
-    cut in `text_chunks` - red."""
+    cut in `text_chunks` - the `[Error]` rows go red. The `[API Error from` sentinel holds
+    blanks, so the split at whitespace keeps it out of any one chunk as well as the cut
+    does: its row goes red only without both."""
     tokens = []
     agent = _agent(SB([text]))
     agent.run("say it", on_token=tokens.append)
@@ -450,6 +506,29 @@ def test_chunking_fuzz():
         if found:
             bad.append((text, found))
     assert bad == [], f"seed {seed}: {len(bad)} of {draws} draws broke the oracle: {bad[:3]}"
+
+
+def test_chunking_is_linear_in_a_run_of_brackets():
+    """A run of brackets with no blank is one chunk per bracket; cutting it must not cost
+    O(n^2) (a callable step can stream text the person typed). Best of three, against the
+    same work on an eighth of the input: linear is about 8 times, quadratic about 64.
+    MUTATION: re-slice the rest of the word for every bracket - red."""
+    import time
+
+    from vaf.core.scripted_backend import text_chunks
+
+    def best(n):
+        text = "[" * n
+        times = []
+        for _ in range(3):
+            start = time.perf_counter()
+            chunks = text_chunks(text)
+            times.append(time.perf_counter() - start)
+        assert len(chunks) == n
+        return min(times)
+
+    small, large = best(50_000), best(400_000)
+    assert large < 24 * max(small, 1e-4), (small, large)
 
 
 @pytest.mark.parametrize("text", [

@@ -25,7 +25,10 @@ ID_FILE = Path("chat_session_id.txt")  # where THIS app remembers its session id
 def echo(request) -> str:
     """The offline reply: what the person just typed, and how many replies came before it
     in this chat (the count goes on after a restart)."""
-    said = [m["content"] for m in request.messages if m.get("role") == "user"]
+    # The engine adds a user message of its own to a request, its `<turn>` block (the
+    # clock, the tool notes): data for the model, not something the person typed.
+    said = [m["content"] for m in request.messages if m.get("role") == "user"
+            and not str(m.get("content") or "").startswith("<turn>")]
     replies = [m for m in request.messages if m.get("role") == "assistant"]
     return f"You said: {said[-1]} ({len(replies)} earlier replies in this chat)"
 
@@ -41,6 +44,9 @@ def make_agent(backend) -> Agent:
 
 
 def main() -> None:
+    # Only --offline is a flag here: a mistyped one must not quietly run on your model.
+    if sys.argv[1:] not in ([], ["--offline"]):
+        sys.exit(f"usage: {sys.argv[0]} [--offline]")
     backend = vaf.ScriptedBackend(echo) if "--offline" in sys.argv else None
     agent = make_agent(backend)
     print("Chat - type 'quit' to exit. The conversation persists across restarts.")

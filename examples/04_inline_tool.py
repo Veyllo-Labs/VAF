@@ -41,6 +41,9 @@ def answer_from_the_tool(request) -> str:
 
 
 def main() -> None:
+    # Only --offline is a flag here: a mistyped one must not quietly run on your model.
+    if sys.argv[1:] not in ([], ["--offline"]):
+        sys.exit(f"usage: {sys.argv[0]} [--offline]")
     backend = vaf.ScriptedBackend([
         vaf.ScriptedBackend.tool_call("utc_time"),
         answer_from_the_tool,

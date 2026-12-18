@@ -15,10 +15,15 @@ through what any chat UI does:
 
 It runs OFFLINE: the model is a script (vaf.ScriptedBackend), so it needs no provider, no
 API key and no network, and the tools, the confirmation, the chats and Stop are the real
-ones. Drop `backend=` to talk to your configured model instead. It runs against a
-throwaway home directory and working directory, so your own installation is untouched.
+ones. It runs against a throwaway home directory and working directory, so your own
+installation is untouched. That home has no model and runs none ("inference_profile":
+"api"), so to put the same UI on your configured model, delete the sandbox block below
+AND `backend=`: the agent then uses your installation, and the chats land in it.
 
     venv/bin/python examples/14_own_ui.py
+
+Lines starting with `ui>` are this UI. Lines starting with `|` are VAF's own terminal
+printer, which prints VAF's narration in any process that runs an agent.
 
 Docs: docs/EMBEDDING.md, "Build your own UI".
 """
@@ -27,13 +32,16 @@ import logging
 import os
 import shutil
 import tempfile
+import threading
 from pathlib import Path
 
 # ── a throwaway HOME and working directory, set up BEFORE vaf is imported ───────
 # The chats, an answer to a confirmation and a Stop are stored under the VAF directory,
 # and VAF resolves that directory at import time. The engine also keeps its working
 # context in the current directory. The key backend is pinned to a FILE so the example
-# runs the same on every platform; a real install uses the per-platform default.
+# runs the same on every platform; a real install uses the per-platform default. The
+# profile "api" means this home runs no local model: an agent built here without
+# `backend=` fails its turn instead of downloading and starting one.
 SANDBOX = Path(tempfile.mkdtemp(prefix="vaf-own-ui-example-"))
 atexit.register(shutil.rmtree, SANDBOX, ignore_errors=True)
 os.environ.update({
@@ -48,7 +56,7 @@ os.environ.update({
 })
 (SANDBOX / ".vaf").mkdir()
 (SANDBOX / ".vaf" / "config.json").write_text(
-    '{"secure_store_kek_backend": "file"}', encoding="utf-8")
+    '{"secure_store_kek_backend": "file", "inference_profile": "api"}', encoding="utf-8")
 (SANDBOX / "work").mkdir()
 os.chdir(SANDBOX / "work")
 logging.getLogger("vaf").setLevel(logging.ERROR)
@@ -62,7 +70,7 @@ class SendNote(vaf.BaseTool):
     """Something a person should confirm before it happens."""
 
     name = "send_note"
-    description = "Send a note to the person's phone."
+    description = "Send a note to the person."
     permission_level = "dangerous"
     parameters = {"type": "object", "properties": {"text": {"type": "string"}},
                   "required": ["text"]}
@@ -82,29 +90,48 @@ class PlainTextUI:
         self.chunks = []
         self.chats = {}            # session id -> the name this UI shows
         self.answers = []          # what the person will click, in order
-        self.stop_after = None     # press Stop after this many chunks
+        self.stop_after = None     # the person presses Stop after this many chunks
+        self.at_stop = threading.Event()
+        self.stop_pressed = threading.Event()
         self.agent = None
 
     def show(self, line: str) -> None:
         print("ui> " + vaf.terminal_text(line))
 
-    # 1. the streamed reply
+    # 1. the streamed reply (called on the turn's worker thread, see say)
     def on_token(self, delta: str) -> None:
         self.chunks.append(delta)
         if self.stop_after is not None and len(self.chunks) == self.stop_after:
-            # 6. the Stop button: ends this chat's reply at the next chunk.
-            vaf.stop_session(self.agent.session_id)
+            # The model is slow right here, and the person presses Stop meanwhile.
+            self.at_stop.set()
+            self.stop_pressed.wait(timeout=30)
 
     def say(self, prompt: str) -> str:
+        """One turn. run() blocks until the turn is over, so a UI never calls it on its own
+        thread: the turn runs on a worker, and on_token, the event listener and the
+        confirmation responder are called on that worker. A real UI hands what they bring
+        to its own thread (a queue, or its toolkit's "call this on the UI thread"); this
+        one only prints. `await agent.run_async(...)` is the same for an asyncio UI."""
         self.chunks = []
+        self.at_stop.clear()
+        self.stop_pressed.clear()
         self.show(f"you: {prompt}")
-        answer = self.agent.run(prompt, on_token=self.on_token)
+        result = {}
+        worker = threading.Thread(
+            target=lambda: result.update(answer=self.agent.run(prompt, on_token=self.on_token)))
+        worker.start()
+        if self.stop_after is not None and self.at_stop.wait(timeout=30):
+            # 6. the Stop button, pressed on the UI's own thread while run() is still
+            # going: it ends this chat's reply at its next chunk.
+            vaf.stop_session(self.agent.session_id)
+            self.stop_pressed.set()
+        worker.join()
         # run() returning IS the end of the turn: an agent you run yourself publishes no
         # "turn over" event of its own. A real UI appends each chunk as it arrives; this
         # one prints the streamed text once, on one line.
         self.show(f"agent: {' '.join(''.join(self.chunks).split())}")
         self.show(f"(streamed in {len(self.chunks)} chunks)")
-        return answer
+        return result.get("answer", "")
 
     # 2. the tool cards
     def on_event(self, event) -> None:
@@ -145,7 +172,7 @@ def main() -> None:
         # a long reply the person stops
         "Here is a very long story about milk that goes on and on and on for a while.",
     ])
-    agent = vaf.Agent(backend=backend)   # drop backend= to use your configured model
+    agent = vaf.Agent(backend=backend)   # see the top of the file for your own model
     agent.add_tool(note)
     agent.add_event_listener(ui.on_event)
     agent.set_confirmation_responder(ui.ask)
@@ -183,7 +210,8 @@ def main() -> None:
             f"{notice == [3]}")
 
     print()
-    print("Drop `backend=` to talk to your configured model; the UI stays the same.")
+    print("To put this UI on your own model, delete the sandbox block at the top of this")
+    print("file and `backend=`; the UI stays the same.")
 
 
 if __name__ == "__main__":

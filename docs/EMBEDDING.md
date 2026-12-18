@@ -455,7 +455,9 @@ power_agent = Agent(config={
 For a test, a demo, a CI job or a UI you build before a model is configured, pass a scripted
 model instead of choosing a provider. The agent answers from your script, through the same
 engine: the tools really run, confirmations are really asked, chats are really stored and
-the events really arrive. No key, no network, and nothing is booked as spend.
+the events really arrive. The model's requests need no key, reach no network and book
+nothing as spend; what the tools do, and the lanes named below that build their own
+backend, is unchanged.
 
 ```python
 import vaf
@@ -488,7 +490,10 @@ One string is not a script and raises TypeError (pass `["text"]`). Text that loo
 control frame or a failure marker is content: no chunk is ever read as one. A text step
 that writes a tool call in a form the engine recovers from a model's text (a tool name that
 is registered, in one of the dialects of [AGENT_LOOP.md](agents/AGENT_LOOP.md) step 6b) is run
-by that recovery, as it would be for a real model.
+by that recovery, as it would be for a real model. A `tool_call` to a name the agent does not
+have (a typo is enough) does not fail the turn: the engine answers it with that tool's error
+result ("Unknown tool ..."), as it would for a model, and the next round goes on. The error
+is in the next round's request in `backend.requests`, as the tool message.
 
 **Rounds and asides.** Every request the engine STREAMS is a round and takes the next step.
 Every other request is an aside it makes around the turn (the routers, the intent and reply
@@ -499,13 +504,21 @@ to their own defaults and `complete()` return None. `backend.requests` holds a
 order: a copy of the messages sent, the names of the tools offered, and `streamed` (True for
 a round).
 
-**When the script runs out**, the round fails with `no scripted reply left for round <n>`:
-`last_turn.failed` is True and `vaf.is_error_reply(answer)` is True. A wrong step fails its
-round the same way.
+**When the script runs out**, the round fails with `no scripted reply left for round <n>
+(the script had <m> steps)`: `last_turn.failed` is True and `vaf.is_error_reply(answer)` is
+True. A callable step that raises, or returns something that is not a step, fails its round
+the same way, with a text that names the round (`the scripted step for round <n> raised
+...`).
 
 **One backend serves one agent.** The first agent that builds its engine with it owns it;
 another agent building its engine with the same instance raises ValueError. Build one per
-agent.
+agent. The binding is made when the engine starts to build and is not undone, also when that
+build fails afterwards: an agent that you build again after a failed construction needs a new
+`ScriptedBackend`.
+
+**The backend wins over the configuration.** With `backend=`, the provider, the model and the
+key in `config=` or on disk are not used for the agent's turns: `Agent(config={"provider":
+"deepseek"}, backend=b)` answers from `b`. The rest of `config=` applies as usual.
 
 **Named boundaries.**
 
@@ -513,15 +526,28 @@ agent.
   of your own is not a seam: the protocol between the backend and the engine is internal. For
   a server of your own, see "A note on custom OpenAI-compatible endpoints" below.
 - It is reachable only by passing the object. No configuration value or environment variable
-  selects it, `"scripted"` is not a provider (an `Agent(config={"provider": "scripted"})` is
-  an unsupported provider, as before), and `vaf prompt` / `vaf run` have no switch for it:
-  a setting that makes an installation answer canned text would be a hazard.
+  selects it, `"scripted"` is not a provider (`Agent(config={"provider": "scripted"})` builds
+  no model backend at all, as any unknown provider name does), and `vaf prompt` / `vaf run`
+  have no switch for it: a setting that makes an installation answer canned text would be a
+  hazard.
 - A scripted agent never falls over to a configured provider, and a provider change in the
   configuration (`reload_api_backend`) leaves it scripted.
 - Lanes that build their own model backend from the configuration do not see it: the voice
   turn, image description, the librarian, and sub-agents or workflows that run in a process
   of their own use the configured provider. A scripted turn that reaches one of them spends
   real money when a key is configured.
+- One loopback request is the engine's own, not the model's: on an installation whose main
+  provider is `local` and that sets no `vision_provider`, a turn that picks its tools asks
+  the local model server whether it can see images (`GET http://127.0.0.1:8080/v1/models`,
+  read-only, two seconds at most) to decide whether to offer `analyze_image`. Scripted or
+  not, the same request; nothing else leaves the process for the model.
+- An agent you build WITHOUT `backend=` uses the configured provider, and on an installation
+  that runs local models that means downloading and starting one. A test or a CI job that
+  must never do that, also through a child process with a home of its own, sets
+  `VAF_NO_LOCAL_INFERENCE=1`: the process and its children then run no local model, download
+  none and install no GPU build, whatever `config.json` says, and such an agent's turn is
+  refused instead. VAF's own suite sets it for every test that builds on a scripted model,
+  and the contract suite sets it for all of its tests ([INSTALL_PROFILES.md](setup/INSTALL_PROFILES.md)).
 
 Examples 01, 02, 04, 05 and 06 take `--offline` and run this way, and
 [examples/14_own_ui.py](../examples/14_own_ui.py) is built on it (see "Build your own UI").
@@ -882,10 +908,21 @@ A runnable version is [examples/14_own_ui.py](../examples/14_own_ui.py): a plain
 that streams a reply, draws the tool cards, asks before a tool runs (allowed in one chat,
 cancelled in another), lists the chats, switches back to the first one and continues it,
 and presses Stop after three chunks. It runs offline on `vaf.ScriptedBackend` ("Running
-without a model"), so you can build and test your interface before a model is configured;
-drop `backend=` to talk to your configured model.
+without a model"), so you can build and test your interface before a model is configured.
+It runs in a throwaway home with no model in it; to put the same UI on your configured model,
+remove that sandbox block and `backend=` (the file says where).
 
-Three things to know, stated plainly:
+Four things to know, stated plainly:
+
+- **`run()` blocks until the turn is over; run it on a worker thread.** Your callbacks,
+  `on_token`, the event listener and the confirmation responder, are called on the thread
+  that runs the turn (the `llm_end` of a model call VAF gave up on at its deadline comes
+  from a worker of VAF's own), never on your UI thread unless you called `run()` there. Hand
+  what they bring to your UI thread before you touch a widget (a queue, or your toolkit's
+  "call this on the UI thread"). For an asyncio UI, `await agent.run_async(...)` does the
+  same: the turn runs on a worker thread and `on_token` is called there. Your Stop button
+  calls `vaf.stop_session(agent.session_id)` on the UI thread while `run()` is still going
+  on the worker; the example does exactly that.
 
 - **The end of a turn is `run()` returning.** The turn-level events VAF's own web interface
   uses (`message_complete`, `stats`, `status_update`, the turn text as `agent_message_update`)

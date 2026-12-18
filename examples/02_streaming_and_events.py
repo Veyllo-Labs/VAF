@@ -44,12 +44,24 @@ def on_event(evt: dict) -> None:
         print(vaf.terminal_text(f"\n[event] {kind}: {evt}"))
 
 
+def said_by_the_tool(request) -> str:
+    """The offline answer to round 2: what the tool really returned, read out of the request
+    the engine sent (the listing, or the tool's error)."""
+    result = [m["content"] for m in request.messages if m.get("role") == "tool"][-1]
+    if result.startswith("Directory Listing"):
+        return "Those are the files in the current directory."
+    return f"The listing did not work: {result}"
+
+
 def main() -> None:
+    # Only --offline is a flag here: a mistyped one must not quietly run on your model.
+    if sys.argv[1:] not in ([], ["--offline"]):
+        sys.exit(f"usage: {sys.argv[0]} [--offline]")
     # Offline: round 1 calls the built-in list_files tool, round 2 answers.
     backend = vaf.ScriptedBackend([
         vaf.ScriptedBackend.tool_call("list_files", {"path": os.getcwd()},
                                       text="Let me look at the directory."),
-        "Those are the files in the current directory.",
+        said_by_the_tool,
     ]) if "--offline" in sys.argv else None
     agent = Agent(backend=backend)
     # Accessing .core builds the engine (and, in local mode, loads the model).

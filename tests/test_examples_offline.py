@@ -7,11 +7,13 @@
 their real code path (the engine, the tools, the session store) with no provider, no key and
 no network. Example 11 (rooms) and the new example 14 (an own UI) need no model at all.
 
-Each one runs in a SUBPROCESS, as a reader runs it, under a scratch home and scratch XDG
-and Windows store directories, with the key backend pinned to a file, and in a working
-directory of its own: the engine keeps its working context in the current directory, and two
-runs sharing one with different homes cannot decrypt each other's. The output encoding is
-cp1252, the Windows console default, so every line must be printable there.
+Each one runs in a SUBPROCESS, as a reader runs it, under a scratch home and scratch XDG and
+Windows store directories, with the key backend pinned to a file, with
+VAF_NO_LOCAL_INFERENCE (no example process can download or start a local model, also one
+that brings its own home, as 14 does), and in a working directory of its own: the engine
+keeps its working context in the current directory, and two runs sharing one with different
+homes cannot decrypt each other's. The output encoding is cp1252, the Windows console
+default, so every line must be printable there.
 
 Without `--offline`, every example builds its agent exactly as before: `backend=None`.
 
@@ -20,6 +22,7 @@ the same stdout (docs/EMBEDDING.md names that boundary), so these tests look for
 they need and never compare the whole output.
 """
 import ast
+import json
 import os
 import re
 import subprocess
@@ -50,22 +53,29 @@ def _env(home: Path) -> dict:
         "VAF_LOG_DIR": str(home / "logs"),
         "PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "cp1252",
         "PYTHON_KEYRING_BACKEND": "keyring.backends.fail.Keyring",
+        # No local model in any example process, also one that brings its own home and
+        # config.json (14 does): an example that lost its backend= fails here, never starts
+        # (or downloads) a model on the machine that runs the suite.
+        "VAF_NO_LOCAL_INFERENCE": "1",
     })
     for leaked in ("VAF_PROVIDER", "VAF_IN_SUBAGENT_TERMINAL", "VAF_NONINTERACTIVE"):
         env.pop(leaked, None)
     (home / ".vaf").mkdir(parents=True, exist_ok=True)
-    # inference_profile "api": an example that lost its backend= must fail fast here, never
-    # start (or download) a local model on the machine that runs the suite.
+    # The same in the configuration, for the examples that use this home.
     (home / ".vaf" / "config.json").write_text(
         '{"secure_store_kek_backend": "file", "inference_profile": "api"}', encoding="utf-8")
     return env
 
 
-def _run(script: str, workdir: Path, home: Path, *args, stdin: str = "") -> str:
+def _spawn(script: str, workdir: Path, home: Path, *args, stdin: str = ""):
     workdir.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run([sys.executable, str(EXAMPLES / script), *args], cwd=workdir,
+    return subprocess.run([sys.executable, str(EXAMPLES / script), *args], cwd=workdir,
                           env=_env(home), input=stdin, capture_output=True, text=True,
                           encoding="cp1252", errors="replace", timeout=300)
+
+
+def _run(script: str, workdir: Path, home: Path, *args, stdin: str = "") -> str:
+    proc = _spawn(script, workdir, home, *args, stdin=stdin)
     assert proc.returncode == 0, f"{script} failed:\nstdout:\n{proc.stdout[-4000:]}\n" \
                                  f"stderr:\n{proc.stderr[-4000:]}"
     return proc.stdout
@@ -137,6 +147,54 @@ def test_examples_default_to_the_configured_backend(key):
              and ast.unparse(node.func) == "Agent"]
     assert calls and all(any(kw.arg == "backend" and ast.unparse(kw.value) == "backend"
                              for kw in call.keywords) for call in calls), OFFLINE[key]
+
+
+@pytest.mark.parametrize("key", sorted(OFFLINE))
+def test_a_mistyped_flag_runs_nothing(tmp_path, key):
+    """`--ofline` (or `--help`) must not quietly run the example on the reader's configured
+    model. MUTATION: drop the argument check from one example - it runs a turn - red."""
+    proc = _spawn(OFFLINE[key], tmp_path / "work", tmp_path / "home", "--ofline")
+    assert proc.returncode == 1, (proc.stdout[-2000:], proc.stderr[-2000:])
+    assert "usage:" in proc.stderr and "[--offline]" in proc.stderr
+    assert "Chat - type" not in proc.stdout and "Answer:" not in proc.stdout
+
+
+def test_example_05_echoes_the_person_not_the_engines_turn_block():
+    """The engine sends a `<turn>` block of its own as a user message; the offline echo
+    repeats what the person typed. MUTATION: drop the `<turn>` filter in the echo - red."""
+    import runpy
+    from types import SimpleNamespace
+
+    echo = runpy.run_path(str(EXAMPLES / OFFLINE["05"]), run_name="example_05")["echo"]
+    request = SimpleNamespace(messages=[
+        {"role": "system", "content": "persona"},
+        {"role": "user", "content": "second"},
+        {"role": "assistant", "content": "You said: second (0 earlier replies in this chat)"},
+        {"role": "user", "content": "<turn>\nToday is a day.\n## Available Tools\n</turn>"},
+    ])
+    assert echo(request) == "You said: second (1 earlier replies in this chat)"
+
+
+def test_a_sandbox_that_builds_an_agent_runs_no_local_model():
+    """An example that writes its own config.json and builds an agent pins the profile
+    "api" in it: a reader who drops `backend=` gets a failed turn, never a model download
+    or a local server started from the sandbox. MUTATION: take the profile out of 14's
+    sandbox config - red."""
+    checked = []
+    for script in sorted(EXAMPLES.glob("*.py")):
+        tree = ast.parse(script.read_bytes().decode("utf-8"))
+        builds_agent = any(isinstance(node, ast.Call)
+                           and ast.unparse(node.func) in ("Agent", "vaf.Agent", "CoreAgent",
+                                                          "vaf.CoreAgent")
+                           for node in ast.walk(tree))
+        configs = [node.value for node in ast.walk(tree)
+                   if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                   and "secure_store_kek_backend" in node.value]
+        if builds_agent and configs:
+            checked.append(script.name)
+            for text in configs:
+                assert json.loads(text).get("inference_profile") == "api", script.name
+    assert "14_own_ui.py" in checked, checked
 
 
 # ── 11: rooms, no model at all ────────────────────────────────────────────────

@@ -556,7 +556,10 @@ def test_flow_doc_says_what_holds_a_reload_and_who_deletes_a_room():
     assert ("a voice call is not ended when the socket dies (`VoiceCallLayer` has no end of its own "
             "for that), so a call left open in an unattended tab holds the reload until it is hung up") in flat
     assert "that shield ends with the socket too" in flat
-    assert "a chat switch drops the artifact edit once its debounce has fired" in flat
+    assert ("after a chat switch it keeps holding the reload until its debounce fires, and is then "
+            "sent to that chat") in flat
+    assert "never to the chat open by then" in flat
+    assert "belongs to the open chat alone: a chat switch ends it" in flat
     assert "so nothing typed is lost" not in flat
     client = " ".join(_flow_section("### Client → Server").split())
     assert "(its host only; anyone else is refused with `room_refused`)" in client

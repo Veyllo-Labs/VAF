@@ -114,6 +114,21 @@ export function entryActivity(serverActive: boolean, kept: { isGenerating?: bool
     return { active: serverActive || hadLocalGenerating, hadLocalGenerating };
 }
 
+/** An artifact edit waiting for its save: the chat it was made in, and what it saves. */
+export type PendingArtifactSave = { chatId: string | null; file: string; code: string };
+
+/**
+ * Where a pending artifact save goes. It goes to the chat the edit was made in, never to the
+ * chat open when the save leaves: a switch in between would write this code into that other
+ * chat. The server accepts `artifact_edit` for any chat the connection owns. `showSaving`: the
+ * open chat is that chat, so its window may say "Saving". Null when the edit belongs to no chat.
+ */
+export function artifactSaveTarget(pending: PendingArtifactSave | null, openChat: string | null):
+    { sessionId: string; showSaving: boolean } | null {
+    if (!pending || !pending.chatId) return null;
+    return { sessionId: pending.chatId, showSaving: openChat === pending.chatId };
+}
+
 /**
  * Drop, in place, every kept per-chat entry whose chat is not in the server's `listed` rows,
  * except the open chat's (`keep`). A deleted chat's flag would otherwise stay forever: no

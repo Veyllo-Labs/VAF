@@ -774,7 +774,7 @@ def test_the_page_drops_stale_running_flags_and_reads_every_chats_workflow():
     onclose = _between(src, "socket.onclose = () => {", "socket.onerror")
     assert "forgetSocketAnswers();" in onclose
     switch = _between(src, "const handleSessionSwitch = (id: string) => {", "// 2b.")
-    assert "if (artifactSendTimeoutRef.current === null) artifactDirtyRef.current = false;" in switch
+    assert "\n        artifactDirtyRef.current = false;\n" in switch
     listed = _between(src, "else if (data.type === 'session_list') {", "else if (data.type === 'app_room_changed')")
     assert "dropUnlisted(sessionLoadingStates.current, data.sessions as Session[], activeSessionId);" in listed
     work = _between(src, "const unsavedWorkNow = (): UnsavedWork => ({", "});")
@@ -853,23 +853,61 @@ def test_a_dictation_holds_from_its_recording_to_its_send_on_every_path():
     assert stop.count("new FileReader()") == 1
 
 
-def test_an_artifact_edit_in_its_debounce_keeps_holding_across_a_chat_switch():
-    """A chat switch drops the artifact edit only once its debounce timer has fired (the timer
-    nulls its ref when it runs); a timer that fires after the switch drops it itself, because
-    the edit's chat is no longer open. A closed socket drops it at once: the timer would send on
-    that closed socket, and the comment says so. MUTATION: clear unconditionally on the switch -
-    red; keep the ref after the timer ran - red; drop the chat check in the timer - red."""
+def test_an_artifact_save_goes_to_the_chat_it_was_made_in():
+    """`artifactSaveTarget`: a pending save goes to the chat its edit was made in, in both
+    directions: with that chat still open (and its window may say "Saving") and after a switch
+    to another chat (which never gets that code, and shows nothing). An edit made with no chat
+    open has nowhere to go. MUTATION: send to the open chat - red; show "Saving" in another
+    chat - red."""
+    out = _run(LIVE, """(() => {
+        const edit = {chatId: 'A', file: 'app.py', code: 'print(1)'};
+        return {
+            same: m.artifactSaveTarget(edit, 'A'),
+            switched: m.artifactSaveTarget(edit, 'B'),
+            noChat: m.artifactSaveTarget({...edit, chatId: null}, 'B'),
+            none: m.artifactSaveTarget(null, 'A'),
+        };
+    })()""")
+    assert out["same"] == {"sessionId": "A", "showSaving": True}
+    assert out["switched"] == {"sessionId": "A", "showSaving": False}
+    assert (out["noChat"], out["none"]) == (None, None)
+
+
+def test_an_artifact_edit_splits_its_save_from_its_shield():
+    """An artifact edit has two parts. Its save (`artifactPendingSaveRef`, with the chat it was
+    made in) holds a protocol reload until it is sent or dropped, also across a chat switch, and
+    is sent through `artifactSaveTarget` to that chat; an edit in another chat sends it first
+    instead of replacing it. Its shield (`artifactDirtyRef`) is the open chat's alone: a switch
+    ends it, so the next chat's `artifact_update` and `agent_message_update` are not held back
+    and cannot confirm the other chat's edit. A closed socket ends both.
+    MUTATION: keep the shield across a switch - red; drop the pending save on a switch - red;
+    send to the open chat - red; replace another chat's pending save without sending it - red;
+    hold only on the shield - red; keep the pending save on a closed socket - red."""
     src = _page()
-    change = _between(src, "const handleArtifactChange = (nextValue: string) => {", "}, 500);")
-    assert "const editedIn = currentSessionIdRef.current;" in change
-    timer = _between(change, "artifactSendTimeoutRef.current = setTimeout(() => {", "ws.send(")
-    assert timer.index("artifactSendTimeoutRef.current = null;") \
-        < timer.index("if (sessionId !== editedIn) artifactDirtyRef.current = false;") \
-        < timer.index("if (!sessionId || !ws) return;")
+    assert "const artifactPendingSaveRef = useRef<PendingArtifactSave | null>(null);" in src
+    work = _between(src, "const unsavedWorkNow = (): UnsavedWork => ({", "});")
+    assert "artifactUnconfirmed(artifactDirtyRef.current || artifactPendingSaveRef.current !== null," in work
+    switch = _between(src, "const handleSessionSwitch = (id: string) => {", "// 2b.")
+    assert "\n        artifactDirtyRef.current = false;\n" in switch
+    assert "artifactPendingSaveRef" not in switch and "artifactSendTimeoutRef" not in switch
+    send = _between(src, "const sendArtifactSave = () => {", "\n    };")
+    assert "const target = artifactSaveTarget(pending, currentSessionIdRef.current);" in send
+    assert send.index("artifactPendingSaveRef.current = null;") < send.index("sock.send(")
+    assert send.index("if (target.showSaving) setSubAgentState(") < send.index("sock.send(")
+    assert "sock.send(JSON.stringify({ type: 'artifact_edit', sessionId: target.sessionId," in send
+    assert src.count("type: 'artifact_edit'") == 1
+    change = _between(src, "const handleArtifactChange = (nextValue: string) => {", "\n    };")
+    assert change.index("if (artifactPendingSaveRef.current && artifactPendingSaveRef.current.chatId !== editedIn) {") \
+        < change.index("sendArtifactSave();") \
+        < change.index("artifactPendingSaveRef.current = { chatId: editedIn, file: nextFile, code: nextValue };")
+    assert "artifactSendTimeoutRef.current = setTimeout(sendArtifactSave, 500);" in change
     forget = _between(src, "const forgetSocketAnswers = () => {", "\n    };")
-    assert "its timer sends on this closed socket, which" in forget
-    shield = src[src.index("const artifactDirtyRef = useRef(false);") - 400:src.index("const artifactDirtyRef = useRef(false);")]
-    assert "Both end with\n    // the socket (forgetSocketAnswers)" in shield
+    for step in ("artifactDirtyRef.current = false;",
+                 "if (artifactSendTimeoutRef.current) clearTimeout(artifactSendTimeoutRef.current);",
+                 "artifactPendingSaveRef.current = null;"):
+        assert step in forget, step
+    shield = src[src.index("const artifactDirtyRef = useRef(false);") - 500:src.index("const artifactDirtyRef = useRef(false);")]
+    assert "It is the open\n    // chat's alone, so a chat switch ends it" in shield
 
 
 def test_the_forms_a_person_types_into_say_they_are_dialogs():
@@ -946,7 +984,7 @@ def test_the_page_checks_the_protocol_first_and_reloads_one_way():
                    "recording: mediaRecorderRef.current?.state === 'recording'",
                    "convertingDictation: dictationConvertingRef.current",
                    "awaitingTranscript: sttViewsRef.current.length",
-                   "artifactSaving: artifactUnconfirmed(artifactDirtyRef.current, artifactLastEditRef.current, Date.now())",
+                   "artifactSaving: artifactUnconfirmed(artifactDirtyRef.current || artifactPendingSaveRef.current !== null,",
                    "pendingSend: pendingSendRef.current !== null",
                    "...documentWork(typeof document === 'undefined' ? null : document)"):
         assert source in work, source

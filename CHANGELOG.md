@@ -174,6 +174,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   its whole web search (up to a minute): the step it started with was dropped as too soon
   after the previous section's last update. Every change of a section's step now shows as
   soon as it happens.
+- An artifact edit made just before switching to another chat is now saved in the chat it was
+  made in. Before, it could overwrite the artifact of the chat switched to, and that chat's
+  updates were held back in its editor for a moment.
 - An automation whose model is not set up (an API provider that could not be set up, for
   example without a key, or a local model on an installation without local models) is now
   reported as failed, with a note that points to Settings > AI & Model. Before, it ended as

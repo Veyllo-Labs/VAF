@@ -338,31 +338,36 @@ name the snapshot's digest.
     edited). Named boundary: a voice call is not ended when the socket dies (`VoiceCallLayer`
     has no end of its own for that), so a call left open in an unattended tab holds the reload
     until it is hung up.
-  - **Running work** waits for at most 10 minutes in a row (`PROTOCOL_RELOAD_CEILING_MS`),
-    then the page reloads anyway: a reply still streaming or awaited in any chat, a workflow
-    running in any chat, a running sub-agent, an artifact edit the server has not confirmed
-    (it counts for 30 seconds after the edit, `ARTIFACT_CONFIRM_WINDOW_MS`, also when no echo
-    comes), a first message waiting for its chat, a dictation between its recording and its
-    send (the WAV conversion and the file read, on every path including the fallback), a
-    dictation waiting for its text (`stt_result`). These are flags the page keeps for work under
-    way, most of them ended by an event from the server, and a restart, the moment a protocol
-    changes, can take that event with it. The 10 minutes count from the first ask of each socket that finds such work and
-    start again whenever an ask finds none.
+  - **Running work** waits for at most 10 minutes in a row (`PROTOCOL_RELOAD_CEILING_MS`), then
+    the page reloads anyway: a reply still streaming or awaited in any chat, a workflow running
+    in any chat, a running sub-agent, an artifact edit the server has not confirmed, its save
+    still in the 500 ms debounce included (it counts for 30 seconds after the edit,
+    `ARTIFACT_CONFIRM_WINDOW_MS`, also when no echo comes), a first message waiting for its
+    chat, a dictation between its recording and its send (the WAV conversion and the file read,
+    on every path including the fallback), a dictation waiting for its text (`stt_result`).
+    These are flags the page keeps for work under way, most of them ended by an event from the
+    server, and a restart, the moment a protocol changes, can take that event with it. The 10
+    minutes count from the first ask of each socket that finds such work and start again
+    whenever an ask finds none.
 
   The per-chat reply flags and the unconfirmed artifact edit belong to their socket: a closed
-  socket drops them (a chat opened later asks the server whether it runs; an edit still in its
-  500 ms debounce would be sent on the closed socket and is lost anyway), a chat switch drops
-  the artifact edit once its debounce has fired, and a chat that left `session_list` drops its
-  flag. The unconfirmed artifact edit also keeps the server's `artifact_update` and
-  `agent_message_update` from replacing the person's newer text in the editor; that shield ends
-  with the socket too, so after a reconnect the editor shows the server's code again. Markup a
-  model wrote cannot pose as any of this: the sanitizer of model HTML in the page's own document
-  (`UNTRUSTED_FRAGMENT` in `web/lib/sanitize.ts`) removes `role`, `aria-modal`, `<dialog>` and
-  every `data-*` attribute. Typed text in a field that is neither focused nor inside a dialog,
-  and work no component reports in one of these ways, is not seen. The waiting timer ends when
-  the page reloads, when a later socket's server asks for no reload, or with the socket. A
-  reload for the same account keeps the screen and the workflow panel; only a change of account
-  hides the screen and drops the panel first, and such a reload never waits.
+  socket drops them (a chat opened later asks the server whether it runs; an artifact save still
+  in its debounce is dropped too, and the edit stays in the editor), and a chat that left
+  `session_list` drops its flag. An artifact edit has two parts. Its save belongs to the chat it
+  was made in: after a chat switch it keeps holding the reload until its debounce fires, and is
+  then sent to that chat (the server accepts it for any chat the connection owns), never to the
+  chat open by then; an edit in another chat sends it at once instead of replacing it. Its
+  shield, which keeps the server's `artifact_update` and `agent_message_update` from replacing
+  the person's newer text in the editor, belongs to the open chat alone: a chat switch ends it,
+  so the next chat's updates reach its window, and that shield ends with the socket too, so
+  after a reconnect the editor shows the server's code again. Markup a model wrote cannot pose
+  as any of this: the sanitizer of model HTML in the page's own document (`UNTRUSTED_FRAGMENT`
+  in `web/lib/sanitize.ts`) removes `role`, `aria-modal`, `<dialog>` and every `data-*`
+  attribute. Typed text in a field that is neither focused nor inside a dialog, and work no
+  component reports in one of these ways, is not seen. The waiting timer ends when the page
+  reloads, when a later socket's server asks for no reload, or with the socket. A reload for the
+  same account keeps the screen and the workflow panel; only a change of account hides the
+  screen and drops the panel first, and such a reload never waits.
 - **The gate.** Every text frame passes `read_command` before the handler's if/elif chain: a
   frame that is not JSON, nests past the parser's limit or is not a JSON object is answered
   `bad_frame`; an object whose `type` is missing, not a string or not registered is answered

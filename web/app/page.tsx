@@ -29,7 +29,7 @@ import type { SheetDraft } from '@/lib/workbookEdit';
 import { cacheChat, purgeLegacySessionCache } from '@/lib/sessionCache';
 import { artifactUnconfirmed, connectAccount, documentWork, markMissingBaselineReload, markProtocolReload, MISSING_BASELINE_RELOAD_KEY, PROTOCOL_RELOAD_KEY, PROTOCOL_RELOAD_RETRY_MS, protocolReloadHold, protocolVerdict, reloadedVersions, warnProtocolOnce, type UnsavedWork } from '@/lib/socketAccount';
 import { WS_PROTOCOL_VERSION, type WsErrorCode } from '@/lib/wsProtocol';
-import { historyMessage, entryActivity, dropUnlisted, keepCachedOrphan, ComposerDrafts, LiveHistoryHold, planReplay, closesOwnWorkflow, dictationLanding, sameView, type OpenView } from '@/components/chat/liveView';
+import { historyMessage, entryActivity, dropUnlisted, artifactSaveTarget, keepCachedOrphan, ComposerDrafts, LiveHistoryHold, planReplay, closesOwnWorkflow, dictationLanding, sameView, type OpenView, type PendingArtifactSave } from '@/components/chat/liveView';
 import { anchoredScrollTop, anchorKey, pickAnchor, resolveAnchor, type ChatAnchor, type ChatAnchorRow } from '@/components/chat/chatAnchor';
 import SettingsModal, { type SettingsModalProps } from '@/components/SettingsModal';
 import { AgentAvatar, SPECIALIST_SKIN, SUBAGENT_ACCENT, type AvatarMode, type SubAgentKind } from '@/components/AgentAvatar';
@@ -4492,9 +4492,11 @@ function VAFDashboardContent() {
         recording: mediaRecorderRef.current?.state === 'recording',
         convertingDictation: dictationConvertingRef.current,
         awaitingTranscript: sttViewsRef.current.length,
-        // Set by an artifact edit, cleared by the `artifact_update` that confirms it, by a chat
-        // switch or a closed socket; an echo that never comes counts for a bounded time.
-        artifactSaving: artifactUnconfirmed(artifactDirtyRef.current, artifactLastEditRef.current, Date.now()),
+        // An artifact edit whose save is still in its debounce, in whichever chat it was made
+        // (it is sent there), or sent and not yet confirmed by its echo in the open chat; for a
+        // bounded time after the edit, so an echo that never comes cannot hold the reload.
+        artifactSaving: artifactUnconfirmed(artifactDirtyRef.current || artifactPendingSaveRef.current !== null,
+            artifactLastEditRef.current, Date.now()),
         pendingSend: pendingSendRef.current !== null,
         // Open dialogs, the focused field, inline edits marked `data-unsaved`.
         ...documentWork(typeof document === 'undefined' ? null : document),
@@ -5051,10 +5053,13 @@ function VAFDashboardContent() {
         // the server would otherwise count as running forever, and hold a protocol reload. A
         // chat opened later asks the server (history_update), which knows whether it runs.
         sessionLoadingStates.current = {};
-        // An artifact edit is confirmed by its echo on this socket or never, and one still in
-        // its debounce cannot be sent any more: its timer sends on this closed socket, which
-        // drops the frame. So its hold and its shield of the editor end here as well.
+        // An artifact edit is confirmed by its echo on this socket or never, so its shield of
+        // the editor ends here. A save still in its debounce is dropped: it was meant for this
+        // socket, and the edit stays in the editor; its hold of a reload ends with it.
         artifactDirtyRef.current = false;
+        if (artifactSendTimeoutRef.current) clearTimeout(artifactSendTimeoutRef.current);
+        artifactSendTimeoutRef.current = null;
+        artifactPendingSaveRef.current = null;
     };
 
     const scrollRef = useRef<HTMLDivElement>(null);
@@ -5160,13 +5165,16 @@ function VAFDashboardContent() {
         return picked && { ...picked, key: anchorKey(shown, picked.idx) ?? undefined };
     }, []);
 
-    // An artifact edit not confirmed by its echo yet. Two jobs: it holds a protocol reload (for
-    // ARTIFACT_CONFIRM_WINDOW_MS at most), and it shields the editor from the server's
-    // artifact_update and agent_message_update while the person's text is newer. Both end with
-    // the socket (forgetSocketAnswers): after a reconnect the server's code is shown again.
+    // An artifact edit in the OPEN chat not confirmed by its echo yet: it shields the editor
+    // from the server's artifact_update and agent_message_update while the person's text is
+    // newer, and holds a protocol reload (ARTIFACT_CONFIRM_WINDOW_MS at most). It is the open
+    // chat's alone, so a chat switch ends it, and it ends with the socket (forgetSocketAnswers):
+    // after a reconnect the server's code is shown again.
     const artifactDirtyRef = useRef(false);
     const artifactLastEditRef = useRef(0);
-    // The edit's debounce, null once it fired or was replaced by a newer edit's.
+    // The edit's save waiting for its debounce, with the chat it was made in: it holds a
+    // protocol reload until it is sent (to that chat, also after a switch) or dropped.
+    const artifactPendingSaveRef = useRef<PendingArtifactSave | null>(null);
     const artifactSendTimeoutRef = useRef<NodeJS.Timeout | null>(null);
     const subAgentStepsRef = useRef<Array<{ id: string; status: string; title?: string; description?: string }>>([]);
     const lastSubAgentStatusRef = useRef<string>('');
@@ -5564,9 +5572,10 @@ function VAFDashboardContent() {
         // back (closed - reopening is the live feed's or the user's call) or idle.
         // Leaving only isOpen:false here is how session A's "running" coder kept
         // the stop button and the delegate avatar alive in session B.
-        // The leaving chat's artifact edit goes once its debounce has fired: the echo is that
-        // chat's. One still in its debounce holds until its timer fires (handleArtifactChange).
-        if (artifactSendTimeoutRef.current === null) artifactDirtyRef.current = false;
+        // The leaving chat's artifact edit no longer shields the editor: its echo is that
+        // chat's, and this chat's updates must reach its window. Its save, if still in the
+        // debounce, keeps holding a reload and goes to that chat (handleArtifactChange).
+        artifactDirtyRef.current = false;
         subAgentUserClosedRef.current = false;  // Reset for new session
         handOpenedKindRef.current = null;   // the hand-opened window belongs to the previous chat
         clearBrowserStartWait();            // so does its pending browser start, dropped below
@@ -9786,11 +9795,32 @@ function VAFDashboardContent() {
     const showIdleState = isConnected && isLocalProvider && modelLoaded === false;
     const connectionLabel = isConnected ? (showIdleState ? tStatus('idle') : tStatus('connected')) : tStatus('disconnected');
 
+    // Send the pending artifact save now, to the chat its edit was made in (artifactSaveTarget),
+    // and end its debounce. Without an open socket it is dropped; the edit stays in the editor.
+    const sendArtifactSave = () => {
+        if (artifactSendTimeoutRef.current) clearTimeout(artifactSendTimeoutRef.current);
+        artifactSendTimeoutRef.current = null;
+        const pending = artifactPendingSaveRef.current;
+        artifactPendingSaveRef.current = null;
+        const target = artifactSaveTarget(pending, currentSessionIdRef.current);
+        const sock = wsSocketRef.current;
+        if (!pending || !target || !sock || sock.readyState !== WebSocket.OPEN) return;
+        if (target.showSaving) setSubAgentState(prev => ({ ...prev, artifactStatus: 'Saving' }));
+        sock.send(JSON.stringify({ type: 'artifact_edit', sessionId: target.sessionId,
+            file: pending.file, code: pending.code, source: 'web' }));
+    };
+
     const handleArtifactChange = (nextValue: string) => {
         const nextFile = subAgentState.artifactFile || subAgentState.currentFile;
         const editedIn = currentSessionIdRef.current;
+        // A save of another chat still in its debounce goes now, to that chat: replacing it
+        // would lose that edit.
+        if (artifactPendingSaveRef.current && artifactPendingSaveRef.current.chatId !== editedIn) {
+            sendArtifactSave();
+        }
         artifactDirtyRef.current = true;
         artifactLastEditRef.current = Date.now();
+        artifactPendingSaveRef.current = { chatId: editedIn, file: nextFile, code: nextValue };
         setSubAgentState(prev => ({
             ...prev,
             artifactCode: nextValue,
@@ -9801,23 +9831,7 @@ function VAFDashboardContent() {
         if (artifactSendTimeoutRef.current) {
             clearTimeout(artifactSendTimeoutRef.current);
         }
-
-        artifactSendTimeoutRef.current = setTimeout(() => {
-            artifactSendTimeoutRef.current = null;
-            const sessionId = currentSessionIdRef.current;
-            // The chat it was made in was left while it waited: its echo will not be shown here,
-            // so the edit stops holding a reload and shielding this chat's editor.
-            if (sessionId !== editedIn) artifactDirtyRef.current = false;
-            if (!sessionId || !ws) return;
-            setSubAgentState(prev => ({ ...prev, artifactStatus: 'Saving' }));
-            ws.send(JSON.stringify({
-                type: 'artifact_edit',
-                sessionId,
-                file: nextFile,
-                code: nextValue,
-                source: 'web'
-            }));
-        }, 500);
+        artifactSendTimeoutRef.current = setTimeout(sendArtifactSave, 500);
     };
 
     // A window whose interactive browser is live belongs to the person, not to the

@@ -405,10 +405,11 @@ _MARKERS = ("tool_calls", "finish_reason", "tool_use", "_anthropic_blocks")
 
 
 def _draw(rng: random.Random) -> str:
-    parts = []
-    while len("".join(parts)) < rng.randint(0, 200):
-        parts.append(rng.choice(_FRAMES) if rng.random() < 0.08 else rng.choice(_POOL))
-    return "".join(parts)[:200]
+    target = rng.randint(0, 200)
+    text = ""
+    while len(text) < target:
+        text += rng.choice(_FRAMES) if rng.random() < 0.08 else rng.choice(_POOL)
+    return text[:target]
 
 
 def _violations(text: str) -> list:

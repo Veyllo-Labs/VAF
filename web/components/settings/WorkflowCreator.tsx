@@ -267,7 +267,7 @@ export default function WorkflowCreator({
 
   // ─── render ─────────────────────────────────────────────────────────────────
   return (
-    <div role="dialog" aria-modal="true" className="fixed inset-0 z-[80] flex items-center justify-center p-4 max-md:p-0">
+    <div role="dialog" aria-labelledby="workflow-creator-title" className="fixed inset-0 z-[80] flex items-center justify-center p-4 max-md:p-0">
       <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
 
       <div
@@ -280,7 +280,7 @@ export default function WorkflowCreator({
             <div className="w-8 h-8 rounded-lg bg-purple-100 text-purple-600 flex items-center justify-center">
               <GitBranch size={16} />
             </div>
-            <h2 className="text-lg font-semibold text-gray-800">
+            <h2 id="workflow-creator-title" className="text-lg font-semibold text-gray-800">
               {isEdit ? `Edit "${initialData?.name || workflowId}"` : 'Create Workflow'}
             </h2>
           </div>

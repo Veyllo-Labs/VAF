@@ -167,7 +167,7 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
     if (!isOpen) return null;
 
     return (
-        <div role="dialog" aria-modal="true" className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 backdrop-blur-sm max-md:p-0">
+        <div role="dialog" aria-labelledby="discord-setup-title" className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 backdrop-blur-sm max-md:p-0">
             <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl mx-4 overflow-hidden border border-gray-200 max-md:max-w-none max-md:mx-0 max-md:h-[100dvh] max-md:rounded-none max-md:border-0 max-md:flex max-md:flex-col">
                 {/* Header */}
                 <div className="flex items-center justify-between p-6 border-b border-gray-200 bg-gray-50 max-md:p-4 max-md:shrink-0">
@@ -176,7 +176,7 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
                             <MessageCircle className="w-5 h-5 text-white" />
                         </div>
                         <div>
-                            <h2 className="text-xl font-bold text-gray-900">{STEPS[currentStep].title}</h2>
+                            <h2 id="discord-setup-title" className="text-xl font-bold text-gray-900">{STEPS[currentStep].title}</h2>
                             <p className="text-sm text-gray-500">{STEPS[currentStep].subtitle}</p>
                         </div>
                     </div>

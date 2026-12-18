@@ -8,15 +8,20 @@ import { ownImageSrc } from '@/lib/markdownImages';
  * What survives of untrusted markup placed into the app's OWN document. Structure and text
  * only: no script, frames, forms or embedded media, and no style, class or id - in the app's
  * document those would let the markup draw its own interface over the real one (a Tailwind
- * class is enough for a full-screen overlay) or shadow the app's globals by id.
+ * class is enough for a full-screen overlay) or shadow the app's globals by id. Nor may it
+ * speak for the app: a dialog (`role`, `aria-modal`, `<dialog>`) or a `data-*` marker is read
+ * by the page as its own state (an open dialog or `data-unsaved` holds a protocol reload,
+ * web/lib/socketAccount.ts) and by a screen reader as the app's own interface.
  */
 const UNTRUSTED_FRAGMENT: Config = {
     USE_PROFILES: { html: true },
     FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select', 'option', 'img',
-        'svg', 'math', 'iframe', 'object', 'embed', 'link', 'meta', 'base', 'video', 'audio'],
+        'svg', 'math', 'iframe', 'object', 'embed', 'link', 'meta', 'base', 'video', 'audio',
+        'dialog'],
     // `background` on a table, row or cell is a picture the browser fetches (measured in
     // Chromium); DOMPurify allows the attribute by default.
-    FORBID_ATTR: ['style', 'class', 'id', 'srcset', 'background'],
+    FORBID_ATTR: ['style', 'class', 'id', 'srcset', 'background', 'role', 'aria-modal'],
+    ALLOW_DATA_ATTR: false,
 };
 
 /**

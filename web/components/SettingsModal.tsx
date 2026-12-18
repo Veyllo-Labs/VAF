@@ -3552,7 +3552,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
     };
 
     return (
-        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center p-4 max-md:p-0">
+        <div role="dialog" aria-labelledby="settings-dialog-title" className="fixed inset-0 z-50 flex items-center justify-center p-4 max-md:p-0">
             {/* Backdrop */}
             <div
                 className="absolute inset-0 bg-black/20 backdrop-blur-sm transition-opacity"
@@ -3567,7 +3567,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                 {/* Sidebar */}
                 <div className="w-64 bg-gray-50/50 border-r border-gray-200 flex flex-col pt-6 pb-4 px-3 gap-1 max-md:w-full max-md:flex-row max-md:items-center max-md:overflow-x-auto max-md:border-r-0 max-md:border-b max-md:pt-2 max-md:pb-2 max-md:shrink-0">
                     <div className="px-3 mb-3 max-md:hidden">
-                        <h2 className="text-sm font-bold text-gray-400 uppercase tracking-wider">{t('settings.title')}</h2>
+                        <h2 id="settings-dialog-title" className="text-sm font-bold text-gray-400 uppercase tracking-wider">{t('settings.title')}</h2>
                     </div>
 
                     {/* Settings search — filter to matching sections/categories and jump to them */}

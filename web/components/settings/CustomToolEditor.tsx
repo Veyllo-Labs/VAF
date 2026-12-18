@@ -206,7 +206,7 @@ export default function CustomToolEditor({
   return (
     <div
       role="dialog"
-      aria-modal="true"
+      aria-labelledby="custom-tool-editor-title"
       className="fixed inset-0 z-[80] flex items-center justify-center p-4 max-md:p-0"
       onClick={onClose}
     >
@@ -220,7 +220,7 @@ export default function CustomToolEditor({
       >
         {/* ── Header ─────────────────────────────────────────────────────── */}
         <div className="h-16 border-b border-white/10 flex items-center justify-between px-6 shrink-0">
-          <h2 className="text-lg font-bold text-white">
+          <h2 id="custom-tool-editor-title" className="text-lg font-bold text-white">
             {isEditMode ? `Edit Tool: ${toolName}` : 'Create Custom Tool'}
           </h2>
           <button

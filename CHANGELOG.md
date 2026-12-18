@@ -94,6 +94,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Changed
 
+- Screen readers now announce Settings, the setup wizards, the skill, tool, MCP server and
+  workflow editors and the automation form as a dialog named by its title.
 - The classic terminal (`vaf run --classic`, and a one-shot `vaf prompt` or `vaf run prompt`
   in a terminal) shows what VAF is doing as status lines only: the animated busy lines during
   tool routing, the intent check, the workflow match and a tool call are gone, and each step

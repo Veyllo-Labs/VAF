@@ -34,8 +34,10 @@
  * there is no reload without the mark. Every other difference (an older server, a server that
  * names no version, or a reload for that version already done) is reported in the console and
  * the page goes on: a reload cannot help there, and a loop would be worse than a stale tab.
- * That reload waits while the page holds work a reload would destroy (`holdsUnsavedWork`, the
- * list is `UnsavedWork`) and is asked again every `PROTOCOL_RELOAD_RETRY_MS`.
+ * That reload waits while the page holds work a reload would destroy (`protocolReloadHold`, the
+ * list is `UnsavedWork`) and is asked again every `PROTOCOL_RELOAD_RETRY_MS`. What the person
+ * holds (`holdsPersonWork`) keeps it waiting; what the page only tracks for the server's work
+ * (`holdsRunningWork`) keeps it waiting for at most `PROTOCOL_RELOAD_CEILING_MS` in a row.
  */
 
 export type ConnectVerdict = 'adopt' | 'same' | 'reload';
@@ -56,6 +58,25 @@ export const PROTOCOL_RELOAD_KEY = 'vaf_ws_protocol_reload';
 
 /** How often a protocol reload that waits for unsaved work asks again. */
 export const PROTOCOL_RELOAD_RETRY_MS = 5000;
+
+/** How long running work (`holdsRunningWork`) may hold a protocol reload without a pause; past
+ *  it the page reloads anyway. Those sources are flags the page keeps for work the SERVER does,
+ *  each ended by an event from the server. A server restart, which is exactly when the protocol
+ *  changes, can take that event with it, and the flag would then hold the reload forever. */
+export const PROTOCOL_RELOAD_CEILING_MS = 10 * 60 * 1000;
+
+/** How long an artifact edit counts as unsaved without its echo: the edit is sent 500 ms after
+ *  the last keystroke and the server answers with `artifact_update` within a round trip. An
+ *  echo that never comes (a failed save is only logged, the chat was switched, the server
+ *  normalised the code) must not hold a reload for longer. */
+export const ARTIFACT_CONFIRM_WINDOW_MS = 30_000;
+
+/** An artifact edit made at `lastEdit` and not confirmed yet still counts at `now`. A clock that
+ *  went back counts it as old. */
+export function artifactUnconfirmed(dirty: boolean, lastEdit: number, now: number): boolean {
+    const age = now - lastEdit;
+    return dirty && age >= 0 && age < ARTIFACT_CONFIRM_WINDOW_MS;
+}
 
 type MarkStorage = { setItem: (k: string, v: string) => void } | null | undefined;
 
@@ -105,7 +126,12 @@ export type UnsavedWork = {
     runningWork: number;
     /** A live voice call. */
     voiceCall: boolean;
-    /** An artifact edit not yet confirmed by the server (its debounce, or its save). */
+    /** A dictation being recorded: its audio exists only in the page until it is sent. */
+    recording: boolean;
+    /** Dictations sent and waiting for their text (`stt_result`). */
+    awaitingTranscript: number;
+    /** An artifact edit not yet confirmed by the server (its debounce, or its save), within
+     *  `ARTIFACT_CONFIRM_WINDOW_MS` of the edit. */
     artifactSaving: boolean;
     /** A first message waiting for its chat before it is sent. */
     pendingSend: boolean;
@@ -159,11 +185,44 @@ export function documentWork(doc: DocumentLike | null | undefined): DocumentWork
     return { openDialog, focusedFieldText, markedUnsaved };
 }
 
-export function holdsUnsavedWork(work: UnsavedWork): boolean {
+/** Work the person holds and would see lost: typed text, attached images, kept drafts, unsaved
+ *  editors, an open dialog, a focused field with text, a marked inline edit, a recording, a call.
+ *  It ends only by the person's own action, so it holds a reload without a bound. */
+export function holdsPersonWork(work: UnsavedWork): boolean {
     return work.composerText.trim() !== '' || work.composerImages > 0
         || work.composerSelections > 0 || work.keptDrafts > 0 || work.dirtyEditors > 0
-        || work.runningWork > 0 || work.voiceCall || work.artifactSaving || work.pendingSend
+        || work.voiceCall || work.recording
         || work.openDialog || work.focusedFieldText.trim() !== '' || work.markedUnsaved;
+}
+
+/** Work under way that the page tracks for the server: a reply, a workflow, a sub-agent, an
+ *  unconfirmed artifact edit, a queued first message, a dictation waiting for its text. Each
+ *  ends with an event from the server, so it holds a reload for at most
+ *  `PROTOCOL_RELOAD_CEILING_MS` in a row (`protocolReloadHold`). */
+export function holdsRunningWork(work: UnsavedWork): boolean {
+    return work.runningWork > 0 || work.artifactSaving || work.pendingSend
+        || work.awaitingTranscript > 0;
+}
+
+export function holdsUnsavedWork(work: UnsavedWork): boolean {
+    return holdsPersonWork(work) || holdsRunningWork(work);
+}
+
+/** A protocol reload's wait, asked again: `runningSince` is when running work began to hold it
+ *  without a pause (null while none holds), carried from one ask to the next. */
+export type ReloadHold = { waits: boolean; runningSince: number | null };
+
+/**
+ * Does a protocol reload still wait at `now`? Person work always holds it. Running work holds
+ * it until it has held for `PROTOCOL_RELOAD_CEILING_MS` without a pause, counted from
+ * `runningSince` (the previous ask's answer); an ask that finds none resets the count. A clock
+ * that went back starts the count again rather than holding longer.
+ */
+export function protocolReloadHold(work: UnsavedWork, runningSince: number | null, now: number): ReloadHold {
+    const running = holdsRunningWork(work);
+    const since = running ? (runningSince === null || runningSince > now ? now : runningSince) : null;
+    if (holdsPersonWork(work)) return { waits: true, runningSince: since };
+    return { waits: since !== null && now - since < PROTOCOL_RELOAD_CEILING_MS, runningSince: since };
 }
 
 export type ProtocolVerdict = 'same' | 'reload' | 'differs';

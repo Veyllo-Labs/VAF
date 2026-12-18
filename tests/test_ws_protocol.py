@@ -530,17 +530,27 @@ def test_flow_doc_states_version_and_codes():
 
 def test_flow_doc_says_what_holds_a_reload_and_who_deletes_a_room():
     """The doc names every kind of work that holds a protocol reload (the fields of
-    `UnsavedWork` in web/lib/socketAccount.ts), promises nothing beyond them, and says that only
-    a room's host deletes it (`Room.delete`). MUTATION: drop "a live voice call" from the doc -
-    red; write "its host or a leader" back - red."""
+    `UnsavedWork` in web/lib/socketAccount.ts), which of them wait without a limit and which for
+    at most the named ceiling, how long an unconfirmed artifact edit counts, that markup a model
+    wrote cannot pose as any of it, and says that only a room's host deletes it (`Room.delete`).
+    MUTATION: drop "a live voice call" from the doc - red; drop the dictation - red; drop the
+    ceiling - red; write "its host or a leader" back - red."""
     flat = " ".join(_flow_section("### Version, registry and errors").split())
     for kind in ("text, an attached image or a marked range in the composer",
                  "a draft kept for another chat", "Document Editor or Code Viewer with unsaved changes",
-                 "a reply still streaming or awaited in any chat, a running workflow or sub-agent",
-                 "a live voice call", "an artifact edit the server has not confirmed",
+                 "a reply still streaming or awaited in any chat, a workflow running in any chat, "
+                 "a running sub-agent",
+                 "a live voice call", "a dictation being recorded",
+                 "a dictation waiting for its text (`stt_result`)",
+                 "an artifact edit the server has not confirmed",
                  "a first message waiting for its chat", "any open dialog",
                  "a focused text field that is not empty", '`data-unsaved="true"`', "is not seen"):
         assert kind in flat, kind
+    assert "**What the person holds** waits with no time limit" in flat
+    assert "**Running work** waits for at most 10 minutes in a row (`PROTOCOL_RELOAD_CEILING_MS`)" in flat
+    assert "it counts for 30 seconds after the edit, `ARTIFACT_CONFIRM_WINDOW_MS`" in flat
+    assert "a closed socket drops them" in flat
+    assert "removes `role`, `aria-modal`, `<dialog>` and every `data-*` attribute" in flat
     assert "so nothing typed is lost" not in flat
     client = " ".join(_flow_section("### Client → Server").split())
     assert "(its host only; anyone else is refused with `room_refused`)" in client

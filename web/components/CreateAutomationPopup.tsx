@@ -172,7 +172,7 @@ export default function CreateAutomationPopup({
     if (!isOpen) return null;
 
     return (
-        <div role="dialog" aria-modal="true" className="fixed inset-0 z-[70] flex items-center justify-center p-4 max-md:p-0" onClick={onClose}>
+        <div role="dialog" aria-labelledby="create-automation-title" className="fixed inset-0 z-[70] flex items-center justify-center p-4 max-md:p-0" onClick={onClose}>
             <div className="absolute inset-0 bg-black/50" />
             <div
                 className="relative bg-white rounded-2xl shadow-2xl w-full max-w-2xl mx-4 overflow-hidden border border-gray-200 animate-in fade-in zoom-in-95 duration-200 max-md:max-w-none max-md:mx-0 max-md:h-[100dvh] max-md:rounded-none max-md:border-0 max-md:flex max-md:flex-col"
@@ -184,7 +184,7 @@ export default function CreateAutomationPopup({
                             <Zap className="w-5 h-5 text-white" />
                         </div>
                         <div>
-                            <h2 className="text-xl font-bold text-gray-900">{t('title')}</h2>
+                            <h2 id="create-automation-title" className="text-xl font-bold text-gray-900">{t('title')}</h2>
                             <p className="text-sm text-gray-500">{t('subtitle')}</p>
                         </div>
                     </div>

@@ -27,9 +27,9 @@ import { type NativeDocxDocument, flattenNativeDocxText, replaceTextInNativeDocx
 import { EMPTY_FILE_INFO, type EditorFileInfo } from '@/lib/editorFile';
 import type { SheetDraft } from '@/lib/workbookEdit';
 import { cacheChat, purgeLegacySessionCache } from '@/lib/sessionCache';
-import { connectAccount, documentWork, holdsUnsavedWork, markMissingBaselineReload, markProtocolReload, MISSING_BASELINE_RELOAD_KEY, PROTOCOL_RELOAD_KEY, PROTOCOL_RELOAD_RETRY_MS, protocolVerdict, reloadedVersions, warnProtocolOnce, type UnsavedWork } from '@/lib/socketAccount';
+import { artifactUnconfirmed, connectAccount, documentWork, markMissingBaselineReload, markProtocolReload, MISSING_BASELINE_RELOAD_KEY, PROTOCOL_RELOAD_KEY, PROTOCOL_RELOAD_RETRY_MS, protocolReloadHold, protocolVerdict, reloadedVersions, warnProtocolOnce, type UnsavedWork } from '@/lib/socketAccount';
 import { WS_PROTOCOL_VERSION, type WsErrorCode } from '@/lib/wsProtocol';
-import { historyMessage, entryActivity, keepCachedOrphan, ComposerDrafts, LiveHistoryHold, planReplay, closesOwnWorkflow, dictationLanding, sameView, type OpenView } from '@/components/chat/liveView';
+import { historyMessage, entryActivity, dropUnlisted, keepCachedOrphan, ComposerDrafts, LiveHistoryHold, planReplay, closesOwnWorkflow, dictationLanding, sameView, type OpenView } from '@/components/chat/liveView';
 import { anchoredScrollTop, anchorKey, pickAnchor, resolveAnchor, type ChatAnchor, type ChatAnchorRow } from '@/components/chat/chatAnchor';
 import SettingsModal, { type SettingsModalProps } from '@/components/SettingsModal';
 import { AgentAvatar, SPECIALIST_SKIN, SUBAGENT_ACCENT, type AvatarMode, type SubAgentKind } from '@/components/AgentAvatar';
@@ -4480,19 +4480,28 @@ function VAFDashboardContent() {
         dirtyEditors: Object.values(sessionEditorStateRef.current).filter(state => state?.dirty).length
             + (codeViewerStateRef.current.isOpen && codeViewerStateRef.current.dirty ? 1 : 0),
         // A reply still streaming or awaited in any chat, a workflow run, a sub-agent: a reload
-        // would erase what is being shown.
+        // would erase what is being shown. The workflow is the page's stored run, in whichever
+        // chat it runs (`isWorkflowRunningRef` is the open chat's alone, for its panel and
+        // stop button). The per-chat flags live only as long as their socket (forgetSocketAnswers).
         runningWork: (isGeneratingRef.current ? 1 : 0)
             + Object.values(sessionLoadingStates.current).filter(state => state?.isGenerating || state?.loading).length
-            + (isWorkflowRunningRef.current ? 1 : 0) + (isSubAgentRunningRef.current ? 1 : 0),
+            + (useWorkflowStore.getState().workflow?.status === 'running' ? 1 : 0)
+            + (isSubAgentRunningRef.current ? 1 : 0),
         voiceCall: useVoiceCallStore.getState().active,
-        // Set by an artifact edit, cleared by the `artifact_update` that confirms it.
-        artifactSaving: artifactDirtyRef.current,
+        // A dictation's audio is in the page until it is sent, then its text is awaited.
+        recording: mediaRecorderRef.current?.state === 'recording',
+        awaitingTranscript: sttViewsRef.current.length,
+        // Set by an artifact edit, cleared by the `artifact_update` that confirms it, by a chat
+        // switch or a closed socket; an echo that never comes counts for a bounded time.
+        artifactSaving: artifactUnconfirmed(artifactDirtyRef.current, artifactLastEditRef.current, Date.now()),
         pendingSend: pendingSendRef.current !== null,
         // Open dialogs, the focused field, inline edits marked `data-unsaved`.
         ...documentWork(typeof document === 'undefined' ? null : document),
     });
-    // A protocol reload waiting for that work to go (the retry timer), at most one per page.
+    // A protocol reload waiting for that work to go (the retry timer), at most one per page,
+    // and since when running work has held it without a pause (protocolReloadHold).
     const protocolReloadWaitRef = useRef<ReturnType<typeof setInterval> | null>(null);
+    const protocolHoldSinceRef = useRef<number | null>(null);
 
     // HTML Viewer state (native iframe preview for .html/.htm files)
     const [htmlViewerState, setHtmlViewerState] = useState<{ isOpen: boolean; filePath: string; title?: string; initialContent?: string }>({
@@ -5033,6 +5042,13 @@ function VAFDashboardContent() {
         sttViewsRef.current = [];
         setIsProcessingAudio(false);
         setSttWait(null);
+        // A reply's end in each chat (message_complete, generation_stopped) comes on this
+        // socket or never, so the kept per-chat flags go with it: a chat whose reply died with
+        // the server would otherwise count as running forever, and hold a protocol reload. A
+        // chat opened later asks the server (history_update), which knows whether it runs.
+        sessionLoadingStates.current = {};
+        // An artifact edit is confirmed by its echo on this socket or never.
+        artifactDirtyRef.current = false;
     };
 
     const scrollRef = useRef<HTMLDivElement>(null);
@@ -5540,6 +5556,7 @@ function VAFDashboardContent() {
         subAgentUserClosedRef.current = false;  // Reset for new session
         handOpenedKindRef.current = null;   // the hand-opened window belongs to the previous chat
         clearBrowserStartWait();            // so does its pending browser start, dropped below
+        artifactDirtyRef.current = false;   // and its artifact edit: the echo is that chat's, never shown here
         const restoredSubAgent = sessionSubAgentStates.current[id] ?? IDLE_SUB_AGENT_STATE;
         // Restored with presence DEMOTED: while this chat was closed, its worker's
         // terminal event went to nobody, so the snapshot may claim "running" about
@@ -6675,6 +6692,9 @@ function VAFDashboardContent() {
                     // the first auto-load would hand a room id to load_session, which
                     // the backend refuses - a user in a room would open to an error.
                     const chats: Session[] = conversationsOnly(data.sessions);
+                    // A chat that left the list (deleted) keeps no "generating" flag: nothing
+                    // would ever end it, and it would hold a protocol reload.
+                    dropUnlisted(sessionLoadingStates.current, data.sessions as Session[], activeSessionId);
 
                     // A room that has left the list is a room nobody can still take
                     // part in - closed, or left. Keeping its view open would leave the
@@ -8345,10 +8365,13 @@ function VAFDashboardContent() {
                 if (protocol === 'reload') {
                     const serverVersion = data.protocolVersion as number;
                     const accountId = data.accountId;
-                    // 'waits' while the page holds work only in memory (typed text, a kept
-                    // draft, an unsaved editor): a reload would drop it.
+                    // 'waits' while the page holds work a reload would drop (typed text, a kept
+                    // draft, an unsaved editor, a running reply): running work only up to its
+                    // ceiling, so a flag whose end died with the old server cannot hold it forever.
                     const reloadForServer = (): 'reloaded' | 'waits' | 'refused' => {
-                        if (holdsUnsavedWork(unsavedWorkNow())) return 'waits';
+                        const hold = protocolReloadHold(unsavedWorkNow(), protocolHoldSinceRef.current, Date.now());
+                        protocolHoldSinceRef.current = hold.runningSince;
+                        if (hold.waits) return 'waits';
                         let storage: Storage | null = null;
                         try { storage = sessionStorage; } catch { /* blocked */ }
                         // No mark, no reload: without it the reload could repeat forever.
@@ -8364,6 +8387,7 @@ function VAFDashboardContent() {
                             if (reloadingRef.current || reloadForServer() !== 'waits') {
                                 if (protocolReloadWaitRef.current !== null) clearInterval(protocolReloadWaitRef.current);
                                 protocolReloadWaitRef.current = null;
+                                protocolHoldSinceRef.current = null;
                             }
                         }, PROTOCOL_RELOAD_RETRY_MS);
                     }
@@ -8461,9 +8485,12 @@ function VAFDashboardContent() {
         return () => {
             cancelled = true;
             if (reconnectTimeout) clearTimeout(reconnectTimeout);
-            // A protocol reload still waiting belongs to this socket; the next one decides anew.
+            // A protocol reload still waiting belongs to this socket; the next one decides anew,
+            // and counts its running work from its own first ask (this socket's count would
+            // let work that is new by then reload at once).
             if (protocolReloadWaitRef.current !== null) clearInterval(protocolReloadWaitRef.current);
             protocolReloadWaitRef.current = null;
+            protocolHoldSinceRef.current = null;
             if (memoryLearningTimeoutRef.current) clearTimeout(memoryLearningTimeoutRef.current);
             memoryLearningTimeoutRef.current = null;
             wsSocketRef.current?.close();

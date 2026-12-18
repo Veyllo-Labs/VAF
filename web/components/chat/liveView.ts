@@ -114,6 +114,19 @@ export function entryActivity(serverActive: boolean, kept: { isGenerating?: bool
     return { active: serverActive || hadLocalGenerating, hadLocalGenerating };
 }
 
+/**
+ * Drop, in place, every kept per-chat entry whose chat is not in the server's `listed` rows,
+ * except the open chat's (`keep`). A deleted chat's flag would otherwise stay forever: no
+ * event of that chat can come to end it.
+ */
+export function dropUnlisted(kept: Record<string, unknown>, listed: ReadonlyArray<{ id: string }>,
+                             keep: string | null | undefined): void {
+    const ids = new Set(listed.map(row => row.id));
+    for (const id of Object.keys(kept)) {
+        if (id !== keep && !ids.has(id)) delete kept[id];
+    }
+}
+
 /** How close to the local send a kept prompt has to be to count as the one just sent. */
 export const LOCAL_PROMPT_SLACK_MS = 2000;
 

@@ -146,7 +146,7 @@ ${selections.continuity}`;
     if (!isOpen) return null;
 
     return (
-        <div role="dialog" aria-modal="true" className="fixed inset-0 z-[100] flex items-center justify-center p-4 max-md:p-0">
+        <div role="dialog" aria-labelledby="soul-wizard-title" className="fixed inset-0 z-[100] flex items-center justify-center p-4 max-md:p-0">
             <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose} />
             <div className="relative bg-white w-full max-w-2xl rounded-2xl shadow-2xl flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200 border border-gray-200 max-md:max-w-none max-md:h-[100dvh] max-md:rounded-none max-md:border-0">
 
@@ -157,7 +157,7 @@ ${selections.continuity}`;
                             <Wand2 size={18} />
                         </div>
                         <div>
-                            <h2 className="text-lg font-bold text-gray-900">{t('soulTitle')}</h2>
+                            <h2 id="soul-wizard-title" className="text-lg font-bold text-gray-900">{t('soulTitle')}</h2>
                             <p className="text-xs text-gray-500 font-medium">{t('soulStepOf', { n: step, name: soulNames[step - 1] })}</p>
                         </div>
                     </div>

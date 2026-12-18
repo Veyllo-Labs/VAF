@@ -327,19 +327,35 @@ name the snapshot's digest.
   bundle; any other difference (an older server, a server that names no version, a version
   already reloaded for) is reported once in the browser console and the page goes on. At
   version 1 nothing of this is visible. At a later bump, a tab with older code reloads once.
-  The reload waits, and asks again every five seconds, while any of these holds
-  (`holdsUnsavedWork` in `web/lib/socketAccount.ts`): text, an attached image or a marked range
-  in the composer; a draft kept for another chat; a Document Editor or Code Viewer with unsaved
-  changes; a reply still streaming or awaited in any chat, a running workflow or sub-agent; a
-  live voice call; an artifact edit the server has not confirmed; a first message waiting for
-  its chat; any open dialog (`role="dialog"`, `role="alertdialog"`, `aria-modal="true"` or an
-  open `<dialog>`: Settings, the setup wizards, the editors, the automation form); a focused
-  text field that is not empty; an element marked `data-unsaved="true"` (a held draft being
-  edited). Typed text in a field that is neither focused nor inside a dialog, and work no
-  component reports in one of these ways, is not seen. The waiting timer ends when the page
-  reloads, when a later socket's server asks for no reload, or with the socket. A reload for
-  the same account keeps the screen and the workflow panel; only a change of account hides
-  the screen and drops the panel first, and such a reload never waits.
+  The reload waits, and asks again every five seconds, while the page holds work it would
+  destroy (`protocolReloadHold` in `web/lib/socketAccount.ts`). Two kinds hold it:
+  - **What the person holds** waits with no time limit, because only the person ends it: text,
+    an attached image or a marked range in the composer; a draft kept for another chat; a
+    Document Editor or Code Viewer with unsaved changes; a live voice call; a dictation being
+    recorded; any open dialog (`role="dialog"`, `role="alertdialog"`, `aria-modal="true"` or an
+    open `<dialog>`: Settings, the setup wizards, the editors, the automation form); a focused
+    text field that is not empty; an element marked `data-unsaved="true"` (a held draft being
+    edited).
+  - **Running work** waits for at most 10 minutes in a row (`PROTOCOL_RELOAD_CEILING_MS`),
+    then the page reloads anyway: a reply still streaming or awaited in any chat, a workflow
+    running in any chat, a running sub-agent, an artifact edit the server has not confirmed
+    (it counts for 30 seconds after the edit, `ARTIFACT_CONFIRM_WINDOW_MS`, also when no echo
+    comes), a first message waiting for its chat, a dictation waiting for its text
+    (`stt_result`). These are flags the page keeps for work the server does, each ended by an
+    event from the server, and a restart, the moment a protocol changes, can take that event
+    with it. The 10 minutes count from the first ask of each socket that finds such work and
+    start again whenever an ask finds none.
+
+  The per-chat reply flags and the unconfirmed artifact edit belong to their socket: a closed
+  socket drops them (a chat opened later asks the server whether it runs), a chat switch drops
+  the artifact edit, and a chat that left `session_list` drops its flag. Markup a model wrote
+  cannot pose as any of this: the sanitizer of model HTML in the page's own document
+  (`UNTRUSTED_FRAGMENT` in `web/lib/sanitize.ts`) removes `role`, `aria-modal`, `<dialog>` and
+  every `data-*` attribute. Typed text in a field that is neither focused nor inside a dialog,
+  and work no component reports in one of these ways, is not seen. The waiting timer ends when
+  the page reloads, when a later socket's server asks for no reload, or with the socket. A
+  reload for the same account keeps the screen and the workflow panel; only a change of
+  account hides the screen and drops the panel first, and such a reload never waits.
 - **The gate.** Every text frame passes `read_command` before the handler's if/elif chain: a
   frame that is not JSON, nests past the parser's limit or is not a JSON object is answered
   `bad_frame`; an object whose `type` is missing, not a string or not registered is answered
@@ -554,8 +570,9 @@ name the snapshot's digest.
   frame, because a topic is a property of the room and not something anybody said.
 - `delete_room` (`{ room_id }`) and `set_room_agent_mode` (`{ room_id, mode }`): the same lane
   and membership check as `room_say`. `delete_room` closes the room first and then deletes
-  it, the room deciding who may (its host only; anyone else is refused with `room_refused`); the answer is the `session_list` pushed
-  to every connection of the account, not a transcript. `set_room_agent_mode` sets the mode of
+  it, the room deciding who may (its host only; anyone else is refused with `room_refused`);
+  the answer is the `session_list` pushed to every connection of the account, not a
+  transcript. `set_room_agent_mode` sets the mode of
   the caller's OWN agent in that room (one of the room's modes; the handle is derived from the
   caller's account, so another account's agent is unreachable) and answers with a fresh
   `room_transcript`; an unknown mode or an agent that is not in the room is refused with

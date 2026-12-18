@@ -15,6 +15,8 @@ chat; a dropped socket clears every preview place; a chip of one chat never land
 the composer is per chat and in memory; no chat message is written to browser storage.
 """
 import json
+import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -559,8 +561,9 @@ def test_the_protocol_mark_and_the_one_warning():
 
 
 _NO_WORK = {"composerText": "", "composerImages": 0, "composerSelections": 0, "keptDrafts": 0,
-            "dirtyEditors": 0, "runningWork": 0, "voiceCall": False, "artifactSaving": False,
-            "pendingSend": False, "openDialog": False, "focusedFieldText": "", "markedUnsaved": False}
+            "dirtyEditors": 0, "runningWork": 0, "voiceCall": False, "recording": False,
+            "awaitingTranscript": 0, "artifactSaving": False, "pendingSend": False,
+            "openDialog": False, "focusedFieldText": "", "markedUnsaved": False}
 
 
 @pytest.mark.parametrize("change,holds", [
@@ -573,6 +576,8 @@ _NO_WORK = {"composerText": "", "composerImages": 0, "composerSelections": 0, "k
     ({"dirtyEditors": 1}, True),
     ({"runningWork": 1}, True),                       # MUTATION: ignore a running reply
     ({"voiceCall": True}, True),                      # MUTATION: ignore a live call
+    ({"recording": True}, True),                      # MUTATION: ignore a recording
+    ({"awaitingTranscript": 1}, True),                # MUTATION: ignore a dictation's wait
     ({"artifactSaving": True}, True),                 # MUTATION: ignore the artifact debounce
     ({"pendingSend": True}, True),                    # MUTATION: ignore a queued first message
     ({"openDialog": True}, True),                     # MUTATION: ignore an open dialog
@@ -584,6 +589,195 @@ def test_unsaved_work_holds_a_protocol_reload(change, holds):
     """Each kind of work a reload would destroy holds it alone; nothing, or only blanks, holds
     nothing. Each row names the mutation that turns it red."""
     assert _run(SOCKET, f"m.holdsUnsavedWork({json.dumps({**_NO_WORK, **change})})") is holds
+
+
+# Running work: flags the page keeps for work the server does, ended by a server event.
+_RUNNING = ({"runningWork": 1}, {"artifactSaving": True}, {"pendingSend": True},
+            {"awaitingTranscript": 1})
+# What the person holds, ended only by the person.
+_PERSON = ({"composerText": "x"}, {"composerImages": 1}, {"composerSelections": 1},
+           {"keptDrafts": 1}, {"dirtyEditors": 1}, {"voiceCall": True}, {"recording": True},
+           {"openDialog": True}, {"focusedFieldText": "x"}, {"markedUnsaved": True})
+
+
+def test_running_work_holds_a_reload_up_to_the_ceiling_and_person_work_without_one():
+    """Every running source holds a protocol reload until it has held for the ceiling without a
+    pause, then the reload goes; every source the person holds keeps it waiting past the ceiling.
+    An ask that finds no running work resets the count, and a clock that went back restarts it.
+    The doc names the ceiling as 10 minutes. MUTATION: count a running source as the person's
+    (no ceiling for a queued send) - red; count the recording as running - red; drop the ceiling
+    comparison - red; keep the count across an ask without running work - red."""
+    out = _run(SOCKET, f"""(() => {{
+        const none = {json.dumps(_NO_WORK)};
+        const C = m.PROTOCOL_RELOAD_CEILING_MS;
+        const at = (change, since, now) => m.protocolReloadHold({{...none, ...change}}, since, now);
+        const running = {json.dumps(_RUNNING)}.map(ch => [
+            at(ch, null, 1000), at(ch, 1000, 1000 + C - 1).waits, at(ch, 1000, 1000 + C).waits]);
+        const person = {json.dumps(_PERSON)}.map(ch => at(ch, null, 5 * C).waits
+            && at({{...ch, runningWork: 1}}, 0, 5 * C).waits);
+        return {{
+            ceiling: C, running, person,
+            idle: at({{}}, 1000, 2000),
+            reset: at({{}}, 1000, 1000 + C).runningSince,
+            restarted: at({{runningWork: 1}}, 1000 + 2 * C, 1000 + C),
+        }};
+    }})()""")
+    assert out["ceiling"] == 10 * 60 * 1000
+    for change, (first, before, after) in zip(_RUNNING, out["running"]):
+        assert first == {"waits": True, "runningSince": 1000}, change
+        assert (before, after) == (True, False), change
+    assert all(out["person"]), list(zip(_PERSON, out["person"]))
+    assert out["idle"] == {"waits": False, "runningSince": None}
+    assert out["reset"] is None
+    assert out["restarted"] == {"waits": True, "runningSince": 1000 + 10 * 60 * 1000}
+
+
+def test_an_unconfirmed_artifact_edit_counts_for_a_bounded_time():
+    """An artifact edit holds for 30 seconds after it was made, confirmed or not; an echo that
+    never comes cannot hold longer, and a clock that went back counts the edit as old.
+    MUTATION: return the dirty flag alone - red; drop the clock check - red."""
+    out = _run(SOCKET, """(() => {
+        const W = m.ARTIFACT_CONFIRM_WINDOW_MS;
+        return {W, fresh: m.artifactUnconfirmed(true, 1000, 1000 + W - 1),
+                expired: m.artifactUnconfirmed(true, 1000, 1000 + W),
+                confirmed: m.artifactUnconfirmed(false, 1000, 1001),
+                clockBack: m.artifactUnconfirmed(true, 5000, 1000)};
+    })()""")
+    assert out == {"W": 30000, "fresh": True, "expired": False, "confirmed": False,
+                   "clockBack": False}
+
+
+def test_a_deleted_chat_keeps_no_running_flag():
+    """`dropUnlisted` removes every kept per-chat entry whose chat left the server's list, and
+    keeps the open chat's (its list may not name it yet). MUTATION: keep unlisted entries -
+    red; drop the open chat's - red."""
+    out = _run(LIVE, """(() => {
+        const kept = {a: {isGenerating: true}, gone: {isGenerating: true}, open: {loading: true}};
+        m.dropUnlisted(kept, [{id: 'a'}, {id: 'b'}], 'open');
+        return Object.keys(kept).sort();
+    })()""")
+    assert out == ["a", "open"]
+
+
+SANITIZE = ROOT / "web" / "lib" / "sanitize.ts"
+_PURIFY = ROOT / "web" / "node_modules" / "dompurify" / "dist" / "purify.min.js"
+# Model markup posing as the page's own state: every dialog marker `documentWork` reads, and
+# the inline-edit marker. Shown in the SubAgentWindow's paper, unsanitized, each holds a reload.
+_POSING = ('<div role="dialog">a</div><div role="alertdialog">b</div>'
+           '<span aria-modal="true">c</span><dialog open>d</dialog>'
+           '<p data-unsaved="true">e</p><p>keep <b>this</b></p>')
+
+
+def _transpiled(path: Path) -> str:
+    if shutil.which("node") is None or not _TS.is_dir():
+        pytest.skip("node or web/node_modules/typescript is not installed")
+    script = ("const ts = require(process.argv[1]);"
+              "const src = require('fs').readFileSync(process.argv[2], 'utf8');"
+              "process.stdout.write(ts.transpileModule(src, {compilerOptions: {module: ts.ModuleKind.CommonJS,"
+              " target: ts.ScriptTarget.ES2019}}).outputText);")
+    res = subprocess.run(["node", "-e", script, str(_TS), str(path)], capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+    return res.stdout
+
+
+def _launch_chromium(pw):
+    """Playwright's own Chromium, else the newest headless shell already downloaded under
+    PLAYWRIGHT_BROWSERS_PATH (a Playwright upgrade asks for a newer build than the one cached);
+    skip when neither starts."""
+    try:
+        return pw.chromium.launch(headless=True)
+    except Exception as exc:  # no browser downloaded for this Playwright
+        reason = exc
+    cache = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+    shells = sorted(Path(cache).glob("chromium_headless_shell-*/chrome-headless-shell-*/chrome-headless-shell*"),
+                    reverse=True) if cache else []
+    for shell in shells:
+        if shell.is_file() and shell.suffix in ("", ".exe"):
+            try:
+                return pw.chromium.launch(headless=True, executable_path=str(shell))
+            except Exception as exc:
+                reason = exc
+    pytest.skip(f"Playwright Chromium is not available: {reason}")
+
+
+def test_model_markup_cannot_pose_as_a_dialog_or_an_unsaved_edit():
+    """The sanitizer of model HTML in the app's own document (`sanitizeUntrustedHtml`, the
+    SubAgentWindow's paper) removes `role`, `aria-modal`, `<dialog>` and every `data-*`
+    attribute, keeping the text. Run with the REAL DOMPurify in headless Chromium, and the
+    result read by the real `documentWork`: it sees nothing, while the same markup unsanitized
+    holds (the control that the probe can see it). Skipped without node, the app's DOMPurify or
+    a Playwright Chromium; the config is pinned at the source below for those runners.
+    MUTATION: drop `role` from FORBID_ATTR - red; drop `aria-modal` - red; drop the `dialog`
+    tag - red; drop `ALLOW_DATA_ATTR: false` - red."""
+    src = SANITIZE.read_text(encoding="utf-8")
+    fragment = _between(src, "const UNTRUSTED_FRAGMENT: Config = {", "};")
+    assert "'dialog'" in fragment and "'role', 'aria-modal'" in fragment
+    assert "ALLOW_DATA_ATTR: false," in fragment
+    sanitize_js, socket_js = _transpiled(SANITIZE), _transpiled(SOCKET)
+    if not _PURIFY.is_file():
+        pytest.skip("web/node_modules/dompurify is not installed")
+    sync_api = pytest.importorskip("playwright.sync_api")
+    with sync_api.sync_playwright() as pw:
+        browser = _launch_chromium(pw)
+        try:
+            page = browser.new_page()
+            page.set_content("<!doctype html><html><body><div id='paper'></div></body></html>")
+            page.add_script_tag(path=str(_PURIFY))
+            out = page.evaluate("""([sanitizeJs, socketJs, html]) => {
+                const load = (js, req) => {
+                    const mod = {exports: {}};
+                    new Function('module', 'exports', 'require', js)(mod, mod.exports, req);
+                    return mod.exports;
+                };
+                const san = load(sanitizeJs, (name) => name === 'dompurify'
+                    ? {__esModule: true, default: window.DOMPurify} : {ownImageSrc: () => null});
+                const sock = load(socketJs, () => ({}));
+                const paper = document.getElementById('paper');
+                const clean = san.sanitizeUntrustedHtml(html);
+                paper.innerHTML = clean;
+                const work = sock.documentWork(document);
+                paper.innerHTML = html;
+                const raw = sock.documentWork(document);
+                paper.innerHTML = '';
+                return {clean, work, raw};
+            }""", [sanitize_js, socket_js, _POSING])
+        finally:
+            browser.close()
+    assert (out["raw"]["openDialog"], out["raw"]["markedUnsaved"]) == (True, True)
+    assert out["work"] == {"openDialog": False, "focusedFieldText": "", "markedUnsaved": False}
+    for gone in ("role=", "aria-modal", "<dialog", "data-"):
+        assert gone not in out["clean"], (gone, out["clean"])
+    for kept in ("a", "b", "c", "d", "e", "keep <b>this</b>"):
+        assert kept in out["clean"], (kept, out["clean"])
+
+
+def test_the_page_drops_stale_running_flags_and_reads_every_chats_workflow():
+    """The page wires the bounded sources: the per-chat reply flags and the unconfirmed artifact
+    edit go with their socket (`forgetSocketAnswers`, which the close and the effect cleanup
+    run), the artifact edit also with a chat switch, a chat that left `session_list` drops its
+    flag, the workflow counted is the page's stored run in any chat (not the open chat's flag),
+    and the count of running work is reset with the retry timer and with the socket.
+    MUTATION: drop the per-chat clear from forgetSocketAnswers - red; drop the artifact clear on
+    a switch - red; drop the prune on session_list - red; read `isWorkflowRunningRef` for the
+    hold - red; keep the count across sockets - red."""
+    src = _page()
+    forget = _between(src, "const forgetSocketAnswers = () => {", "\n    };")
+    assert "sessionLoadingStates.current = {};" in forget
+    assert "artifactDirtyRef.current = false;" in forget
+    onclose = _between(src, "socket.onclose = () => {", "socket.onerror")
+    assert "forgetSocketAnswers();" in onclose
+    switch = _between(src, "const handleSessionSwitch = (id: string) => {", "// 2b.")
+    assert "artifactDirtyRef.current = false;" in switch
+    listed = _between(src, "else if (data.type === 'session_list') {", "else if (data.type === 'app_room_changed')")
+    assert "dropUnlisted(sessionLoadingStates.current, data.sessions as Session[], activeSessionId);" in listed
+    work = _between(src, "const unsavedWorkNow = (): UnsavedWork => ({", "});")
+    assert "isWorkflowRunningRef.current" not in work
+    assert "+ (useWorkflowStore.getState().workflow?.status === 'running' ? 1 : 0)" in work
+    cleanup = _between(src, "        return () => {\n            cancelled = true;\n            if (reconnectTimeout)",
+                       "forgetSocketAnswers();")
+    assert "protocolHoldSinceRef.current = null;" in cleanup
+    retry = _between(src, "protocolReloadWaitRef.current = setInterval(() => {", "}, PROTOCOL_RELOAD_RETRY_MS);")
+    assert "protocolHoldSinceRef.current = null;" in retry
 
 
 def test_the_document_shows_open_dialogs_fields_and_marked_edits():
@@ -627,18 +821,28 @@ _DIALOG_ROOTS = ("components/SettingsModal.tsx", "components/CreateAutomationPop
                  "components/connections/CloudSetupWizard.tsx",
                  "components/connections/DiscordSetupWizard.tsx",
                  "components/connections/GitHubSetupWizard.tsx",
-                 "components/connections/TelegramSetupWizard.tsx",
-                 "components/connections/SetupWizardShell.tsx")
+                 "components/connections/TelegramSetupWizard.tsx")
+_SHELL = "components/connections/SetupWizardShell.tsx"
 
 
 def test_the_forms_a_person_types_into_say_they_are_dialogs():
-    """Settings, the setup wizards, the editors and the automation form carry `role="dialog"`
-    and `aria-modal`, so an open one holds a protocol reload; a held draft being edited marks
-    itself `data-unsaved`. MUTATION: drop the role from SettingsModal - red; drop the marker from
+    """Settings, the setup wizards, the editors and the automation form carry `role="dialog"`,
+    so an open one holds a protocol reload, and each is named by its own visible title
+    (`aria-labelledby` pointing at the title's id, found exactly once in the file). None claims
+    `aria-modal`: that promises a contained focus no shared primitive provides yet. A held draft
+    being edited marks itself `data-unsaved`. MUTATION: drop the role from SettingsModal - red;
+    drop a title's id - red; put `aria-modal` back on one root - red; drop the marker from
     HeldSendCard - red."""
     for rel in _DIALOG_ROOTS:
         src = (ROOT / "web" / rel).read_text(encoding="utf-8")
-        assert 'role="dialog"' in src and 'aria-modal="true"' in src, rel
+        assert 'role="dialog"' in src, rel
+        assert 'aria-modal' not in src, rel
+        named = re.findall(r'role="dialog"\s+aria-labelledby="([a-z-]+)"', src)
+        assert len(named) == 1, rel
+        assert src.count(f'id="{named[0]}"') == 1, rel
+        assert re.search(r'<h[23] id="%s"' % re.escape(named[0]), src), rel
+    shell = (ROOT / "web" / _SHELL).read_text(encoding="utf-8")
+    assert 'role="dialog" aria-modal="true" aria-label={title}' in shell
     card = (ROOT / "web" / "components" / "outbox" / "HeldSendCard.tsx").read_text(encoding="utf-8")
     assert "data-unsaved={dirty ? 'true' : undefined}" in card
 
@@ -667,7 +871,9 @@ def test_the_page_checks_the_protocol_first_and_reloads_one_way():
     assert reload_fn.index("if (!keepScreen) {") < reload_fn.index("document.documentElement.style.visibility")
     protocol = _between(branch, "if (protocol === 'reload') {", "let reloadedOnce = false;")
     ask = _between(protocol, "const reloadForServer = ", "const outcome = reloadForServer();")
-    assert ask.index("if (holdsUnsavedWork(unsavedWorkNow())) return 'waits';") \
+    assert ask.index("const hold = protocolReloadHold(unsavedWorkNow(), protocolHoldSinceRef.current, Date.now());") \
+        < ask.index("protocolHoldSinceRef.current = hold.runningSince;") \
+        < ask.index("if (hold.waits) return 'waits';") \
         < ask.index("if (!markProtocolReload(storage, serverVersion, reloadedFor)) return 'refused';") \
         < ask.index("reloadPage(connectAccount(firstAccountRef.current, accountId) === 'same');")
     assert "if (outcome === 'reloaded') return;" in protocol
@@ -684,9 +890,12 @@ def test_the_page_checks_the_protocol_first_and_reloads_one_way():
                    "insertedSelectionsRef.current.length", "composerDraftsRef.current.size",
                    "sessionEditorStateRef.current", "codeViewerStateRef.current.dirty",
                    "isGeneratingRef.current", "sessionLoadingStates.current",
-                   "isWorkflowRunningRef.current", "isSubAgentRunningRef.current",
+                   "useWorkflowStore.getState().workflow?.status === 'running'",
+                   "isSubAgentRunningRef.current",
                    "voiceCall: useVoiceCallStore.getState().active",
-                   "artifactSaving: artifactDirtyRef.current",
+                   "recording: mediaRecorderRef.current?.state === 'recording'",
+                   "awaitingTranscript: sttViewsRef.current.length",
+                   "artifactSaving: artifactUnconfirmed(artifactDirtyRef.current, artifactLastEditRef.current, Date.now())",
                    "pendingSend: pendingSendRef.current !== null",
                    "...documentWork(typeof document === 'undefined' ? null : document)"):
         assert source in work, source

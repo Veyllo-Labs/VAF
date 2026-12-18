@@ -160,7 +160,7 @@ export default function SkillsEditor({
 
   // ─── render ─────────────────────────────────────────────────────────────────
   return (
-    <div role="dialog" aria-modal="true" className="fixed inset-0 z-[80] flex items-center justify-center p-4 max-md:p-0">
+    <div role="dialog" aria-labelledby="skills-editor-title" className="fixed inset-0 z-[80] flex items-center justify-center p-4 max-md:p-0">
       <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
 
       <div
@@ -173,7 +173,7 @@ export default function SkillsEditor({
             <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-600 flex items-center justify-center">
               <Sparkles size={16} />
             </div>
-            <h2 className="text-lg font-semibold text-gray-800">
+            <h2 id="skills-editor-title" className="text-lg font-semibold text-gray-800">
               {isEdit ? `Edit "${name || skillId}"` : 'Create Skill'}
             </h2>
           </div>

@@ -1210,7 +1210,7 @@ def test_session_export_to_a_pipe_is_the_export(session_cli):
 @pytest.fixture
 def automation_cli(monkeypatch):
     import vaf.cli.autoclose as autoclose
-    import vaf.core.automation as automation_mod
+    import vaf.cli.cmd.automation as automation_mod
 
     task = SimpleNamespace(id="a1", name="[i]daily [/x]", enabled=True, frequency="daily",
                            time="06:00", schedule_label="daily 06:00",

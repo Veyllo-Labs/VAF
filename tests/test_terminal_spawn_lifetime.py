@@ -189,7 +189,7 @@ def test_the_automation_terminal_child_owns_its_window():
     """`vaf automation run <id>` is what run_task spawns into a terminal window. It used to
     be held open by the `; exec bash` tail; without that it must hold its own window, or a
     manual automation run flashes past unreadably."""
-    src = _source("vaf/core/automation.py")
+    src = _source("vaf/cli/cmd/automation.py")
     run_cmd = src[src.index('@automation_app.command("run")'):]
     run_cmd = run_cmd[:run_cmd.index("@automation_app.command", 10)]
     assert "finish_terminal" in run_cmd

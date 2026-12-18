@@ -35,16 +35,16 @@ def world(tmp_path, monkeypatch):
     """A scratch home and a scratch room store.
 
     The manager cache is cleared too, and that is not belt-and-braces: `get_manager()`
-    holds a module-global AutomationManager (vaf/core/automation.py), so the FIRST test
+    holds a module-global AutomationManager (vaf/cli/cmd/automation.py), so the FIRST test
     to reach the CLI binds it to that test's directory and every later CLI test writes
     into a home that has since been thrown away. Passing alone and failing in the file
     is what that looks like from the outside.
     """
-    import vaf.core.automation as automation_mod
+    import vaf.cli.cmd.automation as automation_cli
     monkeypatch.setattr(Platform, "vaf_dir", staticmethod(lambda: tmp_path))
     monkeypatch.setattr(store_mod, "rooms_root",
                         lambda base=None: Path(base) if base else tmp_path / "rooms")
-    monkeypatch.setattr(automation_mod, "_manager", None)
+    monkeypatch.setattr(automation_cli, "_manager", None)
     (tmp_path / "rooms").mkdir()
     return tmp_path
 
@@ -300,7 +300,7 @@ def test_run_task_consumes_the_context_on_both_lanes():
 # ── the lanes that create one ──────────────────────────────────────────────
 
 def test_the_terminal_creates_an_event_task(world):
-    from vaf.core.automation import automation_app
+    from vaf.cli.cmd.automation import automation_app
 
     result = CliRunner().invoke(automation_app, [
         "create", "--name", "Deploy watch", "--prompt", "act on it",
@@ -459,7 +459,7 @@ def test_both_creation_lanes_can_narrow_a_trigger_to_a_peer_and_a_message(world,
     is a ghost, and Rule 0d says finish it rather than build beside it.
     """
     import vaf.core.automation as automation_mod
-    from vaf.core.automation import automation_app
+    from vaf.cli.cmd.automation import automation_app
     from vaf.tools.automation import AutomationTool
     from typer.testing import CliRunner
 

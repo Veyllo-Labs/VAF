@@ -24,6 +24,7 @@ This directory contains the logic for individual `vaf` CLI commands. Each file t
 - **secure.py**: Encryption and key management (`secure status` reports where every at-rest key lives and what is still unprotected, `secure recover` restores the data key from the recovery key after a reinstall, `secure rotate-db` replaces the shipped default Postgres password).
 - **memory.py**: Memory store maintenance (`memory rekey` re-encrypts rows after a key rotation, `memory cross-chat` dry-runs the Cross Chat Hint lane for one question).
 - **setup.py**: Creates the admin account for this machine (`vaf setup`).
+- **automation.py**: Scheduled automations (`automation list|create|run|delete|start|enable|disable|reload`); the work is `vaf.core.automation`.
 - **repair.py**: Checks the Docker services and puts a broken one back (`vaf repair`); the work is `vaf.core.service_health`.
 - **backup.py**: Encrypted backups of everything VAF keeps (`backup create|verify|list|restore`) and the ones that run by themselves (`backup schedule`, `backup prune`); the work is `vaf.core.backup` and `vaf.core.backup_schedule`.
 - **providers.py**: Which provider and model does each job (`vaf providers`, `--json` for the rows of `POST /api/config/model-roles`): chat, images, text recognition, the browser agent, sub-agents, background thinking, the voice call, speech and failover; the work is `vaf.core.model_roles`.

@@ -19,7 +19,7 @@ from typing import Optional
 
 from vaf.core import verified_download
 from vaf.core.config import Config
-from vaf.cli.ui import UI
+from vaf.core.narration import Narration as UI
 
 # Where a person reports a download that keeps failing its checksum.
 REPORT_URL = "https://github.com/Veyllo-Labs/VAF/issues"
@@ -125,6 +125,26 @@ def stt_failure_message() -> str:
                 "(speech_stt_provider and its key) under Settings > Voice & Speech.")
     return ("Transcription failed: no speech-to-text provider gave text and the Whisper "
             "container did not answer - `vaf repair` starts the speech stack.")
+
+
+# A two-letter speech language as the recognizer's locale; an unknown one is "en-US".
+_STT_LOCALES = {
+    "de": "de-DE", "en": "en-US", "tr": "tr-TR", "zh": "zh-CN",
+    "fr": "fr-FR", "es": "es-ES", "it": "it-IT", "ru": "ru-RU",
+}
+
+
+def stt_locale(lang: Optional[str] = None) -> str:
+    """The locale the microphone capture transcribes in: `lang`, or with none the config's
+    `speech_language` read fresh (a change in Settings applies to the next capture). A
+    two-letter code is mapped, anything longer ("pt-BR") is passed through. One copy for
+    `SpeechManager.listen` and the terminal meter that names the locale."""
+    if not lang:
+        lang = Config.load().get("speech_language", "en-US") or "en-US"
+    lang = str(lang)
+    if len(lang) == 2:
+        return _STT_LOCALES.get(lang, "en-US")
+    return lang
 
 
 def _strip_leading_fillers(text: str, fillers) -> str:
@@ -1230,24 +1250,26 @@ $player.Close()
                on_state=None, should_stop=None) -> Optional[str]:
         """
         Listens to microphone (STT).
-        If lang is None, uses config 'speech_language' or defaults to 'en-US'.
+        If lang is None, uses config 'speech_language' or defaults to 'en-US'
+        (`stt_locale`).
 
-        `on_state` separates CAPTURE from PRESENTATION. Without it this method
-        paints its own level meter with raw cursor codes on stdout - fine when
-        the caller owns a plain terminal (the classic lane, the tray's mic
-        test), fatal under an alternate screen, which is why no full-screen
-        surface could ever host voice input. With a callback, nothing is
-        painted: each phase change and level tick arrives as
+        `on_state` separates CAPTURE from PRESENTATION, and this method paints
+        nothing: each phase change and level tick arrives as
         `on_state(phase, energy, threshold)` with phase one of "calibrating",
         "recording", "speaking", "processing", "timeout" - data the caller
-        renders wherever it lives. The callback is an OBSERVER: it runs on the
-        capture thread, and an exception in it is swallowed rather than ending
-        the recording (a broken meter must not eat the utterance).
+        renders wherever it lives. The classic terminal paints its level meter
+        from it (`vaf.cli.tui.listen_meter`), the terminal app its overlay.
+        Without a callback the capture runs silently. The callback is an
+        OBSERVER: it runs on the capture thread, and an exception in it is
+        swallowed rather than ending the recording (a broken meter must not eat
+        the utterance).
 
-        `should_stop` is a cooperative cancel the painted path never had:
-        checked once per chunk, a truthy answer abandons the capture and
-        returns None. Errors and warnings keep going through UI.* either way -
-        those are routed, not painted.
+        `should_stop` is a cooperative cancel: checked once per chunk, a truthy
+        answer abandons the capture and returns None. Errors and warnings are
+        narration (`new_log` on the event port), never painted.
+
+        Named boundary: not on the facade. No embedder has reached for a
+        microphone capture (N = 0); VAF's two callers are its own terminals.
         """
         if not self.ensure_stt_capture():
             return None
@@ -1264,32 +1286,11 @@ $player.Close()
         # If we're currently speaking, the microphone will pick it up and cause feedback
         self.stop()
 
-        # Determine language
-        if not lang:
-            # CRITICAL: Reload config to get latest language setting
-            # (user may have changed it in settings after SpeechManager was initialized)
-            from vaf.core.config import Config
-            fresh_config = Config.load()
-            lang = fresh_config.get("speech_language", "en-US")
-
-        # ... (Locale mapping same as before) ...
-        locale_map = {
-            "de": "de-DE", "en": "en-US", "tr": "tr-TR", "zh": "zh-CN",
-            "fr": "fr-FR", "es": "es-ES", "it": "it-IT", "ru": "ru-RU"
-        }
-        if len(lang) == 2:
-            locale = locale_map.get(lang, "en-US")
-        else:
-            locale = lang
+        locale = stt_locale(lang)
 
         try:
             import math
             import struct
-            
-            # Show Language explicitly in UI (painted path only - the callback
-            # caller renders its own chrome)
-            if on_state is None:
-                UI.event("Speech", f"Listening ({locale})...", style="dim")
 
             def _calculate_rms(data):
                 """Calculate RMS amplitude for 16-bit PCM data."""
@@ -1302,18 +1303,11 @@ $player.Close()
             with self.stt_mic as source:
                 # 1. Calibration
                 _tell("calibrating")
-                if on_state is None:
-                    # UI's console removes the CR of end="\r" like every control character;
-                    # the recording line below starts with its own "\r\033[K" anyway.
-                    UI.print(f"[dim]Calibrating noise...[/dim]", end="\r")
                 self.stt_recognizer.adjust_for_ambient_noise(source, duration=1.0)
                 threshold = self.stt_recognizer.energy_threshold
 
-                # 2. Recording Loop with Visuals
+                # 2. Recording loop
                 _tell("recording", 0, threshold)
-                if on_state is None:
-                    sys.stdout.write(f"\r\033[K● Recording ({locale})   ")
-                    sys.stdout.flush()
 
                 frames = []
                 start_time = time.time()
@@ -1332,15 +1326,10 @@ $player.Close()
 
                 while True:
                     if should_stop is not None and should_stop():
-                        if on_state is None:
-                            sys.stdout.write("\r\033[K")
                         return None
                     # Check timeout (no speech start)
                     if not has_spoken and (time.time() - start_time > timeout):
                         _tell("timeout")
-                        if on_state is None:
-                            sys.stdout.write("\r\033[K\n") # Clear line
-                            UI.print("[yellow]Timeout: No speech detected.[/yellow]")
                         return None
 
                     # Read Chunk
@@ -1351,15 +1340,8 @@ $player.Close()
                     # Calculate Energy (RMS)
                     energy = _calculate_rms(buffer)
 
-                    # Visual Bar (Logarithmic scale)
-                    bar_len = int(math.log(energy + 1) * 2)
-                    bar = "█" * min(bar_len, 20)
-
-                    # Visual feedback if speaking
                     voiced = energy > threshold
-                    status = "● Recording"
                     if voiced:
-                        status = "● SPEAKING "
                         has_spoken = True
                     event = detector.feed(voiced, time.time() * 1000.0)
                     if has_spoken and event in ("end", "discard"):
@@ -1367,19 +1349,8 @@ $player.Close()
 
                     _tell("speaking" if voiced else "recording",
                           energy, threshold)
-                    if on_state is None:
-                        # Direct stdout for smooth animation without newline
-                        # spam; \033[K clears the line from cursor to end.
-                        # Plain text on purpose: this is a RAW fd, and the
-                        # markup tags that used to sit here were printed
-                        # literally, brackets and all.
-                        sys.stdout.write(f"\r\033[K{status} [{bar:<20}] ({int(energy)}/{int(threshold)}) ")
-                        sys.stdout.flush()
 
                 _tell("processing")
-                if on_state is None:
-                    sys.stdout.write("\r\033[K") # Clear recording line
-                    UI.print("[dim]Processing...[/dim]")
                 
                 # Convert frames to AudioData
                 sr = _lazy_load_sr()

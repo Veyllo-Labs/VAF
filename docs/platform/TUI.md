@@ -575,9 +575,10 @@ What it can change is decided by where a key is READ, not by how it looks:
   SAME send path a typed message does, so the turn shows your words before the
   answer. With `ux_voice_review` on (Settings, Voice, "review before send")
   the transcript lands in the input box instead: read what the transcription
-  heard, fix it, enter sends. The classic painted meter stays for the plain
-  lanes - minus the markup tags it had been printing literally to a raw fd
-  since it was written.
+  heard, fix it, enter sends. The classic lane paints the same meter from
+  `on_state` (`vaf.cli.tui.listen_meter`); `listen()` itself paints nothing,
+  and the meter writes plain text, never the markup tags it once printed
+  literally to a raw fd.
 - Boot (model load, warmup) runs in the plain terminal BEFORE the app takes
   the screen: llama.cpp writes C-level stderr that would corrupt app mode.
   The git preflight runs there too, for the same reason - an install prompt

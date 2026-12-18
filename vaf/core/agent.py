@@ -6340,7 +6340,7 @@ class Agent:
         chat_step - in local mode call this (the vaf.Agent facade does) before
         chatting, else the turn aborts with "Agent not initialized".
         """
-        from vaf.cli.ui import UI
+        from vaf.core.narration import Narration as UI
         from vaf.core.gpu_detection import get_primary_gpu, _check_cuda_available
         
         # Skip model loading if using API backend
@@ -6520,12 +6520,12 @@ class Agent:
         if primary_gpu and primary_gpu.vendor == "nvidia" and not primary_gpu.compute_available:
             if not _check_cuda_available():
                 UI.warning("NVIDIA GPU detected but CUDA not available.")
-                UI.print("[yellow]VAF can automatically install CUDA-enabled llama-cpp-python.[/yellow]")
+                UI.warning("VAF can automatically install CUDA-enabled llama-cpp-python.")
                 # No blocking terminal prompt here: the Web UI / headless worker shares the
                 # terminal's stdin, so input() would freeze the chat request forever. Auto-install
                 # unless the user opts out via `auto_install_gpu=false`.
                 if not bool(self.config.get("auto_install_gpu", True)):
-                    UI.print("[yellow]auto_install_gpu is off -- running on CPU. Run 'vaf install-gpu' for CUDA.[/yellow]")
+                    UI.warning("auto_install_gpu is off -- running on CPU. Run 'vaf install-gpu' for CUDA.")
                 else:
                     try:
                         UI.event("System", "Auto-installing CUDA-enabled llama-cpp-python...", style="warning")
@@ -6541,7 +6541,7 @@ class Agent:
                         primary_gpu = get_primary_gpu()
                     except Exception as e:
                         UI.error(f"CUDA installation failed: {e}")
-                        UI.print("[yellow]Running on CPU. Manual install: vaf install-gpu[/yellow]")
+                        UI.warning("Running on CPU. Manual install: vaf install-gpu")
 
         try:
             from llama_cpp import Llama  # type: ignore[import-untyped]
@@ -8814,8 +8814,7 @@ class Agent:
             
             # BRAIN-BASED WORKFLOW SELECTION (multi-language support!)
             # Instead of hardcoded pattern matching, use LLM to understand intent in ANY language
-            from vaf.cli.ui import UI as UI_Class
-            
+
             # PLAY THINKING FILLER HERE (to mask latency)
             try:
                 from vaf.core.speech import get_speech_manager
@@ -8832,10 +8831,9 @@ class Agent:
             except Exception:
                 pass  # Ignore speech errors during thinking
             
-            UI_Class.event("Info", msg_analyzing, style="dim")
-            with UI_Class.console.status(f"[bold cyan](O_O)  {msg_analyzing}[/bold cyan]", spinner="dots"):
-                if not explicit_workflow_id:
-                    workflow_id = self.analyze_workflow(route_input)
+            UI.event("Info", msg_analyzing, style="dim")
+            if not explicit_workflow_id:
+                workflow_id = self.analyze_workflow(route_input)
             
             if not workflow_id:
                 # The unified router may have matched a SKILL instead. Convert that
@@ -9445,7 +9443,7 @@ class Agent:
         """
         if not self.tools:
             return []
-        from vaf.cli.ui import UI
+        from vaf.core.narration import Narration as UI
             
         u_lower = user_input.lower()
         forced_tools = set()
@@ -9715,101 +9713,98 @@ class Agent:
         messages = [{"role": "user", "content": prompt}]
         selected_tools_str = ""
         try:
-            from vaf.cli.ui import UI
             UI.event("Info", "Routing Tools...", style="dim")
-            with UI.console.status("[bold cyan] Routing Tools...[/bold cyan]", spinner="dots"):
-                if self.use_server:
-                    payload = {
-                        "messages": messages,
-                        "max_tokens": 2048,  # Increased for reasoning models
-                        "temperature": 0.0,  # Deterministic for routing
-                        "stream": False
-                    }
-                    res = None
-                    for _router_attempt in range(10):  # Retry on 503 (model loading), ~20s max
-                        resp = requests.post(
-                            "http://127.0.0.1:8080/v1/chat/completions",
-                            json=payload,
-                            timeout=120
-                        )
-                        if resp.status_code == 503:
+            if self.use_server:
+                payload = {
+                    "messages": messages,
+                    "max_tokens": 2048,  # Increased for reasoning models
+                    "temperature": 0.0,  # Deterministic for routing
+                    "stream": False
+                }
+                res = None
+                for _router_attempt in range(10):  # Retry on 503 (model loading), ~20s max
+                    resp = requests.post(
+                        "http://127.0.0.1:8080/v1/chat/completions",
+                        json=payload,
+                        timeout=120
+                    )
+                    if resp.status_code == 503:
+                        time.sleep(2)
+                        continue
+                    res = resp.json()
+                    if resp.status_code != 200 and isinstance(res.get('error'), dict):
+                        err = res.get('error', {})
+                        if err.get('code') == 503:
                             time.sleep(2)
                             continue
-                        res = resp.json()
-                        if resp.status_code != 200 and isinstance(res.get('error'), dict):
-                            err = res.get('error', {})
-                            if err.get('code') == 503:
-                                time.sleep(2)
-                                continue
-                        break
-                    if res is None and resp is not None:
-                        try:
-                            res = resp.json()
-                        except Exception:
-                            res = {}
-                    if res is None:
-                        res = {}
-                    if 'choices' in res and len(res['choices']) > 0:
-                        msg = res['choices'][0]['message']
-                        # Try content first, then reasoning_content (for reasoning models like VQ-1)
-                        selected_tools_str = msg.get('content') or ''
-                        # If content is empty but reasoning_content exists, extract tool names from it
-                        if not selected_tools_str.strip() and msg.get('reasoning_content'):
-                            reasoning = msg.get('reasoning_content', '')
-                            # Try to find tool names in the reasoning
-                            import re
-                            # Look for comma-separated tool names or individual tool names
-                            for tool_name in self.tools.keys():
-                                if tool_name in reasoning:
-                                    if selected_tools_str:
-                                        selected_tools_str += ", "
-                                    selected_tools_str += tool_name
-                    elif 'error' in res:
-                        raise Exception(f"Server error: {res['error']}")
-                    else:
-                        raise Exception("Invalid server response (no choices)")
-                elif self.llm:
-                     output = self.llm.create_chat_completion(
-                         messages=messages,
-                         max_tokens=1224,
-                         temperature=0.0
-                     )
-                     selected_tools_str = output['choices'][0]['message']['content']
-                elif self.api_backend:
-                    # API Backend returns a generator of strings.
-                    # A worker + timeout so slow/reasoning models don't block forever. The
-                    # worker is not joined on timeout; the HTTP connection closes on its own.
-                    # It runs in this turn's context, so the call keeps its lane, account
-                    # and background run.
-                    import concurrent.futures as _cf
-                    from vaf.core.bounded_run import call_with_deadline
-                    _ROUTER_TIMEOUT = 15  # seconds
-
-                    def _collect_router_chunks():
-                        return list(self.api_backend.chat_completion(
-                            messages=messages,
-                            max_tokens=1224,
-                            temperature=0.0,
-                            stream=False
-                        ))
-
+                    break
+                if res is None and resp is not None:
                     try:
-                        response_chunks = call_with_deadline(
-                            _collect_router_chunks, timeout=_ROUTER_TIMEOUT, label="router")
-                    except _cf.TimeoutError:
-                        _timeout_msg = (f"Tool Router: Timeout nach {_ROUTER_TIMEOUT}s - falle zurück auf "
-                                        "die Stichwort-Treffer, list_tools und search_tools")
-                        UI.event("Router", _timeout_msg, style="yellow")
-                        _fallback = [t for t in ("list_tools", "search_tools") if t in self.tools]
-                        _chosen = _keyword_answer("router timeout")
-                        return _chosen + [t for t in _fallback if t not in _chosen]
-                    selected_tools_str = "".join(str(c) for c in response_chunks)
+                        res = resp.json()
+                    except Exception:
+                        res = {}
+                if res is None:
+                    res = {}
+                if 'choices' in res and len(res['choices']) > 0:
+                    msg = res['choices'][0]['message']
+                    # Try content first, then reasoning_content (for reasoning models like VQ-1)
+                    selected_tools_str = msg.get('content') or ''
+                    # If content is empty but reasoning_content exists, extract tool names from it
+                    if not selected_tools_str.strip() and msg.get('reasoning_content'):
+                        reasoning = msg.get('reasoning_content', '')
+                        # Try to find tool names in the reasoning
+                        import re
+                        # Look for comma-separated tool names or individual tool names
+                        for tool_name in self.tools.keys():
+                            if tool_name in reasoning:
+                                if selected_tools_str:
+                                    selected_tools_str += ", "
+                                selected_tools_str += tool_name
+                elif 'error' in res:
+                    raise Exception(f"Server error: {res['error']}")
                 else:
-                    UI.event("Router Debug", "No backend available for routing", style="yellow")
+                    raise Exception("Invalid server response (no choices)")
+            elif self.llm:
+                 output = self.llm.create_chat_completion(
+                     messages=messages,
+                     max_tokens=1224,
+                     temperature=0.0
+                 )
+                 selected_tools_str = output['choices'][0]['message']['content']
+            elif self.api_backend:
+                # API Backend returns a generator of strings.
+                # A worker + timeout so slow/reasoning models don't block forever. The
+                # worker is not joined on timeout; the HTTP connection closes on its own.
+                # It runs in this turn's context, so the call keeps its lane, account
+                # and background run.
+                import concurrent.futures as _cf
+                from vaf.core.bounded_run import call_with_deadline
+                _ROUTER_TIMEOUT = 15  # seconds
+
+                def _collect_router_chunks():
+                    return list(self.api_backend.chat_completion(
+                        messages=messages,
+                        max_tokens=1224,
+                        temperature=0.0,
+                        stream=False
+                    ))
+
+                try:
+                    response_chunks = call_with_deadline(
+                        _collect_router_chunks, timeout=_ROUTER_TIMEOUT, label="router")
+                except _cf.TimeoutError:
+                    _timeout_msg = (f"Tool Router: Timeout nach {_ROUTER_TIMEOUT}s - falle zurück auf "
+                                    "die Stichwort-Treffer, list_tools und search_tools")
+                    UI.event("Router", _timeout_msg, style="yellow")
+                    _fallback = [t for t in ("list_tools", "search_tools") if t in self.tools]
+                    _chosen = _keyword_answer("router timeout")
+                    return _chosen + [t for t in _fallback if t not in _chosen]
+                selected_tools_str = "".join(str(c) for c in response_chunks)
+            else:
+                UI.event("Router Debug", "No backend available for routing", style="yellow")
         except Exception as e:
             # On error, log it but don't crash: the keyword matches answer instead, and an empty
             # answer triggers the safety net in _select_turn_tools.
-            from vaf.cli.ui import UI
             UI.event("Router Debug", f"LLM Call Failed: {e}", style="red")
             return _keyword_answer("router call failed")
 
@@ -9852,7 +9847,6 @@ class Agent:
             # In the order the text names them: the router ranks, so its prose does too.
             valid_from_llm.sort(key=_scan_target.find)
         
-        from vaf.cli.ui import UI
         if valid_from_llm:
             UI.event("Router", f"LLM-based: {', '.join(valid_from_llm)}", style="dim")
             if forced_tools:
@@ -11477,10 +11471,8 @@ class Agent:
 
         if temperature_auto and not auto_retry and not skip_input:
              # Sub-Agent Intent Analysis (can take time)
-             from vaf.cli.ui import UI as UI_Class
-             UI_Class.event("Info", "Analyzing Intent...", style="dim")
-             with UI_Class.console.status("[bold cyan](O_O)  Step 2/2: Analyzing Intent...[/bold cyan]", spinner="dots"):
-                 dynamic_temp = self.analyze_intent(user_input)
+             UI.event("Info", "Analyzing Intent...", style="dim")
+             dynamic_temp = self.analyze_intent(user_input)
 
              UI.event("Step 2/2", f"Adaptive State: Temperature set to {dynamic_temp} based on intent.", style="dim")
              target_temp = dynamic_temp
@@ -13401,24 +13393,20 @@ class Agent:
                     if function_name == "web_search":
                         arguments['user_question'] = self._web_search_user_question(arguments)
                     
-                    # Show spinner while tool works
-                    from vaf.cli.ui import UI as UI_Class
                     result = None
                     # The funnel's answer to "did the tool start" (None: the call never reached
                     # the dispatch, or raised out of it) and the sub-agent tasks it started.
                     _outcome = None
                     _spawned = frozenset()
                     try:
-                        # Special Case: Tools with their own immersive UI (no spinner needed).
-                        # The workflow orchestrators MUST be here: they redirect sys.stdout to
-                        # the WebUI stream for the whole (possibly long) run, and Rich's
-                        # console.status spinner deadlocks on exit when stdout was swapped under
-                        # it — which left execute_tool never returning (no tool_end → the chat
-                        # tool-bubble hung "running").
+                        # One dispatch for every tool. The engine paints nothing around a call:
+                        # the "Tool" narration line above says which tool runs, and a terminal
+                        # shows it through VAF's printer. A Rich status here once deadlocked on
+                        # exit when a workflow swapped sys.stdout under it, and hid the trust
+                        # gate's confirmation prompt.
                         if _malformed_args:
                             result = _malformed_args
-                        elif function_name in ("coding_agent", "research_agent",
-                                               "create_agent_workflow", "execute_workflow"):
+                        else:
                             # Log agent-to-agent communication
                             if function_name == "coding_agent":
                                 # Check if this is a follow-up call (after answering questions)
@@ -13430,28 +13418,9 @@ class Agent:
                                     from vaf.core.narration import Narration as UI
                                     # Show full message without truncation
                                     UI.event("Agent Chat", f"( OO) Main Agent → (OO ) Coding Agent: {tool_args_str}", style="green")
-                            # No spinner, just run. The tool will print its own updates.
                             _outcome, _spawned = self._execute_tool_and_spawns(
                                 function_name, arguments, tool_call_id=tc.get('id'))
                             result = _outcome.result
-                        else:
-                            # IMPORTANT: Some tools require interactive confirmation (trust gate).
-                            # Rich's live status spinner can hide/break interactive prompts.
-                            # So for risky/gated tools, run WITHOUT the status spinner.
-                            from vaf.core.trust import should_gate_tool
-                            if should_gate_tool(function_name):
-                                _outcome, _spawned = self._execute_tool_and_spawns(
-                                    function_name, arguments, tool_call_id=tc.get('id'))
-                                result = _outcome.result
-                            else:
-                                # Standard Tool Spinner
-                                with UI_Class.console.status(
-                                    f"[bold cyan](O_O) Executing {function_name}...[/bold cyan]",
-                                    spinner="dots"
-                                ):
-                                    _outcome, _spawned = self._execute_tool_and_spawns(
-                                        function_name, arguments, tool_call_id=tc.get('id'))
-                                result = _outcome.result
                     except Exception as e:
                         error_msg = f"Error executing tool: {e}"
                         result = error_msg

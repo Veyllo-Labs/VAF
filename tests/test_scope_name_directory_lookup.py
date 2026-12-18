@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from test_automation_access import _write, _ws
+from vaf.cli.cmd import automation as automation_cli
 from vaf.core import automation as auto_mod
 from vaf.core import tool_dispatch
 from vaf.core.automation import AutomationManager, AutomationTask
@@ -103,7 +104,7 @@ def store(tmp_path, monkeypatch):
     monkeypatch.setattr(tool_dispatch, "_account_directory_resolver", None)
     refusing = _RefusingStore()
     monkeypatch.setattr(auth_db, "get_auth_db", refusing.session)
-    monkeypatch.setattr(auto_mod, "_manager", None)
+    monkeypatch.setattr(automation_cli, "_manager", None)
     root = tmp_path / "automations"
     root.mkdir()
     for i in range(6):
@@ -548,7 +549,7 @@ def _cli_listing(monkeypatch):
     printed = []
     monkeypatch.setattr(terminal_text.TerminalConsole, "print",
                         lambda self, *a, **kw: printed.append(a))
-    auto_mod.list_automations()
+    automation_cli.list_automations()
     assert printed
 
 

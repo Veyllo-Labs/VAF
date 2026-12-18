@@ -139,6 +139,8 @@ def test_the_background_lanes_do_not_import_the_gate():
         "vaf/core/headless_runner.py",
         "vaf/tray.py",
         "vaf/core/automation.py",
+        # `vaf automation run` is what a scheduled run spawns into a terminal window.
+        "vaf/cli/cmd/automation.py",
         "vaf/workflows/engine.py",
         "vaf/cli/cmd/subagent.py",
         "vaf/framework.py",

@@ -200,7 +200,9 @@ chat's tabs), and the web UI and the terminal app answer through `vaf.answer_con
 the question's id. A background run (`_run_kind` "thinking" or "automation", `_background_run`)
 and a turn another agent asked for are never asked: the call is refused at once
 (`interactive=False`), no question is opened and no dialog is pushed anywhere. No lane passes
-`on_gate_required` any more. The engine never prompts a terminal itself.
+`on_gate_required` any more. The engine never prompts a terminal itself. Nor does it paint
+one: a tool call, the router, the intent check and the workflow match each say what they do as
+a narration line (`new_log`), and a terminal shows that line through VAF's printer.
 
 NAMED BOUNDARY: `vaf run --web` serves the owner's browser chats without the runner and without
 this binding. That mode hosts the web server in the terminal's process, and its loop takes a

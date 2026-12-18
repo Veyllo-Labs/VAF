@@ -24,6 +24,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from vaf.cli.cmd import automation as automation_cli
 from vaf.core import automation
 from vaf.core.agent import Agent
 from vaf.core.automation import (AutomationManager, AutomationTask, RunOutcome, _prompt_outcome,
@@ -431,10 +432,10 @@ def test_cli_run_holds_the_window_on_failure(monkeypatch, status, success):
         return answered if status is None else reason
 
     finished = []
-    monkeypatch.setattr(automation, "get_manager",
+    monkeypatch.setattr(automation_cli, "get_manager",
                         lambda: SimpleNamespace(get=lambda tid: task, run_task=run_task))
     monkeypatch.setattr(autoclose, "finish_terminal", lambda **k: finished.append(k))
-    result = CliRunner().invoke(automation.automation_app, ["run", TID])
+    result = CliRunner().invoke(automation_cli.automation_app, ["run", TID])
     assert result.exception is None, result.output
     assert finished == [{"success": success}]
     shown = answered if status is None else reason
@@ -462,10 +463,10 @@ def test_cli_run_is_no_success_when_access_was_taken_away_after_the_outcome(monk
         return note
 
     finished = []
-    monkeypatch.setattr(automation, "get_manager",
+    monkeypatch.setattr(automation_cli, "get_manager",
                         lambda: SimpleNamespace(get=lambda tid: task, run_task=run_task))
     monkeypatch.setattr(autoclose, "finish_terminal", lambda **k: finished.append(k))
-    result = CliRunner().invoke(automation.automation_app, ["run", TID])
+    result = CliRunner().invoke(automation_cli.automation_app, ["run", TID])
     assert result.exception is None, result.output
     assert finished == [{"success": False}]
     assert note in result.output and "Fertig." not in result.output.split("Running", 1)[1]
@@ -650,10 +651,10 @@ def test_a_manual_run_of_a_consumed_one_time_task_is_refused(env, status):
     if status == "consumed":
         manager._mark_once_consumed(task)
     finished = []
-    env.monkeypatch.setattr(automation, "get_manager",
+    env.monkeypatch.setattr(automation_cli, "get_manager",
                             lambda: AutomationManager(storage_dir=str(env.store)))
     env.monkeypatch.setattr(autoclose, "finish_terminal", lambda **k: finished.append(k))
-    result = CliRunner().invoke(automation.automation_app, ["run", TID])
+    result = CliRunner().invoke(automation_cli.automation_app, ["run", TID])
     assert result.exception is None, result.output
     if status == "consumed":
         assert seen["calls"] == 0, "a consumed one-time task ran again"
@@ -839,10 +840,10 @@ def test_a_manual_run_of_a_daily_task_that_ran_still_goes(env):
     assert manager._record_successful_run(task) is not None
     assert _record(env)["last_run"]
     finished = []
-    env.monkeypatch.setattr(automation, "get_manager",
+    env.monkeypatch.setattr(automation_cli, "get_manager",
                             lambda: AutomationManager(storage_dir=str(env.store)))
     env.monkeypatch.setattr(autoclose, "finish_terminal", lambda **k: finished.append(k))
-    result = CliRunner().invoke(automation.automation_app, ["run", TID])
+    result = CliRunner().invoke(automation_cli.automation_app, ["run", TID])
     assert result.exception is None, result.output
     assert seen["calls"] == 1 and finished == [{"success": True}]
 

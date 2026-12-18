@@ -15,6 +15,11 @@ its guard passed and the screen was overwritten anyway.
 guard is deliberate (Rule 2 prefers an executable guard over a prose rule):
 `research_agent` imports `Live` function-locally, so an import-based check
 would not have caught it.
+
+A Rich `console.status(...)` spinner is a `Live` too, and it painted past
+`UI.live()`'s answer because the first guard looks for `Live(` only. The
+engine paints no spinner: what it is doing is a narration line, and a
+terminal shows that line through VAF's printer. The second guard keeps it so.
 """
 import re
 from pathlib import Path
@@ -31,12 +36,19 @@ ALLOWED = {"vaf/cli/tui.py"}
 
 _DIRECT_LIVE = re.compile(r"(?<![\w.])Live\s*\(")
 
+# Named boundary: `vaf/core/snapshot.py` hosts the `vaf snapshot` typer group, whose
+# commands draw their own status on their own console. It is CLI code in the engine,
+# counted by the typer baseline of tests/test_engine_upward_calls_ratchet.py.
+STATUS_ALLOWED = ALLOWED | {"vaf/core/snapshot.py"}
 
-def _sources():
+_CONSOLE_STATUS = re.compile(r"\bconsole\s*\.\s*status\s*\(")
+
+
+def _sources(allowed=ALLOWED):
     for area in SCANNED:
         for path in sorted((REPO / area).rglob("*.py")):
             rel = path.relative_to(REPO).as_posix()
-            if rel in ALLOWED:
+            if rel in allowed:
                 continue
             yield rel, path.read_text(encoding="utf-8", errors="replace")
 
@@ -55,6 +67,39 @@ def test_no_tool_constructs_a_rich_live_directly():
     assert not offenders, (
         "these build a Rich Live directly instead of asking UI.live():\n  "
         + "\n  ".join(offenders))
+
+
+def test_the_engine_paints_no_status_spinner():
+    """A `console.status(...)` spinner is a Rich Live that no `UI.live()` was asked for:
+    it drew over the confirmation prompt, deadlocked under a workflow's swapped stdout, and
+    draws nothing on the server's and the tray's piped stdout. The engine says what it is
+    doing as a narration line instead. MUTATION: put the tool spinner back around
+    `_execute_tool_and_spawns` in `Agent.chat_step` - red."""
+    offenders = []
+    for rel, text in _sources(STATUS_ALLOWED):
+        for lineno, line in enumerate(text.splitlines(), 1):
+            stripped = line.strip()
+            if stripped.startswith("#"):
+                continue
+            if _CONSOLE_STATUS.search(line):
+                offenders.append(f"{rel}:{lineno}: {stripped[:90]}")
+    assert not offenders, (
+        "these paint a Rich status spinner; publish a narration line instead "
+        "(vaf.core.narration):\n  " + "\n  ".join(offenders))
+
+
+def test_the_status_pattern_sees_each_spinner_shape():
+    """The guard's pattern, on the shapes the engine used and on its clean neighbours."""
+    hits = ['with UI.console.status("[bold cyan] Routing Tools...", spinner="dots"):',
+            "with UI_Class.console.status(",
+            'with console.status("Restoring..."):',
+            "with self.console . status (msg):"]
+    clean = ["res.status(404)", "console.status_line = 1", "mgr.status()",
+             "my_console.status(x)"]
+    for line in hits:
+        assert _CONSOLE_STATUS.search(line), line
+    for line in clean:
+        assert not _CONSOLE_STATUS.search(line), line
 
 
 def test_the_factory_hands_back_a_silent_stand_in_while_an_app_owns_the_screen():

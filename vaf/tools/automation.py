@@ -886,25 +886,24 @@ Return ONLY valid JSON array, no explanations, no markdown code blocks."""
         """
         try:
             import requests
-            from vaf.cli.ui import UI
+            from vaf.core.narration import Narration as UI
             
-            # Use same animation style as workflow matches
-            with UI.console.status("[bold cyan](O_O)  Analyzing automation name...[/bold cyan]", spinner="dots"):
-                # Build context about extracted parameters
-                params_context = ""
-                if extracted_params:
-                    params_list = []
-                    if "city" in extracted_params:
-                        params_list.append(f"city: {extracted_params['city']}")
-                    if "category" in extracted_params:
-                        params_list.append(f"category: {extracted_params['category']}")
-                    if "symbol" in extracted_params:
-                        params_list.append(f"symbol: {extracted_params['symbol']}")
-                    if params_list:
-                        params_context = f"\n\nExtracted parameters: {', '.join(params_list)}"
+            UI.event("Info", "Analyzing automation name...", style="dim")
+            # Build context about extracted parameters
+            params_context = ""
+            if extracted_params:
+                params_list = []
+                if "city" in extracted_params:
+                    params_list.append(f"city: {extracted_params['city']}")
+                if "category" in extracted_params:
+                    params_list.append(f"category: {extracted_params['category']}")
+                if "symbol" in extracted_params:
+                    params_list.append(f"symbol: {extracted_params['symbol']}")
+                if params_list:
+                    params_context = f"\n\nExtracted parameters: {', '.join(params_list)}"
                 
-                # Simple prompt to LLM: "Generate a short name for this automation"
-                llm_prompt = f"""Generate a short, descriptive name for this automation task.
+            # Simple prompt to LLM: "Generate a short name for this automation"
+            llm_prompt = f"""Generate a short, descriptive name for this automation task.
 
 Task description: {prompt}{params_context}
 
@@ -924,25 +923,25 @@ Examples:
 
 Return ONLY the name, no explanations, no quotes, no markdown, just the name:"""
 
-                messages = [{"role": "user", "content": llm_prompt}]
+            messages = [{"role": "user", "content": llm_prompt}]
                 
-                # Provider-aware: query_llm reaches the cloud provider OR the local server,
-                # instead of the hardcoded 127.0.0.1:8080 + local-Agent()-spinup fallback.
-                import re
-                name = self.query_llm(messages, max_tokens=50, temperature=0.2, timeout=10)
-                if name:
-                    name = name.strip('"\'` \n\t')
-                    if name.startswith('```'):
-                        _nlines = name.split('\n')
-                        name = '\n'.join(_nlines[1:-1]) if len(_nlines) > 2 else name
-                        name = name.strip()
-                    if name and len(name) <= 50:
-                        def safe_name(text):
-                            if not text:
-                                return ""
-                            sanitized = re.sub(r'[^\w]', '_', str(text))
-                            return sanitized.strip('_')[:30]
-                        return safe_name(name)
+            # Provider-aware: query_llm reaches the cloud provider OR the local server,
+            # instead of the hardcoded 127.0.0.1:8080 + local-Agent()-spinup fallback.
+            import re
+            name = self.query_llm(messages, max_tokens=50, temperature=0.2, timeout=10)
+            if name:
+                name = name.strip('"\'` \n\t')
+                if name.startswith('```'):
+                    _nlines = name.split('\n')
+                    name = '\n'.join(_nlines[1:-1]) if len(_nlines) > 2 else name
+                    name = name.strip()
+                if name and len(name) <= 50:
+                    def safe_name(text):
+                        if not text:
+                            return ""
+                        sanitized = re.sub(r'[^\w]', '_', str(text))
+                        return sanitized.strip('_')[:30]
+                    return safe_name(name)
                 
         except Exception as e:
             # Silent fallback - don't show error to user

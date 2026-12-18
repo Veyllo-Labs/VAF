@@ -366,7 +366,7 @@ from vaf.cli.cmd import devices as devices_cmd
 from vaf.cli.cmd import relay as relay_cmd
 from vaf.core.session import session_app
 from vaf.core.snapshot import snapshot_app
-from vaf.core.automation import automation_app
+from vaf.cli.cmd.automation import automation_app
 
 app = typer.Typer(
     name="vaf",

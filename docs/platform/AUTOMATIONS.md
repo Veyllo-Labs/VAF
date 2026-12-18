@@ -166,12 +166,12 @@ the lead before a failure, what happens next, the workflow summaries) are German
 catalogue to look them up in, and a failure's own reason is the engine's or provider's text as
 it came (often English); localizing them is a change of its own.
 
-Named boundary: `RunOutcome` is not on the facade. Measured: no code outside
-`vaf/core/automation.py` reads an automation run's outcome (the four `run_task` callers ignore
-its return value but for a log preview, and `vaf automation run` lives in the same module), and
-the facade has no automation runner; an embedder with a scheduler of its own
-(`RoomTriggerWatch`, [EMBEDDING.md](../EMBEDDING.md)) judges its turn the way this lane does,
-with `Agent.last_turn` and `vaf.returned_turn_copy`.
+Named boundary: `RunOutcome` is not on the facade. Measured: outside `vaf/core/automation.py`
+one reader takes an automation run's outcome, VAF's own CLI (`vaf automation run` in
+`vaf/cli/cmd/automation.py`, through `on_outcome`; the four `run_task` callers ignore its
+return value but for a log preview), and the facade has no automation runner; an embedder with
+a scheduler of its own (`RoomTriggerWatch`, [EMBEDDING.md](../EMBEDDING.md)) judges its turn
+the way this lane does, with `Agent.last_turn` and `vaf.returned_turn_copy`.
 
 Named boundary: the agent's **Today** line (`format_daily_calendar_status`) reads the record
 only, so a daily task whose run failed today reads "Due (not yet run today)". The run log

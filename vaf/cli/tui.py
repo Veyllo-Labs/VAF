@@ -580,7 +580,7 @@ O))         O))       O))))))))
         Returns transcribed text or None.
         """
         try:
-            from vaf.core.speech import get_speech_manager
+            from vaf.core.speech import get_speech_manager, stt_locale
             sm = get_speech_manager()
             
             if not sm.is_stt_enabled():
@@ -596,8 +596,10 @@ O))         O))       O))))))))
             self.console.rule("[bold red]● Recording[/bold red]", style="red")
             self.console.print(Align.center("[dim]Speak now... (Silence to finish)[/dim]"))
             
-            # Capture
-            text = sm.listen(prompt="Listening...", timeout=5)
+            # Capture; the capture paints nothing, this terminal paints its meter.
+            locale = stt_locale()
+            text = sm.listen(prompt="Listening...", timeout=5, lang=locale,
+                             on_state=listen_meter(locale))
             
             # Clear UI artifacts (optional, or just show result)
             if text:
@@ -1259,6 +1261,43 @@ def get_tui(theme: str = None) -> TUI:
     if _tui_instance is None or theme:
         _tui_instance = TUI(theme)
     return _tui_instance
+
+
+def listen_meter(locale: str) -> Callable[..., None]:
+    """The classic terminal's level meter for one microphone capture, as the `on_state`
+    callback of `SpeechManager.listen` (which paints nothing itself): the header line names
+    the locale, then one line redrawn in place per level tick, then the closing line. The
+    meter is raw cursor writes on stdout for a smooth redraw without a newline per tick, so it
+    belongs to a plain terminal and never to an alternate screen. Plain text on the raw writes:
+    markup there is printed literally, brackets and all."""
+    state = {"header": False}
+
+    def on_state(phase: str, energy: float = 0.0, threshold: float = 0.0) -> None:
+        if phase == "calibrating":
+            UI.event("Speech", f"Listening ({locale})...", style="dim")
+            # UI's console removes the CR of end="\r" like every control character; the
+            # recording line below starts with its own "\r\033[K" anyway.
+            UI.print("[dim]Calibrating noise...[/dim]", end="\r")
+        elif phase in ("recording", "speaking"):
+            if phase == "recording" and not state["header"]:
+                state["header"] = True
+                sys.stdout.write(f"\r\033[K● Recording ({locale})   ")
+                sys.stdout.flush()
+                return
+            # Logarithmic bar; \033[K clears the line from the cursor to its end.
+            bar_len = int(math.log(energy + 1) * 2)
+            bar = "█" * min(bar_len, 20)
+            status = "● SPEAKING " if phase == "speaking" else "● Recording"
+            sys.stdout.write(f"\r\033[K{status} [{bar:<20}] ({int(energy)}/{int(threshold)}) ")
+            sys.stdout.flush()
+        elif phase == "timeout":
+            sys.stdout.write("\r\033[K\n")
+            UI.print("[yellow]Timeout: No speech detected.[/yellow]")
+        elif phase == "processing":
+            sys.stdout.write("\r\033[K")
+            UI.print("[dim]Processing...[/dim]")
+
+    return on_state
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

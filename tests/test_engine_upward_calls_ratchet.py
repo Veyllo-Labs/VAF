@@ -19,6 +19,8 @@ Two measurements, each an AST scan of the tree (comments and docstrings never co
    engine: ``vaf/core/**``, ``vaf/tools/**``, ``vaf/memory/**``, ``vaf/workflows/**`` and
    ``vaf/framework.py``. The web modules are not in it: they live in ``vaf/harness``, VAF's
    product package, with the rest of its web and desktop layer.
+   ``_ENGINE_TYPER_IMPORTS`` is the same scan for ``typer``: an engine module that hosts a
+   typer command group is CLI code in the engine, whether or not it imports ``vaf.cli``.
 
 A third measurement, ``_ENGINE_API_IMPORTS`` (import statements of ``vaf.api`` in the same
 engine scope), went from 7 to 0 and became part of the hard zero below: the messenger send
@@ -61,17 +63,24 @@ the local Whisper model moved into the speech client. Every later step of separa
 UI from the framework lowers its entries in the same change. Since then the engine's import
 of a web module is a hard zero, not a count.
 
-The 22 engine imports of ``vaf.cli`` that remain, by what they still do:
-
-* terminal decoration of the engine (``UI.print`` in ``agent.py`` ``load_model`` and in
-  ``speech.py``; the ``UI.console.status`` spinners in ``agent.py`` (7) and
-  ``tools/automation.py``; ``autoclose.finish_terminal`` in ``core/automation.py``): 11 lines;
-* the sub-agent panels and their app-mode reads (``AnimatedHeader``, ``_StaticHeader``,
-  ``UI.live``, ``UI.app_mode_active``, ``ThemeManager``: ``tools/coder.py`` 5,
-  ``tools/librarian.py`` 3, ``tools/research_agent.py`` 3): 11 lines.
-
 The web server's own ``autosuggest_for`` import of ``vaf.cli`` left the count with the move of
 the web modules into ``vaf/harness`` (23 to 22): the product may import its own CLI.
+
+The engine's terminal decorations leaving it took the engine's imports of ``vaf.cli`` from 22
+to 11. The five ``UI.console.status`` spinners (``agent.py`` four, ``tools/automation.py`` one)
+went, and each one's narration line stays: a terminal shows it through VAF's printer. The
+three ``UI.print`` advice lines of ``load_model`` became narration warnings. ``speech.py``'s
+``listen`` paints nothing, and the classic terminal paints its meter from ``on_state``
+(``vaf.cli.tui.listen_meter``). The ``vaf automation`` command group, whose ``run`` holds its
+window through ``autoclose.finish_terminal``, moved to ``vaf/cli/cmd/automation.py``, and its
+``import typer`` with it (``_ENGINE_TYPER_IMPORTS`` 3 to 2).
+
+The 11 engine imports of ``vaf.cli`` that remain are the sub-agent panels and their app-mode
+reads (``AnimatedHeader``, ``_StaticHeader``, ``UI.live``, ``UI.app_mode_active``,
+``ThemeManager``): ``tools/coder.py`` 5, ``tools/librarian.py`` 3, ``tools/research_agent.py``
+3. The two engine modules that still host a typer group are named in
+``_ENGINE_TYPER_IMPORTS``: ``core/session.py`` (``vaf session``) and ``core/snapshot.py``
+(``vaf snapshot``).
 
 Named boundary: the CLI's own ``get_web_interface`` (``vaf/cli/cmd/run.py``) shadows the
 real one so a slim install degrades to a no-op; calls through it are not counted by (1). The
@@ -122,13 +131,14 @@ _WEB_IMPORTERS = frozenset({
     "vaf/tray.py",
 })
 _ENGINE_CLI_IMPORTS = {
-    "vaf/core/agent.py": 8,
-    "vaf/core/automation.py": 1,
-    "vaf/core/speech.py": 1,
-    "vaf/tools/automation.py": 1,
     "vaf/tools/coder.py": 5,
     "vaf/tools/librarian.py": 3,
     "vaf/tools/research_agent.py": 3,
+}
+# Engine modules hosting a typer command group (module docstring, measurement 2).
+_ENGINE_TYPER_IMPORTS = {
+    "vaf/core/session.py": 1,
+    "vaf/core/snapshot.py": 1,
 }
 
 
@@ -385,7 +395,9 @@ def _verdict(found: Counter, baseline: dict, what: str) -> list:
 
 
 def test_no_new_upward_call():
-    """MUTATION: add one get_web_interface().log(...) call in any engine file - red."""
+    """MUTATION: add one get_web_interface().log(...) call in any engine file - red; put
+    `from vaf.cli.ui import UI` back into `Agent._route_tools` - red; add `import typer` to
+    vaf/core/automation.py - red."""
     calls, importers = scan_web_calls()
     wrong = _verdict(calls, _WEB_CALLS, "call(s) into the web modules")
     wrong += [f"{rel}: imports a web module and is not in _WEB_IMPORTERS"
@@ -394,6 +406,8 @@ def test_no_new_upward_call():
               for rel in sorted(_WEB_IMPORTERS - importers)]
     wrong += _verdict(scan_engine_imports("vaf.cli"), _ENGINE_CLI_IMPORTS,
                       "engine import(s) of vaf.cli")
+    wrong += _verdict(scan_engine_imports("typer"), _ENGINE_TYPER_IMPORTS,
+                      "engine import(s) of typer (a CLI group belongs in vaf/cli/cmd)")
     assert wrong == []
 
 
@@ -632,7 +646,8 @@ def test_the_baselines_only_shrink():
 def test_the_totals_are_the_ones_the_docstring_names_or_lower():
     """The frozen baselines add up to at most the post-move measurement."""
     assert sum(_WEB_CALLS.values()) <= 15 and len(_WEB_IMPORTERS) <= 9
-    assert sum(_ENGINE_CLI_IMPORTS.values()) <= 22
+    assert sum(_ENGINE_CLI_IMPORTS.values()) <= 11
+    assert sum(_ENGINE_TYPER_IMPORTS.values()) <= 2
 
 
 def test_the_scan_sees_each_shape_it_counts(tmp_path):
@@ -655,18 +670,25 @@ def test_the_scan_sees_each_shape_it_counts(tmp_path):
         "from vaf import cli\n"
         "def g():\n"
         "    vaf.harness.web_interface.get_web_interface()\n")
+    # A typer group in the engine, by both import shapes; `typer_tools` only shares a prefix.
+    (core / "group.py").write_text("import typer\n"
+                                   "import typer_tools\n"
+                                   "def h():\n"
+                                   "    from typer.testing import CliRunner\n")
     calls, importers = scan_web_calls(tmp_path)
     assert calls == Counter({"vaf/core/engine.py": 4, "vaf/core/qualified.py": 1})
     assert importers == {"vaf/core/engine.py", "vaf/core/qualified.py"}
     assert scan_engine_imports("vaf.cli", tmp_path) == Counter({"vaf/core/engine.py": 1,
                                                                 "vaf/core/qualified.py": 1})
+    assert scan_engine_imports("typer", tmp_path) == Counter({"vaf/core/group.py": 2})
 
 
 if __name__ == "__main__":
     target = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT
     web_calls, web_importers = scan_web_calls(target)
     for title, data in (("_WEB_CALLS", web_calls),
-                        ("_ENGINE_CLI_IMPORTS", scan_engine_imports("vaf.cli", target))):
+                        ("_ENGINE_CLI_IMPORTS", scan_engine_imports("vaf.cli", target)),
+                        ("_ENGINE_TYPER_IMPORTS", scan_engine_imports("typer", target))):
         print(f"# {title}: {sum(data.values())} in {len(data)} files")
         print(f"{title} = {{")
         for rel, n in sorted(data.items()):

@@ -10,9 +10,9 @@ is the entry every sender uses (the ``send_whatsapp`` tool, delivery to the main
 the dashboard's own send), and it reaches the Node on one of two lanes:
 
 - **In the bridge's process**: the bridge registers its sender (``set_in_process_sender``)
-  when it is imported. That sender asks the reply rule, picks the account's own process,
-  queues the message and waits for the Node's answer; it gives None when this process has no
-  live Node for the account, and the send takes the file lane.
+  when it is imported. That sender picks the account's own process; with a live Node there
+  it asks the reply rule, queues the message and waits for the Node's answer, and without
+  one it gives None and the send takes the file lane.
 - **Through files, from any other process of the same OS user** (``vaf workflow``,
   ``vaf automation start``, the terminal app): a request file under the user's data
   directory (``whatsapp_bridge_ipc/requests``, created 0600), which the running bridge's
@@ -21,8 +21,9 @@ the dashboard's own send), and it reaches the Node on one of two lanes:
 
 The reply rule (may the agent write to this chat without being asked to reach a contact)
 needs the Node's LID map and the running processes' scopes, which only the bridge's process
-has, so it is asked there on both lanes: by the in-process sender, and by the sender loop
-for a request file that carries ``allow_contact_send`` other than ``true``.
+has, so it is asked there on both lanes: by the in-process sender once it found the
+account's live Node, and by the sender loop for a request file that carries
+``allow_contact_send`` other than ``true``.
 
 WhatsApp message limit: ~65536 bytes per message; we chunk at 4000 chars (like OpenClaw) for
 readability.

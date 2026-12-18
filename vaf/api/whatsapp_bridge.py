@@ -1575,18 +1575,22 @@ def _send_in_process(
 ) -> Optional[str]:
     """The in-process lane of `whatsapp_send.send_with_confirmation`, registered at import.
 
-    The account is already resolved (`config.messenger_lane_identity`). A chat the reply rule
-    refuses answers REPLY_NOT_ALLOWED unless `allow_contact_send`. With a live Node of that
-    account in this process, the message goes on the bridge's queue and the Node's answer is
-    waited for; without one this returns None and the send takes the file lane, whose state
-    says at once whether a bridge runs elsewhere."""
-    if not allow_contact_send and not _is_reply_allowed(username, chat_jid, user_scope_id=user_scope_id):
-        return whatsapp_send.REPLY_NOT_ALLOWED
+    The account is already resolved (`config.messenger_lane_identity`). Without a live Node
+    of that account in this process this returns None and the send takes the file lane, whose
+    state says at once whether a bridge runs elsewhere; the bridge that consumes the request
+    asks the reply rule there. With one, a chat the reply rule refuses answers
+    REPLY_NOT_ALLOWED unless `allow_contact_send`, and otherwise the message goes on the
+    bridge's queue and the Node's answer is waited for."""
     scope = str(user_scope_id or "").strip() or None
     _, proc = _process_for(username, scope)
-    # While this process's bridge is down, nothing would read the Node's answer.
+    # While this process's bridge is down, nothing would read the Node's answer. The rule is
+    # asked only past this point: an @lid resolves also through the LID mappings the Nodes
+    # report to the bridge that runs them, so a process without the account's live Node
+    # would answer it from an empty copy.
     if not proc or proc.poll() is not None or not is_bridge_running():
         return None
+    if not allow_contact_send and not _is_reply_allowed(username, chat_jid, user_scope_id=user_scope_id):
+        return whatsapp_send.REPLY_NOT_ALLOWED
     req_id = str(uuid.uuid4())
     result_queue: queue.Queue = queue.Queue()
     with _pending_sends_lock:

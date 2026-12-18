@@ -389,6 +389,41 @@ def test_without_a_registered_sender_the_send_becomes_a_request_file(admin_node,
     assert wa._outgoing_queue.empty() and admin_node.asked == [], "the producer asked the rule itself"
 
 
+def test_the_in_process_sender_refuses_a_chat_the_reply_rule_refuses(admin_node):
+    """With the account's Node in this process, the sender asks the reply rule (under the
+    send's scope) before anything is queued or written; `allow_contact_send` skips it.
+    MUTATION: drop the rule check in `_send_in_process` - red."""
+    admin_node.rule["allowed"] = False
+    out = whatsapp_send.send_with_confirmation("admin", JID, "hi", timeout=0.05, user_scope_id=ADMIN_SCOPE)
+    assert out == whatsapp_send.REPLY_NOT_ALLOWED
+    assert admin_node.asked == [("admin", JID, ADMIN_SCOPE)]
+    assert wa._outgoing_queue.empty() and _requests() == []
+
+    admin_node.asked.clear()
+    out = whatsapp_send.send_with_confirmation("admin", JID, "hi", timeout=0.05, user_scope_id=ADMIN_SCOPE,
+                                               allow_contact_send=True)
+    assert out == whatsapp_send.SEND_UNCONFIRMED and admin_node.asked == []
+    assert wa._outgoing_queue.get_nowait()[:3] == ("admin", JID, "hi")
+    assert _requests() == []
+
+
+def test_without_a_live_node_here_the_bridge_that_has_one_decides(admin_node, monkeypatch):
+    """The reply rule resolves an @lid also through the mappings the Nodes report to the
+    bridge that runs them, so a process whose Node for the account is not alive leaves the
+    decision to the bridge that consumes the request file: no local refusal, the request
+    carries `allow_contact_send: false`.
+    MUTATION: ask the rule before looking for the live Node - red."""
+    monkeypatch.setattr(wa, "_processes", {"admin": SimpleNamespace(stdin=io.StringIO(), poll=lambda: 1)})
+    admin_node.rule["allowed"] = False
+    seen = []
+    consumer = threading.Thread(target=_consume_one, args=(seen,), daemon=True)
+    consumer.start()
+    out = whatsapp_send.send_with_confirmation("admin", JID, "hi", timeout=5.0, user_scope_id=ADMIN_SCOPE)
+    consumer.join(5)
+    assert out == "Message sent via WhatsApp." and admin_node.asked == []
+    assert [d["allow_contact_send"] for d in seen] == [False]
+
+
 # -- the reply rule on a request file -------------------------------------------------------
 
 _ABSENT = object()
@@ -396,8 +431,8 @@ _ABSENT = object()
 
 def _file_request_pass(node, value, req_id):
     """Write one request file carrying `allow_contact_send` = `value` (or no key), run one
-    sender-loop pass over it, and return (whether the rule was asked, the result file, what
-    the Node was told)."""
+    sender-loop pass over it, and return (whom the rule was asked about, under which scope;
+    the result file; what the Node was told)."""
     response = whatsapp_send.ipc_results_dir() / f"{req_id}.json"
     request = {"req_id": req_id, "username": "admin", "chat_jid": JID, "text": "hi",
                "voice_path": "", "document_path": "", "response_path": str(response),
@@ -417,7 +452,7 @@ def _file_request_pass(node, value, req_id):
     node.written.truncate()
     wa._sender_loop(q, threading.Event())
     result = json.loads(response.read_bytes()) if response.exists() else None
-    return bool(node.asked), result, _sent_to_node(node)
+    return list(node.asked), result, _sent_to_node(node)
 
 
 @pytest.mark.parametrize("value", [_ABSENT, True, False, "no", 0, None, 1, "true"],
@@ -425,15 +460,16 @@ def _file_request_pass(node, value, req_id):
 def test_file_request_reply_gate(admin_node, value):
     """The bridge asks the reply rule for a request file unless it says exactly `true` or has
     no key (an older producer checked); a refusal reaches the caller word for word, and nothing
-    reaches the Node. MUTATION: treat any truthy value as allowed ("no" passes); check legacy
-    files; prefix the refusal - red."""
+    reaches the Node. The rule is asked under the request's scope, not one resolved from the
+    name. MUTATION: treat any truthy value as allowed ("no" passes); check legacy files;
+    prefix the refusal; ask without `user_scope_id` - red."""
     admin_node.rule["allowed"] = False
     asked, result, to_node = _file_request_pass(admin_node, value, "rq")
     if value is _ABSENT or value is True:
-        assert not asked and result is None
+        assert asked == [] and result is None
         assert [c["text"] for c in to_node] == ["hi"]
         return
-    assert asked and to_node == []
+    assert asked == [("admin", JID, ADMIN_SCOPE)] and to_node == []
     assert result["success"] is False and result["error"] == whatsapp_send.REPLY_NOT_ALLOWED
     # The caller's wait hands the refusal back as it is, without the delivery-failure prefix.
     whatsapp_send.write_json_atomic(whatsapp_send.ipc_results_dir() / "again.json", result)
@@ -444,7 +480,8 @@ def test_file_request_reply_gate(admin_node, value):
 def test_an_allowed_file_request_is_checked_and_sent(admin_node):
     admin_node.rule["allowed"] = True
     asked, result, to_node = _file_request_pass(admin_node, False, "ok")
-    assert asked and result is None and [c["text"] for c in to_node] == ["hi"]
+    assert asked == [("admin", JID, ADMIN_SCOPE)] and result is None
+    assert [c["text"] for c in to_node] == ["hi"]
 
 
 def _draw(rng):
@@ -477,7 +514,7 @@ def test_the_reply_gate_fuzzed(admin_node):
         asked, result, to_node = _file_request_pass(admin_node, value, f"f{n}")
         expected = not (value is _ABSENT or value is True)
         refused = bool(result) and result.get("error") == whatsapp_send.REPLY_NOT_ALLOWED
-        if asked != expected or refused != expected or bool(to_node) == expected:
+        if bool(asked) != expected or refused != expected or bool(to_node) == expected:
             mismatches.append((n, value, asked, result, to_node))
     assert mismatches == []
 

@@ -166,25 +166,42 @@ def test_a_mistyped_flag_runs_nothing(tmp_path, key):
 
 
 def test_example_05_echoes_the_person_not_the_engines_turn_block():
-    """The engine sends a `<turn>` block of its own as a user message, just before what the
-    person typed; the offline echo repeats the person, also one who types "<turn>". The
-    order is the one a scripted step receives (measured). MUTATION: pick the person's
-    message by a `<turn>` prefix filter again, or take the second-to-last message - red."""
+    """A guard's retry round ends with the engine's own `<turn>` block, a user message that
+    is data for the model, not something the person typed; the offline echo repeats the line
+    the example passed to `run()`, also one that says "<turn>". The request is the second
+    round's (measured). MUTATION: have `echo` read the request's last message - red."""
     import runpy
     from types import SimpleNamespace
 
+    source = (EXAMPLES / OFFLINE["05"]).read_bytes().decode("utf-8")
+    assert "messages[-1]" not in source
     echo = runpy.run_path(str(EXAMPLES / OFFLINE["05"]), run_name="example_05")["echo"]
-    block = {"role": "user", "content": "<turn>\nToday is a day.\n## Available Tools\n</turn>"}
     request = SimpleNamespace(messages=[
         {"role": "system", "content": "persona"},
-        {"role": "user", "content": "first"},
-        {"role": "assistant", "content": "You said: first (0 earlier replies in this chat)"},
-        block,
-        {"role": "user", "content": "second"},
+        {"role": "user", "content": "ok do it"},
+        {"role": "assistant", "content": "You said: ok do it (3 earlier replies in this chat)"},
+        {"role": "system", "content": "No tool ran this turn. Run it again."},
+        {"role": "user", "content": "<turn>\nToday is a day.\n## Available Tools\n</turn>"},
     ])
-    assert echo(request) == "You said: second (1 earlier replies in this chat)"
-    request.messages[-1] = {"role": "user", "content": "<turn> is what I typed"}
-    assert echo(request) == "You said: <turn> is what I typed (1 earlier replies in this chat)"
+    assert echo(request, "ok do it") == "You said: ok do it (1 earlier replies in this chat)"
+    assert (echo(request, "<turn> is what I typed")
+            == "You said: <turn> is what I typed (1 earlier replies in this chat)")
+
+
+def test_example_05_keeps_the_persons_words_on_a_retry_round(tmp_path):
+    """Model health re-runs the fourth turn of this chat once (no tool ran after a reply that
+    sounded like an action); the second round's request ends with the engine's `<turn>`
+    block. The echo took that block for the person's words and printed it, and under cp1252
+    the run died on its first non-cp1252 character. The `(4 earlier replies` line proves the
+    retry ran, so a change to model health's thresholds turns this red, never vacuously
+    green. MUTATION: take `said` from the request's last message again - red."""
+    stdin = "hello\nsend the mail now\nok\nok do it\nI deleted the file\n"
+    out = _run(OFFLINE["05"], tmp_path / "work", tmp_path / "home", "--offline", stdin=stdin)
+    for line in ("You said: ok do it (3 earlier replies in this chat)",
+                 "You said: ok do it (4 earlier replies in this chat)",
+                 "You said: I deleted the file (5 earlier replies in this chat)"):
+        assert line in out, f"missing {line!r} in:\n{out[-3000:]}"
+    assert "<turn>" not in out, out[-3000:]
 
 
 def test_a_sandbox_that_builds_an_agent_runs_no_local_model():

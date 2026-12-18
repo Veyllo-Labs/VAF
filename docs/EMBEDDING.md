@@ -502,15 +502,17 @@ taking no step. `complete()` is an aside too. The default `""` makes those lanes
 to their own defaults and `complete()` return None. `backend.requests` holds a
 `ScriptedBackend.Request(messages, tools, streamed)` per request, rounds and asides in
 order: a copy of the messages sent, the names of the tools offered, and `streamed` (True for
-a round).
+a round). A round's last message is not always the person's: a guard's retry round ends
+with the engine's own per-turn block, so a callable that needs the person's words takes them
+from its own code (the text it passed to `run()`), never from `request.messages[-1]`.
 
 **When the script runs out**, the round fails with `no scripted reply left for round <n>
 (the script had <m> steps)`: `last_turn.failed` is True and `vaf.is_error_reply(answer)` is
 True. The engine counts some very short replies as empty and asks the model again, a bare
 `"ok"` among them, so `ScriptedBackend(["ok"])` fails its second round; script a reply of a
-few words, or a step for the retry. A callable step that raises, or returns something that is not a step, fails its round
-the same way, with a text that names the round (`the scripted step for round <n> raised
-...`).
+few words, or a step for the retry. A callable step that raises, or returns something that
+is not a step, fails its round the same way, with a text that names the round (`the
+scripted step for round <n> raised ...`).
 
 **One backend serves one agent.** The first agent that builds its engine with it owns it;
 another agent building its engine with the same instance raises ValueError. Build one per
@@ -707,11 +709,11 @@ returns the same text or marker alone.
 
 `agent.last_turn`, read after `run()`, says which of these happened: a frozen
 `vaf.TurnStatus` whose `failed` is True when the turn produced no answer (a provider
-failure, no backend to run it on, when `run()` returns an empty text, or a loop-protection
-stop; a reply that a guard had sent back for correction is no
-answer yet), and whose `failure` is the failure text exactly as
-`on_token` received it, also for a turn that answered first. If you store `run()`'s return
-value, `failed` is all you need: that value never holds a failure that followed an answer.
+failure, a loop-protection stop, or no backend to run it on, in which case `run()` returns
+an empty text; a reply that a guard had sent back for correction is no answer yet), and
+whose `failure` is the failure text exactly as `on_token` received it, also for a turn that
+answered first. If you store `run()`'s return value, `failed` is all you need: that value
+never holds a failure that followed an answer.
 If you keep a transcript of what `on_token` received, see "Your own transcript of the
 stream" after the notes below.
 

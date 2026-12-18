@@ -23,14 +23,9 @@ from vaf import Agent
 ID_FILE = Path("chat_session_id.txt")  # where THIS app remembers its session id
 
 
-def echo(request) -> str:
+def echo(request, said: str) -> str:
     """The offline reply: what the person just typed, and how many replies came before it
     in this chat (the count goes on after a restart)."""
-    # What the person typed is the last message of the request. Just before it the engine
-    # puts a user message of its own, its `<turn>` block (the clock, the tool notes): data
-    # for the model, not something the person typed. Told apart by place, not by content,
-    # so a person who types "<turn>" is still echoed.
-    said = str(request.messages[-1].get("content") or "")
     replies = [m for m in request.messages if m.get("role") == "assistant"]
     return f"You said: {said} ({len(replies)} earlier replies in this chat)"
 
@@ -53,7 +48,11 @@ def main() -> None:
         return
     if sys.argv[1:] not in ([], ["--offline"]):
         sys.exit(usage)
-    backend = vaf.ScriptedBackend(echo) if "--offline" in sys.argv else None
+    line = ""
+    # The lambda reads the loop's `line` when the engine calls it: a request's last message
+    # is not always the person's (a guard's retry round ends with the engine's own block).
+    backend = (vaf.ScriptedBackend(lambda request: echo(request, line))
+               if "--offline" in sys.argv else None)
     agent = make_agent(backend)
     print("Chat - type 'quit' to exit. The conversation persists across restarts.")
     while True:

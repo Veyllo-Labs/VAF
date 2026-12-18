@@ -155,6 +155,8 @@ def run_subagent(
         except: pass
     
     success = False
+    # Set once the task is reported complete: an interrupt after that point fails nothing.
+    delivered = False
 
     # What the tools of this process announce (file chips, opened documents, live cards)
     # reaches the browser through the web interface's listener, which posts it to the
@@ -264,6 +266,7 @@ def run_subagent(
         # IPC first (file I/O) - MUST happen before any stdout writes
         if ipc and task_id and result:
             ipc.complete_task(task_id, result)
+            delivered = True
             if lg:
                 lg.event("ipc_complete_task", ok=True, **summarize_result(result))
             try:
@@ -277,6 +280,7 @@ def run_subagent(
         if session_id:
             _publish_window_line(session_id, task_id, agent_type,
                                  "Completed successfully", "idle")
+        delivered = True
 
         success = True
             
@@ -315,9 +319,17 @@ def run_subagent(
         # waits on a heartbeat that has stopped, and the chat's step stays running.
         # SystemExit is not one: finish_terminal raises it inside this try for an unknown
         # agent type, whose task is failed already.
-        if isinstance(e, SystemExit):
+        # An interrupt after the task was reported complete (while the window prints its
+        # success line) leaves the completed step alone.
+        if isinstance(e, SystemExit) or delivered:
             raise
-        stopped = f"Stopped: {type(e).__name__}"
+        stopped = ("Stopped: interrupted in the window (Ctrl+C)"
+                   if isinstance(e, KeyboardInterrupt) else "Stopped")
+        if lg:
+            try:
+                lg.event("subagent_interrupted", ok=False, error=type(e).__name__)
+            except Exception:
+                pass
         if ipc and task_id:
             try:
                 ipc.fail_task(task_id, stopped)

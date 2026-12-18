@@ -62,9 +62,11 @@ event port (`agent_events.publish`, the chat named explicitly); its stream threa
 copy of the spawning context, so the lines carry the spawning tool call's account and room
 turn, and a room turn's child without a chat still reaches the room's proven tenant. In the
 child, `vaf subagent run` publishes its completion and its error line, and, when it is
-interrupted (a `KeyboardInterrupt`), fails its IPC task and sends an error line `Stopped:
-KeyboardInterrupt` before the interrupt goes on; the research agent publishes its progress.
-Each is a `subagent_update`; the child's web listener relays them to the parent
+interrupted before its task was reported complete, fails its IPC task and sends an error line
+before the interrupt goes on (`Stopped: interrupted in the window (Ctrl+C)` for a
+`KeyboardInterrupt`, `Stopped` for anything else; the class name goes to its debug log). An
+interrupt after the completion leaves the completed step alone. The research agent publishes
+its progress. Each is a `subagent_update`; the child's web listener relays them to the parent
 like every live view. No sub-agent lane posts to the server by hand
 (`tests/test_agent_events.py::test_only_the_listener_posts_to_the_server`).
 

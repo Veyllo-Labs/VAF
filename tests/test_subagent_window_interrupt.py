@@ -24,12 +24,17 @@ ROOT = Path(__file__).resolve().parents[1]
 
 _CHILD = r'''
 import json
+import os
+from pathlib import Path
 
 import vaf
 import vaf.cli.web_listener as web_listener
+import vaf.core.subagent_debug as subagent_debug
 import vaf.core.subagent_ipc as subagent_ipc
 
 web_listener.install_web_listener = lambda *a, **k: None    # nothing posts to a running VAF
+# The run's debug log goes to the scratch folder, not the checkout's logs/debug.
+subagent_debug.get_debug_root_dir = lambda: Path(os.environ["PROBE_DEBUG_ROOT"])
 calls = []
 
 
@@ -52,13 +57,27 @@ def _interrupted(self, **kwargs):
     raise KeyboardInterrupt()
 
 
-CodingAgentTool.run = _interrupted
+def _done(self, **kwargs):
+    return "finished"
+
+
+def _interrupt_the_success_line(*args, **kwargs):
+    raise KeyboardInterrupt()
+
+
 from vaf.cli.cmd.subagent import run_subagent
+from vaf.cli.ui import UI
 
 report = {}
-for agent_type, task_id in (("coding_agent", "t1"), ("nope", "t2")):
+for case, agent_type, task_id in (
+        ("interrupted", "coding_agent", "panel-seam-probe-interrupted"),
+        ("unknown", "nope", "panel-seam-probe-unknown"),
+        ("delivered", "coding_agent", "panel-seam-probe-delivered")):
     calls.clear()
     events.clear()
+    CodingAgentTool.run = _done if case == "delivered" else _interrupted
+    if case == "delivered":
+        UI.success = staticmethod(_interrupt_the_success_line)
     try:
         run_subagent(agent_type, task="x", task_id=task_id, project_path=None,
                      environment=None, deploy_to=None, resume=False, topic=None,
@@ -68,9 +87,10 @@ for agent_type, task_id in (("coding_agent", "t1"), ("nope", "t2")):
         ended = "KeyboardInterrupt"
     except SystemExit:
         ended = "SystemExit"
-    report[agent_type] = {
+    report[case] = {
         "ended": ended,
         "fail_task": [c[1] for c in calls if c[0] == "fail_task"],
+        "complete_task": [c[1][0] for c in calls if c[0] == "complete_task"],
         "updates": [e[1] for e in events if e[0] == "subagent_update"],
     }
 print("REPORT " + json.dumps(report))
@@ -90,6 +110,7 @@ def _scratch_env(tmp_path) -> dict:
                XDG_CONFIG_HOME=str(tmp_path / "config"), XDG_CACHE_HOME=str(tmp_path / "cache"),
                LOCALAPPDATA=str(tmp_path / "data"), APPDATA=str(tmp_path / "config"),
                VAF_NO_LOCAL_INFERENCE="1", VAF_SESSION_ID="s1", VAF_SPAWN_MODE="piped",
+               PROBE_DEBUG_ROOT=str(tmp_path / "debug"),
                PYTHON_KEYRING_BACKEND="keyring.backends.fail.Keyring")
     env["PYTHONPATH"] = os.pathsep.join(p for p in (str(ROOT), env.get("PYTHONPATH", "")) if p)
     return env
@@ -98,24 +119,40 @@ def _scratch_env(tmp_path) -> dict:
 def test_an_interrupted_window_fails_its_task_and_its_step(tmp_path):
     """MUTATION: drop the `except BaseException` handler - red. MUTATION: drop its
     SystemExit exclusion - red (the unknown agent type's task is failed twice and its step
-    gets an error line of the interrupt's)."""
+    gets an error line of the interrupt's). MUTATION: drop `or delivered` - red (a step
+    reported complete is turned to failed). MUTATION: show the class name again - red."""
     out = subprocess.run([sys.executable, "-c", _CHILD], capture_output=True, text=True,
                          env=_scratch_env(tmp_path), timeout=180, cwd=str(tmp_path))
     lines = [line for line in out.stdout.splitlines() if line.startswith("REPORT ")]
     assert lines, (out.returncode, out.stdout[-2000:], out.stderr[-4000:])
     report = json.loads(lines[-1][len("REPORT "):])
 
-    coder = report["coding_agent"]
+    stopped = "Stopped: interrupted in the window (Ctrl+C)"
+    coder = report["interrupted"]
     assert coder["ended"] == "KeyboardInterrupt"
-    assert coder["fail_task"] == [["t1", "Stopped: KeyboardInterrupt"]]
+    assert coder["fail_task"] == [["panel-seam-probe-interrupted", stopped]]
     errors = [u for u in coder["updates"] if u.get("presence") == "error"]
-    assert len(errors) == 1 and errors[0]["status"] == "Stopped: KeyboardInterrupt", coder
-    assert errors[0].get("taskId") == "t1"
+    assert len(errors) == 1 and errors[0]["status"] == stopped, coder
+    assert errors[0].get("taskId") == "panel-seam-probe-interrupted"
 
-    unknown = report["nope"]
+    unknown = report["unknown"]
     assert unknown["ended"] == "SystemExit"
-    assert unknown["fail_task"] == [["t2", "Unknown sub-agent type: nope"]]
+    assert unknown["fail_task"] == [["panel-seam-probe-unknown", "Unknown sub-agent type: nope"]]
     assert [u for u in unknown["updates"] if u.get("presence") == "error"] == []
+
+    # Interrupted while printing its success line, after the task was reported complete:
+    # nothing is failed, and the step stays completed.
+    delivered = report["delivered"]
+    assert delivered["ended"] == "KeyboardInterrupt"
+    assert delivered["complete_task"] == ["panel-seam-probe-delivered"]
+    assert delivered["fail_task"] == []
+    assert [u for u in delivered["updates"] if u.get("presence") == "error"] == [], delivered
+
+    # The child's debug logs went to the scratch folder, none to the checkout.
+    assert (tmp_path / "debug" / "coding_agent" / "panel-seam-probe-interrupted").is_dir()
+    assert not any((ROOT / "logs" / "debug" / agent / task).exists() for agent, task in (
+        ("coding_agent", "panel-seam-probe-interrupted"), ("nope", "panel-seam-probe-unknown"),
+        ("coding_agent", "panel-seam-probe-delivered")))
 
 
 def test_the_interrupt_handler_re_raises():
@@ -131,5 +168,6 @@ def test_the_interrupt_handler_re_raises():
     body = handlers[0].body
     assert isinstance(body[-1], ast.Raise) and body[-1].exc is None
     first = body[0]
-    assert isinstance(first, ast.If) and ast.unparse(first.test) == "isinstance(e, SystemExit)"
+    assert isinstance(first, ast.If)
+    assert ast.unparse(first.test) == "isinstance(e, SystemExit) or delivered"
     assert isinstance(first.body[0], ast.Raise) and first.body[0].exc is None

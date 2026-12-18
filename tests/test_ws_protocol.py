@@ -14,6 +14,7 @@ import importlib.util
 import json
 import random
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -79,6 +80,9 @@ def test_ui_event_types_on_the_facade():
     assert vaf.UI_EVENT_TYPES == THE_FORTY_NINE
     assert VAF_LIVE_VIEW_TYPES | agent_events.CHANGE_SIGNALS <= vaf.UI_EVENT_TYPES
     assert "UI_EVENT_TYPES" in vaf.__all__
+    # The architecture's facade list names it too. MUTATION: drop it from ARCHITECTURE.md.
+    architecture = (ROOT / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
+    assert architecture.count("vaf.UI_EVENT_TYPES") >= 2
 
 
 def test_every_literal_publisher_type_is_in_the_vocabulary():
@@ -177,13 +181,43 @@ def sink_frame_types():
     return found
 
 
+# The two helpers of web_server.py that build a frame from a type name handed to them
+# (`{"type": kind, ...}`): the wait notices and the attachment index's progress.
+_FRAME_BUILDERS = frozenset({"_queue_wait_sender", "_notify_attachment_index"})
+
+
+def frame_built_types():
+    """The types some code in vaf/ builds a frame of: a dict with a literal `"type"` (both
+    branches of a conditional value), or a literal argument of a frame builder. The registry
+    is left out: it declares and builds nothing. A string that merely equals a type name
+    (`"config"` is a word many modules use) is no frame."""
+    built = set()
+    for path, tree in _python_trees():
+        if path.relative_to(ROOT).as_posix() == wire.REGISTRY_FILE:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Dict):
+                for key, value in zip(node.keys, node.values):
+                    if isinstance(key, ast.Constant) and key.value == "type":
+                        for branch in ((value.body, value.orelse) if isinstance(value, ast.IfExp)
+                                       else (value,)):
+                            if isinstance(branch, ast.Constant) and isinstance(branch.value, str):
+                                built.add(branch.value)
+            elif isinstance(node, ast.Call) and _callee(node) in _FRAME_BUILDERS:
+                built.update(arg.value for arg in node.args
+                             if isinstance(arg, ast.Constant) and isinstance(arg.value, str))
+    return built
+
+
 def test_server_types_cover_every_sender():
     """Three sources, each must be inside SERVER_TYPES: the types the web UI's listeners
-    handle that something in vaf/ sends, every `{"type": ...}` literal of the two web modules,
-    and every literal frame type at a web sink call anywhere in vaf/. MUTATION: remove
-    `chat_wait` from SERVER_OWN_TYPES - red."""
+    handle that some code in vaf/ builds a frame of, every `{"type": ...}` literal of the two
+    web modules, and every literal frame type at a web sink call anywhere in vaf/. What the UI
+    handles and nothing sends is exactly the three named in the registry's docstring.
+    MUTATION: remove `chat_wait` from SERVER_OWN_TYPES - red."""
     consumed = set(wire.extract_consumed(ROOT))
-    handled = consumed & wire.python_constants_among(consumed, ROOT)
+    built = frame_built_types()
+    handled = consumed & built
     literals = set(wire.extract_web_module_literals(ROOT))
     sinks = sink_frame_types()
     assert len(sinks) >= 80, f"the sink scan found too little: {sorted(sinks)}"
@@ -191,13 +225,17 @@ def test_server_types_cover_every_sender():
     assert literals <= SERVER_TYPES, sorted(literals - SERVER_TYPES)
     unregistered = {name: sites for name, sites in sinks.items() if name not in SERVER_TYPES}
     assert not unregistered, f"sent to a browser but not registered: {unregistered}"
+    unsent = consumed - built - vaf.UI_EVENT_TYPES
+    assert unsent == {"api_models", "contact_reply_pending", "config"}, sorted(unsent)
 
 
 def test_no_dead_server_type():
-    """Every own type is a string constant somewhere in vaf/ outside the registry, so the
-    table holds no type nothing sends. MUTATION: add "never_sent" to SERVER_OWN_TYPES - red."""
-    alive = wire.python_constants_among(SERVER_OWN_TYPES, ROOT)
-    assert SERVER_OWN_TYPES <= alive, sorted(SERVER_OWN_TYPES - alive)
+    """Every own type is a frame some code in vaf/ builds (a dict literal or a frame
+    builder's argument), so the table holds no type nothing sends; a string that only equals
+    the name does not count. MUTATION: add "never_sent" to SERVER_OWN_TYPES - red; add
+    "config" back (the page handles it, nothing sends it) - red."""
+    built = frame_built_types()
+    assert SERVER_OWN_TYPES <= built, sorted(SERVER_OWN_TYPES - built)
 
 
 def test_own_and_port_types_are_disjoint():
@@ -389,24 +427,86 @@ def test_the_gate_against_a_reference():
 # ── the one protocol doc ────────────────────────────────────────────────────
 
 def _flow_section(heading: str) -> str:
+    """The text from `heading` to the next heading of level two or three, or to the end."""
     text = FLOW.read_text(encoding="utf-8")
     start = text.index(heading)
-    end = text.index("\n### ", start + len(heading))
-    nxt = text.find("\n## ", start + len(heading))
-    if nxt != -1 and nxt < end:
-        end = nxt
-    return text[start:end]
+    after = start + len(heading)
+    ends = [i for i in (text.find("\n### ", after), text.find("\n## ", after)) if i != -1]
+    return text[start:min(ends) if ends else len(text)]
 
 
 def _backticked(text: str):
     return set(re.findall(r"`([a-z_0-9]+)`", text))
 
 
+def _bullets(text: str):
+    """Each list item of `text` with its continuation lines joined (nested items too)."""
+    items, current = [], None
+    for line in text.splitlines():
+        match = re.match(r"^\s*- (.*)", line)
+        if match:
+            if current is not None:
+                items.append(current)
+            current = match.group(1)
+        elif current is not None and line.startswith("  "):
+            current += " " + line.strip()
+        elif current is not None and not line.strip():
+            items.append(current)
+            current = None
+    if current is not None:
+        items.append(current)
+    return items
+
+
+# The leading run of a bullet: backticked names, each with an optional parenthetical, joined by
+# commas, slashes, "and" or "or" (`- `delete_skill` (`{ skill_id }`), `get_skill_source` ...`).
+_LEAD = re.compile(r"^((?:`[a-z_0-9]+`(?:\s*\([^)]*\))?(?:\s*(?:,|/|and|or)\s*)?)+)")
+
+
+def _without_parentheses(text: str) -> str:
+    out, depth = [], 0
+    for char in text:
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            out.append(char)
+    return "".join(out)
+
+
+def documented_types(heading: str):
+    """The types that own a line in a subsection: they open a bullet (its leading run of
+    names), or a group bullet (`- **Skills:** ...`) names them outside its parentheses. A name
+    mentioned in passing in another type's line (a field called `error`, a frame another
+    bullet answers with) does not count."""
+    owned = set()
+    for item in _bullets(_flow_section(heading)):
+        if item.startswith("**"):
+            owned |= _backticked(_without_parentheses(item))
+        else:
+            match = _LEAD.match(item)
+            if match:
+                owned |= _backticked(match.group(1))
+    return owned
+
+
+def test_the_section_reader_takes_a_last_section_to_the_end(tmp_path, monkeypatch):
+    """A subsection with no heading after it runs to the end of the file. MUTATION: look only
+    for the next level-three heading - red (ValueError)."""
+    doc = tmp_path / "flow.md"
+    doc.write_text("## Message Types\n\n### Server → Client\n\n- `a`: last.\n", encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "FLOW", doc)
+    assert _flow_section("### Server → Client").endswith("- `a`: last.\n")
+    assert documented_types("### Server → Client") == {"a"}
+
+
 def test_flow_doc_names_every_registered_type():
-    """Every registered type has a line in its direction's subsection of the one protocol doc.
-    MUTATION: delete the line of `stop_generation` - red."""
-    client = _backticked(_flow_section("### Client → Server"))
-    server = _backticked(_flow_section("### Server → Client"))
+    """Every registered type owns a line in its direction's subsection of the one protocol
+    doc. MUTATION: delete the line of `stop_generation` - red; drop the `state_full` line
+    (it is still named in passing elsewhere) - red."""
+    client = documented_types("### Client → Server")
+    server = documented_types("### Server → Client")
     assert CLIENT_TYPES <= client, sorted(CLIENT_TYPES - client)
     assert SERVER_TYPES <= server, sorted(SERVER_TYPES - server)
 
@@ -418,6 +518,12 @@ def test_flow_doc_states_version_and_codes():
     assert "vaf/harness/ws_protocol.py" in section and "web/lib/wsProtocol.ts" in section
     rows = set(re.findall(r"^\|\s*`([a-z_]+)`\s*\|", section, re.MULTILINE))
     assert rows == set(ERROR_CODES), sorted(rows ^ set(ERROR_CODES))
+    # A stranger's client shows its own words per code: the message is fixed English. The type
+    # lists of the TypeScript are generated, not yet consumed. MUTATION: drop either sentence.
+    flat = " ".join(section.split())
+    assert "`message` is a fixed English sentence" in flat
+    assert "shows its own localised text per `code`" in flat
+    assert "the two type lists are generated but not yet consumed" in flat
 
 
 def test_web_ui_md_has_no_second_list():

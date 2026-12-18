@@ -117,6 +117,11 @@ def test_the_snapshot_carries_the_registrys_version_and_codes(built):
     assert ws["error_codes"] == sorted([
         "access_denied", "room_rate", "room_failed", "room_refused", "app_not_paired",
         "invitation_closed", "unknown_account", "own_account", "unknown_type", "bad_frame"])
+    # Every registered server type is recorded, so a removal needs a changelog line even for
+    # a type no web listener handles. MUTATION: leave the registered list out - red.
+    assert ws["server_to_client"]["registered"] == built[wire.REGISTRY]["server_types"]
+    assert "auth_state" in ws["server_to_client"]["registered"]
+    assert "config" not in ws["server_to_client"]["registered"]
     # The registry beside the fixtures feeds the TypeScript only; the digest is the fixtures'.
     changed = {**built, wire.REGISTRY: {**built[wire.REGISTRY], "probe": 1}}
     assert wire.digest(changed) == wire.digest(built)
@@ -223,6 +228,7 @@ def test_a_fixtures_value_must_be_a_directory(built, tmp_path, monkeypatch, caps
     assert "no such directory" in capsys.readouterr().err
     assert not (tmp_path / "missing").exists()
     shutil.copytree(FIXTURES, tmp_path / "--check")
+    shutil.copyfile(TS_FILE, tmp_path / "--check" / wire.TS_NAME)
     # pathlib drops the "./" (str(Path(".") / "--check") is "--check"); os.path keeps it.
     assert wire.main(["--check", "--fixtures", os.path.join(".", "--check")]) == 0
     # An empty directory that exists is drift, which --write fills.
@@ -233,22 +239,29 @@ def test_a_fixtures_value_must_be_a_directory(built, tmp_path, monkeypatch, caps
 def test_check_mode_exit_codes(built, tmp_path, monkeypatch, capsys):
     """`--check` is 1 on a one-byte drift, `--write` restores the generator's exact bytes, and
     every line printed is ASCII (the hostile run prints through cp1252). The same for the
-    generated TypeScript, which needs no changelog line of its own. MUTATION: let --check
-    return 0 on drift - red; let --check ignore the TypeScript - red."""
+    generated TypeScript, which needs no changelog line of its own; with --fixtures it is the
+    directory's own copy, so the tree's web/lib/wsProtocol.ts is never written. MUTATION: let
+    --check return 0 on drift - red; let --check ignore the TypeScript - red; write the tree's
+    TypeScript despite --fixtures - red."""
     copy = tmp_path / "fixtures"
     shutil.copytree(FIXTURES, copy)
-    ts_copy = tmp_path / "wsProtocol.ts"
+    ts_copy = copy / wire.TS_NAME
     shutil.copyfile(TS_FILE, ts_copy)
-    monkeypatch.setattr(wire, "TS_FILE", ts_copy)
+    tree_ts = TS_FILE.stat().st_mtime_ns
     monkeypatch.setattr(wire, "build", lambda root=wire.ROOT: built)
     assert wire.main(["--check", "--fixtures", str(copy)]) == 0
     original_ts = ts_copy.read_bytes()
     ts_copy.write_bytes(original_ts.replace(b"'room_rate',", b"'room_rat',"))
     assert wire.main(["--check", "--fixtures", str(copy)]) == 1
     out = capsys.readouterr().out
-    assert "web/lib/wsProtocol.ts differs from the registry" in out and wire.TS_HOW_TO_ACCEPT in out
+    assert f"{ts_copy} differs from the registry" in out and wire.TS_HOW_TO_ACCEPT in out
     assert wire.main(["--write", "--fixtures", str(copy)]) == 0
     assert ts_copy.read_bytes() == original_ts == TS_FILE.read_bytes()
+    capsys.readouterr()
+    ts_copy.unlink()
+    assert wire.main(["--write", "--fixtures", str(copy)]) == 0
+    assert ts_copy.read_bytes() == original_ts
+    assert TS_FILE.stat().st_mtime_ns == tree_ts, "--write --fixtures rewrote the tree's TypeScript"
     capsys.readouterr()
     for name in wire.NAMES:
         original = (copy / name).read_bytes()
@@ -679,8 +692,9 @@ def test_the_drift_names_what_changed():
 
 def test_the_version_and_the_codes_in_the_drift_text():
     """A changed protocol version and a removed error code are breaks; an added code is listed;
-    the first snapshot that carries a version is no break. MUTATION: mark only list removals
-    BREAKING (the version case goes red); leave error_codes out of the marked lists - red."""
+    the first snapshot that carries a version is no break; a registered server type that leaves
+    is a break. MUTATION: mark only list removals BREAKING (the version case goes red); leave
+    error_codes or the registered server types out of the marked lists - red."""
     ws = {"note": "n", "websocket_paths": ["/ws"], "client_to_server": ["a"],
           "server_to_client": {"handled_by_the_web_ui": ["s"], "handled_without_a_sender": [],
                                "sent_without_a_handler": []},
@@ -692,6 +706,10 @@ def test_the_version_and_the_codes_in_the_drift_text():
     added = wire.describe_drift("ws_types.json", ws,
                                 {**ws, "error_codes": ["access_denied", "bad_frame", "room_rate"]})
     assert not added.startswith("BREAKING") and "error_codes: added bad_frame" in added
+    registered = {**ws, "server_to_client": {**ws["server_to_client"], "registered": ["s", "x"]}}
+    gone = wire.describe_drift("ws_types.json", registered, {
+        **ws, "server_to_client": {**ws["server_to_client"], "registered": ["s"]}})
+    assert gone.startswith("BREAKING: ") and "server_to_client.registered: removed x" in gone
     legacy = {k: v for k, v in ws.items() if k not in ("protocol_version", "error_codes")}
     first = wire.describe_drift("ws_types.json", legacy, ws)
     assert not first.startswith("BREAKING") and "protocol_version: None -> 1" in first

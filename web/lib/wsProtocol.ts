@@ -141,7 +141,6 @@ export const SERVER_FRAME_TYPES = [
     'chat_wait',
     'clear_last_assistant',
     'coder_state',
-    'config',
     'config_saved',
     'config_update',
     'contact_reply_result',

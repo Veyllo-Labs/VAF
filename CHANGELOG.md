@@ -72,10 +72,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   (wire contract `72558ccb0b2b`).
 - VAF's web server now states the version of its WebSocket protocol (`protocolVersion` in the
   first message, version 1), lists every message type in one table and one document, and
-  answers an unknown or malformed message with an error instead of ignoring it. Every error
+  answers an unknown or malformed message with an error instead of ignoring it. Every `error`
   message carries a stable `code` beside its text, and the web interface gets the type lists
-  as generated TypeScript. For your own Python UI, `vaf.UI_EVENT_TYPES` names every event VAF
-  publishes for a screen (wire contract `4e67a9fc8d05`).
+  as generated TypeScript; it looks and behaves the same. For your own Python UI, `vaf.UI_EVENT_TYPES` names every event VAF
+  publishes for a screen (wire contract `7a8a81ad5588`).
 - Your own app can now answer "allow this tool?": `Agent.set_confirmation_responder` on the
   library, plus `vaf.wait_for_confirmation`, `vaf.add_confirmation_listener`,
   `vaf.answer_confirmation` and `vaf.pending_confirmation` for a UI that answers later. VAF's

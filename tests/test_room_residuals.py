@@ -304,6 +304,36 @@ def test_a_say_and_an_open_run_on_the_room_lane(ws_world, monkeypatch):
     assert rows and all(n.startswith("vaf-room-lane") for n in rows), rows
 
 
+def _answer_within(socket, payload, seconds=10.0) -> dict:
+    """`_answer` that fails instead of waiting forever when the server goes silent."""
+    got = []
+    reader = threading.Thread(target=lambda: got.append(_answer(socket, payload)), daemon=True)
+    reader.start()
+    reader.join(seconds)
+    assert got, f"no answer to {payload['type']} within {seconds} s"
+    return got[0]
+
+
+def test_a_room_refusal_says_whose_it_is(ws_world):
+    """Through the real socket: an account that is not in the room is refused with
+    `access_denied`, and a member whose command the room itself refuses gets `room_refused`
+    with the room's own sentence; neither writes anything. MUTATION: send every refusal as
+    `room_refused` (`if refusal is not_member:` -> `if False:`) - red: the refusal then holds
+    no text a frame can carry and the socket goes silent, which the bounded wait reports."""
+    before = _frames("room-b")
+    with ws_world.connect(SCOPE_A) as socket:
+        refused = _answer_within(socket, {"type": "room_say", "room_id": "room-b", "text": "hallo"})
+        assert refused == {"type": "error", "code": "access_denied", "message": "Access denied"}
+        own = _answer_within(socket, {"type": "set_room_agent_mode", "room_id": "room-a",
+                               "mode": "no_such_mode"})
+        assert own == {"type": "error", "code": "room_refused",
+                       "message": "Unknown room mode 'no_such_mode'"}
+        # The socket goes on.
+        assert _answer_within(socket, {"type": "room_say", "room_id": "room-a",
+                                "text": "still here"})["type"] == "room_transcript"
+    assert _frames("room-b") == before
+
+
 def test_the_sixty_first_write_in_a_minute_is_refused(ws_world):
     """60 lines, reactions and ballots of one account in a minute go through; the 61st is
     answered with the sentence and writes nothing, a reaction counts in the same window, and

@@ -751,7 +751,11 @@ def test_asking_for_the_record_neither_needs_nor_creates_membership():
     branch = server[record_at:acting_at]
     assert "_room_rows(user_scope_id)" in branch, "membership is not checked at all"
     assert "room.join(" not in branch, "looking at a record must not join anybody"
-    assert '"message": "Access denied"' in branch, "a room you are not in must be refused"
+    # The record's own handler, up to the next `elif type`: the span to the acting block also
+    # holds `open_room`, whose refusal would answer for this one.
+    own = branch[:branch.index("\n                elif type", len('elif type == "room_task_history":'))]
+    assert 'error_frame("access_denied", "Access denied")' in own, (
+        "a room you are not in must be refused")
 
 
 def test_the_task_list_scrolls_in_two_columns_and_can_show_only_live_work():

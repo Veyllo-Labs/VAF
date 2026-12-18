@@ -36,7 +36,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn
 from rich.align import Align
 
 from vaf.core.progress import StatePublisher, resolve_ui_session_id, set_run_progress
-from vaf.core.terminal_text import TerminalConsole, escape_markup, file_link
+from vaf.core.terminal_text import TerminalConsole, escape_markup, file_link, terminal_text
 from vaf.cli.tui import AnimatedHeader
 
 from vaf.tools.base import BaseTool
@@ -1045,7 +1045,10 @@ class CoderTUI:
         if _UI.app_mode_active():
             _UI.event("Coder", text, style="dim")
         else:
-            print(f"[Coder] {text}", flush=True)
+            # Model text, and a page or a mail the model read can steer it: printed without
+            # its escape sequences (a title, a clipboard write, a screen clear). No Live is
+            # running in simple mode, so no console cleans it on the way out.
+            print(f"[Coder] {terminal_text(text)}", flush=True)
 
     def update_file(self, filename: str, status: str = None, size: int = None, preview: str = None):
         """Update file info."""
@@ -1131,6 +1134,9 @@ class CoderTUI:
             self._touch()
             self.stream_active = True
             self.current_stream = ""
+            # A partial line a dropped stream left behind would show until the retry's
+            # first visible text, which a reasoning model can take long to send.
+            self.current_line_buffer = ""
             self.active_code_preview = None
             separator = f"[NOTE] Response at {time.strftime('%H:%M:%S')}"
             if self.stream_buffer and str(self.stream_buffer[-1]).startswith("[NOTE] Response at "):
@@ -1236,9 +1242,14 @@ class CoderTUI:
             preview += "\n..."
         return preview
     
-    def __rich__(self) -> Group:
-        """Allow Rich to render this object directly in Live display."""
-        return self.render()
+    def __rich__(self):
+        """What Rich's refresh thread paints each frame. A frame that fails to render is
+        replaced by one line: an exception here would end the refresh thread, and the
+        panel would stay frozen for the rest of the run."""
+        try:
+            return self.render()
+        except Exception as exc:
+            return Text(f"Coder panel could not be drawn ({type(exc).__name__})", style="dim")
 
     def render(self) -> Group:
         """Render the TUI as a Rich Panel - ALL IN ONE WINDOW."""
@@ -1923,7 +1934,8 @@ class TaskManager:
             # FALLBACK: if disk write failed silently, create in-memory state
             # so that set_todos() and write_file are never blocked by state=None
             if not self.state:
-                print(f"[TaskManager] WARNING: PersistenceManager.save_state() failed for {base_dir}; using in-memory ProjectState")
+                print(f"[TaskManager] WARNING: PersistenceManager.save_state() failed for "
+                      f"{terminal_text(base_dir)}; using in-memory ProjectState")
                 self.state = ProjectState(project_name=project_name, task=cur)
         # Stamp the current request onto the state so the NEXT invocation can tell new-vs-resume.
         if self.state and cur and (getattr(self.state, "task", "") or "").strip() != cur:

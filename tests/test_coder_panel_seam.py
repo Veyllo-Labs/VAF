@@ -116,6 +116,12 @@ class _RecordingLive:
     def stop(self, *a, **k):
         self.stops += 1
 
+    def update(self, *a, **k):              # only the code before the seam called these
+        pass
+
+    def refresh(self, *a, **k):
+        pass
+
 
 @pytest.fixture
 def lives(monkeypatch):
@@ -314,7 +320,10 @@ def rig(monkeypatch, tmp_path, lives):
     monkeypatch.setenv("VAF_NO_LOCAL_INFERENCE", "1")
     monkeypatch.setattr(tui_mod.UI, "_app_mode", False)
 
-    rec = SimpleNamespace(lines=[], requests=[], panels=[], lives=lives)
+    rec = SimpleNamespace(lines=[], requests=[], panels=[], lives=lives, streams=_STREAMS)
+    # The run's debug log goes to the test's folder, not the checkout's logs/debug.
+    import vaf.core.subagent_debug as subagent_debug
+    monkeypatch.setattr(subagent_debug, "get_debug_root_dir", lambda: tmp_path / "debug")
 
     class _Panel(CoderTUI):
         def __init__(self, *a, **k):
@@ -342,8 +351,8 @@ def rig(monkeypatch, tmp_path, lives):
         if url != "http://127.0.0.1:8080/v1/chat/completions":
             raise AssertionError(f"unexpected request to {url}")
         rec.requests.append(json.loads(json.dumps(k.get("json"))))
-        if len(rec.requests) <= len(_STREAMS):
-            lines = _STREAMS[len(rec.requests) - 1]
+        if len(rec.requests) <= len(rec.streams):
+            lines = rec.streams[len(rec.requests) - 1]
             return SimpleNamespace(status_code=200, text="", headers={},
                                    iter_lines=lambda: iter(lines))
         raise _Stop()
@@ -360,9 +369,11 @@ def rig(monkeypatch, tmp_path, lives):
     project = tmp_path / "proj"
     project.mkdir()
     (project / "main.py").write_text("print('hi')\n", encoding="utf-8")  # edit mode: no template
+    rec.task = dict(task="Add a greeting to main.py", project_path=str(project))
     rec.project = project
 
-    def run(**kwargs):
+    def run(streams=_STREAMS, **kwargs):
+        rec.streams = streams
         # No chat, told in a copy of this context. Not by patching the session getter: the
         # run loads every tool module, and one that binds the name while it is patched keeps
         # the patch for the rest of the session.
@@ -390,13 +401,159 @@ def test_each_reply_is_shown_once_without_reasoning_and_the_answer_is_unchanged(
         assert sum(str(line).count(word) for line in rig.lines) == 1, (word, rig.lines)
     assert not any("secret-thought" in str(line) or "hidden-plan" in str(line)
                    or "<think>" in str(line) for line in rig.lines), rig.lines
-    # The streamed calls were announced while streaming, once each.
+    # The streamed calls were announced while streaming, once each, and get no second line
+    # at the stream's end.
     assert sum("[TOOL] Calling read_file" in str(line) for line in rig.lines) == 1
+    assert sum("[TOOL] Calling set_todos" in str(line) for line in rig.lines) == 1
+    assert not any("[TOOL] read_file(" in str(line) or "[TOOL] set_todos(" in str(line)
+                   for line in rig.lines), rig.lines
     # The run raised, and its panel is closed all the same.
     assert len(rig.panels) == 1 and rig.lives and rig.lives[0].stops == 1
     assert CodingAgentTool._active_instance is None
     sent = [m for m in rig.requests[2]["messages"] if m.get("role") == "assistant"]
     assert sent == _ANSWER_BEFORE_THE_SEAM
+
+
+def test_a_call_extracted_from_the_text_is_shown_once(rig):
+    """A call that came as text, not as a stream delta, was never announced while streaming:
+    it gets its one `[TOOL] name(args)` line at the stream's end.
+    MUTATION: skip every call at the stream's end - red. MUTATION: drop the skip of streamed
+    calls - red (the test above)."""
+    stream = _sse(_delta(content='Plan:\n<tool_call>set_todos(tasks=["Write main.py with a '
+                                 'greeting"])</tool_call>'))
+    with pytest.raises(_Stop):
+        rig.run(streams=(stream,), **rig.task)
+    shown = [str(line) for line in rig.lines if "[TOOL] set_todos(" in str(line)]
+    assert len(shown) == 1 and "Write main.py with a greeting" in shown[0], rig.lines
+    assert not any("[TOOL] Calling set_todos" in str(line) for line in rig.lines)
+
+
+# Recorded with this rig on the code before the seam: there the reply came back as
+# "GammaGamma", because the [DONE] remainder ("Gamma", typed around the reasoning) was not
+# a substring of the answer and was added to it a second time.
+_INTERLEAVED_ANSWER = [{
+    "role": "assistant",
+    "content": "Gamma",
+    "tool_calls": [{"id": "call_2", "type": "function",
+                    "function": {"name": "read_file", "arguments": "{\"path\": \"main.py\"}"}}],
+}]
+
+
+def test_a_line_broken_by_reasoning_is_answered_once(rig):
+    """Content, reasoning, content inside one unfinished line. The answer has the line once;
+    the code before the seam sent it back twice.
+    MUTATION: drop `current_line = ""` at [DONE] - red (the answer is "GammaGamma")."""
+    interleaved = _sse(_delta(content="Ga"), _delta(reasoning_content="x"),
+                       _delta(content="mma"),
+                       _call(0, "call_2", "read_file", json.dumps({"path": "main.py"})))
+    with pytest.raises(_Stop):
+        rig.run(streams=(_STREAMS[0], interleaved), **rig.task)
+    sent = [m for m in rig.requests[2]["messages"] if m.get("role") == "assistant"]
+    assert sent == _INTERLEAVED_ANSWER
+    assert sum(str(line).count("Gamma") for line in rig.lines) == 1, rig.lines
+
+
+_EVIL = "\x1b]52;c;ZXZpbA==\x07 \x1b]0;pwned-title\x07 \x1b[2J"
+
+
+def _raw_escapes(text: str) -> list:
+    return [s for s in ("\x1b]52", "\x1b]0;", "\x07", "\x1b[2J") if s in text]
+
+
+def test_simple_mode_prints_model_text_without_its_escape_sequences(monkeypatch, capsys):
+    """Simple mode starts no Live, so no console cleans `_say`'s print: a reply line or a
+    file name the model chose would set the window title, write the clipboard or clear the
+    screen. MUTATION: print `text` without terminal_text in `_say` - red."""
+    monkeypatch.setattr(tui_mod.UI, "_app_mode", False)
+    panel = _panel(simple=True)
+    panel.append_stream(f"model line {_EVIL} done")
+    panel.update_file("\x1b]0;evil-name\x07.py", status="done", size=3)
+    out = capsys.readouterr().out
+    assert _raw_escapes(out) == [], repr(out)
+    # Each sequence goes whole, its payload included; the text around it stays.
+    assert "[Coder] model line" in out and "done\n" in out and "[Coder] Written: .py" in out
+
+
+def test_a_simple_mode_run_prints_no_escape_sequence(rig, monkeypatch, capfd):
+    """Every line a workflow terminal gets from a whole run (reply lines, a file's content in
+    a tool result, the folder name) leaves without the model's escape sequences; with no Live
+    in simple mode nothing else cleans them. Read at the file descriptors, so a print of any
+    module in this process counts. MUTATION: print `text` without terminal_text in `_say` -
+    red."""
+    monkeypatch.setenv("VAF_IN_WORKFLOW_TERMINAL", "1")
+    (rig.project / "main.py").write_text(f"print('hi')  # {_EVIL}\n", encoding="utf-8")
+    evil = (_sse(_delta(content=f"Alpha {_EVIL}\nBeta"),
+                 _call(0, "call_1", "set_todos",
+                       json.dumps({"tasks": ["Write main.py with a greeting"]}))),
+            _sse(_call(0, "call_2", "read_file", json.dumps({"path": "main.py"}))))
+    with pytest.raises(_Stop):
+        rig.run(streams=evil, **rig.task)
+    captured = capfd.readouterr()
+    assert "[Coder] Alpha" in captured.out and "print('hi')" in captured.out, captured.out
+    assert rig.lives == []                                     # no Live in simple mode
+    assert _raw_escapes(captured.out) == [] and _raw_escapes(captured.err) == [], (
+        _raw_escapes(captured.out), _raw_escapes(captured.err))
+
+
+# ── The seam methods on their own ─────────────────────────────────────────────────────────
+
+def test_note_writing_lists_a_file_once_and_keeps_its_status():
+    """MUTATION: drop the `not in self.files` check - red (a done file is reset to writing)."""
+    panel = _panel()
+    panel.note_writing("a.py")
+    panel.update_file("a.py", status="done", size=10)
+    panel.note_writing("a.py")
+    assert panel.files["a.py"]["status"] == "done" and panel.files["a.py"]["size"] == 10
+
+
+def test_responses_in_a_row_leave_one_separator_and_no_stale_partial_line():
+    """A separator nothing followed is replaced, not stacked; a partial line a dropped stream
+    left behind is gone when the retry starts.
+    MUTATION: always append the separator - red. MUTATION: drop the partial-line reset in
+    begin_response - red."""
+    panel = _panel()
+    panel.append_stream("before")
+    panel.begin_response()
+    panel.set_partial_line("Be")             # the stream drops here and is retried
+    panel.end_stream()
+    panel.begin_response()
+    notes = [line for line in panel.stream_buffer if line.startswith("[NOTE] Response at ")]
+    assert len(notes) == 1 and panel.stream_buffer[-1] == notes[0], panel.stream_buffer
+    assert panel.current_line_buffer == ""
+
+
+def test_a_frame_that_fails_to_render_does_not_stop_the_painting(monkeypatch):
+    """Rich's refresh thread ends on an exception from the renderable, and the panel would
+    stay frozen for the rest of the run; a failing frame is one line instead.
+    MUTATION: return self.render() without the try in __rich__ - red."""
+    import time
+    monkeypatch.setattr(tui_mod.UI, "_app_mode", False)
+    monkeypatch.setattr(CodingAgentTool, "_active_instance", None)
+    panel = _panel()
+    real, failed = panel.render, []
+
+    def flaky():
+        if not failed:
+            failed.append(1)
+            raise ValueError("a bad record")
+        return real()
+
+    monkeypatch.setattr(panel, "render", flaky)
+    assert "could not be drawn" in str(panel.__rich__())
+    failed.clear()
+    panel.open()
+    try:
+        time.sleep(0.3)                      # the first frame fails
+        panel.append_stream("drawn-after-a-failed-frame")
+        deadline, out = time.monotonic() + 5, ""
+        while time.monotonic() < deadline:
+            out = panel.console.file.getvalue()
+            if "drawn-after-a-failed-frame" in out:
+                break
+            time.sleep(0.05)
+    finally:
+        panel.close()
+    assert failed and "drawn-after-a-failed-frame" in out
 
 
 # ── 7. No display sleeps ─────────────────────────────────────────────────────────────────

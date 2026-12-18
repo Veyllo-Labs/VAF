@@ -40,7 +40,9 @@ Named boundaries, so nobody looks for them elsewhere:
   Running a whole turn as the agent's work would change the attribution of every agentless
   event of that turn, which needs its own measurement.
 * An application's process still prints narration on its stdout: building an agent imports
-  VAF's sub-agent panels, which import ``vaf.cli.tui`` and with it the printer.
+  VAF's coder panel, which imports ``vaf.cli.tui`` and with it the printer. The research
+  agent and the librarian import none of it (their terminal panels are listeners,
+  ``vaf.cli.agent_panels``).
 
 Stdlib-only at import: the port and the thread's declarations are imported when a line is
 published.

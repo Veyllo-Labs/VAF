@@ -93,6 +93,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   keeps its line. Voice input there still shows the
   language, the level meter and "Processing...". Creating an automation now also shows an
   "Analyzing automation name" step in the web chat.
+- The research agent's terminal panel and the librarian's header are drawn by VAF's terminal
+  from the same live view the web shows; the librarian no longer pauses about a second to
+  show its header. A research run in a sub-agent window now also sends its step lines to the
+  chat's Sub-Agent window. In the web UI's research window, a section's word count now grows
+  while it is written, and a run that ends early says `Stopped`.
 - Library: VAF's Telegram and WhatsApp senders, used by the send tools and by delivery to your
   main messenger, now live in the framework (`vaf.core.telegram_send`, `vaf.core.whatsapp_send`)
   instead of the messenger bridges; the engine imports nothing from VAF's product package. What
@@ -155,6 +160,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- In the web UI's research window, every section after the first stayed on "planned" during
+  its whole web search (up to a minute): the step it started with was dropped as too soon
+  after the previous section's last update. Every change of a section's step now shows as
+  soon as it happens.
 - An automation whose model is not set up (an API provider that could not be set up, for
   example without a key, or a local model on an installation without local models) is now
   reported as failed, with a note that points to Settings > AI & Model. Before, it ended as

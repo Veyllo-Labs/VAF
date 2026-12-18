@@ -90,6 +90,7 @@ def run_subagent(
         os.environ["VAF_TASK_ID"] = f"local-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
 
     from vaf.core.config import Config
+    from vaf.cli import agent_panels
     from vaf.cli.ui import UI
     from vaf.core.platform import Platform
     from vaf import set_current_session_id
@@ -182,7 +183,10 @@ def run_subagent(
         elif agent_type == "librarian_agent":
             from vaf.tools.librarian import LibrarianTool
             tool = LibrarianTool()
-            result = tool.run(task=task)
+            # The librarian paints nothing; this window shows its header from the start,
+            # with or without a chat.
+            with agent_panels.librarian_window():
+                result = tool.run(task=task)
             _safe_print(result)
             
         elif agent_type == "research_agent":
@@ -193,7 +197,10 @@ def run_subagent(
                 kwargs["format"] = format
             if max_results:
                 kwargs["max_results"] = max_results
-            result = tool.run(**kwargs)
+            # The research agent paints nothing; this window shows its panel from the start
+            # and fills it from the run's live view and narration (vaf.cli.agent_panels).
+            with agent_panels.research_window():
+                result = tool.run(**kwargs)
             
             _safe_print()
             _safe_print("="*70)

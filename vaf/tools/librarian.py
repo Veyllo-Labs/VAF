@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 
 from vaf.tools.base import BaseTool
-from vaf.cli.ui import UI, AnimatedHeader
+from vaf.core.narration import Narration as UI
 from vaf.tools.filesystem import (
     ReadFileTool,
     ListFilesTool,
@@ -410,28 +410,19 @@ You have access to this filesystem map for fast navigation:
         # FAST PATH: Try to handle simple tasks DIRECTLY (no LLM needed)
         # ═══════════════════════════════════════════════════════════════════════
         
-        # The librarian only reads — surface its live state (filesystem map, storage,
-        # search) to the read-only explorer window in the WebUI (best-effort, no-op
-        # without a session / WebUI; never affects the task result). Clear any folder
+        # The librarian only reads: surface its live state (filesystem map, storage,
+        # search) to the read-only explorer window in the WebUI and to VAF's terminal,
+        # which prints the librarian's header on it (best-effort, no-op without a session;
+        # never affects the task result). Clear any folder
         # browsed by a previous task so the overview shows until this task opens a folder.
         self._browse_path = None
         self._emit_librarian_state(task, stage="scanning")
 
-        # Try direct execution first (no animation needed for fast path)
+        # Try direct execution first: no model call for a simple task
         caller = self._make_caller(**kwargs)
         direct_result = self._try_direct_execution(task, caller)
         if direct_result:
-            # Fast path succeeded - show brief static header
-            from vaf.cli.tui import _StaticHeader
-            header = _StaticHeader("Collaboration Mode Active", "Main Agt", "Librarian")
-            live = UI.live(header, refresh_per_second=12, console=UI.console)
-            live.start()
-            try:
-                time.sleep(0.5)  # Brief display
-                UI.event("Sub-Agent", "Librarian activated...", style="bold cyan")
-                time.sleep(0.3)
-            finally:
-                live.stop()
+            UI.event("Sub-Agent", "Librarian activated...", style="bold cyan")
             self._emit_librarian_state(task, stage="done", result=direct_result)
             return direct_result
         
@@ -453,7 +444,6 @@ You have access to this filesystem map for fast navigation:
             task = task + hint
             self._read_hint_for_llm = None
 
-        # LLM path has its own animation
         _res = self._execute_with_llm(task, caller=caller)
         self._emit_librarian_state(task, stage="done", result=_res)
         return _res
@@ -2420,16 +2410,6 @@ Remove duplicates and ensure smooth flow.
         # (host_bash, python_exec) are not among them. So the stage is correctly wired and
         # currently idle - which is worth writing down, because "wired" and "effective" are
         # different claims and only the first one is true here.
-        # Show animation (or static)
-        # Disable animation by default for stability (matches Coder/Research agent)
-        from vaf.cli.tui import _StaticHeader
-        header = _StaticHeader("Collaboration Mode Active", "Main Agt", "Librarian")
-        
-        # Use Live to show the header, but with minimal updates
-        live = UI.live(header, refresh_per_second=12, console=UI.console)
-        live.start()
-        
-        time.sleep(1.0)
         UI.event("Sub-Agent", "Librarian analyzing complex query...", style="bold cyan")
         
         # Get disk/storage information
@@ -2653,7 +2633,6 @@ home: {self.home}
                                 response_msg["content"] = strip_tool_call_markup(full_content)
 
                     except Exception as e:
-                        live.stop()
                         return self._format_connection_error(f"API Error: {str(e)}", task)
 
                 # ---------------------------------------------------------------
@@ -2683,13 +2662,11 @@ home: {self.home}
                                 continue
                         
                         if res.status_code != 200:
-                            live.stop()
                             return self._format_error_response(res, task, history, tools_schema)
                             
                         response_msg = res.json()['choices'][0]['message']
                         
                     except requests.exceptions.RequestException as e:
-                        live.stop()
                         return self._format_connection_error(str(e), task)
                 
                 if not response_msg:
@@ -2821,7 +2798,6 @@ home: {self.home}
                 
                 # If no tool calls and has content → done
                 if not tool_calls and content:
-                    live.stop()
                     return f"### Librarian Report\n\n{content}"
                 
                 # Execute tools
@@ -2855,14 +2831,10 @@ home: {self.home}
                     })
                 
             except requests.exceptions.Timeout:
-                live.stop()
                 return "Error: Request timed out"
             except Exception as e:
-                live.stop()
                 return f"Error: {e}"
-        
-        live.stop()
-        
+
         # Extract last result if available
         for m in reversed(history):
             if m.get('role') == 'tool':

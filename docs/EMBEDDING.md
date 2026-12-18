@@ -2083,10 +2083,13 @@ What to expect:
   drawing on the terminal. The coder's result names the project folder and its files
   with VAF's terminal link; before you show the answer anywhere but a terminal, see
   `vaf.own_links_as_labels` in "Showing text on a terminal".
-- **If YOUR application owns the terminal, an inline sub-agent will draw over
-  it.** The heavy sub-agents animate a progress panel on stdout while they
-  work: the coder builds its own console with `force_terminal=True`, so the
-  output arrives even when stdout is not a tty. In a headless service that is
+- **If YOUR application owns the terminal, an inline coder will draw over
+  it.** The coder animates a progress panel on stdout while it works: it
+  builds its own console with `force_terminal=True`, so the output arrives
+  even when stdout is not a tty. The research agent and the librarian paint
+  nothing themselves; VAF's terminal paints their panels as a listener of
+  their live views (`research_state`, `librarian_state` below), and only on a
+  terminal that is its own. In a headless service that is
   invisible and harmless. In a full-screen terminal application it shreds the
   display. VAF's own terminal app solves this with an internal switch
   (`vaf.cli.tui.UI.set_app_mode`) that makes those panels no-ops; it is not
@@ -3315,7 +3318,7 @@ UI wants, which the sink never receives:
 | `coder_state` | the coding agent's own view state (file tree, git, tasks, phases, diffs): opaque, not a stable schema | the coding agent's project changed (a run started, a file written, a task done, the final commit) |
 | `subagent_update` | `file`, `code` for the coding agent's live editor; the same type carries a sub-agent window's status line (`agentName`, `status`, `presence`, `provider`, `model`, `steps`) | the coding agent writes or reads a file, about three times a second at most; and VAF's chat runner shows the Sub-Agent window of the chat of `session_id`: a line per delivered result, then once a second the running tasks with their heartbeat, then completed and idle (those periodic lines name no account). The same window's lines also come from VAF's spawn in the parent of a piped sub-agent (running, completed, an exit with an error), from the research agent's progress, and from `vaf subagent run` (its completion and its error) |
 | `subagent_output` | `taskId`, `agentType`, `status` (`completed` \| `failed` \| `timeout`), `output` | VAF's chat runner delivered a finished sub-agent's result to the chat of `session_id`: its output (at most 8000 characters), the error, or a fixed line for a stop or a timeout |
-| `research_state` | the research agent's view state (outline, sections, sources): opaque | the research report grew (a plan, a section, a source) |
+| `research_state` | the research agent's view state (outline, sections, sources): opaque | the research report grew or its step changed (the plan, a step, a section and its word count, a source, the end: `Completed`, or `Stopped` for a run that ended early) |
 | `document_state` | the document agent's view state (sections, placeholders): opaque | the document grew |
 | `librarian_state` | the librarian's view state (folders, storage, activity): opaque | a librarian task started or ended |
 | `learn_state` | `docName`, `docTag`, `batch`, `batchesTotal`, `phase` | a batch of a document being learned into the memory |
@@ -3520,9 +3523,11 @@ facade has no call to deliver a result yourself. VAF's narration is on this stre
 says what it does with `BaseTool.log`. Only the terminal's session list still travels on
 VAF's own web interface (`vaf.harness.web_interface`), which is not part of the facade.
 Named boundary: VAF's terminal printer is a listener too, registered when `vaf.cli.tui` is
-imported, and building an agent still imports it through VAF's sub-agent panels, so your
-process prints VAF's narration on its stdout until those panels become listeners of their
-own. `on_token` is the model's text as it is
+imported, and building an agent still imports it through VAF's coder panel, so your
+process prints VAF's narration on its stdout until that panel becomes a listener of its
+own. VAF's own terminal panels of the research agent and the librarian already are
+listeners of these views (`vaf/cli/agent_panels.py`), which is how your UI can draw them
+too. `on_token` is the model's text as it is
 generated, so a value the model repeats arrives there as written: the masking above is a
 property of the event port, and a value cut across two deltas cannot be hidden without
 holding text back.

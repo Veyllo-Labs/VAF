@@ -460,10 +460,11 @@ def _no_remembered_outage():
 
 
 # The listeners of the event port that a module registers once, at its import: VAF's web
-# interface, the Veyllo App link and the terminal's narration printer.
+# interface, the Veyllo App link, the terminal's narration printer and its agent panels.
 _IMPORT_TIME_LISTENERS = (("vaf.harness.web_interface", "_deliver_agent_event"),
                           ("vaf.core.app_link.bridge", "_on_agent_event"),
-                          ("vaf.cli.tui", "_print_narration"))
+                          ("vaf.cli.tui", "_print_narration"),
+                          ("vaf.cli.agent_panels", "_on_event"))
 
 
 @pytest.fixture(autouse=True)

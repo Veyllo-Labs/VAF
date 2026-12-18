@@ -1329,8 +1329,9 @@ def _print_narration(event) -> None:
     writes to the service log. Silent where the terminal is not free: in a workflow or sub-agent
     terminal (read per line: the Rich console lock can be held there by a background thread,
     and the web interface shows those lines), while a full-screen app owns the screen
-    (``UI.set_app_mode``; the app is a listener of its own), and while VAF's coder draws its
-    live panel. Every other event type is not this listener's."""
+    (``UI.set_app_mode``; the app is a listener of its own), while VAF's coder draws its
+    live panel, and while a panel of ``vaf.cli.agent_panels`` draws (it shows the line in its
+    own log). Every other event type is not this listener's."""
     if getattr(event, "type", None) != "new_log":
         return
     entry = (getattr(event, "data", None) or {}).get("entry")
@@ -1343,8 +1344,10 @@ def _print_narration(event) -> None:
 
 def _terminal_free() -> bool:
     """Whether a narration-look line may be printed now: not in a workflow or sub-agent
-    terminal (read per line), not while a full-screen app owns the screen, and not while
-    VAF's coder draws its live panel."""
+    terminal (read per line), not while a full-screen app owns the screen, not while VAF's
+    coder draws its live panel, and not while a research panel of ``vaf.cli.agent_panels``
+    draws: that panel shows the line in its log, and a second copy printed above it would
+    be the line twice."""
     if (os.environ.get("VAF_IN_WORKFLOW_TERMINAL") == "1"
             or os.environ.get("VAF_IN_SUBAGENT_TERMINAL") == "1"):
         return False
@@ -1357,19 +1360,31 @@ def _terminal_free() -> bool:
                 return False
     except Exception:
         pass
+    try:
+        # Looked up, not imported: the panels import this module, and a process that never
+        # loaded them has no panel open.
+        panels = sys.modules.get("vaf.cli.agent_panels")
+        if panels is not None and panels.panel_open():
+            return False
+    except Exception:
+        pass
     return True
+
+
+def narration_capped(text: str) -> str:
+    """``text`` cut at ``NARRATION_PRINT_CAP`` with the count of what was left out. Rich lays
+    out one long word in quadratic time on the publishing thread (measured: 2.9 s at 20,000
+    characters, 286 s at 200,000); the web and the other listeners keep the whole line."""
+    if len(text) > NARRATION_PRINT_CAP:
+        return (f"{text[:NARRATION_PRINT_CAP]} "
+                f"({len(text) - NARRATION_PRINT_CAP} more characters)")
+    return text
 
 
 def _print_line(source: str, text, level) -> None:
     """One line in the narration look on `UI.console`: the printer's, and `UI.echo`'s."""
     color = _NARRATION_COLORS.get(level, "white")
-    text = "" if text is None else str(text)
-    if len(text) > NARRATION_PRINT_CAP:
-        # Rich lays out one long word in quadratic time on the publishing thread (measured:
-        # 2.9 s at 20,000 characters, 286 s at 200,000); the web and the other listeners keep
-        # the whole line.
-        text = (f"{text[:NARRATION_PRINT_CAP]} "
-                f"({len(text) - NARRATION_PRINT_CAP} more characters)")
+    text = narration_capped("" if text is None else str(text))
     # The message is text: a page title, a search answer or an exception body in it is shown as
     # written (VAF's own file link, whose label is the path it opens, stays a link).
     message = escape_markup(text)
@@ -1381,7 +1396,7 @@ def _print_line(source: str, text, level) -> None:
 
 
 # Once per process, at import: every VAF lane passes `vaf.main.main()`, which imports this
-# module, and an agent's tools import it through the sub-agent panels.
+# module, and an agent's tools import it through the coder's panel.
 from vaf import add_event_listener as _add_event_listener  # noqa: E402
 
 _add_event_listener(_print_narration)

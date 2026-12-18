@@ -13,8 +13,12 @@ its guard passed and the screen was overwritten anyway.
 
 `UI.live()` is the one answer, and this file keeps it the only one. The grep
 guard is deliberate (Rule 2 prefers an executable guard over a prose rule):
-`research_agent` imports `Live` function-locally, so an import-based check
-would not have caught it.
+`research_agent` imported `Live` function-locally, so an import-based check
+would not have caught it. The research agent and the librarian paint nothing
+any more: VAF's terminal draws their panel and header as a listener of their
+live views (`vaf/cli/agent_panels.py`), and asks `terminal_is_ours()` before
+it does (tests/test_agent_panels.py; tests/test_research_live_view.py keeps
+both agents free of panel code).
 
 A Rich `console.status(...)` spinner is a `Live` too, and it painted past
 `UI.live()`'s answer because the first guard looks for `Live(` only. The
@@ -27,7 +31,6 @@ not see `Live` imported under another name.
 """
 import re
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -192,7 +195,7 @@ def test_coder_narration_goes_to_the_transcript_in_app_mode(mode, capsys, monkey
         assert "[Coder] wrote three files" in printed
 
 
-# ── the two decisions that produce TOTAL SILENCE when they get it wrong ─────────────
+# ── the decision that produces TOTAL SILENCE when it gets it wrong ──────────────────
 
 @pytest.mark.parametrize("app_mode,in_workflow,expected", [
     (False, False, False),   # a normal terminal: full panel
@@ -213,47 +216,6 @@ def test_coder_goes_quiet_whenever_the_screen_is_not_its_own(monkeypatch, app_mo
     try:
         UI.set_app_mode(app_mode)
         assert CodingAgentTool.quiet_output_mode() is expected
-    finally:
-        UI._app_mode = before
-
-
-def test_research_panel_is_refused_while_an_app_owns_the_screen():
-    """Same shape, worse failure: when the panel is considered appropriate,
-    `_emit_progress` returns early because the panel is meant to BE the
-    progress. Under a full-screen app the panel renders into nothing, so a
-    wrong answer here means the research agent reports nothing at all."""
-    from vaf.cli.tui import UI
-    from vaf.tools.research_agent import live_panel_is_appropriate
-
-    kwargs = dict(live_available=True, noninteractive=False,
-                  is_tty=True, is_fragment_mode=False,
-                  console=SimpleNamespace(is_terminal=True, is_jupyter=False))
-    before = UI._app_mode
-    try:
-        UI.set_app_mode(False)
-        assert live_panel_is_appropriate(**kwargs) is True, (
-            "premise broken: in a plain terminal the panel IS appropriate")
-        UI.set_app_mode(True)
-        assert live_panel_is_appropriate(**kwargs) is False
-    finally:
-        UI._app_mode = before
-
-
-@pytest.mark.parametrize("flag", ["live_available", "is_tty"])
-def test_research_panel_still_honours_its_original_guards(flag):
-    """The app-mode clause is added, not substituted: the terminal probes that
-    kept panels out of dumb terminals must keep working."""
-    from vaf.cli.tui import UI
-    from vaf.tools.research_agent import live_panel_is_appropriate
-
-    kwargs = dict(live_available=True, noninteractive=False,
-                  is_tty=True, is_fragment_mode=False,
-                  console=SimpleNamespace(is_terminal=True, is_jupyter=False))
-    kwargs[flag] = False
-    before = UI._app_mode
-    try:
-        UI.set_app_mode(False)
-        assert live_panel_is_appropriate(**kwargs) is False
     finally:
         UI._app_mode = before
 
@@ -280,11 +242,3 @@ def test_the_coder_run_actually_asks_for_quiet_mode():
     assert "quiet_output_mode()" in body, (
         "run() no longer consults the quiet-mode decision")
     assert "simple_mode=False" not in body.replace(" ", "")
-
-
-def test_the_research_run_actually_asks_whether_a_panel_is_appropriate():
-    from vaf.tools.research_agent import ResearchAgentTool
-
-    body = _code_lines(ResearchAgentTool.run)
-    assert "live_panel_is_appropriate(" in body, (
-        "run() no longer consults the panel decision")

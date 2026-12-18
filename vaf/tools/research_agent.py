@@ -29,8 +29,7 @@ import requests
 import os
 import sys
 
-from vaf.cli.ui import UI, AnimatedHeader
-from vaf.cli.themes import ThemeManager
+from vaf.core.narration import Narration as UI
 from vaf.core.completion import strip_think_blocks
 from vaf.core.config import Config, subagent_provider_override
 from vaf.core.platform import Platform
@@ -40,12 +39,6 @@ from vaf.core.trust_map import filter_results_by_quality, find_optimal_threshold
 from vaf.tools.base import BaseTool
 from vaf.tools.search import WebSearchTool
 from vaf.core.terminal_text import terminal_text
-
-# Rich UI primitives (optional but expected in VAF)
-from rich.align import Align
-from rich.console import Group
-from rich.panel import Panel
-from rich.text import Text
 
 
 def _progress_line(message: str) -> str:
@@ -77,59 +70,6 @@ def _publish_progress(session_id: str, task_id: str, message: str, presence: str
 class SectionSpec:
     title: str
     query_suffix: str
-
-
-class _StaticHeader:
-    """Non-animated header (safe for environments where frequent Live refresh spams output)."""
-
-    def __init__(self, title: str, left_agt: str, right_agt: str):
-        self.title = title
-        self.left_agt = left_agt
-        self.right_agt = right_agt
-        # Get current theme colors
-        theme_name = Config.get("theme", "vaf")
-        theme = ThemeManager.get_theme(theme_name)
-        self.border_color = theme.get("border_active", theme.get("primary", "#00d4ff"))
-        self.text_color = theme.get("primary", "#00d4ff")
-
-    def __rich__(self) -> Panel:
-        arrow_str = Text(f"<=====>", style=f"bold {self.text_color}")
-        art_grid = Text()
-        art_grid.append(" \n")
-        art_grid.append("   ( OO)     ", style="white")
-        art_grid.append_text(arrow_str)
-        art_grid.append("     (OO )\n", style="white")
-        row3 = f" {self.left_agt:<13}           {self.right_agt:<12}"
-        art_grid.append(row3 + "\n", style="white")
-        return Panel(
-            Align.center(art_grid),
-            title=f"[bold {self.text_color}]{self.title}[/bold {self.text_color}]",
-            border_style=f"bold {self.border_color}",
-            padding=(0, 2),
-        )
-
-
-def live_panel_is_appropriate(*, live_available: bool, noninteractive: bool,
-                              is_tty: bool, is_fragment_mode: bool,
-                              console=None) -> bool:
-    """May this run animate a progress panel on the terminal?
-
-    Named rather than inlined because the answer decides more than looks: when
-    it is True, `_emit_progress` stays SILENT (the panel is supposed to be the
-    progress display). So getting it wrong under a full-screen app produces
-    total silence - the panel renders into a no-op and the fallback never runs.
-
-    The two terminal probes cannot answer it alone: `is_tty` and
-    `console.is_terminal` are both True while a full-screen app owns the
-    screen, which is exactly the case that must say no.
-
-    `console` defaults to the shared `UI.console`; it is a parameter so the
-    decision can be exercised without a real terminal.
-    """
-    console = UI.console if console is None else console
-    return (live_available and not noninteractive and is_tty
-            and not is_fragment_mode and console.is_terminal
-            and not console.is_jupyter and not UI.app_mode_active())
 
 
 def _extract_urls(web_search_output: str) -> List[str]:
@@ -344,178 +284,6 @@ def _clamp_runaway_heading(html: str, title: str) -> str:
     return html
 
 
-class ResearchTUI:
-    """
-    Mini-IDE style TUI for the Research Agent (modeled after CoderTUI).
-    Shows:
-    - Animated collaboration header
-    - Status line: elapsed, loop counter, stage
-    - Section progress + word target progress
-    - Scrolling log (events)
-    """
-
-    LOG_LINES = 14
-
-    def __init__(self, console, topic: str, *, animate: bool = True):
-        self.console = console
-        self.topic = topic
-        self.start_time = time.time()
-        self.loop_count = 0
-        self.stage = "Initializing..."
-        self.section_title = ""
-        self.section_idx = 0
-        self.section_total = 0
-        self.word_count = 0
-        self.word_target = 0
-        self.word_ok = 0
-        self._lock = threading.RLock()
-        
-        # Get current theme colors for borders and text
-        theme_name = Config.get("theme", "vaf")
-        theme = ThemeManager.get_theme(theme_name)
-        self.border_color = theme.get("border_active", theme.get("primary", "#00d4ff"))
-        self.text_color = theme.get("primary", "#00d4ff")
-        
-        self._header = (
-            AnimatedHeader("Collaboration Mode Active", "Main Agt", "Researcher")
-            if animate
-            else _StaticHeader("Collaboration Mode Active", "Main Agt", "Researcher")
-        )
-        self._logs: List[str] = []
-        self._on_change = None  # Live updater callback (optional)
-        self.last_update_time = time.time()  # Track last actual update
-
-    def _touch(self):
-        """Update the last modified timestamp."""
-        self.last_update_time = time.time()
-
-    def set_on_change(self, cb):
-        """Register a callback invoked after state changes (used for event-driven Live refresh)."""
-        self._on_change = cb
-
-    def log(self, msg: str):
-        cb = None
-        with self._lock:
-            self._touch()
-            ts = time.strftime("%H:%M:%S")
-            self._logs.append(f"{ts} {msg}")
-            if len(self._logs) > self.LOG_LINES:
-                self._logs = self._logs[-self.LOG_LINES:]
-            cb = self._on_change
-        if cb:
-            cb()
-
-    def set_stage(self, stage: str):
-        cb = None
-        with self._lock:
-            self._touch()
-            self.stage = stage or ""
-            cb = self._on_change
-        if cb:
-            cb()
-
-    def increment_loop(self):
-        cb = None
-        with self._lock:
-            self._touch()
-            self.loop_count += 1
-            cb = self._on_change
-        if cb:
-            cb()
-
-    def set_section(self, idx: int, total: int, title: str):
-        cb = None
-        with self._lock:
-            self._touch()
-            self.section_idx = int(idx)
-            self.section_total = int(total)
-            self.section_title = title or ""
-            cb = self._on_change
-        if cb:
-            cb()
-
-    def set_word_progress(self, current_words: int, target_words: int, ok_words: int):
-        cb = None
-        with self._lock:
-            self._touch()
-            self.word_count = max(0, int(current_words))
-            self.word_target = max(0, int(target_words))
-            self.word_ok = max(0, int(ok_words))
-            cb = self._on_change
-        if cb:
-            cb()
-
-    def _progress_bar(self, current: int, total: int, width: int = 10) -> str:
-        if total <= 0:
-            return "○" * width
-        pct = max(0.0, min(1.0, current / total))
-        filled = int(pct * width)
-        return ("●" * filled) + ("○" * (width - filled))
-
-    def render(self) -> Group:
-        with self._lock:
-            # Show time of last actual update for static look, or ticking time for animated
-            if self.last_update_time:
-                update_time_str = time.strftime("%H:%M:%S", time.localtime(self.last_update_time))
-            else:
-                update_time_str = time.strftime("%H:%M:%S")
-
-            # Status line
-            status = Text()
-            status.append(f"Last Update: {update_time_str}", style="dim")
-            status.append("  │  ", style="dim")
-            status.append(f"Loop: {self.loop_count}", style="dim")
-            status.append("  │  ", style="dim")
-            status.append(self.stage or "Working...", style="white")
-
-            # Section line
-            sec = Text()
-            if self.section_total:
-                sec.append(f"Section {self.section_idx}/{self.section_total}: ", style="cyan")
-                sec.append(self.section_title or "-", style="white")
-            else:
-                sec.append("Section: -", style="dim")
-
-            # Word progress line
-            wc = self.word_count
-            tgt = self.word_target
-            ok = self.word_ok
-            bar_total = tgt if tgt > 0 else 0
-            bar = self._progress_bar(min(wc, bar_total), bar_total, width=28)
-            word_line = Text()
-            if tgt > 0:
-                word_line.append("Words: ", style="dim")
-                # Color: red < ok, yellow < target, green >= target
-                if wc < ok:
-                    color = "red"
-                elif wc < tgt:
-                    color = "yellow"
-                else:
-                    color = "green"
-                word_line.append(bar, style=color)
-                # Show minimum target clearly: "0 / min 500 (ok≥400)"
-                word_line.append(f"  {wc} / min {tgt} (ok≥{ok})", style="dim")
-            else:
-                word_line.append("Words: (n/a)", style="dim")
-
-            logs = "\n".join(self._logs) if self._logs else "…"
-            # The log lines carry model section titles and search errors: text, not markup.
-            log_panel = Panel(
-                Text(logs), 
-                title=f"[bold {self.text_color}]Research Log[/bold {self.text_color}]", 
-                border_style=self.border_color, 
-                padding=(0, 1)
-            )
-
-            return Group(
-                self._header,
-                status,
-                sec,
-                word_line,
-                log_panel,
-            )
-
-
 class ResearchAgentTool(BaseTool):
     """
     Sub-agent style tool that produces a research report (HTML by default)
@@ -705,8 +473,7 @@ class ResearchAgentTool(BaseTool):
         # ═══════════════════════════════════════════════════════════════════════
         from vaf.core.config import Config
         from vaf.core.platform import Platform
-        from vaf.cli.ui import UI
-        
+
         # If already in sub-agent terminal, run normally
         if in_subagent_terminal:
             # Continue with normal execution below
@@ -752,37 +519,16 @@ class ResearchAgentTool(BaseTool):
             # Generate a custom plan via LLM
             specs = self._generate_plan(topic, lang)
 
-        # Research TUI (Coder-like): shows loop, section progress, word progress, and logs.
-        try:
-            from rich.live import Live
-        except Exception:
-            Live = None  # type: ignore[assignment]
-
         in_workflow = os.environ.get("VAF_IN_WORKFLOW", "").strip().lower() in ("1", "true", "yes")
         noninteractive = os.environ.get("VAF_NONINTERACTIVE", "").strip().lower() in ("1", "true", "yes")
-        is_tty = bool(getattr(sys.stdout, "isatty", lambda: False)())
-        # Live only makes sense on a real TTY. If we try Live on a non-TTY, Rich prints each frame as new lines (spam).
-        # CRITICAL: If format is "html_fragment" (called by repair_report for single sections), disable Live
-        # to prevent multiple Live instances from spamming the console when repair_report fixes multiple sections.
-        # Note: We do NOT disable Live for in_workflow (like coding_agent), because Live works fine in workflows.
-        is_fragment_mode = (out_format == "html_fragment")
-        use_live = live_panel_is_appropriate(
-            live_available=Live is not None, noninteractive=noninteractive,
-            is_tty=is_tty, is_fragment_mode=is_fragment_mode)
-        
-        # Disable animation by default to prevent flickering/spam in many terminals
-        animate_tui = False 
-
-        tui = ResearchTUI(UI.console, topic, animate=animate_tui)
-
         # Pass debug_logger to inner function via closure
         _debug_lg = debug_logger
 
         if _debug_lg:
             _debug_lg.event("research_agent_config",
-                            use_live=use_live, is_tty=is_tty, noninteractive=noninteractive,
-                            in_workflow=in_workflow, is_fragment_mode=is_fragment_mode,
-                            console_is_terminal=UI.console.is_terminal,
+                            is_tty=bool(getattr(sys.stdout, "isatty", lambda: False)()),
+                            noninteractive=noninteractive, in_workflow=in_workflow,
+                            is_fragment_mode=(out_format == "html_fragment"),
                             webui_active=os.environ.get("VAF_WEBUI_ACTIVE", ""),
                             in_subagent_terminal=os.environ.get("VAF_IN_SUBAGENT_TERMINAL", ""))
 
@@ -796,9 +542,10 @@ class ResearchAgentTool(BaseTool):
         )
 
         def _emit_progress(message: str, style: str = "dim", presence: str = "online") -> None:
-            """Emit progress in a way that is visible in WebUI sub-agent stream."""
-            if use_live:
-                return
+            """One progress line: the chat's Sub-Agent window (``subagent_update``), and a
+            narration line (``new_log``) that VAF's terminal prints or, while its research
+            panel draws, shows in the panel's log. A piped or noninteractive run prints
+            ``[Research] ...`` instead, which the parent reads from the pipe."""
             session_id = (get_current_session_id() or "").strip()
             task_id = os.environ.get("VAF_TASK_ID", "").strip()
 
@@ -868,12 +615,18 @@ class ResearchAgentTool(BaseTool):
             _emit_research_state(force=True)
 
         def _rs_set_section(idx0: int, status: str, words: Optional[int] = None) -> None:
+            # A status change is forced past the 0.4 s clock, a word count alone is not: a
+            # section's "searching" follows the previous section's "done" within
+            # milliseconds, and the clock used to drop it, so the outline showed "planned"
+            # for the whole search.
             sections = _rs_state["sections"]
+            transition = False
             if 0 <= idx0 < len(sections):
+                transition = sections[idx0].get("status") != status
                 sections[idx0]["status"] = status
                 if words is not None:
                     sections[idx0]["words"] = words
-            _emit_research_state(force=status in ("done", "error"))
+            _emit_research_state(force=transition)
 
         def _rs_add_sources(results) -> None:
             try:
@@ -896,9 +649,10 @@ class ResearchAgentTool(BaseTool):
             except Exception:
                 pass
 
-        # Live word progress while a section streams: the terminal TUI (and via
-        # its refresher the WebUI status line) follows the text being written —
-        # "summarizing..." is no longer a silent multi-minute black box.
+        # Live word progress while a section streams: the section being written carries
+        # its growing word count on the live view, under the publisher's clock, so
+        # "summarizing..." is no silent multi-minute black box in the web outline or the
+        # terminal panel.
         _sect_prog_last = [0.0]
 
         def _section_progress(text_so_far: str) -> None:
@@ -907,7 +661,11 @@ class ResearchAgentTool(BaseTool):
                 return
             _sect_prog_last[0] = now
             try:
-                tui.set_word_progress(_visible_word_count(text_so_far), min_words_target, min_words_ok)
+                for section in _rs_state["sections"]:
+                    if section.get("status") == "writing":
+                        section["words"] = _visible_word_count(text_so_far)
+                        break
+                _emit_research_state()
             except Exception:
                 pass
 
@@ -920,8 +678,6 @@ class ResearchAgentTool(BaseTool):
 
         def _run_research_loop() -> str:
             nonlocal _debug_lg
-            tui.set_stage(f"Starting (lang={lang})")
-            tui.log(f"Start: {topic}")
             if _debug_lg:
                 _debug_lg.event("research_loop_start", topic=topic, lang=lang, num_sections=len(specs),
                                section_titles=[s.title for s in specs])
@@ -955,9 +711,9 @@ class ResearchAgentTool(BaseTool):
             _rs_state["wordsTarget"] = min_words_target * len(specs)
 
             # ── Stage 5: Query Profile (once before section loop) ────────────
-            tui.set_stage("Profiling topic...")
             _rs_set_stage("Profiling topic")
-            tui.log("Generating query profile...")
+            if _debug_lg:
+                _debug_lg.event("research_log", message="Generating query profile...")
             _query_profile = self._generate_query_profile(topic, lang)
             _profile_fallback_queries = _query_profile.get("fallback_queries", [])
             _profile_exclusions = _query_profile.get("exclusion_concepts", [])
@@ -974,7 +730,6 @@ class ResearchAgentTool(BaseTool):
                 # Overall timeout guard
                 elapsed_total = time.time() - _loop_start
                 if elapsed_total > _OVERALL_TIMEOUT:
-                    tui.log(f"Overall timeout ({_OVERALL_TIMEOUT}s) reached at section {idx}/{len(specs)}")
                     _emit_progress(f"Timeout reached after {int(elapsed_total)}s - finalizing with {len(rendered_sections)} sections", style="warning")
                     if _debug_lg:
                         _debug_lg.event("overall_timeout", elapsed=elapsed_total, sections_done=len(rendered_sections))
@@ -985,29 +740,22 @@ class ResearchAgentTool(BaseTool):
                 section_checkpoint = checkpoint_dir / f"sec_{topic_hash}_{idx:02d}_{safe_title}.html"
 
                 if section_checkpoint.exists():
-                    tui.log(f"Resume: {spec.title}")
                     _emit_progress(f"[{idx}/{len(specs)}] {spec.title}: (resumed from cache)", style="dim")
                     try:
                         section_html = section_checkpoint.read_text(encoding="utf-8")
                         rendered_sections.append(_clean_section_html(section_html))
-                        tui.set_section(idx, len(specs), spec.title)
-                        tui.set_word_progress(_visible_word_count(section_html), min_words_target, min_words_ok)
                         _rs_set_section(idx - 1, "done", words=_visible_word_count(section_html))
                         continue
                     except Exception:
-                        tui.log(f"Failed to read checkpoint for {spec.title}, re-generating...")
+                        if _debug_lg:
+                            _debug_lg.event("research_log", message=f"Failed to read checkpoint for {spec.title}, re-generating...")
 
                 # ═══════════════════════════════════════════════════════════
                 # PER-SECTION: wrapped in try/except for fault isolation
                 # ═══════════════════════════════════════════════════════════
                 _section_start = time.time()
                 try:
-                    tui.increment_loop()
-                    tui.set_section(idx, len(specs), spec.title)
-                    tui.set_word_progress(0, min_words_target, min_words_ok)
                     section_query = topic if not spec.query_suffix else f"{topic} {spec.query_suffix}"
-                    tui.set_stage("Searching web")
-                    tui.log(f"web_search: {spec.title}")
                     if _debug_lg:
                         _debug_lg.event("section_start", section_idx=idx, section_title=spec.title,
                                        query=section_query[:200])
@@ -1020,14 +768,16 @@ class ResearchAgentTool(BaseTool):
                     _initial_had_results = False
                     try:
                         # ── Stage 1: Multi-Query Augmentation + Parallel Search ──
-                        tui.log(f"augment_queries: {spec.title}")
+                        if _debug_lg:
+                            _debug_lg.event("research_log", message=f"augment_queries: {spec.title}")
                         augmented_queries = self._augment_queries(
                             topic=topic,
                             base_query=section_query,
                             lang=lang,
                             n=4,
                         )
-                        tui.log(f"parallel_search: {len(augmented_queries)} queries")
+                        if _debug_lg:
+                            _debug_lg.event("research_log", message=f"parallel_search: {len(augmented_queries)} queries")
                         raw_results = self._search_parallel(
                             web=web,
                             queries=augmented_queries,
@@ -1042,7 +792,7 @@ class ResearchAgentTool(BaseTool):
                             _debug_lg.event("web_search_complete", section_idx=idx,
                                            num_results=_n, queries=augmented_queries)
                     except Exception as e:
-                        tui.log(f"Error in web_search (return_raw): {str(e)[:100]}")
+                        _emit_progress(f"Error in web_search (return_raw): {str(e)[:100]}", style="warning")
                         if _debug_lg:
                             _debug_lg.event("web_search_error", section_idx=idx, error=str(e)[:300])
                         raw_results = None
@@ -1054,7 +804,6 @@ class ResearchAgentTool(BaseTool):
                     if not _initial_had_results:
                         _search_errs = getattr(self, "_last_search_errors", []) or []
                         if _search_errs:
-                            tui.log(f"Search providers failing: {_search_errs[0][:80]}")
                             _emit_progress(
                                 f"[{idx}/{len(specs)}] {spec.title}: SEARCH UNAVAILABLE - {_search_errs[0][:70]}",
                                 style="error",
@@ -1067,7 +816,6 @@ class ResearchAgentTool(BaseTool):
                                 f"<p><em>{'Suchdienst nicht erreichbar (Rate-Limit oder Netzwerkproblem). Bitte später erneut versuchen oder einen Brave/Google-API-Schlüssel in den Einstellungen hinterlegen.' if lang == 'de' else 'Search providers unreachable (rate limit or network issue). Try again later or configure a Brave/Google API key in the settings.'}</em></p>"
                             )
                         else:
-                            tui.log(f"No results for: {spec.title} - using placeholder")
                             _emit_progress(f"[{idx}/{len(specs)}] {spec.title}: no results found, skipping", style="dim")
                             if _debug_lg:
                                 _debug_lg.event("section_no_results_skip", section_idx=idx, section_title=spec.title)
@@ -1076,7 +824,6 @@ class ResearchAgentTool(BaseTool):
                                 f"<p><em>{'Keine ausreichenden Suchergebnisse für diesen Abschnitt gefunden.' if lang == 'de' else 'No sufficient search results found for this section.'}</em></p>"
                             )
                         rendered_sections.append(_clean_section_html(placeholder))
-                        tui.set_word_progress(0, min_words_target, min_words_ok)
                         _rs_set_section(idx - 1, "error", words=0)
                         if _debug_lg:
                             _debug_lg.event("section_complete", section_idx=idx, section_title=spec.title,
@@ -1084,7 +831,8 @@ class ResearchAgentTool(BaseTool):
                         continue  # Next section immediately
 
                     if not isinstance(raw_results, list):
-                        tui.log("Using fallback: regular web_search")
+                        if _debug_lg:
+                            _debug_lg.event("research_log", message="Using fallback: regular web_search")
                         fallback_result = _web_search_with_timeout(
                             web, timeout_sec=_WEB_SEARCH_TIMEOUT,
                             query=section_query, max_results=max_results, deep=deep, open_in_browser=False,
@@ -1099,7 +847,8 @@ class ResearchAgentTool(BaseTool):
                             section_title=spec.title,
                             exclusion_concepts=_profile_exclusions,
                         )
-                        tui.log(f"keyword_gate: {len(raw_results)} results remain")
+                        if _debug_lg:
+                            _debug_lg.event("research_log", message=f"keyword_gate: {len(raw_results)} results remain")
                         # ─────────────────────────────────────────────────────────
 
                         filtered_results, lowest_score, quality_warning = filter_results_by_quality(
@@ -1107,7 +856,8 @@ class ResearchAgentTool(BaseTool):
                         )
 
                         if len(filtered_results) < max_results:
-                            tui.log(f"Few high-quality sources, expanding to medium quality...")
+                            if _debug_lg:
+                                _debug_lg.event("research_log", message=f"Few high-quality sources, expanding to medium quality...")
                             filtered_medium, _, _ = filter_results_by_quality(
                                 raw_results, min_score=4, max_results=max_results
                             )
@@ -1116,7 +866,8 @@ class ResearchAgentTool(BaseTool):
                                 quality_warning = "Note: Some sources have medium quality. For critical information, additional sources should be consulted."
 
                         if len(filtered_results) < 3:
-                            tui.log(f"Very few results, allowing lower quality sources with warning...")
+                            if _debug_lg:
+                                _debug_lg.event("research_log", message=f"Very few results, allowing lower quality sources with warning...")
                             filtered_low, _, _ = filter_results_by_quality(
                                 raw_results, min_score=1, max_results=max_results
                             )
@@ -1126,7 +877,6 @@ class ResearchAgentTool(BaseTool):
 
                         # ── Stage 2: Graceful Degradation (when < 3 results) ─────
                         if len(filtered_results) < 3:
-                            tui.log(f"Graceful degradation: running fallback queries")
                             _emit_progress(
                                 f"[{idx}/{len(specs)}] {spec.title}: fallback search...", style="dim"
                             )
@@ -1153,7 +903,8 @@ class ResearchAgentTool(BaseTool):
                                         filtered_results.append(fr)
                                         if fhref:
                                             existing_hrefs.add(fhref)
-                                tui.log(f"After fallback: {len(filtered_results)} results")
+                                if _debug_lg:
+                                    _debug_lg.event("research_log", message=f"After fallback: {len(filtered_results)} results")
                                 if _debug_lg:
                                     _debug_lg.event("graceful_degradation_complete",
                                                    section_idx=idx,
@@ -1169,7 +920,8 @@ class ResearchAgentTool(BaseTool):
                                 results=filtered_results,
                                 lang=lang,
                             )
-                            tui.log(f"relevance_filter: {len(filtered_results)} results kept")
+                            if _debug_lg:
+                                _debug_lg.event("research_log", message=f"relevance_filter: {len(filtered_results)} results kept")
                         # ─────────────────────────────────────────────────────────
 
                         if quality_warning:
@@ -1178,7 +930,7 @@ class ResearchAgentTool(BaseTool):
                                     global_quality_warning += " " + quality_warning
                                 else:
                                     global_quality_warning = quality_warning
-                            tui.log(f"{quality_warning}")
+                            _emit_progress(quality_warning, style="warning")
 
                         results = self._format_search_results(section_query, filtered_results, deep=deep)
                         sources = [r.get("href", "") or r.get("link", "") for r in filtered_results if r.get("href") or r.get("link")]
@@ -1198,7 +950,6 @@ class ResearchAgentTool(BaseTool):
                     # final report use the same numbering).
                     _global_no = {u: all_sources.index(u) + 1 for u in sources if u in all_sources}
 
-                    tui.set_stage("Summarizing")
                     _emit_progress(f"[{idx}/{len(specs)}] {spec.title}: summarizing...", style="dim")
                     _rs_state["stage"] = f"Summarizing {idx}/{len(specs)}"
                     _rs_set_section(idx - 1, "writing")
@@ -1216,14 +967,13 @@ class ResearchAgentTool(BaseTool):
 
                     word_count = _visible_word_count(section_html)
                     text_len = _visible_text_len(section_html)
-                    tui.set_word_progress(word_count, min_words_target, min_words_ok)
+                    _rs_set_section(idx - 1, "writing", words=word_count)
 
                     # Retry only if: section is empty AND initial search had results AND enough budget left
                     _remaining = _SECTION_TIMEOUT - (time.time() - _section_start)
                     is_empty = (word_count == 0 and text_len < min_chars_empty) or (word_count > 0 and word_count < max(30, min_words_ok // 8))
                     if is_empty and _initial_had_results and _remaining > (_WEB_SEARCH_TIMEOUT + 30):
-                        tui.set_stage("Retry (deep search)")
-                        tui.log(f"retry: {spec.title} (empty/too thin)")
+                        _rs_set_stage(f"Retry (deep search) {idx}/{len(specs)}")
                         _emit_progress(f"[{idx}/{len(specs)}] {spec.title}: retrying (deeper search)...", style="dim")
                         retry_raw = _web_search_with_timeout(
                             web, timeout_sec=_WEB_SEARCH_TIMEOUT,
@@ -1244,8 +994,7 @@ class ResearchAgentTool(BaseTool):
                                 if u and u not in all_sources:
                                     all_sources.append(u)
                             _rs_add_sources(retry_filtered)
-                            tui.set_stage("Summarizing (retry)")
-                            _rs_set_stage(f"Retry (deep search) {idx}/{len(specs)}")
+                            _rs_set_stage(f"Summarizing (retry) {idx}/{len(specs)}")
                             _emit_progress(f"[{idx}/{len(specs)}] {spec.title}: summarizing (retry)...", style="dim")
                             section_html = self._summarize_section_html(
                                 topic=topic,
@@ -1260,17 +1009,14 @@ class ResearchAgentTool(BaseTool):
                             )
                             word_count = _visible_word_count(section_html)
                             text_len = _visible_text_len(section_html)
-                            tui.set_word_progress(word_count, min_words_target, min_words_ok)
+                            _rs_set_section(idx - 1, "writing", words=word_count)
                         else:
-                            tui.log(f"Retry also returned no results, keeping placeholder")
                             _emit_progress(f"[{idx}/{len(specs)}] {spec.title}: retry had no results", style="dim")
 
                     # Expand only if initial search had results AND section is short AND enough budget left
                     _remaining = _SECTION_TIMEOUT - (time.time() - _section_start)
                     is_short = (word_count > 0 and word_count < min_words_ok) or (word_count == 0 and min_chars_empty <= text_len < min_chars_ok)
                     if is_short and _initial_had_results and _remaining > (_WEB_SEARCH_TIMEOUT + 30):
-                        tui.set_stage("Append expand")
-                        tui.log(f"append: {spec.title} ({word_count} words)")
                         _emit_progress(f"[{idx}/{len(specs)}] {spec.title}: expanding content...", style="dim")
                         _rs_set_stage(f"Expanding {idx}/{len(specs)}")
                         section_html = self._summarize_section_html(
@@ -1285,7 +1031,7 @@ class ResearchAgentTool(BaseTool):
                             source_numbers=_global_no,
                         )
                         word_count = _visible_word_count(section_html)
-                        tui.set_word_progress(word_count, min_words_target, min_words_ok)
+                        _rs_set_section(idx - 1, "writing", words=word_count)
                     # Cleaned once, and that value is what is kept, checkpointed and counted: the
                     # checkpoint file used to receive the raw model output.
                     section_html = _clean_section_html(section_html)
@@ -1304,7 +1050,6 @@ class ResearchAgentTool(BaseTool):
 
                 except Exception as sec_err:
                     elapsed_sec = time.time() - _section_start
-                    tui.log(f"ERROR in {spec.title}: {str(sec_err)[:100]}")
                     _emit_progress(f"[{idx}/{len(specs)}] {spec.title}: ERROR - {str(sec_err)[:80]}", style="error")
                     if _debug_lg:
                         _debug_lg.event("section_error", section_idx=idx, section_title=spec.title,
@@ -1329,7 +1074,6 @@ class ResearchAgentTool(BaseTool):
                                words=total_words, sources=len(all_sources), elapsed=total_elapsed)
 
             # Assemble and Save
-            tui.set_stage("Finalizing")
             _rs_set_stage("Finalizing")
             html = self._assemble_html(topic, rendered_sections, all_sources, lang, global_quality_warning)
             _rs_set_stage("Completed")
@@ -1515,97 +1259,28 @@ class ResearchAgentTool(BaseTool):
                                    num_sections=len(rendered_sections))
                 return html
 
-        if not use_live:
-            import logging as _logging
-            for _noisy in ("httpx", "httpcore"):
-                _logging.getLogger(_noisy).setLevel(_logging.WARNING)
-            if _is_piped_subprocess:
-                _logging.getLogger().setLevel(_logging.WARNING)
-            if not in_workflow and not _is_piped_subprocess:
-                try:
-                    UI.console.print(tui.render())
-                except (BrokenPipeError, OSError):
-                    pass
-                except Exception:
-                    pass
-            prev_suppress = os.environ.get("VAF_SUPPRESS_WEB_SEARCH_EVENTS")
-            os.environ["VAF_SUPPRESS_WEB_SEARCH_EVENTS"] = "1"
-            try:
-                return _run_research_loop()
-            finally:
-                if prev_suppress is None:
-                    os.environ.pop("VAF_SUPPRESS_WEB_SEARCH_EVENTS", None)
-                else:
-                    os.environ["VAF_SUPPRESS_WEB_SEARCH_EVENTS"] = prev_suppress
-
-        # Live animation while we work (smooth refresh like coding_agent).
-        # CRITICAL: Render once before starting Live to prevent multiple empty renders
-        tui.set_stage("Initializing...")
-        initial_render = tui.render()
-        
-        # Live rendering (match coding_agent): use the shared UI.console.
-        live = UI.live(
-            initial_render,
-            console=UI.console,
-            refresh_per_second=15,
-            transient=False,  # Keep final output visible after stop
-        )
-        live.start()
-
-        # Background refresh thread (match coding_agent): update Live regularly for smooth animations.
-        animation_running = threading.Event()
-        animation_running.set()
-
-        def _refresher():
-            while animation_running.is_set():
-                try:
-                    # IMPORTANT: do NOT force refresh=True; let Live handle in-place updates.
-                    live.update(tui.render())
-                    time.sleep(1.0 / 15)  # 15 FPS
-                except Exception:
-                    break
-
-        t = threading.Thread(target=_refresher, daemon=True)
-        t.start()
-
-        # Set up event-driven updates (like coding_agent does explicitly)
-        # This ensures TUI updates immediately when state changes, not just periodically
-        def trigger_update():
-            try:
-                live.update(tui.render())
-            except Exception:
-                pass  # Live might be stopped
-        
-        tui.set_on_change(trigger_update)
-
+        import logging as _logging
+        for _noisy in ("httpx", "httpcore"):
+            _logging.getLogger(_noisy).setLevel(_logging.WARNING)
+        if _is_piped_subprocess:
+            _logging.getLogger().setLevel(_logging.WARNING)
+        # The search tool's own "Reading ..." lines would repeat the steps this run narrates.
+        prev_suppress = os.environ.get("VAF_SUPPRESS_WEB_SEARCH_EVENTS")
+        os.environ["VAF_SUPPRESS_WEB_SEARCH_EVENTS"] = "1"
         try:
-            # Suppress web_search "Reading ..." prints while Live is active (prevents console spam / broken Live updates)
-            prev_suppress = os.environ.get("VAF_SUPPRESS_WEB_SEARCH_EVENTS")
-            os.environ["VAF_SUPPRESS_WEB_SEARCH_EVENTS"] = "1"
-            try:
-                result = _run_research_loop()
-            finally:
-                if prev_suppress is None:
-                    os.environ.pop("VAF_SUPPRESS_WEB_SEARCH_EVENTS", None)
-                else:
-                    os.environ["VAF_SUPPRESS_WEB_SEARCH_EVENTS"] = prev_suppress
-            # Ensure we stop the animation before returning
-            animation_running.clear()
-            try:
-                live.stop()
-            except Exception:
-                pass
-            return result
+            return _run_research_loop()
         except Exception as e:
-            # On any error, stop animation and re-raise
-            animation_running.clear()
-            try:
-                live.stop()
-            except Exception:
-                pass
-            # Log error to TUI before raising
             UI.event("Research Agent", f"Error: {str(e)[:100]}", style="error")
             raise
+        finally:
+            if prev_suppress is None:
+                os.environ.pop("VAF_SUPPRESS_WEB_SEARCH_EVENTS", None)
+            else:
+                os.environ["VAF_SUPPRESS_WEB_SEARCH_EVENTS"] = prev_suppress
+            # A run that ends early says so: the live view's last frame is the one a screen
+            # keeps, and a terminal panel closes on it.
+            if _rs_state["stage"] != "Completed":
+                _rs_set_stage("Stopped")
 
     def _generate_plan(self, topic: str, lang: str) -> List[SectionSpec]:
         """Dynamically generate section titles based on topic analysis via LLM."""

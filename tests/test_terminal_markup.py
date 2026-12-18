@@ -1386,22 +1386,6 @@ def test_the_coder_panel_shows_a_bracketed_file_name():
     assert "[slug].tsx" in plain
 
 
-def test_the_research_log_is_text():
-    """MUTATION: `Panel(logs)` back - red (`[i]` vanishes and the concealed text is
-    hidden; with a lone closing tag among the lines the console's fallback alone would
-    show them, so the first log has none)."""
-    from vaf.tools.research_agent import ResearchTUI
-
-    console = _console()
-    research = ResearchTUI(console, "topic", animate=False)
-    research.log("section arr[i] [conceal]h[/conceal]")
-    console.print(research.render())
-    _assert_as_written(_out(console), "section arr[i] [conceal]h[/conceal]")
-    research.log("search failed [/x]")
-    console.print(research.render())
-    assert "search failed [/x]" in _plain(_out(console))
-
-
 # ── the full-screen app's toasts ─────────────────────────────────────────────────────
 
 def test_app_toasts_are_text(smoke_app, monkeypatch):  # noqa: F811 - fixture

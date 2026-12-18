@@ -75,10 +75,12 @@ three ``UI.print`` advice lines of ``load_model`` became narration warnings. ``s
 window through ``autoclose.finish_terminal``, moved to ``vaf/cli/cmd/automation.py``, and its
 ``import typer`` with it (``_ENGINE_TYPER_IMPORTS`` 3 to 2).
 
-The 11 engine imports of ``vaf.cli`` that remain are the sub-agent panels and their app-mode
-reads (``AnimatedHeader``, ``_StaticHeader``, ``UI.live``, ``UI.app_mode_active``,
-``ThemeManager``): ``tools/coder.py`` 5, ``tools/librarian.py`` 3, ``tools/research_agent.py``
-3. The two engine modules that still host a typer group are named in
+The research agent's panel and the librarian's header becoming listeners of their live views
+(``vaf/cli/agent_panels.py``; the two agents paint nothing and narrate through
+``vaf.core.narration``) took the engine's imports of ``vaf.cli`` from 11 to 5. The 5 that
+remain are the coder's terminal panel and its app-mode reads (``AnimatedHeader``,
+``_StaticHeader``, ``UI.live``, ``UI.app_mode_active``), all in ``tools/coder.py``. The two
+engine modules that still host a typer group are named in
 ``_ENGINE_TYPER_IMPORTS``: ``core/session.py`` (``vaf session``) and ``core/snapshot.py``
 (``vaf snapshot``).
 
@@ -132,8 +134,6 @@ _WEB_IMPORTERS = frozenset({
 })
 _ENGINE_CLI_IMPORTS = {
     "vaf/tools/coder.py": 5,
-    "vaf/tools/librarian.py": 3,
-    "vaf/tools/research_agent.py": 3,
 }
 # Engine modules hosting a typer command group (module docstring, measurement 2).
 _ENGINE_TYPER_IMPORTS = {
@@ -396,8 +396,9 @@ def _verdict(found: Counter, baseline: dict, what: str) -> list:
 
 def test_no_new_upward_call():
     """MUTATION: add one get_web_interface().log(...) call in any engine file - red; put
-    `from vaf.cli.ui import UI` back into `Agent._route_tools` - red; add `import typer` to
-    vaf/core/automation.py - red."""
+    `from vaf.cli.ui import UI` back into `Agent._route_tools` - red; put
+    `from vaf.cli.tui import _StaticHeader` back into `LibrarianTool._execute_with_llm` - red;
+    add `import typer` to vaf/core/automation.py - red."""
     calls, importers = scan_web_calls()
     wrong = _verdict(calls, _WEB_CALLS, "call(s) into the web modules")
     wrong += [f"{rel}: imports a web module and is not in _WEB_IMPORTERS"
@@ -646,7 +647,7 @@ def test_the_baselines_only_shrink():
 def test_the_totals_are_the_ones_the_docstring_names_or_lower():
     """The frozen baselines add up to at most the post-move measurement."""
     assert sum(_WEB_CALLS.values()) <= 15 and len(_WEB_IMPORTERS) <= 9
-    assert sum(_ENGINE_CLI_IMPORTS.values()) <= 11
+    assert sum(_ENGINE_CLI_IMPORTS.values()) <= 5
     assert sum(_ENGINE_TYPER_IMPORTS.values()) <= 2
 
 

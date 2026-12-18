@@ -244,6 +244,24 @@ def test_every_agent_attribute_has_a_lifetime():
     assert set(AGENT_STATE.values()) == {"engine", "step", "chat", "account", "binding"}
 
 
+def test_the_injected_backend_lives_as_long_as_its_engine():
+    """An injected backend (`Agent(backend=...)`) fills `api_backend` and is owned by the
+    first engine that runs it (`ScriptedBackend._bind` refuses a second one), so it serves
+    every chat and account of that agent: the engine class, set once in `__init__` and never
+    swapped by a reload, a bind or a chat switch."""
+    assert AGENT_STATE["_scripted_backend"] == AGENT_STATE["api_backend"] == "engine"
+    tree = ast.parse((ROOT / "vaf/core/agent.py").read_bytes())
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Agent")
+    on_self = lambda v: isinstance(v, ast.Name) and v.id == "self"  # noqa: E731
+    storing = sorted(fn.name for fn in ast.walk(cls)
+                     if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+                     and "_scripted_backend" in _stores(fn, on_self))
+    assert storing == ["__init__"], f"methods that store self._scripted_backend: {storing}"
+    for rel in _LANE_FILES:
+        stored = _stores(ast.parse((ROOT / rel).read_bytes()), _agent_receiver)
+        assert "_scripted_backend" not in stored, f"{rel} stores _scripted_backend on an agent"
+
+
 # ── AC 2: the chat class is swapped by the loader ──────────────────────────────────────────
 
 def _methods(name_set):

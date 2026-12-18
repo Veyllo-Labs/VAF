@@ -114,7 +114,7 @@ AGENT_STATE: dict = {
     "_api_init_error": _ENGINE, "_async_subagent_tasks": _ENGINE, "_atexit_called": _ENGINE,
     "_background_run": _ENGINE, "_backend_swap_lock": _ENGINE, "_compaction_hook": _ENGINE,
     "_config_overrides": _ENGINE, "_event_listeners": _ENGINE, "_event_sink": _ENGINE,
-    "_host_audio_allowed": _ENGINE,
+    "_host_audio_allowed": _ENGINE, "_scripted_backend": _ENGINE,
     "_identity_is_owner_bound": _ENGINE,
     "_mcp_server_status": _ENGINE, "_mcp_tool_names": _ENGINE, "_noninteractive": _ENGINE,
     "_recent_tool_keep_turns": _ENGINE, "_resident_tools": _ENGINE, "_run_kind": _ENGINE,

@@ -22,6 +22,7 @@ venv/bin/python examples/01_hello_agent.py
 | [09_voice_turn.py](09_voice_turn.py) | Driving one live-call turn yourself with `VoiceTurnEngine`: you own the microphone, the transport and the text-to-speech, the engine owns the decision (noise gate, speech-to-text, speaker verification, reflex policy, reply, delegation) and hands back one `TurnOutcome`. The recognizer is injected through the `transcribe` seam, so it **needs no microphone and no speech extra** - only a model backend for the reply layer |
 | [10_a2a_reference_peer.py](10_a2a_reference_peer.py) | A SECOND implementation of the agent-to-agent room protocol, written from [A2A_PROTOCOL.md](../docs/agents/A2A_PROTOCOL.md) and importing **nothing** from `vaf`: the frame rules, the five forward-compatibility rules, deduplication, canonical ordering and the role table. `tests/test_a2a_conformance.py` runs the conformance list against this module AND against VAF's own, so a rule only one of them keeps is a failure. That import ban is what makes it a proof the protocol is implementable rather than a self-test. **Needs nothing at all** - standard library only |
 | [11_a2a_room.py](11_a2a_room.py) | Several agents in one conversation from the public facade: opening a room, joining it with the derived handle, reading the transcript in canonical order, finding the rooms a participant is in, and minting an invitation with the briefing that travels with it. Ends on the two refusals that matter - nobody commands in a round, and a closed room takes nothing more. **Needs no provider, no API key and no network**, and runs against a throwaway home directory |
+| [14_own_ui.py](14_own_ui.py) | Your own chat UI on the facade, in plain text: the reply as it streams (`on_token`), a card per tool call (`add_event_listener`, `tool_update`), "allow this tool?" answered in the UI (`set_confirmation_responder`: allowed in one chat, cancelled in another), the chat list (`vaf.list_sessions`), switching back to a chat and continuing it (`load_session_context`), and a Stop button (`vaf.stop_session`). **Runs offline** on `vaf.ScriptedBackend` (no provider, no API key, no network) against a throwaway home directory; drop `backend=` to use your configured model |
 | [13_confirmations_in_your_ui.py](13_confirmations_in_your_ui.py) | Answering "allow this tool?" in your own UI: the question waits in VAF's store, one per chat (`vaf.wait_for_confirmation`), your UI hears it through `vaf.add_confirmation_listener`, shows it where it likes and answers later from its own thread with `vaf.answer_confirmation(chat, decision, gate_id=...)`. Shows a question answered, an answer from a dialog that is no longer open ignored, and a call with nobody to ask refused at once. **Needs no provider, no API key and no network**, and runs against a throwaway home directory |
 | [vaf_example_tool/](vaf_example_tool/) | A complete installable pip package that adds a custom tool through the `vaf.tools` entry-point group |
 
@@ -29,15 +30,25 @@ venv/bin/python examples/01_hello_agent.py
 
 - VAF installed (`pip install -e .` from the repo root, or a full product
   install).
-- A working model backend: either an API provider configured in
-  `~/.vaf/config.json` (fastest for a first test) or local mode (the first
-  run downloads a multi-GB model). The one exception is
-  `07_tool_caller_and_authorizer.py` and
-  `08_session_storage_and_encryption.py`, which drive the tool and storage
-  layers directly and need no backend at all - a good first pair to run if you
-  just installed. The examples default to whatever your
-  config says; `01_hello_agent.py` shows how to override the provider inline
-  (the same `config={...}` works in every example).
+- What else each example needs:
+  - **Nothing more:** 07, 08, 10, 11, 12, 13 and 14. They never talk to a model
+    (14 talks to a scripted one), so they are a good first run after an install.
+  - **Nothing more with `--offline`:** 01, 02, 04, 05 and 06. With the flag the
+    agent answers from a script (`vaf.ScriptedBackend`, see "Running without a
+    model" in [docs/EMBEDDING.md](../docs/EMBEDDING.md)) through the real engine,
+    tools and session store; without it they use your configured model. Offline
+    mode still writes into your VAF home like a normal run: 05 saves its chat
+    there, and none of them books spend.
+  - **A working model backend:** 03 and 09, and the five above without
+    `--offline`. Either an API provider configured in `~/.vaf/config.json`
+    (fastest for a first test) or local mode (the first run downloads a multi-GB
+    model). 03 drives `vaf prompt` in a subprocess, and the command line has no
+    offline switch on purpose: a setting that makes an installation answer canned
+    text would be a hazard. 09's reply layer builds its model backend from your
+    configuration.
+- The examples default to whatever your config says; `01_hello_agent.py` shows
+  how to override the provider inline (the same `config={...}` works in every
+  example).
 
 ## The custom-tool package
 

@@ -1,0 +1,228 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""The examples that need a model run in CI anyway: offline, with `--offline`.
+
+`--offline` hands the agent a `vaf.ScriptedBackend`, so examples 01, 02, 04, 05 and 06 run
+their real code path (the engine, the tools, the session store) with no provider, no key and
+no network. Example 11 (rooms) and the new example 14 (an own UI) need no model at all.
+
+Each one runs in a SUBPROCESS, as a reader runs it, under a scratch home and scratch XDG
+and Windows store directories, with the key backend pinned to a file, and in a working
+directory of its own: the engine keeps its working context in the current directory, and two
+runs sharing one with different homes cannot decrypt each other's. The output encoding is
+cp1252, the Windows console default, so every line must be printable there.
+
+Without `--offline`, every example builds its agent exactly as before: `backend=None`.
+
+VAF's terminal printer is a listener in the example's process and prints VAF's narration on
+the same stdout (docs/EMBEDDING.md names that boundary), so these tests look for the lines
+they need and never compare the whole output.
+"""
+import ast
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLES = ROOT / "examples"
+OFFLINE = {
+    "01": "01_hello_agent.py",
+    "02": "02_streaming_and_events.py",
+    "04": "04_inline_tool.py",
+    "05": "05_chatbot_with_memory.py",
+    "06": "06_custom_persona.py",
+}
+
+
+def _env(home: Path) -> dict:
+    env = dict(os.environ)
+    env.update({
+        "HOME": str(home), "USERPROFILE": str(home),
+        "XDG_DATA_HOME": str(home / "data"), "XDG_CONFIG_HOME": str(home / "config"),
+        "XDG_CACHE_HOME": str(home / "cache"),
+        "APPDATA": str(home / "AppData" / "Roaming"),
+        "LOCALAPPDATA": str(home / "AppData" / "Local"),
+        "VAF_LOG_DIR": str(home / "logs"),
+        "PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "cp1252",
+        "PYTHON_KEYRING_BACKEND": "keyring.backends.fail.Keyring",
+    })
+    for leaked in ("VAF_PROVIDER", "VAF_IN_SUBAGENT_TERMINAL", "VAF_NONINTERACTIVE"):
+        env.pop(leaked, None)
+    (home / ".vaf").mkdir(parents=True, exist_ok=True)
+    # inference_profile "api": an example that lost its backend= must fail fast here, never
+    # start (or download) a local model on the machine that runs the suite.
+    (home / ".vaf" / "config.json").write_text(
+        '{"secure_store_kek_backend": "file", "inference_profile": "api"}', encoding="utf-8")
+    return env
+
+
+def _run(script: str, workdir: Path, home: Path, *args, stdin: str = "") -> str:
+    workdir.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run([sys.executable, str(EXAMPLES / script), *args], cwd=workdir,
+                          env=_env(home), input=stdin, capture_output=True, text=True,
+                          encoding="cp1252", errors="replace", timeout=300)
+    assert proc.returncode == 0, f"{script} failed:\nstdout:\n{proc.stdout[-4000:]}\n" \
+                                 f"stderr:\n{proc.stderr[-4000:]}"
+    return proc.stdout
+
+
+# ── 01, 02, 04, 05, 06 with --offline ─────────────────────────────────────────
+
+@pytest.fixture(scope="module")
+def offline_runs(tmp_path_factory):
+    out = {}
+    for key, script in OFFLINE.items():
+        base = tmp_path_factory.mktemp(f"example-{key}")
+        stdin = "hello\nsecond line\n" if key == "05" else ""
+        out[key] = _run(script, base / "work", base / "home", "--offline", stdin=stdin)
+        if key == "05":
+            # A second run in the same directory and home resumes the saved chat.
+            out["05-again"] = _run(script, base / "work", base / "home", "--offline",
+                                   stdin="third\n")
+    return out
+
+
+EXPECTED = {
+    "01": ["Answer: Python is a readable, general-purpose programming language.",
+           "Aside: Django",
+           "Follow-up: Guido van Rossum created it."],
+    "02": ["[event] tool_start: list_files",
+           "[event] tool_end:   list_files",
+           "--- final (cleaned) answer ---",
+           "Those are the files in the current directory."],
+    "04": ["UTC right now."],
+    "05": ["You said: hello (0 earlier replies in this chat)",
+           "You said: second line (1 earlier replies in this chat)"],
+    "06": ["- Bug: add() subtracts.", "- Fix: def add(a, b): return a + b"],
+}
+
+
+@pytest.mark.parametrize("key", sorted(EXPECTED))
+def test_offline_example_runs(offline_runs, key):
+    """MUTATION: drop `backend=backend` from one example (it then asks the configured
+    model, which the scratch home does not have) - red."""
+    for line in EXPECTED[key]:
+        assert line in offline_runs[key], (key, line, offline_runs[key][-3000:])
+
+
+def test_example_04_answers_from_the_tool(offline_runs):
+    assert re.search(r"It is \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC right now\.",
+                     offline_runs["04"]), offline_runs["04"][-2000:]
+
+
+def test_example_05_resumes(offline_runs):
+    """MUTATION: write the id file somewhere the next run does not look - red."""
+    again = offline_runs["05-again"]
+    assert "not found" not in again
+    assert "You said: third (2 earlier replies in this chat)" in again
+
+
+@pytest.mark.parametrize("key", sorted(OFFLINE))
+def test_examples_default_to_the_configured_backend(key):
+    """Without --offline, the agent is built with backend=None: the reader's configured
+    model, exactly as before the switch existed."""
+    source = (EXAMPLES / OFFLINE[key]).read_bytes().decode("utf-8")
+    tree = ast.parse(source)
+    switches = [node for node in ast.walk(tree) if isinstance(node, ast.IfExp)
+                and "--offline" in ast.unparse(node.test)]
+    assert len(switches) == 1, f"{OFFLINE[key]}: one `... if \"--offline\" in sys.argv` switch"
+    assert ast.unparse(switches[0].orelse) == "None"
+    assert "ScriptedBackend(" in ast.unparse(switches[0].body)
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+             and ast.unparse(node.func) == "Agent"]
+    assert calls and all(any(kw.arg == "backend" and ast.unparse(kw.value) == "backend"
+                             for kw in call.keywords) for call in calls), OFFLINE[key]
+
+
+# ── 11: rooms, no model at all ────────────────────────────────────────────────
+
+def test_example_11_runs(tmp_path):
+    """MUTATION: let a closed room still take a message (vaf/core/a2a/room.py) - red."""
+    out = _run("11_a2a_room.py", tmp_path / "work", tmp_path / "home")
+    for line in ("Codex        anyone looked at the logs?", "MyApp        on it",
+                 "[working] can you deploy the staging site? (Codex -> MyApp)",
+                 "a directive in a round: a round has no command direction",
+                 "anything after closing: room '", "is closed;"):
+        assert line in out, (line, out[-3000:])
+
+
+# ── 14: an own UI ─────────────────────────────────────────────────────────────
+
+@pytest.fixture(scope="module")
+def own_ui(tmp_path_factory):
+    base = tmp_path_factory.mktemp("example-14")
+    return _run("14_own_ui.py", base / "work", base / "home")
+
+
+def test_own_ui_streams_and_draws_cards(own_ui):
+    assert "ui> agent: I will send the note. Done, the note about milk is on its way." \
+        in own_ui
+    assert re.search(r"ui> \(streamed in ([4-9]|\d\d+) chunks\)", own_ui)
+    cards = re.findall(r"ui> \[card\] send_note: (\w+)", own_ui)
+    assert cards == ["start", "end", "start", "error"], cards
+
+
+def test_own_ui_asks_and_honours_the_answer(own_ui):
+    """MUTATION: make the example's responder answer allow_once twice - red."""
+    assert ("ui> asked in chat A: may send_note run? (question id given: True, choices: "
+            "allow_once, allow_chat, allow_always, cancel) -> allow_once") in own_ui
+    assert "ui> asked in chat B: may send_note run? (question id given: True" in own_ui
+    assert "-> cancel" in own_ui
+    assert "ui> the tool ran 1 time(s): ['buy milk']" in own_ui
+    assert "ui> agent: All right, I did not send it." in own_ui
+
+
+def test_own_ui_lists_and_switches_chats(own_ui):
+    """MUTATION: skip `load_session_context` - red."""
+    assert "ui> chats listed: 2; A and B among them: True" in own_ui
+    assert "ui> switched to chat A" in own_ui
+    assert "ui> agent: Back in this chat. Earlier we talked about milk: True." in own_ui
+
+
+def test_own_ui_stops(own_ui):
+    """MUTATION: call `stop_session` with None - red."""
+    assert "ui> agent: Here is a [Generation stopped by user]" in own_ui
+    assert ("ui> Stop pressed after 3 chunks; the reply ended there with the stop notice: "
+            "True") in own_ui
+
+
+def test_own_ui_prints_no_chat_id(own_ui):
+    """A session id is a key to the person's chat; a UI shows the chat's name."""
+    lines = [line for line in own_ui.splitlines() if line.startswith("ui> ")]
+    assert len(lines) >= 15
+    assert [line for line in lines if re.search(r"[a-z]+\d{6}", line)] == []
+
+
+def test_own_ui_uses_the_facade_only():
+    source = (EXAMPLES / "14_own_ui.py").read_bytes().decode("utf-8")
+    tree = ast.parse(source)
+    imported = sorted({alias.name for node in ast.walk(tree)
+                       if isinstance(node, (ast.Import, ast.ImportFrom))
+                       for alias in node.names}
+                      | {node.module for node in ast.walk(tree)
+                         if isinstance(node, ast.ImportFrom) and node.module})
+    assert [name for name in imported if name.startswith("vaf.")] == []
+
+
+# ── the doc section the example belongs to ────────────────────────────────────
+
+def test_the_own_ui_section_names_real_primitives():
+    """Every `vaf.X` and `Agent.X` the "Build your own UI" section of docs/EMBEDDING.md
+    names exists. MUTATION: rename one name in the section - red."""
+    import vaf
+
+    doc = (ROOT / "docs" / "EMBEDDING.md").read_bytes().decode("utf-8")
+    start = doc.index("\n## Build your own UI")
+    end = doc.index("\n## ", start + 1)
+    section = doc[start:end]
+    names = set(re.findall(r"`((?:vaf|Agent)\.[A-Za-z_]+)", section))
+    assert len(names) >= 8, names
+    for name in sorted(names):
+        owner, attr = name.split(".", 1)
+        target = vaf if owner == "vaf" else vaf.Agent
+        assert hasattr(target, attr), f"docs/EMBEDDING.md names {name}, which does not exist"

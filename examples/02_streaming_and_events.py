@@ -13,7 +13,15 @@ Full channel contract: docs/OBSERVABILITY.md.
 Everything printed here passes vaf.terminal_text first: the model's text can be steered by
 a web page or a mail it read, and an escape sequence in it would otherwise reach your
 terminal as a command (set the title, clear the screen, write the clipboard).
+
+    venv/bin/python examples/02_streaming_and_events.py --offline   # no model needed
+
+--offline answers from a script (vaf.ScriptedBackend): the scripted model calls the real
+list_files tool, so the events below are real ones.
 """
+import os
+import sys
+
 import vaf
 from vaf import Agent
 
@@ -37,7 +45,13 @@ def on_event(evt: dict) -> None:
 
 
 def main() -> None:
-    agent = Agent()
+    # Offline: round 1 calls the built-in list_files tool, round 2 answers.
+    backend = vaf.ScriptedBackend([
+        vaf.ScriptedBackend.tool_call("list_files", {"path": os.getcwd()},
+                                      text="Let me look at the directory."),
+        "Those are the files in the current directory.",
+    ]) if "--offline" in sys.argv else None
+    agent = Agent(backend=backend)
     # Accessing .core builds the engine (and, in local mode, loads the model).
     agent.core.set_event_sink(on_event)
 

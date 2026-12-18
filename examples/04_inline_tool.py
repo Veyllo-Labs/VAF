@@ -7,8 +7,14 @@ No pip package, no file drop-in: define a BaseTool subclass and register it
 with add_tool() before the first run(). The tool exists only on this Agent
 instance. For distribution, prefer the entry-point package lane
 (vaf_example_tool/). Docs: docs/EMBEDDING.md "Writing a tool".
+
+    venv/bin/python examples/04_inline_tool.py --offline   # no model needed
+
+--offline answers from a script (vaf.ScriptedBackend): round 1 calls utc_time, and round 2
+is a callable step that reads the tool's result out of the request the engine sent.
 """
 import datetime
+import sys
 
 import vaf
 from vaf import Agent
@@ -28,8 +34,18 @@ class UtcTimeTool(BaseTool):
         )
 
 
+def answer_from_the_tool(request) -> str:
+    """A callable step: called with the round's request, returns the round's reply."""
+    results = [m["content"] for m in request.messages if m.get("role") == "tool"]
+    return f"It is {results[-1]} right now."
+
+
 def main() -> None:
-    agent = Agent()
+    backend = vaf.ScriptedBackend([
+        vaf.ScriptedBackend.tool_call("utc_time"),
+        answer_from_the_tool,
+    ]) if "--offline" in sys.argv else None
+    agent = Agent(backend=backend)
     agent.add_tool(UtcTimeTool())  # must happen before the first run()
 
     answer = agent.run("What time is it in UTC right now? Use your tool.")

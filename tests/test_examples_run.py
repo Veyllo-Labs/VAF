@@ -1,12 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""The one example that CI can actually run.
+"""Example 07, run as a reader runs it.
 
-Six of the seven examples need a model backend, so they are verified by hand against a real
-provider at release time and cannot be a CI gate. `07_tool_caller_and_authorizer.py` drives
-the tool layer directly - no provider, no key, no network - which makes it the only one that
-can rot silently, and therefore the only one worth pinning here.
+`07_tool_caller_and_authorizer.py` drives the tool layer directly - no provider, no key, no
+network, not even a scripted model - so it must stay free of any model call (the last test
+here). The examples that talk to a model run offline in tests/test_examples_offline.py.
 
 It is worth pinning for a second reason: it is the smallest end-to-end statement of the
 public surface. It builds a `BaseTool` subclass, declares `identity_kwargs`, runs it through

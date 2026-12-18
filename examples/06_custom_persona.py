@@ -8,11 +8,23 @@ product's "Soul") for THIS agent only - nothing is written to disk. The
 engine's technical instructions (thinking format, action verification) are
 kept, so tools and streaming still work; you are setting the personality and
 task framing. Docs: docs/EMBEDDING.md "Setting the persona".
+
+    venv/bin/python examples/06_custom_persona.py --offline   # no model needed
+
+--offline answers from a script (vaf.ScriptedBackend); the persona still reaches the
+system prompt the engine sends.
 """
+import sys
+
+import vaf
 from vaf import Agent
 
 
 def main() -> None:
+    backend = vaf.ScriptedBackend([
+        "- Bug: add() subtracts.",
+        "- Fix: def add(a, b): return a + b",
+    ]) if "--offline" in sys.argv else None
     agent = Agent(
         # config=None -> your on-disk VAF config decides provider and model.
         system_prompt=(
@@ -20,6 +32,7 @@ def main() -> None:
             "Answer in short, direct bullet points. Never apologise. "
             "If code is correct, say so in one line."
         ),
+        backend=backend,
     )
 
     print(agent.run("Review this: def add(a, b): return a - b"))

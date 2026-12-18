@@ -24,7 +24,7 @@ The gates:
 
 | Gate | Meaning | Set in |
 |------|---------|--------|
-| `self.provider` | `local` vs an API provider (`veyllo`/`openai`/`anthropic`/`google`/`deepseek`/`openrouter`) | config `provider`; `agent.py.__init__` |
+| `self.provider` | `local` vs an API provider (`veyllo`/`openai`/`anthropic`/`google`/`deepseek`/`openrouter`). `scripted` is not a provider: it means the agent was built with an injected `vaf.ScriptedBackend` (`backend=`), which is never selected by a config value, has no `PROVIDER_MODELS` row and no registry entry, and runs the API lane against a script ([EMBEDDING.md](../EMBEDDING.md), "Running without a model") | config `provider`; `agent.py.__init__` |
 | `self.api_backend` / `self.use_server` / `self.llm` | the active backend (API / the local server on 8080, llama-server or vLLM / in-process library) | `load_model()` (`agent.py`) |
 | `local_engine.current()` | the engine of provider `local`: `llama` (llama.cpp, GGUF, the default) or `vllm` (the VAF-managed vLLM, Hugging Face safetensors); only the literal `vllm` (trimmed, any case) selects vLLM. Not a provider: every `provider == "local"` gate holds for both | config `local_engine`; dispatched in `ServerManager.start_server` / `stop_server` / `ensure_model_present`, `backend.ensure_local_model` / `stop_local_server`, `Agent.load_model` ([VLLM_ENGINE.md](VLLM_ENGINE.md)) |
 | `APIProvider.provider_name` | which API provider inside `api_backend.py` | `APIBackendManager` |

@@ -10,17 +10,32 @@ run() calls continue the same conversation. Uses whatever provider your
 
 Model text is printed through vaf.terminal_text: a web page or a mail the model read can
 steer what it writes, and a terminal obeys the escape sequences in it.
+
+    venv/bin/python examples/01_hello_agent.py             # your configured model
+    venv/bin/python examples/01_hello_agent.py --offline   # no model, no key, no network
+
+--offline answers from a script (vaf.ScriptedBackend) instead of a model; drop backend=
+to talk to your configured model.
 """
+import sys
+
 import vaf
 from vaf import Agent
 
 
 def main() -> None:
+    # Offline: the turns are answered from this script, complete() from `aside`.
+    backend = vaf.ScriptedBackend(
+        ["Python is a readable, general-purpose programming language.",
+         "Guido van Rossum created it."],
+        aside="Django",
+    ) if "--offline" in sys.argv else None
+
     # config=None -> your on-disk VAF config decides provider and model.
     # Override per instance, e.g.:
     #   Agent(config={"provider": "deepseek", "api_key_deepseek": "sk-..."})
     # Local mode note: the FIRST run may download a multi-GB model.
-    agent = Agent()
+    agent = Agent(backend=backend)
 
     answer = agent.run("In one short sentence, what is Python?")
     print("Answer:", vaf.terminal_text(answer))

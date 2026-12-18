@@ -450,6 +450,82 @@ power_agent = Agent(config={
 })
 ```
 
+### Running without a model: `vaf.ScriptedBackend`
+
+For a test, a demo, a CI job or a UI you build before a model is configured, pass a scripted
+model instead of choosing a provider. The agent answers from your script, through the same
+engine: the tools really run, confirmations are really asked, chats are really stored and
+the events really arrive. No key, no network, and nothing is booked as spend.
+
+```python
+import vaf
+
+SB = vaf.ScriptedBackend
+backend = SB([
+    SB.tool_call("list_files", {"path": "/srv/reports"}, text="Let me look."),
+    "There are three reports.",
+])
+agent = vaf.Agent(backend=backend)      # keyword-only; None is the configured provider
+assert agent.run("What is in /srv/reports?") == "There are three reports."
+backend.requests                         # every request the engine made, in order
+```
+
+**The script.** `ScriptedBackend(replies=(), *, aside="")`. `replies` is a sequence of
+steps, one per round of the turn (a round is one request to the model; a tool call and the
+answer after it are two rounds), or ONE callable `reply(request) -> step` asked for every
+round, which never runs out. A step is:
+
+- a `str`: the round's text, streamed to `on_token` in several chunks split at whitespace;
+- `ScriptedBackend.tool_call(name, arguments=None, *, text="")`: `text` first, then a call
+  of the tool `name` with `arguments` (a dict of JSON values; anything else raises
+  TypeError when you write the step, not in the middle of the turn);
+- a list of `tool_call(...)`: several calls in one round;
+- `ScriptedBackend.failure(message)`: the round fails the way a provider failure does;
+- a callable `step(request) -> step`, resolved when its round comes, for instance to answer
+  with the tool result the request carries.
+
+One string is not a script and raises TypeError (pass `["text"]`). Text that looks like a
+control frame or a failure marker is content: no chunk is ever read as one. A text step
+that writes a tool call in a form the engine recovers from a model's text (a tool name that
+is registered, in one of the dialects of [AGENT_LOOP.md](agents/AGENT_LOOP.md) step 6b) is run
+by that recovery, as it would be for a real model.
+
+**Rounds and asides.** Every request the engine STREAMS is a round and takes the next step.
+Every other request is an aside it makes around the turn (the routers, the intent and reply
+classifiers, a compaction) and gets `aside`, a `str` or a callable `aside(request) -> str`,
+taking no step. `complete()` is an aside too. The default `""` makes those lanes fall back
+to their own defaults and `complete()` return None. `backend.requests` holds a
+`ScriptedBackend.Request(messages, tools, streamed)` per request, rounds and asides in
+order: a copy of the messages sent, the names of the tools offered, and `streamed` (True for
+a round).
+
+**When the script runs out**, the round fails with `no scripted reply left for round <n>`:
+`last_turn.failed` is True and `vaf.is_error_reply(answer)` is True. A wrong step fails its
+round the same way.
+
+**One backend serves one agent.** The first agent that builds its engine with it owns it;
+another agent building its engine with the same instance raises ValueError. Build one per
+agent.
+
+**Named boundaries.**
+
+- Only a `ScriptedBackend` is accepted (TypeError at construction otherwise). A model backend
+  of your own is not a seam: the protocol between the backend and the engine is internal. For
+  a server of your own, see "A note on custom OpenAI-compatible endpoints" below.
+- It is reachable only by passing the object. No configuration value or environment variable
+  selects it, `"scripted"` is not a provider (an `Agent(config={"provider": "scripted"})` is
+  an unsupported provider, as before), and `vaf prompt` / `vaf run` have no switch for it:
+  a setting that makes an installation answer canned text would be a hazard.
+- A scripted agent never falls over to a configured provider, and a provider change in the
+  configuration (`reload_api_backend`) leaves it scripted.
+- Lanes that build their own model backend from the configuration do not see it: the voice
+  turn, image description, the librarian, and sub-agents or workflows that run in a process
+  of their own use the configured provider. A scripted turn that reaches one of them spends
+  real money when a key is configured.
+
+Examples 01, 02, 04, 05 and 06 take `--offline` and run this way, and
+[examples/14_own_ui.py](../examples/14_own_ui.py) is built on it (see "Build your own UI").
+
 ---
 
 ## Configuration
@@ -779,6 +855,50 @@ Two semantics worth knowing before you grant anything:
   as a `gate_bypassed` event with `why="chat_grant"`. Without a `session_id`
   there is no chat to remember and it counts as "once". "Once" (`allow_once`)
   runs the one call and remembers nothing.
+
+---
+
+## Build your own UI
+
+VAF is the backend; the interface can be yours. Everything a chat window needs is on the
+facade, and VAF's own web interface gets its tool cards, its context gauge and its
+confirmations through the same names. What each part of a UI uses:
+
+| Your UI shows | Use | Section |
+|---|---|---|
+| The reply as it streams | `Agent.run` with `on_token=` (text deltas, reasoning included; `vaf.strip_think_blocks` takes it out of the text you collected) | "Streaming" |
+| The turn is over, and how it ended | `Agent.run` returning; then `Agent.last_turn` (`failed`, `rounds`) and `vaf.is_error_reply` on the text | "Streaming", "A complete example, with error handling" |
+| A card per tool call, green or red | `Agent.add_event_listener`, events `tool_update` (`start`, `end`, `error`), each a `vaf.AgentEvent` | "Showing what the agent does in your own UI" |
+| How full the context is | the same listener, event `context_status` | the same |
+| A reply the agent takes back (it retries an empty one) | the same listener, event `clear_last_assistant` | the same |
+| Files and documents the agent made | the same listener, events `file_created` and `document_ready`; your own tools announce theirs with `vaf.announce_file` | the same |
+| "Allow this tool?" | `Agent.set_confirmation_responder` (a modal you wait on), or `vaf.wait_for_confirmation` with `vaf.add_confirmation_listener` and `vaf.answer_confirmation` (a UI that answers later, from another thread) | "Asking your users" |
+| The chat list | `vaf.list_sessions` (one account's chats, newest first) | "Persistent conversations" |
+| A new chat, a switch, saving | `Agent.new_session`, `Agent.load_session_context`, `Agent.save_session`, `Agent.session_id` | "Persistent conversations" |
+| A Stop button | `vaf.stop_session` with `Agent.session_id` | "Taking access away" |
+| Model text on a terminal | `vaf.terminal_text` | "Showing text on a terminal" |
+
+A runnable version is [examples/14_own_ui.py](../examples/14_own_ui.py): a plain-text UI
+that streams a reply, draws the tool cards, asks before a tool runs (allowed in one chat,
+cancelled in another), lists the chats, switches back to the first one and continues it,
+and presses Stop after three chunks. It runs offline on `vaf.ScriptedBackend` ("Running
+without a model"), so you can build and test your interface before a model is configured;
+drop `backend=` to talk to your configured model.
+
+Three things to know, stated plainly:
+
+- **The end of a turn is `run()` returning.** The turn-level events VAF's own web interface
+  uses (`message_complete`, `stats`, `status_update`, the turn text as `agent_message_update`)
+  are published by VAF's own turn hosts, not by the agent, so an agent you run yourself
+  publishes none of them ("What does not arrive yet" in the events section).
+- **Stop needs a stored chat.** `vaf.stop_session(id)` ends the reply of the agent that is on
+  that chat at its next chunk. An agent on no chat (never given `session=`, never moved with
+  `Agent.new_session` or `Agent.load_session_context`) has nothing to stop by id.
+- **A browser UI over VAF's own web server is not a contract yet.** The web server's
+  WebSocket and HTTP routes are VAF's product and change with it; build a browser UI on a
+  server of your own that runs the agent through the names above. And VAF's terminal printer
+  is a listener in your process too: it prints VAF's narration on your stdout (the named
+  boundary at the end of the events section).
 
 ---
 
@@ -2527,7 +2647,9 @@ print(caller.execute("tenant_notes", {"path": "todo.md"}))
 
 Runnable version, including the authorizer below:
 [examples/07_tool_caller_and_authorizer.py](../examples/07_tool_caller_and_authorizer.py).
-It is the one example that needs no provider and no network.
+It needs no provider and no network, like examples 08 and 10 to 14; examples 01, 02,
+04, 05 and 06 run without one when started with `--offline` (see "Running without a
+model").
 
 What one `execute()` does, in order: write one audit line to
 `tool_use_<date>.log` (see below), refuse a name outside the allowed set if you
@@ -3622,7 +3744,9 @@ vaf.stop_session(session_id)    # your Stop button for one chat
 ```
 
 - `stop_session(session_id, *, include_subagents=True)` stops the generation at the next
-  check, drops the chat's queued follow-ups, answers a waiting confirmation "cancel" and -
+  check (of an agent on a stored chat: built with `session=`, moved with `new_session()` or
+  `load_session_context`; an agent on no chat has nothing to stop by id), drops the chat's
+  queued follow-ups, answers a waiting confirmation "cancel" and -
   unless you pass `include_subagents=False` while sub-agents run - ends the sub-agent
   processes and reports their tasks cancelled. Returns what it did; never raises.
 - `stop_account_work(scope)` runs that for every chat the account has queued or running,
@@ -4227,9 +4351,18 @@ the details.
 
 Stable public surface (safe to build on):
 
-- `from vaf import Agent` - the façade: `Agent(config=..., system_prompt=..., user_scope=..., session=...)`, `.run(prompt, on_token=...)`, `.run_async(...)`, `.complete(prompt, ...)`, `.add_tool(tool)`, `.set_tool_authorizer(fn)`, `.set_confirmation_responder(fn)`, `.set_allowed_tools(names)`, `.on_event(cb)`, `.add_event_listener(fn)`, `.remove_event_listener(fn)`, `.on_compaction(cb)`, `.save_session()`, `.load_session_context(session_id)`, `.new_session()`, `.session_id`, `.last_turn`, `.core`.
+- `from vaf import Agent` - the façade: `Agent(config=..., system_prompt=..., user_scope=..., session=..., backend=...)`, `.run(prompt, on_token=...)`, `.run_async(...)`, `.complete(prompt, ...)`, `.add_tool(tool)`, `.set_tool_authorizer(fn)`, `.set_confirmation_responder(fn)`, `.set_allowed_tools(names)`, `.on_event(cb)`, `.add_event_listener(fn)`, `.remove_event_listener(fn)`, `.on_compaction(cb)`, `.save_session()`, `.load_session_context(session_id)`, `.new_session()`, `.session_id`, `.last_turn`, `.core`.
 - `vaf.markers` - the special-return-value constants.
 - `vaf.CoreAgent` - the engine, for advanced embedding.
+- `vaf.ScriptedBackend` - a scripted model for `Agent(backend=...)` and
+  `CoreAgent(backend=...)` (keyword-only, last, default None): the constructor
+  `(replies=(), *, aside="")`, the steps (`str`, `tool_call(name, arguments=None, *,
+  text="")`, a list of them, `failure(message)`, a callable), streamed requests as rounds
+  and every other request plus `complete()` as asides, a run-out script failing the turn,
+  `requests` with its `Request(messages, tools, streamed)`, TypeError for anything that is
+  not a script or not a ScriptedBackend, ValueError for a second agent on one backend. How
+  a text step is cut into chunks is not part of the promise beyond two rules: the chunks
+  join to the text, and none is read as anything but content.
 - `CoreAgent.chat_step(user_input, ..., memory_context=...)` - the documented turn
   call, including `memory_context` as the seam for per-turn retrieved context (see
   "Injecting retrieved context"). The parameter NAMES and defaults are the promise;
@@ -4711,7 +4844,7 @@ from `vaf.joined_rooms` / `vaf.invited_rooms` / `vaf.unread_counts`.
 `vaf.ToolCaller`, `vaf.ToolCallOutcome`, `vaf.advise_tools`, `vaf.ToolRequest`, `vaf.set_account_allowlist_resolver`,
 `vaf.AgentEvent`, `vaf.add_event_listener`, `vaf.remove_event_listener`, `vaf.announce_file`,
 `vaf.announce_document`, `vaf.announce_change`, `vaf.extract_pdf_markdown`, `vaf.read_workbook`, `vaf.workbook_text`, `vaf.WorkbookModel`, `vaf.open_workbook`,
-`vaf.OfficeFileUnreadable`, `vaf.WorkbookStream`, `vaf.ReaderUnavailable`, `vaf.install_thread_excepthook`, `vaf.is_error_reply`,
+`vaf.OfficeFileUnreadable`, `vaf.WorkbookStream`, `vaf.ReaderUnavailable`, `vaf.install_thread_excepthook`, `vaf.is_error_reply`, `vaf.ScriptedBackend`,
 `vaf.strip_think_blocks`, `vaf.terminal_text`, `vaf.own_links_as_labels`, `vaf.TurnStatus`, `vaf.TurnRound`,
 `vaf.stored_turn_copy`, `vaf.returned_turn_copy`, `vaf.model_text`, `vaf.list_sessions`,
 `vaf.set_current_session_id`, `vaf.session_context`, `vaf.set_current_turn_id` and

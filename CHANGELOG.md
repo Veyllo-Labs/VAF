@@ -13,6 +13,13 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Added
 
+- Applications built on VAF can run their agent without a model: `vaf.ScriptedBackend`
+  answers from a script you write (text replies, tool calls, failures) when passed as
+  `Agent(backend=...)`, so a test or a demo runs with no key and no network, and a scripted
+  agent never falls over to a real provider or counts toward your spend. Examples 01, 02, 04,
+  05 and 06 take `--offline`, and the new `examples/14_own_ui.py` shows an interface of your
+  own (streamed text, tool cards, confirmations, a chat list with switching, and Stop)
+  running offline. docs/EMBEDDING.md has a new section, "Build your own UI".
 - Applications built on VAF can show what the agent is doing in their own interface:
   `vaf.add_event_listener` (or `add_event_listener` on one agent) delivers every event of a
   turn, including the tool cards and the context gauge, each stamped with the chat, the

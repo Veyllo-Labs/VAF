@@ -4,8 +4,10 @@
 """CI guard for examples/: they must stay syntactically valid and honest.
 
 Examples are the first code a new developer copies; a bit-rotted example is
-worse than none. Most of them need a configured provider, so those are only
-compiled. Example 08 needs nothing at all - it drives the session store against
+worse than none. Every one is compiled here; 03 and 09 need a configured model
+and are only compiled, the others run in their own test files
+(tests/test_examples_offline.py runs 01, 02, 04, 05 and 06 with --offline, and
+11 and 14). Example 08 needs nothing at all - it drives the session store against
 a throwaway home - so it is actually RUN here, and its output is checked. That
 run is the end-to-end proof of the storage story the docs tell: the chat text is
 not in the encrypted bytes, a plaintext file still opens, and a deleted machine

@@ -26,8 +26,17 @@ CoreAgent(
                              # api_key_<provider> is passed RAW (not Base64-decoded)
     run_kind=None,           # "chat" | "thinking" | "automation" | None (env-sniffed)
     host_audio=False,        # opt-in host-speaker TTS; interactive CLI only
+    system_prompt=None,      # persona override (the facade's system_prompt=)
+    *,
+    backend=None,            # a vaf.ScriptedBackend: answer from a script, offline;
+                             # anything else raises TypeError
 )
 ```
+
+With `backend=` the agent's model is the script, whatever the configuration says:
+`provider` reads `"scripted"` (in memory only; no configuration value selects this lane),
+`_build_api_backend` returns the bound backend for every build, and one backend binds to one
+engine (a second one raises ValueError). See docs/EMBEDDING.md, "Running without a model".
 
 Two tools depend on the run kind: `ask_user` is loaded for `"chat"`, `"thinking"` and
 `"automation"`, and `memory_tidy` (merging memories, retagging) for `"chat"` only, because a
@@ -428,8 +437,9 @@ still runs a hidden tool, but never one outside the allowed set.
   `reload_api_backend(*, force=False)`.
 - `reload_api_backend(*, force=False) -> bool` is the supported way to move **one**
   running agent to a different provider or API key, and it is the whole job: it takes a
-  swap lock, refuses to touch a sub-agent pinned via `VAF_PROVIDER` or an embedded agent
-  with `config_overrides`, builds the backend through `_build_api_backend` (so an embedded
+  swap lock, refuses to touch an agent built with a `ScriptedBackend` (a provider change on
+  disk would replace the script with a real backend), a sub-agent pinned via `VAF_PROVIDER`
+  or an embedded agent with `config_overrides`, builds the backend through `_build_api_backend` (so an embedded
   `api_key` reaches it), reattaches the structured event sink, drops the local stack on
   `local -> cloud` (`use_server=False`, `llm=None`, and `stop_server()` on **its own**
   `ServerManager`), resets the tokenizer and refreshes `model_display_name`. On a failed

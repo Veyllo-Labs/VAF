@@ -290,7 +290,11 @@ locally, in the time the suite already takes:
                   environment (INTERNALERROR); it keeps the id's start now. With the
                   ids named, the whole run under the axis had no test refused. Named
                   boundary: an env= dict handed to subprocess is not checked, since it
-                  never goes through putenv.
+                  never goes through putenv. The class has an earlier net since a third
+                  test hit it: tests/param_ids.py turns a long parameter value into a
+                  short label and stops collection at an id over 2000 characters, on
+                  every host and in every pytest run; this axis stays the check that
+                  measures the limit itself.
   CASELESS TEMP   TMPDIR and pytest's basetemp lie in a folder that ignores case, as
                   macOS's APFS and Windows' NTFS do by default: a tmpfs of 8 GB (the
                   kernel's default would be half the RAM; the run prints its use at the

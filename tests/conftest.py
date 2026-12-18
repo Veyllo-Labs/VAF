@@ -269,6 +269,12 @@ def pytest_report_header(config):
     return [home, ports]
 
 
+# Test ids stay labels: a long parameter value is replaced by a label, and an id over the
+# bound stops collection, because Windows refuses PYTEST_CURRENT_TEST over 32767 characters.
+# Imported by name so pytest registers both as this conftest's hooks; see tests/param_ids.py.
+from param_ids import pytest_collection_modifyitems, pytest_make_parametrize_id  # noqa: E402,F401
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _isolated_config_and_kek(tmp_path_factory):
     """`Config.APP_DIR` and the KEK backends are MACHINE-global. Redirect BOTH.

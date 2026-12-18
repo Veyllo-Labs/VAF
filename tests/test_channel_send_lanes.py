@@ -246,6 +246,29 @@ def test_a_network_failure_never_carries_the_bot_token(failing_network, monkeypa
     assert [f for f in forms if f in seen] == []
 
 
+@pytest.mark.parametrize("secret", ["ab cdEFGHIJKLMNOPQRSTUVW", "ab%cdEFGHIJKLMNOPQRSTUVW",
+                                    "ab%zzEFGHIJKLMNOPQRSTUVW", "ab\u00e4cdEFGHIJKLMNOPQRSTUVW",
+                                    "ab\tcdEFGHIJKLMNOPQRSTUVW", "ab\x7fcdEFGHIJKLMNOPQRSTUVW",
+                                    "ab/cdEFGHIJKLMNOPQRSTUVW", "ab?cdEFGHIJKLMNOPQRSTUVW"])
+def test_a_stored_token_outside_the_bot_api_alphabet_is_scrubbed_as_requests_writes_it(secret):
+    """The settings route stores a token with a space, an umlaut, a tab, DEL or a `%` in it,
+    and requests writes such a token into the URL in its own form (`requote_uri`), which
+    urllib3 then normalises (`%cd` becomes `%CD`). The failure text quotes that form, so the
+    scrub must know it. The oracle is the path the two libraries really build, without a
+    network. MUTATION: drop the `requote_uri` forms from `without_token` - red for the space,
+    umlaut, tab and DEL rows; drop only the upper-casing - red for the `%cd` row."""
+    import requests
+    import urllib3
+
+    token = f"123456:{secret}"
+    url = f"{telegram_send.TELEGRAM_API}/bot{token}/sendMessage"
+    path = urllib3.util.parse_url(requests.Request("POST", url).prepare().url).request_uri
+    error = f"Max retries exceeded with url: {path} (Caused by NewConnectionError)"
+    scrubbed = telegram_send.without_token(error, token)
+    assert "/bot[TELEGRAM_BOT_TOKEN]/sendMessage" in scrubbed
+    assert "EFGHIJKLMNOPQRSTUVW" not in scrubbed
+
+
 def test_a_failed_download_logs_no_bot_token(monkeypatch, caplog):
     """The bridge's two downloads (a voice note, a file) fail the same way, and their log line
     carries neither the token nor a traceback that repeats it. MUTATION: log the raw

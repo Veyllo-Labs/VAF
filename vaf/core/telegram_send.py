@@ -102,12 +102,24 @@ def without_token(text: Any, bot_token: str) -> str:
     """``text`` with the bot token replaced by its name. The Bot API carries the token in the
     URL path, and a requests/urllib3 exception quotes that URL ("Max retries exceeded with
     url: /bot<token>/sendMessage"); the text becomes a tool result the model reads and a log
-    line, so the token goes before either sees it, also in its percent-encoded form."""
+    line, so the token goes before either sees it, also in its encoded forms: fully
+    percent-encoded, and the form requests writes into the URL (``requote_uri``: a space,
+    a tab, an umlaut or DEL encoded, ``:`` kept), once more with the hex of each escape in
+    upper case as urllib3 normalises it (a stored ``%cd`` reaches the error as ``%CD``)."""
     from urllib.parse import quote
 
+    from requests.utils import requote_uri
+
     from vaf.core.user_secrets import scrub
-    out = scrub(text, {"TELEGRAM_BOT_TOKEN": bot_token})
-    return scrub(out, {"TELEGRAM_BOT_TOKEN": quote(bot_token or "", safe="")})
+    token = bot_token or ""
+    requoted = requote_uri(token)
+    forms = {token, quote(token, safe=""), requoted,
+             re.sub(r"%[0-9a-fA-F]{2}", lambda m: m.group(0).upper(), requoted)}
+    out = str(text or "")
+    # Longest first, so a form that contains another is replaced whole.
+    for form in sorted(forms, key=len, reverse=True):
+        out = scrub(out, {"TELEGRAM_BOT_TOKEN": form})
+    return out
 
 
 def post_text(bot_token: str, chat_id: str, text: str) -> Tuple[bool, str]:

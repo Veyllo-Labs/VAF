@@ -98,10 +98,23 @@ def _failure(resp: Any) -> str:
     return f"{resp.status_code} {(resp.text or '')[:200]}"
 
 
+def without_token(text: Any, bot_token: str) -> str:
+    """``text`` with the bot token replaced by its name. The Bot API carries the token in the
+    URL path, and a requests/urllib3 exception quotes that URL ("Max retries exceeded with
+    url: /bot<token>/sendMessage"); the text becomes a tool result the model reads and a log
+    line, so the token goes before either sees it, also in its percent-encoded form."""
+    from urllib.parse import quote
+
+    from vaf.core.user_secrets import scrub
+    out = scrub(text, {"TELEGRAM_BOT_TOKEN": bot_token})
+    return scrub(out, {"TELEGRAM_BOT_TOKEN": quote(bot_token or "", safe="")})
+
+
 def post_text(bot_token: str, chat_id: str, text: str) -> Tuple[bool, str]:
     """sendMessage, formatted when the text carries markup, and once more as plain text when
     Telegram cannot parse the markup. ``(True, "")`` on success, else ``(False, reason)``:
-    ``"<status> <body>"`` (the body cut at 200 characters) or the exception's text."""
+    ``"<status> <body>"`` (the body cut at 200 characters) or the exception's text, with
+    the bot token taken out of it."""
     url = f"{TELEGRAM_API}/bot{bot_token}/sendMessage"
     try:
         resp = requests.post(url, json=text_payload(chat_id, text), timeout=10)
@@ -112,7 +125,7 @@ def post_text(bot_token: str, chat_id: str, text: str) -> Tuple[bool, str]:
             return True, ""
         return False, _failure(resp)
     except Exception as e:
-        return False, str(e)
+        return False, without_token(e, bot_token)
 
 
 def post_document(bot_token: str, chat_id: str, caption: str, file_path: str) -> Tuple[bool, str]:
@@ -133,7 +146,7 @@ def post_document(bot_token: str, chat_id: str, caption: str, file_path: str) ->
             return True, ""
         return False, _failure(resp)
     except Exception as e:
-        return False, str(e)
+        return False, without_token(e, bot_token)
 
 
 async def _send_audio_as_document(bot_token: str, chat_id: str, audio_path: str) -> bool:
@@ -149,7 +162,8 @@ async def _send_audio_as_document(bot_token: str, chat_id: str, audio_path: str)
                 timeout=30,
             )
         return resp.ok
-    except Exception:
+    except Exception as e:
+        logger.warning("Voice reply as document failed: %s", without_token(e, bot_token))
         return False
 
 
@@ -225,7 +239,9 @@ async def send_voice(bot_token: str, chat_id: str, text: str, language: str, *,
                 pass
 
     except Exception as e:
-        logger.exception(f"Voice reply error: {e}")
+        # No traceback: the exception's own text, which the traceback repeats, can carry the
+        # token in the request URL.
+        logger.warning("Voice reply error: %s: %s", type(e).__name__, without_token(e, bot_token))
         return False
 
 
@@ -271,7 +287,9 @@ def send_telegram_message(
         return False, "chat_id and text are required"
 
     try:
-        if file_path and os.path.isfile(file_path):
+        # Any file_path takes the document lane: a file that is gone fails there (the open's
+        # error) instead of the text going out alone and reporting success.
+        if file_path:
             ok, error = post_document(bot_token, chat_id, text, file_path)
             if ok:
                 _log(f"DIRECT document ok chat_id={chat_id} file={os.path.basename(file_path)}")
@@ -280,6 +298,8 @@ def send_telegram_message(
             return False, f"Telegram sendDocument failed: {error}"
 
         if voice_lang:
+            # No user_key: the chat's sender scope is known only to the bridge that received
+            # its message, and that bridge sends through its own loop, not through here.
             if send_voice_blocking(bot_token, chat_id, text, voice_lang):
                 _log(f"DIRECT voice ok chat_id={chat_id} lang={voice_lang}")
                 return True, ""
@@ -292,5 +312,6 @@ def send_telegram_message(
         _log(f"DIRECT failed chat_id={chat_id} {error}")
         return False, f"Telegram sendMessage failed: {error}"
     except Exception as e:
-        _log(f"DIRECT error {type(e).__name__}: {e}")
-        return False, str(e)
+        error = without_token(e, bot_token)
+        _log(f"DIRECT error {type(e).__name__}: {error}")
+        return False, error

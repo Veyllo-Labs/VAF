@@ -429,7 +429,9 @@ async def _transcribe_voice(bot_token: str, file_id: str,
     except QueueBusy:
         raise
     except Exception as e:
-        logger.exception(f"Voice transcription error: {e}")
+        # No traceback: a failed download's exception quotes the URL, which carries the token.
+        logger.warning("Voice transcription error: %s: %s", type(e).__name__,
+                       telegram_send.without_token(e, bot_token))
         return None, None
 
 
@@ -486,7 +488,8 @@ async def _download_telegram_file(bot_token: str, file_id: str, suffix: str = ""
             f.write(dl_resp.content)
             return f.name
     except Exception as e:
-        logger.exception("Download Telegram file failed: %s", e)
+        logger.warning("Download Telegram file failed: %s: %s", type(e).__name__,
+                       telegram_send.without_token(e, bot_token))
         return None
 
 

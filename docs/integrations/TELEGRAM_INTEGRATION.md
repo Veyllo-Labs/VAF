@@ -518,6 +518,11 @@ Each whitelisted user is mapped to a VAF user scope, ensuring:
   loggers to WARNING in the Telegram bridge so request URLs (and the token)
   never reach the terminal or log files - do not raise these loggers back to
   INFO/DEBUG when debugging.
+- A failed request's exception quotes that URL too ("Max retries exceeded with url:
+  /bot<TOKEN>/sendMessage"). `vaf.core.telegram_send` takes the token out of it
+  (`without_token`, as `[TELEGRAM_BOT_TOKEN]`, also percent-encoded) before the text becomes
+  a send's result, which the agent reads, or a line of the `telegram_reply` log or the
+  bridge's logger, and those lines carry no traceback, which would repeat it.
 - If you ever shared terminal or log output containing
   `api.telegram.org/bot...`, revoke the token via @BotFather and enter the
   new one in Settings.

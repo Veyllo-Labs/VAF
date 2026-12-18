@@ -123,6 +123,21 @@ def test_the_bridge_falls_back_to_text_and_the_direct_send_does_not(monkeypatch,
     assert [c[0] for c in tg_posts.calls] == ["document", "voice"], "the direct send fell back to text"
 
 
+def test_a_missing_document_is_a_failure_not_a_text(monkeypatch, tmp_path):
+    """A file named for the direct send that is gone by then fails the send; the caption does
+    not go out alone as if the document had. MUTATION: take the document lane only for an
+    existing file - red."""
+    posts = []
+    monkeypatch.setattr(telegram_send.requests, "post", lambda url, **kw: posts.append(url) or
+                        SimpleNamespace(ok=True, status_code=200, text="OK"))
+    monkeypatch.setattr("vaf.core.channel_secrets.channel_secret", lambda name: "token")
+    monkeypatch.setattr(Config, "get", classmethod(lambda cls, key, default=None: {} if key == "telegram_config"
+                                                   else default))
+    ok, error = telegram_send.send_telegram_message("77", "here it is", file_path=str(tmp_path / "gone.pdf"))
+    assert ok is False and error.startswith("Telegram sendDocument failed:") and "gone.pdf" in error
+    assert posts == []
+
+
 def test_a_pending_voice_reply_is_read_aloud_with_the_senders_scope(monkeypatch, tg_posts):
     """A voice note sets the shared table, the bridge's next reply to that chat consumes it and
     waits in the TTS queue as the sender's scope. MUTATION: take the entry under another key,
@@ -155,6 +170,99 @@ def test_post_text_retries_refused_markup_as_plain_text(monkeypatch):
                         lambda url, **kw: SimpleNamespace(ok=False, status_code=403, text="Forbidden" * 40))
     ok, error = telegram_send.post_text("token", "77", "plain")
     assert ok is False and error == "403 " + ("Forbidden" * 40)[:200]
+
+
+def test_post_document_retries_refused_markup_as_plain_caption(monkeypatch, tmp_path):
+    """The twin of the text retry: a caption Telegram cannot parse goes out once more plain,
+    with the file opened afresh. MUTATION: skip the retry in `post_document` - red."""
+    doc = tmp_path / "invoice.pdf"
+    doc.write_bytes(b"%PDF-1.4")
+    sent = []
+
+    def fake_post(url, json=None, data=None, files=None, timeout=None):
+        sent.append((url.rsplit("/", 1)[-1], data, files["document"][1].read()))
+        if len(sent) == 1:
+            return SimpleNamespace(ok=False, status_code=400, text="Bad Request: can't parse entities")
+        return SimpleNamespace(ok=True, status_code=200, text="OK")
+
+    monkeypatch.setattr(telegram_send.requests, "post", fake_post)
+    assert telegram_send.post_document("token", "77", "**bold", str(doc)) == (True, "")
+    assert sent == [("sendDocument", {"chat_id": "77", "caption": "**bold", "parse_mode": "HTML"}, b"%PDF-1.4"),
+                    ("sendDocument", {"chat_id": "77", "caption": "**bold"}, b"%PDF-1.4")]
+
+
+# A synthetic token of the Bot API's shape; the colon is what percent-encoding changes.
+_TOKEN = "123456789:AAH-synthetic_bot_token_value_0123456789"
+
+
+@pytest.fixture
+def failing_network(monkeypatch):
+    """Every Bot API post fails the way requests fails offline: the exception quotes the URL,
+    token included, once as sent and once percent-encoded. The lane log is recorded."""
+    import requests
+    from urllib.parse import quote
+
+    def fake_post(url, **kwargs):
+        path = url.split("api.telegram.org", 1)[-1]
+        raise requests.exceptions.ConnectionError(
+            f"HTTPSConnectionPool(host='api.telegram.org', port=443): Max retries exceeded with "
+            f"url: {path} (Caused by NameResolutionError); quoted {quote(path, safe='/')}")
+
+    monkeypatch.setattr(telegram_send.requests, "post", fake_post)
+    monkeypatch.setattr("vaf.core.channel_secrets.channel_secret", lambda name: _TOKEN)
+    monkeypatch.setattr(Config, "get", classmethod(lambda cls, key, default=None: {} if key == "telegram_config"
+                                                   else default))
+    lane = []
+    monkeypatch.setattr("vaf.core.log_helper.log_telegram_reply", lane.append)
+    return lane
+
+
+def test_a_network_failure_never_carries_the_bot_token(failing_network, monkeypatch, tmp_path, caplog):
+    """The token is in the Bot API's URL path, and a requests exception quotes the URL. Neither
+    the result the agent reads nor the lane log nor the logger may carry it, on every send.
+    MUTATION: return `str(e)` from `post_text` or `post_document`, or log the raw exception
+    in `send_voice` or `_send_audio_as_document` - red."""
+    from urllib.parse import quote
+    doc = tmp_path / "invoice.pdf"
+    doc.write_bytes(b"%PDF-1.4")
+    forms = (_TOKEN, quote(_TOKEN, safe=""), _TOKEN.split(":", 1)[1])
+
+    results = [telegram_send.send_telegram_message("77", "hello"),
+               telegram_send.send_telegram_message("77", "caption", file_path=str(doc)),
+               telegram_send.post_text(_TOKEN, "77", "hello"),
+               telegram_send.post_document(_TOKEN, "77", "caption", str(doc))]
+    assert [ok for ok, _ in results] == [False] * 4
+    assert all("[TELEGRAM_BOT_TOKEN]" in error and "Max retries" in error for _, error in results), \
+        "the reason itself is gone, not only the token"
+
+    from vaf.core import speech_client
+    for audio in (b"OggS-voice", b"RIFF-wave"):   # sendVoice, and the WAV sent as a document
+        monkeypatch.setattr(speech_client, "synthesize", lambda *a, audio=audio, **k: audio)
+        with caplog.at_level("DEBUG", logger="vaf.core.telegram_send"):
+            assert telegram_send.send_voice_blocking(_TOKEN, "77", "spoken", "de") is False
+
+    seen = " ".join([error for _, error in results] + failing_network + [caplog.text])
+    assert "sendVoice" in caplog.text and "sendDocument" in caplog.text, "both voice failures were logged"
+    assert [f for f in forms if f in seen] == []
+
+
+def test_a_failed_download_logs_no_bot_token(monkeypatch, caplog):
+    """The bridge's two downloads (a voice note, a file) fail the same way, and their log line
+    carries neither the token nor a traceback that repeats it. MUTATION: log the raw
+    exception, or go back to `logger.exception`, in either - red."""
+    import asyncio
+    import requests
+
+    def fake_get(url, **kwargs):
+        raise requests.exceptions.ConnectionError(f"Max retries exceeded with url: {url}")
+
+    monkeypatch.setattr(tg.requests, "get", fake_get)
+    with caplog.at_level("DEBUG", logger=tg.logger.name):
+        assert asyncio.run(tg._download_telegram_file(_TOKEN, "file-1")) is None
+        assert asyncio.run(tg._transcribe_voice(_TOKEN, "voice-1", user_scope_id=ADMIN_SCOPE)) == (None, None)
+    assert "getFile" in caplog.text and caplog.text.count("[TELEGRAM_BOT_TOKEN]") == 2
+    assert _TOKEN.split(":", 1)[1] not in caplog.text
+    assert [r for r in caplog.records if r.exc_info] == [], "a traceback repeats the URL"
 
 
 # -- the pending voice reply ----------------------------------------------------------------

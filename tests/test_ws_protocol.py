@@ -518,12 +518,33 @@ def test_flow_doc_states_version_and_codes():
     assert "vaf/harness/ws_protocol.py" in section and "web/lib/wsProtocol.ts" in section
     rows = set(re.findall(r"^\|\s*`([a-z_]+)`\s*\|", section, re.MULTILINE))
     assert rows == set(ERROR_CODES), sorted(rows ^ set(ERROR_CODES))
-    # A stranger's client shows its own words per code: the message is fixed English. The type
+    # A stranger's client shows its own words per code: the message is English and not meant to
+    # be matched. The type
     # lists of the TypeScript are generated, not yet consumed. MUTATION: drop either sentence.
     flat = " ".join(section.split())
-    assert "`message` is a fixed English sentence" in flat
+    assert ("`message` is English, may be reworded in a later version, and is not meant to be "
+            "matched") in flat
     assert "shows its own localised text per `code`" in flat
     assert "the two type lists are generated but not yet consumed" in flat
+
+
+def test_flow_doc_says_what_holds_a_reload_and_who_deletes_a_room():
+    """The doc names every kind of work that holds a protocol reload (the fields of
+    `UnsavedWork` in web/lib/socketAccount.ts), promises nothing beyond them, and says that only
+    a room's host deletes it (`Room.delete`). MUTATION: drop "a live voice call" from the doc -
+    red; write "its host or a leader" back - red."""
+    flat = " ".join(_flow_section("### Version, registry and errors").split())
+    for kind in ("text, an attached image or a marked range in the composer",
+                 "a draft kept for another chat", "Document Editor or Code Viewer with unsaved changes",
+                 "a reply still streaming or awaited in any chat, a running workflow or sub-agent",
+                 "a live voice call", "an artifact edit the server has not confirmed",
+                 "a first message waiting for its chat", "any open dialog",
+                 "a focused text field that is not empty", '`data-unsaved="true"`', "is not seen"):
+        assert kind in flat, kind
+    assert "so nothing typed is lost" not in flat
+    client = " ".join(_flow_section("### Client → Server").split())
+    assert "(its host only; anyone else is refused with `room_refused`)" in client
+    assert "its host or a leader" not in client
 
 
 def test_web_ui_md_has_no_second_list():

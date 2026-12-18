@@ -326,11 +326,20 @@ name the snapshot's digest.
   tab already reloaded for, and there is no reload without it), which fetches the matching
   bundle; any other difference (an older server, a server that names no version, a version
   already reloaded for) is reported once in the browser console and the page goes on. At
-  version 1 nothing of this is visible. At a later bump, a tab with older code reloads once;
-  while it holds work that lives only in memory (typed text, an attached image, a draft kept for
-  another chat, an editor with unsaved changes) the reload waits and asks again every five
-  seconds, so nothing typed is lost. A reload for the same account keeps the screen and the
-  workflow panel; only a change of account hides the screen and drops the panel first.
+  version 1 nothing of this is visible. At a later bump, a tab with older code reloads once.
+  The reload waits, and asks again every five seconds, while any of these holds
+  (`holdsUnsavedWork` in `web/lib/socketAccount.ts`): text, an attached image or a marked range
+  in the composer; a draft kept for another chat; a Document Editor or Code Viewer with unsaved
+  changes; a reply still streaming or awaited in any chat, a running workflow or sub-agent; a
+  live voice call; an artifact edit the server has not confirmed; a first message waiting for
+  its chat; any open dialog (`role="dialog"`, `role="alertdialog"`, `aria-modal="true"` or an
+  open `<dialog>`: Settings, the setup wizards, the editors, the automation form); a focused
+  text field that is not empty; an element marked `data-unsaved="true"` (a held draft being
+  edited). Typed text in a field that is neither focused nor inside a dialog, and work no
+  component reports in one of these ways, is not seen. The waiting timer ends when the page
+  reloads, when a later socket's server asks for no reload, or with the socket. A reload for
+  the same account keeps the screen and the workflow panel; only a change of account hides
+  the screen and drops the panel first, and such a reload never waits.
 - **The gate.** Every text frame passes `read_command` before the handler's if/elif chain: a
   frame that is not JSON, nests past the parser's limit or is not a JSON object is answered
   `bad_frame`; an object whose `type` is missing, not a string or not registered is answered
@@ -342,8 +351,9 @@ name the snapshot's digest.
   every literal type the web UI sends to be).
 - **Error frames.** `{"type": "error", "code": "<code>", "message": "<text>"}`, built by
   `error_frame` (which refuses an unregistered code); `room_rate` adds `client_id`. A client
-  decides by `code`; `message` is a fixed English sentence and may be reworded, so a client
-  shows its own localised text per `code` instead of it. The codes:
+  decides by `code`: `message` is English, may be reworded in a later version, and is not
+  meant to be matched, so a client shows its own localised text per `code` instead of it. The
+  codes:
 
 | code | meaning |
 |---|---|
@@ -544,7 +554,7 @@ name the snapshot's digest.
   frame, because a topic is a property of the room and not something anybody said.
 - `delete_room` (`{ room_id }`) and `set_room_agent_mode` (`{ room_id, mode }`): the same lane
   and membership check as `room_say`. `delete_room` closes the room first and then deletes
-  it, the room deciding who may (its host or a leader); the answer is the `session_list` pushed
+  it, the room deciding who may (its host only; anyone else is refused with `room_refused`); the answer is the `session_list` pushed
   to every connection of the account, not a transcript. `set_room_agent_mode` sets the mode of
   the caller's OWN agent in that room (one of the room's modes; the handle is derived from the
   caller's account, so another account's agent is unreachable) and answers with a fresh
@@ -1021,7 +1031,8 @@ name the snapshot's digest.
   (`{ workflowId, success, error }`) and `workflow_created` (`{ workflow_id }`): the Workflow
   Runtime panel of the chat (a run opens it, each step and output line updates it, the end
   closes it; a saved workflow is announced). Port events, with the fields of the table in
-  [EMBEDDING.md](../EMBEDDING.md); how they travel is the next line but one.
+  [EMBEDDING.md](../EMBEDDING.md); how they travel is the bullet "The session view commands
+  travel in order" below.
 - `cursor_animation` (`{ phase, total? }`): the reading cursor of the document panel while
   `learn_attached_knowledge` learns the chat's attachments; a port event like the ones above.
 - **The session view commands travel in order.** The Workflow Runtime panel's frames (`workflow_start`, `workflow_update`, `workflow_output_stream`, `workflow_done`, and after a saved workflow `workflow_created` and `workflows_list`), the document panel's (`sidebar_documents_set`, `editor_apply_edit`, `cursor_animation`) and `subagent_output_stream` are published on the event port by `execute_workflow`, `create_agent_workflow`, `vaf workflow run`, the document tools and the spawn, and the web listener sends each with `_push_session_update`. A process without the server loop (a sub-agent child, `vaf workflow`, the terminal) reaches the server through that method's synchronous fallback, a POST to `/api/subagent/stream` paused while the local API is down; never through the relay, whose two workers can swap two posts and a workflow's end would then arrive before its last line. For a chat whose running task was ordered by a room, the in-server send goes to the chat's owner with the room stamped on; the fallback posts the frame without that stamp, so the endpoint resolves the same task route (`room_route_for_session`) and reaches the same account, and never the room's audience, which can be another account. Masked like every port event, in the process that publishes it: a child holds none of the values typed in the chat (`vaf.core.forget_secrets`, named boundaries). One whose shown field was withheld is not sent.

@@ -324,10 +324,12 @@ def test_a_room_refusal_says_whose_it_is(ws_world):
     with ws_world.connect(SCOPE_A) as socket:
         refused = _answer_within(socket, {"type": "room_say", "room_id": "room-b", "text": "hallo"})
         assert refused == {"type": "error", "code": "access_denied", "message": "Access denied"}
+        before_own = _frames("room-a")
         own = _answer_within(socket, {"type": "set_room_agent_mode", "room_id": "room-a",
                                "mode": "no_such_mode"})
         assert own == {"type": "error", "code": "room_refused",
                        "message": "Unknown room mode 'no_such_mode'"}
+        assert _frames("room-a") == before_own, "a refused mode request wrote into the room"
         # The socket goes on.
         assert _answer_within(socket, {"type": "room_say", "room_id": "room-a",
                                 "text": "still here"})["type"] == "room_transcript"

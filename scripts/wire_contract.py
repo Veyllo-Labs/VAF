@@ -55,7 +55,9 @@ does not churn it:
   vaf/ equals. The test is deliberately form-agnostic (any constant, any module), so a sender
   that changes its call form or moves keeps the snapshot green. Its weakness, named: a generic
   name (`config`, `error`, `stats`) is equal to some unrelated constant, so losing its last
-  real sender is not caught here;
+  real sender is not caught here. `config` is that case today: the page handles it, nothing
+  sends it (`get_config` answers `config_update`), and it is missing from this list;
+  tests/test_ws_protocol.py, which reads the frames code actually builds, names it;
 - server_to_client.sent_without_a_handler: the `{"type": ...}` literals in the two web modules
   that no listener handles;
 - protocol_version, error_codes and server_to_client.registered: the registry's

@@ -77,8 +77,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   instead of the messenger bridges; the engine imports nothing from VAF's product package. What
   is sent is unchanged.
 - A WhatsApp message that a workflow or automation sends outside VAF's server is now checked
-  by the running WhatsApp connection itself, so a refusal can take about a second and, with
-  WhatsApp stopped, the message says so first.
+  by the running WhatsApp connection itself, so a refusal can take about a second. With
+  WhatsApp stopped, you are told the connection is not running before anything else, also for
+  a message sent from VAF's server itself.
 - The terminal and the service log now also show the status lines the web chat shows.
 - The classic terminal's status lines have one look: `| Source  message` in fixed colours,
   with the source in a column of its own, and without the theme bar and the symbols before

@@ -57,10 +57,21 @@ nothing here and stay usable.
 
 Not on the facade: an embedder chooses the provider per agent; this is a rule about what
 an installation of the product carries.
+
+The environment can narrow it, never widen it: with ``VAF_NO_LOCAL_INFERENCE`` set (to
+anything but ``0``, ``false``, ``no`` or ``off``) the profile is ``api`` for this process
+and every child that inherits its environment, whatever ``config.json`` says. For a test
+run or a CI job that must never start a local model server, install a CUDA build or
+download a model, also where a child process brings its own home and ``config.json``
+(the examples do). A value can never switch an ``api`` installation to ``local``. Not the
+Windows bootstrap's ``VAF_INFERENCE_PROFILE``, which chooses the profile at installation in
+either direction: a value left in a shell after an install must not refuse a later
+``vaf profile local`` there.
 """
 from __future__ import annotations
 
 import logging
+import os
 import time
 from typing import Callable, Dict, List, Optional
 
@@ -71,11 +82,25 @@ API = "api"
 PROFILES = (LOCAL, API)
 DEFAULT = LOCAL
 
+# Set, this process runs no local inference (see the module docstring).
+NO_LOCAL_ENV = "VAF_NO_LOCAL_INFERENCE"
+
+
+def refused_by_environment() -> bool:
+    """True when ``VAF_NO_LOCAL_INFERENCE`` holds anything but empty, ``0``, ``false``,
+    ``no`` or ``off`` (trimmed, any case)."""
+    value = os.environ.get(NO_LOCAL_ENV, "").strip().lower()
+    return value not in ("", "0", "false", "no", "off")
+
 
 def current(config: Optional[Dict] = None) -> str:
     """The profile of this installation: ``api`` when the value, trimmed and ignoring
     case, is ``api``, else ``local``. An unreadable or mistyped value must not take the
-    local models away from an installation that has run on them."""
+    local models away from an installation that has run on them. ``api`` whatever the
+    value when the environment refuses local inference (``refused_by_environment``): read
+    before the configuration, so a passed or a broken configuration cannot widen it."""
+    if refused_by_environment():
+        return API
     try:
         if config is None:
             from vaf.core.config import Config

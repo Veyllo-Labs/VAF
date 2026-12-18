@@ -87,6 +87,16 @@ if STANDALONE:
 
 
 @pytest.fixture(autouse=True)
+def _no_local_model(monkeypatch):
+    """No contract test runs a local model, downloads one or starts its server, in this
+    process or a child (VAF_NO_LOCAL_INFERENCE, docs/EMBEDDING.md "Running without a
+    model"): the suite runs in a stranger's CI, where an agent that lost its scripted model
+    would otherwise download gigabytes. Set for every contract test; none needs a model."""
+    monkeypatch.setenv("VAF_NO_LOCAL_INFERENCE", "1")
+    yield
+
+
+@pytest.fixture(autouse=True)
 def contract_log_dir(tmp_path, monkeypatch):
     """Every test gets its own log directory.
 

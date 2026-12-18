@@ -67,13 +67,16 @@ against, so a newer VAF that breaks it fails your CI. Re-vendor only when you
 deliberately adopt a new baseline (and re-read the EMBEDDING.md diff when you
 do).
 
-Two mechanics worth knowing:
+Three mechanics worth knowing:
 
 - The suite detects that it runs outside the VAF repo (no parent
   `conftest.py`) and then isolates `HOME`, `USERPROFILE`, the XDG/Windows
   store variables and `VAF_LOG_DIR` at collection time, so nothing touches
   the CI user's real home or config directories. Run it in a fresh pytest
   process without plugins that import `vaf` earlier.
+- Every test runs with `VAF_NO_LOCAL_INFERENCE=1`, in its own process and
+  the ones it starts: no test downloads a local model or starts its server,
+  also when an agent loses its scripted model to a regression.
 - Run it from a working directory that does not contain a `vaf/` source
   tree, or that tree shadows the installed package under test.
 - Keep the copied directory's name a valid Python identifier (`vaf_contract`,

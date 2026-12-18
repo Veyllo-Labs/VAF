@@ -53,6 +53,60 @@ def test_anything_but_the_literal_api_keeps_the_local_models(config, value, expe
     assert ip.current() == expected
 
 
+@pytest.mark.parametrize("env, configured, expected", [
+    ("1", "local", "api"), (" Yes ", None, "api"), ("local", "local", "api"),
+    ("0", "local", "local"), (" FALSE ", "local", "local"), ("no", "local", "local"),
+    ("off", None, "local"), ("", "local", "local"),
+    ("0", "api", "api"),            # the environment narrows, it never widens
+])
+def test_the_environment_can_only_narrow_the_profile(config, monkeypatch, env, configured,
+                                                     expected):
+    """VAF_NO_LOCAL_INFERENCE makes this process run no local model, whatever config.json
+    or a passed configuration says; no value gives an api installation local models back.
+    MUTATION: drop the environment read in `current` - red."""
+    monkeypatch.setenv(ip.NO_LOCAL_ENV, env)
+    config["inference_profile"] = configured
+    assert ip.current() == expected
+    assert ip.current({"inference_profile": configured}) == expected
+    assert ip.local_inference_allowed() is (expected == "local")
+
+
+def test_an_agent_without_a_backend_starts_nothing_when_the_environment_refuses(
+        config, monkeypatch, tmp_path):
+    """The facade agent a test builds without `backend=` on a local installation: under
+    VAF_NO_LOCAL_INFERENCE it downloads no model, starts no server and installs nothing, and
+    its turn is refused with the profile's reason. MUTATION: drop the environment read in
+    `current` - the bootstrap is reached (recorded and refused here) - red."""
+    import vaf
+    from vaf.core import backend as backend_module
+    from vaf.core import agent as agent_module
+
+    reached = []
+
+    def refuse(what):
+        def stop(*args, **kwargs):
+            reached.append(what)
+            raise RuntimeError(f"{what} reached under VAF_NO_LOCAL_INFERENCE")
+        return stop
+
+    monkeypatch.setattr(backend_module, "ensure_model_available", refuse("download"))
+    monkeypatch.setattr(backend_module.ServerManager, "start_server", refuse("server start"))
+    monkeypatch.setattr(agent_module.Agent, "ensure_model_exists", refuse("model check"))
+    monkeypatch.setattr(agent_module.Agent, "_load_vllm_engine", refuse("vllm"))
+    monkeypatch.setattr(subprocess, "check_call", refuse("pip install"))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VAF_NONINTERACTIVE", "1")
+    monkeypatch.delenv("VAF_PROVIDER", raising=False)
+    monkeypatch.setenv(ip.NO_LOCAL_ENV, "1")
+    config.update({"provider": "local", "inference_profile": "local"})
+
+    agent = vaf.Agent()
+    agent.run("hello")
+    assert reached == []
+    assert agent.core.provider == "local" and agent.core.api_backend is None
+    assert agent.core._no_backend_reason() == ip.refusal("the local model")
+
+
 def test_no_model_is_downloaded_under_the_api_profile(config, monkeypatch, tmp_path):
     """The one download entry every lane passes. MUTATION: drop its guard - red."""
     import huggingface_hub

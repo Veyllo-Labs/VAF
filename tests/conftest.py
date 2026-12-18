@@ -610,6 +610,44 @@ def _isolated_provider_keys(tmp_path, monkeypatch):
     yield
 
 
+# Modules that build agents on `vaf.ScriptedBackend`, by file: read once per module.
+_SCRIPTED_MODULES: dict = {}
+
+
+def uses_a_scripted_model(path) -> bool:
+    """True when the test module at ``path`` builds on `vaf.ScriptedBackend`."""
+    key = str(path or "")
+    if key not in _SCRIPTED_MODULES:
+        try:
+            text = _Path(key).read_bytes().decode("utf-8", errors="replace")
+        except OSError:
+            text = ""
+        _SCRIPTED_MODULES[key] = "ScriptedBackend" in text
+    return _SCRIPTED_MODULES[key]
+
+
+@pytest.fixture(autouse=True)
+def _no_local_model_beside_a_scripted_one(request, monkeypatch):
+    """A test that builds its agent on a scripted model runs with VAF_NO_LOCAL_INFERENCE, and
+    so do the processes it starts (vaf/core/inference_profile.py).
+
+    Without it, an agent that lost its `backend=` (a regression in the facade, an example, a
+    test) falls to the configured provider, which is local here: twice during the change
+    that added the scripted model, such a mutation started a real llama-server on
+    127.0.0.1:8080, and once downloaded a 6.6 GB model first. With it, that agent's turn is
+    refused and the test fails red, starting nothing. Decided per module, by its use of
+    `ScriptedBackend`, so a new test on the primitive needs nothing to opt in.
+
+    Named boundary: not for the whole suite. Measured over the 107 test files that touch the
+    profile, the local engines, the speech fallbacks or the model roles (about 4000 tests):
+    with the switch set for every test, 211 tests in 30 of those files that pass without it
+    fail, because they test the local profile on purpose. An agent a test builds with neither
+    a scripted model nor a provider stays this file's general isolation's business."""
+    if uses_a_scripted_model(getattr(request.module, "__file__", None)):
+        monkeypatch.setenv("VAF_NO_LOCAL_INFERENCE", "1")
+    yield
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _isolated_store_dirs():
     """The root the six store axes point into, set at import (top of this file).

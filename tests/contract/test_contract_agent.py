@@ -105,6 +105,13 @@ def tmp_home(tmp_path, monkeypatch):
     return home
 
 
+def test_the_suite_runs_no_local_model():
+    """Every contract test runs with VAF_NO_LOCAL_INFERENCE (tests/contract/conftest.py):
+    an agent that falls to the local profile in a stranger's CI is refused, it never
+    downloads a model or starts its server. MUTATION: drop that conftest fixture - red."""
+    assert os.environ.get("VAF_NO_LOCAL_INFERENCE") == "1"
+
+
 def test_the_constructor_takes_config_positionally_and_the_rest_keyword_only():
     """Documented call shape: Agent(config, *, system_prompt=, verbose=,
     user_scope=, session=, backend=). Reordering or re-kinding a parameter breaks

@@ -144,6 +144,19 @@ each, not by checks spread over the code:
   voice replies in the messengers (`speech_client.synthesize`, which on the Full profile
   falls back to the container), and the macOS voice.
 
+## One process without local models: `VAF_NO_LOCAL_INFERENCE`
+
+`VAF_NO_LOCAL_INFERENCE=1` in the environment makes the profile `api` for that process and
+for every process it starts, whatever `config.json` says: no local model is downloaded or
+started there, and no GPU build is installed. It only narrows. No value of it gives an `api`
+installation local models back, and `0`, `false`, `no`, `off` or an empty value leave the
+profile to the configuration. It is meant for a test run or a CI job, including one whose
+child processes bring a home and a `config.json` of their own (VAF's examples do), and
+VAF's own test suite sets it wherever a test builds on a scripted model. It is not the
+Windows bootstrap's `VAF_INFERENCE_PROFILE`, which chooses the profile at installation in
+either direction: a value left in a shell after an install must not refuse a later
+`vaf profile local` there.
+
 ## A setting that contradicts the profile
 
 Nothing is refused when it is written: `config.json` stays editable by hand, and the

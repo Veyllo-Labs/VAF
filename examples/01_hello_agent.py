@@ -12,11 +12,12 @@ Model text is printed through vaf.terminal_text: a web page or a mail the model 
 steer what it writes, and a terminal obeys the escape sequences in it.
 
     venv/bin/python examples/01_hello_agent.py             # your configured model
-    venv/bin/python examples/01_hello_agent.py --offline   # no model, no key, no network
+    venv/bin/python examples/01_hello_agent.py --offline   # no model, no key
 
 --offline answers from a script (vaf.ScriptedBackend) instead of a model; drop backend=
 to talk to your configured model.
 """
+import os
 import sys
 
 import vaf
@@ -25,8 +26,12 @@ from vaf import Agent
 
 def main() -> None:
     # Only --offline is a flag here: a mistyped one must not quietly run on your model.
+    usage = f"usage: python {os.path.basename(sys.argv[0])} [--offline]"
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print(usage)
+        return
     if sys.argv[1:] not in ([], ["--offline"]):
-        sys.exit(f"usage: {sys.argv[0]} [--offline]")
+        sys.exit(usage)
     # Offline: the turns are answered from this script, complete() from `aside`.
     backend = vaf.ScriptedBackend(
         ["Python is a readable, general-purpose programming language.",

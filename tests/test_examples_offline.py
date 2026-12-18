@@ -151,28 +151,40 @@ def test_examples_default_to_the_configured_backend(key):
 
 @pytest.mark.parametrize("key", sorted(OFFLINE))
 def test_a_mistyped_flag_runs_nothing(tmp_path, key):
-    """`--ofline` (or `--help`) must not quietly run the example on the reader's configured
-    model. MUTATION: drop the argument check from one example - it runs a turn - red."""
+    """`--ofline` must not quietly run the example on the reader's configured model, and
+    `--help` prints the usage and runs nothing either. MUTATION: drop the argument check
+    from one example - it runs a turn - red; print the help on stderr or exit 1 for it -
+    red."""
     proc = _spawn(OFFLINE[key], tmp_path / "work", tmp_path / "home", "--ofline")
     assert proc.returncode == 1, (proc.stdout[-2000:], proc.stderr[-2000:])
-    assert "usage:" in proc.stderr and "[--offline]" in proc.stderr
+    assert f"usage: python {OFFLINE[key]} [--offline]" in proc.stderr
     assert "Chat - type" not in proc.stdout and "Answer:" not in proc.stdout
+    for flag in ("--help", "-h"):
+        proc = _spawn(OFFLINE[key], tmp_path / "work", tmp_path / "home", flag)
+        assert proc.returncode == 0, (flag, proc.stdout[-2000:], proc.stderr[-2000:])
+        assert proc.stdout.strip() == f"usage: python {OFFLINE[key]} [--offline]", proc.stdout
 
 
 def test_example_05_echoes_the_person_not_the_engines_turn_block():
-    """The engine sends a `<turn>` block of its own as a user message; the offline echo
-    repeats what the person typed. MUTATION: drop the `<turn>` filter in the echo - red."""
+    """The engine sends a `<turn>` block of its own as a user message, just before what the
+    person typed; the offline echo repeats the person, also one who types "<turn>". The
+    order is the one a scripted step receives (measured). MUTATION: pick the person's
+    message by a `<turn>` prefix filter again, or take the second-to-last message - red."""
     import runpy
     from types import SimpleNamespace
 
     echo = runpy.run_path(str(EXAMPLES / OFFLINE["05"]), run_name="example_05")["echo"]
+    block = {"role": "user", "content": "<turn>\nToday is a day.\n## Available Tools\n</turn>"}
     request = SimpleNamespace(messages=[
         {"role": "system", "content": "persona"},
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "You said: first (0 earlier replies in this chat)"},
+        block,
         {"role": "user", "content": "second"},
-        {"role": "assistant", "content": "You said: second (0 earlier replies in this chat)"},
-        {"role": "user", "content": "<turn>\nToday is a day.\n## Available Tools\n</turn>"},
     ])
     assert echo(request) == "You said: second (1 earlier replies in this chat)"
+    request.messages[-1] = {"role": "user", "content": "<turn> is what I typed"}
+    assert echo(request) == "You said: <turn> is what I typed (1 earlier replies in this chat)"
 
 
 def test_a_sandbox_that_builds_an_agent_runs_no_local_model():
@@ -254,6 +266,57 @@ def test_own_ui_prints_no_chat_id(own_ui):
     lines = [line for line in own_ui.splitlines() if line.startswith("ui> ")]
     assert len(lines) >= 15
     assert [line for line in lines if re.search(r"[a-z]+\d{6}", line)] == []
+
+
+_OWN_UI_DRIVER = r"""
+import runpy, sys, time
+
+ui = runpy.run_path(sys.argv[1], run_name="example_14")["PlainTextUI"]()
+
+
+class Agent:
+    session_id = None
+
+    def __init__(self, chunks, error=None):
+        self.chunks, self.error = chunks, error
+
+    def run(self, prompt, on_token=None):
+        for chunk in self.chunks:
+            on_token(chunk)
+        if self.error is not None:
+            raise self.error
+        return "".join(self.chunks)
+
+
+ui.agent, ui.stop_after = Agent(["one ", "two"]), 3
+started = time.monotonic()
+ui.say("short")
+print("short reply took", round(time.monotonic() - started))
+ui.agent, ui.stop_after = Agent(["one "], RuntimeError("the turn broke")), None
+try:
+    ui.say("broken")
+    print("error swallowed")
+except RuntimeError as error:
+    print("error raised:", error)
+"""
+
+
+def test_own_ui_ends_a_short_turn_at_once_and_raises_a_broken_one(tmp_path):
+    """A reply that ends before the Stop point kept the UI waiting 30 seconds, and a turn
+    that raised on the worker came back as an empty answer. MUTATION: drop the wake-up at
+    the end of the turn - the short reply takes 30 s - red; drop the re-raise after the
+    join - red."""
+    driver = tmp_path / "driver.py"
+    driver.write_text(_OWN_UI_DRIVER, encoding="utf-8")
+    (tmp_path / "work").mkdir()
+    proc = subprocess.run([sys.executable, str(driver), str(EXAMPLES / "14_own_ui.py")],
+                          cwd=tmp_path / "work", env=_env(tmp_path / "home"),
+                          capture_output=True, text=True, encoding="cp1252",
+                          errors="replace", timeout=120)
+    assert proc.returncode == 0, (proc.stdout[-3000:], proc.stderr[-3000:])
+    took = re.search(r"short reply took (\d+)", proc.stdout)
+    assert took and int(took.group(1)) < 10, proc.stdout[-2000:]
+    assert "error raised: the turn broke" in proc.stdout, proc.stdout[-2000:]
 
 
 def test_own_ui_uses_the_facade_only():

@@ -14,6 +14,7 @@ instance. For distribution, prefer the entry-point package lane
 is a callable step that reads the tool's result out of the request the engine sent.
 """
 import datetime
+import os
 import sys
 
 import vaf
@@ -42,8 +43,12 @@ def answer_from_the_tool(request) -> str:
 
 def main() -> None:
     # Only --offline is a flag here: a mistyped one must not quietly run on your model.
+    usage = f"usage: python {os.path.basename(sys.argv[0])} [--offline]"
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print(usage)
+        return
     if sys.argv[1:] not in ([], ["--offline"]):
-        sys.exit(f"usage: {sys.argv[0]} [--offline]")
+        sys.exit(usage)
     backend = vaf.ScriptedBackend([
         vaf.ScriptedBackend.tool_call("utc_time"),
         answer_from_the_tool,

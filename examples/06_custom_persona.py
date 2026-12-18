@@ -14,6 +14,7 @@ task framing. Docs: docs/EMBEDDING.md "Setting the persona".
 --offline answers from a script (vaf.ScriptedBackend); the persona still reaches the
 system prompt the engine sends.
 """
+import os
 import sys
 
 import vaf
@@ -22,8 +23,12 @@ from vaf import Agent
 
 def main() -> None:
     # Only --offline is a flag here: a mistyped one must not quietly run on your model.
+    usage = f"usage: python {os.path.basename(sys.argv[0])} [--offline]"
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print(usage)
+        return
     if sys.argv[1:] not in ([], ["--offline"]):
-        sys.exit(f"usage: {sys.argv[0]} [--offline]")
+        sys.exit(usage)
     backend = vaf.ScriptedBackend([
         "- Bug: add() subtracts.",
         "- Fix: def add(a, b): return a + b",

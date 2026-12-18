@@ -91,7 +91,8 @@ class PlainTextUI:
         self.chats = {}            # session id -> the name this UI shows
         self.answers = []          # what the person will click, in order
         self.stop_after = None     # the person presses Stop after this many chunks
-        self.at_stop = threading.Event()
+        self.at_stop = False       # the reply reached that chunk
+        self.wake = threading.Event()          # set at that chunk, or when the turn is over
         self.stop_pressed = threading.Event()
         self.agent = None
 
@@ -103,7 +104,8 @@ class PlainTextUI:
         self.chunks.append(delta)
         if self.stop_after is not None and len(self.chunks) == self.stop_after:
             # The model is slow right here, and the person presses Stop meanwhile.
-            self.at_stop.set()
+            self.at_stop = True
+            self.wake.set()
             self.stop_pressed.wait(timeout=30)
 
     def say(self, prompt: str) -> str:
@@ -113,19 +115,30 @@ class PlainTextUI:
         to its own thread (a queue, or its toolkit's "call this on the UI thread"); this
         one only prints. `await agent.run_async(...)` is the same for an asyncio UI."""
         self.chunks = []
-        self.at_stop.clear()
+        self.at_stop = False
+        self.wake.clear()
         self.stop_pressed.clear()
         self.show(f"you: {prompt}")
         result = {}
-        worker = threading.Thread(
-            target=lambda: result.update(answer=self.agent.run(prompt, on_token=self.on_token)))
+
+        def turn():
+            try:
+                result["answer"] = self.agent.run(prompt, on_token=self.on_token)
+            except BaseException as error:      # handed to the UI thread, raised there
+                result["error"] = error
+            finally:
+                self.wake.set()                 # a reply shorter than the Stop point
+
+        worker = threading.Thread(target=turn)
         worker.start()
-        if self.stop_after is not None and self.at_stop.wait(timeout=30):
+        if self.stop_after is not None and self.wake.wait(timeout=30) and self.at_stop:
             # 6. the Stop button, pressed on the UI's own thread while run() is still
             # going: it ends this chat's reply at its next chunk.
             vaf.stop_session(self.agent.session_id)
             self.stop_pressed.set()
         worker.join()
+        if "error" in result:
+            raise result["error"]
         # run() returning IS the end of the turn: an agent you run yourself publishes no
         # "turn over" event of its own. A real UI appends each chunk as it arrives; this
         # one prints the streamed text once, on one line.

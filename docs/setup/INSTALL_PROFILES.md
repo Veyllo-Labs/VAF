@@ -152,10 +152,11 @@ model is downloaded or started there, and no GPU build is installed (what stays 
 what the `api` profile keeps, above). A sub-agent opened in a terminal window of its own
 gets the variable in its command, because that window's shell does not inherit the
 environment. A refusal, the status and `vaf profile` name the variable when it is the
-reason; `vaf profile local` still writes the setting, which holds once the variable is
-unset, and says that it does not apply while it is set. It only narrows. No value of it gives an `api`
-installation local models back, and `0`, `false`, `no`, `off` or an empty value leave the
-profile to the configuration. It is meant for a test run or a CI job, including one whose
+reason, and tell you to unset it only where the configuration's profile is `local` (on an
+`api` installation unsetting it gives no local models); `vaf profile local` still writes
+the setting, which holds once the variable is unset, and says that it does not apply while
+it is set. It only narrows. No value of it gives an `api` installation local models back,
+and `0`, `false`, `no`, `off` or an empty value leave the profile to the configuration. It is meant for a test run or a CI job, including one whose
 child processes bring a home and a `config.json` of their own (VAF's examples do), and
 VAF's own test suite sets it wherever a test builds on a scripted model. It is not the
 Windows bootstrap's `VAF_INFERENCE_PROFILE`, which chooses the profile at installation in

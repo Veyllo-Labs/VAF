@@ -66,7 +66,9 @@ command (``Platform.open_new_terminal``). For a test run or a CI job that must n
 start a local model server, install a CUDA build or download a chat, voice-call or speech
 model, also where a child process brings its own home and ``config.json`` (the examples
 do). The refusal and the status sentences below name the variable when it is the reason,
-and ``vaf profile`` says so too: ``vaf profile local`` cannot lift it. A value can never
+and ``vaf profile`` says so too: ``vaf profile local`` cannot lift it. They tell a person
+to unset it only where the configuration's profile is ``local``, the one case where that
+gives local models back. A value can never
 switch an ``api`` installation to ``local``. Not the
 Windows bootstrap's ``VAF_INFERENCE_PROFILE``, which chooses the profile at installation in
 either direction: a value left in a shell after an install must not refuse a later
@@ -105,6 +107,13 @@ def current(config: Optional[Dict] = None) -> str:
     before the configuration, so a passed or a broken configuration cannot widen it."""
     if refused_by_environment():
         return API
+    return _configured(config)
+
+
+def _configured(config: Optional[Dict] = None) -> str:
+    """The profile the configuration names, with the environment ignored: what this
+    installation would run without ``VAF_NO_LOCAL_INFERENCE``. Only for saying what unsetting
+    the variable would change; every decision reads ``current()``."""
     try:
         if config is None:
             from vaf.core.config import Config
@@ -120,21 +129,30 @@ def local_inference_allowed(config: Optional[Dict] = None) -> bool:
     return current(config) == LOCAL
 
 
-def environment_note() -> str:
+def environment_note(config: Optional[Dict] = None) -> str:
     """The clause that names the environment as the reason, or "" when it is not: a person
     who left the variable in a shell profile, a service unit or a CI recipe sees where the
-    refusal comes from, and that `vaf profile local` cannot lift it."""
+    refusal comes from, and that `vaf profile local` cannot lift it. It tells them to unset
+    the variable only where the configuration's profile is ``local``: on an ``api``
+    installation unsetting it gives no local models, so the clause only names it there.
+    Non-empty whenever the variable refuses, whatever the configuration says."""
     if not refused_by_environment():
         return ""
+    if _configured(config) == LOCAL:
+        return (f"{NO_LOCAL_ENV} is set in this process's environment, which keeps local "
+                "models off whatever the profile in the configuration says; unset it to use "
+                "them.")
     return (f"{NO_LOCAL_ENV} is set in this process's environment, which keeps local models "
-            "off whatever the profile in the configuration says; unset it to use them.")
+            "off; the profile in the configuration is \"api\" as well.")
 
 
 def refusal(what: str = "a local model") -> str:
     """The sentence every choke point says, so a person sees one reason in one wording."""
     if refused_by_environment():
+        # "Or" only after the unset instruction: on an api configuration the note offers none.
+        choose = " Or choose" if _configured() == LOCAL else " Choose"
         return (f"This process runs without local models, so {what} is not used here: "
-                + environment_note() + " Or choose an AI provider under Settings > AI & Model.")
+                + environment_note() + choose + " an AI provider under Settings > AI & Model.")
     return (f"This installation runs without local models (profile \"api\"), so {what} is "
             "not used here. Choose an AI provider under Settings > AI & Model, or switch "
             "the profile with `vaf profile local`.")

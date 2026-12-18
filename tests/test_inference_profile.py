@@ -112,6 +112,7 @@ def test_an_agent_without_a_backend_starts_nothing_when_the_environment_refuses(
 
 @pytest.mark.parametrize("env, configured, names_env", [
     ("1", "local", True), ("1", "api", True), ("", "api", False), ("0", "api", False),
+    ("", "local", False),
 ])
 def test_a_refusal_names_the_environment_when_it_is_the_reason(config, monkeypatch, env,
                                                                configured, names_env):
@@ -124,6 +125,15 @@ def test_a_refusal_names_the_environment_when_it_is_the_reason(config, monkeypat
         assert ("VAF_NO_LOCAL_INFERENCE is set" in text) is names_env, text
     assert ("vaf profile local" in ip.refusal()) is not names_env
     assert bool(ip.environment_note()) is names_env
+    # Unsetting the variable gives local models back only where the configuration says
+    # local: on an api configuration (a CI job) "unset it to use them" was false.
+    # MUTATION: always give the unset instruction - the ("1", "api") row is red; invert the
+    # branch - the ("1", "local") row is red.
+    unsets = env == "1" and configured == "local"
+    assert ("unset it to use them" in ip.environment_note()) is unsets
+    assert ("unset it to use them" in ip.refusal("the local model")) is unsets
+    assert ("Or choose an AI provider" in ip.refusal("the local model")) is unsets
+    assert ip.environment_note({"inference_profile": configured}) == ip.environment_note()
 
 
 @pytest.mark.parametrize("profile, env, probed", [

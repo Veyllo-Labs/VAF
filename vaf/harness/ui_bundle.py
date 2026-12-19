@@ -265,13 +265,14 @@ def _read_tag(page: bytes, pos: int):
 
 def insert_nonce(page: bytes, nonce: str) -> bytes:
     """``page`` with `` nonce=<nonce> `` right after the tag name of every ``<script`` start
-    tag and of every ``<link`` that loads a script (preload as script, modulepreload).
+    tag and of every ``<link`` that loads a script (preload as script, modulepreload). A tag
+    whose name is followed by ``/`` (``<script/``, ``<link/``) is never stamped, see below.
 
     The page is read as HTML's tokenizer reads it, so only what a browser takes for such a
     start tag is stamped: never a ``<script`` inside a comment, inside another tag's quoted
     attribute value (``<div title="<script>">``) or inside the text of a script, style,
-    textarea, title or another element whose content is text. On the exported pages the tags it stamps are
-    exactly the ones html.parser reports.
+    textarea, title or another element whose content is text. On the exported pages the tags
+    it stamps are exactly the ones html.parser reports.
 
     Linear in the page: one pass that only moves forward, every byte looked at a bounded number
     of times. A construct the page ends inside of (a tag, a quoted value, a comment, a script
@@ -279,12 +280,22 @@ def insert_nonce(page: bytes, nonce: str) -> bytes:
     of it either.
 
     The stamp is written unquoted with a space on both sides, and the nonce is base64url
-    (``new_nonce``): it holds no quote, ``<``, ``>``, ``&`` or ``/``. So wherever a boundary
-    below puts it, it cannot open, close or quote anything and cannot add an element. A browser
-    reads a misplaced stamp as text, or, inside a tag it reads there, as one more attribute of
-    that tag.
+    (``new_nonce``): it holds no quote, ``<``, ``>``, ``&`` or ``/``. It is written only where
+    the tag name ends at HTML whitespace or ``>``, which also end an attribute name or an
+    unquoted value. So wherever a boundary below puts it, a browser reads it as text (a
+    comment, CDATA, a quoted value, an element's text) or as one more attribute of a tag it
+    reads there; what follows the stamp keeps the role it had, and no element, script or event
+    handler is added.
 
-    Named boundaries, where this reading and a browser's part:
+    Never ``<script/``: inside an unquoted value a browser reads the ``/`` as part of the value,
+    so a stamp there would end the value early and turn what follows the ``/`` into attributes,
+    event handlers included (measured in Chromium: ``<svg><style><img x="</style>" src=x
+    title=<script/onerror=evil()>`` ran evil() once after stamping, never before). Such a tag
+    misses its nonce instead; Next.js and React never write one. Placing the stamp before the
+    tag's ``>`` instead would split a ``]]>`` or ``-->`` a browser reads there
+    (``<script/]]>``).
+
+    Named boundaries, where this reading and a browser's differ:
     - character references in ``as`` and ``rel`` are not decoded (``as="&#115;cript"``): the
       link misses its nonce;
     - a script's text ends at the first ``</script``, also where a browser reads on (the
@@ -314,7 +325,8 @@ def insert_nonce(page: bytes, nonce: str) -> bytes:
             end, attributes = _read_tag(page, name_end)
             if end < 0:
                 break
-            if name == b"script" or (name == b"link" and _link_loads_script(attributes)):
+            if page[name_end] != 0x2F and (                    # never <script/, see above
+                    name == b"script" or (name == b"link" and _link_loads_script(attributes))):
                 out.append(page[copied:name_end])
                 out.append(attribute)
                 copied = name_end

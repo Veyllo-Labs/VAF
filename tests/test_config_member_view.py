@@ -266,11 +266,14 @@ def test_the_other_blocks_keep_their_view(state):
 
 
 def test_the_local_admin_scope_is_not_sent_to_a_non_admin(state):
+    """MUTATION: keep web_ui_dir in the non-admin view - red."""
     state["vaf_home"] = "/home/user/.vaf"
+    state["web_ui_dir"] = "/home/user/my-interface"
     for emit, view in _views(state).items():
         assert "local_admin_scope_id" not in view, emit
-        # A host path, which may carry the machine owner's home folder name.
+        # Host paths, which may carry the machine owner's home folder name.
         assert "vaf_home" not in view, emit
+        assert "web_ui_dir" not in view, emit
         # The Connections page compares it with the signed-in name to pick the admin's lists.
         assert view["local_admin_username"] == "admin", emit
 

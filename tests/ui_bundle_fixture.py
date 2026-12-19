@@ -11,16 +11,21 @@ files of `public/` at the top.
 """
 from pathlib import Path
 
-# Script tags as the export writes them: external with async/src, inline, and the RSC pushes.
+# Script tags as the export writes them: external with async/src, inline, and the RSC pushes;
+# the preload link Next.js writes for a chunk (rel="preload" as="script"), a modulepreload, and
+# an inline script whose text holds the string '<script>' (data, not a tag).
 PAGE = (
     '<!DOCTYPE html><html lang="de" class="light"><head><meta charSet="utf-8"/>'
     '<link rel="stylesheet" href="/_next/static/chunks/app.css"/>'
+    '<link rel="preload" as="script" fetchPriority="low" href="/_next/static/chunks/21.js"/>'
+    '<link rel="modulepreload" href="/_next/static/chunks/m.js"/>'
     '<script src="/_next/static/chunks/main.js" async=""></script>'
     '<script src="/_next/static/chunks/page.js" async=""></script></head>'
     '<body class="antialiased"><script>try{if(localStorage.getItem(\'vaf_theme\'))'
     '{}}catch(e){}</script><div>{label}</div>'
     '<script>(self.__next_f=self.__next_f||[]).push([0])</script>'
-    '<script>self.__next_f.push([1,"page {label}"])</script></body></html>'
+    '<script>self.__next_f.push([1,"page {label}"])</script>'
+    '<script>var tag = \'<script>\';</script></body></html>'
 )
 
 

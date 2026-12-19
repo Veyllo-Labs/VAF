@@ -1000,6 +1000,19 @@ def start(icon_path: str = None) -> None:
     _webview.start(**_start_kwargs)
 
 
+def wait_for_window(timeout_s: float) -> bool:
+    """Wait until init() has created the window (True), or ``timeout_s`` passed (False).
+    navigate() and show() do nothing before that, so a caller that may run before init()
+    asks this first."""
+    import time
+    deadline = time.monotonic() + max(0.0, timeout_s)
+    while _window is None:
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+    return True
+
+
 def show() -> None:
     """Show the window and bring it to the front (safe to call from any thread)."""
     if _window:

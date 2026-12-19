@@ -132,8 +132,8 @@ def _cookie_max_age_for(token: str) -> int:
 
     INVARIANT: the cookie must never outlive the JWT inside it. Hardcoded cookie
     lifetimes (30 days) longer than the JWT expiry (then 24h by default) left a
-    present-but-expired cookie in the jar; the server-side route gate
-    (web/proxy.ts) correctly rejected it while a still-accepted bearer token
+    present-but-expired cookie in the jar; the server-side route gate of that
+    time (web/proxy.ts) correctly rejected it while a still-accepted bearer token
     bounced the client back - the / <-> /login navigation loop of the
     2026-07-22 live incident. Deriving the max_age here, at the single place
     that sets the cookie, removes that desync class structurally.

@@ -240,7 +240,9 @@ def _invalidate_web_build(root: Path) -> None:
     # The web server builds VAF's own web interface when web/out is missing
     # (vaf/harness/ui_bundle.py, at the next start), so removing it is enough -
     # no build here. The service is stopped before this runs, so nothing serves
-    # the folder while it goes.
+    # the folder while it goes. web/.next/BUILD_ID goes too: `next build` writes
+    # it for an export as well, and a release from before the export (a
+    # downgrade, a rollback) starts `next start` on whatever BUILD_ID it finds.
     import shutil
     try:
         out = root / "web" / "out"
@@ -250,6 +252,10 @@ def _invalidate_web_build(root: Path) -> None:
             out.unlink()
     except Exception:
         pass  # non-fatal
+    try:
+        (root / "web" / ".next" / "BUILD_ID").unlink()
+    except Exception:
+        pass  # none there, or not removable: non-fatal
 
 
 def _run_migrations() -> None:

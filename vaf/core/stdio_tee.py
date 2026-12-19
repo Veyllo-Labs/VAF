@@ -7,7 +7,7 @@ A tray started in a terminal (or from the desktop entry) writes its output only
 to that terminal, so `vaf top` has no file to follow and used to surface some
 unrelated older log instead. This tee duplicates fd 1 and 2 through a pipe into
 the service log file WHILE passing everything through to wherever they pointed
-before. It is fd-level on purpose: child processes (the Next.js frontend, the
+before. It is fd-level on purpose: child processes (the web interface's build, the
 supervisors) inherit the redirected descriptors, so their output lands in the
 file too - a Python-level sys.stdout wrapper would miss all of them.
 

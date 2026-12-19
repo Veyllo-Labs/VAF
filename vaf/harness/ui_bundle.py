@@ -13,18 +13,21 @@ as the router's default, the place Starlette goes when no route matched, so a ba
 always wins and a wrong method on one keeps its 405.
 
 Which folder (:func:`current_bundle`): ``web_ui_dir`` when it names a usable folder (``vaf
-server ui set``), else VAF's own ``web/out``. Asked on every request and checked once per value,
-so a change applies at the next page load without a restart. A folder is refused when it is not
-absolute, has no ``index.html``, is VAF's own state, or CONTAINS a state root, the home
-directory or the checkout (everything in the folder is served, see below).
+server ui set``), else VAF's own ``web/out``. Asked on every request and checked once per value
+(a refused one again after a few seconds), so a change applies at the next page load without a
+restart. A folder is refused when it is not absolute, has no ``index.html`` inside it, lies in
+VAF's state (any row, the ones the agent may read included) or in the projects folder, or is or
+CONTAINS a state root, the projects folder, the home directory or the checkout (everything in
+the folder is served, see below).
 
 There is no server process of the web interface any more, so there is no port record either:
 ``~/.vaf/web_port``, which that process wrote, is left unused by older installs.
 
 VAF's own folder missing (a fresh source checkout, right after ``vaf update``): the process
 that starts the services builds it once (:func:`start_build_if_missing`, a lock keeps it to one
-build per process), and pages answer 503 with the startup splash until it is there. A custom
-folder is never built.
+build per process; a page that finds it unbuilt while nothing builds it starts the same one),
+and pages answer 503 with the startup splash until it is there. A custom folder is never
+built. The 503 pages name folders, the build log and commands only to this machine.
 
 What a request gets (:func:`resolve`): ``/`` is ``index.html``; a path ending in ``/`` is
 redirected (308) to the path without it; else the exact file, else ``<path>.html``, else
@@ -40,10 +43,11 @@ What every page gets:
   and session standing (``vaf.auth.middleware.token_account_stands``). The client payloads,
   the assets and the 404 page pass ungated: they hold no data, and the API and ``/ws`` stay
   the authority.
-- a fresh nonce on every ``<script`` start tag and the report-only script policy
-  (:func:`report_only_policy`) naming it.
-- ``Cache-Control: no-store``. Assets under ``/_next/static`` are named by their content and
-  cached for a year; everything else is revalidated (``no-cache`` with an ETag).
+- a fresh nonce on every ``<script`` start tag and every script-loading ``<link>`` and the
+  report-only script policy (:func:`report_only_policy`) naming it.
+- ``Cache-Control: no-store``. Assets under ``/_next/static`` of VAF's own export are named by
+  their content and cached for a year; everything else is revalidated (``no-cache`` with an
+  ETag per folder, file version and encoding).
 - gzip when the browser accepts it, for text types; a bounded in-process cache keeps the
   compressed assets (:data:`GZIP_CACHE_MAX_BYTES`).
 The page security headers (no Permissions-Policy, which would switch off the microphone the
@@ -53,7 +57,11 @@ vaf/harness/web_server.py from :data:`PAGE_SECURITY_HEADERS`.
 NAMED BOUNDARIES.
 - Everything in the folder is served, without a sign-in, to every client the admission lets
   in (with Local Network on, the admitted networks): only the pages are gated. That is why a
-  folder that contains a state root is refused, and why dot files are never served.
+  folder that is or contains a state root is refused, and why dot files are never served.
+- Case: the protected folders are compared as resolved paths, case-exact on POSIX. On a
+  case-insensitive file system (macOS) another spelling of the home folder may not compare
+  equal; ``is_vaf_state`` folds case for the state roots, this check does not. Not measured
+  on macOS.
 - A single-page app that routes on the client gets ``404.html`` (or a plain 404) for a deep
   link, not its ``index.html``: the resolution follows the shape of a static export.
 - The page gate is the fifth reader of an access token (the HTTP middleware, the two socket
@@ -74,6 +82,7 @@ import re
 import secrets
 import subprocess
 import threading
+import zlib
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
@@ -142,9 +151,15 @@ CACHE_IMMUTABLE = "public, max-age=31536000, immutable"
 # The enforcing policy is PAGE_SECURITY_HEADERS' frame-ancestors 'none'.
 CSP_REPORT_PATH = "/api/security/csp-report"
 
-# A script start tag: `<script` followed by whitespace, `>` or `/`, ASCII case-insensitive.
-# Linear, no backtracking. On the exported pages it counts exactly what html.parser counts.
-_SCRIPT_TAG = re.compile(rb"<script(?=[\s>/])", re.IGNORECASE)
+# What insert_nonce looks for: a comment, a `<script` or `<link` start tag (the tag name
+# followed by whitespace, `>` or `/`, ASCII case-insensitive), and the end of a script's text.
+# Each is found with one linear scan without backtracking.
+_NONCE_TOKEN = re.compile(rb"<!--|<(script|link)(?=[\s>/])", re.IGNORECASE)
+_SCRIPT_END = re.compile(rb"</script", re.IGNORECASE)
+# A `<link>` that loads a script: rel="preload" as="script" (Next.js writes one per page) or
+# rel="modulepreload". Under 'strict-dynamic' such a link without the nonce is a violation.
+_SCRIPT_LINK = re.compile(rb"""\bas\s*=\s*["']?script\b|\brel\s*=\s*["']?[^"'>]*\bmodulepreload\b""",
+                          re.IGNORECASE)
 
 _SPLASH_PATH = Path(__file__).resolve().parents[1] / "media" / "splash.html"
 
@@ -177,9 +192,44 @@ def new_nonce() -> str:
 
 
 def insert_nonce(page: bytes, nonce: str) -> bytes:
-    """``page`` with ``nonce="<nonce>"`` right after every ``<script`` start tag."""
+    """``page`` with ``nonce="<nonce>"`` right after the tag name of every ``<script`` start
+    tag and of every ``<link`` that loads a script (preload as script, modulepreload).
+
+    The text of a script and of a comment is skipped, as an HTML parser skips it: a string
+    such as ``'<script>'`` inside an inline script is data and stays as it was. On the
+    exported pages the script tags it stamps are exactly the ones html.parser reports."""
     attribute = b' nonce="' + nonce.encode("ascii") + b'"'
-    return _SCRIPT_TAG.sub(lambda m: m.group(0) + attribute, page)
+    out = []
+    pos = 0
+    while True:
+        found = _NONCE_TOKEN.search(page, pos)
+        if found is None:
+            break
+        if found.group(1) is None:                          # a comment: copy it whole
+            end = page.find(b"-->", found.end())
+            end = len(page) if end < 0 else end + 3
+            out.append(page[pos:end])
+            pos = end
+            continue
+        out.append(page[pos:found.end()])
+        pos = found.end()
+        if found.group(1).lower() == b"link":
+            tag_end = page.find(b">", pos)
+            tag = page[pos:len(page) if tag_end < 0 else tag_end]
+            if _SCRIPT_LINK.search(tag):
+                out.append(attribute)
+            continue
+        out.append(attribute)
+        # The script's own text up to its end tag is data, never a tag.
+        tag_end = page.find(b">", pos)
+        if tag_end < 0:
+            break
+        closing = _SCRIPT_END.search(page, tag_end + 1)
+        end = len(page) if closing is None else closing.start()
+        out.append(page[pos:end])
+        pos = end
+    out.append(page[pos:])
+    return b"".join(out)
 
 
 # ---------------------------------------------------------------------------
@@ -201,13 +251,23 @@ def own_bundle_dir() -> Path:
 
 
 def _protected_roots() -> list:
-    """The folders a custom bundle may neither be nor contain: VAF's state roots, the home
-    directory and the checkout."""
-    found = [Path.home(), checkout_root()]
+    """(words, folder, inside_too) for the folders a custom bundle may neither be nor
+    contain: the home folder, the checkout, VAF's state roots (the app folder, ~/.vaf, the
+    data and the config folder) and the projects folder. ``inside_too``: a folder inside it
+    is refused as well. The projects folder holds every account's project trees, which each
+    account's agent writes, so a page from there would run that agent's script with every
+    account's cookie. The state roots are refused inside by ``is_vaf_state`` already."""
+    found = [("your home folder", Path.home(), False), ("VAF's checkout", checkout_root(), False)]
     try:
         from vaf.core.data_stores import roots
         named = roots()
-        found += [named[name] for name in ("vaf", "data", "config") if name in named]
+        for name, words, inside in (("app", "VAF's app folder", False),
+                                    ("vaf", "VAF's state folder", False),
+                                    ("data", "VAF's data folder", False),
+                                    ("config", "VAF's config folder", False),
+                                    ("projects", "the projects folder", True)):
+            if name in named:
+                found.append((words, named[name], inside))
     except Exception:
         logger.debug("The state roots could not be read", exc_info=True)
     return found
@@ -233,20 +293,29 @@ def custom_dir_refusal(value) -> Optional[str]:
         return "it is not a folder"
     if resolved.parent == resolved:
         return "it is the root of the file system"
-    for root in _protected_roots():
+    for words, root, inside_too in _protected_roots():
         try:
             root_resolved = Path(root).resolve()
         except (OSError, RuntimeError, ValueError):
             continue
+        if root_resolved == resolved:
+            return f"it is {words}, whose files it would serve"
         if _inside(root_resolved, resolved):
-            return f"it contains {root_resolved}, whose files it would serve"
+            return f"it contains {words} ({root_resolved}), whose files it would serve"
+        if inside_too and _inside(resolved, root_resolved):
+            return (f"it lies inside {words}, which every account's agent writes to, so its "
+                    "pages would run with every account's sign-in")
+    # mode="write", not "read": the read mode lets the rows through that the agent's file
+    # tools may read (skills, workflows, custom tools), and a folder there would be served to
+    # every admitted device without a sign-in.
     try:
         from vaf import is_vaf_state
-        if is_vaf_state(resolved, mode="read"):
+        if is_vaf_state(resolved, mode="write"):
             return "it lies inside VAF's own state"
     except Exception:
         return "VAF's own state could not be checked"
-    if not (resolved / "index.html").is_file():
+    # The entry page by the rule that serves it: a regular file inside the folder.
+    if _regular_file_inside(resolved, resolved, "index.html") is None:
         return "it holds no index.html"
     return None
 
@@ -261,10 +330,17 @@ class Bundle:
 
 _memo: dict = {}
 _memo_lock = threading.Lock()
+# How long a refusal is kept before the folder is checked again: a folder that was not built
+# yet when it was first named is served once it is, without a restart. An accepted folder is
+# kept for the configured value; the request path re-checks containment on every file.
+REFUSAL_RECHECK_S = 5.0
 
 
-def current_bundle() -> Bundle:
-    """The folder served now. Checked once per configured value; a refusal is logged once."""
+def current_bundle(*, quiet: bool = False) -> Bundle:
+    """The folder served now. An accepted value is checked once; a refused one again after
+    REFUSAL_RECHECK_S, and logged when its reason changes (never with ``quiet``)."""
+    import time
+
     from vaf.core.config import Config
     try:
         value = str(Config.get(CONFIG_KEY, "") or "").strip()
@@ -272,19 +348,23 @@ def current_bundle() -> Bundle:
         value = ""
     if not value:
         return Bundle(own_bundle_dir(), "own")
+    now = time.monotonic()
     with _memo_lock:
         known = _memo.get(value)
-        if known is not None:
-            return known
+    if known is not None:
+        bundle, checked = known
+        if bundle.refused is None or now - checked < REFUSAL_RECHECK_S:
+            return bundle
     why = custom_dir_refusal(value)
     if why is None:
         bundle = Bundle(Path(value).resolve(), "custom", value)
     else:
-        logger.warning("The web interface folder %s is not served (%s); VAF serves its own",
-                       value, why)
+        if not quiet and (known is None or known[0].refused != why):
+            logger.warning("The web interface folder %s is not served (%s); VAF serves its own",
+                           value, why)
         bundle = Bundle(own_bundle_dir(), "own", value, why)
     with _memo_lock:
-        _memo[value] = bundle
+        _memo[value] = (bundle, now)
     return bundle
 
 
@@ -300,11 +380,12 @@ def is_built(root: Path) -> bool:
 # ---------------------------------------------------------------------------
 
 _build_lock = threading.Lock()
-_build = {"state": "idle", "cause": "", "log": ""}
+_build = {"state": "idle", "cause": "", "hint": "", "log": ""}
 
 
 def build_state() -> dict:
-    """``{"state": idle|building|done|failed, "cause": ..., "log": ...}`` of this process."""
+    """``{"state": idle|building|done|failed, "cause": ..., "hint": ..., "log": ...}`` of this
+    process: the cause says what failed, the hint what the person at the machine can do."""
     with _build_lock:
         return dict(_build)
 
@@ -320,20 +401,39 @@ def start_build_if_missing() -> bool:
         if _build["state"] != "idle":
             return False
         _build["state"] = "building"
-    threading.Thread(target=_run_build, name="vaf-ui-build", daemon=True).start()
+    try:
+        threading.Thread(target=_run_build, name="vaf-ui-build", daemon=True).start()
+    except Exception as e:
+        _finish("failed", f"the build could not be started ({e})", "Start VAF again.")
+        logger.error("The web interface build could not be started: %s", e)
+        return False
     return True
 
 
-def _finish(state: str, cause: str = "", log_path: str = "") -> None:
+def _finish(state: str, cause: str = "", hint: str = "", log_path: str = "") -> None:
     with _build_lock:
-        _build.update(state=state, cause=cause, log=log_path)
+        _build.update(state=state, cause=cause, hint=hint, log=log_path)
+
+
+_BUILD_LOG_HINT = ("The build log below says why; fix that, then start VAF again, or run "
+                   "\"npm run build\" in the web folder of the checkout.")
 
 
 def _run_build() -> None:
-    """``npm ci`` when ``node_modules`` is missing (``npm install`` without a lockfile or when
-    ci fails), then ``npm run build``. ci, not install: install rewrites package-lock.json, and a
-    dirty lockfile stops every later ``vaf update`` at its dirty-tree check. The output lands in
-    the dated web build log; a failure leaves its tail in the server log."""
+    """The build thread: a state that is never left at "building", whatever fails."""
+    try:
+        _build_web_out()
+    except Exception as e:
+        _finish("failed", f"the build stopped ({e})", "Start VAF again.")
+        logger.exception("The web interface build stopped")
+
+
+def _build_web_out() -> None:
+    """``npm ci`` when ``node_modules`` is missing (``npm install`` only without a lockfile),
+    then ``npm run build``. ci, not install: install rewrites package-lock.json, and a dirty
+    lockfile stops every later ``vaf update`` at its dirty-tree check, so a failed ci is the
+    build's failure and is never retried with install. The output lands in the dated web
+    build log; a failure leaves its tail in the server log."""
     from vaf.core import node_runtime
     from vaf.core.log_helper import get_dated_log_path
 
@@ -346,11 +446,13 @@ def _run_build() -> None:
         log_file = None
     folder = web_dir()
     if not (folder / "package.json").is_file():
-        _finish("failed", f"{folder} holds no package.json", log_path)
+        _finish("failed", f"{folder} holds no package.json",
+                "This installation has no web folder; install VAF again.", log_path)
         return
     npm = node_runtime.find("npm")
     if not npm:
-        _finish("failed", "npm was not found (install Node.js, then start VAF again)", log_path)
+        _finish("failed", "npm was not found", "Install Node.js, which brings npm, then start "
+                "VAF again.", log_path)
         logger.error("The web interface cannot be built: npm was not found")
         return
     kwargs = {"cwd": str(folder), "capture_output": True, "env": node_runtime.child_env(npm)}
@@ -366,24 +468,30 @@ def _run_build() -> None:
         if not (folder / "node_modules").is_dir():
             logger.info("Installing the web interface's packages")
             locked = (folder / "package-lock.json").is_file()
-            result = _run(["ci"] if locked else ["install"])
-            if locked and result.returncode != 0:
-                logger.warning("npm ci failed; retrying with npm install")
-                _run(["install"])
+            step = ["ci"] if locked else ["install"]
+            result = _run(step)
+            if result.returncode != 0:
+                tail = _tail(result)
+                logger.error("npm %s failed (exit %s)%s", step[0], result.returncode,
+                             f":\n{tail}" if tail else "")
+                _finish("failed", f"npm {step[0]} ended with exit code {result.returncode}",
+                        _BUILD_LOG_HINT, log_path)
+                return
         logger.info("Building the web interface (npm run build)")
         result = _run(["run", "build"])
     except Exception as e:
-        _finish("failed", f"npm could not be started: {e}", log_path)
+        _finish("failed", f"npm could not be started ({e})", "Start VAF again.", log_path)
         logger.error("The web interface build could not start: %s", e)
         return
     if result.returncode != 0 or not is_built(own_bundle_dir()):
         tail = _tail(result)
         logger.error("The web interface build failed (exit %s); see %s%s", result.returncode,
                      log_path or "the web build log", f":\n{tail}" if tail else "")
-        _finish("failed", f"npm run build ended with exit code {result.returncode}", log_path)
+        _finish("failed", f"npm run build ended with exit code {result.returncode}",
+                _BUILD_LOG_HINT, log_path)
         return
     logger.info("The web interface is built")
-    _finish("done", "", log_path)
+    _finish("done", log_path=log_path)
 
 
 def _append_log(log_file: Optional[Path], args: list, result) -> None:
@@ -505,17 +613,35 @@ def _cached_gzip(path: Path, stat: os.stat_result, body: bytes) -> bytes:
 
 
 def _accepts_gzip(header: str) -> bool:
+    """Whether an Accept-Encoding allows gzip: its own entry decides when there is one (a
+    weight of 0 refuses it), else a wildcard (RFC 9110 12.5.3)."""
+    weights = {}
     for item in (header or "").split(","):
         name, _, params = item.strip().partition(";")
-        if name.strip().lower() not in ("gzip", "*"):
+        name = name.strip().lower()
+        if name not in ("gzip", "*") or name in weights:
             continue
-        q = params.strip().lower()
-        if q.startswith("q="):
-            try:
-                return float(q[2:]) > 0
-            except ValueError:
-                return False
-        return True
+        weight = 1.0
+        for param in params.split(";"):
+            key, _, value = param.strip().partition("=")
+            if key.strip().lower() == "q":
+                try:
+                    weight = float(value)
+                except ValueError:
+                    weight = 0.0
+        weights[name] = weight == weight and weight > 0     # NaN is no weight
+    if "gzip" in weights:
+        return weights["gzip"]
+    return weights.get("*", False)
+
+
+def _etag_matches(header: str, etag: str) -> bool:
+    for candidate in (header or "").split(","):
+        candidate = candidate.strip()
+        if candidate.startswith("W/"):
+            candidate = candidate[2:]
+        if candidate in (etag, "*"):
+            return True
     return False
 
 
@@ -577,6 +703,7 @@ def _plain_page(status: int, title: str, text: str):
     from starlette.responses import Response
     body = ("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">"
             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+            "<meta name=\"color-scheme\" content=\"light dark\">"
             f"<title>{escape(title)}</title></head>"
             "<body style=\"font-family:sans-serif;max-width:560px;margin:3rem auto;padding:0 1rem;"
             "line-height:1.5\">"
@@ -586,6 +713,32 @@ def _plain_page(status: int, title: str, text: str):
                     headers={"Cache-Control": "no-store"})
 
 
+# The served splash's own additions. The desktop window shows splash.html once, with its
+# intro (black screen powering up); the served one reloads itself every 5 seconds, so it starts
+# on the finished frame (only the nap moves), follows a dark theme (the page's `vaf_theme`, else
+# the system's) and says in one line what is happening. Outside the catalogues on purpose, like
+# the HTTPS door's refusal page: it shows before any of the interface exists.
+SPLASH_MESSAGE = ("VAF is preparing its web interface. The first time this takes about a "
+                  "minute; this page reloads by itself.")
+_SPLASH_HEAD = (
+    b'<meta http-equiv="refresh" content="5">\n<meta name="color-scheme" content="light dark">\n'
+    b"<script>try{var t=localStorage.getItem('vaf_theme');if(t==='dark'||t==='light')"
+    b"document.documentElement.classList.add(t)}catch(e){}</script>\n<style>"
+    b".bg{animation:none!important;background:#eef1f5!important}"
+    b".stage{animation:none!important;opacity:1!important;transform:none!important}"
+    b".msg{position:fixed;left:0;right:0;top:calc(55% + 64px);margin:0;padding:0 1.5rem;"
+    b"text-align:center;font:14px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif;color:#4b5563}"
+    b"html.dark .bg{background:#181818!important}html.dark .body{background:#e6e6e6}"
+    b"html.dark .eye{background:#181818;box-shadow:none}html.dark .z{color:#9aa0aa}"
+    b"html.dark .msg{color:#c9ccd1}"
+    b"@media (prefers-color-scheme:dark){html:not(.light) .bg{background:#181818!important}"
+    b"html:not(.light) .body{background:#e6e6e6}"
+    b"html:not(.light) .eye{background:#181818;box-shadow:none}"
+    b"html:not(.light) .z{color:#9aa0aa}html:not(.light) .msg{color:#c9ccd1}}"
+    b"</style>\n"
+)
+
+
 def _splash_page():
     """503 with the startup splash, reloading itself every 5 seconds until the build is done."""
     from starlette.responses import Response
@@ -593,30 +746,55 @@ def _splash_page():
         page = _SPLASH_PATH.read_bytes()
     except OSError:
         page = b"<!DOCTYPE html><html><head><title>VAF</title></head><body></body></html>"
-    page = page.replace(b"<head>", b'<head>\n<meta http-equiv="refresh" content="5">', 1)
+    page = page.replace(b"<head>", b"<head>\n" + _SPLASH_HEAD, 1)
+    message = b'<p class="msg">' + SPLASH_MESSAGE.encode("ascii") + b"</p>\n"
+    page = page.replace(b"</body>", message + b"</body>", 1)
     return Response(page, status_code=503, media_type="text/html",
                     headers={"Cache-Control": "no-store", "Retry-After": "5"})
 
 
-def _unavailable(bundle: Bundle):
-    """The answer while the folder has no index.html: the splash while VAF's own builds, the
-    cause when its build failed, else which folder is empty."""
-    state = build_state()
+# What a device that is not this machine reads instead: the folder paths and the build log name
+# this machine's user and checkout, and only the person at the machine can act on them.
+_ELSEWHERE = ("VAF's web interface is not available yet. Whoever runs VAF finds the reason in "
+              "its log, or on this page on the VAF machine itself.")
+
+
+def _unavailable(bundle: Bundle, state: dict, here: bool):
+    """The answer while the folder has no index.html, from one reading of the build state:
+    the splash while VAF's own builds, the cause when its build failed, else which folder is
+    empty. Paths and commands only for this machine (``here``)."""
     if bundle.source == "own" and state["state"] == "building":
         return _splash_page()
     if bundle.source == "own" and state["state"] == "failed":
-        log_hint = f" The build log is {state['log']}." if state.get("log") else ""
-        return _plain_page(503, "VAF's web interface could not be built",
-                           f"{state.get('cause') or 'The build failed.'}.{log_hint} Fix the "
-                           "cause, then start VAF again, or run `cd web && npm run build`.")
+        title = "VAF's web interface could not be built"
+        if not here:
+            return _plain_page(503, title, _ELSEWHERE)
+        text = f"{state.get('cause') or 'The build failed'}. {state.get('hint') or ''}".strip()
+        if state.get("log"):
+            text += f" The build log is {state['log']}."
+        return _plain_page(503, title, text)
     if bundle.source == "own":
-        return _plain_page(503, "VAF's web interface is not built",
-                           f"The folder {bundle.root} holds no index.html. VAF builds it when "
-                           "it starts; run `cd web && npm run build` to build it now.")
-    return _plain_page(503, "The web interface folder is empty",
+        title = "VAF's web interface is not built"
+        if not here:
+            return _plain_page(503, title, _ELSEWHERE)
+        return _plain_page(503, title,
+                           f"The folder {bundle.root} holds no index.html. VAF builds it when it "
+                           f"starts; to build it now, run \"npm run build\" in {web_dir()}.")
+    title = "The web interface folder is empty"
+    if not here:
+        return _plain_page(503, title, _ELSEWHERE)
+    return _plain_page(503, title,
                        f"The folder {bundle.root} holds no index.html any more. Build your "
                        "interface into it again, or go back to VAF's own with "
-                       "`vaf server ui reset`.")
+                       "\"vaf server ui reset\".")
+
+
+def _from_this_machine(request) -> bool:
+    from vaf.network.binding import connection_client_ip, is_localhost
+    try:
+        return is_localhost(connection_client_ip(request))
+    except Exception:
+        return False
 
 
 def _read(path: Path):
@@ -634,8 +812,14 @@ async def serve(request):
                         headers={"Allow": "GET, HEAD"})
     bundle = current_bundle()
     root = bundle.root
-    if not is_built(root) or (bundle.source == "own" and build_state()["state"] == "building"):
-        return _unavailable(bundle)
+    built = is_built(root)
+    if bundle.source == "own" and not built and build_state()["state"] == "idle":
+        # VAF's own folder came back into use while the process runs (`vaf server ui reset`
+        # after a start with a folder of one's own): build it now, once, as at a start.
+        start_build_if_missing()
+    state = build_state()
+    if not built or (bundle.source == "own" and state["state"] == "building"):
+        return _unavailable(bundle, state, _from_this_machine(request))
     # The decoded path from the scope, not request.url: Starlette builds that URL from the
     # decoded path, where a %3F turns the rest into a query.
     url_path = request.scope.get("path") or "/"
@@ -666,27 +850,37 @@ async def serve(request):
     except OSError:
         return Response("Not Found", status_code=404, media_type="text/plain")
     headers = {"Content-Type": CONTENT_TYPES.get(suffix, DEFAULT_CONTENT_TYPE)}
+    compressible = suffix in _COMPRESSIBLE
+    use_gzip = compressible and _accepts_gzip(request.headers.get("accept-encoding", ""))
+    if compressible:
+        headers["Vary"] = "Accept-Encoding"
     if is_html:
         nonce = new_nonce()
         body = insert_nonce(body, nonce)
         headers["Content-Security-Policy-Report-Only"] = report_only_policy(nonce)
         headers["Cache-Control"] = "no-store"
     else:
-        etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+        # One validator per folder, file version and encoding: a folder switch or the other
+        # encoding is never answered 304 with what the browser holds.
+        folder = zlib.crc32(str(Path(root).resolve()).encode("utf-8", "surrogatepass"))
+        etag = (f'"{folder:08x}-{stat.st_mtime_ns:x}-{stat.st_size:x}'
+                f'{"-gz" if use_gzip else ""}"')
         headers["ETag"] = etag
-        headers["Cache-Control"] = (CACHE_IMMUTABLE if url_path.startswith(IMMUTABLE_PREFIX)
-                                    else "no-cache")
-        if status == 200 and etag in (request.headers.get("if-none-match") or ""):
-            return Response(status_code=304, headers={"ETag": etag,
-                                                      "Cache-Control": headers["Cache-Control"]})
-    if suffix in _COMPRESSIBLE:
-        headers["Vary"] = "Accept-Encoding"
-        if _accepts_gzip(request.headers.get("accept-encoding", "")):
-            if is_html:
-                body = gzip.compress(body, compresslevel=6, mtime=0)
-            else:
-                body = await run_in_threadpool(_cached_gzip, page, stat, body)
-            headers["Content-Encoding"] = "gzip"
+        # A year only for VAF's own export, whose /_next/static names carry their content; a
+        # folder of one's own makes no such promise and is revalidated.
+        headers["Cache-Control"] = (CACHE_IMMUTABLE if bundle.source == "own"
+                                    and url_path.startswith(IMMUTABLE_PREFIX) else "no-cache")
+        if status == 200 and _etag_matches(request.headers.get("if-none-match", ""), etag):
+            kept = {"ETag": etag, "Cache-Control": headers["Cache-Control"]}
+            if compressible:
+                kept["Vary"] = "Accept-Encoding"
+            return Response(status_code=304, headers=kept)
+    if use_gzip:
+        if is_html:
+            body = gzip.compress(body, compresslevel=6, mtime=0)
+        else:
+            body = await run_in_threadpool(_cached_gzip, page, stat, body)
+        headers["Content-Encoding"] = "gzip"
     if request.method == "HEAD":
         headers["Content-Length"] = str(len(body))
         body = b""

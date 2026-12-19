@@ -984,13 +984,15 @@ _PUBLIC_FILES_NOTE = ("Every file in the folder is served to every client VAF ad
 
 @ui_app.command("show")
 def ui_show():
-    """Which web interface VAF serves: VAF's own or yours, its folder, whether it is built, and
-    the address this machine opens it on."""
+    """Show which web interface VAF serves.
+
+    VAF's own or yours, its folder, whether it is built, and the local address."""
     from rich.markup import escape
 
     from vaf.harness import ui_bundle
     from vaf.network.binding import frontend_port
-    bundle = ui_bundle.current_bundle()
+    # quiet: the refusal is said below in a sentence, not as a log line before it.
+    bundle = ui_bundle.current_bundle(quiet=True)
     built = ui_bundle.is_built(bundle.root)
     source = "your own" if bundle.source == "custom" else "VAF's own"
     _line(f"\n[bold]Web interface:[/bold] {source}")
@@ -1012,8 +1014,9 @@ def ui_show():
 
 @ui_app.command("set")
 def ui_set(folder: str = typer.Argument(..., help="The folder of your built web interface, with an index.html")):
-    """Serve a web interface you built yourself on VAF's own address, with VAF's sign-in. A
-    running VAF serves it from the next page load on, without a restart.
+    """Serve a web interface you built yourself, on VAF's address and with VAF's sign-in.
+
+    A running VAF serves it from the next page load on, without a restart.
 
     Exit code 0 set, 1 refused and nothing changed."""
     from pathlib import Path

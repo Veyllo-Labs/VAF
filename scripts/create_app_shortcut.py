@@ -87,8 +87,9 @@ echo "--- VAF.app launcher (Terminal handoff) $(date) ---" >> "$LOG_FILE"
 if lsof -i :8001 -sTCP:LISTEN -t >/dev/null 2>&1 ; then
     echo "Backend active, opening browser." >> "$LOG_FILE"
     # The backend serves the web interface on its plain local port: 8005 while TLS
-    # is on (8001 speaks HTTPS then), else 8001.
-    if lsof -i :8005 -sTCP:LISTEN -t >/dev/null 2>&1 ; then
+    # is on (8001 speaks HTTPS then), else 8001. 8005 only when VAF answers there:
+    # another program may hold that port while VAF runs without TLS.
+    if curl -fsS -m 2 http://127.0.0.1:8005/api/version 2>/dev/null | grep -q '"version"' ; then
         open "http://localhost:8005"
     else
         open "http://localhost:8001"

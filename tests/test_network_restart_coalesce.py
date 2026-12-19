@@ -81,8 +81,8 @@ def test_the_restart_restarts_only_the_backend_and_navigates_to_its_port(monkeyp
 
     import urllib.request
     monkeypatch.setattr(urllib.request, "urlopen", _answers)
+    real = Config.get.__func__      # once: a wrapper must never wrap the previous wrapper
     for tls, port in ((True, 8005), (False, 8001)):
-        real = Config.get.__func__
         monkeypatch.setattr(Config, "get", classmethod(
             lambda cls, key, default=None, _tls=tls: _tls if key == "local_network_tls_enabled"
             else real(cls, key, default)))

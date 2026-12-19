@@ -1572,6 +1572,11 @@ def _wait_for_web_ui(timeout_s: float = 60.0) -> str:
         time.sleep(0.5)
 
 
+# How long the window opener waits for run_app to create the desktop window. Without
+# pywebview there is none, and the browser opens instead.
+WINDOW_WAIT_S = 30.0
+
+
 def _open_window_when_served() -> None:
     """Send the desktop window from its splash to the web interface once the backend serves it,
     and show it, when ``web_ui_enabled`` is on. While VAF's own web interface is still being
@@ -1583,12 +1588,20 @@ def _open_window_when_served() -> None:
         return
     try:
         from vaf.harness import desktop_window as _dw
+        # The backend can answer before run_app has created the window, and navigate() and
+        # show() do nothing before that.
+        if not _dw.wait_for_window(WINDOW_WAIT_S):
+            raise RuntimeError(f"no desktop window after {WINDOW_WAIT_S:.0f}s")
         _dw.navigate(url)
         _dw.show()
         log("Tray", f"Desktop window navigated to {url}")
     except Exception as _dw_err:
-        log("Tray", f"Desktop window unavailable ({_dw_err}), opening browser")
-        open_webui(None)
+        log("Tray", f"Desktop window unavailable ({_dw_err}), opening the browser")
+        try:
+            import webbrowser
+            webbrowser.open(url)
+        except Exception as _wb_err:
+            log("Tray", f"The browser could not be opened either: {_wb_err}")
 
 
 def run_headless():

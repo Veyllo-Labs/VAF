@@ -12,7 +12,6 @@ set -e
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PID_FILE="$DIR/.vaf.pid"
-PID_FILE_WEB="$DIR/.vaf-web.pid"
 LOG_DIR="$DIR/logs"
 PYTHON="$DIR/venv/bin/python3"
 DOCKER="/usr/bin/docker"
@@ -240,17 +239,7 @@ cmd_stop() {
         warn "No PID file found — searching for running VAF processes..."
     fi
 
-    # 2. Stop Next.js frontend
-    if [ -f "$PID_FILE_WEB" ]; then
-        WEB_PID=$(cat "$PID_FILE_WEB")
-        if kill -0 "$WEB_PID" 2>/dev/null; then
-            kill -TERM "$WEB_PID" 2>/dev/null || true
-            sleep 2
-            kill -0 "$WEB_PID" 2>/dev/null && kill -KILL "$WEB_PID" 2>/dev/null || true
-            ok "Web UI stopped"
-        fi
-        rm -f "$PID_FILE_WEB"
-    fi
+    # 2. A development server of the web interface (the backend serves the built one)
     NEXT_PIDS=$(pgrep -f "next dev" 2>/dev/null || true)
     if [ -n "$NEXT_PIDS" ]; then
         echo "$NEXT_PIDS" | xargs kill -TERM 2>/dev/null || true
@@ -295,8 +284,18 @@ cmd_stop() {
             PID_ON_PORT=$(ss -tlnp 2>/dev/null | grep ":$PORT " | sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' | head -1 || true)
         fi
         if [ -n "$PID_ON_PORT" ]; then
-            kill -TERM "$PID_ON_PORT" 2>/dev/null || true
-            ok "Port $PORT released"
+            # Only a listener of VAF's own: another program may hold the port (8005 while
+            # VAF runs without TLS), and stopping VAF must not stop it.
+            CMD_ON_PORT=$(ps -o args= -p "$PID_ON_PORT" 2>/dev/null || true)
+            case "$CMD_ON_PORT" in
+                *vaf*|*llama-server*)
+                    kill -TERM "$PID_ON_PORT" 2>/dev/null || true
+                    ok "Port $PORT released"
+                    ;;
+                *)
+                    warn "Port $PORT is held by another program (PID $PID_ON_PORT), left running"
+                    ;;
+            esac
         fi
     done
 

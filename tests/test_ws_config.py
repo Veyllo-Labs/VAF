@@ -36,6 +36,14 @@ def test_tls_off_returns_plain_backend(monkeypatch):
     assert c.get("/api/network/ws-config").json() == {"useWss": False, "port": 8001}
 
 
+def test_tls_off_never_hands_out_wss_for_a_forwarded_https(monkeypatch):
+    """With TLS off there is no proxy of VAF's own; a forwarded `X-Forwarded-Proto: https`
+    still gets the plain backend port. MUTATION: drop `tls and` from the proxy branch - red."""
+    c = _client(False, monkeypatch)
+    r = c.get("/api/network/ws-config", headers={"X-Forwarded-Proto": "https"})
+    assert r.json() == {"useWss": False, "port": 8001}
+
+
 def test_tls_on_desktop_gets_plain_internal_channel(monkeypatch):
     # No X-Forwarded-Proto → local desktop → plain ws to 8005 (never wss to the self-signed proxy).
     c = _client(True, monkeypatch)

@@ -286,8 +286,11 @@ class AuthMiddleware(BaseHTTPMiddleware):
     COOKIE_NAME = "vaf_token"
 
     async def dispatch(self, request: Request, call_next: Callable):
-        # Skip auth for exempt paths (login, static, etc.)
-        if _is_auth_exempt(request.url.path):
+        # Skip auth for exempt paths (login, the web interface's pages). The path from the
+        # scope, as the router, the admission and the origin guard read it: request.url is
+        # rebuilt from the Host header, and a Starlette that let `Host: x?` through would make
+        # an API path read as a page here while the router still answers it as the API.
+        if _is_auth_exempt(request.scope.get("path") or ""):
             return await call_next(request)
 
         # NOTE: real WebSocket handshakes are scope=="websocket" and never reach this

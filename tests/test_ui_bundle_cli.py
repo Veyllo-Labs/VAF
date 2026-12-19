@@ -101,27 +101,85 @@ def test_set_refuses_the_file_system_root():
 
 
 def test_set_refuses_the_home_folder():
-    """MUTATION: drop the "contains a state root" check - red (the home folder holds
-    ~/.vaf, and has an index.html here or not: the containment is asked first)."""
-    _refused("~", "contains")
+    """MUTATION: drop the protected-roots check - red (the home folder holds ~/.vaf, and has
+    an index.html here or not: the protected folders are asked first)."""
+    _refused("~", "it is your home folder")
 
 
 def test_set_refuses_the_checkout():
     """The checkout holds the source and web/out; serving it would publish every file."""
-    _refused(ROOT, "contains")
+    _refused(ROOT, "it is VAF's checkout")
 
 
-def test_set_refuses_vafs_own_state(tmp_path, monkeypatch):
-    """VAF's state folder itself (it contains a state root: itself) and a built folder inside
-    it (is_vaf_state, read mode). A scratch state root, never the machine's."""
+def test_set_refuses_a_folder_that_contains_the_home_folder(tmp_path, monkeypatch):
+    home = tmp_path / "parent" / "user"
+    home.mkdir(parents=True)
+    make_bundle(tmp_path / "parent")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    _refused(tmp_path / "parent", "it contains your home folder")
+
+
+@pytest.fixture
+def scratch_roots(tmp_path, monkeypatch):
+    """VAF's roots in a scratch folder, never the machine's."""
     from vaf.core import data_stores
     state = tmp_path / "state" / ".vaf"
     named = {"app": state, "vaf": state, "data": tmp_path / "state" / "data",
-             "config": tmp_path / "state" / "config", "projects": tmp_path / "projects"}
+             "config": tmp_path / "state" / "config",
+             "projects": tmp_path / "Documents" / "VAF_Projects"}
+    for folder in named.values():
+        folder.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(data_stores, "roots", lambda: dict(named))
-    inside = make_bundle(state / "ui-test-folder")
-    _refused(state, "contains")
-    _refused(inside, "VAF's own state")
+    return named
+
+
+@pytest.mark.parametrize("row", ["ui-test-folder", "skills/x", "workflows/x", "custom_tools/x"])
+def test_set_refuses_vafs_own_state(scratch_roots, row):
+    """VAF's state folder itself and a built folder in any row inside it, the rows the agent's
+    file tools may read included (skills, workflows, custom tools): served, every file there
+    would go to every admitted device without a sign-in. MUTATION: ask is_vaf_state with
+    mode="read" - red on the readable rows."""
+    state = scratch_roots["vaf"]
+    _refused(state, "it is VAF's app folder")
+    _refused(make_bundle(state / row), "VAF's own state")
+    _refused(make_bundle(scratch_roots["data"] / row), "VAF's own state")
+
+
+def test_set_refuses_the_projects_folder_and_what_it_holds(scratch_roots):
+    """Every account's project trees, which each account's agent writes: a page from there
+    would run that agent's script with every account's sign-in. MUTATION: leave the projects
+    root out of the protected folders - red."""
+    projects = scratch_roots["projects"]
+    _refused(make_bundle(projects.parent), "it contains the projects folder")
+    _refused(make_bundle(projects / "ab12cd34" / "chat" / "site"), "lies inside the projects folder")
+
+
+def test_set_refuses_an_entry_page_that_leads_out_of_the_folder(tmp_path):
+    """The entry page is checked by the rule that serves it: a link to a file outside the
+    folder is no index.html. MUTATION: check with is_file() again - red."""
+    import os
+    folder = make_bundle(tmp_path / "mine")
+    (folder / "index.html").unlink()
+    outside = tmp_path / "outside.html"
+    outside.write_text("<html>outside</html>", encoding="utf-8")
+    try:
+        os.symlink(outside, folder / "index.html")
+    except (OSError, NotImplementedError):
+        pytest.skip("no symlinks on this machine")
+    _refused(folder, "no index.html")
+
+
+def test_a_refused_folder_is_served_once_it_is_built(tmp_path, monkeypatch):
+    """A folder named before its build produced index.html is checked again after
+    REFUSAL_RECHECK_S, so building it is enough. MUTATION: keep a refusal for good - red."""
+    folder = tmp_path / "later"
+    folder.mkdir()
+    Config.set(ui_bundle.CONFIG_KEY, str(folder))
+    assert ui_bundle.current_bundle().refused == "it holds no index.html"
+    make_bundle(folder)
+    monkeypatch.setattr(ui_bundle, "REFUSAL_RECHECK_S", 0.0)
+    bundle = ui_bundle.current_bundle()
+    assert bundle.source == "custom" and bundle.refused is None
 
 
 def test_reset_goes_back_to_vafs_own(tmp_path):
@@ -135,14 +193,18 @@ def test_reset_goes_back_to_vafs_own(tmp_path):
     assert "VAF's own" in shown.output
 
 
-def test_show_says_why_a_configured_folder_is_not_served(tmp_path):
-    """A value a hand edit of config.json left: VAF serves its own and `show` says why."""
+def test_show_says_why_a_configured_folder_is_not_served(tmp_path, caplog):
+    """A value a hand edit of config.json left: VAF serves its own and `show` says why, once,
+    as a sentence and not as a log line before it. MUTATION: drop quiet in show - red."""
+    import logging
     Config.set(ui_bundle.CONFIG_KEY, str(tmp_path / "gone"))
-    bundle = ui_bundle.current_bundle()
-    assert bundle.source == "own" and bundle.refused == "the folder does not exist"
-    shown = _ui("show")
+    with caplog.at_level(logging.WARNING, logger=ui_bundle.logger.name):
+        shown = _ui("show")
     assert shown.exit_code == 0
     assert "is not served: the folder does not exist" in shown.output.replace("\n", " ")
+    assert not [r for r in caplog.records if r.name == ui_bundle.logger.name]
+    bundle = ui_bundle.current_bundle()
+    assert bundle.source == "own" and bundle.refused == "the folder does not exist"
 
 
 # ── a settings save cannot write it ───────────────────────────────────────────────

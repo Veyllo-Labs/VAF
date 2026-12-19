@@ -55,7 +55,9 @@ def test_the_page_policy_is_wired_report_only(tmp_path, monkeypatch):
     for page in pages:
         policy = page.headers["content-security-policy-report-only"]
         nonce = re.search(r"'nonce-([^']+)'", policy).group(1)
-        assert page.text.count(f'<script nonce="{nonce}"') == page.text.count("<script")
+        # Every script tag; the fixture's '<script>' inside a script's text is data.
+        assert page.text.count(f'<script nonce="{nonce}"') == (
+            page.text.count("<script") - page.text.count("'<script>'"))
         assert page.headers["content-security-policy"] == "frame-ancestors 'none'"
         nonces.append(nonce)
     assert nonces[0] != nonces[1], "a nonce per page"

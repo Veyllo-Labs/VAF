@@ -1021,9 +1021,9 @@ if ($nodeInstalled) {
         $npmTime = [math]::Round(((Get-Date) - $npmStart).TotalSeconds, 1)
         if ($npmExit -eq 0) {
             Write-Success "Web UI dependencies installed (${npmTime}s)"
-            # Build the production UI NOW so first launch only runs `next start`. Otherwise the
-            # first launch does a multi-minute cold `next build` and the window opens to a
-            # connection-refused/blank page on a slow machine.
+            # Build the production UI NOW (a static export into web\out, which VAF's own server
+            # serves). Otherwise the first launch builds it and shows the loading screen for
+            # minutes on a slow machine.
             Write-Info "Building the Web UI (production) - avoids a slow build on first launch:"
             Write-Host ""
             $buildStart = Get-Date

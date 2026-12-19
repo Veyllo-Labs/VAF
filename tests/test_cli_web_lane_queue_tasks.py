@@ -218,12 +218,9 @@ def modern_lane(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "vaf.harness.web_server", fake_server)
     # The backend serves the web interface: no frontend process, only a readiness probe of
     # the recorded server's port, answered at once.
-    import contextlib
     monkeypatch.setattr(run_mod, "_web_dashboard_address", lambda service_runs: (
         "http://localhost:8001", 8001))
-    import socket as _socket
-    monkeypatch.setattr(_socket, "create_connection",
-                        lambda *a, **k: contextlib.nullcontext())
+    monkeypatch.setattr(run_mod, "_served_scheme", lambda port, timeout=0.5: "http")
     import vaf.core.instance as instance_mod
     monkeypatch.setattr(instance_mod, "find_service", lambda: None)
 

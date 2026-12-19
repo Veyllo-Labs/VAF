@@ -761,10 +761,11 @@ def _warmup_model(tui):
         return False
 
 def _web_dashboard_address(service_runs: bool) -> tuple:
-    """(URL, port) of the web interface for `vaf run --web`, which the backend serves itself.
-    A running service: its plain local port (binding.frontend_port, 8005 with TLS on). This
-    lane's own listener: 8001, over HTTPS when TLS is on (run_server serves TLS then; without
-    a certificate it falls back to HTTP and says so in its log)."""
+    """(URL, port) of the web interface for `vaf run --web`, which the backend serves itself,
+    as configured. A running service: its plain local port (binding.frontend_port, 8005 with
+    TLS on). This lane's own listener: 8001, over HTTPS when TLS is on. What actually listens
+    decides in the end (`_served_scheme`): without a certificate run_server falls back to
+    HTTP."""
     from vaf.core.config import Config
     if service_runs:
         from vaf.network.binding import frontend_port
@@ -772,6 +773,28 @@ def _web_dashboard_address(service_runs: bool) -> tuple:
         return f"http://localhost:{port}", port
     scheme = "https" if Config.get_bool("local_network_tls_enabled", False) else "http"
     return f"{scheme}://localhost:8001", 8001
+
+
+def _served_scheme(port: int, timeout: float = 0.5):
+    """"https" when the listener on this machine's ``port`` completes a TLS handshake, "http"
+    when it accepts the connection but not TLS, None when nothing listens. The certificate is
+    not checked: this only asks which protocol answers, for the line it prints."""
+    import socket
+    import ssl
+    try:
+        raw = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+    except OSError:
+        return None
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    try:
+        with context.wrap_socket(raw, server_hostname="localhost"):
+            return "https"
+    except (ssl.SSLError, OSError):
+        return "http"
+    finally:
+        raw.close()
 
 
 def _cleanup_before_exit():
@@ -1408,17 +1431,18 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                 # so the dashboard's address is the backend's: this lane's own listener, or the
                 # running service's plain local port.
                 dashboard_url, dashboard_port = _web_dashboard_address(running_service is not None)
-                server_ready = False
+                served = None
                 for _ in range(30):  # 15 seconds
-                    try:
-                        import socket as _socket
-                        with _socket.create_connection(("127.0.0.1", dashboard_port), timeout=0.5):
-                            server_ready = True
-                            break
-                    except OSError:
-                        time.sleep(0.5)
-                if server_ready:
+                    served = _served_scheme(dashboard_port)
+                    if served:
+                        break
+                    time.sleep(0.5)
+                if served:
+                    dashboard_url = f"{served}://localhost:{dashboard_port}"
                     tui.event("WebUI", f"Dashboard active at {dashboard_url}", style="success")
+                    if served == "https":
+                        tui.event("WebUI", "The browser warns about the certificate until VAF's "
+                                  "authority is installed (vaf server ca).", style="dim")
                 else:
                     tui.warning(f"Dashboard launch taking longer than expected ({dashboard_url})...")
 

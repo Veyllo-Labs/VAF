@@ -83,8 +83,14 @@ def test_page_headers_and_nonce(client):
     assert first.status_code == 200
     assert first.headers["content-type"] == "text/html; charset=utf-8"
     nonces = _NONCE.findall(first.text)
-    assert len(nonces) == first.text.count("<script") == 5
+    # Six script tags; the seventh "<script" is text inside a script and stays as it was.
+    assert len(nonces) == first.text.count("<script") - 1 == 6
+    assert "var tag = '<script>';" in first.text
     assert len(set(nonces)) == 1
+    # The preload and the modulepreload links carry it too (strict-dynamic would report them).
+    assert len(re.findall(r'<link nonce="' + re.escape(nonces[0]) + '" rel="(?:preload" as="script"|modulepreload)',
+                          first.text)) == 2
+    assert '<link rel="stylesheet"' in first.text
     nonce = nonces[0]
     policy = first.headers["content-security-policy-report-only"]
     assert policy == ui_bundle.report_only_policy(nonce)
@@ -204,6 +210,8 @@ def _all_routes(app):
                 context = getattr(route, "include_context", None)
                 walk(original.routes, prefix + (getattr(context, "prefix", "") or ""))
             elif hasattr(route, "routes") and not hasattr(route, "endpoint"):
+                # The mount's own prefix counts, even when its app shows no routes.
+                found.append(SimpleNamespace(path=prefix + getattr(route, "path", ""), route=route))
                 walk(route.routes, prefix + getattr(route, "path", ""))
             else:
                 found.append(SimpleNamespace(path=prefix + route.path, route=route))
@@ -234,6 +242,10 @@ def test_the_route_walk_sees_a_route_outside_the_reserved_paths():
     inner.add_api_route("/probe", lambda: {})
     app.include_router(inner, prefix="/outer")
     assert [r.path for r in _all_routes(app) if is_ui_path(r.path)] == ["/outer/inner/probe"]
+    # A mount of an app without a route table: its prefix alone is outside.
+    from starlette.responses import PlainTextResponse
+    app.mount("/outside", PlainTextResponse("x"))
+    assert "/outside" in [r.path for r in _all_routes(app) if is_ui_path(r.path)]
 
 
 @pytest.mark.parametrize("path", ["/api", "/api/x", "/ws", "/ws/a2a/r1", "/sounds/a.mp3",
@@ -493,24 +505,65 @@ def test_fuzz_the_resolver(tmp_path):
 # ── fuzz 2: the nonce ─────────────────────────────────────────────────────────────
 
 _TOKENS = ["<script", "<SCRIPT", "<Script", "<scripts", "<script/", "<script\t", "<script\n",
-           "<script>", "<!-- <script -->", "</script>", '"', "'", ">", " ", "x", "\u00e4",
-           "<scrip", "script", "<", "<script ", "<scriptx"]
+           "<script>", "<!-- <script -->", "<!--", "-->", "</script>", "</SCRIPT >", '"', "'",
+           ">", " ", "x", "\u00e4", "<scrip", "script", "<", "<script ", "<scriptx",
+           '<link rel="preload" as="script" href="/a.js">', "<link rel=modulepreload href=m.js>",
+           '<link rel="stylesheet" href="/a.css">', "<LINK AS=script>", "<link as='style'>",
+           '<link rel="preload" as="font">', "<link", "<links as=script>"]
+_GAP = (b" ", b"\t", b"\n", b"\r", b"\f", b"\v", b">", b"/")
+_ATTR = re.compile(rb"""([a-z][a-z-]*)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)""")
 
 
-def _starts(text: bytes) -> int:
-    """Script start tags counted without the module's regex."""
-    count = 0
-    for i in range(len(text)):
-        if text[i:i + 7].lower() == b"<script" and text[i + 7:i + 8] in (
-                b" ", b"\t", b"\n", b"\r", b"\f", b"\v", b">", b"/"):
-            count += 1
-    return count
+def _reference_marks(text: bytes) -> list:
+    """Where a nonce goes, written again as a plain loop: right after the name of a script
+    start tag or of a link whose `as` is script or whose `rel` lists modulepreload; nothing
+    inside a comment or inside a script's text."""
+    low = text.lower()
+    n = len(low)
+    marks = []
+    i = 0
+    while i < n:
+        if low.startswith(b"<!--", i):
+            end = low.find(b"-->", i + 4)
+            i = n if end < 0 else end + 3
+            continue
+        if low.startswith(b"<script", i) and low[i + 7:i + 8] in _GAP and i + 7 < n:
+            marks.append(i + 7)
+            tag_end = low.find(b">", i + 7)
+            if tag_end < 0:
+                break
+            closing = low.find(b"</script", tag_end + 1)
+            i = n if closing < 0 else closing
+            continue
+        if low.startswith(b"<link", i) and low[i + 5:i + 6] in _GAP and i + 5 < n:
+            tag_end = low.find(b">", i + 5)
+            attrs = {name: value.strip(b"\"'") for name, value in
+                     _ATTR.findall(low[i + 5:n if tag_end < 0 else tag_end])}
+            if attrs.get(b"as") == b"script" or b"modulepreload" in attrs.get(b"rel", b"").split():
+                marks.append(i + 5)
+            i += 5
+            continue
+        i += 1
+    return marks
+
+
+def _inserted_at(out: bytes, attribute: bytes) -> list:
+    """The positions in the input where ``attribute`` was inserted into ``out``."""
+    found, start = [], 0
+    while True:
+        at = out.find(attribute, start)
+        if at < 0:
+            return found
+        found.append(at - len(found) * len(attribute))
+        start = at + len(attribute)
 
 
 def test_fuzz_the_nonce(tmp_path):
     """2,000 seeded draws: removing every inserted nonce gives the input back byte for byte,
-    there are exactly as many as script start tags, and each stands right after its tag
-    name. MUTATION: insert before the tag name, or only on the first tag - red."""
+    and the nonces stand exactly where the reference puts them (after the tag name of every
+    script start tag and every script-loading link, never inside a comment or a script's
+    text). MUTATIONS: insert before the tag name; only on the first tag; skip the links; stamp
+    inside a script's text - red."""
     rng = random.Random(570)
     nonce = "QUJDRA=="
     attribute = f' nonce="{nonce}"'.encode()
@@ -520,21 +573,26 @@ def test_fuzz_the_nonce(tmp_path):
             parts.append("x" * rng.randint(0, 64 * 1024))
         if rng.random() < 0.2:
             parts.append(rng.randbytes(rng.randint(0, 40)).decode("latin-1"))
-        page = "".join(parts).encode("utf-8", "surrogatepass")
+        page = "".join(parts).encode("utf-8", "surrogatepass").replace(b"nonce", b"n0nce")
         out = ui_bundle.insert_nonce(page, nonce)
-        assert out.replace(attribute, b"") == page.replace(attribute, b"")
-        assert out.count(attribute) - page.count(attribute) == _starts(page)
-        placed = re.compile(rb"(?i)<script" + re.escape(attribute))
-        assert len(placed.findall(out)) - len(placed.findall(page)) == _starts(page)
+        assert out.replace(attribute, b"") == page, page[:200]
+        assert _inserted_at(out, attribute) == _reference_marks(page), page[:300]
 
 
 class _ScriptCounter(html.parser.HTMLParser):
     def __init__(self):
         super().__init__()
         self.count = 0
+        self.script_links = 0
 
     def handle_starttag(self, tag, attrs):
         self.count += tag == "script"
+        values = dict(attrs)
+        if tag == "link" and (values.get("as") == "script"
+                              or "modulepreload" in (values.get("rel") or "").split()):
+            self.script_links += 1
+
+    handle_startendtag = handle_starttag
 
 
 def _pages():
@@ -547,12 +605,14 @@ def _pages():
 
 def test_the_nonce_lands_on_every_script_html_parser_sees():
     """On pages of the export's shape (and on the real export when this checkout has one),
-    the insertion count equals html.parser's count of script start tags."""
+    the script tags stamped are exactly html.parser's script start tags, and every link that
+    loads a script is stamped too."""
     for page in _pages():
         counter = _ScriptCounter()
         counter.feed(page.decode("utf-8"))
         out = ui_bundle.insert_nonce(page, "N")
-        assert out.count(b' nonce="N"') == counter.count > 0
+        assert len(re.findall(rb'(?i)<script nonce="N"', out)) == counter.count > 0
+        assert len(re.findall(rb'(?i)<link nonce="N"', out)) == counter.script_links
 
 
 # ── criterion 7: content types from the table ─────────────────────────────────────
@@ -766,6 +826,7 @@ def test_no_node_child_started(monkeypatch, tmp_path):
     navigated, shown = [], []
     monkeypatch.setattr(desktop_window, "navigate", navigated.append)
     monkeypatch.setattr(desktop_window, "show", lambda: shown.append(1))
+    monkeypatch.setattr(desktop_window, "wait_for_window", lambda timeout_s: True)
 
     class _Answer:
         status = 200
@@ -813,14 +874,16 @@ def test_vaf_run_web_prints_the_backends_address(monkeypatch, service, tls, url)
 # ── criterion 15: `vaf update` removes web/out ────────────────────────────────────
 
 def test_update_invalidates_out(tmp_path):
-    """The next start builds web/out again (the service is stopped before). A stale
-    .next/BUILD_ID is no longer what decides. MUTATION: delete .next/BUILD_ID only - red."""
+    """The next start builds web/out again (the service is stopped before). .next/BUILD_ID
+    goes too: an export build writes it, and a release from before the export (a downgrade)
+    would `next start` on it. MUTATIONS: delete .next/BUILD_ID only; keep it - red."""
     from vaf.cli.cmd import update
     make_bundle(tmp_path / "web" / "out")
     (tmp_path / "web" / ".next").mkdir()
     (tmp_path / "web" / ".next" / "BUILD_ID").write_text("x", encoding="utf-8")
     update._invalidate_web_build(tmp_path)
     assert not (tmp_path / "web" / "out").exists()
+    assert not (tmp_path / "web" / ".next" / "BUILD_ID").exists()
     update._invalidate_web_build(tmp_path)        # nothing there: no error
     import inspect
     source = inspect.getsource(update)
@@ -882,3 +945,296 @@ def test_no_doc_states_the_next_server_as_current():
             if _GONE.search(line) and (rel, heading) not in _HISTORY_OR_DEV:
                 hits.append(f"{rel}:{number} ({heading})")
     assert hits == [], hits
+
+
+# ── review round: the gate, the 503 pages, the splash, the validators, the build state ─
+
+def test_page_gate_refuses_a_token_of_another_type(client, standing):
+    """A correctly signed token whose type is not "access" opens no page. MUTATION: drop the
+    type check in _session_valid - red."""
+    from vaf.auth.crypto import _get_jwt_secret, decode_token
+    payload = dict(decode_token(_token()), type="refresh")
+    token = jwt.encode(payload, _get_jwt_secret(), algorithm="HS256")
+    r = client.get("/", headers=_cookie(token), follow_redirects=False)
+    assert (r.status_code, r.headers["location"]) == (307, "/login?reason=ended")
+
+
+def test_a_redirect_is_never_cached(client):
+    """A gate redirect depends on the cookie; a cached one would send a signed-in browser to
+    /login again. MUTATION: drop Cache-Control from _redirect - red."""
+    r = client.get("/", follow_redirects=False)
+    assert r.status_code == 307 and r.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.parametrize("header,expected", [
+    ("gzip", True), ("gzip, deflate, br", True), ("*", True), ("gzip;q=0.5", True),
+    ("gzip;q=0", False), ("gzip; q=0", False), ("*;q=0", False), ("identity", False), ("", False),
+    ("*;q=1, gzip;q=0", False), ("gzip;q=0, *", False), ("gzip;q=nan", False),
+    ("deflate, *;q=0.1", True),
+])
+def test_accept_encoding_weights(header, expected):
+    """An explicit gzip weight wins over a wildcard (RFC 9110 12.5.3). MUTATIONS: ignore q=0;
+    let the wildcard decide first - red."""
+    assert ui_bundle._accepts_gzip(header) is expected
+
+
+def test_the_validator_follows_the_folder_and_the_encoding(client, bundle, tmp_path, monkeypatch):
+    """One ETag per folder, file version and encoding, and a 304 keeps Vary. A folder switch
+    with the same file (size and time kept) is not answered 304. MUTATIONS: leave the folder
+    or the encoding out of the ETag; drop Vary from the 304 - red."""
+    import os
+    import shutil
+    path = "/_next/static/chunks/main.js"
+    zipped = client.get(path, headers={"Accept-Encoding": "gzip"})
+    plain = client.get(path, headers={"Accept-Encoding": "identity"})
+    assert zipped.headers["etag"] != plain.headers["etag"]
+    again = client.get(path, headers={"Accept-Encoding": "gzip",
+                                      "If-None-Match": zipped.headers["etag"]})
+    assert again.status_code == 304 and again.headers["vary"] == "Accept-Encoding"
+    assert client.get(path, headers={"Accept-Encoding": "identity",
+                                     "If-None-Match": zipped.headers["etag"]}).status_code == 200
+    other = tmp_path / "other"
+    shutil.copytree(bundle, other)
+    stat = (bundle / "_next/static/chunks/main.js").stat()
+    os.utime(other / "_next/static/chunks/main.js", ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    use_bundle(monkeypatch, other)
+    moved = client.get(path, headers={"Accept-Encoding": "gzip",
+                                      "If-None-Match": zipped.headers["etag"]})
+    assert moved.status_code == 200 and moved.headers["etag"] != zipped.headers["etag"]
+
+
+def test_a_folder_of_ones_own_is_never_cached_for_a_year(tmp_path, monkeypatch):
+    """Only VAF's own export names its /_next/static files by their content. MUTATION: send
+    immutable for every folder again - red."""
+    from vaf.core.config import Config
+    custom = make_bundle(tmp_path / "mine")
+    real_get = Config.get.__func__
+    monkeypatch.setattr(Config, "get", classmethod(
+        lambda cls, key, default=None: str(custom) if key == ui_bundle.CONFIG_KEY
+        else real_get(cls, key, default)))
+    monkeypatch.setattr(ui_bundle, "_memo", {})
+    r = TestClient(shared_app(), client=LOCAL).get("/_next/static/chunks/page.js")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
+
+
+def test_the_auth_exemption_reads_the_scope_path(monkeypatch, local_network_on):
+    """The exemption decides on the path the router routes, never on request.url, which is
+    rebuilt from the Host header (a Starlette that took `Host: x?` would turn /api/users into a
+    page there). MUTATION: decide on request.url.path again - red."""
+    from starlette.datastructures import URL
+    from starlette.requests import HTTPConnection
+    monkeypatch.setattr(HTTPConnection, "url", property(lambda self: URL("http://x/_next/x")))
+    device = TestClient(shared_app(), client=("192.168.1.50", 40000))
+    assert device.get("/api/users").status_code == 401
+
+
+def test_503_pages_name_paths_only_to_this_machine(unbuilt, monkeypatch):
+    """The folder and the build log name this machine's user and checkout: this machine gets
+    them and the command, another device a generic sentence. MUTATION: give every client the
+    detailed text - red."""
+    unbuilt["code"] = 1
+    unbuilt["release"].set()
+    assert ui_bundle._real_start_build_if_missing() is True
+    assert _wait_for("failed")["state"] == "failed"
+    here = TestClient(shared_app(), client=LOCAL).get("/")
+    assert here.status_code == 503 and "web_build_" in here.text and "npm run build" in here.text
+    assert here.text.count("start VAF again") == 1
+    lan = TestClient(shared_app(), client=("192.168.1.50", 40000))
+    with monkeypatch.context() as m:
+        from vaf.core.config import Config
+        real_get_bool = Config.get_bool.__func__
+        m.setattr(Config, "get_bool", classmethod(
+            lambda cls, key, default=False: True if key == "local_network_enabled"
+            else real_get_bool(cls, key, default)))
+        there = lan.get("/")
+    assert there.status_code == 503
+    assert str(ui_bundle.own_bundle_dir()) not in there.text and "web_build_" not in there.text
+    assert "npm" not in there.text and "not available yet" in there.text
+    assert '<meta name="color-scheme" content="light dark">' in there.text
+
+
+def test_the_served_splash_starts_still_says_what_happens_and_follows_dark(unbuilt):
+    """The refresh variant shows no intro (no black flash every 5 s), names what is going
+    on, and follows a dark theme; the desktop's own splash.html keeps its intro. MUTATIONS:
+    drop the injected style; drop the message - red."""
+    assert ui_bundle._real_start_build_if_missing() is True
+    r = TestClient(shared_app(), client=LOCAL).get("/settings")
+    assert r.status_code == 503 and '<meta http-equiv="refresh" content="5">' in r.text
+    assert ".bg{animation:none!important" in r.text and ".stage{animation:none!important" in r.text
+    assert ui_bundle.SPLASH_MESSAGE in r.text and "about a minute" in r.text
+    assert "prefers-color-scheme:dark" in r.text and "vaf_theme" in r.text
+    own = (ROOT / "vaf" / "media" / "splash.html").read_text(encoding="utf-8")
+    assert ".bg{animation:none!important;background" not in own and "refresh" not in own
+    unbuilt["release"].set()
+    assert _wait_for("done")["state"] == "done"
+
+
+def test_a_reset_to_vafs_own_builds_it_without_a_restart(unbuilt, monkeypatch):
+    """A start with a folder of one's own skips the build; `vaf server ui reset` while VAF
+    runs selects the unbuilt web/out, and the next page starts the one build. MUTATION: no
+    build from a request - red."""
+    monkeypatch.setattr(ui_bundle, "start_build_if_missing", ui_bundle._real_start_build_if_missing)
+    r = TestClient(shared_app(), client=LOCAL).get("/")
+    assert r.status_code == 503 and ui_bundle.SPLASH_MESSAGE in r.text
+    unbuilt["release"].set()
+    assert _wait_for("done")["state"] == "done"
+    assert unbuilt["runs"] == [["run", "build"]]
+
+
+def test_one_reading_of_the_build_state_per_answer(unbuilt, monkeypatch):
+    """A build that finishes between the check and the page must not end on a 503 page that
+    never reloads: the page is chosen from the state that was read. MUTATION: read the state
+    again in _unavailable - red."""
+    readings = iter([{"state": "building"}, {"state": "building"}, {"state": "done"}])
+    monkeypatch.setattr(ui_bundle, "build_state", lambda: dict(next(readings, {"state": "done"})))
+    r = TestClient(shared_app(), client=LOCAL).get("/")
+    assert r.status_code == 503 and '<meta http-equiv="refresh" content="5">' in r.text
+
+
+def test_a_build_that_cannot_start_does_not_stay_building(unbuilt, monkeypatch):
+    """A thread that cannot be started, or a step before npm that raises, ends as "failed";
+    "building" would answer the splash for ever. MUTATIONS: no guard around the thread start;
+    no guard around the build - red."""
+    import threading
+
+    class _NoThread:
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as m:
+        m.setattr(threading, "Thread", _NoThread)
+        assert ui_bundle._real_start_build_if_missing() is False
+    assert ui_bundle.build_state()["state"] == "failed"
+    monkeypatch.setitem(ui_bundle._build, "state", "idle")
+    from vaf.core import node_runtime
+
+    def _broken(*a, **k):
+        raise OSError("no environment")
+    monkeypatch.setattr(node_runtime, "child_env", _broken)
+    assert ui_bundle._real_start_build_if_missing() is True
+    assert _wait_for("failed")["state"] == "failed"
+
+
+def test_a_failed_npm_ci_is_never_retried_with_install(unbuilt, tmp_path):
+    """npm install rewrites the lockfile, and a dirty lockfile stops every later `vaf update`.
+    MUTATION: fall back to npm install - red."""
+    import shutil
+    shutil.rmtree(ui_bundle.web_dir() / "node_modules")
+    unbuilt["code"] = 1
+    unbuilt["release"].set()
+    assert ui_bundle._real_start_build_if_missing() is True
+    state = _wait_for("failed")
+    assert unbuilt["runs"] == [["ci"]] and "npm ci" in state["cause"]
+
+
+def test_the_window_waits_for_its_creation_and_falls_back_to_the_browser(monkeypatch):
+    """The backend can answer before run_app created the window, and navigate() does nothing
+    before that; without a window the browser opens the address. MUTATIONS: navigate without
+    waiting; fall back to open_webui (which only shows the window) - red."""
+    import urllib.request
+    import webbrowser
+
+    import vaf.tray as tray
+    from vaf.harness import desktop_window
+
+    class _Answer:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda url, timeout=None: _Answer())
+    navigated, opened, waited = [], [], []
+    monkeypatch.setattr(desktop_window, "navigate", navigated.append)
+    monkeypatch.setattr(desktop_window, "show", lambda: None)
+    monkeypatch.setattr(webbrowser, "open", opened.append)
+    monkeypatch.setattr(desktop_window, "wait_for_window",
+                        lambda timeout_s: waited.append(timeout_s) or False)
+    tray._open_window_when_served()
+    assert waited == [tray.WINDOW_WAIT_S] and navigated == [] and opened == [tray._web_ui_url()]
+    monkeypatch.setattr(desktop_window, "wait_for_window", lambda timeout_s: True)
+    tray._open_window_when_served()
+    assert navigated == [tray._web_ui_url()] and len(opened) == 1
+
+
+def test_wait_for_window_sees_the_window(monkeypatch):
+    from vaf.harness import desktop_window
+    monkeypatch.setattr(desktop_window, "_window", None)
+    assert desktop_window.wait_for_window(0.05) is False
+    monkeypatch.setattr(desktop_window, "_window", object())
+    assert desktop_window.wait_for_window(0.05) is True
+
+
+def test_vaf_run_web_names_the_protocol_that_answers(tmp_path):
+    """The printed scheme is the one the listener speaks: TLS when it completes a handshake,
+    else plain, nothing when nothing listens (run_server falls back to HTTP without a
+    certificate). MUTATION: decide by the configuration alone - red."""
+    import datetime
+    import socket
+    import ssl
+    import threading
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    from vaf.cli.cmd import run as run_mod
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+            .public_key(key.public_key()).serial_number(1)
+            .not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now + datetime.timedelta(days=1)).sign(key, hashes.SHA256()))
+    (tmp_path / "c.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    (tmp_path / "k.pem").write_bytes(key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption()))
+
+    def _listener(tls):
+        server = socket.socket()
+        server.bind(("127.0.0.1", 0))
+        server.listen(4)
+        context = None
+        if tls:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(tmp_path / "c.pem", tmp_path / "k.pem")
+
+        def _serve():
+            for _ in range(2):
+                try:
+                    conn, _addr = server.accept()
+                except OSError:
+                    return
+                try:
+                    if context is not None:
+                        conn = context.wrap_socket(conn, server_side=True)
+                    else:
+                        conn.recv(10)
+                except (OSError, ssl.SSLError):
+                    pass
+                finally:
+                    conn.close()
+        thread = threading.Thread(target=_serve, daemon=True)
+        thread.start()
+        return server, thread
+
+    for tls, expected in ((True, "https"), (False, "http")):
+        server, thread = _listener(tls)
+        try:
+            assert run_mod._served_scheme(server.getsockname()[1], timeout=2) == expected
+        finally:
+            server.close()
+            thread.join(5)
+    free = socket.socket()
+    free.bind(("127.0.0.1", 0))
+    port = free.getsockname()[1]
+    free.close()
+    assert run_mod._served_scheme(port) is None

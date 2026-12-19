@@ -188,22 +188,41 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     
-    /// Whether something listens on this local TCP port (lsof).
-    func portListens(_ port: String) -> Bool {
-        let lsof = Process()
-        lsof.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
-        lsof.arguments = ["-i", ":\(port)", "-sTCP:LISTEN", "-t"]
-        lsof.standardOutput = Pipe()
-        lsof.standardError = Pipe()
-        do { try lsof.run() } catch { return false }
-        lsof.waitUntilExit()
-        return lsof.terminationStatus == 0
+    /// Whether VAF itself answers on this local port: GET /api/version names a version.
+    func vafAnswers(_ port: String) -> Bool {
+        let curl = Process()
+        curl.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+        curl.arguments = ["-fsS", "-m", "2", "http://127.0.0.1:\(port)/api/version"]
+        let pipe = Pipe()
+        curl.standardOutput = pipe
+        curl.standardError = Pipe()
+        do { try curl.run() } catch { return false }
+        curl.waitUntilExit()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        let text = String(data: data, encoding: .utf8) ?? ""
+        return curl.terminationStatus == 0 && text.contains("\"version\"")
+    }
+
+    /// Whether the process with this pid is one of VAF's (its command line names vaf).
+    func isVafProcess(_ pid: Int32) -> Bool {
+        let ps = Process()
+        ps.executableURL = URL(fileURLWithPath: "/bin/ps")
+        ps.arguments = ["-o", "args=", "-p", String(pid)]
+        let pipe = Pipe()
+        ps.standardOutput = pipe
+        ps.standardError = Pipe()
+        do { try ps.run() } catch { return false }
+        ps.waitUntilExit()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        let text = (String(data: data, encoding: .utf8) ?? "").lowercased()
+        return text.contains("vaf")
     }
 
     @objc func openWebUI() {
         // The backend serves the web interface on its plain local port: the internal
-        // channel 8005 while TLS is on (8001 speaks HTTPS then), else 8001.
-        let port = portListens("8005") ? "8005" : "8001"
+        // channel 8005 while TLS is on (8001 speaks HTTPS then), else 8001. 8005 only
+        // when VAF answers there: another program may hold it while VAF runs without TLS.
+        let port = vafAnswers("8005") ? "8005" : "8001"
         let url = URL(string: "http://localhost:\(port)")!
         NSWorkspace.shared.open(url)
     }
@@ -237,11 +256,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         try? killPython.run()
         killPython.waitUntilExit()
         
-        // Kill processes on ports
+        // Kill VAF's own listeners on its ports, never another program's (8005 can be
+        // someone else's while VAF runs without TLS) and never a client of the port.
         for port in ["8005", "8001"] {
             let lsof = Process()
             lsof.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
-            lsof.arguments = ["-ti:\(port)"]
+            lsof.arguments = ["-tiTCP:\(port)", "-sTCP:LISTEN"]
             let pipe = Pipe()
             lsof.standardOutput = pipe
             lsof.standardError = Pipe()
@@ -251,7 +271,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             if let pids = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
                !pids.isEmpty {
                 for pid in pids.components(separatedBy: "\n") {
-                    if let pidInt = Int32(pid.trimmingCharacters(in: .whitespaces)) {
+                    if let pidInt = Int32(pid.trimmingCharacters(in: .whitespaces)), isVafProcess(pidInt) {
                         kill(pidInt, SIGKILL)
                     }
                 }

@@ -1725,7 +1725,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
     
     // Local network: real host/port from browser (no dummy)
     const [displayHost, setDisplayHost] = useState('');
-    const [displayPort, setDisplayPort] = useState('3000');
+    const [displayPort, setDisplayPort] = useState('');
 
     // Sync selected GGUF file when model preview dialog opens
     useEffect(() => {
@@ -2035,7 +2035,8 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
     useEffect(() => {
         if (typeof window === 'undefined') return;
         setDisplayHost(window.location.hostname || '');
-        setDisplayPort(window.location.port || '3000');
+        // An empty port is the scheme's own (80, 443): nothing to show.
+        setDisplayPort(window.location.port || '');
     }, [isOpen]);
 
     // Network map: poll the active connections and render every NON-localhost device as a node around the

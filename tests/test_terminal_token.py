@@ -135,6 +135,14 @@ def test_token_never_printed(h, monkeypatch, capsys, caplog):
         minted.append(out[0])
         return out
     monkeypatch.setattr(sessions, "mint_terminal_token", _spy)
+    # The address the client dials is one the suite refuses without dialing, 8001 or, with
+    # TLS on, 8005: no running VAF on this machine can answer it.
+    import conftest
+    from urllib.parse import urlsplit
+
+    from vaf.core.parent_relay import internal_api_base
+    assert urlsplit(internal_api_base()).port in conftest.REFUSED_SERVICE_PORTS
+    assert {8001, 8005} <= conftest.REFUSED_SERVICE_PORTS
     caplog.set_level(logging.DEBUG)
     with pytest.raises(SystemExit) as caught:
         boot_service_bridge(Recorder(), "vaf", None)

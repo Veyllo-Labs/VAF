@@ -20,9 +20,10 @@ address it was sent with.
 
 THE GREETING decides whether this is a VAF it can talk to: the first frame must be
 `auth_state`, `authenticated` must be true, and `protocolVersion` must equal this side's
-`PROTOCOL_VERSION`. Anything else closes the socket and raises `ServiceRefused`, as do the
-handler's close codes (4001 sign-in refused, 4003 refused by the network rules) and a port
-that nobody answers on.
+`PROTOCOL_VERSION`. Anything else closes the socket and raises `ServiceRefused`, as does a port
+that nobody answers on. A refusal of the sign-in or of the address arrives at the handshake:
+the handler closes (4001, 4003) before it accepts, and the client sees HTTP 403. A server that
+closes after accepting is mapped by the close code.
 
 Harness, not framework, for the reason `ws_protocol.py` gives: `/ws` is VAF's product wire,
 and a stranger's own harness never speaks it. Stdlib, the `vaf` facade and `ws_protocol` at
@@ -44,10 +45,13 @@ __all__ = ["ServiceRefused", "ServiceSocket", "check_greeting", "service_ws_url"
 # which this module may not import: that one needs fastapi).
 TOKEN_COOKIE = "vaf_token"
 
-# What the handler's close codes mean for this client (`websocket_endpoint`).
+# What the handler's refusals mean for this client (`websocket_endpoint`): before it accepts,
+# a close is an HTTP 403 at the handshake; after, the close code.
+REFUSED_AT_HANDSHAKE = ("The VAF service refused this terminal's sign-in. Run `vaf run --attach` "
+                        "again.")
 CLOSE_REASONS = {
     4001: "The VAF service did not accept this terminal's sign-in.",
-    4003: "The VAF service refused the connection (its network rules or the second factor).",
+    4003: "The VAF service refused the connection from this machine.",
 }
 
 
@@ -96,7 +100,8 @@ def check_greeting(frame: Any) -> None:
     if isinstance(version, bool) or version != PROTOCOL_VERSION:
         raise ServiceRefused(
             f"The VAF service speaks version {version!r} of its connection protocol and this "
-            f"terminal speaks version {PROTOCOL_VERSION}. Run the same VAF version for both.")
+            f"terminal speaks version {PROTOCOL_VERSION}. Update VAF (`vaf update`) and restart "
+            "the service (`vaf restart`) so both run the same version.")
 
 
 class ServiceSocket:
@@ -131,6 +136,8 @@ class ServiceSocket:
             )
         except InvalidHandshake as exc:
             status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status == 403:
+                raise ServiceRefused(REFUSED_AT_HANDSHAKE) from None
             raise ServiceRefused(
                 "The VAF service refused the connection"
                 + (f" (HTTP {status})." if status else ".")) from None
@@ -164,11 +171,16 @@ class ServiceSocket:
 
     def recv(self, timeout: Optional[float] = None) -> Optional[Dict[str, Any]]:
         """The next frame as a dict, None once the connection has ended. Raises TimeoutError
-        when `timeout` passes without a frame. A frame that is not a JSON object is skipped."""
+        when `timeout` passes without a frame. A frame that is not a JSON object is skipped,
+        within the same `timeout`: one deadline for the whole call."""
+        import time
+
         from websockets.exceptions import ConnectionClosed
+        deadline = None if timeout is None else time.monotonic() + timeout
         while True:
+            left = None if deadline is None else max(0.0, deadline - time.monotonic())
             try:
-                raw = self._socket.recv(timeout=timeout)
+                raw = self._socket.recv(timeout=left)
             except ConnectionClosed:
                 return None
             try:

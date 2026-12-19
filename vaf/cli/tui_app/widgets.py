@@ -618,6 +618,8 @@ class TopBar(Horizontal):
     session_name = reactive("")
     model_chip = reactive("")
     mic_on = reactive(False)
+    # Attached and the service's connection ended (`vaf run --attach`): set once, for good.
+    disconnected = reactive(False)
 
     def compose(self) -> ComposeResult:
         yield Static("", id="topbar-left")
@@ -639,7 +641,12 @@ class TopBar(Horizontal):
 
     def refresh_line(self) -> None:
         dot_color = next(self._pulse) if self.working else WHITE
-        state = "[$vaf-muted]working[/]" if self.working else "[$text-disabled]ready[/]"
+        if self.disconnected:
+            state = "[$error]disconnected[/]"
+        elif self.working:
+            state = "[$vaf-muted]working[/]"
+        else:
+            state = "[$text-disabled]ready[/]"
         mic = (f"[$success]◉[/] [$vaf-muted]mic[/]  [$text-disabled]│[/]  "
                if self.mic_on else "")
         left = (f" [{dot_color}]●[/] [bold $text]VAF[/]  [$text-disabled]│[/]  "
@@ -674,6 +681,10 @@ class TopBar(Horizontal):
             self.refresh_line()
 
     def watch_mic_on(self, _: bool) -> None:
+        if self.is_mounted:
+            self.refresh_line()
+
+    def watch_disconnected(self, _: bool) -> None:
         if self.is_mounted:
             self.refresh_line()
 

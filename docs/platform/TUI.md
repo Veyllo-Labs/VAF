@@ -277,7 +277,8 @@ and still runs every command, so `/session <id>` switches away and `quit` ends t
 
 `vaf run --attach` opens the same app while VAF runs as a service (`vaf start` or
 `vaf tray`), without loading a second agent or model in the terminal. The service runs the
-turn; the app shows it.
+turn; the app shows it. The start banner says so in a row of its own (`mode  attached to the
+VAF service`); its model row is what the shared configuration names.
 
 **What runs where.** The service owns the agent, the model, the task queue, the sub-agent
 results (its runner delivers them, never the terminal), the timer and background-command
@@ -300,17 +301,28 @@ door (`require_admin_password`, which refuses a command VAF started for the agen
 anything else), the terminal mints one for the local admin's account
 (`vaf.auth.sessions.mint_terminal_token`): 12 hours, valid only from this machine (the
 `this_machine` claim), listed as "Terminal app" under Settings, Account and in
-`vaf users sessions`, where it can be ended like any session. It travels as the `vaf_token`
-cookie, never in an address, and lives in the terminal's memory only. Quitting ends it, and
-so do a refused connection and an error after the mint; a terminal that is killed leaves it
-listed until it expires.
+`vaf users sessions`, where it can be ended like any session. The terminal keeps it in memory
+only and sends it to the service as the `vaf_token` cookie, never in an address. Quitting
+ends it, and so do a refused connection, an error after the mint, closing the terminal window
+(SIGHUP) and SIGTERM or SIGINT from outside: while attached these end the app through its own
+teardown (`exit_on_signals` in `service_bridge.py`), never through `vaf run`'s own Ctrl+C
+handler, whose sweep of empty chats would reach the service's store. A terminal killed outright
+(SIGKILL) leaves the token listed until it expires. A mint the start stopped waiting for (the
+account store answered after 30 seconds) is ended by the worker that made it. The service
+refuses a sign-in at the handshake (HTTP 403), which the terminal reports in one sentence.
 
 **The chat.** `--session <id>` opens that chat (its newest `REPLAY_CAP` messages under the
-start banner, as in-process); a chat the account may not open ends the start with exit 1
-before the app takes the screen. Without `--session` the service creates a new chat. The
-chat the service opens on its own at connect (`autoLoad`) is never the one shown. A new chat
-the terminal created and nobody wrote in is removed when the terminal leaves it or quits,
-by the service's own rule (it removes only an untouched chat).
+start banner, as in-process; the terminal says "Opening chat <id> ..." while it waits, since
+the service answers nothing for a chat it cannot load, and gives up after 10 seconds); a chat
+the account may not open ends the start with exit 1 before the app takes the screen. Without
+`--session` the service creates a new chat. The chat the service opens on its own at connect
+(`autoLoad`) is never the one shown. A new chat the terminal created and nobody wrote in is
+removed when the terminal leaves it or quits, by the service's own rule (it removes only an
+untouched chat). One chat switch at a time: the service's answers name no request, and an
+empty chat opened reads like a chat created, so a second switch while one is open is refused
+with a note, and so is a message typed then, which goes back into the input box instead of
+going to the chat being left. A switch the service does not answer ends after 10 seconds with
+a note. A rename is reported once the service's chat list shows the new name.
 
 **What works.** Typed messages (`@path` inlines a file, as in-process), the streamed reply
 with the reasoning block, one bubble per generation round, the tool cards, the confirmation
@@ -319,18 +331,30 @@ longer open says so), the narration lines, the context gauge, the sessions panel
 `/session` (list, open, new, rename, delete; the chat on screen cannot be deleted),
 standalone messages and wake cards. A round's text arrives whole in every frame; the app is
 fed what it adds, and a frame that does not extend what was shown feeds nothing, so text
-already on screen is never taken back. The engine's retraction before a retry removes
-nothing here: the retry's text starts a bubble of its own below. A second message while a
-turn runs is queued by the service, as in the browser.
+already on screen is never taken back. When the turn ends, the part of its final text that
+goes past what was shown is added (a stream of reasoning only, a round whose last frame did
+not extend what was shown); a final text that differs from what was shown, rather than
+extending it, is not fed again. The engine's retraction before a retry removes nothing here:
+the retry's text starts a bubble of its own below. A second message while a turn runs is
+queued by the service, as in the browser. Settings opens and writes the configuration file
+the service shares; a setting the running service already loaded applies when the service
+restarts, and the one the running agent holds as a snapshot (`persist_server`) says so.
 
-**Named boundaries** (later parts of this lane): `settings`, `model` and the engine switch,
-`clear`, `undo`, `restore`, `context`, `export`, `repair`, `tools`, voice input and `halt`
-have no wire equivalent yet and each answers "Not available while attached to the VAF
-service yet. `vaf run` without --attach runs it in this terminal." The sub-agent tasks line
-stays empty, and a turn cannot be stopped from here. When the connection ends, the app says
-so and is not reconnected: every later command answers with that note. A turn a browser
-starts in the same chat streams here without the person's message above it until the chat
-is opened again. `vaf run` without `--attach` stays the default; it starts no server either.
+**Named boundaries** (later parts of this lane): `model` and the engine and local-model
+switches (the picker, the Settings rows), `clear`, `undo`, `restore`, `context`, `export`,
+`repair`, `tools`, voice input and `halt` have no wire equivalent yet and each answers "Not
+available while attached to the VAF service yet. `vaf run` without --attach runs it in this
+terminal." before anything else, a confirmation question included
+(`ServiceBridge.unavailable_commands`). The sub-agent tasks line stays empty, and a turn
+cannot be stopped from here. When the connection ends, the app says so, the top bar reads
+"disconnected", and nothing reconnects: a typed message is not shown as sent and goes back
+into the input box, and every later command answers with that note. A turn a browser starts
+in the same chat streams here without the person's message above it until the chat is opened
+again. "Busy" (the note that a message is queued behind a running turn) counts the turns this
+terminal sent per chat and ends with each turn's end in that chat: the service's turn ends
+name no turn the terminal could tell apart, so a browser's turn in the same chat that ends
+first ends it early. `vaf run` without `--attach` stays the default; it starts no server
+either.
 
 **The sub-agent queue at a terminal start.** Both in-process boots (`boot_bridge` and the
 prompt interface) sweep the sub-agent queue of other chats' entries
@@ -338,7 +362,10 @@ prompt interface) sweep the sub-agent queue of other chats' entries
 (`_cleanup_stale_subagent_tasks` in `vaf/cli/cmd/run.py`). The queue is shared with the
 service, and with the service running those entries are the web chats' live work. Before,
 a `vaf run` while the tray ran timed out the web chats' running sub-agent tasks and deleted
-their undelivered results.
+their undelivered results. Named boundaries: `find_service()` answers for the tray's
+singleton port only, so a `vaf run --web` that hosts the server in its own process is not
+seen; and nothing holds the service back between that answer and the sweep, so a service
+that starts within those milliseconds and queues work at once can still lose it.
 
 ## Keys and commands
 

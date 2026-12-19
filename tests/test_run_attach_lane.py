@@ -51,6 +51,12 @@ def lane(monkeypatch):
         raise AssertionError("no agent may be built")
     monkeypatch.setattr(CoreAgent, "__init__", _agent)
     monkeypatch.setattr(instance_mod, "find_service", lambda: rec.service)
+    # The lane's own check of the server extra sees websockets installed, also on an install
+    # without it; the test about that check hides it again.
+    import importlib.util
+    real_find_spec = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a, **k: (
+        SimpleNamespace(name=name) if name == "websockets" else real_find_spec(name, *a, **k)))
     from vaf.core.config import Config
     real_get = Config.get
     monkeypatch.setattr(Config, "get", staticmethod(
@@ -116,7 +122,7 @@ def test_attach_needs_websockets(lane, monkeypatch):
 
     from vaf.core.instance import Instance
     lane.service = Instance(pid=4242, mode="tray")
-    real = importlib.util.find_spec
+    real = importlib.util.find_spec                   # the fixture's, which knows websockets
     monkeypatch.setattr(importlib.util, "find_spec",
                         lambda name, *a, **k: None if name == "websockets" else real(name, *a, **k))
     result = lane.invoke("--attach")

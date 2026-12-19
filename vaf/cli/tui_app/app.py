@@ -664,6 +664,10 @@ class VafApp(App):
             ("model", model_chip(BANNER_VALUE_CHARS)),
             ("time", _local_datetime()),
         ]
+        if getattr(self._bridge, "attached", False):
+            # The terminal runs no agent: the agent, and the model it uses, are the running
+            # service's, and the model row is what the shared configuration names.
+            rows.insert(2, ("mode", "attached to the VAF service"))
         hint = ("ctrl+s lists your sessions - arrows to walk, enter to load. "
                 "F1 shows every key and command.")
         return rows, hint
@@ -679,9 +683,13 @@ class VafApp(App):
                           or Config.get("stt_enabled", False))
 
     def set_presence(self, state: str, detail: str = "") -> None:
+        top = self.query_one("#topbar", TopBar)
+        if state == "disconnected":
+            # Attached and the service's connection ended: the bar says so for good.
+            top.disconnected = True
+            state = "error"
         self._presence_state = state
-        self.query_one("#topbar", TopBar).working = state in (
-            "thinking", "working", "talking")
+        top.working = state in ("thinking", "working", "talking")
         if self._avatar_host is not None:
             self._avatar_host.avatar.set_state(state)
 
@@ -841,6 +849,11 @@ class VafApp(App):
         self.push_screen(SettingsScreen())
 
     def action_model(self, focus_model: bool = False) -> None:
+        if "model" in getattr(self._bridge, "unavailable_commands", ()):
+            # Attached: no switch can follow the pick, so the picker does not ask for one
+            # (nor for an API key).
+            self._bridge.unavailable()
+            return
         self.push_screen(ModelScreen(focus_model), self._model_chosen)
 
     def _model_chosen(self, choice) -> None:
@@ -1119,6 +1132,11 @@ class VafApp(App):
         if handler is None:                       # registry grew a word we forgot
             self.add_event_note("Command", f"/{cmd.word} is not wired here", "warning")
             return
+        if cmd.word in getattr(self._bridge, "unavailable_commands", ()):
+            # Attached: the note comes first, before a "queued" line or a confirmation
+            # question that would promise something that does not happen.
+            self._bridge.unavailable()
+            return
         if cmd.lane == "agent" and self._bridge.busy:
             self.add_system_note(f"/{cmd.word}: queued, runs after the current turn")
         if cmd.confirm:
@@ -1284,11 +1302,6 @@ class VafApp(App):
         self._bridge.export_session(args[0])
 
     def _cmd_clear(self, args) -> None:
-        if getattr(self._bridge, "attached", False):
-            # The conversation lives in the service and stays: the transcript stays with it,
-            # and the bridge says why.
-            self._bridge.clear_conversation()
-            return
         # The transcript goes NOW (the user asked for it); the agent-side reset
         # is queued on the lane and confirms itself when it lands.
         self.transcript.clear()
@@ -1344,6 +1357,16 @@ class VafApp(App):
         self._send_user(event.text)
 
     def _send_user(self, text: str) -> None:
+        refusal = getattr(self._bridge, "send_refusal", None)
+        reason = refusal() if callable(refusal) else ""
+        if reason:
+            # Attached and the message cannot go out (the connection ended, a chat is still
+            # opening): it is not shown as sent, and it goes back into the input box.
+            box = self.query_one("#promptbox", PromptBox)
+            if not box.text.strip():
+                box.text = text
+            self.add_system_note(reason)
+            return
         # The same two stores the classic prompt writes: the shared history file
         # and the learned corpus (whose save is debounced, so this is free).
         try:
@@ -1385,7 +1408,18 @@ def run_tui(message: str = None, theme: str = None, session_id: str = None,
 
     `attach` (`vaf run --attach`): no agent in this process. The bridge is a client of the
     running service's `/ws` (`service_bridge.boot_service_bridge`), the narration arrives as
-    its `new_log` frames, so no listener of this process's event port is added."""
+    its `new_log` frames, so no listener of this process's event port is added, and the
+    signals that end a terminal end the app through its teardown
+    (`service_bridge.exit_on_signals`)."""
+    if attach:
+        from vaf.cli.tui_app.service_bridge import exit_on_signals
+        with exit_on_signals() as guard:
+            _run_tui(message, theme, session_id, verbose, attach, guard)
+    else:
+        _run_tui(message, theme, session_id, verbose, attach, None)
+
+
+def _run_tui(message, theme, session_id, verbose, attach, guard) -> None:
     from vaf import add_event_listener, remove_event_listener
     from vaf.cli.tui import UI
 
@@ -1411,6 +1445,8 @@ def run_tui(message: str = None, theme: str = None, session_id: str = None,
         if attach:
             bridge.shutdown()
         raise
+    if guard is not None:
+        guard.app = app
     events.bind(app)
     if listening:
         add_event_listener(bridge.on_console_event)

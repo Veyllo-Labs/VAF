@@ -889,7 +889,7 @@ def run(
         vaf run --session abc123     Resume session abc123
         vaf run --classic            Use simple text interface
         vaf run --web                Also start the Web UI (modern lane)
-        vaf run --attach             Chat with the running VAF service from the terminal
+        vaf run --attach             Chat with the running VAF service
     """
     if ctx.invoked_subcommand:
         return

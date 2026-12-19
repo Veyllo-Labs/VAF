@@ -187,6 +187,17 @@ class ConfirmScreen(ModalScreen[bool]):
         self.dismiss(bool(yes))
 
 
+def _attached_refusal(app) -> bool:
+    """Attached to the service (`vaf run --attach`): an engine or provider switch has nothing
+    to act on here. The bridge says so once, and no toast promises progress, no install
+    question is asked and no `after` runs."""
+    bridge = app._bridge
+    if not getattr(bridge, "attached", False):
+        return False
+    bridge.unavailable()
+    return True
+
+
 def switch_engine(app, engine: str, model=None, gpu_share=None, *, make_local: bool = False,
                   state=None, after=None) -> None:
     """Hand an engine switch to the bridge's lane; ask first when vLLM is to be installed.
@@ -197,6 +208,8 @@ def switch_engine(app, engine: str, model=None, gpu_share=None, *, make_local: b
     memory share (0 = automatic, None keeps it); ``make_local`` also moves an API provider's
     chat to this machine once the switch is done; ``after`` runs once the switch is handed
     over (the settings screen goes back to its main menu)."""
+    if _attached_refusal(app):
+        return
     state = state if isinstance(state, dict) else {}
     vllm = state.get("vllm") or {}
 
@@ -252,6 +265,8 @@ def choose_local_engine(app, engine: str, *, from_settings: bool = False, state=
     from vaf.core import local_engine
     from vaf.core.config import Config
 
+    if _attached_refusal(app):
+        return
     bridge = app._bridge
     current = local_engine.VLLM if local_engine.is_vllm() else local_engine.LLAMA
     provider = str(Config.get("provider", "local") or "local").strip().lower()
@@ -490,10 +505,10 @@ class SettingsScreen(ModalScreen[None]):
             return
         agent = self.app._bridge.agent
         if agent is None:
-            # Attached: the running agent is the service's, and this terminal cannot reach
-            # its snapshot; the config is written, the service's agent keeps what it read.
-            from vaf.cli.tui_app.service_bridge import ATTACH_NOTE
-            self.app.add_system_note(ATTACH_NOTE)
+            # Attached: the value is written to the configuration the service shares, and the
+            # service's agent keeps the value it read until it restarts.
+            from vaf.cli.tui_app.service_bridge import SNAPSHOT_SAVED_NOTE
+            self.app.add_system_note(SNAPSHOT_SAVED_NOTE)
             return
         try:
             agent.config[key] = value
@@ -679,8 +694,12 @@ class SettingsScreen(ModalScreen[None]):
         return local_engine.is_vllm()
 
     def _load_engine_state(self) -> None:
+        from vaf.cli.tui_app.service_bridge import AttachedUnavailable
         try:
             self._engine_state = self.app._bridge.engine_state()
+        except AttachedUnavailable as exc:
+            # The reason, not "try again": attached, the state is the service's.
+            self._engine_state = str(exc)
         except Exception:
             # The detail is for the log; the row says what to do.
             logging.getLogger(__name__).warning("engine state unavailable", exc_info=True)

@@ -100,8 +100,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   running: the service runs the agent, and the terminal shows the chat, its tools and the
   confirmations without loading a second agent or model. It signs in with a token of its own
   that lives 12 hours, works only on this machine, is listed as "Terminal app" under
-  Settings, Account, and ends when the terminal quits. Settings, the model and engine
-  switches, voice input and a few commands are not available in this mode yet and say so.
+  Settings, Account, and ends when the terminal quits or its window closes. Settings writes
+  the configuration file the service shares; a setting the running service already loaded
+  applies when the service restarts. The model and engine switches, voice input, the tool
+  list and a few commands are not available in this mode yet and say so.
 
 ### Changed
 
@@ -222,8 +224,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - In the web UI, one busy chat no longer silences the step lines of every other chat and
   account: the limit of about three step lines a second now applies per chat, room and
   account instead of across the whole server.
-- Starting `vaf run` while VAF runs as a service no longer marks the web chats' running
-  sub-agent tasks as timed out or deletes their results that were not delivered yet.
+- Starting `vaf run` while VAF runs as a service (`vaf start`, `vaf tray`) no longer marks
+  the web chats' running sub-agent tasks as timed out or deletes their results that were not
+  delivered yet.
 - A coder run now closes its terminal panel when it ends, a run that fails included, so
   VAF's terminal lines come back afterwards. A sub-agent window or a research run that is
   interrupted, Ctrl+C in the window included, now marks its step in the chat's Sub-Agent

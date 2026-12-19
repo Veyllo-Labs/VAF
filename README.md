@@ -198,7 +198,7 @@ Interactive chat in the terminal with themes, session management, and streaming 
 vaf run                        # Start interactive chat
 vaf run --session <id>         # Resume a saved session
 vaf run --classic              # Minimal interface (SSH / low-bandwidth)
-vaf run --attach               # Chat with the running VAF service from the terminal
+vaf run --attach               # Chat with the running VAF service (needs `vaf start` or `vaf tray`)
 ```
 
 One-shot (non-interactive):

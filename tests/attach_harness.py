@@ -34,6 +34,12 @@ class FakeService:
         self._inbox: "queue.Queue" = queue.Queue()
         self.closed = threading.Event()
         self.send_fails = False
+        self.titles: Dict[str, str] = {}
+        # Called with every frame sent, after the service's answer was queued: a test plays
+        # the reader thread finishing something while `send` has not returned yet.
+        self.on_send = None
+        # Frame types the service answers nothing for (a chat it cannot load sends nothing).
+        self.silent: set = set()
         if autoload:
             # What every connection gets first: the list, the newest chat (autoLoad); for an
             # account with no chat the service creates an empty one (`autoload_messages=[]`).
@@ -44,7 +50,8 @@ class FakeService:
                        "messages": list(autoload_messages)})
 
     def rows(self) -> List[dict]:
-        return [{"id": sid, "title": f"Chat {sid[-4:]}", "date": "2026-12-01T10:00:00",
+        return [{"id": sid, "title": self.titles.get(sid, f"Chat {sid[-4:]}"),
+                 "date": "2026-12-01T10:00:00",
                  "messageCount": len(msgs), "source": None, "kind": "chat"}
                 for sid, msgs in self.chats.items()]
 
@@ -58,7 +65,17 @@ class FakeService:
             raise OSError("closed")
         frame = dict(fields, type=kind)
         self.sent.append(frame)
-        if kind == "new_session":
+        if kind in self.silent:
+            pass
+        elif kind == "rename_session":
+            sid = fields.get("id")
+            if sid in self.denied:
+                self.push({"type": "error", "code": "access_denied", "message": "Access denied"})
+            else:
+                if sid in self.chats:
+                    self.titles[sid] = fields.get("newName")
+                self.push({"type": "session_list", "sessions": self.rows()})
+        elif kind == "new_session":
             self.chats[self.new_id] = []
             self.push({"type": "session_list", "sessions": self.rows()})
             self.push({"type": "history_update", "sessionId": self.new_id, "messages": []})
@@ -71,6 +88,8 @@ class FakeService:
                            "messages": list(self.chats[sid])})
         elif kind == "get_sessions":
             self.push({"type": "session_list", "sessions": self.rows()})
+        if self.on_send is not None:
+            self.on_send(frame)
 
     def recv(self, timeout: Optional[float] = None):
         try:

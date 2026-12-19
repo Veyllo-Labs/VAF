@@ -93,13 +93,19 @@ def test_a_vaf_greeting_opens_and_the_token_is_a_cookie():
 def test_a_greeting_this_client_cannot_talk_to_is_refused(frame, words):
     """Every greeting that is not VAF's, signed in, at this protocol version: closed and
     refused. MUTATION: accept any first frame; compare the version with >= - red."""
+    from websockets.exceptions import ConnectionClosed
+
     from vaf.harness.ws_client import ServiceRefused, ServiceSocket
     closed = threading.Event()
 
     def then(connection):
-        with contextlib.suppress(Exception):
+        # Only a close the client made counts: a receive that times out leaves it unset.
+        try:
             connection.recv(timeout=5)
-        closed.set()
+        except ConnectionClosed:
+            closed.set()
+        except Exception:
+            pass
 
     with stub_service(_greets(frame, then)) as (base, _seen):
         with pytest.raises(ServiceRefused) as caught:
@@ -152,10 +158,14 @@ def test_send_refuses_a_type_the_server_does_not_dispatch_on():
     """MUTATION: drop the CLIENT_TYPES check - red."""
     from vaf.harness.ws_client import ServiceSocket
     got = []
+    heard = threading.Event()
 
     def then(connection):
-        with contextlib.suppress(Exception):
+        try:
             got.append(json.loads(connection.recv(timeout=5)))
+        except Exception:
+            pass
+        heard.set()
 
     with stub_service(_greets(_greeting(), then)) as (base, _seen):
         sock = ServiceSocket.connect(TOKEN, base=base, open_timeout=5)
@@ -163,6 +173,7 @@ def test_send_refuses_a_type_the_server_does_not_dispatch_on():
             with pytest.raises(ValueError):
                 sock.send("not_a_type", content="x")
             sock.send("get_sessions")
+            assert heard.wait(5), "the stub never received the frame"
         finally:
             sock.close()
     assert got == [{"type": "get_sessions"}]
@@ -211,3 +222,33 @@ def test_the_module_imports_without_the_web_server():
                          timeout=120)
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == "[]"
+
+
+def test_frames_that_are_not_objects_do_not_extend_the_wait():
+    """A peer that sends a non-object frame every 0.2 s: `recv(timeout=1)` still ends with
+    TimeoutError, one deadline for the whole call. MUTATION: pass the full timeout again after
+    every skipped frame (the call never ends) - red."""
+    from vaf.harness.ws_client import ServiceSocket
+    stop = threading.Event()
+
+    def then(connection):
+        while not stop.is_set():
+            with contextlib.suppress(Exception):
+                connection.send("[1]")
+            stop.wait(0.2)
+
+    with stub_service(_greets(_greeting(), then)) as (base, _seen):
+        sock = ServiceSocket.connect(TOKEN, base=base, open_timeout=5)
+        box = {}
+
+        def _call():
+            try:
+                sock.recv(timeout=1)
+            except TimeoutError:
+                box["timed_out"] = True
+        caller = threading.Thread(target=_call, daemon=True)
+        caller.start()
+        caller.join(6)
+        stop.set()
+        sock.close()
+    assert box.get("timed_out") is True

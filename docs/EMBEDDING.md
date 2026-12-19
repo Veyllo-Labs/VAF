@@ -956,7 +956,8 @@ Four things to know, stated plainly:
   `?token=` or in the `vaf_token` cookie, and checks the first frame, `auth_state`, for
   `authenticated` and the `protocolVersion` it was built for; VAF's own terminal app is such a
   client under `vaf run --attach` (`vaf/harness/ws_client.py`, with a token of its own that
-  never leaves its process). VAF's terminal printer is a
+  it keeps in memory and sends to the service on this machine as the cookie, never in an
+  address). VAF's terminal printer is a
   listener only where VAF's own lanes load it: an agent you build loads no `vaf.cli`, so
   nothing of VAF prints on your stdout (the end of the events section).
 

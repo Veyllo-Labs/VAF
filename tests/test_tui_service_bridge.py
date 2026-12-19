@@ -340,16 +340,17 @@ def test_sessions_panel_over_socket(boot):
     assert all({"id", "name", "message_count", "updated_at", "kind"} <= set(r) for r in rows)
 
     bridge.load_session(other)
-    assert _until(lambda: events.of("session_switched"))
+    # The replay is the switch's last effect: waited for itself, not for an earlier one.
+    assert _until(lambda: ([("user", "older", "")], True) in events.of("transcript_replay"))
     assert bridge.session.id == other
-    assert events.of("transcript_replay")[-1] == ([("user", "older", "")], True)
 
     bridge.new_session()
-    assert _until(lambda: bridge.session.id == boot.service.new_id)
+    assert _until(lambda: bridge.session.id == boot.service.new_id
+                  and bridge.send_refusal() == "")
 
     bridge.rename_session(other, "  Trip   plans ")
-    assert boot.service.sent[-1] == {"type": "rename_session", "id": other,
-                                     "newName": "Trip plans"}
+    assert {"type": "rename_session", "id": other, "newName": "Trip plans"} in boot.service.sent
+    assert _until(lambda: ("session renamed to Trip plans",) in events.of("system_note"))
 
     sent_before = len(boot.service.sent)
     bridge.delete_session(boot.service.new_id)
@@ -370,8 +371,8 @@ def test_an_untouched_chat_it_created_is_left_to_the_service_to_remove(boot):
     _start(bridge)
     made = bridge.session.id
     bridge.load_session(CHAT)
-    assert _until(lambda: bridge.session.id == CHAT)
-    assert {"type": "delete_session", "id": made} in boot.service.sent
+    assert _until(lambda: {"type": "delete_session", "id": made} in boot.service.sent)
+    assert bridge.session.id == CHAT
 
 
 # ── what has no wire equivalent yet ────────────────────────────────────────────────
@@ -381,7 +382,7 @@ _IMPLEMENTED = {
     "describe_session", "drain_tick", "farewell", "history", "load_session", "new_session",
     "on_console_event", "queue_tick", "refresh_context", "rename_session",
     "request_session_list", "request_transcript_replay", "session", "shutdown",
-    "submit_turn", "tasks_snapshot",
+    "submit_turn", "tasks_snapshot", "unavailable",
 }
 _UNPORTED = {
     "apply_provider_change": ("openai", "gpt"), "apply_engine": ("vllm",),
@@ -409,16 +410,24 @@ def test_every_member_the_app_calls_is_classified():
     assert unknown == set(), f"classify these bridge members: {sorted(unknown)}"
 
 
+# The queries whose callers render the answer and catch `AttachedUnavailable` (the Settings
+# engine menu, the local model menu); every other member is called with no handler around it
+# and must return normally.
+_RAISES = {"engine_state", "list_local_models"}
+
+
 @pytest.mark.parametrize("member", sorted(_UNPORTED))
 def test_unported_members_answer_the_note(boot, member):
-    """MUTATION: let one member raise something else, or do nothing silently - red."""
+    """MUTATION: let one member raise, or do nothing silently - red."""
     from vaf.cli.tui_app.service_bridge import ATTACH_NOTE, AttachedUnavailable
     bridge, events = boot.run(CHAT)
     sent_before = list(boot.service.sent)
-    try:
+    if member in _RAISES:
+        with pytest.raises(AttachedUnavailable) as caught:
+            getattr(bridge, member)(*_UNPORTED[member])
+        assert str(caught.value) == ATTACH_NOTE
+    else:
         getattr(bridge, member)(*_UNPORTED[member])
-    except AttachedUnavailable as exc:
-        assert str(exc) == ATTACH_NOTE
     assert events.of("system_note") == [(ATTACH_NOTE,)]
     assert boot.service.sent == sent_before
 
@@ -439,7 +448,8 @@ def test_closed_connection_note_and_quit_ends_token(boot):
     bridge.submit_turn("one")
     boot.service.close()
     assert _until(lambda: (CLOSED_NOTE,) in events.of("system_note"))
-    assert ("idle", "") in events.of("presence") and not bridge.busy
+    assert ("disconnected", "") in events.of("presence") and not bridge.busy
+    assert bridge.send_refusal() == CLOSED_NOTE
     sent_before = len(boot.service.sent)
     bridge.submit_turn("two")
     assert len(boot.service.sent) == sent_before
@@ -490,10 +500,11 @@ def _notes(app):
 
 
 def test_tools_and_settings_write_with_no_agent(attached_app):
-    """MUTATION: remove the None check in `action_tools` (the tool screen opens for no
-    agent) or in the settings write - red."""
+    """The tool list says the note; a setting the running agent holds as a snapshot says it is
+    saved and when it applies, not that it is unavailable. MUTATION: remove the None check in
+    `action_tools` (the tool screen opens for no agent) or in the settings write - red."""
     from vaf.cli.tui_app.screens import SettingsScreen, ToolsScreen
-    from vaf.cli.tui_app.service_bridge import ATTACH_NOTE
+    from vaf.cli.tui_app.service_bridge import ATTACH_NOTE, SNAPSHOT_SAVED_NOTE
     app = attached_app.app
 
     async def drive(pilot):
@@ -502,7 +513,8 @@ def test_tools_and_settings_write_with_no_agent(attached_app):
         assert not isinstance(app.screen, ToolsScreen)
         SettingsScreen._sync_live_agent(SimpleNamespace(app=app, _AGENT_SNAPSHOT_KEYS=(
             "persist_server",)), "persist_server", True)
-        assert await _settle(pilot, lambda: sum(ATTACH_NOTE in n for n in _notes(app)) == 2)
+        assert await _settle(pilot, lambda: sum(ATTACH_NOTE in n for n in _notes(app)) == 1
+                             and sum(SNAPSHOT_SAVED_NOTE in n for n in _notes(app)) == 1)
     _run(app, drive)
 
 
@@ -525,15 +537,108 @@ def test_attached_app_skips_the_drain_queue_and_wake_runner(attached_app, monkey
 
 
 def test_clear_keeps_the_transcript_and_says_why(attached_app):
+    from vaf.cli.commands import parse
     from vaf.cli.tui_app.service_bridge import ATTACH_NOTE
     from vaf.cli.tui_app.widgets import UserMessage
     app = attached_app.app
 
     async def drive(pilot):
         assert await _settle(pilot, lambda: len(app.query(UserMessage)) == 1)
-        app._cmd_clear([])
+        app.run_command(parse("/clear"))
         assert await _settle(pilot, lambda: any(ATTACH_NOTE in n for n in _notes(app)))
         assert len(app.query(UserMessage)) == 1
+    _run(app, drive)
+
+
+def test_unavailable_commands_answer_before_any_question(attached_app):
+    """Every command attached cannot do says so first: no confirmation question that promises
+    an action, no picker, no tool list, no voice overlay, no "queued" line, nothing sent. The
+    commands that ask first are classified: each is unavailable or works attached. MUTATION:
+    drop the check in `run_command` (`/repair` and `/undo` ask first) - red."""
+    from vaf.cli.commands import COMMANDS, parse
+    from vaf.cli.tui_app.screens import ConfirmScreen
+    from vaf.cli.tui_app.service_bridge import ATTACH_NOTE, ServiceBridge
+    app, bridge, service = attached_app.app, attached_app.bridge, attached_app.service
+    unavailable = ServiceBridge.unavailable_commands
+    asking = {c.word for c in COMMANDS if c.confirm}
+    assert asking - unavailable == {"restart"}, "classify the commands that ask first"
+    assert unavailable <= {c.word for c in COMMANDS}
+
+    async def drive(pilot):
+        await pilot.pause()
+        bridge.submit_turn("keep me busy")             # a "queued" line would come now
+        base = app.screen
+        sent = len(service.sent)
+        for word in sorted(unavailable):
+            before = sum(ATTACH_NOTE in n for n in _notes(app))
+            app.run_command(parse(f"/{word}"))
+            assert await _settle(pilot, lambda: sum(ATTACH_NOTE in n for n in _notes(app))
+                                 == before + 1), word
+            assert app.screen is base and not isinstance(app.screen, ConfirmScreen), word
+        assert not any("queued" in n for n in _notes(app))
+        assert len(service.sent) == sent
+    _run(app, drive)
+
+
+def test_the_banner_says_the_terminal_is_attached(attached_app):
+    app = attached_app.app
+    rows, _hint = app._banner_facts()
+    assert ("mode", "attached to the VAF service") in rows
+
+
+def test_a_message_that_cannot_go_out_is_not_shown_as_sent(attached_app):
+    """Connection ended: the message goes back into the input box, no "You" bubble, the top
+    bar reads disconnected. MUTATION: drop the refusal check in `_send_user` - red."""
+    from vaf.cli.tui_app.service_bridge import CLOSED_NOTE
+    from vaf.cli.tui_app.widgets import PromptBox, TopBar, UserMessage
+    app, service = attached_app.app, attached_app.service
+
+    async def drive(pilot):
+        assert await _settle(pilot, lambda: len(app.query(UserMessage)) == 1)
+        service.close()
+        assert await _settle(pilot, lambda: app.query_one("#topbar", TopBar).disconnected)
+        app._send_user("are you there?")
+        assert await _settle(pilot, lambda: sum(CLOSED_NOTE in n for n in _notes(app)) == 2)
+        assert len(app.query(UserMessage)) == 1
+        assert app.query_one("#promptbox", PromptBox).text == "are you there?"
+        assert "disconnected" in app.query_one("#topbar", TopBar)._shown_left
+    _run(app, drive)
+
+
+def test_the_engine_menus_show_the_reason_and_promise_nothing(attached_app, monkeypatch):
+    """No toast promising progress, no `after`, and the Settings engine menu shows the note
+    rather than "try again". MUTATION: drop the attached check in `switch_engine` /
+    `choose_local_engine`; catch only Exception in `_load_engine_state` - red."""
+    from vaf.cli.tui_app import screens
+    from vaf.cli.tui_app.service_bridge import ATTACH_NOTE
+    app = attached_app.app
+    toasts, after = [], []
+    monkeypatch.setattr(type(app), "notify", lambda self, message, **k: toasts.append(message))
+
+    async def drive(pilot):
+        await pilot.pause()
+        screens.switch_engine(app, "llama", state={"engine": "llama"},
+                              after=lambda: after.append(1))
+        screens.choose_local_engine(app, "vllm", after=lambda: after.append(1))
+        holder = SimpleNamespace(app=app, _engine_state=None)
+        screens.SettingsScreen._load_engine_state(holder)
+        assert holder._engine_state == ATTACH_NOTE
+        assert await _settle(pilot, lambda: sum(ATTACH_NOTE in n for n in _notes(app)) == 3)
+    _run(app, drive)
+    assert toasts == [] and after == []
+
+
+def test_the_model_picker_does_not_open(attached_app):
+    """It would ask for an API key for a switch that cannot follow."""
+    from vaf.cli.tui_app.screens import ModelScreen
+    from vaf.cli.tui_app.service_bridge import ATTACH_NOTE
+    app = attached_app.app
+
+    async def drive(pilot):
+        await pilot.pause()
+        app.action_model(True)
+        assert await _settle(pilot, lambda: any(ATTACH_NOTE in n for n in _notes(app)))
+        assert not isinstance(app.screen, ModelScreen)
     _run(app, drive)
 
 
@@ -782,3 +887,282 @@ def test_a_frame_costs_what_it_adds_not_the_whole_round():
     short = max(best_cpu_time(round_of(2_000)), 4 * cpu_clock_step())
     long = best_cpu_time(round_of(20_000), bound=6 * short)
     assert long <= 6 * short, f"20,000 characters: {long:.4f} s against {short:.4f} s"
+
+
+# ── round 1: the turn's end, busy, switches, rename, the gate id ───────────────────
+
+def test_the_final_text_adds_what_the_stream_did_not_show(boot):
+    """A stream of reasoning only, then the completion with the reply: the reply shows. A
+    round whose last frame did not extend what was shown: the rest of the final text shows.
+    MUTATION: drop the remainder at the turn's end - red."""
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    for frame in _frames(CHAT,
+                         ("agent_message_update", {"role": "assistant", "round": 1,
+                                                   "content": "<think>work</think>"}),
+                         ("message_complete", {"content": "<think>work</think>Done"})):
+        boot.service.push(frame)
+    assert _until(lambda: events.names().count("turn_finished") == 1)
+    assert events.of("agent_chunk") == [("Done",)] and events.of("agent_think") == [("work",)]
+    for frame in _frames(CHAT,
+                         ("agent_message_update", {"role": "assistant", "round": 1,
+                                                   "content": "Hello wor"}),
+                         ("agent_message_update", {"role": "assistant", "round": 1,
+                                                   "content": "HELLO"}),
+                         ("message_complete", {"content": "Hello world!"})):
+        boot.service.push(frame)
+    assert _until(lambda: events.names().count("turn_finished") == 2)
+    assert events.of("agent_chunk")[1:] == [("Hello wor",), ("ld!",)]
+
+
+def test_a_held_mark_start_is_shown_when_the_turn_ends(boot):
+    """A reply ending in "<" waits for the next frame; the turn's end gives it back even when
+    the completion carries no text. MUTATION: drop `finish()` from the turn's end - red."""
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    for frame in _frames(CHAT,
+                         ("agent_message_update", {"role": "assistant", "round": 1,
+                                                   "content": "a < b and b <"}),
+                         ("message_complete", {"content": ""})):
+        boot.service.push(frame)
+    assert _until(lambda: "turn_finished" in events.names())
+    assert "".join(c[0] for c in events.of("agent_chunk")) == "a < b and b <"
+
+
+def test_an_idle_status_does_not_end_a_running_turn(boot):
+    """MUTATION: show idle for every `idle` status, busy or not - red."""
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    bridge.submit_turn("go")
+    boot.service.push({"type": "status_update", "sessionId": CHAT, "status": "idle"})
+    boot.service.push({"type": "status_update", "sessionId": CHAT, "status": "thinking"})
+    assert _until(lambda: events.of("presence").count(("thinking", "")) >= 2)
+    assert ("idle", "") not in events.of("presence")
+
+
+def test_a_turn_of_a_chat_left_ends_its_own_count(boot):
+    """Submit in A, switch to B before A's turn ends: A's end (it reaches every connection
+    of the account) brings A's count down, and B was never busy. MUTATION: count turns for
+    the whole terminal; drop the turn ends of other chats - red."""
+    other = "web_chat-other-0002"
+    boot.service.chats[other] = []
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    bridge.submit_turn("in A")
+    assert bridge.busy
+    bridge.load_session(other)
+    assert _until(lambda: bridge.session.id == other and bridge.send_refusal() == "")
+    assert not bridge.busy
+    boot.service.push({"type": "message_complete", "sessionId": CHAT, "content": "A done"})
+    bridge.load_session(CHAT)
+    assert _until(lambda: bridge.session.id == CHAT and bridge.send_refusal() == "")
+    assert not bridge.busy
+
+
+def test_one_switch_at_a_time(boot):
+    """An empty chat opened and a chat created read alike: while one switch is open a second
+    is refused, so an answer is never taken for the other's. MUTATION: let a switch replace
+    the one still open (B is then taken for the new chat and removed as untouched) - red."""
+    empty = "web_chat-empty-0003"
+    boot.service.chats[empty] = []
+    bridge, events = boot.run(CHAT)
+    boot.service.silent.add("load_session")
+    bridge.load_session(empty)
+    bridge.new_session()
+    assert ("Session", "still opening the chat picked before; try again in a moment",
+            "warning") in events.of("event_note")
+    assert boot.service.sent_types().count("new_session") == 0
+    assert bridge.send_refusal() == bridge.send_refusal() != ""
+
+
+def test_a_switch_the_service_does_not_answer_ends_with_a_note(boot, monkeypatch):
+    from vaf.cli.tui_app import service_bridge as sb
+    monkeypatch.setattr(sb, "OPEN_TIMEOUT_S", 0.05)
+    bridge, events = boot.run(CHAT)
+    boot.service.silent.add("load_session")
+    bridge.load_session("web_chat-gone-0004")
+    assert _until(lambda: events.of("event_note"))
+    assert events.of("event_note")[-1][0] == "Session"
+    assert "did not open chat web_chat-gone-0004" in events.of("event_note")[-1][1]
+    assert bridge.send_refusal() == ""
+
+
+def test_a_rename_is_reported_only_when_the_list_shows_it(boot):
+    """MUTATION: report the rename when the request goes out - red."""
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    bridge.rename_session("web_chat-missing-0005", "Plans")
+    assert _until(lambda: any("cannot rename" in n[1] for n in events.of("event_note")))
+    assert not any("renamed" in n[0] for n in events.of("system_note"))
+    boot.service.denied.add(CHAT)
+    bridge.rename_session(CHAT, "Mine")
+    assert _until(lambda: any("may not change it" in n[1] for n in events.of("event_note")))
+    assert bridge.session.name != "Mine"
+
+
+def test_the_turn_is_recorded_for_the_chat_it_was_sent_to(boot):
+    """The reader finishes a switch while `send` has not returned: the message is recorded in
+    the chat it went to, and that chat's count and empty-chat mark are the ones changed.
+    MUTATION: record after the send against `self.session` - red."""
+    bridge, events = boot.run(None)
+    made = bridge.session
+    other = SimpleNamespace(id="web_chat-other-0002", name="", messages=[])
+
+    def _switch_during_send(frame):
+        if frame["type"] == "chat":
+            bridge.session = other
+    boot.service.on_send = _switch_during_send
+    bridge.submit_turn("hello")
+    assert made.messages == [{"role": "user", "content": "hello"}]
+    assert other.messages == []
+    assert made.id not in bridge._husks
+    assert bridge._pending == {made.id: 1}
+
+
+def test_an_answer_typed_at_once_names_the_question_on_screen(boot):
+    """The gate screen answers from inside its own opening: the id is already recorded.
+    MUTATION: record the id after the screen opened - red."""
+    events = Recorder()
+    bridge, _ = boot.run(CHAT, events=events)
+
+    def _answer_now(*a, **k):
+        bridge.answer_gate("once")
+    events.gate_required = _answer_now
+    bridge._on_frame({"type": "gate_required", "sessionId": CHAT, "gate_id": "g-new",
+                      "tool": "host_bash", "reason": "r"})
+    assert boot.service.sent[-1]["gate_id"] == "g-new"
+
+
+def test_the_boot_says_which_chat_it_waits_for(boot, capsys):
+    boot.run(CHAT)
+    assert f"Opening chat {CHAT} ..." in " ".join(capsys.readouterr().out.split())
+
+
+# ── round 1: signals and the abandoned mint ────────────────────────────────────────
+
+def test_a_signal_ends_the_app_through_its_teardown():
+    """Before the app runs a signal ends the start (exit 1, through the boot's cleanup);
+    while it runs, it asks the app to exit. The previous handlers come back. MUTATION: leave
+    `vaf run`'s handler in place (it sweeps the service's empty chats) - red."""
+    import signal
+
+    from vaf.cli.tui_app.service_bridge import AttachFailed, exit_on_signals
+    before = signal.getsignal(signal.SIGTERM)
+    with exit_on_signals() as guard:
+        handler = signal.getsignal(signal.SIGTERM)
+        assert handler is not before
+        with pytest.raises(AttachFailed):
+            handler(signal.SIGTERM, None)
+        asked = []
+        loop = SimpleNamespace(is_running=lambda: True, is_closed=lambda: False,
+                               call_soon_threadsafe=lambda fn: asked.append(fn))
+        app = SimpleNamespace(_loop=loop, exit=lambda: None)
+        guard.app = app
+        handler(signal.SIGTERM, None)
+        assert asked == [app.exit]
+    assert signal.getsignal(signal.SIGTERM) is before
+
+
+@pytest.mark.skipif(not hasattr(__import__("signal"), "SIGHUP"), reason="no SIGHUP here")
+def test_closing_the_window_ends_the_token(monkeypatch):
+    """SIGHUP (the terminal window closed) while attached: the teardown runs, the token ends,
+    and the session store's empty chats are not swept. MUTATION: drop `exit_on_signals` from
+    `run_tui` - red."""
+    import os
+    import signal
+
+    import vaf.cli.cmd.run as run_mod
+    from vaf.cli.tui_app import app as app_mod
+    from vaf.cli.tui_app import service_bridge as sb
+    shut, swept = [], []
+    monkeypatch.setattr(run_mod, "_cleanup_before_exit", lambda: swept.append(1))
+    fake_bridge = SimpleNamespace(shutdown=lambda: shut.append(1), farewell="",
+                                  on_console_event=lambda e: None)
+    monkeypatch.setattr(sb, "boot_service_bridge", lambda *a, **k: fake_bridge)
+
+    class _App:
+        def __init__(self, *a, **k):
+            self._suggester = SimpleNamespace(flush=lambda: None)
+
+        def run(self):
+            os.kill(os.getpid(), signal.SIGHUP)
+            signal.pause()                      # the handler raises before this is reached
+
+    monkeypatch.setattr(app_mod, "VafApp", _App)
+    previous = signal.getsignal(signal.SIGHUP)
+    with pytest.raises(SystemExit):
+        app_mod.run_tui(attach=True)
+    assert shut == [1] and swept == []
+    assert signal.getsignal(signal.SIGHUP) is previous
+
+
+def test_a_mint_the_start_stopped_waiting_for_is_ended(monkeypatch):
+    """The store answers after the start gave up: the worker that made the token ends it.
+    MUTATION: drop the late hand-over in `_run_auth` - red."""
+    import contextlib
+
+    import vaf.auth.database as database
+    from vaf.cli.tui_app import service_bridge as sb
+
+    @contextlib.asynccontextmanager
+    async def _db(*a, **k):
+        yield None
+    monkeypatch.setattr(database, "get_auth_db", _db)
+    release = threading.Event()
+    ended = []
+
+    async def _slow_mint(db):
+        import asyncio
+        await asyncio.get_running_loop().run_in_executor(None, release.wait, 5)
+        return ("late-token", "row")
+
+    with pytest.raises(TimeoutError):
+        sb._run_auth(_slow_mint, timeout=0.05, on_abandoned=lambda late: ended.append(late))
+    release.set()
+    assert _until(lambda: ended == [("late-token", "row")])
+
+
+def test_a_refused_sign_in_is_one_sentence_from_the_real_server(live_service):
+    """The handler closes before it accepts, which reaches the client as HTTP 403 at the
+    handshake, never as a close code. MUTATION: map only the close codes - red."""
+    from vaf.harness.ws_client import REFUSED_AT_HANDSHAKE, ServiceRefused, ServiceSocket
+    base, _token = live_service
+    for token in ("not-a-token", ""):
+        with pytest.raises(ServiceRefused) as caught:
+            ServiceSocket.connect(token, base=base, open_timeout=10)
+        assert caught.value.reason == REFUSED_AT_HANDSHAKE
+
+
+def test_marks_dense_text_costs_by_its_length():
+    """One text of nothing but reasoning marks, fed at once (a completion with nothing
+    streamed): ten times the text costs about ten times as much, by CPU time. Cutting the
+    rest off after every mark grew with the square (measured 17 to 20 times per four times
+    the text). MUTATION: re-slice the rest after every mark - red."""
+    from command_cost import best_cpu_time, cpu_clock_step
+
+    from vaf.cli.tui_app.service_bridge import ThinkSplit
+
+    def split_of(size):
+        text = ("<think>a</think>" * (size // 16 + 1))[:size]
+        return lambda: ThinkSplit().feed(text)
+
+    short = max(best_cpu_time(split_of(20_000)), 4 * cpu_clock_step())
+    long = best_cpu_time(split_of(200_000), bound=40 * short)
+    assert long <= 40 * short, f"200,000 characters: {long:.4f} s against {short:.4f} s"
+
+
+def test_the_in_process_gate_records_its_id_before_the_screen_opens():
+    """The same order in the in-process bridge. MUTATION: record the id after the screen
+    opened - red."""
+    from vaf.cli.tui_app.agent_bridge import AgentBridge
+    events = Recorder()
+    bridge = AgentBridge(SimpleNamespace(), SimpleNamespace(id=CHAT), None, events)
+    seen = []
+    events.gate_required = lambda *a, **k: seen.append(bridge._shown_gate_id)
+    try:
+        bridge.on_sink_event({"type": "gate_required", "gate_id": "g-in", "tool": "t",
+                              "reason": "r"})
+    finally:
+        bridge._queue.put(None)
+        bridge._worker.join(5)
+    assert seen == ["g-in"]

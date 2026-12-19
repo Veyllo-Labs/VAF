@@ -528,7 +528,10 @@ class AgentBridge:
                                      str(evt.get("result", "") or ""))
                 self.events.presence("thinking", "")
             elif etype == "gate_required":
-                self._shown_gate_id = show_gate_event(self.events, evt)
+                # Recorded before the screen opens: an answer typed at once names this
+                # question.
+                self._shown_gate_id = str(evt.get("gate_id") or "")
+                show_gate_event(self.events, evt)
             elif etype == "gate_decision":
                 self.events.gate_decision(str(evt.get("decision", "")))
             elif etype == "round_start":

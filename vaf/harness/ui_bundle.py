@@ -139,7 +139,7 @@ GZIP_CACHE_MAX_BYTES = 64 * 1024 * 1024
 IMMUTABLE_PREFIX = "/_next/static/"
 
 # A page larger than this gets its nonce in a worker thread (the exported pages are about 10 KB).
-INLINE_NONCE_MAX_BYTES = 256 * 1024
+INLINE_NONCE_MAX_BYTES = 64 * 1024
 CACHE_IMMUTABLE = "public, max-age=31536000, immutable"
 
 # The report-only script policy every page carries. A browser runs everything as before and
@@ -154,13 +154,26 @@ CACHE_IMMUTABLE = "public, max-age=31536000, immutable"
 # The enforcing policy is PAGE_SECURITY_HEADERS' frame-ancestors 'none'.
 CSP_REPORT_PATH = "/api/security/csp-report"
 
-# What insert_nonce looks for: a comment, a `<script` or `<link` start tag (the tag name
-# followed by whitespace, `>` or `/`, ASCII case-insensitive), and the end tag of a script's
-# text (`</script` followed by whitespace, `/` or `>`, so `</scripture>` ends nothing). Neither
-# pattern can backtrack: each is a literal prefix and a one-character lookahead.
-_NONCE_TOKEN = re.compile(rb"<!--|<(script|link)(?=[\s>/])", re.IGNORECASE)
-_SCRIPT_END = re.compile(rb"</script(?=[\s>/])", re.IGNORECASE)
-_SPACE = re.compile(rb"\s")
+# The pieces of HTML's tokenizer insert_nonce reads a page with. HTML's whitespace is tab, line
+# feed, form feed, carriage return and space; a vertical tab is not one (bytes' own \s and
+# split() count it). Each pattern is a run of one class, a literal or a lookahead of one
+# character, so a match or a miss costs at most one pass over the run it looks at.
+_HTML_SPACE = re.compile(rb"[\t\n\f\r ]+")
+_TAG_NAME = re.compile(rb"[a-zA-Z][^\t\n\f\r />]*")
+_BEFORE_ATTRIBUTE = re.compile(rb"[\t\n\f\r /]*")
+_ATTRIBUTE_NAME = re.compile(rb"[^\t\n\f\r />][^\t\n\f\r /=>]*")
+_EQUALS = re.compile(rb"[\t\n\f\r ]*=[\t\n\f\r ]*")
+_UNQUOTED_VALUE = re.compile(rb"[^\t\n\f\r >]+")
+_COMMENT_ABRUPT_END = re.compile(rb"-?>")
+_COMMENT_END = re.compile(rb"--!?>")
+# Elements whose content is text up to their own end tag (`</name` followed by whitespace, `/`
+# or `>`, so `</scripture>` ends nothing): script, the raw text elements, noscript (a browser
+# runs scripts) and the escapable raw text ones. After plaintext everything is text.
+_TEXT_ELEMENTS = {
+    name: re.compile(rb"</" + name + rb"(?=[\t\n\f\r />])", re.IGNORECASE)
+    for name in (b"script", b"style", b"xmp", b"iframe", b"noembed", b"noframes", b"noscript",
+                 b"textarea", b"title")
+}
 
 _SPLASH_PATH = Path(__file__).resolve().parents[1] / "media" / "splash.html"
 
@@ -192,95 +205,142 @@ def new_nonce() -> str:
     return base64.b64encode(secrets.token_bytes(16)).decode("ascii")
 
 
-def _link_loads_script(tag: bytes) -> bool:
-    """Whether the attributes of a ``<link`` (the bytes between its name and its ``>``) load a
-    script: ``as=script``, or ``modulepreload`` among the ``rel`` tokens. Under 'strict-dynamic'
-    such a link without the nonce is a violation (Next.js writes a preload as script per page).
+def _link_loads_script(attributes: list) -> bool:
+    """Whether a ``<link`` with these ``(name, value)`` attributes loads a script: ``as`` is
+    ``script``, or ``rel`` lists ``modulepreload`` among its tokens (ASCII case-insensitive,
+    tokens split on HTML whitespace). The first of two same-named attributes counts, as in a
+    browser. Under 'strict-dynamic' such a link without the nonce is a violation (Next.js writes
+    a preload as script per page)."""
+    seen = {}
+    for name, value in attributes:
+        seen.setdefault(name, value)
+    if seen.get(b"as", b"").lower() == b"script":
+        return True
+    return b"modulepreload" in _HTML_SPACE.split(seen.get(b"rel", b"").lower())
 
-    One pass from left to right, never back: every byte is looked at a bounded number of
-    times, so the cost is linear in the tag, whatever it holds."""
-    low = tag.lower()
-    size = len(low)
-    pos = 0
-    while pos < size:
-        equals = low.find(b"=", pos)
-        if equals < 0:
-            return False
-        words = low[pos:equals].split()
-        # A `/` ends an attribute name as whitespace does: `<link a/rel=x>` holds a and rel.
-        name = words[-1].rsplit(b"/", 1)[-1] if words else b""
-        start = equals + 1
-        while start < size and low[start:start + 1].isspace():
-            start += 1
-        quote = low[start:start + 1]
-        if quote in (b'"', b"'"):
-            end = low.find(quote, start + 1)
-            end = size if end < 0 else end
-            value = low[start + 1:end]
-            pos = end + 1
+
+def _read_tag(page: bytes, pos: int):
+    """The attributes of the tag whose name ends at ``pos``, read as HTML's tokenizer reads
+    them, and the index of the tag's ``>``: ``(end, [(name, value), ...])``, with ``end``
+    -1 for a tag the page ends inside of. A ``>`` or ``<`` inside a quoted value is part of the
+    value; a ``/`` ends an attribute name as whitespace does; a name may start with ``=``
+    (``<link =x as=script>`` holds ``=x`` and ``as``). Names are ASCII lowercased, values
+    are kept as written (character references are not decoded)."""
+    attributes = []
+    size = len(page)
+    while True:
+        pos = _BEFORE_ATTRIBUTE.match(page, pos).end()
+        if pos >= size:
+            return -1, attributes
+        if page[pos] == 0x3E:                                   # >
+            return pos, attributes
+        named = _ATTRIBUTE_NAME.match(page, pos)
+        name, pos = named.group().lower(), named.end()
+        equals = _EQUALS.match(page, pos)
+        if equals is None:
+            attributes.append((name, b""))
+            continue
+        pos = equals.end()
+        if pos >= size:
+            return -1, attributes
+        first = page[pos]
+        if first in (0x22, 0x27):                               # " or '
+            close = page.find(page[pos:pos + 1], pos + 1)
+            if close < 0:
+                return -1, attributes
+            attributes.append((name, page[pos + 1:close]))
+            pos = close + 1
+        elif first == 0x3E:                                     # > right after =
+            attributes.append((name, b""))
+            return pos, attributes
         else:
-            space = _SPACE.search(low, start)
-            end = size if space is None else space.start()
-            value = low[start:end]
-            pos = end
-        if name == b"as" and value.strip() == b"script":
-            return True
-        if name == b"rel" and b"modulepreload" in value.split():
-            return True
-    return False
+            value = _UNQUOTED_VALUE.match(page, pos)
+            attributes.append((name, value.group()))
+            pos = value.end()
 
 
 def insert_nonce(page: bytes, nonce: str) -> bytes:
     """``page`` with ``nonce="<nonce>"`` right after the tag name of every ``<script`` start
     tag and of every ``<link`` that loads a script (preload as script, modulepreload).
 
-    The text of a script and of a comment is skipped, as an HTML parser skips it: a string
-    such as ``'<script>'`` inside an inline script is data and stays as it was, and so is
-    everything inside a ``<link ...>`` tag. On the exported pages the script tags it stamps are
+    The page is read as HTML's tokenizer reads it, so only what a browser takes for such a
+    start tag is stamped: never a ``<script`` inside a comment, inside another tag's quoted
+    attribute value (``<div title="<script>">``; an inserted quote there would end the value
+    and turn the rest into markup) or inside the text of a script, style, textarea, title or
+    another element whose content is text. On the exported pages the tags it stamps are
     exactly the ones html.parser reports.
 
-    Linear in the page: the scan only moves forward, and a ``<link`` or ``<script`` without a
-    ``>`` ends it (the rest is copied), as an unclosed tag ends a document.
+    Linear in the page: one pass that only moves forward, every byte looked at a bounded number
+    of times. A construct the page ends inside of (a tag, a quoted value, a comment, a script
+    without its end tag) ends the scan and the rest is copied as it is: a browser makes no tag
+    of it either.
 
-    Named boundary: the first ``>`` ends a link or script tag, even inside a quoted value, where
-    an HTML parser reads on. ``<link title=">" as=script>`` gets no nonce and a browser reports
-    it under the report-only policy; the exported pages hold no such value, and a quote-aware
-    tag end would have to track every attribute's quoting to stay linear."""
+    Named boundaries, each of which can only leave a tag without its nonce (a report under
+    the report-only policy), never stamp one a browser does not run:
+    - character references in ``as`` and ``rel`` are not decoded (``as="&#115;cript"``);
+    - a script's text ends at the first ``</script``, also where a browser reads on (the
+      ``<!--<script>`` escape inside a script); the script itself is stamped either way;
+    - SVG and MathML content is read as HTML."""
     attribute = b' nonce="' + nonce.encode("ascii") + b'"'
     out = []
+    copied = 0
     pos = 0
+    size = len(page)
     while True:
-        found = _NONCE_TOKEN.search(page, pos)
-        if found is None:
+        lt = page.find(b"<", pos)
+        if lt < 0 or lt + 1 >= size:
             break
-        if found.group(1) is None:                          # a comment: copy it whole
-            end = page.find(b"-->", found.end())
-            end = len(page) if end < 0 else end + 3
-            out.append(page[pos:end])
-            pos = end
-            continue
-        out.append(page[pos:found.end()])
-        pos = found.end()
-        if found.group(1).lower() == b"link":
-            tag_end = page.find(b">", pos)
-            if tag_end < 0:
+        after = page[lt + 1]
+        if after < 0x80 and chr(after).isalpha():               # a start tag
+            named = _TAG_NAME.match(page, lt + 1)
+            name, name_end = named.group().lower(), named.end()
+            end, attributes = _read_tag(page, name_end)
+            if end < 0:
                 break
-            if _link_loads_script(page[pos:tag_end]):
+            if name == b"script" or (name == b"link" and _link_loads_script(attributes)):
+                out.append(page[copied:name_end])
                 out.append(attribute)
-            # The whole tag at once: a `<script` or `<link` inside it is an attribute name.
-            out.append(page[pos:tag_end])
-            pos = tag_end
+                copied = name_end
+            pos = end + 1
+            if name == b"plaintext":
+                break
+            text_end = _TEXT_ELEMENTS.get(name)
+            if text_end is not None:
+                closing = text_end.search(page, pos)
+                if closing is None:
+                    break
+                pos = closing.start()                           # read next as the end tag
             continue
-        out.append(attribute)
-        # The script's own text up to its end tag is data, never a tag.
-        tag_end = page.find(b">", pos)
-        if tag_end < 0:
-            break
-        closing = _SCRIPT_END.search(page, tag_end + 1)
-        end = len(page) if closing is None else closing.start()
-        out.append(page[pos:end])
-        pos = end
-    out.append(page[pos:])
+        if after == 0x2F:                                       # </
+            name_start = page[lt + 2:lt + 3]
+            if name_start.isalpha() and name_start.isascii():
+                end, _attributes = _read_tag(page, _TAG_NAME.match(page, lt + 2).end())
+                if end < 0:
+                    break
+                pos = end + 1
+            elif name_start == b">":
+                pos = lt + 3
+            else:                                               # a bogus comment
+                end = page.find(b">", lt + 2)
+                if end < 0:
+                    break
+                pos = end + 1
+            continue
+        if page.startswith(b"<!--", lt):
+            closing = (_COMMENT_ABRUPT_END.match(page, lt + 4)
+                       or _COMMENT_END.search(page, lt + 4))
+            if closing is None:
+                break
+            pos = closing.end()
+            continue
+        if after in (0x21, 0x3F):                               # <! or <?: up to the next >
+            end = page.find(b">", lt + 2)
+            if end < 0:
+                break
+            pos = end + 1
+            continue
+        pos = lt + 1                                            # a < that starts nothing
+    out.append(page[copied:])
     return b"".join(out)
 
 
@@ -531,12 +591,21 @@ def _build_web_out() -> None:
                 # take it for installed and build against it: it goes, so that start installs
                 # again.
                 import shutil
-                shutil.rmtree(folder / "node_modules", ignore_errors=True)
+                modules = folder / "node_modules"
+                shutil.rmtree(modules, ignore_errors=True)
+                hint = _INSTALL_LOG_HINT
+                if os.path.lexists(modules):
+                    # A file npm left that cannot be removed: the next start would build
+                    # against what is left instead of installing again.
+                    hint = (f"The build log named here says why. VAF could not remove the "
+                            f"half-installed folder {modules}; remove it, fix the cause, then "
+                            "start VAF again, which installs the packages anew.")
+                    logger.error("The half-installed %s could not be removed", modules)
                 tail = _tail(result)
                 logger.error("npm %s failed (exit %s)%s", step[0], result.returncode,
                              f":\n{tail}" if tail else "")
                 _finish("failed", f"npm {step[0]} ended with exit code {result.returncode}",
-                        _INSTALL_LOG_HINT, log_path)
+                        hint, log_path)
                 return
         logger.info("Building the web interface (npm run build)")
         result = _run(["run", "build"])
@@ -917,8 +986,9 @@ async def serve(request):
         headers["Vary"] = "Accept-Encoding"
     if is_html:
         nonce = new_nonce()
-        # Linear, a few milliseconds per 100 KB (measured); a larger page goes to a worker thread so the
-        # event loop that carries every chat and socket never waits on it.
+        # Linear, about 8 ms per 100 KB of markup with a tag every 26 bytes (measured), so the
+        # event loop waits at most about 5 ms; a larger page goes to a worker thread so the event
+        # loop that carries every chat and socket never waits longer.
         if len(body) > INLINE_NONCE_MAX_BYTES:
             body = await run_in_threadpool(insert_nonce, body, nonce)
         else:

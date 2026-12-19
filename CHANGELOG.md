@@ -107,6 +107,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   to the defaults once, because the page moved to a new address; set them again in Settings.
   Switching Local Network on or off moves the window between two addresses, so this happens
   once for each.
+- `./vaf.sh stop` also frees port 8005, VAF's plain channel while HTTPS is on. On 8001 and
+  8005 it stops only VAF's own listener: another program that holds the port is left running
+  and named, for example "Port 8005 is held by another program (PID 4242, node), left
+  running". It also no longer stops a program that only mentions `vaf.main` in its command
+  line.
 - Breaking: `GET /` no longer answers `{"status": "VAF Backend Online"}`; it is the web
   interface. A page on port 3000 is no longer trusted with your session by default; a
   developer running the interface's development server names its origin in

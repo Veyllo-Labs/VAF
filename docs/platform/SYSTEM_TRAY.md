@@ -267,7 +267,11 @@ not `build_app.sh`.
   "python.*vaf.main"` and `pkill -f "node.*VAF"`, which matched by name: they also
   ended a `vaf run` chat in another terminal and any shell whose command mentioned
   `vaf.main`, and missed the WhatsApp bridge on installs without an upper-case
-  "VAF" in the path.
+  "VAF" in the path. The Mac menu-bar app (`scripts/macos/VAFTray.swift`) is the
+  exception so far: its quit still runs `pkill -9 -f "python.*vaf"` and
+  `"node.*VAF"` before it stops VAF's own listeners on 8001 and 8005 by their
+  command line (`isVafProcess`), so on a Mac it still ends any Python process of the
+  user with "vaf" in its command line.
 - Prefer `vaf.core.platform.Platform` helpers for OS checks and paths (instead of direct `platform.system()` checks in new code).
 - Tray callbacks accept `(icon, item)` (pystray convention) on all platforms.
 - Desktop window API: `vaf.harness.desktop_window` - `init()`, `start()`, `show()`, `hide()`, `navigate()`, `destroy()`.

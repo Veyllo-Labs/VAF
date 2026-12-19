@@ -1467,8 +1467,8 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                                   "trusts VAF's authority (its fingerprint: vaf server ca).",
                                   style="dim")
                 else:
-                    tui.warning(f"The dashboard is not answering yet at {dashboard_url}. It may "
-                                "still come up: open that address when it does.")
+                    tui.warning("The dashboard is not answering yet. It may still come up: "
+                                f"open {dashboard_url} when it does.")
 
             except Exception as e:
                 tui.error(f"Web UI Startup FAILED: {e}")

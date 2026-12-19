@@ -512,51 +512,99 @@ _TOKENS = ["<script", "<SCRIPT", "<Script", "<scripts", "<script/", "<script\t",
            '<link rel="stylesheet" href="/a.css">', "<LINK AS=script>", "<link as='style'>",
            '<link rel="preload" as="font">', "<link", "<links as=script>",
            "<link rel='modulepreload'>", "<link/rel=modulepreload>", "<link as='script'>",
-           "<link/as=script href=a.js>", "<link rel = 'preload modulepreload'>"]
-_GAP = (b" ", b"\t", b"\n", b"\r", b"\f", b"\v", b">", b"/")
-_ATTR = re.compile(rb"""([a-z][a-z-]*)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)""")
+           "<link/as=script href=a.js>", "<link rel = 'preload modulepreload'>",
+           # HTML's own reading of a tag: `/` and `=` around names, a vertical tab that is no
+           # whitespace, the first of two same-named attributes, a value kept as written.
+           "<link rel/ = x/as=script>", "<link\t=\nas=SCRIPT>", "=", "/", "\x0b", "<script\x0bsrc=x>",
+           "<link\x0bas=script>", '<link as=" script">', "<link as=script as=style>",
+           "<link as=style as=script>", '<link rel="preload\x0bmodulepreload">',
+           # A `<script` inside another tag's quoted value is text, and so is a `>` there.
+           '<div title="<script>">', "<a href='<link rel=modulepreload>'>", '<p data-x="',
+           '<div title="<script ></script>" data-x="<script>evil()</script>">',
+           '</a x="<script>">', '<link title=">" as=script>', "<i a='>'", "<b c=\"",
+           # Elements whose content is text, and the other ways a `<` starts no tag.
+           "<style>", "</style>", "<textarea>", "</textarea>", "<title>", "</title>",
+           "<noscript>", "</noscript>", "<xmp>", "<iframe>", "</iframe>", "<plaintext>",
+           "<!-->", "<!--->", "--!>", "<!doctype html>", "<?x <script>?>", "</ <script>", "</>",
+           "<![CDATA[<script>]]>", "<style/>"]
+_SCRIPTING_TEXT = ("script", "style", "xmp", "iframe", "noembed", "noframes", "noscript",
+                   "plaintext", "textarea", "title")
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 
-def _reference_marks(text: bytes) -> list:
-    """Where a nonce goes, written again as a plain loop: right after the name of a script
-    start tag or of a link whose `as` is script or whose `rel` lists modulepreload; nothing
-    inside a comment, inside a script's text (it ends at `</script` and a delimiter) or inside
-    a link tag; a `<script` or `<link` without its `>` ends the scan."""
-    low = text.lower()
-    n = len(low)
-    marks = []
-    i = 0
-    while i < n:
-        if low.startswith(b"<!--", i):
-            end = low.find(b"-->", i + 4)
-            i = n if end < 0 else end + 3
-            continue
-        if low.startswith(b"<script", i) and low[i + 7:i + 8] in _GAP and i + 7 < n:
-            marks.append(i + 7)
-            tag_end = low.find(b">", i + 7)
-            if tag_end < 0:
-                break
-            closing = tag_end + 1
-            while True:
-                closing = low.find(b"</script", closing)
-                if closing < 0 or low[closing + 8:closing + 9] in _GAP and closing + 8 < n:
-                    break
-                closing += 1
-            i = n if closing < 0 else closing
-            continue
-        if low.startswith(b"<link", i) and low[i + 5:i + 6] in _GAP and i + 5 < n:
-            tag_end = low.find(b">", i + 5)
-            if tag_end < 0:
-                break
-            attrs = {name: value.strip(b"\"'") for name, value in
-                     _ATTR.findall(low[i + 5:tag_end])}
-            if attrs.get(b"as") == b"script" or b"modulepreload" in attrs.get(b"rel", b"").split():
-                marks.append(i + 5)
-            i = tag_end
-            continue
-        i += 1
-    return marks
+class _Tokens(html.parser.HTMLParser):
+    """The token stream html.parser reads, as a browser with scripting on reads it: noscript is
+    text, and a `/>` on an element whose content is text (`<script/>`) closes nothing."""
 
+    def __init__(self):
+        super().__init__(scripting=True)
+        self.events = []
+
+    def handle_starttag(self, tag, attrs):
+        self.events.append(("start", tag, tuple((name, value or "") for name, value in attrs)))
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag in _SCRIPTING_TEXT:
+            self.set_cdata_mode(tag, escapable=tag in ("textarea", "title"))
+
+    def handle_endtag(self, tag):
+        self.events.append(("end", tag))
+
+    def handle_data(self, data):
+        if self.events and self.events[-1][0] == "data":
+            self.events[-1] = ("data", self.events[-1][1] + data)
+        else:
+            self.events.append(("data", data))
+
+    def handle_comment(self, data):
+        self.events.append(("comment", data))
+
+    def handle_decl(self, decl):
+        self.events.append(("decl", decl))
+
+    def handle_pi(self, data):
+        self.events.append(("pi", data))
+
+    def unknown_decl(self, data):
+        self.events.append(("unknown", data))
+
+
+def _tokens(page: bytes) -> list:
+    parser = _Tokens()
+    parser.feed(page.decode("utf-8", "surrogatepass"))
+    parser.close()
+    return parser.events
+
+
+def _loads_a_script(tag: str, attrs: tuple) -> bool:
+    """A browser's answer: the first of two same-named attributes counts, `as` compared ASCII
+    case-insensitively, `rel` split on HTML whitespace."""
+    if tag == "script":
+        return True
+    if tag != "link":
+        return False
+    first = {}
+    for name, value in attrs:
+        first.setdefault(name, value.translate(_ASCII_LOWER))
+    return (first.get("as") == "script"
+            or "modulepreload" in re.split(r"[\t\n\f\r ]+", first.get("rel", "")))
+
+
+def _check_against_html_parser(page: bytes, out: bytes, nonce: str) -> None:
+    """The stamped page holds the same tokens as the page, and a nonce, as the first attribute,
+    exactly on the start tags a browser runs as a script or a script-loading link."""
+    stamped, cleaned = [], []
+    for event in _tokens(out):
+        if event[0] == "start":
+            has = event[2][:1] == (("nonce", nonce),)
+            stamped.append(has)
+            event = ("start", event[1], event[2][1:] if has else event[2])
+        cleaned.append(event)
+    tokens = _tokens(page)
+    assert cleaned == tokens, page[:300]
+    expected = [_loads_a_script(e[1], e[2]) for e in tokens if e[0] == "start"]
+    assert stamped == expected, page[:300]
 
 
 @pytest.mark.parametrize("tag,loads", [
@@ -570,40 +618,83 @@ def _reference_marks(text: bytes) -> list:
     ("<link x=y/rel=modulepreload>", False),
     ("<link rel='modulepreload'>", True),
     ("<link as='style'>", False),
+    # A `/` before the `=` and a name that starts with `=`: both leave `as=script` its own.
+    ("<link rel/ = x/as=script>", True),
+    ("<link\t=\nas=SCRIPT>", True),
+    ("<link =as=script>", False),
+    # A vertical tab is no HTML whitespace: it is part of the tag name or the token.
+    ("<link\x0bas=script>", False),
+    ('<link rel="preload\x0bmodulepreload">', False),
+    # The value as written, and the first of two same-named attributes.
+    ('<link as=" script">', False),
+    ("<link as=script as=style>", True),
+    ("<link as=style as=script>", False),
+    # A `>` inside a quoted value is part of it.
+    ('<link title=">" as=script>', True),
 ])
 def test_a_link_loads_a_script_as_an_html_parser_reads_it(tag, loads):
-    """The attribute rule against html.parser's reading of the same tag. MUTATION: strip only
-    a leading `/` from the attribute name - red."""
-    class _Attrs(html.parser.HTMLParser):
-        def handle_starttag(self, name, attrs):
-            self.attrs = attrs
-        handle_startendtag = handle_starttag
-    parser = _Attrs()
-    parser.feed(tag)
-    values = {name: value or "" for name, value in parser.attrs}
-    parsed = values.get("as") == "script" or "modulepreload" in values.get("rel", "").split()
-    assert parsed == loads, (tag, parser.attrs)
+    """The attribute rule against html.parser's reading of the same tag. MUTATIONS: strip only
+    a leading `/` from the attribute name; take bytes' whitespace (`\\s`, split()); strip the
+    value; let the last of two attributes win; end the tag at the first `>` - red."""
+    tokens = _tokens(tag.encode())
+    assert [_loads_a_script(e[1], e[2]) for e in tokens if e[0] == "start"] == [loads], tokens
     stamped = ui_bundle.insert_nonce(tag.encode(), "N").startswith(b'<link nonce="N"')
     assert stamped == loads, tag
-
-def _inserted_at(out: bytes, attribute: bytes) -> list:
-    """The positions in the input where ``attribute`` was inserted into ``out``."""
-    found, start = [], 0
-    while True:
-        at = out.find(attribute, start)
-        if at < 0:
-            return found
-        found.append(at - len(found) * len(attribute))
-        start = at + len(attribute)
+    _check_against_html_parser(tag.encode(), ui_bundle.insert_nonce(tag.encode(), "N"), "N")
 
 
-def test_fuzz_the_nonce(tmp_path):
+@pytest.mark.parametrize("page", [
+    b'<div title="<script ></script>" data-x="<script>evil()</script>">',
+    b'<div title="<script/>',
+    b"<a href='<link rel=modulepreload>'>x</a>",
+    b'</a x="<script>"><p>',
+    b'<p title=">"><script>run()</script>',
+    b"<script\x0bsrc=x>evil()</script>",
+    b"<style><script>x</script></style><textarea><script></textarea><title><script></title>",
+    b"<noscript><script>x</script></noscript>",
+    b"<plaintext><script>x</script>",
+    b"<!--><script>a()</script>",
+    b"<!-- a --!><script>b()</script>",
+    b"<?x <script>?><script>c()</script>",
+    b"</ <script>><script>d()</script>",
+])
+def test_only_what_a_browser_reads_as_a_tag_is_stamped(page):
+    """A `<script` inside another tag's quoted value is text: a nonce there would put a quote
+    into the value, end it early and turn the rest into a real script with the nonce. The
+    same holds for a vertical tab after the name (the tag is `script\\x0bsrc=x`, no script),
+    the text of style, textarea, title and noscript, and comments of every shape. MUTATIONS:
+    look for `<script` without reading the tags around it; take bytes' whitespace; skip only
+    the script's text - red."""
+    out = ui_bundle.insert_nonce(page, "N")
+    assert out.replace(b' nonce="N"', b"") == page
+    _check_against_html_parser(page, out, "N")
+    runs = [e for e in _tokens(out) if e[0] == "start" and e[1] == "script"]
+    assert all(e[2][:1] == (("nonce", "N"),) for e in runs)
+
+
+@pytest.mark.parametrize("page", [
+    b"<script",
+    b'<script x="',
+    b"<link as=script title='",
+    b'<script\x0cx=\n"</style>',
+    b'<script\t\x0b ="</script>',
+])
+def test_a_tag_the_page_ends_inside_of_is_never_stamped(page):
+    """A browser makes no tag of a start tag the page ends inside of, its quoted value
+    included. html.parser differs on a value opened after whitespace (`x=\n"` at the end):
+    it reports a script there, which is why these rows are pinned here and kept out of the
+    fuzz's comparison. MUTATION: stamp a script before its `>` is found - red."""
+    assert ui_bundle.insert_nonce(page, "N") == page
+
+
+def test_fuzz_the_nonce():
     """2,000 seeded draws: removing every inserted nonce gives the input back byte for byte,
-    and the nonces stand exactly where the reference puts them (after the tag name of every
-    script start tag and every script-loading link, never inside a comment or a script's
-    text). MUTATIONS: insert before the tag name; only on the first tag; skip the links; stamp
-    inside a script's text; take only double quotes as quotes; keep the `/` before an
-    attribute name (`<link/rel=modulepreload>`) - red."""
+    html.parser reads the same tokens in both, and the nonces stand exactly on the start tags
+    a browser runs as a script or a script-loading link (never inside a comment, a quoted
+    value or the text of an element whose content is text). MUTATIONS: insert before the tag
+    name; only on the first tag; skip the links; stamp inside a script's text; take only
+    double quotes as quotes; keep the `/` before an attribute name; end a tag at the first
+    `>` - red."""
     rng = random.Random(570)
     nonce = "QUJDRA=="
     attribute = f' nonce="{nonce}"'.encode()
@@ -613,11 +704,13 @@ def test_fuzz_the_nonce(tmp_path):
             parts.append("x" * rng.randint(0, 64 * 1024))
         if rng.random() < 0.2:
             parts.append(rng.randbytes(rng.randint(0, 40)).decode("latin-1"))
-        page = "".join(parts).encode("utf-8", "surrogatepass").replace(b"nonce", b"n0nce")
+        # No character references: a browser decodes them in a value, the scanner does not
+        # (a named boundary of insert_nonce).
+        page = ("".join(parts).encode("utf-8", "surrogatepass")
+                .replace(b"nonce", b"n0nce").replace(b"&", b"+"))
         out = ui_bundle.insert_nonce(page, nonce)
         assert out.replace(attribute, b"") == page, page[:200]
-        assert _inserted_at(out, attribute) == _reference_marks(page), page[:300]
-
+        _check_against_html_parser(page, out, nonce)
 
 
 def test_a_large_page_gets_its_nonce_in_a_worker_thread(client, bundle, monkeypatch):
@@ -641,6 +734,7 @@ def test_a_large_page_gets_its_nonce_in_a_worker_thread(client, bundle, monkeypa
     assert large.status_code == 200 and offloaded.count("insert_nonce") == 1
     nonce = re.search(r"nonce-([^']+)'", large.headers["content-security-policy-report-only"])
     assert f'<script nonce="{nonce.group(1)}"' in large.text
+
 
 class _ScriptCounter(html.parser.HTMLParser):
     def __init__(self):
@@ -1206,6 +1300,36 @@ def test_a_failed_npm_ci_is_never_retried_with_install(unbuilt, tmp_path, monkey
     assert "npm run build" not in state["hint"] and "start VAF again" in state["hint"]
 
 
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="needs a folder its owner cannot write: POSIX file modes, not root")
+def test_a_half_install_that_cannot_be_removed_is_named(unbuilt, monkeypatch):
+    """When the half-installed node_modules cannot be removed, the next start would build
+    against it, so the hint names the folder to remove instead of promising a new install.
+    MUTATION: keep the install hint whatever the removal left - red."""
+    import shutil
+    import subprocess
+    modules = ui_bundle.web_dir() / "node_modules"
+    shutil.rmtree(modules)
+    locked = modules / "locked"
+
+    def _partial_ci(args, **kwargs):
+        unbuilt["runs"].append(args[1:])
+        (locked / "pkg").mkdir(parents=True)
+        locked.chmod(0o500)
+        return subprocess.CompletedProcess(args, 1, b"", b"npm error\n")
+
+    monkeypatch.setattr(ui_bundle.subprocess, "run", _partial_ci)
+    try:
+        assert ui_bundle._real_start_build_if_missing() is True
+        state = _wait_for("failed")
+        assert modules.is_dir()
+        assert f"could not remove the half-installed folder {modules}; remove it" in state["hint"]
+        assert "installs the packages anew" in state["hint"]
+    finally:
+        locked.chmod(0o700)
+
+
 def test_the_window_waits_for_its_creation_and_falls_back_to_the_browser(monkeypatch):
     """The backend can answer before run_app created the window, and navigate() does nothing
     before that; without a window the browser opens the address. MUTATIONS: navigate without
@@ -1390,6 +1514,7 @@ def test_vaf_run_web_reads_an_http_answer_that_arrives_in_pieces(monkeypatch):
         assert not thread.is_alive()
         server.close()
 
+
 _SHAPES = {
     "unclosed-links": lambda n: b"<link " * n,
     "unclosed-rel": lambda n: b"<link rel=" * n,
@@ -1399,6 +1524,20 @@ _SHAPES = {
     "unclosed-scripts": lambda n: b"<script " * n,
     "unclosed-comments": lambda n: b"<!--" * n,
     "many-scripts": lambda n: b"<script>x</script>" * n,
+    # The quote-aware reading of every tag.
+    "quoted-tags": lambda n: b'<div title="<script>">' * n,
+    "unclosed-quote": lambda n: b'<div title="' + b"<script>" * n,
+    "quoted-gt": lambda n: b'<link title=">" as=script>' * n,
+    "slash-equals": lambda n: b"<link rel/ = x/as=script>" * n,
+    "leading-equals": lambda n: b"<link\t=\nas=SCRIPT>" * n,
+    "many-quoted-values": lambda n: b"<link " + b"a='1' " * n + b">",
+    "equals-runs": lambda n: b"<link " + b"= " * n + b">",
+    "vertical-tabs": lambda n: b"<script\x0bsrc=x>" * n,
+    "end-tags-with-values": lambda n: b'</a x=">">' * n,
+    "text-elements": lambda n: b"<style>x</style><textarea><script></textarea>" * n,
+    "unclosed-text-element": lambda n: b"<title>" + b"<script>" * n,
+    "abrupt-comments": lambda n: b"<!-->" * n,
+    "bogus-comments": lambda n: b"<!x></ y><?z>" * n,
 }
 
 
@@ -1436,16 +1575,32 @@ def test_a_weak_validator_matches():
     assert not ui_bundle._etag_matches('W/"abd"', '"abc"')
 
 
-@pytest.mark.parametrize("command,stopped", [
+_VAF_COMMANDS = [
     ("/venv/bin/python -m vaf.main tray", True),
     ("/venv/bin/python3.13 -u -m vaf.main tray", True),
     ("/venv/bin/python3 -mvaf.main tray", True),
+    ("/venv/bin/python -X utf8 -Wignore -m vaf.main tray", True),
+    ("/venv/bin/python -um vaf.main tray", True),
+    ("/Library/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/"
+     "Python -m vaf.main tray", True),
     # The console script as ps shows it: the kernel runs it through its shebang interpreter.
     ("/home/user/venv/bin/python /home/user/venv/bin/vaf run --web", True),
     ("/Library/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/"
      "Python /Users/user/venv/bin/vaf tray", True),
     ("vaf tray", True),
-    ("/opt/llama/llama-server -m model.gguf", True),
+    # `-m vaf.main` as an argument: behind another program, after a script, after -c, or the
+    # value of -W.
+    ("/usr/bin/ruby /srv/app.rb -m vaf.main", False),
+    ("/usr/bin/node /srv/s.js -mvaf.main", False),
+    ("/usr/bin/perl -e 1 -m vaf.main", False),
+    ("/usr/bin/python3 /srv/other.py -m vaf.main", False),
+    ("/usr/bin/python3 /srv/tool.py --relay -m vaf.main", False),
+    ("/usr/bin/python3 -c pass -m vaf.main", False),
+    ("/usr/bin/python3 -W -m vaf.main", False),
+    ("/usr/bin/node /opt/python-bridge/s.js -m vaf.main", False),
+    ("/usr/bin/ruby /srv/Python /srv/x.rb -m vaf.main", False),
+    ("/home/user/python-projects/runner -m vaf.main", False),
+    # "vaf" or "vaf.main" inside a path or a word.
     ("/home/user/vafstuff/server.py", False),
     ("/usr/bin/node /home/user/vaf-site/server.js", False),
     ("python3 -m http.server 8005", False),
@@ -1454,43 +1609,63 @@ def test_a_weak_validator_matches():
     ("/usr/bin/python3 -m vaf.mainline", False),
     ("/usr/bin/node /home/user/bin/vaf", False),
     ("/usr/bin/python3 /srv/run.py --config /home/user/vaf", False),
+    # Named boundary: ps does not quote, so a path with a space is not recognised.
+    ("/Users/user/Library/Application Support/vaf/venv/bin/python -m vaf.main tray", False),
+]
+
+
+def _bash():
+    import shutil
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("no bash on this machine")
+    return bash
+
+
+def _vaf_sh_block(script: str, first: str, last: str) -> str:
+    start = script.index(first)
+    return script[start:script.index(last, start) + len(last)]
+
+
+@pytest.mark.parametrize("command,stopped", _VAF_COMMANDS + [
+    ("/opt/llama/llama-server -m model.gguf", True),
     ("", False),
 ])
 def test_vaf_sh_stops_only_vafs_own_listeners(command, stopped):
     """`vaf.sh stop` frees a port only from VAF's own listener (8005 may be another program's
-    while VAF runs without TLS), and "vaf" or "vaf.main" somewhere in a path is not VAF. The
-    script's own is_vaf_command is run. MUTATIONS: match `*vaf.main*` as a substring again;
-    drop the interpreter-and-script arm; accept any interpreter before a script named vaf -
-    red."""
-    import shutil
+    while VAF runs without TLS); "vaf" or "vaf.main" somewhere in a path, or `-m vaf.main` as
+    another program's argument, is not VAF. Another program is left running and named. The
+    script's own is_vaf_command and port block run, with ps, kill and the messages stubbed.
+    MUTATIONS: match `*vaf.main*` as a substring again; accept `-m vaf.main` behind any
+    program; accept it after a script; drop the interpreter-and-script arm; accept any
+    interpreter before a script named vaf; leave the program out of the message - red."""
     import subprocess
-    bash = shutil.which("bash")
-    if bash is None:
-        pytest.skip("no bash on this machine")
     script = (ROOT / "vaf.sh").read_text(encoding="utf-8")
-    start = script.index("is_vaf_command() {")
-    block = script[start:script.index("\n}\n", start) + 3]
-    probe = f'{block}\nif is_vaf_command "$1"; then echo STOP; else echo KEEP; fi\n'
-    out = subprocess.run([bash, "-c", probe, "probe", command], capture_output=True, text=True,
-                         timeout=10).stdout
-    assert out.strip() == ("STOP" if stopped else "KEEP"), (command, out, block)
-
+    function = _vaf_sh_block(script, "is_vaf_command() {", "\n}\n")
+    port_block = _vaf_sh_block(script, 'CMD_ON_PORT=$(ps -o args= -p "$PID_ON_PORT"',
+                               "\n            fi\n")
+    stubs = ('ps() { printf "%s\\n" "$COMMAND"; }\nkill() { echo STOP; }\n'
+             'ok() { :; }\nwarn() { echo "$1"; }\nPORT=8005\nPID_ON_PORT=4242\n')
+    probe = f'{stubs}{function}\n{port_block}\n'
+    out = subprocess.run([_bash(), "-c", probe], capture_output=True, text=True, timeout=10,
+                         env={**os.environ, "COMMAND": command}).stdout.strip()
+    if stopped:
+        assert out == "STOP", (command, out)
+    else:
+        program = command.split(" ")[0].rsplit("/", 1)[-1]
+        assert out == (f"Port 8005 is held by another program (PID 4242, {program}), left "
+                       "running"), (command, out)
 
 
 @pytest.mark.parametrize("command,stopped", [
-    ("/venv/bin/python -m vaf.main tray", True),
-    ("/opt/homebrew/bin/python3.13 -u -m vaf.main", True),
-    ("/venv/bin/python3 -mvaf.main tray", True),
-    ("/Library/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/"
-     "Python -m vaf.main tray", True),
-    ("/usr/bin/python3 /srv/tools/vaf.main.py", False),
-    ("/usr/bin/python3 -m vaf.mainline", False),
-    ("/usr/bin/ruby /tmp/vaf.main-tools/server.rb", False),
+    row for row in _VAF_COMMANDS if "/vaf " not in row[0] and not row[0].startswith("vaf ")
 ])
 def test_vaf_sh_stops_only_the_vaf_main_module(command, stopped):
-    """`vaf.sh stop` stops every interpreter running the vaf.main module, found with pgrep -f
-    and the script's own extended regular expression (grep -E reads the same syntax).
-    MUTATION: the old `python.*vaf.main` - red."""
+    """`vaf.sh stop` stops every Python interpreter running the vaf.main module, found with
+    pgrep -f and the script's own extended regular expression (grep -E reads the same
+    syntax): anchored to the program word, with only interpreter options before `-m`.
+    MUTATIONS: the old `python.*vaf.main`; the unanchored `[Pp]ython[^ ]* (.* )?-m ?vaf` -
+    red."""
     import shutil
     import subprocess
     grep = shutil.which("grep")
@@ -1502,14 +1677,21 @@ def test_vaf_sh_stops_only_the_vaf_main_module(command, stopped):
     found = subprocess.run([grep, "-E", "-q", pattern], input=command, text=True, timeout=10)
     assert (found.returncode == 0) == stopped, (command, pattern)
 
+
 def test_the_mac_tray_matches_vafs_processes_by_whole_words():
     """The Mac tray's isVafProcess follows vaf.sh's rule (no Swift compiler here, so its text
-    is read): the module invocation `-m vaf.main` as two words, never `vaf.main` as a
-    substring, and the console script behind a Python interpreter. MUTATIONS: contains
-    "vaf.main" again; drop the interpreter arm - red."""
+    is read): a Python interpreter as the program before `-m vaf.main` is looked for, only
+    interpreter options between them, never `vaf.main` anywhere in the line; the console
+    script behind a Python interpreter. The quit's name-matching pkills carry their known-gap
+    note. MUTATIONS: contains "vaf.main" again; look for `-m vaf.main` in any word; drop the
+    interpreter arm - red."""
     source = (ROOT / "scripts" / "macos" / "VAFTray.swift").read_text(encoding="utf-8")
     body = source[source.index("func isVafProcess"):source.index("@objc func openWebUI")]
-    assert 'contains("vaf.main")' not in body and 'words.contains("-mvaf.main")' in body
-    assert 'pair.0 == "-m" && pair.1 == "vaf.main"' in body
-    assert 'name.hasPrefix("python") || name == "Python"' in body
-    assert 'words[1].hasSuffix("/vaf")' in body
+    assert 'contains("vaf.main")' not in body and 'contains("-mvaf.main")' not in body
+    assert "zip(words" not in body
+    guard = body.index('guard name.hasPrefix("python") || name == "Python", words.count > 1')
+    assert guard < body.index('words[1].hasSuffix("/vaf")') < body.index('if letter == "m"')
+    assert 'guard word.hasPrefix("-"), word != "-", word != "--" else { return false }' in body
+    assert 'guard letter == "W" || letter == "X" else { return false }' in body
+    quit_body = source[source.index("@objc func quitApp"):]
+    assert quit_body.index("Known gap:") < quit_body.index('"python.*vaf"')

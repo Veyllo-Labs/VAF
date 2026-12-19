@@ -204,12 +204,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         return curl.terminationStatus == 0 && text.contains("\"version\"")
     }
 
-    /// Whether the process with this pid is one of VAF's, read from its command line: the
-    /// vaf.main module run by an interpreter (`python -m vaf.main tray`), or the vaf console
-    /// script, which ps shows behind its shebang interpreter (`/venv/bin/python /venv/bin/vaf
-    /// tray`). Whole words only: a program that has "vaf" or "vaf.main" somewhere in a path
-    /// or an argument is not one of them. The rule of is_vaf_command in vaf.sh (which also
-    /// takes the llama server), after the shapes of is_tray_entry in vaf/core/instance.py.
+    /// Whether the process with this pid is one of VAF's, read from its command line: a Python
+    /// interpreter running the vaf.main module through interpreter options only (`python3.13
+    /// -u -m vaf.main tray`), or the vaf console script as the program or right behind a
+    /// Python interpreter (`/venv/bin/python /venv/bin/vaf tray`: ps shows a script behind its
+    /// shebang interpreter). `-m vaf.main` after a script or behind another program is an
+    /// argument, not VAF. The rule of is_vaf_command in vaf.sh (which also takes the llama
+    /// server), after the shapes of is_tray_entry in vaf/core/instance.py; a path with a
+    /// space in it is not recognised, as there.
     func isVafProcess(_ pid: Int32) -> Bool {
         let ps = Process()
         ps.executableURL = URL(fileURLWithPath: "/bin/ps")
@@ -222,14 +224,35 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         ps.waitUntilExit()
         let text = (String(data: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let words = text.split(separator: " ").map(String.init)
-        if words.contains("-mvaf.main") || zip(words, words.dropFirst()).contains(where: { pair in pair.0 == "-m" && pair.1 == "vaf.main" }) {
-            return true
-        }
         let program = words.first ?? ""
-        if program == "vaf" || program.hasSuffix("/vaf") { return true }
         let name = program.components(separatedBy: "/").last ?? ""
+        if name == "vaf" { return true }
         guard name.hasPrefix("python") || name == "Python", words.count > 1 else { return false }
-        return words[1] == "vaf" || words[1].hasSuffix("/vaf")
+        if words[1] == "vaf" || words[1].hasSuffix("/vaf") { return true }
+        // CPython's options up to -m: switches that may be clustered (-uB), -W and -X with a
+        // value joined or as the next word, and long options. -c, a script or "-" ends them.
+        let switches = Set("bBdEhiIOPqRsSuvVx")
+        var index = 1
+        while index < words.count {
+            let word = words[index]
+            guard word.hasPrefix("-"), word != "-", word != "--" else { return false }
+            if word.hasPrefix("--") {
+                index += word == "--check-hash-based-pycs" ? 2 : 1
+                continue
+            }
+            let letters = word.dropFirst().drop(while: { switches.contains($0) })
+            guard let letter = letters.first else {
+                index += 1
+                continue
+            }
+            let rest = String(letters.dropFirst())
+            if letter == "m" {
+                return rest.isEmpty ? (index + 1 < words.count && words[index + 1] == "vaf.main") : rest == "vaf.main"
+            }
+            guard letter == "W" || letter == "X" else { return false }
+            index += rest.isEmpty ? 2 : 1
+        }
+        return false
     }
 
     @objc func openWebUI() {
@@ -252,6 +275,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             proc.terminate()
         }
         
+        // Known gap: the two pkills below match by name, so they also end any Python process of
+        // this user with "vaf" in its command line (and any Node one with "VAF") before the
+        // whole-word check of isVafProcess runs. Moving them onto that check needs a Mac build.
         // Kill all Node.js VAF processes
         let killNode = Process()
         killNode.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")

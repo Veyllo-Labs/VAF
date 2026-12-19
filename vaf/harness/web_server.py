@@ -41,6 +41,7 @@ from vaf import __version__
 from vaf.core.log_helper import append_domain_log, get_dated_log_path, is_debug_logging_enabled
 from pathlib import Path
 from vaf import PathEscape, contained_path, describe_error, safe_entry_name
+from vaf.core.path_jail import FolderMoved
 from vaf import RateWindow
 from vaf.network.binding import connection_client_ip
 from typing import Any, Dict, NamedTuple, Optional, List
@@ -1153,8 +1154,12 @@ class CommandTargetMissing(CommandRefused):
 def _answer_code(exc: BaseException) -> str:
     """The registry code (vaf/harness/ws_protocol.py) of an answer frame built from a caught
     exception: the handler's own refusals and a path that names no single entry by their
-    meaning, a busy automation store as `busy` (the same command may succeed later), anything
+    meaning (a folder that moved under the server's check is the server's, `failed`), a busy automation store as `busy` (the same command may succeed later), anything
     else as `failed`. Every return is a literal, which tests/test_ws_protocol.py checks."""
+    if isinstance(exc, FolderMoved):
+        # A link swapped in or a folder renamed on the server after the check: nothing the
+        # client sent was wrong, so it is no `invalid_command` although it is a PathEscape.
+        return "failed"
     if isinstance(exc, (InvalidCommand, PathEscape)):
         return "invalid_command"
     if isinstance(exc, CommandConflict):
@@ -8703,8 +8708,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     else:
                         try:
                             import os as _os_wf
-                            from vaf.workflows.templates import (list_templates, reload_workflows,
-                                                                 workflow_text_problem,
+                            from vaf.workflows.templates import (is_builtin_workflow, list_templates,
+                                                                 reload_workflows, workflow_text_problem,
                                                                  write_workflow_file)
 
                             _wf_id       = str(cmd.get("workflow_id") or "").strip()
@@ -8727,9 +8732,14 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             _wf_path = _os_wf.path.join(_user_wf_dir, f"{_wf_id}.py")
 
                             if not _os_wf.path.exists(_wf_path):
-                                raise InvalidCommand(
-                                    f"Workflow '{_wf_id}' is a built-in workflow and cannot be modified."
-                                )
+                                # No user file: a built-in id is refused as it always was; an
+                                # id that names no workflow at all (deleted in another tab) is
+                                # missing, not a built-in.
+                                if is_builtin_workflow(_wf_id):
+                                    raise InvalidCommand(
+                                        f"Workflow '{_wf_id}' is a built-in workflow and cannot be modified."
+                                    )
+                                raise CommandTargetMissing(f"Workflow '{_wf_id}' does not exist.")
 
                             _wf_dict = {
                                 "name": _wf_name,
@@ -8759,7 +8769,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     else:
                         try:
                             import os as _os_wf
-                            from vaf.workflows.templates import reload_workflows, list_templates
+                            from vaf.workflows.templates import (is_builtin_workflow, list_templates,
+                                                                 reload_workflows)
 
                             _wf_id = str(cmd.get("workflow_id") or "").strip()
                             # One entry, never a path (PathEscape answers as workflow_error).
@@ -8768,9 +8779,11 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             _wf_path = _os_wf.path.join(_user_wf_dir, f"{_wf_id}.py")
 
                             if not _os_wf.path.exists(_wf_path):
-                                raise InvalidCommand(
-                                    f"Workflow '{_wf_id}' is a built-in workflow and cannot be deleted."
-                                )
+                                if is_builtin_workflow(_wf_id):
+                                    raise InvalidCommand(
+                                        f"Workflow '{_wf_id}' is a built-in workflow and cannot be deleted."
+                                    )
+                                raise CommandTargetMissing(f"Workflow '{_wf_id}' does not exist.")
 
                             _os_wf.remove(_wf_path)
                             reload_workflows()

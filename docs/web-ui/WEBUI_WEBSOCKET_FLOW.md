@@ -442,11 +442,13 @@ name the snapshot's digest.
   (`no_call`, `bad_format`, `busy`, `busy_local`, `no_speech`, `llm_failed`,
   `session_not_owned`) and `code` is still the field to decide on. An answer built in a
   handler's catch-all carries the code of what it caught (`_answer_code`): the handler's own
-  refusals keep their meaning (a missing or malformed field and the id of a built-in workflow
-  `invalid_command`, a workflow or skill id that is taken `conflict`, a skill to update that does
-  not exist `not_found`), a busy automation store answers `busy` (the same command may succeed
-  later; a store whose lock cannot be opened stays `failed`), anything else `failed`. Named
-  boundary: an input error a library raises rather than the handler still answers `failed`, for
+  refusals keep their meaning (a missing or malformed field, a path that names no single entry
+  and the id of a built-in workflow `invalid_command`, a workflow or skill id that is taken
+  `conflict`, a workflow to update or delete and a skill to update that does not exist
+  `not_found`), a folder that moved on the server after its check (`FolderMoved`) is no fault of
+  the client and answers `failed`, a busy automation store answers `busy` (the same command may
+  succeed later; a store whose lock cannot be opened stays `failed`), anything else `failed`.
+  Named boundary: an input error a library raises rather than the handler still answers `failed`, for
   example a schedule time of `create_automation` or `update_automation` that is no number, a
   `limit` of `get_notifications` that is no number, and audio of `process_audio` or the zip of
   `upload_skill` that is not base64.
@@ -773,7 +775,9 @@ name the snapshot's digest.
 - **Workflows (admin):** `create_workflow` (`{ workflow_id, name, description?, triggers?,
   steps }`) writes `~/.vaf/workflows/<workflow_id>.py` (`workflow_id` in lowercase snake_case, a
   taken id refused). `update_workflow` (the same fields) and `delete_workflow`
-  (`{ workflow_id }`) act only on such user files, so a built-in workflow is refused. A non-empty
+  (`{ workflow_id }`) act only on such user files: the id of a built-in workflow
+  (`templates.is_builtin_workflow`) is refused with `invalid_command`, and an id that names
+  neither, such as one deleted in another tab, answers `not_found`. A non-empty
   `name` and at least one step are required. The replies are `workflow_created`,
   `workflow_updated` or `workflow_deleted` (`{ workflow_id }`), followed by a fresh
   `workflows_list` to this socket only. A non-admin and every failure get `workflow_error`

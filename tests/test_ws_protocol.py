@@ -560,6 +560,10 @@ def test_the_answer_code_of_a_caught_exception():
     assert ws._answer_code(ws.CommandConflict("taken")) == "conflict"
     assert ws._answer_code(ws.CommandTargetMissing("gone")) == "not_found"
     assert ws._answer_code(PathEscape("a/b")) == "invalid_command"
+    # A PathEscape too, but the server's: a link swapped or a folder renamed after the check.
+    # MUTATION: drop the FolderMoved branch - red.
+    from vaf.core.path_jail import FolderMoved
+    assert ws._answer_code(FolderMoved("its folder is /x, not /y")) == "failed"
     assert ws._answer_code(AutomationStoreBusy("automation store is busy")) == "busy"
     assert ws._answer_code(OSError("automation store could not be locked")) == "failed"
     assert ws._answer_code(ValueError("from a library")) == "failed"

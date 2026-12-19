@@ -27,6 +27,10 @@ from typing import Dict, Any, List
 
 log = logging.getLogger(__name__)
 
+# The built-in templates: Python files the loader runs, one workflow per file, the file's stem
+# its id. User workflows live in ~/.vaf/workflows and are read as data.
+BUILTIN_WORKFLOWS_DIR = Path(__file__).parent / "workflows"
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # WRITING A USER WORKFLOW FILE
@@ -212,7 +216,7 @@ def _load_all_workflows() -> Dict[str, Dict[str, Any]]:
     workflows = {}
     
     # 1. Load built-in workflows from vaf/workflows/workflows/
-    builtin_dir = Path(__file__).parent / "workflows"
+    builtin_dir = BUILTIN_WORKFLOWS_DIR
     if builtin_dir.exists():
         builtin_workflows = _discover_workflows(builtin_dir)
         workflows.update(builtin_workflows)
@@ -287,6 +291,16 @@ def get_workflow_templates() -> Dict[str, Dict[str, Any]]:
 # ═══════════════════════════════════════════════════════════════════════════════
 # HELPER FUNCTIONS
 # ═══════════════════════════════════════════════════════════════════════════════
+
+def is_builtin_workflow(workflow_id: str) -> bool:
+    """True when `workflow_id` names a built-in template (a file of BUILTIN_WORKFLOWS_DIR),
+    whether or not a user workflow of the same id overrides it. Reads no file and runs
+    nothing; an id that is not one plain entry name is no built-in."""
+    name = str(workflow_id or "")
+    if not name or name == "__init__" or "/" in name or "\\" in name or name in (".", ".."):
+        return False
+    return (BUILTIN_WORKFLOWS_DIR / f"{name}.py").is_file()
+
 
 def get_template(name: str) -> Dict[str, Any]:
     """Get a workflow template by name."""

@@ -226,8 +226,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - Every answer of VAF's web server that reports a failure (an admin-only action, a missing
   field, something not found, a busy or switched-off service, a failed save) now carries a
   stable `code` beside its text, from the one table of the WebSocket protocol. An `error`
-  message names the command it answers (`command`) whenever that command is known; the answer
-  to a message the server could not read carries none. The web interface looks and behaves the
+  message names the command it answers (`command`) whenever that command is known; the
+  gate's two refusals (an unreadable message, an unknown type) carry none. The web interface looks and behaves the
   same (wire contract `4cf2cf1cd8c9`).
 - Five commands that named another account's chat used to be refused without a word: stop, a
   confirmation answer, starting and stopping the interactive browser, and cancelling a

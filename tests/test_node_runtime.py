@@ -85,7 +85,7 @@ def test_a_tool_found_on_path_leaves_the_child_path_as_it_was(tmp_path):
 # Every child that runs a found Node tool gets its environment from child_env: the file and
 # how many such spawns it has. One without it runs npm whose `env node` finds nothing.
 _SPAWNS = {
-    "vaf/harness/frontend_manager.py": 2,   # npm ci/install, and the build and start
+    "vaf/harness/ui_bundle.py": 1,       # npm ci/install and the build of web/out, one env
     "vaf/api/whatsapp_bridge.py": 2,     # npm ci/install, and the bridge's node
     "vaf/cli/cmd/update.py": 1,          # npm ci/install
 }

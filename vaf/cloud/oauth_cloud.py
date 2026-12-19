@@ -254,7 +254,7 @@ def get_authorization_url(
     username: Optional[str] = None,
     user_scope_id: Optional[str] = None,
 ) -> Tuple[str, str]:
-    """Build OAuth URL with PKCE. Returns (auth_url, state). redirect_base = frontend origin (e.g. http://localhost:3000) for post-OAuth redirect."""
+    """Build OAuth URL with PKCE. Returns (auth_url, state). redirect_base = frontend origin (e.g. http://localhost:8001) for post-OAuth redirect."""
     if provider not in CLOUD_PROVIDERS:
         raise ValueError(f"Unknown cloud provider: {provider}")
     conf = CLOUD_PROVIDERS[provider]
@@ -459,7 +459,7 @@ def get_cloud_callback_redirect_uri(request_base_url: Optional[str] = None) -> s
     Uses the shared base-URL helper (same logic as email) so the callback targets the actually-bound
     HTTPS proxy port (8443 fallback) in network+TLS mode, or the plain backend in localhost mode, with
     the cloud_oauth_callback_base_url override taking precedence. request_base_url is only a defensive
-    last-resort fallback — it is unreliable behind the Next.js/HTTPS proxy."""
+    last-resort fallback: it is unreliable behind the HTTPS proxy."""
     from vaf.network.oauth_redirect import oauth_callback_base_url
     base = (oauth_callback_base_url("cloud_oauth_callback_base_url") or (request_base_url or "")).rstrip("/")
     return f"{base}/api/cloud/oauth/callback"

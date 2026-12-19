@@ -78,7 +78,6 @@ def create_mac_app():
     # First launch shows a one-time macOS prompt: "VAF wants to control Terminal"
     # (Automation permission) — the user must approve it once.
     log_file = os.path.join(base_dir, "logs", "app_launch_debug.log")
-    port_file = os.path.join(base_dir, "vaf", "data", "frontend_port.txt")
     script_content = f"""#!/bin/bash
 # VAF Launcher — opens the tray via Terminal (so the menu-bar icon registers).
 LOG_FILE="{log_file}"
@@ -86,11 +85,13 @@ echo "--- VAF.app launcher (Terminal handoff) $(date) ---" >> "$LOG_FILE"
 
 # Smart check: if VAF is already running, just open the Web UI in the browser.
 if lsof -i :8001 -sTCP:LISTEN -t >/dev/null 2>&1 ; then
-    echo "Backend active — opening browser." >> "$LOG_FILE"
-    if [ -f "{port_file}" ]; then
-        open "http://localhost:$(cat "{port_file}")"
+    echo "Backend active, opening browser." >> "$LOG_FILE"
+    # The backend serves the web interface on its plain local port: 8005 while TLS
+    # is on (8001 speaks HTTPS then), else 8001.
+    if lsof -i :8005 -sTCP:LISTEN -t >/dev/null 2>&1 ; then
+        open "http://localhost:8005"
     else
-        open "http://localhost:3000"
+        open "http://localhost:8001"
     fi
     exit 0
 fi

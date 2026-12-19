@@ -34,6 +34,11 @@ const messageMap: Record<string, typeof deMessages> = {
   th: thMessages,
 };
 
+// The time zone the dates are formatted in: the browser's own, which is what next-intl falls
+// back to anyway. Named explicitly so the static export's prerender (which runs in Node with the
+// build machine's zone) does not warn ENVIRONMENT_FALLBACK for every page.
+const TIME_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
 export default function IntlProviderWrapper({
   children,
 }: {
@@ -57,7 +62,7 @@ export default function IntlProviderWrapper({
   const messages = messageMap[locale] ?? messageMap.de;
 
   return (
-    <NextIntlClientProvider locale={locale} messages={messages}>
+    <NextIntlClientProvider locale={locale} messages={messages} timeZone={TIME_ZONE}>
       {children}
     </NextIntlClientProvider>
   );

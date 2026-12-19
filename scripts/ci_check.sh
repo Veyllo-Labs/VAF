@@ -304,8 +304,9 @@ if [ -n "$WEB_CHANGED" ]; then
         (cd web && npm ls --package-lock-only --all 2>&1 | grep -iE "missing|invalid|error" | head -5 >&2)
         exit 1
     fi
-    # Building .next under a RUNNING app corrupts the pages it is serving
-    # (live incident: every login bounced back to the login screen). Failing
+    # Building web/out under a RUNNING app replaces the pages it is serving
+    # while it serves them (with a Next server: live incident, every login
+    # bounced back to the login screen). Failing
     # loudly beats skipping: a pre-push gate that quietly leaves a stage out
     # reports a green it did not earn.
     # The match is on the process title (Next retitles itself "next-server
@@ -319,8 +320,8 @@ if [ -n "$WEB_CHANGED" ]; then
     python scripts/running_app.py || RUNNING_APP=$?
     if [ "$RUNNING_APP" -eq 1 ]; then
         echo "ERROR: VAF is running - stop it before the web build (rebuilding" >&2
-        echo ".next under the live app breaks the session it is serving)." >&2
-        echo "The process(es) listed above matched a Next server or the VAF tray." >&2
+        echo "web/out under the live app breaks the pages it is serving)." >&2
+        echo "The process(es) listed above matched a Next dev server or the VAF tray." >&2
         exit 1
     elif [ "$RUNNING_APP" -ne 0 ]; then
         echo "ERROR: cannot tell whether VAF is running (the check exited" >&2

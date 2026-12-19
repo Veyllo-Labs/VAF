@@ -1776,7 +1776,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
     // and a first frame reading "no users yet" before that would flash a false empty state.
     const [usersLoading, setUsersLoading] = useState(true);
     const [networkLinkCopied, setNetworkLinkCopied] = useState(false);
-    /** LAN URL for other devices (from backend); e.g. http://192.168.1.100:3000 */
+    /** LAN URL for other devices (from backend); e.g. https://192.168.1.100:8443 */
     /** From API /api/network/access-url: host, ports (access/backend), url (full URL for copy). */
     const [accessUrlData, setAccessUrlData] = useState<{ host: string | null; port: number; backend_port: number; url: string | null } | null>(null);
     // The access URL has answered at least once (with or without an address): before that the

@@ -760,6 +760,20 @@ def _warmup_model(tui):
         tui.event("Warning", f"Warmup error: {error}", style="warning")
         return False
 
+def _web_dashboard_address(service_runs: bool) -> tuple:
+    """(URL, port) of the web interface for `vaf run --web`, which the backend serves itself.
+    A running service: its plain local port (binding.frontend_port, 8005 with TLS on). This
+    lane's own listener: 8001, over HTTPS when TLS is on (run_server serves TLS then; without
+    a certificate it falls back to HTTP and says so in its log)."""
+    from vaf.core.config import Config
+    if service_runs:
+        from vaf.network.binding import frontend_port
+        port = frontend_port()
+        return f"http://localhost:{port}", port
+    scheme = "https" if Config.get_bool("local_network_tls_enabled", False) else "http"
+    return f"{scheme}://localhost:8001", 8001
+
+
 def _cleanup_before_exit():
     """Helper to clean up empty sessions on exit."""
     try:
@@ -1164,9 +1178,6 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
     ThemeManager.set_theme(theme)
     tui = TUI(theme)
     
-    # Process handle for Web UI
-    npm_process = None
-    
     # Session management
     session_mgr = SessionManager()
     
@@ -1189,7 +1200,7 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
         session_mgr.save(current_session) # Initial save so it shows in Web UI
     
     # No tray auto-start here, deliberately. This lane hosts the web UI
-    # itself (start_background_server + FrontendManager below), and README
+    # itself (start_background_server below serves the API and the pages), and README
     # names `vaf run --web` as the way to get the dashboard WITHOUT the tray -
     # the dashboard ends with the session. An auto-started tray predates the
     # self-hosting and left a detached background service behind a command
@@ -1392,38 +1403,24 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                     api_host = "0.0.0.0" if local_network_enabled else "127.0.0.1"
                     tui.event("WebUI", f"Starting Backend API (Port 8001, Host: {api_host})...", style="dim")
                     start_background_server(host=api_host, port=8001)
-                
-                # 2. Start Next.js Frontend
-                from vaf.harness.frontend_manager import FrontendManager
-                fm = FrontendManager()
-                
-                # Callback to pipe logs to TUI
-                def tui_log_callback(msg, style="dim"):
-                    if style == "error": tui.error(msg)
-                    elif style == "warning": tui.warning(msg)
-                    elif style == "success": tui.event("WebUI", msg, style="success")
-                    else: tui.event("WebUI", msg, style=style)
 
-                port = fm.start_frontend(log_callback=tui_log_callback)
-                
-                if port:
-                    # Wait for ready (CLI specific wait logic)
-                    dashboard_url = f"http://localhost:{port}"
-                    server_ready = False
-                    for _ in range(30): # 15 seconds
-                        try:
-                            requests.get(dashboard_url, timeout=0.5)
+                # 2. The backend serves the web interface itself (vaf/harness/ui_bundle.py),
+                # so the dashboard's address is the backend's: this lane's own listener, or the
+                # running service's plain local port.
+                dashboard_url, dashboard_port = _web_dashboard_address(running_service is not None)
+                server_ready = False
+                for _ in range(30):  # 15 seconds
+                    try:
+                        import socket as _socket
+                        with _socket.create_connection(("127.0.0.1", dashboard_port), timeout=0.5):
                             server_ready = True
                             break
-                        except:
-                            time.sleep(0.5)
-                    
-                    if server_ready:
-                        tui.event("WebUI", f"Dashboard active at {dashboard_url}", style="success")
-                    else:
-                        tui.warning("Dashboard launch taking longer than expected...")
+                    except OSError:
+                        time.sleep(0.5)
+                if server_ready:
+                    tui.event("WebUI", f"Dashboard active at {dashboard_url}", style="success")
                 else:
-                    tui.warning("Skipping frontend launch (failed or directory missing).")
+                    tui.warning(f"Dashboard launch taking longer than expected ({dashboard_url})...")
 
             except Exception as e:
                 tui.error(f"Web UI Startup FAILED: {e}")
@@ -2436,17 +2433,6 @@ Created: {current_session.created_at}
                 elif cmd in ("restart", "reload", "r"):
                     tui.event("System", "Restarting VAF...", style="warning")
 
-                    # Kill Web UI process before restart (Critically important!)
-                    if npm_process:
-                        try:
-                            npm_process.terminate()
-                            try:
-                                npm_process.wait(timeout=2)
-                            except subprocess.TimeoutExpired:
-                                npm_process.kill()
-                        except:
-                            pass
-                        
                     # Restart Process
                     time.sleep(0.5)
                     
@@ -2526,18 +2512,6 @@ Created: {current_session.created_at}
                 traceback.print_exc()
 
     # Cleanup
-    # Kill Web UI process if running
-    if npm_process:
-        try:
-            # tui.event("System", "Stopping Web Dashboard...", style="dim")
-            npm_process.terminate()
-            try:
-                npm_process.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                npm_process.kill()
-        except:
-            pass
-
     agent.shutdown()
     tui.print(f"\n[{tui.muted}]Goodbye![/{tui.muted}]")
 

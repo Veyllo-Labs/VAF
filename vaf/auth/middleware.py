@@ -78,9 +78,6 @@ AUTH_EXEMPT_PATHS: set[str] = {
 }
 
 AUTH_EXEMPT_PREFIXES: tuple[str, ...] = (
-    "/_next/",
-    "/static/",
-    "/favicon",
     # The room workspace lane for remote SEAT holders (list/fetch/push). A seat
     # is a room credential, not an account, so these routes cannot pass the JWT
     # gate - they authenticate every request themselves against the room's own
@@ -95,11 +92,37 @@ AUTH_EXEMPT_PREFIXES: tuple[str, ...] = (
 )
 
 
+# The paths the backend answers itself; every other path is the web interface, which the web
+# server serves from the UI bundle (vaf/harness/ui_bundle.py). One list, read by the auth
+# exemption below, by the UI route (it never answers one of these, so an unknown /api/x keeps
+# FastAPI's JSON 404) and by the security headers (a page gets the page set, an API answer the
+# backend's). It lives in the auth layer because that layer may not import vaf.harness
+# (tests/test_engine_upward_calls_ratchet.py). tests/test_ui_bundle.py walks every route of
+# `create_app()` and fails when one lies outside these paths: such a route would be exempt
+# from the sign-in check as a page.
+BACKEND_PATHS: tuple[str, ...] = ("/api", "/ws", "/sounds", "/docs", "/redoc", "/openapi.json")
+
+
+def is_ui_path(path: str) -> bool:
+    """True for a path of the web interface: not one of BACKEND_PATHS, nor below one."""
+    for reserved in BACKEND_PATHS:
+        if path == reserved or path.startswith(reserved + "/"):
+            return False
+    return True
+
+
 def _is_auth_exempt(path: str) -> bool:
-    """Check if a request path is exempt from authentication."""
+    """Check if a request path is exempt from authentication.
+
+    A page of the web interface is exempt: it holds no data, the API and /ws stay the
+    authority, and the UI route runs its own page gate (vaf/harness/ui_bundle.py), which sends
+    a browser without a valid session to the sign-in page instead of a 401 JSON. Admission runs
+    outside this layer, so a client from a network VAF does not answer never gets a page."""
     if path in AUTH_EXEMPT_PATHS:
         return True
-    return path.startswith(AUTH_EXEMPT_PREFIXES)
+    if path.startswith(AUTH_EXEMPT_PREFIXES):
+        return True
+    return is_ui_path(path)
 
 
 # ---------------------------------------------------------------------------
@@ -159,11 +182,14 @@ class ForeignOriginGuard:
 
 
 class OwnOriginCORSMiddleware(CORSMiddleware):
-    """CORS for the one origin that calls the backend cross-origin: the Web UI on this machine.
+    """CORS for the one origin that may call the backend cross-origin: the web interface's
+    development server on this machine, and only when ``VAF_WEB_UI_DEV_ORIGIN`` names it
+    (``binding.is_own_frontend_origin``). Without that variable the allow list is empty.
 
-    Everything else reaches the backend same-origin (the Next.js /api door, the HTTPS proxy)
-    and needs no CORS at all. This used to be a regex admitting every localhost and RFC 1918
-    origin WITH credentials, which let any page from those addresses read the owner's answers.
+    Everything else reaches the backend same-origin (the pages the backend serves itself, the
+    HTTPS proxy) and needs no CORS at all. This used to be a regex admitting every localhost
+    and RFC 1918 origin WITH credentials, which let any page from those addresses read the
+    owner's answers.
     """
 
     def __init__(self, app) -> None:
@@ -199,9 +225,8 @@ class NetworkModeLayers(ByLocalNetwork):
     count of public refusals does not read. Local Network off: this machine only
     (`this_machine_only`, the same door the HTTPS proxy uses then); a request from anywhere
     else is refused (HTTP 403, WebSocket 4003 before accept), as the `/ws` handler has always
-    refused one. Off must not mean "no checks": the HTTPS proxy outlives the switch by the
-    frontend's restart (the tray restarts the frontend first and stops the proxy after it),
-    `vaf run --web` keeps its 0.0.0.0 bind for its whole run, and a `config.json` that does
+    refused one. Off must not mean "no checks": the HTTPS proxy outlives the switch until the
+    tray's restart stops it, `vaf run --web` keeps its 0.0.0.0 bind for its whole run, and a `config.json` that does
     not parse reads as the defaults, so a device that needed a sign-in a moment ago would
     otherwise get the local admin's route floors.
 
@@ -278,7 +303,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # proxy-authored X-Forwarded-For instead (the proxy strips any client-supplied copy first, so
         # a hop can only be ADDED, never removed). Still local, still tokenless, still working:
         # internal loopback IPC (/api/subagent/stream, /api/workflow/update, /api/heartbeat), the
-        # desktop via the Next.js /api route (sets no forwarding header) and the same-host OAuth
+        # desktop window on this machine's own port (sets no forwarding header) and the same-host OAuth
         # callback (relayed hop is 127.0.0.1). A LAN client without a valid token now gets 401.
         client_ip = connection_client_ip(request)
 
@@ -351,12 +376,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
                     status_code=401,
                     content={"detail": "Invalid or expired token"},
                 )
-                # A refused COOKIE is deleted in the same answer. The page gate (web/proxy.ts)
-                # judges the cookie by its expiry alone, so a cookie whose session had ended (a
-                # password change elsewhere, a reset, a logout on another device) sent the
-                # browser from /login back to /, and the page sent it back to /login: a loop.
-                # The browser cannot delete the HttpOnly cookie itself. A Bearer token of its
-                # own leaves the cookie alone.
+                # A refused COOKIE is deleted in the same answer: the browser cannot delete the
+                # HttpOnly cookie itself, and a cookie whose session had ended (a password
+                # change elsewhere, a reset, a logout on another device) would stay behind on
+                # every later request. The page gate (vaf/harness/ui_bundle.py) asks the same
+                # questions as this layer and deletes it too. A Bearer token of its own leaves
+                # the cookie alone.
                 if token == request.cookies.get(self.COOKIE_NAME):
                     refused.delete_cookie(self.COOKIE_NAME, path="/")
                 return refused

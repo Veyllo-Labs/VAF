@@ -21,9 +21,12 @@ Two halves of the same fix, which is why they are tested together:
      client's forged copy.
 
 What must keep working, and is pinned below: internal loopback IPC (no token, no forwarding
-header), the desktop via the Next.js /api route (same shape), and the same-host OAuth callback
-relayed by the proxy with a loopback hop.
+header), the desktop window on the backend's own port (same shape), and the same-host OAuth
+callback relayed by the proxy with a loopback hop. And the pages: an admitted device without a
+session gets the sign-in page through the proxy, not a 401 JSON.
 """
+from pathlib import Path
+
 import pytest
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse
@@ -411,18 +414,44 @@ def test_the_proxy_reads_no_client_address_itself():
     assert 'scope.get("client")' not in src
 
 
-def test_the_next_door_forwards_the_hop():
-    """The Next.js /api door forwarded no X-Forwarded-For, so a relay to the frontend port
-    reached the backend with no hop, which reads as the machine owner. Next.js fills the
-    header with the socket address when it is absent, so the desktop forwards 127.0.0.1.
-    MUTATION: remove 'x-forwarded-for' from toForward - red."""
-    import re
-    from pathlib import Path
-    src = (Path(__file__).resolve().parents[1] / "web" / "app" / "api" / "[...path]"
-           / "route.ts").read_text(encoding="utf-8")
-    forwarded = re.search(r"const toForward = \[([^\]]*)\]", src)
-    assert forwarded, "the forwarded-header list moved; re-point this guard"
-    assert "x-forwarded-for" in set(re.findall(r"'([a-z-]+)'", forwarded.group(1)))
+def test_a_tokenless_lan_page_through_the_proxy_is_the_sign_in_page(tmp_path, monkeypatch,
+                                                                   local_network_on):
+    """The proxy relays the pages to the backend (8005), which serves them itself: a tokenless
+    admitted device gets `/` as a 307 to /login, `/login` with the page headers from the
+    backend and the HSTS from the proxy, and the API still answers it 401. MUTATIONS: route
+    pages to another origin than BACKEND_ORIGIN; remove is_ui_path from the auth exemption -
+    red."""
+    import httpx
+
+    import vaf.network.https_proxy as proxy
+    from server_app import shared_app
+    from ui_bundle_fixture import make_bundle, use_bundle
+    use_bundle(monkeypatch, make_bundle(tmp_path / "out"))
+    dialled = []
+
+    async def _record(request):
+        dialled.append(f"{request.url.scheme}://{request.url.netloc.decode()}")
+
+    async def _client(origin):
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=shared_app()),
+                                 event_hooks={"request": [_record]})
+
+    monkeypatch.setattr(proxy, "_get_client", _client)
+    device = TestClient(proxy.create_proxy_app(), client=("192.168.1.20", 40000))
+    host = {"Host": "vaf.lan:8443"}
+    r = device.get("/", headers=host, follow_redirects=False)
+    assert (r.status_code, r.headers["location"]) == (307, "/login")
+    r = device.get("/login", headers=host)
+    assert r.status_code == 200 and ">login<" in r.text
+    assert r.headers["x-frame-options"] == "DENY"
+    assert r.headers["content-security-policy"] == "frame-ancestors 'none'"
+    assert "permissions-policy" not in r.headers
+    assert r.headers["strict-transport-security"] == "max-age=31536000"
+    assert device.get("/api/users", headers=host).status_code == 401
+    assert set(dialled) == {proxy.BACKEND_ORIGIN}
+    source = (Path(__file__).resolve().parents[1] / "vaf" / "network" / "https_proxy.py").read_text(
+        encoding="utf-8")
+    assert "3000" not in source
 
 
 @pytest.mark.parametrize("forwarded,allowed", [
@@ -430,7 +459,7 @@ def test_the_next_door_forwards_the_hop():
     ("127.0.0.1, 203.0.113.9", False),    # ... after whatever the client wrote
     ("192.168.1.66, 127.0.0.1", False),   # relays chained on this machine
     ("localhost", False),                 # a name is not this machine
-    ("127.0.0.1", True),                  # the desktop through the Next door
+    ("127.0.0.1", True),                  # a relay on this machine for the machine itself
     (None, True),                         # internal IPC
 ])
 def test_behind_uvicorns_proxy_headers_the_answer_is_the_same(forwarded, allowed):

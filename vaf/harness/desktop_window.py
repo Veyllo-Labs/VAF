@@ -221,7 +221,7 @@ def init(url: str, title: str = "VAF", width: int | None = None, height: int | N
         _create_kwargs["y"] = saved_y
 
     # `html` (a self-contained splash string) takes precedence over `url` so the
-    # window can show a loading screen immediately, before the frontend is up.
+    # window can show a loading screen immediately, before the backend serves the web interface.
     if html is not None:
         _window = _wv.create_window(title, html=html, **_create_kwargs)
     else:

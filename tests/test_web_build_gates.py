@@ -109,42 +109,80 @@ def test_the_release_gate_builds_the_frontend_before_publishing():
     )
 
 
+def _config_for(phase: str) -> dict:
+    """web/next.config.js as node builds it for one phase (the file exports a function)."""
+    # The path goes in as an argument, not inside the script: a Windows path's
+    # backslashes would be read as escapes in a JS string literal.
+    script = (
+        "const f = require(process.argv[1]);"
+        "const c = typeof f === 'function' ? f(process.argv[2]) : f;"
+        "Promise.resolve(c.rewrites ? c.rewrites() : null).then((rw) =>"
+        " console.log(JSON.stringify({output: c.output || null,"
+        "unoptimized: (c.images || {}).unoptimized, rewrites: rw,"
+        "agentUpgrade: (c.experimental || {}).agentUpgrade === undefined"
+        " ? 'unset' : (c.experimental || {}).agentUpgrade})));"
+    )
+    out = subprocess.run(
+        ["node", "-e", script, str(_NEXT_CONFIG), phase],
+        cwd=_NEXT_CONFIG.parent, capture_output=True, text=True, timeout=60,
+    )
+    assert out.returncode == 0, f"node could not evaluate web/next.config.js: {out.stderr}"
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_build_is_a_static_export_and_the_dev_server_relays_the_api():
+    """`next build` writes a static export that VAF's own server serves (no Node process at
+    runtime): `output: 'export'` and no rewrites, which an export cannot have. `next dev`
+    relays /api and /sounds to the backend. The Next server's own pieces are gone.
+    MUTATIONS: drop `output`; give the build phase the rewrites again - red."""
+    build = _config_for("phase-production-build")
+    assert build["output"] == "export" and build["rewrites"] is None
+    dev = _config_for("phase-development-server")
+    assert dev["output"] is None
+    sources = sorted(rule["source"] for rule in dev["rewrites"])
+    assert sources == ["/api/:path*", "/sounds/:path*"]
+    assert all(rule["destination"].startswith("http://127.0.0.1:8001/") for rule in dev["rewrites"])
+    for gone in ("proxy.ts", "middleware.ts", "app/api", "lib/csp.ts", "public/sounds"):
+        assert not (_REPO / "web" / gone).exists(), gone
+    package = json.loads((_REPO / "web" / "package.json").read_text(encoding="utf-8"))
+    assert "start" not in package["scripts"], "`next start` cannot serve a static export"
+
+
+def test_no_page_needs_a_server_at_runtime():
+    """A static export has no request: a page that reads headers() or cookies(), or a route
+    handler, fails the build or the request. The layout used to read headers() for the nonce
+    the backend now stamps."""
+    hits = []
+    for path in (_REPO / "web" / "app").rglob("*"):
+        if path.suffix not in (".ts", ".tsx") or not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        if re.search(r"from ['\"]next/headers['\"]", text) or path.name in ("route.ts", "route.tsx"):
+            hits.append(path.relative_to(_REPO).as_posix())
+    assert hits == []
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_next_config_keeps_the_optimizer_off_and_the_build_reminder_out():
     """Two settings in web/next.config.js are security and availability decisions,
     and both are one edit away from being undone without anyone noticing.
 
-    The image optimizer: web/proxy.ts passes every /_next/ path without a session,
-    so with the optimizer on, /_next/image is an unauthenticated endpoint that decodes
-    any image it is pointed at (measured: 404 with it off, 200 with it on, no cookie).
+    The image optimizer: a static export cannot have one, and the backend serves the
+    export's files as they are, without a session for an asset.
 
     The upgrade reminder of Next.js 16.4: under a coding agent's environment it
     fetches the npm advisory list during `next build` and stops the build with exit 1
-    while the installed Next.js has an open advisory. VAF builds the frontend once at
+    while the installed Next.js has an open advisory. VAF builds the web interface at
     start with the environment it was started from, so that stop leaves the web UI
     down until someone rebuilds by hand.
 
     The config is evaluated by node rather than read as text: a comment or a second
     `images` key would fool a text match, the object node builds cannot be fooled.
     """
-    # The path goes in as an argument, not inside the script: a Windows path's
-    # backslashes would be read as escapes in a JS string literal.
-    script = (
-        "const c = require(process.argv[1]);"
-        "console.log(JSON.stringify({"
-        "unoptimized: (c.images || {}).unoptimized,"
-        "agentUpgrade: (c.experimental || {}).agentUpgrade === undefined"
-        " ? 'unset' : (c.experimental || {}).agentUpgrade}));"
-    )
-    out = subprocess.run(
-        ["node", "-e", script, str(_NEXT_CONFIG)],
-        cwd=_NEXT_CONFIG.parent, capture_output=True, text=True, timeout=60,
-    )
-    assert out.returncode == 0, f"node could not evaluate web/next.config.js: {out.stderr}"
-    cfg = json.loads(out.stdout.strip().splitlines()[-1])
+    cfg = _config_for("phase-production-build")
     assert cfg["unoptimized"] is True, (
-        "images.unoptimized is no longer true: the image optimizer would answer on "
-        "/_next/image, which web/proxy.ts serves without a session check"
+        "images.unoptimized is no longer true: a static export has no image optimizer"
     )
     assert cfg["agentUpgrade"] is False, (
         f"experimental.agentUpgrade is {cfg['agentUpgrade']!r}, not false: Next.js 16.4's "

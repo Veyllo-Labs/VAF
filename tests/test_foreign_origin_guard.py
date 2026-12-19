@@ -14,17 +14,19 @@ could read the owner's data and send requests, because
     middleware runs at all), and the ``vaf_token`` cookie rides to every localhost port.
 
 The same trust leaked three more ways, pinned below too: simple cross-site requests from any
-page (CSRF, also through the Next.js ``/api`` door, which forwarded no browser headers), a DNS
+page (CSRF, also through the Next.js ``/api`` door of that time, which forwarded no browser
+headers), a DNS
 name rebound to 127.0.0.1 (a same-origin read, invisible to CORS), and the ``/ws`` handshake
 opened by a page on another localhost port with the cookie attached.
 
-What must keep working, pinned as well: the Web UI (its WebSocket and ``/api/version`` are
-cross-origin), everything same-origin, LAN browsers through the HTTPS proxy, the documented
-nginx setup, OAuth callbacks (a cross-site top-level navigation), and every client that sends
-no browser marks at all (CLI, sub-agent IPC, the tray, scripts).
+What must keep working, pinned as well: everything same-origin (the backend serves the web
+interface itself), LAN browsers through the HTTPS proxy, the documented nginx setup, OAuth
+callbacks (a cross-site top-level navigation), every client that sends no browser marks at all
+(CLI, sub-agent IPC, the tray, scripts), and the web interface's development server when
+``VAF_WEB_UI_DEV_ORIGIN`` names it. Port 3000 is no longer trusted by default: nothing of VAF
+listens there, and a page on it is same-site with the backend's ports, cookie included.
 """
 import asyncio
-import re
 from pathlib import Path
 
 import pytest
@@ -44,8 +46,14 @@ UI = "http://localhost:3000"
 
 
 @pytest.fixture(autouse=True)
-def _frontend_on_3000(monkeypatch):
-    monkeypatch.setattr(binding, "frontend_port", lambda: 3000)
+def _no_dev_origin(monkeypatch):
+    monkeypatch.delenv(binding.WEB_UI_DEV_ORIGIN_ENV, raising=False)
+
+
+@pytest.fixture
+def dev_server(monkeypatch):
+    """A developer runs `next dev` on 3000 and names it to the backend."""
+    monkeypatch.setenv(binding.WEB_UI_DEV_ORIGIN_ENV, UI)
 
 
 def _reason(headers: dict, *, scheme: str = "http", method: str = "GET"):
@@ -68,7 +76,7 @@ REFUSED = [
     ("rebinding with forwarding headers the page added itself",
      {"host": "attacker.example:8001", "origin": "http://attacker.example:8001",
       "x-forwarded-proto": "https", "x-forwarded-host": "localhost:8001"}, "host"),
-    ("rebinding through the Next.js /api door",
+    ("rebinding through a relay on this machine",
      {"host": "127.0.0.1:8005", "x-forwarded-host": "attacker.example:3000",
       "sec-fetch-site": "same-origin"}, "host"),
     ("a foreign LAN page through the HTTPS proxy",
@@ -81,6 +89,12 @@ REFUSED = [
                              "sec-fetch-mode": "no-cors", "sec-fetch-dest": "script"}, "site"),
     ("a cross-site frame navigation", {"host": "127.0.0.1:8001", "sec-fetch-site": "cross-site",
                                        "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe"}, "site"),
+    # The old frontend port: trusted by default once, any local app there got the owner's trust.
+    ("a page on 3000 without the dev variable", {"host": "localhost:8005", "origin": UI}, "origin"),
+    ("a page on 127.0.0.1:3000", {"host": "127.0.0.1:8001", "origin": "http://127.0.0.1:3000"}, "origin"),
+    ("a dev relay without the dev variable",
+     {"host": "127.0.0.1:8001", "x-forwarded-host": "localhost:3000", "origin": UI,
+      "sec-fetch-site": "same-origin"}, "origin"),
 ]
 
 
@@ -97,9 +111,8 @@ def test_a_cross_site_form_post_is_refused_even_as_a_navigation():
 
 
 ALLOWED = [
-    ("the Web UI's socket and /api/version", {"host": "localhost:8005", "origin": UI}, "http"),
-    ("the UI on 127.0.0.1", {"host": "127.0.0.1:8005", "origin": "http://127.0.0.1:3000"}, "ws"),
-    ("the UI on ::1", {"host": "[::1]:8005", "origin": "http://[::1]:3000"}, "http"),
+    ("the web interface on the backend's port", {"host": "127.0.0.1:8005", "origin": "http://127.0.0.1:8005"}, "ws"),
+    ("the web interface over IPv6", {"host": "[::1]:8005", "origin": "http://[::1]:8005"}, "http"),
     ("same origin, e.g. /docs", {"host": "127.0.0.1:8001", "origin": "http://127.0.0.1:8001"}, "http"),
     ("same origin with TLS on the backend port",
      {"host": "127.0.0.1:8001", "origin": "https://127.0.0.1:8001"}, "https"),
@@ -115,9 +128,6 @@ ALLOWED = [
       "x-forwarded-host": "mypc.local:8443", "origin": "https://mypc.local:8443"}, "http"),
     ("the documented nginx setup (browser IP as Host)",
      {"host": "192.168.2.114", "x-forwarded-proto": "https", "origin": "https://192.168.2.114"}, "http"),
-    ("the UI through the Next.js /api door",
-     {"host": "127.0.0.1:8005", "x-forwarded-host": "localhost:3000", "origin": UI,
-      "sec-fetch-site": "same-origin"}, "http"),
     ("a same-origin GET (no Origin header)",
      {"host": "127.0.0.1:8005", "x-forwarded-host": "localhost:3000", "sec-fetch-site": "same-origin"}, "http"),
     ("a typed or bookmarked address", {"host": "localhost:8001", "sec-fetch-site": "none"}, "http"),
@@ -134,19 +144,36 @@ def test_own_pages_and_non_browser_clients_pass(why, headers, scheme):
     assert _reason(headers, scheme=scheme) is None
 
 
-def test_the_ui_origin_follows_the_port_the_frontend_really_runs_on(monkeypatch):
-    """When 3000 was taken the UI runs on 3001, and whatever answers on 3000 is not VAF."""
-    monkeypatch.setattr(binding, "frontend_port", lambda: 3001)
-    assert _reason({"host": "localhost:8005", "origin": "http://localhost:3001"}) is None
-    assert _reason({"host": "localhost:8005", "origin": UI}) == "origin"
+def test_the_dev_origin_is_own_only_when_named(dev_server, monkeypatch):
+    """The development server's socket and its /api relay pass with the variable, and only
+    the one origin it names. MUTATION: trust http loopback on 3000 by default again - red
+    (test_a_foreign_page_is_refused)."""
+    assert _reason({"host": "localhost:8001", "origin": UI}) is None
+    assert _reason({"host": "127.0.0.1:8001", "x-forwarded-host": "localhost:3000", "origin": UI,
+                    "sec-fetch-site": "same-origin"}) is None
+    assert _reason({"host": "localhost:8001", "origin": "http://127.0.0.1:3000"}) == "origin"
+    assert _reason({"host": "localhost:8001", "origin": "http://localhost:3001"}) == "origin"
 
 
-def test_the_cors_allow_list_is_the_web_ui_alone():
+@pytest.mark.parametrize("value", ["https://localhost:3000", "http://192.168.1.50:3000",
+                                   "http://evil.example:3000", "https://evil:3000", "null",
+                                   "localhost:3000", "http://localhost:3000/path"])
+def test_a_dev_origin_that_is_not_plain_loopback_is_ignored(monkeypatch, value):
+    """MUTATION: accept any origin from the variable - red."""
+    monkeypatch.setenv(binding.WEB_UI_DEV_ORIGIN_ENV, value)
+    assert binding.is_own_frontend_origin(value) is False
+    assert binding.is_own_frontend_origin(UI) is False
+
+
+def test_the_cors_allow_list_is_empty_without_the_dev_origin(monkeypatch):
     cors = mw.OwnOriginCORSMiddleware(app=None)
-    for origin in (UI, "http://127.0.0.1:3000", "http://[::1]:3000"):
-        assert cors.is_allowed_origin(origin) is True, origin
-    for origin in (MEASURED_ORIGIN, "http://localhost:5173", "https://evil.example", "null",
-                   "http://10.0.0.5:3000", "https://localhost:3000"):
+    for origin in (UI, "http://127.0.0.1:3000", "http://[::1]:3000", MEASURED_ORIGIN,
+                   "http://localhost:5173", "https://evil.example", "null",
+                   "http://127.0.0.1:8001"):
+        assert cors.is_allowed_origin(origin) is False, origin
+    monkeypatch.setenv(binding.WEB_UI_DEV_ORIGIN_ENV, UI)
+    assert cors.is_allowed_origin(UI) is True
+    for origin in ("http://127.0.0.1:3000", "https://localhost:3000", MEASURED_ORIGIN):
         assert cors.is_allowed_origin(origin) is False, origin
 
 
@@ -185,7 +212,8 @@ def test_the_door_refuses_http_and_records_it(events):
 
 def test_the_door_lets_own_and_scripted_requests_through(events):
     client = TestClient(_guarded_app(), base_url="http://127.0.0.1:8001")
-    assert client.get("/api/secrets", headers={"Origin": UI}).status_code == 200
+    own = "http://127.0.0.1:8001"
+    assert client.get("/api/secrets", headers={"Origin": own}).status_code == 200
     assert client.get("/api/secrets").status_code == 200
     assert events == []
 
@@ -204,7 +232,7 @@ def test_the_door_closes_a_foreign_websocket_before_accept(events):
     assert refused.value.code == 4003
     assert events and events[0][0] == "foreign_origin_blocked"
     assert events[0][1]["detail"].startswith("origin:")
-    with client.websocket_connect(WS_URL, headers={"Origin": UI}) as ws:
+    with client.websocket_connect(WS_URL, headers={"Origin": "http://localhost:8005"}) as ws:
         assert ws.receive_text() == "hello"
 
 
@@ -239,12 +267,23 @@ def test_the_measured_request_is_refused_by_the_real_app(real_app, events):
     assert pre.status_code == 403
 
 
-def test_the_real_app_still_serves_the_ui_and_scripts(real_app, events):
+def test_the_real_app_refuses_the_old_ui_port_by_default(real_app, events):
+    """Criterion: `Origin: http://localhost:3000` to /api/secrets from this machine is refused
+    403 with no CORS answer. MUTATION: default the own origin back to port 3000 - red."""
+    client = TestClient(real_app, base_url="http://127.0.0.1:8001", client=("127.0.0.1", 50000))
+    r = client.get("/api/secrets", headers={"Origin": UI})
+    assert r.status_code == 403
+    assert "access-control-allow-origin" not in r.headers
+    assert client.get("/api/version").status_code == 200
+    same = client.get("/api/version", headers={"Origin": "http://127.0.0.1:8001"})
+    assert same.status_code == 200 and "access-control-allow-origin" not in same.headers
+
+
+def test_the_real_app_serves_the_dev_server_when_named(real_app, events, dev_server):
     client = TestClient(real_app, base_url="http://127.0.0.1:8001", client=("127.0.0.1", 50000))
     r = client.get("/api/version", headers={"Origin": UI})
     assert r.status_code == 200
     assert r.headers.get("access-control-allow-origin") == UI
-    assert client.get("/api/version").status_code == 200
     pre = client.options("/api/version", headers={"Origin": UI, "Access-Control-Request-Method": "POST"})
     assert pre.status_code == 200 and pre.headers.get("access-control-allow-origin") == UI
 
@@ -330,13 +369,9 @@ def test_the_https_proxy_relays_what_the_guard_judges(monkeypatch):
     assert _reason(backend_sees("https://192.168.1.77:8443"), scheme="ws") == "origin"
 
 
-def test_the_next_api_door_forwards_what_the_guard_judges():
-    """The Next.js /api route used to forward five named headers, so every request through it
-    reached the backend as a tokenless local client - the owner - whichever page sent it."""
-    src = (REPO / "web" / "app" / "api" / "[...path]" / "route.ts").read_text(encoding="utf-8")
-    forwarded = re.search(r"const toForward = \[([^\]]*)\]", src)
-    assert forwarded, "the forwarded-header list moved; re-point this guard"
-    names = set(re.findall(r"'([a-z-]+)'", forwarded.group(1)))
-    assert {"origin", "sec-fetch-site"} <= names
-    assert re.search(r"out\['x-forwarded-host'\]\s*=\s*dialled", src)
-    assert re.search(r"const dialled = request\.headers\.get\('host'\)", src)
+def test_the_next_api_door_is_gone():
+    """The Next.js /api route forwarded a named list of headers (origin, sec-fetch-site, the
+    dialled host) so the guard could judge the page behind it. The backend serves the pages
+    itself now, so the browser's own headers arrive unrelayed; the door must not come back
+    without that list."""
+    assert not (REPO / "web" / "app" / "api").exists()

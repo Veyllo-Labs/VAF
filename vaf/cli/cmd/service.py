@@ -350,11 +350,17 @@ def cmd_start(
     pid = start_instance(instance.MODE_HEADLESS)
     UI.success(f"VAF started (PID {pid})")
     UI.info(f"Log:  {_log_file()}")
-    UI.info("Open: http://localhost:3000")
+    UI.info(f"Open: {_web_ui_url()}")
     if watch:
         _open_dashboard()
     else:
         UI.info("Watch it live: vaf top")
+
+
+def _web_ui_url() -> str:
+    """Where this machine opens the web interface: the backend's plain local port."""
+    from vaf.network.binding import frontend_port
+    return f"http://localhost:{frontend_port()}"
 
 
 def cmd_stop():
@@ -398,7 +404,7 @@ def cmd_status():
             running = Instance(pid=pid, mode=instance.MODE_HEADLESS, recorded=False)
     if running is not None:
         UI.success(f"VAF is running ({_describe(running)})")
-        UI.info("Web UI: http://localhost:3000")
+        UI.info(f"Web UI: {_web_ui_url()}")
     else:
         UI.warning("VAF is not running")
         UI.info("Start with: vaf start")

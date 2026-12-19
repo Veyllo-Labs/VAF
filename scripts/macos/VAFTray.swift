@@ -4,7 +4,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var statusItem: NSStatusItem!
     var vafProcess: Process?
     var vafDir: String = ""
-    var frontendPort: String = "3000"
     var statusMenuItem: NSMenuItem!
     var checkTimer: Timer?
     
@@ -189,14 +188,23 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     
+    /// Whether something listens on this local TCP port (lsof).
+    func portListens(_ port: String) -> Bool {
+        let lsof = Process()
+        lsof.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        lsof.arguments = ["-i", ":\(port)", "-sTCP:LISTEN", "-t"]
+        lsof.standardOutput = Pipe()
+        lsof.standardError = Pipe()
+        do { try lsof.run() } catch { return false }
+        lsof.waitUntilExit()
+        return lsof.terminationStatus == 0
+    }
+
     @objc func openWebUI() {
-        // Read frontend port from file
-        let portFile = vafDir + "/vaf/data/frontend_port.txt"
-        if let portStr = try? String(contentsOfFile: portFile, encoding: .utf8) {
-            frontendPort = portStr.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        
-        let url = URL(string: "http://localhost:\(frontendPort)")!
+        // The backend serves the web interface on its plain local port: the internal
+        // channel 8005 while TLS is on (8001 speaks HTTPS then), else 8001.
+        let port = portListens("8005") ? "8005" : "8001"
+        let url = URL(string: "http://localhost:\(port)")!
         NSWorkspace.shared.open(url)
     }
     
@@ -230,7 +238,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         killPython.waitUntilExit()
         
         // Kill processes on ports
-        for port in ["3000", "3001", "8001"] {
+        for port in ["8005", "8001"] {
             let lsof = Process()
             lsof.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
             lsof.arguments = ["-ti:\(port)"]

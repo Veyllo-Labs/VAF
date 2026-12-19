@@ -1784,7 +1784,10 @@ from starlette.requests import Request as _Req
 from starlette.responses import Response as _Resp
 
 class _SecurityHeadersMiddleware(_BaseHM):
-    """Add security headers to all responses."""
+    """Add security headers to all responses: the API set to the backend's own paths, the page
+    set (vaf.harness.ui_bundle.PAGE_SECURITY_HEADERS: no Permissions-Policy, which would switch
+    off the web interface's microphone) to every path of the web interface
+    (vaf.auth.middleware.is_ui_path)."""
 
     # The one lane that is MEANT to be framed, and only by us. The interactive
     # browser's viewer is a page served by this server and displayed inside the
@@ -1797,14 +1800,20 @@ class _SecurityHeadersMiddleware(_BaseHM):
 
     async def dispatch(self, request: _Req, call_next):
         response: _Resp = await call_next(request)
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        _path = request.url.path or ""
-        response.headers["X-Frame-Options"] = (
-            "SAMEORIGIN" if _path.startswith(self._FRAMEABLE_PREFIX) else "DENY"
-        )
-        response.headers["X-XSS-Protection"] = "1; mode=block"
-        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        _path = request.scope.get("path") or ""
+        from vaf.auth.middleware import is_ui_path
+        if is_ui_path(_path):
+            from vaf.harness.ui_bundle import PAGE_SECURITY_HEADERS
+            for _name, _value in PAGE_SECURITY_HEADERS:
+                response.headers[_name] = _value
+        else:
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            response.headers["X-Frame-Options"] = (
+                "SAMEORIGIN" if _path.startswith(self._FRAMEABLE_PREFIX) else "DENY"
+            )
+            response.headers["X-XSS-Protection"] = "1; mode=block"
+            response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+            response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         # HSTS only when TLS is active, and a year only for a dialled DNS name that is neither
         # localhost nor one of this machine's own names (binding.hsts_for_host: a year there
         # would upgrade every plain-HTTP port of that name, the Web UI's included; those get
@@ -1832,11 +1841,12 @@ class _SecurityHeadersMiddleware(_BaseHM):
 #   instance, and with the setting off only this machine is served (the docstring in
 #   vaf/auth/middleware.py has the whole stack). The layers are imported at module level
 #   there: a failure fails this import, it never leaves network mode without its checks.
-# - OwnOriginCORSMiddleware, innermost. CORS admits exactly one origin: the Web UI on this
-#   machine, the only page that calls the backend cross-origin (its WebSocket, and
-#   /api/version while the Next server rebuilds). LAN browsers come through the HTTPS proxy
-#   same-origin and need no CORS. The guard refuses a foreign preflight before this could
-#   answer it (docs/setup/NETWORK_FEATURES.md, CORS Configuration).
+# - OwnOriginCORSMiddleware, innermost. CORS admits at most one origin: the web interface's
+#   development server, and only when VAF_WEB_UI_DEV_ORIGIN names it (binding.
+#   is_own_frontend_origin); without it the list is empty. The pages VAF ships are served by
+#   this server and reach the API same-origin, and LAN browsers come through the HTTPS proxy
+#   same-origin too. The guard refuses a foreign preflight before this could answer it
+#   (docs/setup/NETWORK_FEATURES.md, CORS Configuration).
 MIDDLEWARE_STACK = (
     _SecurityHeadersMiddleware,
     ForeignOriginGuard,
@@ -2294,6 +2304,14 @@ async def _wait_for_chat_repair() -> None:
 
 async def _start_process_services() -> None:
     """The process's background services, started by the services instance only."""
+    # VAF's own web interface, built once when its folder is missing (a fresh checkout, right
+    # after `vaf update`); pages show the startup splash until it is there.
+    try:
+        from vaf.harness import ui_bundle
+        if ui_bundle.start_build_if_missing():
+            log("WebServer", "Building the web interface (web/out is missing)")
+    except Exception as e:
+        log("WebServer", f"Web interface build not started: {e}")
     # Whare Wananga EAGER: opt-in background scanner that proactively trains safe, configured,
     # not-yet-learned tools (off by default; tolerates a not-yet-built agent). Guarded.
     try:
@@ -2534,8 +2552,9 @@ async def _lifespan(app: FastAPI):
 
 
 def create_app(settings: Optional[AppSettings] = None) -> FastAPI:
-    """Build one server instance: the router table, this module's own routes, the error
-    handler, the middleware stack and the lifespan. Every call returns a NEW instance.
+    """Build one server instance: the router table, this module's own routes, the web
+    interface, the error handler, the middleware stack and the lifespan. Every call returns a
+    NEW instance.
 
     Each listener serves its own: the tray's 8001 and, in TLS mode, its internal 8005
     channel, and the one listener of `vaf run --web`. The routes are instance-agnostic,
@@ -2555,6 +2574,10 @@ def create_app(settings: Optional[AppSettings] = None) -> FastAPI:
     app.add_exception_handler(Exception, json_exception_handler)
     app.state.mounted_rows = _mount_routers(app, settings.label)
     app.include_router(router)
+    # The web interface on every path no route answers and the backend does not reserve
+    # (vaf/harness/ui_bundle.py): the router's default, so it never shadows a route.
+    from vaf.harness import ui_bundle
+    ui_bundle.install(app)
     install_middleware(app)
     return app
 
@@ -2681,10 +2704,6 @@ def _build_artifact_payload(session, session_id: str = None):
     if session_id:
         payload["sessionId"] = session_id
     return payload
-
-@router.get("/")
-async def root():
-    return {"status": "VAF Backend Online", "version": __version__}
 
 from pydantic import BaseModel, ConfigDict
 

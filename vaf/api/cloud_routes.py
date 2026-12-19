@@ -189,7 +189,7 @@ async def oauth_start(
     _user: Dict[str, Any] = Depends(_get_current_user),
 ):
     """Start OAuth2 flow for a cloud storage provider. Returns authorization URL and state.
-    redirect_base: frontend origin (e.g. http://localhost:3000) so post-OAuth redirect matches the host the user used."""
+    redirect_base: frontend origin (e.g. http://localhost:8001) so post-OAuth redirect matches the host the user used."""
     require_oauth_actor_in_network_mode(request)
     if provider not in OAUTH_PROVIDERS:
         raise HTTPException(status_code=400, detail=f"Provider must be one of: {', '.join(OAUTH_PROVIDERS)}")

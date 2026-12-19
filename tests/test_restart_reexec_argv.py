@@ -230,13 +230,16 @@ class _Stop(Exception):
 
 def _app_restart(monkeypatch):
     """Run the full-screen app's restart with os.execl recorded; (calls, errors)."""
+    import inspect
+    import subprocess
+
     from vaf.cli.tui_app import app as app_mod
     from vaf.cli.ui import UI
-    from vaf.harness.frontend_manager import FrontendManager
 
-    stops = []
-    monkeypatch.setattr(FrontendManager, "stop_frontend",
-                        lambda self, *a, **k: stops.append(k))
+    # No frontend process to stop any more: the backend serves the web interface itself.
+    spawned = []
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: spawned.append(a))
+    assert "frontend" not in inspect.getsource(app_mod._exec_restart).split('"""', 2)[2]
     calls = []
 
     def _execl(*a):
@@ -248,7 +251,7 @@ def _app_restart(monkeypatch):
 
     app_mod._exec_restart()
 
-    assert stops == [{"wait_for_exit": True}]
+    assert spawned == []
     return calls, errors
 
 
@@ -377,8 +380,6 @@ def main():
             "package_dir_on_path": here in [os.path.abspath(p or ".") for p in sys.path],
         }))
         return
-    from vaf.harness.frontend_manager import FrontendManager
-    FrontendManager.stop_frontend = lambda self, *a, **k: None
     calls = []
 
     def _execl(*a):

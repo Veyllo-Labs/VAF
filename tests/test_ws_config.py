@@ -3,14 +3,15 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """ws-config must steer each caller to a WS transport it can actually open.
 
-The desktop window loads the frontend on plain http://127.0.0.1:3000 and cannot use wss:// to the
+The desktop window loads the web interface on plain http://127.0.0.1:8005 (the backend serves it
+itself) and cannot use wss:// to the
 integrated proxy: QtWebEngine rejects the self-signed cert (ERR_CERT_AUTHORITY_INVALID) and the socket
 dies, leaving the desktop UI unable to connect. So:
   - TLS off                      -> plain ws to the backend (8001)
   - TLS on, no proxy header      -> local DESKTOP -> plain ws to the internal 8005 channel
   - TLS on, X-Forwarded-Proto    -> LAN client behind the proxy -> wss on the effective proxy port
-The proxy stamps X-Forwarded-Proto: https; the Next.js /api proxy (desktop path) forwards no such header,
-so the header is a reliable LAN-vs-desktop discriminator.
+The proxy stamps X-Forwarded-Proto: https; the desktop window's requests reach the backend directly with
+no such header, so the header is a reliable LAN-vs-desktop discriminator.
 """
 from fastapi import FastAPI
 from fastapi.testclient import TestClient

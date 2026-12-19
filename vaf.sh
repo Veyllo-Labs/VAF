@@ -172,7 +172,7 @@ cmd_start() {
     # Start VAF in headless background mode
     # VAF_NATIVE_WRAPPER=1 triggers run_headless() in tray.py:
     #   - Starts FastAPI/Uvicorn backend on :8001
-    #   - Starts Next.js frontend via FrontendManager
+    #   - The backend serves the web interface on the same port
     #   - Blocks on signal.pause() (SIGTERM-safe, no terminal needed)
     info "Starting VAF (headless mode)..."
     export PYTHONPATH="$DIR:$PYTHONPATH"
@@ -201,7 +201,7 @@ cmd_start() {
     done
 
     ok "Log: $LOG_DIR/vaf_run.log"
-    ok "Open in browser: http://localhost:3000"
+    ok "Open in browser: http://localhost:${BACKEND_PORT} (http://localhost:8005 while HTTPS is on)"
     echo ""
 }
 

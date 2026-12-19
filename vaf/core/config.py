@@ -18,8 +18,8 @@ from vaf.core.nesting import nesting_depth as _nesting_depth
 # Single source of truth for legacy local-admin scope (before bootstrap sets real admin UUID)
 LEGACY_LOCAL_ADMIN_SCOPE_ID = "00000000-0000-0000-0000-000000000001"
 
-# Network settings whose change re-binds the servers: the tray restarts frontend, backend
-# and proxy for them (vaf/tray.py on_config_changed and its file poll read this tuple).
+# Network settings whose change re-binds the servers: the tray restarts the backend and the
+# proxy for them (vaf/tray.py on_config_changed and its file poll read this tuple).
 NETWORK_RESTART_KEYS = (
     "local_network_enabled",
     "local_network_tls_enabled",
@@ -545,6 +545,7 @@ class Config:
         "server_mode": False,                  # True = server installation (LAN always on, no desktop UI controls)
         "inference_profile": "local",          # local = models and speech containers may run here; api = none, everything via providers (vaf/core/inference_profile.py)
         "web_ui_enabled": True,                # False vetoes `vaf run --web` and the tray's desktop window; plain `vaf run` never starts the web UI
+        "web_ui_dir": "",                      # A folder of your own built web interface the server serves instead of VAF's own web/out; "" = VAF's own. Only `vaf server ui set|reset` writes it
         "server_persistence_enabled": False,   # Keep server running after exit
         "tray_autostart": False,               # Auto-start tray on OS login
         "debug_logs_enabled": True,            # Write domain logs, timeline and queue.log; ON by default (the log GC bounds disk use). No UI toggle - user opt-out via config.json.
@@ -760,7 +761,7 @@ class Config:
         "local_network_enabled": False,                            # Enable local network access (LAN only)
         "local_network_force_enabled": False,                      # If True, always keep local_network_enabled=True (cannot be turned off by UI/API)
         "local_network_port": 8001,                                # Backend port for local network
-        "local_network_port_frontend": 3000,                       # Frontend port for local network
+        "local_network_port_frontend": 3000,                       # No listener: the firewall's second port and the `next dev` port
         "local_network_firewall_enabled": True,                    # Enable OS firewall rules
         "local_network_jwt_secret": "",                            # JWT secret (auto-generated if empty)
         "local_network_jwt_expiry_hours": 720,                     # Admin-only. A network sign-in's lifetime at most, in hours (30 days); the window on this machine always gets 30 days
@@ -1342,6 +1343,9 @@ class Config:
         # Which engine runs the local model: a server launch for every account at once.
         "local_engine",
         "auto_start_local_server", "tray_autostart", "web_ui_enabled", "server_persistence_enabled",
+        # The folder the server serves as the web interface, to every account and, with Local
+        # Network on, to every admitted device without a sign-in for its assets.
+        "web_ui_dir",
         "debug_logs_enabled", "server_idle_timeout", "telegram_idle_timeout", "telegram_debounce_seconds",
         "redis_url", "redis_enabled", "use_docker",
         "local_admin_scope_id", "local_admin_username",
@@ -1586,6 +1590,10 @@ class Config:
         # planted.
         "local_network_ssl_cert": "ssl_utils.install_certificate",
         "local_network_ssl_key": "ssl_utils.install_certificate",
+        # The folder the server serves as the web interface: only `vaf server ui set`, in a
+        # terminal on this machine, which checks it first. A stolen session would point it at a
+        # folder of its choice, whose pages every account then opens with its cookie.
+        "web_ui_dir": "vaf server ui",
         # The per-account connection lists: the cloud routes and the sync worker, the mail
         # routes (`email_accounts.save_email_config`), the GitHub routes
         # (`github_routes._save_github_config`). A body could otherwise point another

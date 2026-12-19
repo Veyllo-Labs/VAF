@@ -3,10 +3,11 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """Windows Job Objects: one process tree that ends together, and limits the kernel enforces.
 
-Three places start a child that must not outlive its owner or must stay within limits: the
-local model server (vaf/core/backend.py), the web frontend (vaf/harness/frontend_manager.py)
-and the workbook reader (vaf/core/workbook_pool.py, a memory and CPU limit per worker).
-They share this module instead of three hand-written copies of the structures.
+Two places start a child that must not outlive its owner or must stay within limits: the
+local model server (vaf/core/backend.py) and the workbook reader (vaf/core/workbook_pool.py,
+a memory and CPU limit per worker). They share this module instead of hand-written copies of
+the structures. (The web interface had a server process of its own once; the backend serves
+it now, so it has no child to hold.)
 
 - `create_job(name=None, **limits)`: ``CreateJobObjectW``, then `set_limits` when any limit
   is asked for. A job whose limits cannot be set is closed and None comes back, so a caller

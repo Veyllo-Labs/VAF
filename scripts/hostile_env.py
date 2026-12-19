@@ -869,7 +869,7 @@ _REFUSAL_BUDGET_S = 60.0
 # run; tests/test_service_port_guard.py ties it to the product's own port defaults.
 _VAF_SERVICE_PORTS = (
     443,    # the integrated HTTPS proxy (local_network_https_port's default)
-    3000,   # the web UI (Next.js)
+    3000,   # the web interface's development server (next dev)
     5002,   # text to speech (service_stack.py)
     5003,   # speech to text (service_stack.py)
     5005,   # the document converter, Gotenberg (service_stack.py)

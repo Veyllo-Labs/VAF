@@ -11,7 +11,8 @@ The web and desktop layer of the VAF app, apart from the engine in ``vaf.core``:
   frames the browsers receive.
 - ``live_view``: the live record of what a chat is doing right now, for a browser that was
   not watching it.
-- ``frontend_manager``: the Next.js process of the web UI.
+- ``ui_bundle``: the web interface, served by the web server from a folder of built files
+  (VAF's own ``web/out`` or a folder of your own), and the one-shot build of ``web/out``.
 - ``desktop_window``: the native app window (pywebview).
 - ``display_platform``: the Linux display-server choice for the desktop window.
 

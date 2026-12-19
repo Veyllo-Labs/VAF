@@ -11,7 +11,7 @@ import { useTranslations } from 'next-intl';
 import { Background, Controls, Position, useEdgesState, useNodesState } from 'reactflow';
 import 'reactflow/dist/style.css';
 
-import { getApiBase, getApiDirectBase } from '@/lib/utils';
+import { getApiBase } from '@/lib/utils';
 import { compareVersions, formatVersion } from '@/lib/version';
 import { useThemeStore } from '@/lib/themeStore';
 
@@ -111,13 +111,10 @@ interface UpdateResult {
 }
 
 /** Where the update side of the dialog is. The waiting state is the interesting
- *  one: the server it is talking to is gone on purpose while it holds.
- *
- *  `backendUp` is what the DIRECT backend poll saw while the Next proxy is
- *  still down for its post-update rebuild: 'new' = the update itself is done
- *  and only the interface is still building; 'old' = the previous version is
- *  answering again after being down, which smells like a rollback (the failed
- *  phase needs the authenticated outcome and can only follow via same-origin). */
+ *  one: the server it is talking to is gone on purpose while it holds. The
+ *  server that serves this page is the backend itself, so its /api/version is
+ *  the one voice that says when the new version is back (the pages answer with
+ *  a loading screen until the new web interface is built). */
 type UpdatePhase =
     | { kind: 'idle' }
     | { kind: 'checking' }
@@ -125,10 +122,10 @@ type UpdatePhase =
     | { kind: 'available'; latest: string; releaseUrl?: string }
     | { kind: 'confirm'; latest: string; releaseUrl?: string }
     | { kind: 'applying'; latest: string }
-    | { kind: 'waiting'; from: string; to: string; startedAt: number; serverStartedAt?: string | null; freshAfterMs?: number; backendUp?: 'new' | 'old' }
+    | { kind: 'waiting'; from: string; to: string; startedAt: number; serverStartedAt?: string | null; freshAfterMs?: number }
     | { kind: 'done'; to: string }
     | { kind: 'failed'; from: string; to: string; outcome: UpdateResult['outcome']; error?: string | null }
-    | { kind: 'timeout'; from: string; to: string; serverStartedAt?: string | null; freshAfterMs?: number; backendUp?: 'new' | 'old' };
+    | { kind: 'timeout'; from: string; to: string; serverStartedAt?: string | null; freshAfterMs?: number };
 
 export interface UpdateRepairModalProps {
     currentUser?: { role?: string } | null;
@@ -470,22 +467,12 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
 
     useEffect(() => {
         if (phase.kind !== 'waiting') return;
-        const { from, to, startedAt, serverStartedAt, backendUp } = phase;
+        const { from, to, startedAt, serverStartedAt } = phase;
         // The client-clock reference for "is this outcome from OUR run": the
         // FIRST click's time, carried across a timeout's "keep waiting" (which
         // restarts startedAt so the ten-minute window begins again).
         const freshAfterMs = phase.freshAfterMs ?? startedAt;
         let stopped = false;
-        // The Next proxy this page came from is down for its own post-update
-        // rebuild, usually for minutes after the backend is already back. The
-        // direct backend origin is the only voice during that window; it can
-        // answer /api/version (unauthenticated), nothing more.
-        const directBase = getApiDirectBase();
-        let directDownStreak = 0;
-        // "Down at least twice in a row, earlier": only then is the OLD version
-        // answering a signal (the restart happened and landed on `from`, i.e. a
-        // rollback) rather than the updater simply not having stopped us yet.
-        let directWasDown = false;
         let resultTick = 0;
 
         const fetchVersion = async (base: string, withCredentials: boolean): Promise<string | null> => {
@@ -530,7 +517,7 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
                 // dialog would show this timeout screen - and hide the repair half
                 // behind its overlay - for the rest of the browser session.
                 clearSession(SESSION_PENDING);
-                setPhase({ kind: 'timeout', from, to, serverStartedAt, freshAfterMs, backendUp });
+                setPhase({ kind: 'timeout', from, to, serverStartedAt, freshAfterMs });
                 return;
             }
 
@@ -544,8 +531,8 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
                     setPhase({ kind: 'done', to: sameOrigin });
                     return;
                 }
-                // The OLD version is answering through the proxy, so the outcome
-                // file is readable now (authenticated, hence same-origin only).
+                // The OLD version is answering, so the outcome file is readable
+                // now (authenticated, same-origin).
                 // A fresh non-success outcome is the failure this dialog used to
                 // sit out until the timeout; no fresh outcome means the updater
                 // has not stopped the service yet - keep waiting.
@@ -567,27 +554,9 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
                             }
                         }
                     } catch {
-                        /* the proxy may drop again mid-restart; keep waiting */
+                        /* the server may drop again mid-restart; keep waiting */
                     }
                 }
-                return;
-            }
-
-            if (!directBase) return;
-            const direct = await fetchVersion(directBase, false);
-            if (stopped) return;
-            if (direct === null) {
-                directDownStreak += 1;
-                if (directDownStreak >= 2) directWasDown = true;
-                return;
-            }
-            directDownStreak = 0;
-            if (from && compareVersions(direct, from) > 0) {
-                if (backendUp !== 'new') {
-                    setPhase({ kind: 'waiting', from, to, startedAt, serverStartedAt, freshAfterMs, backendUp: 'new' });
-                }
-            } else if (directWasDown && !backendUp) {
-                setPhase({ kind: 'waiting', from, to, startedAt, serverStartedAt, freshAfterMs, backendUp: 'old' });
             }
         };
         const id = setInterval(tick, 2500);
@@ -1220,16 +1189,7 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
                                                 to: formatVersion(phase.to).display || phase.to,
                                             })}
                                         </h3>
-                                        <p className="text-sm text-gray-600 max-w-md">
-                                            {phase.backendUp === 'new' ? tM('waitingRebuilding')
-                                                : phase.backendUp === 'old' ? tM('waitingBackOld')
-                                                    : tM('waitingBody')}
-                                        </p>
-                                        {phase.backendUp === 'new' && (
-                                            <p className="text-xs text-green-600 flex items-center gap-1">
-                                                <Check size={13} /> {tM('waitingBackendDone')}
-                                            </p>
-                                        )}
+                                        <p className="text-sm text-gray-600 max-w-md">{tM('waitingBody')}</p>
                                         <p className="text-xs text-gray-400 font-mono">{tM('waitingElapsed', { time: mmss(elapsed) })}</p>
                                         <p className="text-xs text-gray-400">{tM('waitingKeepOpen')}</p>
                                     </>
@@ -1279,9 +1239,7 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
                                     <>
                                         <AlertTriangle size={30} className="text-amber-500" />
                                         <h3 className="text-lg font-semibold text-gray-800">{tM('timeoutTitle')}</h3>
-                                        <p className="text-sm text-gray-600 max-w-md">
-                                            {phase.backendUp === 'new' ? tM('timeoutRebuildBody') : tM('timeoutBody')}
-                                        </p>
+                                        <p className="text-sm text-gray-600 max-w-md">{tM('timeoutBody')}</p>
                                         <div className="flex items-center gap-2">
                                             <button
                                                 onClick={() => setPhase({
@@ -1291,7 +1249,6 @@ export default function UpdateRepairModal({ currentUser, onClose }: UpdateRepair
                                                     startedAt: Date.now(),
                                                     serverStartedAt: phase.serverStartedAt ?? null,
                                                     freshAfterMs: phase.freshAfterMs,
-                                                    backendUp: phase.backendUp,
                                                 })}
                                                 className="h-10 px-4 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-sm text-gray-700"
                                             >

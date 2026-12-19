@@ -237,12 +237,17 @@ def _install_bridge_deps() -> None:
 
 
 def _invalidate_web_build(root: Path) -> None:
-    # The frontend rebuilds lazily when web/.next/BUILD_ID is missing
-    # (frontend_manager.py), so invalidating is enough - no build here.
+    # The web server builds VAF's own web interface when web/out is missing
+    # (vaf/harness/ui_bundle.py, at the next start), so removing it is enough -
+    # no build here. The service is stopped before this runs, so nothing serves
+    # the folder while it goes.
+    import shutil
     try:
-        bid = root / "web" / ".next" / "BUILD_ID"
-        if bid.exists():
-            bid.unlink()
+        out = root / "web" / "out"
+        if out.is_dir() and not out.is_symlink():
+            shutil.rmtree(out)
+        elif out.exists() or out.is_symlink():
+            out.unlink()
     except Exception:
         pass  # non-fatal
 
@@ -472,7 +477,7 @@ def _apply(dry_run: bool, assume_yes: bool, target_tag: str | None,
             ("npm ci in web/ (always: no previous commit to compare the lockfile with)"
              if non_git else "npm ci in web/ (only if frontend deps changed)"),
             "npm ci in vaf/whatsapp_node (only if the bridge's packages differ from its lockfile)",
-            "invalidate web/.next (lazy rebuild on next start)",
+            "remove web/out (the web interface is rebuilt at the next start)",
             "run config/state migrations",
             "restart the VAF service",
             f"verify `vaf --version` == {target_version}",

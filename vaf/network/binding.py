@@ -13,6 +13,7 @@ VAF is served to private networks only, never to the internet: the layers that h
 the Security Model of docs/setup/NETWORK_FEATURES.md.
 """
 
+import os
 import socket
 import ipaddress
 import itertools
@@ -411,7 +412,7 @@ def effective_client_ip(peer_ip: str | None, forwarded_for: str | None) -> str:
 
     The polarity is deliberately fail-safe: a forwarding hop REMOVES trust, it never grants it.
     ``X-Forwarded-For`` is honoured only when the immediate peer is itself loopback (a relay
-    on this machine: the integrated proxy, the Next.js /api door, a tunnel or reverse proxy
+    on this machine: the integrated proxy, a tunnel or reverse proxy
     the owner put in front). A direct non-loopback peer keeps its socket address no matter
     what it claims.
 
@@ -426,8 +427,8 @@ def effective_client_ip(peer_ip: str | None, forwarded_for: str | None) -> str:
     rule, and it does not hang on a server default anywhere. A hop that is not an IP literal (a name such as "localhost", which is_localhost
     accepts) ends the walk as "unknown", which is neither local nor admitted.
 
-    No hops, or only loopback hops (internal loopback IPC, the desktop through the Next.js
-    /api door, which forwards its own 127.0.0.1): the peer, unchanged.
+    No hops, or only loopback hops (internal loopback IPC, a relay on this machine that
+    forwards its own 127.0.0.1): the peer, unchanged.
 
     NAMED BOUNDARY: a raw TCP forward on this machine (``ssh -R``, socat) writes no header at
     all, so its clients ARE this machine to every check. Never put one in front of VAF.
@@ -631,7 +632,7 @@ def hsts_for_host(dialled_host: str | None) -> Optional[str]:
     HSTS applies to a host name on EVERY port, for a year: the browser then refuses plain
     HTTP to any port of that name. The local certificate names `localhost`, this machine's
     host name and its FQDN besides its addresses, and those names are how every other service
-    on the machine is reached too (the Web UI on port 3000, a NAS page, a printer, an app on
+    on the machine is reached too (the web interface on 8001, a NAS page, a printer, an app on
     another port); HSTS on them would make each plain-HTTP one unreachable from that browser
     for a year. So a year is never sent for `localhost` or `*.localhost`, nor for one of this
     machine's own names: any name whose first label is the first label of a name the
@@ -728,16 +729,26 @@ def _cannot_be_rebound(hostport: str | None) -> bool:
         return False
 
 
+# The origin of the web interface's development server (``next dev``), when one runs. An
+# environment variable and never a config key: an origin trusted with the owner's cookie is not
+# a setting a web session may write.
+WEB_UI_DEV_ORIGIN_ENV = "VAF_WEB_UI_DEV_ORIGIN"
+
+
 def is_own_frontend_origin(origin: str | None) -> bool:
-    """True for the Web UI served on this machine: plain http on a loopback name, on the port
-    the frontend really runs on (:func:`frontend_port`). This is the one origin that reaches the
-    backend CROSS-origin (the WebSocket and ``/api/version`` while the Next server rebuilds),
-    so it is also the whole CORS allow list."""
-    parts = _origin_tuple(origin)
-    if parts is None:
+    """True for the one page origin that may reach the backend CROSS-origin: the web
+    interface's development server, named by ``VAF_WEB_UI_DEV_ORIGIN`` and only when that is
+    plain http on a loopback name. Without the variable, no origin is.
+
+    The backend serves the web interface itself (vaf/harness/ui_bundle.py), so every page VAF
+    ships is same-origin with the API. This used to trust plain http on the frontend port
+    (3000) by default. Nothing of VAF listens there any more, and ``localhost:3000`` is
+    same-site with ``localhost:8001``, so that default would hand any other local app on that
+    port the owner's trust, cookie included. It is also the whole CORS allow list."""
+    wanted = _origin_tuple(os.environ.get(WEB_UI_DEV_ORIGIN_ENV) or "")
+    if wanted is None or wanted[0] != "http" or wanted[1] not in _LOOPBACK_NAMES:
         return False
-    scheme, host, port = parts
-    return scheme == "http" and host in _LOOPBACK_NAMES and port == frontend_port()
+    return _origin_tuple(origin) == wanted
 
 
 def is_own_origin(origin: str | None, headers, *, scheme: str) -> bool:
@@ -746,7 +757,7 @@ def is_own_origin(origin: str | None, headers, *, scheme: str) -> bool:
     Own is: this request's own origin (``scheme`` + ``Host``, with a proxy's
     ``X-Forwarded-Proto`` taking the scheme), the origin a TLS proxy was dialled under
     (``https://`` + ``X-Forwarded-Host``: the integrated proxy, nginx), or the Web UI on this
-    machine (:func:`is_own_frontend_origin`). ``null`` never is. This answers WHICH origin is
+    machine's development server (:func:`is_own_frontend_origin`). ``null`` never is. This answers WHICH origin is
     own only; whether the Host itself may be trusted is :func:`foreign_request_reason`'s first
     step, which runs before this on every browser request. It is also the one answer for an
     origin a page hands the API as data (an OAuth return address), so there are not two.
@@ -777,12 +788,13 @@ def foreign_request_reason(headers, *, scheme: str, method: str) -> Optional[str
 
     1. No ``Origin`` and no ``Sec-Fetch-Site``: not a web page, not judged.
     2. The ``Host`` the browser dialled must be ``localhost`` or an IP address (DNS rebinding).
-       ``X-Forwarded-Host`` is held to the same rule unless ``X-Forwarded-Proto`` is https: the
-       Next.js /api door forwards the browser's Host that way, and a TLS door cannot be rebound
+       ``X-Forwarded-Host`` is held to the same rule unless ``X-Forwarded-Proto`` is https: a
+       relay on this machine forwards the browser's Host that way, and a TLS door cannot be rebound
        (the certificate does not match the attacker's name). The real Host is always checked, so
        forwarding headers a same-origin page adds itself buy it nothing.
     3. With an ``Origin``: it must be this request's own origin, the origin a TLS proxy was
-       dialled under (``https://`` + X-Forwarded-Host), or the Web UI (:func:`is_own_frontend_origin`).
+       dialled under (``https://`` + X-Forwarded-Host), or the development server
+       (:func:`is_own_frontend_origin`).
        ``null`` is never own.
     4. Without one: ``Sec-Fetch-Site`` same-origin or none (typed, bookmarked) passes, and so does
        a top-level GET navigation, a link the person followed (how OAuth callbacks arrive; an
@@ -1069,59 +1081,20 @@ def _port_or(value, default: int) -> int:
     return port if 0 < port < 65536 else default
 
 
-def frontend_port_file() -> str:
-    """The file the running Web UI (Next.js) records the port it really bound in.
-
-    The frontend process writes it on start and removes it on stop; ``FrontendManager`` in
-    VAF's product layer reads and writes it through this path, and so does
-    ``frontend_port`` below, which is why the path lives here and not in that layer.
-    """
-    import os
-
-    return os.path.join(os.path.expanduser("~"), ".vaf", "web_port")
-
-
-def recorded_frontend_port(path: Optional[str] = None) -> Optional[int]:
-    """The port in the frontend's record (``frontend_port_file`` unless ``path`` is given), or
-    None when there is no record or it holds anything but digits. Never raises: a record that
-    cannot be read is the same as none."""
-    import os
-
-    try:
-        port_file = path or frontend_port_file()
-        if os.path.exists(port_file):
-            with open(port_file, "r") as f:
-                content = f.read().strip()
-                if content.isdigit():
-                    return int(content)
-    except Exception:
-        pass
-    return None
-
-
 def frontend_port() -> int:
-    """The port the Web UI (Next.js) actually serves on - the one answer every reader uses.
+    """The plain-HTTP port this machine's own desktop window and browser open the web
+    interface on - the one answer every reader uses (ws-config, the OAuth returns, the tray).
 
-    The frontend moves to the next free port when the configured one is taken and writes the
-    port it really bound to a file (``recorded_frontend_port``, removed again on stop).
-    That file is the truth while the frontend runs; the config value answers before it starts
-    and after it stopped. ``VAF_WEB_UI_PORT``, when set, overrides both. It used to be read in
-    five places with a hardcoded fallback of 3000 and was set nowhere, so a frontend that had
-    moved to 3001 got its OAuth return sent to a port nothing listened on.
-
-    The record is read here directly, without the ``FrontendManager`` singleton, so the lookup
-    imports nothing from the product layer.
+    The backend serves the web interface itself (vaf/harness/ui_bundle.py), so this is the
+    backend's plain local port: the internal channel (8005) when TLS is on, whose 8001 then
+    speaks HTTPS, else 8001. The rule is ``parent_relay.internal_api_base``'s, which a
+    subprocess uses for the same listener: one rule, not two. The tray and ``vaf run --web``
+    bind these fixed ports, so ``local_network_port`` is not read here either.
     """
-    import os
+    from urllib.parse import urlsplit
 
-    override = _port_or(os.environ.get("VAF_WEB_UI_PORT"), 0)
-    if override:
-        return override
-    active = _port_or(recorded_frontend_port(), 0)
-    if active:
-        return active
-    from vaf.core.config import Config
-    return _port_or(Config.get("local_network_port_frontend", 3000), 3000)
+    from vaf.core.parent_relay import internal_api_base
+    return urlsplit(internal_api_base()).port or 8001
 
 
 def resolve_lan_access_ports(wait_for_proxy: bool = False, timeout_s: float = 10.0) -> Tuple[int, int]:
@@ -1138,7 +1111,10 @@ def resolve_lan_access_ports(wait_for_proxy: bool = False, timeout_s: float = 10
     LAN-facing listener and the backend port is the secondary one the firewall
     layer handles.
 
-    TLS off: (local_network_port, local_network_port_frontend).
+    TLS off: (local_network_port, local_network_port_frontend). Named boundary: nothing
+    listens on the frontend port any more (the backend serves the web interface); it stays
+    the firewall's second port because changing the pair changes the key of the firewall's
+    one elevation per process (vaf/network/firewall.py) and would ask for a password again.
     """
     from vaf.core.config import Config
 

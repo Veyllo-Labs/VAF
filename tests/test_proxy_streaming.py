@@ -101,14 +101,12 @@ class _Upstream:
 
 @pytest.fixture
 def relay(monkeypatch):
-    """(proxy port, upstream): the real proxy app on a door listener, both origins pointed at
-    the mock upstream."""
+    """(proxy port, upstream): the real proxy app on a door listener, its one origin (the
+    backend, which serves the pages too) pointed at the mock upstream."""
     upstream = _Upstream()
-    monkeypatch.setattr(proxy, "_frontend_client", None)
     monkeypatch.setattr(proxy, "_backend_client", None)
     with serving(uvicorn.Config(upstream, lifespan="off", log_config=None)) as (up_port, _s):
         origin = f"http://127.0.0.1:{up_port}"
-        monkeypatch.setattr(proxy, "FRONTEND_ORIGIN", origin)
         monkeypatch.setattr(proxy, "BACKEND_ORIGIN", origin)
         config = uvicorn.Config(proxy.create_proxy_app(), lifespan="on", log_config=None,
                                 **door.door_options())
@@ -340,7 +338,7 @@ def test_a_stalled_body_gets_408(relay, monkeypatch):
 
 
 def test_the_pools_match_the_door(monkeypatch):
-    """AC 17: both pooled clients hold as many connections as the door serves: a streamed
+    """AC 17: the pooled client holds as many connections as the door serves: a streamed
     response holds its upstream connection while the device reads, and a smaller pool let a
     few slow readers starve every other request. MUTATION: max_connections=50 - red."""
     import httpx
@@ -353,19 +351,15 @@ def test_the_pools_match_the_door(monkeypatch):
 
     monkeypatch.setattr(httpx, "AsyncClient", _Recording)
     monkeypatch.setattr(door, "MAX_CONNECTIONS", 77)
-    monkeypatch.setattr(proxy, "_frontend_client", None)
     monkeypatch.setattr(proxy, "_backend_client", None)
 
-    async def _both():
-        clients = [await proxy._get_client(proxy.FRONTEND_ORIGIN),
-                   await proxy._get_client(proxy.BACKEND_ORIGIN)]
-        for client in clients:
-            await client.aclose()
-        return clients
+    async def _one():
+        client = await proxy._get_client(proxy.BACKEND_ORIGIN)
+        await client.aclose()
+        return client
 
-    clients = asyncio.run(_both())
-    assert clients[0] is not clients[1]
-    assert [limits.max_connections for limits in made] == [door.connection_cap()] * 2 == [77, 77]
+    asyncio.run(_one())
+    assert [limits.max_connections for limits in made] == [door.connection_cap()] == [77]
 
 
 # --------------------------------------------------------------------------- WebSocket

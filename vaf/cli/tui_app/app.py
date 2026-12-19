@@ -1349,17 +1349,10 @@ def _exec_restart() -> None:
 
     The re-exec is the classic lane's, `vaf.cli.reexec.reexec`, which starts
     again what was started (`python -m vaf.main`, the console script, a
-    wrapper package's `python -m`). What is NOT ported is the classic lane's
-    npm teardown: `npm_process` is initialised to None there and never
-    assigned, so that block has always been dead. The frontend, if this
-    process owns one at all, is torn down through its manager.
+    wrapper package's `python -m`). There is no frontend process to stop:
+    the backend serves the web interface itself.
     """
     from vaf.cli.ui import UI as _UI
-    try:
-        from vaf.harness.frontend_manager import FrontendManager
-        FrontendManager().stop_frontend(wait_for_exit=True)
-    except Exception:
-        pass
     try:
         from vaf.cli.reexec import reexec
         reexec()

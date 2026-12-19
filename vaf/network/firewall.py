@@ -151,6 +151,10 @@ def _sources(*, narrow_lan: bool = False) -> list:
 # Failures are deliberately not retried in-process for the same sources: a second
 # unprompted dialog is exactly the annoyance this guards against. A change of the
 # admitted networks is a new key, so an admin's change is applied without a restart.
+# NAMED BOUNDARY, the second port: with TLS off it is `local_network_port_frontend`, on which
+# nothing of VAF listens any more (the backend serves the web interface on its own port). It
+# stays in the pair because a different pair is a new key, and a new key asks for the
+# password again on every machine that already answered it.
 _attempted_ports: dict = {}   # {(port, frontend, sources): "present"|"created"|True|False|None}
 _attempt_lock = threading.Lock()
 # Access ports whose "cannot gain root" line this process already wrote. Deliberate: the

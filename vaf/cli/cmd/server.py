@@ -973,3 +973,69 @@ def ca_renew(yes: bool = typer.Option(False, "--yes", help="Do not ask")):
         return
     _peer_trust_line(result.new_authority or "")
     _finish_with_reload("The authority is renewed.")
+
+
+ui_app = typer.Typer(help="The web interface VAF serves: show it, serve your own, go back to VAF's own")
+app.add_typer(ui_app, name="ui")
+
+_PUBLIC_FILES_NOTE = ("Every file in the folder is served to every client VAF admits; only its "
+                      "pages need a sign-in. Keep nothing in it that is not part of the interface.")
+
+
+@ui_app.command("show")
+def ui_show():
+    """Which web interface VAF serves: VAF's own or yours, its folder, whether it is built, and
+    the address this machine opens it on."""
+    from rich.markup import escape
+
+    from vaf.harness import ui_bundle
+    from vaf.network.binding import frontend_port
+    bundle = ui_bundle.current_bundle()
+    built = ui_bundle.is_built(bundle.root)
+    source = "your own" if bundle.source == "custom" else "VAF's own"
+    _line(f"\n[bold]Web interface:[/bold] {source}")
+    _line(f"  Folder:  {escape(str(bundle.root))}")
+    if built:
+        _line("  State:   built")
+    elif bundle.source == "own":
+        _line("  State:   not built; VAF builds it when it starts (or run `cd web && npm run build`)")
+    else:
+        _line("  State:   no index.html in the folder")
+    _line(f"  Address: http://localhost:{frontend_port()}")
+    if bundle.refused:
+        UI.error(f"Your folder {bundle.configured} is not served: {bundle.refused}. VAF serves "
+                 "its own instead; fix the folder or run `vaf server ui reset`.")
+    if bundle.source == "custom":
+        UI.info(_PUBLIC_FILES_NOTE)
+    _line()
+
+
+@ui_app.command("set")
+def ui_set(folder: str = typer.Argument(..., help="The folder of your built web interface, with an index.html")):
+    """Serve a web interface you built yourself on VAF's own address, with VAF's sign-in. A
+    running VAF serves it from the next page load on, without a restart.
+
+    Exit code 0 set, 1 refused and nothing changed."""
+    from pathlib import Path
+
+    from vaf.harness import ui_bundle
+    candidate = Path(folder.strip()).expanduser()
+    if not candidate.is_absolute():
+        candidate = Path.cwd() / candidate
+    why = ui_bundle.custom_dir_refusal(str(candidate))
+    if why is not None:
+        UI.error(f"{folder} cannot be served: {why}. Nothing was changed.")
+        raise typer.Exit(EXIT_REFUSED)
+    resolved = str(candidate.resolve())
+    Config.set(ui_bundle.CONFIG_KEY, resolved)
+    UI.success(f"VAF serves {resolved} as its web interface from the next page load on, no "
+               "restart needed.")
+    UI.info(_PUBLIC_FILES_NOTE)
+
+
+@ui_app.command("reset")
+def ui_reset():
+    """Go back to VAF's own web interface."""
+    from vaf.harness import ui_bundle
+    Config.set(ui_bundle.CONFIG_KEY, "")
+    UI.success("VAF serves its own web interface again from the next page load on.")

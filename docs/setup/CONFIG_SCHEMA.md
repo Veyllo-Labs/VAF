@@ -2,7 +2,7 @@
 
 Authoritative reference for VAF's configuration keys. The single source of truth is the
 `DEFAULTS` dict in [vaf/core/config.py](../../vaf/core/config.py); this page organizes those
-keys by area. Defaults shown here match `Config.DEFAULTS` (398 keys).
+keys by area. Defaults shown here match `Config.DEFAULTS` (399 keys).
 
 Who may write a key through a settings save (`PATCH /api/config`, the WebSocket
 `save_config`) is decided by its name, `Config.is_global_config_key`, and the rule is an
@@ -415,7 +415,7 @@ See [docs/setup/SERVER_MODE.md](SERVER_MODE.md) and
 | `local_network_force_enabled` | `False` | Force-enable LAN access. |
 | `local_network_firewall_enabled` | `True` | Manage OS firewall rules. |
 | `local_network_port` | `8001` | Backend API port. |
-| `local_network_port_frontend` | `3000` | Web UI port. |
+| `local_network_port_frontend` | `3000` | No listener: the backend serves the web interface on its own port. Kept as the firewall's second port (changing the pair would ask for a firewall password again) and as the port of the web interface's development server (`next dev`, see [WEB_UI.md](../web-ui/WEB_UI.md#development)). |
 | `local_network_https_port` | `443` | HTTPS port. |
 | `local_network_allowed_networks` | `[]` | Admin-only. Private networks (CIDR) admitted besides the local ones, e.g. `100.64.0.0/10` for Tailscale/NetBird. Public networks, `0.0.0.0/0` and IPv6 are refused and reported by `vaf doctor`. Read on every request; on a change the running VAF tries to re-apply the OS firewall where it can gain root (not the server's service: there `vaf server provision` does it), no restart. See [NETWORK_FEATURES.md](NETWORK_FEATURES.md#remote-access-over-a-vpn). |
 | `local_network_vpn_only` | `False` | Admin-only. Admit the networks of the detected VPN interfaces instead of the local networks (plus the list above); the home network is locked out. `vaf server provision` turns it on when it first sets up a server that has a public IPv4 address (a re-run never changes it). |
@@ -450,7 +450,8 @@ See [docs/setup/SERVER_MODE.md](SERVER_MODE.md) and
 | `sandbox_env_process_max_hours` | `8` | Admin-only. A background process in an environment (a dev server) is ended after this. |
 | `sandbox_env_network_max` | `"open"` | Admin-only. The widest network an environment may ask for, in the order `none`, `registries`, `open`. The default lets the agent choose; a server for several people may cap it at `registries`. A value that is none of the three is read as `none`. |
 | `sandbox_env_registry_hosts` | `["pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "registry.yarnpkg.com", "github.com", "codeload.github.com", "objects.githubusercontent.com", "deb.debian.org", "security.debian.org"]` | Admin-only. The hosts the `registries` proxy lets through, matched exactly. The two Debian hosts are the environment image's own apt sources, for the coder's root lane. Changing the list recreates the proxy on the next use. |
-| `web_ui_enabled` | `True` | Starts nothing by itself. `vaf run --web` hosts the web UI only while this is true (the flag is still required; plain `vaf run` never starts the web UI). The tray always starts the frontend; this key only decides whether it then opens the desktop window. False vetoes `--web` and the window. |
+| `web_ui_enabled` | `True` | Starts nothing by itself. `vaf run --web` hosts the web UI only while this is true (the flag is still required; plain `vaf run` never starts the web UI). The backend always serves the web interface on its own port; this key only decides whether the tray opens the desktop window and whether `--web` starts a server. False vetoes `--web` and the window. |
+| `web_ui_dir` | `""` | Admin-only. A folder holding a web interface you built yourself (an `index.html` at its top); the server serves it on its own address, with VAF's sign-in, instead of VAF's own `web/out`. Empty means VAF's own. Refused, and VAF's own served instead, when the path is not absolute, has no `index.html`, lies in VAF's state or contains the home folder, the checkout or a state folder: every file in it is served to every admitted client, only the pages are gated. Read at every page load, so a change needs no restart. Only `vaf server ui set` and `vaf server ui reset` write it; a settings save cannot (`Config.ROUTE_OWNED_KEYS`). See [WEB_UI.md](../web-ui/WEB_UI.md#serving-your-own-web-interface). |
 | `tray_autostart` | `False` | Start the desktop tray on login. |
 | `theme` | `vaf` | Terminal colour theme for both terminal lanes; catalog in `vaf/cli/themes.py`. The default is monochrome. Changed by `t` / `theme <name>` in the app, or the Theme row in `vaf settings`. |
 | `tui_mode` | `app` | Terminal UI lane for `vaf run`: `app` (full-screen terminal app), `modern` (prompt-toolkit lane), `classic` (plain prompt). `vaf run --classic` overrides per invocation. |

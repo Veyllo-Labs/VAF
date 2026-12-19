@@ -104,7 +104,7 @@ def get_authorization_url(
 ) -> Tuple[str, str]:
     """
     Build GitHub OAuth authorize URL. Returns (auth_url, state).
-    redirect_base: frontend origin for post-OAuth redirect (e.g. http://localhost:3000).
+    redirect_base: frontend origin for post-OAuth redirect (e.g. http://localhost:8001).
     scope: SCOPE_FULL (repo) or SCOPE_READ_ONLY (public_repo).
     username/user_scope_id: stored in state so callback can attribute account to the right user.
     """

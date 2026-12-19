@@ -91,9 +91,24 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - Applications built on VAF see VAF's model downloads on the event stream
   (`model_download_progress`, `model_download_done`), the same frames VAF's own download
   banner shows. Running an agent from your own code no longer pulls in VAF's web interface.
+- `vaf server ui show|set|reset`: VAF serves a web interface you built yourself (a folder with
+  an `index.html`) on its own address and with its own sign-in, instead of its own. A running
+  VAF picks the change up at the next page load. Every file in that folder is served to every
+  device VAF admits, so `set` refuses your home folder, VAF's own folders and anything that
+  contains them.
 
 ### Changed
 
+- The web interface is now served by VAF's own server on its own address
+  (`http://127.0.0.1:8001`, or `http://127.0.0.1:8005` for the desktop window while HTTPS is
+  on). The separate Node.js web server and port 3000 are gone, which saves about 230 MB of
+  memory; VAF builds the interface once at its first start after an install or an update and
+  shows its loading screen meanwhile. Your theme and language choice in the desktop window is
+  asked once more, because the page moved to a new address.
+- Breaking: `GET /` no longer answers `{"status": "VAF Backend Online"}`; it is the web
+  interface. A page on port 3000 is no longer trusted with your session by default; a
+  developer running the interface's development server names its origin in
+  `VAF_WEB_UI_DEV_ORIGIN` (wire contract `3e382ea01f7a`).
 - Settings, the setup wizards, the skill, tool, MCP server and workflow editors and the
   automation form are now named dialogs for screen readers.
 - The classic terminal (`vaf run --classic`, and a one-shot `vaf prompt` or `vaf run prompt`

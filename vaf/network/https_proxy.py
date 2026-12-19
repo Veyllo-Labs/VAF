@@ -5,9 +5,9 @@
 Integrated HTTPS reverse proxy for VAF (no Nginx required).
 
 When local_network_enabled and local_network_tls_enabled, this proxy listens on
-0.0.0.0:443 (or local_network_https_port) with SSL and forwards:
-  - /api/* and /ws -> http://127.0.0.1:8005 (internal HTTP channel; 8001 is HTTPS-only when TLS on)
-  - everything else -> http://127.0.0.1:3000 (frontend)
+0.0.0.0:443 (or local_network_https_port) with SSL and forwards everything (the API, the
+sockets, the sounds and the pages of the web interface, which the backend serves itself) to
+http://127.0.0.1:8005, the internal HTTP channel (8001 is HTTPS-only when TLS is on).
 
 Best practice: single entry point for HTTPS, TLS termination here.
 
@@ -107,51 +107,24 @@ def _logged_client(scope: Scope) -> str:
     except Exception:
         return "?"
 
-FRONTEND_ORIGIN = "http://127.0.0.1:3000"
-
-# Headers every PAGE relayed from the frontend carries, each added only when the frontend did
-# not set it (a page that sets its own keeps it). The backend's API responses have their own
-# table (_SecurityHeadersMiddleware in vaf/harness/web_server.py); pages had none at all, so the
-# login and the app could be framed by any site and carried no HSTS. Deliberately different
-# from the backend's table:
-# - no Permissions-Policy: the backend's microphone=() would switch off the web UI's own
-#   voice input, which runs in these pages;
-# - frame-ancestors 'none' on pages only: the interactive browser's viewer
-#   (/api/browser-vnc/, a backend response with X-Frame-Options: SAMEORIGIN) is framed by the
-#   UI, and a CSP frame-ancestors would override that. No page of the UI is framed by the UI
-#   (every iframe is srcDoc, about:blank or that viewer).
-# HSTS is scoped by the dialled host (binding.hsts_for_host), on pages and backend answers
-# alike: a year for a DNS name set up for VAF, max-age=0 for localhost and this machine's own
-# names, nothing for an address.
-PAGE_SECURITY_HEADERS = (
-    ("X-Content-Type-Options", "nosniff"),
-    ("X-Frame-Options", "DENY"),
-    ("Content-Security-Policy", "frame-ancestors 'none'"),
-    ("Referrer-Policy", "strict-origin-when-cross-origin"),
-)
-
-
-def _add_missing_headers(raw_headers: list, target_origin: str, dialled_host: str = "") -> None:
-    """Add the page set (frontend) and the scoped HSTS (both) to a raw header list, never over
-    a value the upstream set."""
+def _add_missing_headers(raw_headers: list, dialled_host: str = "") -> None:
+    """Add the HSTS scoped by the dialled host (binding.hsts_for_host: a year for a DNS name set
+    up for VAF, max-age=0 for localhost and this machine's own names, nothing for an address)
+    to a raw header list, never over a value the upstream set. The page headers (frame,
+    sniffing, referrer, no Permissions-Policy) come from the backend itself, which serves the
+    pages (_SecurityHeadersMiddleware in vaf/harness/web_server.py)."""
     from vaf.network.binding import hsts_for_host
     present = {name.lower() for name, _value in raw_headers}
-    wanted = list(PAGE_SECURITY_HEADERS) if target_origin == FRONTEND_ORIGIN else []
     hsts = hsts_for_host(dialled_host)
-    if hsts:
-        wanted.append(("Strict-Transport-Security", hsts))
-    for name, value in wanted:
-        key = name.lower().encode("latin-1")
-        if key not in present:
-            raw_headers.append((key, value.encode("latin-1")))
+    if hsts and b"strict-transport-security" not in present:
+        raw_headers.append((b"strict-transport-security", hsts.encode("latin-1")))
 
 
 # Internal HTTP channel (8005) is always running when this proxy runs (TLS on); 8001 is HTTPS-only
 BACKEND_ORIGIN = "http://127.0.0.1:8005"
 
-# Shared httpx clients for connection pooling: reuse TCP connections across requests instead of
-# opening a new connection for every single resource (JS chunks, CSS, images, etc.).
-_frontend_client: "httpx.AsyncClient | None" = None  # noqa: F821
+# The shared httpx client for connection pooling: reuse TCP connections across requests instead
+# of opening a new connection for every single resource (JS chunks, CSS, images, etc.).
 _backend_client: "httpx.AsyncClient | None" = None  # noqa: F821
 
 # The live proxy server, so LAN-disable / restart can stop it. The proxy runs in a daemon thread with no
@@ -192,16 +165,12 @@ def _new_upstream_client() -> "httpx.AsyncClient":  # noqa: F821
 
 
 async def _get_client(target_origin: str) -> "httpx.AsyncClient":  # noqa: F821
-    """Return a shared httpx.AsyncClient for the target, with connection pooling."""
-    global _frontend_client, _backend_client
-    if target_origin == FRONTEND_ORIGIN:
-        if _frontend_client is None or _frontend_client.is_closed:
-            _frontend_client = _new_upstream_client()
-        return _frontend_client
-    else:
-        if _backend_client is None or _backend_client.is_closed:
-            _backend_client = _new_upstream_client()
-        return _backend_client
+    """Return the shared httpx.AsyncClient, with connection pooling. Every request goes to the
+    backend (BACKEND_ORIGIN); ``target_origin`` is the URL the request is built against."""
+    global _backend_client
+    if _backend_client is None or _backend_client.is_closed:
+        _backend_client = _new_upstream_client()
+    return _backend_client
 
 
 def _normalize_headers_for_upstream(headers: dict, target_origin: str, original_host: str) -> None:
@@ -218,7 +187,7 @@ def _normalize_headers_for_upstream(headers: dict, target_origin: str, original_
             del headers[k]
     from urllib.parse import urlparse
     parsed = urlparse(target_origin)
-    headers["Host"] = parsed.netloc or "127.0.0.1:3000"
+    headers["Host"] = parsed.netloc or "127.0.0.1:8005"
     headers["X-Forwarded-Proto"] = "https"
     headers["X-Forwarded-Host"] = original_host or "127.0.0.1"
 
@@ -366,7 +335,7 @@ async def _forward_http(request: Request, target_origin: str) -> Response:
     try:
         raw_headers = [(name.lower(), value) for name, value in resp.headers.raw
                        if name.lower() not in _UPSTREAM_ONLY_HEADERS]
-        _add_missing_headers(raw_headers, target_origin, original_host)
+        _add_missing_headers(raw_headers, original_host)
     except BaseException:
         await resp.aclose()
         raise
@@ -554,8 +523,9 @@ async def _api_route(request: Request) -> Response:
 
 
 async def _proxy_handler(request: Request) -> Response:
-    # Everything else (non-/api, non-/ws) goes to frontend
-    return await _forward_http(request, FRONTEND_ORIGIN)
+    """Everything else: the pages of the web interface, which the backend serves itself
+    (vaf/harness/ui_bundle.py), so they go to the same backend as the API."""
+    return await _forward_http(request, BACKEND_ORIGIN)
 
 
 async def _ws_handler(websocket: WebSocket) -> None:
@@ -568,11 +538,8 @@ _API_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
 
 
 async def _shutdown_clients() -> None:
-    """Close shared httpx clients on app shutdown."""
-    global _frontend_client, _backend_client
-    if _frontend_client and not _frontend_client.is_closed:
-        await _frontend_client.aclose()
-        _frontend_client = None
+    """Close the shared httpx client on app shutdown."""
+    global _backend_client
     if _backend_client and not _backend_client.is_closed:
         await _backend_client.aclose()
         _backend_client = None
@@ -678,7 +645,7 @@ def run_https_proxy(
         server.install_signal_handlers = lambda: None
         global _running_server
         _running_server = server  # so stop_https_proxy() (LAN-disable / restart) can shut it down
-        _log(f"HTTPS proxy listening on https://{host}:{effective} (-> 3000, 8005)")
+        _log(f"HTTPS proxy listening on https://{host}:{effective} (-> 8005)")
         _write_access(f"PROXY STARTED  host={host} port={effective} cert={ssl_certfile}")
         runtime_status.set_proxy_bound(effective, port)
         loop = door.door_event_loop()

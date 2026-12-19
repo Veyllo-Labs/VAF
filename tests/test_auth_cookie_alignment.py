@@ -4,7 +4,7 @@
 """Invariant: the auth cookie must never outlive the JWT inside it.
 
 Live incident 2026-07-22: hardcoded 30-day cookie lifetimes outlived the 24h JWT,
-so the server-side route gate (web/proxy.ts, judges the cookie's exp) and the
+so the server-side route gate (web/proxy.ts then, which judged the cookie's exp) and the
 client's bearer-based auth check disagreed - the desktop window navigation-looped
 between / and /login until the browser engine throttled it. The cookie max_age is
 now derived from the token's own exp claim at the single choke point that sets

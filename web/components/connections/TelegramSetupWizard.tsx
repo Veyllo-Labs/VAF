@@ -12,7 +12,7 @@ import { cn } from '@/lib/utils';
 import { copyText } from '@/lib/clipboard';
 import { SetupStepper } from '@/components/connections/SetupWizardShell';
 
-/** Use relative /api/ so Next.js rewrites to backend (127.0.0.1:8001). */
+/** Relative /api/: the backend that serves the page answers it on the same origin. */
 const api = (path: string) => path.startsWith('/') ? path : `/${path}`;
 
 interface TelegramSetupWizardProps {

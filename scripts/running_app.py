@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """Is a Next server or the VAF tray running? The web-build stage of
-scripts/ci_check.sh asks this before it rebuilds `.next`, because a build under a
-live app corrupts the pages it is serving.
+scripts/ci_check.sh asks this before it rebuilds `web/out`, because a build under a
+live app replaces the pages it is serving while it serves them. The tray's backend
+serves `web/out` itself (vaf/harness/ui_bundle.py); a Next server is a `next dev`
+of the web interface, or an older VAF's `next start`.
 
 Exit 0: nothing found. Exit 1: something found; every match is written to stderr
 as `PID <pid> (<kind>): <command>`. Exit 2: the process table could not be read.
@@ -36,6 +38,11 @@ definition of "the tray" in the tree.
 Named boundary: the gate runs on Linux. On macOS psutil's name is the kernel's
 p_comm, which the title may not change, so detection there rests on argv[0] alone
 and has not been measured. ci_check.sh is bash and never runs on Windows.
+
+Named boundary: a `vaf run --web` serves `web/out` too, and this gate does not see
+it. Measured: `vaf.core.instance.register` has two callers, both in vaf/tray.py (the
+tray and the headless service); the `--web` lane records no instance, and its argv
+(`vaf run --web`) is shared with every terminal chat that is not serving at all.
 """
 
 from __future__ import annotations

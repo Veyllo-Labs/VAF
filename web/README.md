@@ -18,25 +18,27 @@ This directory contains the source code for the VAF Web UI, a modern dashboard b
 - **lib/**: Utility functions and helper modules.
 - **messages/**: `next-intl` translation catalogs (`en.json`, `de.json`).
 - **scripts/**: Build and locale-generation helpers (e.g. `generate-locales.js`).
-- **public/**: Static assets (logo, PDF worker, notification sounds).
+- **public/**: Static assets (logo, PDF worker, the microphone worklet). The notification sounds come from the backend (`/sounds/`).
 - **certificates/**: Local TLS certificates for HTTPS development.
-- **proxy.ts**: Next.js middleware for auth guards and the optional HTTPS entry-point redirect.
 
 ## Getting Started
 
-To run the Web UI in development mode:
+`npm run build` writes a static export into `web/out`. VAF's own server serves that folder on its own address (`http://127.0.0.1:8001`, or `:8005` for the desktop window while HTTPS is on), with the sign-in gate, a script nonce per page and the security headers (`vaf/harness/ui_bundle.py`). There is no Node.js server at runtime: VAF builds `web/out` itself at its first start when the folder is missing.
+
+To work on the Web UI with live reload, start VAF's backend with your dev server's origin admitted, then the dev server:
 
 ```bash
+VAF_WEB_UI_DEV_ORIGIN=http://localhost:3000 vaf run --web   # or the tray
 cd web
-npm install
+npm ci
 npm run dev
 ```
 
-The Web UI connects to the VAF WebSocket backend on port 8001.
+`next dev` relays `/api` and `/sounds` to `VAF_DEV_BACKEND` (default `http://127.0.0.1:8001`); the WebSocket goes to the backend's port directly. See [WEB_UI.md](../docs/web-ui/WEB_UI.md#development).
 
-## Deployment
+## Serving your own web interface
 
-The Web UI is built and served as a static or server-side rendered application. In the VAF project, it is typically managed and started automatically by the main `vaf run` command unless disabled via settings.
+`vaf server ui set <folder>` makes VAF serve a folder you built yourself (with an `index.html`) on its own address instead of `web/out`; `vaf server ui reset` goes back. See [WEB_UI.md](../docs/web-ui/WEB_UI.md#serving-your-own-web-interface).
 
 ## Dependencies
 

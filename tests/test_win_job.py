@@ -3,10 +3,11 @@
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
 """The Windows Job Object helper (vaf/core/win_job.py), against a recording kernel32.
 
-Three callers share it: the model server, the web frontend and the workbook reader. The
-first two had hand-written copies of the structures before; their call sequences were
-recorded against this same fake from the code as it was, and are pinned here literally, so
-the Windows start of the server and the frontend cannot change without a red test.
+Two callers share it: the model server and the workbook reader. The model server had a
+hand-written copy of the structures before; its call sequence was recorded against this same
+fake from the code as it was, and is pinned here literally, so the Windows start of the
+server cannot change without a red test. (The web interface's server process was the third
+caller; the backend serves the web interface itself now.)
 """
 import ast
 import ctypes
@@ -168,53 +169,7 @@ def test_terminate_assign_and_close(kernel32):
                               ("CloseHandle", (77,))]
 
 
-# ---- the two old sites, call for call -----------------------------------------------------
-
-# Recorded against this fake from vaf/harness/frontend_manager.py before it moved onto win_job:
-# a named job, kill-on-close in a 144-byte structure, then the process by a handle opened
-# for it, which is closed again.
-_FRONTEND_BEFORE = [
-    ("CreateJobObjectW", (None, "VAFFrontendJob_4321")),
-    ("SetInformationJobObject", (77, 9, ("struct", 144, "0" * 32 + "00200000" + "0" * 248),
-                                 144)),
-    ("OpenProcess", (257, False, 999)),
-    ("AssignProcessToJobObject", (77, 55)),
-    ("CloseHandle", (55,)),
-]
-
-
-class _BareFrontend:
-    """A FrontendManager without its singleton and without the destructor that would stop a
-    frontend."""
-
-    def __new__(cls):
-        from vaf.harness.frontend_manager import FrontendManager
-
-        class Bare(FrontendManager):
-            def __new__(inner):
-                return object.__new__(inner)
-
-            def __del__(self):
-                pass
-
-        return Bare()
-
-
-@pytest.mark.skipif(not _64_BIT, reason="the recorded bytes are the 64-bit layout")
-def test_the_frontend_calls_what_it_called_before(kernel32, monkeypatch):
-    """MUTATION: drop kill_on_close in frontend_manager - red; assign by the Popen handle
-    instead of the opened one - red."""
-    from vaf.harness import frontend_manager
-
-    monkeypatch.setattr(frontend_manager.platform, "system", lambda: "Windows")
-    monkeypatch.setattr(frontend_manager.os, "getpid", lambda: 4321)
-    manager = _BareFrontend()
-    manager._job_handle = manager._create_job_object()
-    assert manager._job_handle == 77
-    assert manager._assign_process_to_job(type("P", (), {"pid": 999, "_handle": 1})()) is True
-    assert kernel32.calls == _FRONTEND_BEFORE
-    manager._job_handle = None
-
+# ---- the old site, call for call ---------------------------------------------------------
 
 class _BareServer:
     def __new__(cls):

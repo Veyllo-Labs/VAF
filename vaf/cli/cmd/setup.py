@@ -233,7 +233,8 @@ def _closing_note(username: str, agent_name: str, provider_set: bool) -> None:
                f'and your agent is called "{agent_name}".')
     print()
     print("Next steps:")
-    print("  1. Start the app:  vaf tray     (or open http://localhost:3000)")
+    from vaf.network.binding import frontend_port
+    print(f"  1. Start the app:  vaf tray     (or open http://localhost:{frontend_port()})")
     print(f'  2. Log in as "{username}". The first login sets up two-factor auth,')
     print("     so have an authenticator app ready.")
     if not provider_set:

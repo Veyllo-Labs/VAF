@@ -3284,21 +3284,6 @@
  },
  "openapi": "3.1.0",
  "paths": {
-  "/": {
-   "get": {
-    "operationId": "root__get",
-    "responses": {
-     "200": {
-      "content": {
-       "application/json": {
-        "schema": {}
-       }
-      }
-     }
-    },
-    "summary": "Root"
-   }
-  },
   "/api/a2a/ca.pem": {
    "get": {
     "operationId": "a2a_guest_ca_api_a2a_ca_pem_get",

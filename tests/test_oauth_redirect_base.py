@@ -22,8 +22,8 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture(autouse=True)
-def _frontend_on_3000(monkeypatch):
-    monkeypatch.setattr(binding, "frontend_port", lambda: 3000)
+def _no_dev_origin(monkeypatch):
+    monkeypatch.delenv(binding.WEB_UI_DEV_ORIGIN_ENV, raising=False)
 
 
 def _start_request(headers: dict, scheme: str = "http") -> Request:
@@ -32,13 +32,16 @@ def _start_request(headers: dict, scheme: str = "http") -> Request:
                     "scheme": scheme, "headers": raw, "query_string": b""})
 
 
-DESKTOP = {"host": "127.0.0.1:8005", "x-forwarded-host": "localhost:3000"}   # the Next.js door
+DESKTOP = {"host": "localhost:8005"}       # the window, on the backend's plain local port
+DESKTOP6 = {"host": "[::1]:8005"}
+# `next dev` relays /api with the browser's Host as X-Forwarded-Host.
+DEV = {"host": "127.0.0.1:8001", "x-forwarded-host": "localhost:3000"}
 LAN = {"host": "127.0.0.1:8005", "x-forwarded-proto": "https", "x-forwarded-host": "192.168.1.50:8443"}
 
 
 @pytest.mark.parametrize("headers,base", [
-    (DESKTOP, "http://localhost:3000"),
-    (DESKTOP, "http://127.0.0.1:3000/"),
+    (DESKTOP, "http://localhost:8005"),
+    (DESKTOP, "http://localhost:8005/"),
     (LAN, "https://192.168.1.50:8443"),
 ])
 def test_the_page_the_sign_in_started_from_is_kept(headers, base):
@@ -46,10 +49,10 @@ def test_the_page_the_sign_in_started_from_is_kept(headers, base):
 
 
 @pytest.mark.parametrize("headers,base,kept", [
-    (DESKTOP, "http://localhost:3000?", "http://localhost:3000"),
-    (DESKTOP, "http://localhost:3000#", "http://localhost:3000"),
-    (DESKTOP, "HTTP://LocalHost:3000", "http://localhost:3000"),
-    (DESKTOP, "http://[::1]:3000", "http://[::1]:3000"),
+    (DESKTOP, "http://localhost:8005?", "http://localhost:8005"),
+    (DESKTOP, "http://localhost:8005#", "http://localhost:8005"),
+    (DESKTOP, "HTTP://LocalHost:8005", "http://localhost:8005"),
+    (DESKTOP6, "http://[::1]:8005", "http://[::1]:8005"),
     (LAN, "https://192.168.1.50:8443/", "https://192.168.1.50:8443"),
 ])
 def test_what_is_kept_is_the_canonical_origin(headers, base, kept):
@@ -62,11 +65,19 @@ def test_what_is_kept_is_the_canonical_origin(headers, base, kept):
     (DESKTOP, 'http://x"><script>alert(1)</script>'),
     (DESKTOP, "https://evil.example"),
     (DESKTOP, "http://localhost:5173"),
+    # The old frontend port is not own without the dev variable.
+    (DESKTOP, "http://localhost:3000"),
+    (DEV, "http://localhost:3000"),
     (LAN, "https://192.168.1.77:8443"),
     (DESKTOP, "javascript:alert(1)"),
 ])
 def test_anything_else_is_dropped(headers, base):
     assert own_redirect_base(base, _start_request(headers)) is None
+
+
+def test_the_dev_server_is_kept_when_named(monkeypatch):
+    monkeypatch.setenv(binding.WEB_UI_DEV_ORIGIN_ENV, "http://localhost:3000")
+    assert own_redirect_base("http://localhost:3000", _start_request(DEV)) == "http://localhost:3000"
 
 
 @pytest.mark.parametrize("module", ["vaf.api.github_routes", "vaf.api.cloud_routes"])

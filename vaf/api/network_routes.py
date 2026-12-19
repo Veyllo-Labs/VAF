@@ -33,10 +33,6 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/network", tags=["network"])
 
-# Always-on internal plain-HTTP channel (started alongside TLS in vaf/tray.py start_uvicorn). The Next.js
-# /api proxy and the local desktop reach the backend through it to avoid the self-signed TLS cert.
-_INTERNAL_API_PORT = 8005
-
 
 def _access_port() -> int:
     """The HTTPS access port to advertise: the port the integrated proxy ACTUALLY bound (e.g. 8443 after
@@ -60,24 +56,23 @@ def get_ws_config(request: Request):
     port in its URL: it dials its own origin, because a proxy served that page, and a port forward or a
     NAT makes the port it dialled differ from the one the proxy bound; only the page knows the former.
 
-    The local DESKTOP window loads the frontend on plain http://127.0.0.1:3000, and its /api calls hit the
-    internal 8005 channel WITHOUT that header. It must get a PLAIN ws:// URL to a local port, never wss://:
-    the proxy serves a self-signed cert that QtWebEngine rejects (ERR_CERT_AUTHORITY_INVALID), which kills
-    the socket and leaves the desktop UI unable to connect. The always-on internal 8005 channel is that
-    plain local endpoint (same intent as the Next.js /api → 8005 proxy, see web/lib/utils.ts).
+    The local DESKTOP window loads the web interface from the backend's plain local port
+    (`binding.frontend_port()`: the internal 8005 channel with TLS on, else 8001), and its calls carry
+    no such header. It must get a PLAIN ws:// URL to that port, never wss://: the proxy serves a
+    self-signed cert that QtWebEngine rejects (ERR_CERT_AUTHORITY_INVALID), which kills the socket and
+    leaves the desktop UI unable to connect.
 
     Callable without auth so the client can build the URL before or after login.
     """
+    from vaf.network.binding import frontend_port
     tls = Config.get("local_network_tls_enabled", False)
-    if not tls:
-        # No TLS → the backend itself is plain HTTP; only localhost can reach it anyway.
-        return {"useWss": False, "port": Config.get("local_network_port", 8001)}
     came_via_proxy = request.headers.get("x-forwarded-proto", "").lower() == "https"
-    if came_via_proxy:
+    if tls and came_via_proxy:
         # Remote/LAN client behind the HTTPS proxy → secure same-origin wss on the effective proxy port.
         return {"useWss": True, "port": _access_port()}
-    # Local desktop (plain http on :3000) → plain internal channel, no self-signed cert to trust.
-    return {"useWss": False, "port": _INTERNAL_API_PORT}
+    # This machine's window, or the plain backend with TLS off: its plain local port, no
+    # self-signed certificate to trust.
+    return {"useWss": False, "port": frontend_port()}
 
 
 def _primary_host() -> Optional[str]:

@@ -397,9 +397,9 @@ def _deletes_the_cookie(r):
 
 
 def test_a_refused_cookie_is_deleted_in_the_same_answer(h):
-    """The page gate (web/proxy.ts) reads only the cookie's expiry: a cookie whose session
-    ended kept the browser bouncing between / and /login, because the middleware refused it
-    without deleting it. MUTATION: drop the delete_cookie - red."""
+    """The page gate of that time (web/proxy.ts) read only the cookie's expiry: a cookie whose
+    session ended kept the browser bouncing between / and /login, because the middleware
+    refused it without deleting it. MUTATION: drop the delete_cookie - red."""
     _id, a, b = _two_devices(h)
     h.client("192.168.11.1").post("/api/auth/logout", headers={"Authorization": f"Bearer {a}"})
     browser = h.client("192.168.15.1")

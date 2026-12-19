@@ -2810,25 +2810,6 @@ function VAFDashboardContent() {
     const [authError, setAuthError] = useState<string | null>(null);
     const [authRetryKey, setAuthRetryKey] = useState(0);
 
-    // If network TLS/proxy mode is active, avoid staying on :3000.
-    // Redirect to the HTTPS access port so auth/ws/session are on the correct origin.
-    useEffect(() => {
-        if (typeof window === 'undefined') return;
-        if (window.location.port !== '3000') return;
-        const ac = new AbortController();
-        fetch(`${getApiBase()}/api/network/ws-config`, { signal: ac.signal, cache: 'no-store' })
-            .then((r) => (r.ok ? r.json() : null))
-            .then((cfg) => {
-                const useWss = !!cfg?.useWss;
-                const targetPort = String(cfg?.port || '');
-                if (!useWss || !targetPort || targetPort === '3000') return;
-                const targetUrl = `https://${window.location.hostname}:${targetPort}${window.location.pathname}${window.location.search}${window.location.hash}`;
-                window.location.replace(targetUrl);
-            })
-            .catch(() => {});
-        return () => ac.abort();
-    }, []);
-
     useEffect(() => {
         setAuthError(null);
         const ac = new AbortController();
@@ -2851,8 +2832,8 @@ function VAFDashboardContent() {
                     setAuthError('error');
                 } else {
                     if (typeof window !== 'undefined') {
-                        // The page gate (web/proxy.ts) renders this page only for an unexpired
-                        // cookie, so a refusal here means its session ended (signed out on
+                        // The page gate (vaf/harness/ui_bundle.py) serves this page only for a
+                        // standing session, so a refusal here means its session ended (signed out on
                         // another device, a password change, a reset, too long unused): the
                         // login page says so (?reason=ended) instead of appearing without a word.
                         // Hard navigation: router.replace('/login') can fail to leave the dashboard
@@ -5730,8 +5711,8 @@ function VAFDashboardContent() {
             let base: string;
             const port = window.location.port || '';
             // Same-origin whenever a proxy serves this page, so /ws rides the front door the
-            // page came through. Every HTTPS page did: the Next server never speaks TLS, and
-            // the integrated proxy relays /ws itself, as does a reverse proxy in front of it.
+            // page came through. Every HTTPS page did: the desktop window loads the plain local
+            // port, and the integrated proxy relays /ws itself, as does a reverse proxy in front of it.
             // Asking ws-config instead names the port the proxy BOUND, which is not the port
             // the browser dialled once anything remaps it (a VM or container port forward, a
             // NAT, a load balancer): measured on a forwarded :18443, the socket dialled :8443,

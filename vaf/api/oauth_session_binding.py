@@ -54,7 +54,7 @@ def enforce_callback_actor_binding(
 
     Loopback exception (desktop): when the OAuth provider redirects the user's SYSTEM browser to the
     callback, that browser is a different context than the Qt desktop window and carries no vaf_token
-    cookie (the cookie lives on http://127.0.0.1:3000, the callback is https://localhost:8443) — so
+    cookie (the cookie lives on http://127.0.0.1:8005, the callback is https://localhost:8443), so
     request.state.user is unset and the strict check would 401. For a genuine loopback callback we
     therefore trust the server-side OAuth state alone (128-bit, 0600 on disk, 10-min TTL, single-use,
     PKCE-bound, and already carrying the initiating user set at the authenticated /oauth/start). LAN

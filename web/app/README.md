@@ -10,7 +10,7 @@ This directory contains the main pages, layouts, and global styles for the VAF W
 
 ## Development
 
-The current routes are `login/`, `memory/`, `settings/` (an OAuth-callback redirect to the main page), and the `api/[...path]/` catch-all proxy.
+The current routes are `login/`, `mail/`, `memory/` and `settings/` (an OAuth-callback redirect to the main page). `next build` writes them as a static export into `web/out`, which VAF's own server serves; there are no server-side routes, so a new route must not need one (no route handlers, no `headers()` or `cookies()`).
 
 When adding new routes:
 - Create a new directory for the route (e.g., `app/profile/`).

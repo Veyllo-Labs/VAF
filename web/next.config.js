@@ -1,19 +1,15 @@
+// SPDX-FileCopyrightText: 2026 Veyllo GmbH
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Additional permissions and terms under AGPL Section 7: see LICENSING.md
+// The value of PHASE_DEVELOPMENT_SERVER in next/constants, written out so the config also
+// evaluates where node_modules is not installed (tests/test_web_build_gates.py).
+const PHASE_DEVELOPMENT_SERVER = 'phase-development-server'
+
 /** @type {import('next').NextConfig} */
-
-// Backend API URL - respects environment variables for network/TLS mode
-const API_PROTOCOL = process.env.VAF_TLS_ENABLED === 'true' ? 'https' : 'http'
-const API_HOST = process.env.VAF_API_HOST || '127.0.0.1'
-const API_PORT = process.env.VAF_API_PORT || '8001'
-const API_BASE = `${API_PROTOCOL}://${API_HOST}:${API_PORT}`
-
-// When TLS is off, Next.js proxies to 8001. When TLS is on, proxy to internal HTTP channel 8005.
-const INTERNAL_API_PORT = process.env.VAF_INTERNAL_API_PORT || '8005'
-
-const nextConfig = {
+const shared = {
   reactStrictMode: false,
-  // Keeps the image optimizer off, so /_next/image answers 404. web/proxy.ts lets every
-  // /_next/ path through without a session check, so an optimizer switched on here would
-  // be an unauthenticated endpoint that decodes whatever image it is pointed at.
+  // The static export has no image optimizer, and the backend serves every file of the
+  // export as it is (vaf/harness/ui_bundle.py), so /_next/image would be nothing but a 404.
   images: {
     unoptimized: true,
   },
@@ -21,23 +17,36 @@ const nextConfig = {
     // Next.js 16.4's upgrade reminder fetches the npm advisory list during `next build`
     // and, under a coding agent's environment (CLAUDECODE, CURSOR_AGENT, AI_AGENT and
     // others), stops the build with exit 1 on its first run while the installed Next.js
-    // has an open advisory. VAF builds the frontend once at start with the environment it
+    // has an open advisory. VAF builds the web interface at start with the environment it
     // was started from, so that stop would leave the web UI down. Advisories reach this
     // repository through Dependabot instead.
     agentUpgrade: false,
   },
   // Disable the Next.js dev indicator
   devIndicators: false,
-  // /api/* is handled by app/api/[...path]/route.ts (proxy with cookie forwarding).
-  // /sounds/* is served by the backend for notification sounds.
-  async rewrites() {
-    return [
-      {
-        source: '/sounds/:path*',
-        destination: `http://127.0.0.1:${INTERNAL_API_PORT}/sounds/:path*`,
-      },
-    ]
-  },
 }
 
-module.exports = nextConfig
+module.exports = (phase) => {
+  if (phase === PHASE_DEVELOPMENT_SERVER) {
+    // `next dev`, the development lane: the pages come from the dev server, the API, the
+    // sounds and the sockets from a running VAF backend (VAF_DEV_BACKEND, default the plain
+    // 8001). The backend admits this page's origin cross-origin only when it was started with
+    // VAF_WEB_UI_DEV_ORIGIN naming it (docs/web-ui/WEB_UI.md, Development).
+    const backend = (process.env.VAF_DEV_BACKEND || 'http://127.0.0.1:8001').replace(/\/+$/, '')
+    return {
+      ...shared,
+      async rewrites() {
+        return [
+          { source: '/api/:path*', destination: `${backend}/api/:path*` },
+          { source: '/sounds/:path*', destination: `${backend}/sounds/:path*` },
+        ]
+      },
+    }
+  }
+  // `next build`: a static export into web/out, which VAF's own server serves with the page
+  // gate, the per-page script nonce and the security headers (vaf/harness/ui_bundle.py).
+  return {
+    ...shared,
+    output: 'export',
+  }
+}

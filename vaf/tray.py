@@ -210,7 +210,7 @@ def check_singleton():
                 p = _effective_https_port()
                 url = f"https://127.0.0.1:{p}" if p != 443 else "https://127.0.0.1"
             else:
-                url = "http://127.0.0.1:3000"
+                url = _web_ui_url()
             webbrowser.open(url)
             logger.info("[Tray] Opened Web UI directly via fallback.")
         except Exception:
@@ -490,7 +490,7 @@ def start_uvicorn(wait_for_db: bool = True):
         uvicorn_server = server
 
         # --- START INTEGRATED HTTPS PROXY (single entry point for HTTPS, no Nginx required) ---
-        # When TLS is on, proxy listens on 0.0.0.0:local_network_https_port and forwards to 127.0.0.1:3000/8001.
+        # When TLS is on, proxy listens on 0.0.0.0:local_network_https_port and forwards to 127.0.0.1:8005.
         # run_https_proxy tries that port and transparently falls back to 8443 when it is privileged
         # (<1024, e.g. 443) and cannot be bound without admin/root — on EVERY platform, not just Windows.
         # The effective port + bind result land in vaf.network.runtime_status so the UI shows the real URL.
@@ -508,7 +508,9 @@ def start_uvicorn(wait_for_db: bool = True):
                 log("Tray", f"HTTPS proxy failed to start: {px}")
 
         # --- START INTERNAL NON-SSL API CHANNEL (Port 8005) only when TLS is on ---
-        # Next.js proxies to 8005 to avoid SSL trust issues. When TLS is off, Next.js proxies to 8001 directly.
+        # 8001 speaks HTTPS then; the desktop window, the HTTPS proxy and the subprocesses reach the
+        # backend (and the web interface it serves) over this plain channel instead
+        # (binding.frontend_port, parent_relay.internal_api_base).
         if tls_enabled:
             def _start_internal_api():
                 global internal_api_server
@@ -561,7 +563,7 @@ def _start_agent_runner() -> None:
     """The headless agent loop, through the web server's helper: one runner thread, and its
     worker 1 agent becomes the web UI's control agent. A web server that does not import (a
     broken install, a missing `vaf[server]` extra) is logged, and the tray goes on to its
-    frontend and its icon, as the uvicorn thread does with the same failure: under pythonw an
+    window and its icon, as the uvicorn thread does with the same failure: under pythonw an
     exception here would end the tray before anything showed why."""
     try:
         from vaf.harness.web_server import _ensure_headless_agent_runner
@@ -625,10 +627,10 @@ def restart_backend_server():
 # --- Serialized + coalesced network restart -------------------------------------------------------
 # Enabling LAN mode writes SEVERAL config keys in one save (local_network_enabled + local_network_tls_
 # enabled + …). The config observer fires once per changed key, and the file-poll loop can fire too — so
-# without coordination we spawned MULTIPLE restart threads that raced on the SAME FrontendManager
-# singleton (os.getpgid() on a self.process the other thread just set to None) and the global uvicorn
-# server. Two threads tearing down + restarting the same processes at the same millisecond is the
-# untraceable hard crash seen on "Apply Change". This lock makes at most ONE restart run at a time;
+# without coordination we spawned MULTIPLE restart threads that raced on the global uvicorn server (and,
+# while the web interface had a server process of its own, on its manager). Two threads tearing down +
+# restarting the same servers at the same millisecond is the untraceable hard crash seen on "Apply
+# Change". This lock makes at most ONE restart run at a time;
 # a burst of key changes collapses into a single restart that reads the latest config.
 _network_restart_lock = threading.Lock()
 _network_restart_pending = threading.Event()
@@ -636,8 +638,9 @@ _network_restart_reason = {"key": None, "value": None}
 
 
 def _do_network_restart(key, value):
-    """Perform ONE network restart: protect the desktop webview, restart frontend + backend, then bring
-    the webview back. Only ever called by the single serialized worker in _schedule_network_restart."""
+    """Perform ONE network restart: restart the backend (which serves the web interface too), then
+    bring the webview back to the web interface's new address. Only ever called by the single
+    serialized worker in _schedule_network_restart."""
     target_host = "127.0.0.1"  # network on => bind localhost, LAN access goes via the integrated proxy
 
     msg = f"Config change detected: {key}={value}. Restarting servers with host={target_host}..."
@@ -654,55 +657,28 @@ def _do_network_restart(key, value):
             kind="system",
             title="Network restart triggered",
             status="success",
-            summary=f"Changed {key} to {value}.\nRestarting Backend & Frontend for network binding: {target_host}",
+            summary=f"Changed {key} to {value}.\nRestarting the backend for network binding: {target_host}",
         )
     except Exception:
         pass
 
-    # NOTE: do NOT navigate the webview during the teardown. Navigating it (to a splash) WHILE
-    # stop_frontend simultaneously kills the page server (:3000) raced inside QtWebEngine and took the
-    # whole app down (SIGKILL, no Python traceback). The webview safely stays on its current page for the
-    # brief restart; we reload it AFTER the frontend is listening again (below) — the same ordering the
-    # boot path uses (navigate only once :3000 is ready), which is reliable.
+    # NOTE: do NOT navigate the webview during the teardown. Navigating it while the server behind
+    # its page is being stopped raced inside QtWebEngine and took the whole app down (SIGKILL, no
+    # Python traceback). The webview stays on its current page for the brief restart; it is sent to
+    # the web interface once the new backend answers (below), the same ordering the boot path uses.
 
-    # Restart Frontend (Next.js). start_frontend() blocks until the port is listening again.
-    try:
-        from vaf.harness.frontend_manager import FrontendManager
-        fm = FrontendManager()
-
-        def fe_logger(m, style):
-            log("Tray", f"[FE] {m}")
-            try: logger.info(f"[Tray] [FE] {m}")
-            except Exception: pass
-
-        log("Tray", "Stopping frontend...")
-        try: logger.info("[Tray] Stopping frontend...")
-        except Exception: pass
-        fm.stop_frontend(wait_for_exit=True)
-
-        log("Tray", f"Starting frontend (host={target_host})...")
-        try: logger.info(f"[Tray] Starting frontend (host={target_host})...")
-        except Exception: pass
-        fm.start_frontend(force_restart=True, host=target_host, log_callback=fe_logger)
-
-        log("Tray", "Frontend restarted.")
-        try: logger.info("[Tray] Frontend restarted.")
-        except Exception: pass
-    except Exception as e:
-        log("Tray", f"Frontend restart failed: {e}")
-        try: logger.error(f"[Tray] Frontend restart failed: {e}")
-        except Exception: pass
-
-    # Restart Backend (Uvicorn)
+    # Restart the backend (Uvicorn); it serves the web interface as well.
     try: logger.info("[Tray] Restarting backend...")
     except Exception: pass
     restart_backend_server()
 
-    # Frontend is listening again → bring the webview back to the live app. The frontend's own reconnect
-    # overlay covers any brief window before the freshly-restarted backend finishes coming up.
+    # The address may have changed with the setting (8005 with TLS on, 8001 without): wait until the
+    # new backend serves it, then bring the webview there. The page's own reconnect overlay covers
+    # the moment before.
+    url = _wait_for_web_ui()
     try:
         from vaf.harness import desktop_window
-        desktop_window.navigate("http://127.0.0.1:3000")
+        desktop_window.navigate(url)
     except Exception:
         pass
 
@@ -1361,13 +1337,6 @@ def quit_app(icon=None, item=None):
     docker_stop = threading.Thread(target=_stop_docker, daemon=True)
     docker_stop.start()
 
-    # Stop Web UI (Next.js)
-    try:
-        from vaf.harness.frontend_manager import FrontendManager
-        FrontendManager().stop_frontend()
-    except Exception as e:
-        print(f"Error stopping frontend: {e}")
-
     # Stop uvicorn Web Server (API Backend on port 8001)
     global uvicorn_server
     if uvicorn_server:
@@ -1470,9 +1439,9 @@ def on_config_changed(key, value, old_value=None):
                 log("Tray", f"llama-server restart error: {e}")
         threading.Thread(target=_restart_llama, daemon=True).start()
 
-    # Network binding changes → restart uvicorn + frontend.
+    # Network binding changes → restart uvicorn (which serves the web interface too).
     # Enabling LAN flips several of these keys in one save; _schedule_network_restart coalesces the burst
-    # into a SINGLE serialized restart (no concurrent teardown of the frontend singleton / uvicorn).
+    # into a SINGLE serialized restart (no concurrent teardown of uvicorn).
     elif key in NETWORK_RESTART_KEYS:
         _schedule_network_restart(key, value)
 
@@ -1576,8 +1545,54 @@ def create_image(color_name):
     return Image.new('RGBA', (32, 32), (255, 0, 0, 255))  # Fallback
 
 
+def _web_ui_url() -> str:
+    """The web interface's address in the desktop window: the backend's plain local port
+    (binding.frontend_port: 8005 with TLS on, else 8001), never the HTTPS proxy, whose port is
+    for other devices and whose certificate QtWebEngine refuses."""
+    from vaf.network.binding import frontend_port
+    return f"http://127.0.0.1:{frontend_port()}"
+
+
+def _wait_for_web_ui(timeout_s: float = 60.0) -> str:
+    """The web interface's address, once the backend there answers ``GET /api/version`` (or
+    when ``timeout_s`` has passed: the window then shows the page's own error or reconnect)."""
+    import urllib.request
+    deadline = time.monotonic() + timeout_s
+    while True:
+        url = _web_ui_url()
+        try:
+            with urllib.request.urlopen(f"{url}/api/version", timeout=2) as answer:
+                if getattr(answer, "status", 200) < 500:
+                    return url
+        except Exception:
+            pass
+        if time.monotonic() >= deadline:
+            log("Tray", f"The backend did not answer on {url} within {timeout_s:.0f}s; opening it anyway")
+            return url
+        time.sleep(0.5)
+
+
+def _open_window_when_served() -> None:
+    """Send the desktop window from its splash to the web interface once the backend serves it,
+    and show it, when ``web_ui_enabled`` is on. While VAF's own web interface is still being
+    built (a fresh checkout, right after an update) the backend answers its pages with the
+    splash and a reload every 5 seconds, so the window needs no second wait for that."""
+    url = _wait_for_web_ui()
+    log("Tray", f"Web interface served at {url}")
+    if not Config.get("web_ui_enabled", True):
+        return
+    try:
+        from vaf.harness import desktop_window as _dw
+        _dw.navigate(url)
+        _dw.show()
+        log("Tray", f"Desktop window navigated to {url}")
+    except Exception as _dw_err:
+        log("Tray", f"Desktop window unavailable ({_dw_err}), opening browser")
+        open_webui(None)
+
+
 def run_headless():
-    """Run VAF backend + frontend WITHOUT tray icon (for native macOS wrapper)."""
+    """Run VAF's backend (which serves the web interface) WITHOUT tray icon (for native macOS wrapper)."""
     clear_log()
     log("Tray", "run_headless called (native wrapper mode)")
     print("[VAF] Running headless - native Swift app handles tray icon")
@@ -1614,16 +1629,6 @@ def run_headless():
     # Start Headless Agent Loop
     print("[VAF] Starting Agent thread...")
     _start_agent_runner()
-    
-    # Start Frontend
-    def start_frontend_bg():
-        print("[VAF] Starting Frontend manager...")
-        from vaf.harness.frontend_manager import FrontendManager
-        port = FrontendManager().start_frontend()
-        if port:
-            print(f"[VAF] Frontend started on port {port}")
-    
-    threading.Thread(target=start_frontend_bg, daemon=True).start()
     
     # Start command listener
     t_cmd = threading.Thread(target=command_listener, args=(lock_socket,), daemon=True)
@@ -1712,61 +1717,10 @@ def run_app():
     log("Tray", "Spawning Agent thread...")
     _start_agent_runner()
 
-    # Start Frontend (Next.js) automatically
-    def start_frontend_bg():
-        print("[Tray] Starting Frontend manager...")
-        log("Tray", "Starting Frontend Manager...")
-        from vaf.harness.frontend_manager import FrontendManager
-        auto_open = Config.get("web_ui_enabled", True)
-        port = FrontendManager().start_frontend(log_callback=lambda msg, style: log("Frontend", msg))
-        if not port:
-            # After reboot, PATH/npm may not be ready yet; retry once after a short delay
-            log("Tray", "Frontend start failed, retrying in 10s (e.g. after reboot)...")
-            time.sleep(10)
-            port = FrontendManager().start_frontend(log_callback=lambda msg, style: log("Frontend", msg))
-        if port:
-            # Wait for backend (Uvicorn on 8001) to be reachable so the Web UI can call the API
-            log("Tray", "Waiting for backend (port 8001) to be reachable...")
-            backend_ready = False
-            for _ in range(60):
-                try:
-                    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                    sock.settimeout(1)
-                    if sock.connect_ex(("127.0.0.1", 8001)) == 0:
-                        backend_ready = True
-                        sock.close()
-                        break
-                    sock.close()
-                except Exception:
-                    pass
-                time.sleep(0.5)
-            if backend_ready:
-                log("Tray", "Backend (8001) is reachable")
-            else:
-                log("Tray", "Backend (8001) not ready after 30s; opening Web UI anyway")
-            print(f"[Tray] Frontend started on port {port}")
-            log("Tray", f"Frontend started on port {port}")
-            if auto_open:
-                # The desktop window is localhost — it must ALWAYS load the local frontend directly,
-                # regardless of TLS/LAN. Routing it through the public HTTPS proxy URL is wrong: that
-                # port is for REMOTE devices, it hits a self-signed cert, and before the proxy has bound
-                # _effective_https_port() falls back to 443 → "https://127.0.0.1" → connection refused
-                # (the blank GUI). The integrated proxy stays up for LAN clients; this only changes what
-                # the desktop window itself displays. Matches the restart path (desktop_window.navigate).
-                actual_url = f"http://127.0.0.1:{port}"
-                try:
-                    from vaf.harness import desktop_window as _dw
-                    _dw.navigate(actual_url)
-                    _dw.show()
-                    log("Tray", f"Desktop window navigated to {actual_url}")
-                except Exception as _dw_err:
-                    log("Tray", f"Desktop window unavailable ({_dw_err}), opening browser")
-                    open_webui(None)
-        else:
-            print("[Tray] Frontend failed to start.")
-            log("Tray", "Frontend failed to start")
-    print("[Tray] Starting Frontend thread...")
-    t_fe = threading.Thread(target=start_frontend_bg, daemon=True)
+    # Open the desktop window on the web interface once the backend serves it (it serves the pages
+    # itself, vaf/harness/ui_bundle.py; there is no frontend process to start).
+    print("[Tray] Starting window thread...")
+    t_fe = threading.Thread(target=_open_window_when_served, daemon=True)
     t_fe.start()
 
     # Menu
@@ -1834,12 +1788,10 @@ def run_app():
         icon.visible = True
 
     # Initialise pywebview desktop window and hand main thread to its GUI loop
-    _default_port = Config.get("local_network_port_frontend", 3000)
-    _startup_url = f"http://127.0.0.1:{_default_port}"
-    # Open on a self-contained SPLASH (loading screen), not the frontend URL:
-    # the frontend may not be listening yet, and if another local app occupies
-    # :3000 the window would briefly show THAT page. start_frontend_bg() above
-    # navigates the window to the real (resolved) frontend port once it's ready.
+    _startup_url = _web_ui_url()
+    # Open on a self-contained SPLASH (loading screen), not the web interface's URL: the backend
+    # may not be listening yet. _open_window_when_served() above navigates the window there once
+    # the backend answers.
     try:
         _splash_path = Path(__file__).parent / "media" / "splash.html"
         _splash_html = _splash_path.read_text(encoding="utf-8") if _splash_path.exists() else None

@@ -51,3 +51,44 @@ def test_separated_changes_each_restart(monkeypatch):
     time.sleep(1.8)
 
     assert len(calls) == 2, f"two separated changes should each restart, got {len(calls)}: {calls}"
+
+
+def test_the_restart_restarts_only_the_backend_and_navigates_to_its_port(monkeypatch):
+    """The backend serves the web interface, so a network restart restarts the backend alone
+    and sends the window to the web interface's address once it answers: 8005 with TLS on,
+    8001 without. MUTATION: restore a frontend stop/start call; navigate to 3000 - red."""
+    import subprocess
+
+    from vaf.core.config import Config
+    from vaf.harness import desktop_window
+    spawned, restarts, navigated, asked = [], [], [], []
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: spawned.append(a))
+    monkeypatch.setattr(tray, "restart_backend_server", lambda: restarts.append(1) or True)
+    monkeypatch.setattr(desktop_window, "navigate", navigated.append)
+
+    def _answers(url, timeout=None):
+        asked.append(url)
+
+        class _Answer:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+        return _Answer()
+
+    import urllib.request
+    monkeypatch.setattr(urllib.request, "urlopen", _answers)
+    for tls, port in ((True, 8005), (False, 8001)):
+        real = Config.get.__func__
+        monkeypatch.setattr(Config, "get", classmethod(
+            lambda cls, key, default=None, _tls=tls: _tls if key == "local_network_tls_enabled"
+            else real(cls, key, default)))
+        tray._do_network_restart("local_network_tls_enabled", tls)
+        assert navigated[-1] == f"http://127.0.0.1:{port}"
+        assert asked[-1] == f"http://127.0.0.1:{port}/api/version"
+    assert restarts == [1, 1] and spawned == []
+    source = (tray.__file__ and open(tray.__file__, encoding="utf-8").read())
+    assert "frontend_manager" not in source and "FrontendManager" not in source

@@ -5,10 +5,11 @@
 <!--
   VAF desktop startup splash. Loaded DIRECTLY into the pywebview window as a
   self-contained HTML string (no server, no external assets) so it shows the
-  instant the window opens — before the Next.js frontend is listening. The tray
-  navigates the window to the real frontend URL once it's ready (see
-  vaf/tray.py start_frontend_bg → desktop_window.navigate). Fixes the brief
-  flash of whatever else occupies :3000 during boot.
+  instant the window opens, before the backend serves the web interface. The
+  tray navigates the window to the web interface once the backend answers (see
+  vaf/tray.py _open_window_when_served -> desktop_window.navigate). The backend
+  also answers every page with this splash (503, reloading every 5 seconds)
+  while it builds its own web interface (vaf/harness/ui_bundle.py).
 
   The sleeping agent (dark square body + white eye) + rising "z z z" reuse the
   canonical nap animation from animations/agent_avatar (bodyNap / awayZzz); the

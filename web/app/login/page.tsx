@@ -146,27 +146,8 @@ export default function LoginPage() {
     // session that ran out reaches this page through the page gate, past the app's own clearing.
     useEffect(() => { forgetWorkflowState(); }, []);
 
-    // If network TLS/proxy mode is active, avoid showing login on :3000.
-    // Redirect to HTTPS access port so login/session use the correct origin.
     useEffect(() => {
-        if (typeof window === 'undefined') return;
-        if (window.location.port !== '3000') return;
-        const ac = new AbortController();
-        fetch(`${getApiBase()}/api/network/ws-config`, { signal: ac.signal, cache: 'no-store' })
-            .then((r) => (r.ok ? r.json() : null))
-            .then((cfg) => {
-                const useWss = !!cfg?.useWss;
-                const targetPort = String(cfg?.port || '');
-                if (!useWss || !targetPort || targetPort === '3000') return;
-                const targetUrl = `https://${window.location.hostname}:${targetPort}${window.location.pathname}${window.location.search}${window.location.hash}`;
-                window.location.replace(targetUrl);
-            })
-            .catch(() => {});
-        return () => ac.abort();
-    }, []);
-
-    useEffect(() => {
-        // Empty string = same-origin /api via Next proxy or HTTPS proxy (e.g. https://localhost:8443).
+        // Empty string = same-origin /api: the backend itself, or the HTTPS proxy (e.g. https://localhost:8443).
         const apiPrefix = getApiBase() || '';
         setBackendUnreachable(false);
         let cancelled = false; // effect cleanup: stops the needs-setup polling below
@@ -244,7 +225,7 @@ export default function LoginPage() {
                 });
         };
         // The HttpOnly cookie is the browser's only credential, the same authority the
-        // server-side gate (web/proxy.ts) routes pages on. When this bounce decision used a
+        // server-side page gate (vaf/harness/ui_bundle.py) routes pages on. When this bounce decision used a
         // different one (a token copy in the page's storage while the cookie had expired),
         // /login and / disagreed forever and the window navigation-looped until Chromium
         // throttled it (live incident 2026-07-22).
@@ -747,7 +728,7 @@ export default function LoginPage() {
                     <p className="font-medium mb-1">{tAuth('backendUnreachable')}</p>
                     <p className="mb-2">
                         {tAuth.rich('backendUnreachableBody', {
-                            url: 'http://localhost:3000',
+                            url: 'http://localhost:8001',
                             b: (chunks) => <strong>{chunks}</strong>,
                         })}
                     </p>

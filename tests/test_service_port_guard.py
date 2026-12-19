@@ -298,16 +298,20 @@ def test_the_push_fallback_and_the_heartbeat_reach_nothing(monkeypatch):
 
 def _product_ports():
     """Every port VAF's own services listen on, read from the product's own defaults."""
-    from vaf.api import network_routes
+    from urllib.parse import urlsplit
+
     from vaf.core.config import Config
+    from vaf.core.parent_relay import internal_api_base
     from vaf.core.service_stack import SERVICES
 
     ports = {spec.default_port for spec in SERVICES if spec.default_port}
     ports |= {int(Config.DEFAULTS["local_network_port"]),
+              # No listener of VAF's own any more: the web interface's development server.
               int(Config.DEFAULTS["local_network_port_frontend"]),
               int(Config.DEFAULTS["local_network_https_port"]),
               8443,     # the HTTPS proxy's documented port when 443 needs admin rights
-              network_routes._INTERNAL_API_PORT}
+              8005}     # the internal plain channel while TLS is on
+    assert urlsplit(internal_api_base()).port in ports
     return ports
 
 

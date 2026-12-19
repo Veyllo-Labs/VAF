@@ -4,13 +4,16 @@
 """Pages relayed by the integrated HTTPS proxy carry anti-framing and transport headers.
 
 Measured before: `/login` through the proxy carried none of X-Frame-Options, a CSP
-frame-ancestors, HSTS, nosniff or Referrer-Policy, because the backend's header table covers
+frame-ancestors, HSTS, nosniff or Referrer-Policy, because the backend's header table covered
 API responses only and the proxy copied the frontend's headers as they were. So the login
 and the app could be framed by any site.
 
-The set at the proxy is deliberately not the backend's: no Permissions-Policy (it would
-switch off the UI's own voice input), and frame-ancestors on pages only (the interactive
-browser's viewer is a BACKEND response framed by the UI under SAMEORIGIN).
+The backend serves the pages itself now, and sets their headers itself (the page set of
+vaf/harness/ui_bundle.py: no Permissions-Policy, which would switch off the UI's own voice
+input; frame-ancestors on pages only, because the interactive browser's viewer is an API
+response framed by the UI under SAMEORIGIN; tests/test_ui_bundle.py). The proxy relays every
+path to the backend and adds only the HSTS scoped by the dialled host, never over a value the
+backend set.
 """
 import httpx
 import pytest
@@ -33,18 +36,20 @@ def _machine_named_workstation(monkeypatch):
     monkeypatch.setattr(binding, "_OWN_LABELS", {})
 
 
-def _upstream(headers):
+def _upstream(headers, dialled=None):
     """The proxy's pooled client, a real httpx client whose upstream answers with the headers
     each test hands it. The body is a stream, as a real upstream's is: the proxy relays it
     without reading it first."""
-    def _answer(_request):
+    def _answer(request):
+        if dialled is not None:
+            dialled.append(f"{request.url.scheme}://{request.url.netloc.decode()}{request.url.path}")
         return httpx.Response(200, headers=list(headers.items()),
                               stream=httpx.ByteStream(b"<html></html>"))
     return httpx.AsyncClient(transport=httpx.MockTransport(_answer))
 
 
-def _get(monkeypatch, path, upstream_headers, host="vaf.lan:8443"):
-    upstream = _upstream(upstream_headers)
+def _get(monkeypatch, path, upstream_headers, host="vaf.lan:8443", dialled=None):
+    upstream = _upstream(upstream_headers, dialled)
 
     async def _client(_origin):
         return upstream
@@ -54,9 +59,18 @@ def _get(monkeypatch, path, upstream_headers, host="vaf.lan:8443"):
     return c.get(path, headers={"Host": host})
 
 
-def test_pages_through_the_proxy_carry_the_headers(monkeypatch):
-    """MUTATION: drop the page header step - red."""
-    r = _get(monkeypatch, "/login", {"content-type": "text/html"})
+PAGE_SET = {"content-type": "text/html", "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'",
+            "Referrer-Policy": "strict-origin-when-cross-origin"}
+
+
+def test_pages_through_the_proxy_come_from_the_backend_with_its_headers(monkeypatch):
+    """Every page is relayed to the backend's internal channel, its page headers pass as the
+    backend set them, and the proxy adds the HSTS. MUTATION: route pages to another origin
+    than BACKEND_ORIGIN - red."""
+    dialled = []
+    r = _get(monkeypatch, "/login", PAGE_SET, dialled=dialled)
+    assert dialled == ["http://127.0.0.1:8005/login"]
     assert r.headers["x-content-type-options"] == "nosniff"
     assert r.headers["x-frame-options"] == "DENY"
     assert r.headers["content-security-policy"] == "frame-ancestors 'none'"
@@ -64,22 +78,26 @@ def test_pages_through_the_proxy_carry_the_headers(monkeypatch):
     assert r.headers["strict-transport-security"] == "max-age=31536000"
     # The UI's own voice input runs in these pages.
     assert "permissions-policy" not in r.headers
+    for path in ("/", "/_next/static/chunks/a.js", "/mail.txt"):
+        _get(monkeypatch, path, PAGE_SET, dialled=dialled)
+    assert all(d.startswith("http://127.0.0.1:8005/") for d in dialled), dialled
 
 
-def test_a_page_keeps_what_the_frontend_set(monkeypatch):
-    """Add if absent, never over the frontend's own value. MUTATION: overwrite - red."""
-    r = _get(monkeypatch, "/", {"content-type": "text/html", "X-Frame-Options": "SAMEORIGIN"})
-    assert r.headers["x-frame-options"] == "SAMEORIGIN"
+def test_the_proxy_adds_no_page_set_of_its_own(monkeypatch):
+    """The page set is the backend's; the proxy has none to add, to a page or to an API
+    answer. MUTATION: add the old page set at the proxy again - red."""
+    for path in ("/", "/api/browser-vnc/t/abcdefghijklmnop/vnc.html", "/api/users"):
+        r = _get(monkeypatch, path, {"content-type": "text/html", "X-Frame-Options": "SAMEORIGIN"})
+        assert "content-security-policy" not in r.headers
+        assert "x-content-type-options" not in r.headers
+        assert r.headers["x-frame-options"] == "SAMEORIGIN"
+        assert r.headers["strict-transport-security"] == "max-age=31536000"
 
 
-@pytest.mark.parametrize("path", ["/api/browser-vnc/t/abcdefghijklmnop/vnc.html", "/api/users"])
-def test_backend_responses_get_hsts_only(monkeypatch, path):
-    """The viewer is framed by the UI: a CSP frame-ancestors would override its SAMEORIGIN.
-    MUTATION: apply the page set to backend responses - red."""
-    r = _get(monkeypatch, path, {"content-type": "text/html", "X-Frame-Options": "SAMEORIGIN"})
-    assert "content-security-policy" not in r.headers
-    assert r.headers["x-frame-options"] == "SAMEORIGIN"
-    assert r.headers["strict-transport-security"] == "max-age=31536000"
+def test_an_answer_keeps_the_hsts_the_backend_set(monkeypatch):
+    """Add if absent, never over the backend's own value. MUTATION: overwrite - red."""
+    r = _get(monkeypatch, "/", {"content-type": "text/html", "Strict-Transport-Security": "max-age=5"})
+    assert r.headers["strict-transport-security"] == "max-age=5"
 
 
 @pytest.mark.parametrize("host", ["192.168.1.5:8443", "[::1]:8443", "127.0.0.1:8443"])
@@ -88,7 +106,6 @@ def test_no_hsts_for_an_address(monkeypatch, host):
     devices usually dial VAF. MUTATION: send it for every host - red."""
     r = _get(monkeypatch, "/login", {"content-type": "text/html"}, host=host)
     assert "strict-transport-security" not in r.headers
-    assert r.headers["x-frame-options"] == "DENY"
 
 
 @pytest.mark.parametrize("host", ["localhost:8443", "app.localhost:8443", "localhost.:8443"])
@@ -98,7 +115,6 @@ def test_localhost_gets_no_year_and_drops_an_old_pin(monkeypatch, host):
     version left. MUTATION: send the year for every host, or with includeSubDomains - red."""
     r = _get(monkeypatch, "/login", {"content-type": "text/html"}, host=host)
     assert r.headers["strict-transport-security"] == "max-age=0"
-    assert r.headers["x-frame-options"] == "DENY"
 
 
 @pytest.mark.parametrize("host", ["workstation:8443", "workstation.fritz.box:8443",
@@ -112,7 +128,6 @@ def test_no_hsts_for_this_machines_own_names(monkeypatch, host):
     check, or answer None there (the old pin would stay) - red."""
     r = _get(monkeypatch, "/login", {"content-type": "text/html"}, host=host)
     assert r.headers["strict-transport-security"] == "max-age=0"
-    assert r.headers["x-frame-options"] == "DENY"
 
 
 def test_the_backend_scopes_its_hsts_the_same_way():

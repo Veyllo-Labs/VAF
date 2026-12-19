@@ -18,43 +18,25 @@ export function stripThinkBlocks(text: string): string {
 
 /**
  * API base URL for fetch calls.
- * Returns empty string to use the Next.js proxy (/api/...) on the same port.
- * This avoids CORS and SSL issues by using the internal Port 8005 channel.
+ * Returns empty string: the backend that serves the pages answers /api on the same origin
+ * (the HTTPS proxy relays both alike), so there is no CORS and no second certificate.
  */
 export function getApiBase(): string {
   return "";
 }
 
-/** 
- * WebSocket base URL. 
- * Needs absolute URL because WebSockets cannot be easily proxied by Next.js rewrites.
+/**
+ * WebSocket base URL: the page's own host and port, which is the backend's.
+ * The one exception is the development lane: `next dev` on port 3000 serves the pages, the
+ * backend listens on 8001 (docs/web-ui/WEB_UI.md, Development).
  */
 export function getWsBase(): string {
   if (typeof window !== "undefined") {
     const protocol = window.location.protocol === "https:" ? "wss" : "ws";
-    // If we are on port 3000 (standard frontend), we connect to 8001
-    // If we are already on 8001 (e.g. through a reverse proxy), we stay on 8001
     const port = window.location.port === "3000" ? "8001" : (window.location.port || "8001");
     return `${protocol}://${window.location.hostname}:${port}`;
   }
   return "ws://localhost:8001";
-}
-
-/**
- * Direct backend origin for the rare fetch that must BYPASS the Next.js proxy,
- * or null when same-origin already IS the backend. Same port derivation as
- * getWsBase (3000 -> 8001; any other port means a proxy fronts both).
- *
- * Only useful for unauthenticated endpoints (/api/version): the auth cookie is
- * SameSite=Lax, so a cross-origin fetch carries no session. The update dialog
- * uses this while the Next server is down for its post-update rebuild - the
- * backend is up and answering minutes before the proxy is.
- */
-export function getApiDirectBase(): string | null {
-  if (typeof window === "undefined") return null;
-  if (window.location.port !== "3000") return null;
-  const protocol = window.location.protocol === "https:" ? "https" : "http";
-  return `${protocol}://${window.location.hostname}:8001`;
 }
 
 export function cn(...inputs: ClassValue[]) {

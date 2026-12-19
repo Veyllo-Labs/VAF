@@ -858,6 +858,28 @@ def _no_service_stack():
 
 
 @pytest.fixture(autouse=True, scope="session")
+def _no_ui_build():
+    """No test may build the web interface for real.
+
+    Sibling of `_no_service_stack`: the web server's services start builds VAF's own web
+    interface when `web/out` is missing (`vaf.harness.ui_bundle.start_build_if_missing`), which
+    is the case in every checkout the CI tests (it builds the web interface in a job of its
+    own). A test that reached the real one would run `npm ci` and `next build` in this
+    checkout. The stub answers False, a build that did not start. Tests about the build fake
+    npm and call `_real_start_build_if_missing`.
+    """
+    from vaf.harness import ui_bundle
+
+    previous = ui_bundle.start_build_if_missing
+    ui_bundle._real_start_build_if_missing = previous
+    ui_bundle.start_build_if_missing = lambda: False
+    try:
+        yield
+    finally:
+        ui_bundle.start_build_if_missing = previous
+
+
+@pytest.fixture(autouse=True, scope="session")
 def _no_child_processes():
     """No test may start a real sub-agent or workflow PROCESS.
 

@@ -53,7 +53,7 @@ def test_lan_device_is_not_treated_as_the_local_operator():
 def test_the_person_at_the_machine_keeps_their_privileges():
     """The intent must survive the fix. VAF has no CLI login and the local operator is
     physically at the keyboard, so they keep the long-lived token and the 2FA shortcut."""
-    # Direct loopback (desktop through the Next.js /api route: no forwarding header at all).
+    # Direct loopback (the desktop window on the backend's own port: no forwarding header).
     assert _is_treated_as_local(PROXY_PEER) is True
     # Same-host browser relayed by the proxy (the OAuth callback shape): the hop is loopback too.
     assert _is_treated_as_local(PROXY_PEER, "127.0.0.1") is True

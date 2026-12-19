@@ -4,15 +4,14 @@
 """A script policy that only reports, first.
 
 Pages carried `frame-ancestors 'none'` and nothing about scripts. Every page now carries a
-report-only Content-Security-Policy with a fresh nonce (web/lib/csp.ts, set in web/proxy.ts,
-rendered per request by web/app/layout.tsx), and what it would have blocked lands in the webui
+report-only Content-Security-Policy with a fresh nonce, put on every script tag of the page by
+the server that serves it (vaf/harness/ui_bundle.py; it was web/lib/csp.ts and web/proxy.ts
+while a Next.js server rendered the pages), and what it would have blocked lands in the webui
 log through POST /api/security/csp-report: deduplicated, capped, without query strings. It
 blocks nothing yet; the reports are what an enforcing policy will be measured against.
 """
 import json
 import re
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -21,66 +20,53 @@ from auth_harness import Harness
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
-_TS = WEB / "node_modules" / "typescript"
-
-
-def _policy_from_node():
-    """The REAL builder in web/lib/csp.ts, transpiled with the app's TypeScript and run in node."""
-    if shutil.which("node") is None or not _TS.is_dir():
-        pytest.skip("node or web/node_modules/typescript is not installed")
-    script = (
-        "const ts = require(process.argv[1]);"
-        "const src = require('fs').readFileSync(process.argv[2], 'utf8');"
-        "const js = ts.transpileModule(src, {compilerOptions: {module: ts.ModuleKind.CommonJS,"
-        " target: ts.ScriptTarget.ES2020}}).outputText;"
-        "const m = {exports: {}}; new Function('module', 'exports', js)(m, m.exports);"
-        "const a = m.exports.newNonce(), b = m.exports.newNonce();"
-        "process.stdout.write(JSON.stringify({a, b, prod: m.exports.reportOnlyPolicy(a, false),"
-        " dev: m.exports.reportOnlyPolicy(a, true)}));"
-    )
-    out = subprocess.run(["node", "-e", script, str(_TS), str(WEB / "lib" / "csp.ts")],
-                         capture_output=True, text=True, check=True).stdout
-    return json.loads(out)
 
 
 def test_pages_get_a_report_only_policy():
-    """The real builder, run in node: a fresh nonce per call, the directives and the report path.
-    MUTATION: make the nonce once at module load in csp.ts - red."""
-    got = _policy_from_node()
-    assert got["a"] != got["b"] and len(got["a"]) >= 32
-    policy = got["prod"]
+    """A fresh nonce per call, the directives and the report path.
+    MUTATION: make the nonce once at module load - red."""
+    from vaf.harness import ui_bundle
+    a, b = ui_bundle.new_nonce(), ui_bundle.new_nonce()
+    assert a != b and len(a) == 24
+    policy = ui_bundle.report_only_policy(a)
     directives = dict(d.split(" ", 1) for d in policy.split("; "))
-    assert directives["script-src"] == f"'self' 'nonce-{got['a']}' 'strict-dynamic'"
-    assert "'unsafe-eval'" in got["dev"].split("script-src", 1)[1].split(";", 1)[0]
+    assert directives["script-src"] == f"'self' 'nonce-{a}' 'strict-dynamic'"
+    assert "'unsafe-eval'" not in policy
     assert directives["style-src"] == "'self' 'unsafe-inline'"
     assert directives["object-src"] == "'none'" and directives["frame-ancestors"] == "'none'"
     assert directives["report-uri"] == "/api/security/csp-report"
     assert "ws://127.0.0.1:*" in directives["connect-src"] and "wss://localhost:*" in directives["connect-src"]
 
 
-def test_the_page_policy_is_wired_report_only():
-    """Read from the sources, so it runs where web/node_modules is not installed: the header is
-    report-only, the proxy makes a nonce per page and sets no enforcing policy, only pages get
-    it, the layout renders per request with the nonce, and a ran-out cookie says why.
-    MUTATION: name the header Content-Security-Policy; make the nonce once at module load in
-    the proxy; drop the reason from the redirect - red."""
-    csp = (WEB / "lib" / "csp.ts").read_text(encoding="utf-8")
-    assert "'nonce-${nonce}'" in csp and "report-uri ${CSP_REPORT_PATH}" in csp
-    assert "export function newNonce(): string {\n    return btoa(crypto.randomUUID());" in csp.replace("\r\n", "\n")
-    proxy = (WEB / "proxy.ts").read_text(encoding="utf-8")
-    assert "'Content-Security-Policy-Report-Only'" in proxy
-    assert not re.search(r"['\"]Content-Security-Policy['\"]", proxy), "an enforcing policy from the page proxy"
-    page = proxy[proxy.index("function pageWithPolicy"):]
-    assert "const nonce = newNonce();" in page.split("}", 1)[0], "a nonce per page"
-    assert not re.search(r"^const \w+ = newNonce\(\)", proxy, re.M), "a nonce made once at module load"
-    guards = proxy[proxy.index("function applyAuthGuards"):proxy.index("function pageWithPolicy")]
-    assert guards.index("if (isPublicAsset)") < guards.index("pageWithPolicy(request)"), \
-        "/api, /_next and the static files return before a policy is set"
-    redirect = guards[guards.index("if (!isLoginRoute && !isAuthenticated)"):]
-    assert "if (hasStaleToken) url.searchParams.set('reason', 'ended');" in redirect.split("return res;", 1)[0]
+def test_the_page_policy_is_wired_report_only(tmp_path, monkeypatch):
+    """A served page: the header is report-only, the nonce is made per page and stands on every
+    script tag, the only enforcing policy is frame-ancestors, an API answer gets none, and a
+    ran-out cookie says why. The web build renders once and carries no nonce of its own.
+    MUTATION: name the header Content-Security-Policy; make the nonce once at module load;
+    drop the reason from the redirect - red."""
+    from starlette.testclient import TestClient
+
+    from server_app import shared_app
+    from ui_bundle_fixture import make_bundle, use_bundle
+    use_bundle(monkeypatch, make_bundle(tmp_path / "out"))
+    client = TestClient(shared_app(), client=("127.0.0.1", 50000))
+    pages = [client.get("/login") for _ in range(2)]
+    nonces = []
+    for page in pages:
+        policy = page.headers["content-security-policy-report-only"]
+        nonce = re.search(r"'nonce-([^']+)'", policy).group(1)
+        assert page.text.count(f'<script nonce="{nonce}"') == page.text.count("<script")
+        assert page.headers["content-security-policy"] == "frame-ancestors 'none'"
+        nonces.append(nonce)
+    assert nonces[0] != nonces[1], "a nonce per page"
+    assert "content-security-policy-report-only" not in client.get("/api/version").headers
+    r = client.get("/", headers={"Cookie": "vaf_token=a.b.c"}, follow_redirects=False)
+    assert r.headers["location"] == "/login?reason=ended"
     layout = (WEB / "app" / "layout.tsx").read_text(encoding="utf-8")
-    assert "export default async function RootLayout" in layout
-    assert '(await headers()).get("x-nonce")' in layout and "nonce={nonce}" in layout
+    assert "export default function RootLayout" in layout
+    assert "headers()" not in layout and "nonce=" not in layout
+    for gone in ("proxy.ts", "lib/csp.ts"):
+        assert not (WEB / gone).exists(), gone
 
 
 @pytest.fixture

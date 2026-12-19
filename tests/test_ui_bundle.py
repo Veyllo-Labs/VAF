@@ -1,0 +1,852 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""VAF's own web server serves the web interface (vaf/harness/ui_bundle.py).
+
+The pages used to come from a Next.js server process of their own (port 3000, about 236 MB
+measured), which also held the page gate (web/proxy.ts), the script nonce and the /api door
+(web/app/api/[...path]/route.ts). The web interface is a static export now, and the backend
+serves it on every path that is not one of its own, with the gate, a fresh nonce per page,
+the page headers and gzip. Every test here runs against the real server instance
+(tests/server_app.py) and a folder in the export's shape (tests/ui_bundle_fixture.py).
+"""
+import gzip
+import html.parser
+import os
+import random
+import re
+from pathlib import Path
+
+import jwt
+import pytest
+from starlette.testclient import TestClient
+
+from server_app import shared_app
+from ui_bundle_fixture import PAGE, make_bundle, use_bundle
+
+from vaf.harness import ui_bundle
+
+ROOT = Path(__file__).resolve().parents[1]
+LOCAL = ("127.0.0.1", 50000)
+SCOPE = "ab12cd34-0000-4000-8000-000000000001"
+
+
+@pytest.fixture
+def bundle(tmp_path, monkeypatch):
+    root = make_bundle(tmp_path / "out")
+    use_bundle(monkeypatch, root)
+    return root
+
+
+@pytest.fixture
+def client(bundle):
+    return TestClient(shared_app(), client=LOCAL)
+
+
+@pytest.fixture
+def standing(monkeypatch):
+    """Every account stands, and every session stands unless the test says it ended."""
+    from vaf.auth import permissions, sessions
+    state = {"session": sessions.UNKNOWN}
+
+    async def _account(_scope):
+        return ("active", "user")
+
+    async def _session(_token, **_kw):
+        return state["session"]
+
+    monkeypatch.setattr(permissions, "account_standing_async", _account)
+    monkeypatch.setattr(sessions, "session_standing_async", _session)
+    return state
+
+
+def _token(**kwargs):
+    from vaf.auth.crypto import create_access_token
+    args = {"is_2fa_verified": True}
+    args.update(kwargs)
+    return create_access_token("u-1", "alice", "user", SCOPE, **args)
+
+
+def _cookie(token):
+    return {"Cookie": f"vaf_token={token}"}
+
+
+_NONCE = re.compile(r'<script nonce="([^"]+)"')
+
+
+# ── criterion 3: the page, its nonce and its headers ─────────────────────────────
+
+def test_page_headers_and_nonce(client):
+    """MUTATIONS: drop the nonce insertion; reuse one nonce for every page; let the API set's
+    Permissions-Policy through on pages - red."""
+    first = client.get("/login")
+    assert first.status_code == 200
+    assert first.headers["content-type"] == "text/html; charset=utf-8"
+    nonces = _NONCE.findall(first.text)
+    assert len(nonces) == first.text.count("<script") == 5
+    assert len(set(nonces)) == 1
+    nonce = nonces[0]
+    policy = first.headers["content-security-policy-report-only"]
+    assert policy == ui_bundle.report_only_policy(nonce)
+    loopback = " ".join(f"{s}://{h}:*" for s in ("ws", "wss", "http", "https")
+                        for h in ("127.0.0.1", "localhost"))
+    assert policy == (
+        "default-src 'self'; "
+        f"script-src 'self' 'nonce-{nonce}' 'strict-dynamic'; "
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; "
+        f"connect-src 'self' {loopback}; media-src 'self' data: blob:; "
+        "worker-src 'self' blob:; frame-src 'self' data: blob:; object-src 'none'; "
+        "base-uri 'self'; form-action 'self'; frame-ancestors 'none'; "
+        "report-uri /api/security/csp-report")
+    assert first.headers["content-security-policy"] == "frame-ancestors 'none'"
+    assert first.headers["x-frame-options"] == "DENY"
+    assert first.headers["x-content-type-options"] == "nosniff"
+    assert first.headers["referrer-policy"] == "strict-origin-when-cross-origin"
+    assert first.headers["cache-control"] == "no-store"
+    # The web interface's voice input needs the microphone in these pages.
+    assert "permissions-policy" not in first.headers
+    second = client.get("/login")
+    assert _NONCE.findall(second.text)[0] != nonce
+    # An API answer keeps the API set.
+    api = client.get("/api/version")
+    assert api.headers["permissions-policy"] == "camera=(), microphone=(), geolocation=()"
+
+
+def test_the_policy_is_the_one_the_web_build_had():
+    """The policy moved from web/lib/csp.ts (deleted with the Next server); its directives
+    stayed. The report path is the backend's route. MUTATION: drop 'strict-dynamic' - red."""
+    policy = ui_bundle.report_only_policy("n0nce")
+    assert "script-src 'self' 'nonce-n0nce' 'strict-dynamic'" in policy
+    assert "'unsafe-eval'" not in policy
+    assert ui_bundle.CSP_REPORT_PATH in {route.path for route in _all_routes(shared_app())}
+
+
+# ── criterion 4: the page gate ────────────────────────────────────────────────────
+
+def test_page_gate_without_a_cookie(client):
+    """MUTATION: forget `next=` - red."""
+    r = client.get("/", follow_redirects=False)
+    assert (r.status_code, r.headers["location"]) == (307, "/login")
+    r = client.get("/mail?x=1", follow_redirects=False)
+    assert (r.status_code, r.headers["location"]) == (307, "/login?next=%2Fmail%3Fx%3D1")
+    assert "set-cookie" not in r.headers
+    assert client.get("/login").status_code == 200
+
+
+def _forged():
+    from vaf.auth.crypto import decode_token
+    payload = decode_token(_token())
+    return jwt.encode(payload, "not-the-secret-of-this-installation", algorithm="HS256")
+
+
+@pytest.mark.parametrize("kind", ["expired", "forged", "pre-2fa", "ended", "garbage"])
+def test_page_gate_refuses_a_cookie_that_does_not_stand(client, standing, kind):
+    """A cookie that is there but does not stand: sent to the sign-in page with the reason,
+    and the cookie deleted (the browser cannot delete the HttpOnly cookie itself).
+    MUTATIONS: check the expiry only (forged passes); skip token_account_stands (ended passes);
+    skip second_factor_done (pre-2fa passes) - red."""
+    from vaf.auth import sessions
+    token = {"expired": lambda: _token(expires_hours=-1), "forged": _forged,
+             "pre-2fa": lambda: _token(is_2fa_verified=False),
+             "ended": _token, "garbage": lambda: "a.b.c"}[kind]()
+    if kind == "ended":
+        standing["session"] = sessions.ENDED
+    r = client.get("/", headers=_cookie(token), follow_redirects=False)
+    assert (r.status_code, r.headers["location"]) == (307, "/login?reason=ended")
+    cleared = r.headers["set-cookie"].lower()
+    assert cleared.startswith('vaf_token=""') and "max-age=0" in cleared
+    r = client.get("/mail", headers=_cookie(token), follow_redirects=False)
+    assert r.headers["location"] == "/login?next=%2Fmail&reason=ended"
+    # The sign-in page itself is served, and drops the cookie too.
+    r = client.get("/login", headers=_cookie(token), follow_redirects=False)
+    assert r.status_code == 200 and "max-age=0" in r.headers["set-cookie"].lower()
+
+
+def test_page_gate_with_a_valid_cookie(client, standing):
+    """MUTATION: never redirect /login for a signed-in browser - red."""
+    token = _token()
+    r = client.get("/login", headers=_cookie(token), follow_redirects=False)
+    assert (r.status_code, r.headers["location"]) == (307, "/")
+    r = client.get("/", headers=_cookie(token), follow_redirects=False)
+    assert r.status_code == 200 and ">index<" in r.text and "set-cookie" not in r.headers
+    assert client.get("/mail", headers=_cookie(token)).status_code == 200
+
+
+def test_page_gate_passes_payloads_assets_and_the_404_page(client):
+    """No data in them; the API and /ws stay the authority."""
+    for path in ("/mail.txt", "/login/__next._tree.txt", "/_next/static/chunks/page.js",
+                 "/logo.png"):
+        assert client.get(path, follow_redirects=False).status_code == 200, path
+    r = client.get("/nothing-here", follow_redirects=False)
+    assert r.status_code == 404 and ">404<" in r.text
+
+
+def test_a_bundle_without_a_login_page_is_served_without_a_gate(tmp_path, monkeypatch):
+    """A web interface of someone's own may have no sign-in page of VAF's shape: it is
+    served as it is (its API calls still need a sign-in). MUTATION: gate it anyway - red."""
+    use_bundle(monkeypatch, make_bundle(tmp_path / "own", login=False))
+    r = TestClient(shared_app(), client=LOCAL).get("/", follow_redirects=False)
+    assert r.status_code == 200 and ">index<" in r.text
+
+
+# ── criterion 5: the backend's paths stay the backend's ───────────────────────────
+
+def _all_routes(app):
+    """Every route of `app` with its full path, through FastAPI's lazily included routers
+    (`_IncludedRouter.original_router` plus the prefix of its include) and Mounts."""
+    from types import SimpleNamespace
+    found = []
+
+    def walk(routes, prefix):
+        for route in routes:
+            original = getattr(route, "original_router", None)
+            if original is not None:
+                context = getattr(route, "include_context", None)
+                walk(original.routes, prefix + (getattr(context, "prefix", "") or ""))
+            elif hasattr(route, "routes") and not hasattr(route, "endpoint"):
+                walk(route.routes, prefix + getattr(route, "path", ""))
+            else:
+                found.append(SimpleNamespace(path=prefix + route.path, route=route))
+    walk(app.router.routes, "")
+    return found
+
+
+def test_every_backend_route_is_reserved():
+    """A route outside BACKEND_PATHS would be exempt from the sign-in check as a page, and the
+    UI route would shadow nothing of it but answer its 404s. MUTATION: add a route
+    `@router.get("/probe")` to web_server - red."""
+    from vaf.auth.middleware import is_ui_path
+    from vaf.harness.web_server import create_app
+    routes = _all_routes(create_app())
+    assert len(routes) > 300
+    outside = sorted({r.path for r in routes if is_ui_path(r.path)})
+    assert outside == [], outside
+
+
+def test_the_route_walk_sees_a_route_outside_the_reserved_paths():
+    """The guard above would pass on a walk that saw nothing: a route added through an
+    included router is found."""
+    from fastapi import APIRouter, FastAPI
+
+    from vaf.auth.middleware import is_ui_path
+    app = FastAPI()
+    inner = APIRouter(prefix="/inner")
+    inner.add_api_route("/probe", lambda: {})
+    app.include_router(inner, prefix="/outer")
+    assert [r.path for r in _all_routes(app) if is_ui_path(r.path)] == ["/outer/inner/probe"]
+
+
+@pytest.mark.parametrize("path", ["/api", "/api/x", "/ws", "/ws/a2a/r1", "/sounds/a.mp3",
+                                  "/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"])
+def test_reserved_paths_are_not_ui_paths(path):
+    """MUTATION: remove "/sounds" from BACKEND_PATHS - red."""
+    from vaf.auth.middleware import is_ui_path
+    assert not is_ui_path(path)
+
+
+@pytest.mark.parametrize("path", ["/", "/login", "/apix", "/_next/static/a.js", "/wsx",
+                                  "/soundsx", "/docsx", "/mail.txt"])
+def test_ui_paths(path):
+    from vaf.auth.middleware import is_ui_path
+    assert is_ui_path(path)
+
+
+def test_reserved_paths_stay_backend(client):
+    """MUTATION: let the UI route answer reserved paths too - red (the JSON 404 becomes the
+    UI's 404 page)."""
+    r = client.get("/api/nope")
+    assert r.status_code == 404 and r.json() == {"detail": "Not Found"}
+    assert client.get("/api/version").json()["version"]
+    r = client.get("/sounds/tts01.mp3")
+    assert r.status_code == 200 and r.headers["content-type"] == "audio/mpeg"
+    r = client.get("/api/memory/not-a-memory-id")
+    assert r.headers["content-type"].startswith("application/json"), r.headers
+    # A wrong method on a backend route keeps its 405, the UI route is never asked.
+    assert client.post("/api/version").status_code == 405
+    # The old JSON root route is gone: / is the web interface.
+    r = client.get("/", follow_redirects=False)
+    assert r.status_code == 307
+
+
+def test_the_sockets_reach_their_handlers():
+    """The UI route is the router's default: a socket path is matched by its route before the
+    default is asked, and the default never answers a socket."""
+    import asyncio
+
+    from starlette.routing import Match
+    app = shared_app()
+    for path in ("/ws", "/ws/a2a/room-1"):
+        scope = {"type": "websocket", "path": path, "root_path": "", "headers": [],
+                 "query_string": b""}
+        assert any(route.matches(scope)[0] == Match.FULL for route in app.router.routes), path
+    sent = []
+
+    async def _receive():
+        return {"type": "websocket.connect"}
+
+    async def _send(message):
+        sent.append(message)
+
+    scope = {"type": "websocket", "path": "/nowhere", "root_path": "", "headers": [],
+             "query_string": b"", "app": app}
+    asyncio.run(app.router.default(scope, _receive, _send))
+    assert sent and sent[0]["type"] == "websocket.close"
+
+
+def test_a_network_client_needs_a_sign_in_for_the_docs_and_gets_the_sign_in_page(
+        bundle, local_network_on):
+    """Admission first, the auth exemption for pages second: an admitted device without a
+    session gets the sign-in page instead of a 401 JSON, and the API documentation still needs
+    a sign-in. A device outside the admitted networks is refused before any page.
+    MUTATION: drop is_ui_path from the auth exemption - red."""
+    device = TestClient(shared_app(), client=("192.168.1.50", 40000))
+    assert device.get("/docs").status_code == 401
+    assert device.get("/api/users").status_code == 401
+    r = device.get("/", follow_redirects=False)
+    assert (r.status_code, r.headers["location"]) == (307, "/login")
+    r = device.get("/login")
+    assert r.status_code == 200 and "permissions-policy" not in r.headers
+    stranger = TestClient(shared_app(), client=("203.0.113.7", 40000))
+    r = stranger.get("/login", headers={"Accept": "text/html"})
+    assert r.status_code == 403 and ">login<" not in r.text
+
+
+# ── criterion 6: what a path names ────────────────────────────────────────────────
+
+def _tree(root: Path) -> Path:
+    make_bundle(root)
+    (root / ".hidden").mkdir()
+    (root / ".hidden" / "secret.html").write_text("secret", encoding="utf-8")
+    (root / "dir").mkdir()
+    (root / "dir" / "inner.html").write_text("inner", encoding="utf-8")
+    (root / "dir.html").write_text("dir page", encoding="utf-8")
+    outside = root.parent / "outside.html"
+    outside.write_text("outside", encoding="utf-8")
+    try:
+        os.symlink(outside, root / "link_out.html")
+        os.symlink(root / "index.html", root / "link_in.html")
+        os.symlink(root / ".hidden", root / "dotlink")
+    except (OSError, NotImplementedError):
+        pass        # Windows without the symlink privilege: the rest still holds
+    return root
+
+
+_TABLE = [
+    ("root", "/", "file", "index.html"),
+    ("page", "/mail", "file", "mail.html"),
+    ("exact", "/mail.html", "file", "mail.html"),
+    ("payload", "/mail.txt", "file", "mail.txt"),
+    ("tree", "/login/__next._tree.txt", "file", "login/__next._tree.txt"),
+    ("slash", "/mail/", "redirect", "/mail"),
+    # Never a protocol-relative Location (//host): the leading slashes collapse.
+    ("slash2", "//evil.example//", "redirect", "/evil.example"),
+    ("nothing", "/nothing", "missing", None),
+    ("dotenv", "/.env", "missing", None),
+    ("hidden", "/.hidden/secret.html", "missing", None),
+    ("up", "/_next/../index.html", "missing", None),
+    ("encoded", "/../x", "missing", None),
+    ("encoded2", "/%2e%2e/x", "missing", None),
+    ("backslash", "/a\\..\\..\\x", "missing", None),
+    ("nul", "/index.html\x00", "missing", None),
+    ("stream", "/index.html::$DATA", "missing", None),
+    ("drive", "/C:/x", "missing", None),
+    ("trailing-dot", "/index.html.", "missing", None),
+    ("space", "/ index.html", "missing", None),
+    ("dir-page", "/dir", "file", "dir.html"),
+    ("dir-inner", "/dir/inner", "file", "dir/inner.html"),
+    ("link-out", "/link_out", "missing", None),
+    ("link-in", "/link_in", "file", "index.html"),
+    ("dot-link", "/dotlink/secret.html", "missing", None),
+    ("device", "/CON", "missing", None),
+    ("long", "/" + "a/" * 2100 + "b", "missing", None),
+]
+
+
+@pytest.mark.parametrize("label,path,kind,target", _TABLE, ids=[row[0] for row in _TABLE])
+def test_resolution_table(tmp_path, label, path, kind, target):
+    """MUTATIONS: replace contained_path with os.path.join; allow dot components - red."""
+    root = _tree(tmp_path / "out")
+    if label in ("link-out", "link-in", "dot-link") and not (root / "link_in.html").is_symlink():
+        pytest.skip("no symlinks on this machine")
+    found = ui_bundle.resolve(root, path)
+    assert found.kind == kind, found
+    if kind == "file":
+        assert found.path == (root / target).resolve()
+    if kind == "redirect":
+        assert found.location == target
+
+
+def test_resolution_through_the_server(client):
+    r = client.get("/mail/?x=1", follow_redirects=False)
+    assert (r.status_code, r.headers["location"]) == (308, "/mail?x=1")
+    assert client.post("/mail").status_code == 405
+    assert client.delete("/").status_code == 405
+    r = client.head("/_next/static/chunks/page.js", headers={"Accept-Encoding": "identity"})
+    assert r.status_code == 200 and r.content == b""
+    assert int(r.headers["content-length"]) == len("console.log('page');")
+
+
+def test_a_raw_path_never_reaches_outside_the_folder(bundle):
+    """The decoded path as a server hands it over, with the walk-ups a client can send
+    encoded, never reaches a file next to the folder."""
+    import asyncio
+    (bundle.parent / "secret.txt").write_text("outside", encoding="utf-8")
+    app = shared_app()
+    for raw in ("/../secret.txt", "/_next/../../secret.txt", "/..\\secret.txt",
+                "/%2e%2e/secret.txt"):
+        sent = []
+
+        async def _receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def _send(message):
+            sent.append(message)
+
+        scope = {"type": "http", "method": "GET", "path": raw, "raw_path": raw.encode(),
+                 "root_path": "", "query_string": b"", "headers": [(b"host", b"127.0.0.1")],
+                 "client": LOCAL, "server": ("127.0.0.1", 8001), "scheme": "http",
+                 "http_version": "1.1", "app": app}
+        asyncio.run(app(scope, _receive, _send))
+        status = sent[0]["status"]
+        body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+        assert status in (404, 307), (raw, status)
+        assert b"outside" not in body, raw
+
+
+# ── fuzz 1: the path resolver against a reference ─────────────────────────────────
+
+_SEGMENTS = [".", "..", "...", ".env", ".hidden", "_next", "static", "a\\..\\b", "%2e",
+             "%2f", "x\x00", ":", "x::$DATA", "C:", "trail.", "trail ", " lead", "\u00fc",
+             "", "index", "index.html", "mail", "mail.txt", "login", "__next._tree.txt",
+             "dir", "inner", "dir.html", "link_out", "link_in", "dotlink", "secret.html",
+             "CON", "404", "a" * 40]
+
+
+def _reference(root: Path, path: str):
+    """The rules of ui_bundle.resolve, written again on os.path.realpath and commonpath."""
+    from vaf.core.path_jail import PATH_CHARS_MAX
+    real_root = os.path.realpath(root)
+    if path == "/":
+        candidates = ["index.html"]
+    else:
+        relative = path.strip("/")
+        parts = re.split(r"[/\\]", relative)
+        if any(not p or p.startswith(".") or p.endswith(".") or p != p.strip() or ":" in p
+               or "\x00" in p for p in parts):
+            return ("missing", None)
+        if path.endswith("/"):
+            return ("redirect", None)
+        candidates = [relative, relative + ".html"]
+    for candidate in candidates:
+        if len(candidate.strip()) > PATH_CHARS_MAX:
+            continue
+        full = os.path.realpath(os.path.join(real_root, *re.split(r"[/\\]", candidate)))
+        if os.path.commonpath([full, real_root]) != real_root:
+            continue
+        inside = os.path.relpath(full, real_root).split(os.sep)
+        if any(p.startswith(".") or p.endswith(".") or p != p.strip() for p in inside):
+            continue
+        if os.path.isfile(full):
+            return ("file", full)
+    return ("missing", None)
+
+
+def _draw(rng):
+    from vaf.core.path_jail import PATH_CHARS_MAX
+    if rng.random() < 0.03:
+        return "/" + "a/" * ((PATH_CHARS_MAX + 10) // 2)
+    segments = [rng.choice(_SEGMENTS) for _ in range(rng.randint(1, 5))]
+    path = "/" + "/".join(segments)
+    if rng.random() < 0.15:
+        path += "/"
+    return path
+
+
+def _fuzz(root: Path, draws: int, seed: int):
+    rng = random.Random(seed)
+    real_root = os.path.realpath(root)
+    mismatches = []
+    for _ in range(draws):
+        path = _draw(rng)
+        found = ui_bundle.resolve(root, path)
+        expected = _reference(root, path)
+        got = (found.kind, str(found.path) if found.path else None)
+        if found.kind == "redirect":
+            got = ("redirect", None)
+        if got != expected:
+            mismatches.append((path, got, expected))
+        if found.kind == "file":
+            served = os.path.realpath(found.path)
+            inside = os.path.relpath(served, real_root).split(os.sep)
+            assert os.path.commonpath([served, real_root]) == real_root, path
+            assert os.path.isfile(served) and not any(p.startswith(".") for p in inside), path
+    return mismatches
+
+
+def test_fuzz_the_resolver(tmp_path):
+    """2,000 seeded draws in the suite (scripts run the larger count outside it).
+    MUTATIONS: os.path.join instead of contained_path; allow dot components - red."""
+    root = _tree(tmp_path / "out")
+    assert _fuzz(root, 2000, seed=570) == []
+
+
+# ── fuzz 2: the nonce ─────────────────────────────────────────────────────────────
+
+_TOKENS = ["<script", "<SCRIPT", "<Script", "<scripts", "<script/", "<script\t", "<script\n",
+           "<script>", "<!-- <script -->", "</script>", '"', "'", ">", " ", "x", "\u00e4",
+           "<scrip", "script", "<", "<script ", "<scriptx"]
+
+
+def _starts(text: bytes) -> int:
+    """Script start tags counted without the module's regex."""
+    count = 0
+    for i in range(len(text)):
+        if text[i:i + 7].lower() == b"<script" and text[i + 7:i + 8] in (
+                b" ", b"\t", b"\n", b"\r", b"\f", b"\v", b">", b"/"):
+            count += 1
+    return count
+
+
+def test_fuzz_the_nonce(tmp_path):
+    """2,000 seeded draws: removing every inserted nonce gives the input back byte for byte,
+    there are exactly as many as script start tags, and each stands right after its tag
+    name. MUTATION: insert before the tag name, or only on the first tag - red."""
+    rng = random.Random(570)
+    nonce = "QUJDRA=="
+    attribute = f' nonce="{nonce}"'.encode()
+    for _ in range(2000):
+        parts = [rng.choice(_TOKENS) for _ in range(rng.randint(0, 60))]
+        if rng.random() < 0.05:
+            parts.append("x" * rng.randint(0, 64 * 1024))
+        if rng.random() < 0.2:
+            parts.append(rng.randbytes(rng.randint(0, 40)).decode("latin-1"))
+        page = "".join(parts).encode("utf-8", "surrogatepass")
+        out = ui_bundle.insert_nonce(page, nonce)
+        assert out.replace(attribute, b"") == page.replace(attribute, b"")
+        assert out.count(attribute) - page.count(attribute) == _starts(page)
+        placed = re.compile(rb"(?i)<script" + re.escape(attribute))
+        assert len(placed.findall(out)) - len(placed.findall(page)) == _starts(page)
+
+
+class _ScriptCounter(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.count = 0
+
+    def handle_starttag(self, tag, attrs):
+        self.count += tag == "script"
+
+
+def _pages():
+    pages = [PAGE.replace("{label}", name).encode() for name in ("index", "login")]
+    built = ROOT / "web" / "out"
+    if built.is_dir():
+        pages += [p.read_bytes() for p in sorted(built.glob("*.html"))]
+    return pages
+
+
+def test_the_nonce_lands_on_every_script_html_parser_sees():
+    """On pages of the export's shape (and on the real export when this checkout has one),
+    the insertion count equals html.parser's count of script start tags."""
+    for page in _pages():
+        counter = _ScriptCounter()
+        counter.feed(page.decode("utf-8"))
+        out = ui_bundle.insert_nonce(page, "N")
+        assert out.count(b' nonce="N"') == counter.count > 0
+
+
+# ── criterion 7: content types from the table ─────────────────────────────────────
+
+def test_mime_table_ignores_mimetypes(client, monkeypatch):
+    """Windows reads `.js` from the registry, often as text/plain, and nosniff then blocks the
+    script. MUTATION: take the type from mimetypes - red."""
+    import mimetypes
+    monkeypatch.setattr(mimetypes, "guess_type", lambda *_a, **_k: ("text/plain", None))
+    assert client.get("/_next/static/chunks/main.js").headers["content-type"] == (
+        "text/javascript; charset=utf-8")
+    assert client.get("/pdf.worker.min.mjs").headers["content-type"] == (
+        "text/javascript; charset=utf-8")
+    assert client.get("/logo.png").headers["content-type"] == "image/png"
+    assert client.get("/_next/static/chunks/app.css").headers["content-type"] == (
+        "text/css; charset=utf-8")
+    source = (ROOT / "vaf" / "harness" / "ui_bundle.py").read_text(encoding="utf-8")
+    assert "import mimetypes" not in source
+
+
+# ── criterion 8: compression and caching ──────────────────────────────────────────
+
+def test_gzip_and_cache_headers(client, bundle):
+    """MUTATIONS: drop Vary; drop the immutable rule for /_next/static - red."""
+    raw = (bundle / "_next" / "static" / "chunks" / "main.js").read_bytes()
+    r = client.get("/_next/static/chunks/main.js", headers={"Accept-Encoding": "gzip"})
+    assert r.headers["content-encoding"] == "gzip"
+    assert r.headers["cache-control"] == "public, max-age=31536000, immutable"
+    assert r.headers["vary"] == "Accept-Encoding"
+    assert r.content == raw     # the client decoded it
+    assert int(r.headers["content-length"]) <= 0.3 * len(raw)
+    plain = client.get("/_next/static/chunks/main.js", headers={"Accept-Encoding": "identity"})
+    assert "content-encoding" not in plain.headers and len(plain.content) == len(raw)
+    other = client.get("/logo.png")
+    assert other.headers["cache-control"] == "no-cache" and "content-encoding" not in other.headers
+    etag = other.headers["etag"]
+    assert client.get("/logo.png", headers={"If-None-Match": etag}).status_code == 304
+    page = client.get("/login", headers={"Accept-Encoding": "gzip"})
+    assert page.headers["content-encoding"] == "gzip" and "etag" not in page.headers
+
+
+def test_gzip_cache_bound(tmp_path, monkeypatch):
+    """The compressed assets are kept, at most GZIP_CACHE_MAX_BYTES in all, oldest out first.
+    MUTATION: never evict - red."""
+    monkeypatch.setattr(ui_bundle, "GZIP_CACHE_MAX_BYTES", 4000)
+    monkeypatch.setattr(ui_bundle, "_gzip_cache", type(ui_bundle._gzip_cache)())
+    monkeypatch.setattr(ui_bundle, "_gzip_cache_bytes", 0)
+    rng = random.Random(1)
+    for i in range(40):
+        path = tmp_path / f"chunk{i}.js"
+        body = bytes(rng.randrange(256) for _ in range(300))
+        path.write_bytes(body)
+        packed = ui_bundle._cached_gzip(path, path.stat(), body)
+        assert gzip.decompress(packed) == body
+        assert ui_bundle.gzip_cache_size() <= 4000
+    assert ui_bundle.gzip_cache_size() == sum(len(v) for v in ui_bundle._gzip_cache.values())
+    assert 0 < len(ui_bundle._gzip_cache) < 40
+
+
+def test_the_largest_chunk_of_the_real_export_compresses_to_30_percent():
+    """Measured on the export: the largest chunk is 2.57 MB raw, 0.65 MB gzip."""
+    built = ROOT / "web" / "out" / "_next" / "static"
+    chunks = sorted(built.rglob("*.js"), key=lambda p: p.stat().st_size) if built.is_dir() else []
+    if not chunks:
+        pytest.skip("this checkout has no web/out")
+    raw = chunks[-1].read_bytes()
+    assert len(gzip.compress(raw, compresslevel=6, mtime=0)) <= 0.3 * len(raw)
+
+
+# ── criterion 13: VAF's own folder is built once ──────────────────────────────────
+
+@pytest.fixture
+def unbuilt(tmp_path, monkeypatch):
+    """VAF's own folder missing, a web/ with a lockfile and node_modules, and an npm that
+    records its runs and writes the export when `run build` is asked."""
+    import threading
+
+    from vaf.core import node_runtime
+    web = tmp_path / "web"
+    (web / "node_modules").mkdir(parents=True)
+    (web / "package.json").write_text("{}", encoding="utf-8")
+    (web / "package-lock.json").write_text("{}", encoding="utf-8")
+    out = web / "out"
+    use_bundle(monkeypatch, out)
+    monkeypatch.setattr(ui_bundle, "web_dir", lambda: web)
+    monkeypatch.setattr(node_runtime, "find", lambda name: "/opt/node/bin/npm")
+    state = {"runs": [], "release": threading.Event(), "code": 0}
+
+    def _run(args, **kwargs):
+        import subprocess
+        state["runs"].append(args[1:])
+        state["release"].wait(10)
+        if args[1:] == ["run", "build"] and state["code"] == 0:
+            make_bundle(out)
+        return subprocess.CompletedProcess(args, state["code"], b"", b"error: it broke\n")
+
+    monkeypatch.setattr(ui_bundle.subprocess, "run", _run)
+    return state
+
+
+def _wait_for(state_name, seconds=5.0):
+    import time
+    deadline = time.monotonic() + seconds
+    while ui_bundle.build_state()["state"] != state_name and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return ui_bundle.build_state()
+
+
+def test_build_once_per_process(unbuilt):
+    """Two instances start (8001 and the internal channel, or a restart): one build. While it
+    runs, every page is the splash with a 503 and a reload every 5 seconds.
+    MUTATION: drop the state check under the lock - red."""
+    import threading
+    started = []
+    threads = [threading.Thread(target=lambda: started.append(
+        ui_bundle._real_start_build_if_missing())) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+    assert started.count(True) == 1 and started.count(False) == 3
+    client = TestClient(shared_app(), client=LOCAL)
+    r = client.get("/settings")
+    assert r.status_code == 503 and r.headers["retry-after"] == "5"
+    assert '<meta http-equiv="refresh" content="5">' in r.text
+    assert r.headers["cache-control"] == "no-store"
+    assert "permissions-policy" not in r.headers
+    unbuilt["release"].set()
+    assert _wait_for("done")["state"] == "done"
+    assert unbuilt["runs"] == [["run", "build"]]
+    assert ui_bundle._real_start_build_if_missing() is False
+    assert client.get("/login").status_code == 200
+
+
+def test_npm_ci_runs_first_when_the_packages_are_missing(unbuilt, tmp_path):
+    import shutil
+    shutil.rmtree(ui_bundle.web_dir() / "node_modules")
+    unbuilt["release"].set()
+    assert ui_bundle._real_start_build_if_missing() is True
+    assert _wait_for("done")["state"] == "done"
+    assert unbuilt["runs"] == [["ci"], ["run", "build"]]
+
+
+def test_build_failure_page(unbuilt):
+    """A failed build: 503 naming the cause and the log. MUTATION: answer the splash for a
+    failed build - red."""
+    unbuilt["code"] = 1
+    unbuilt["release"].set()
+    assert ui_bundle._real_start_build_if_missing() is True
+    state = _wait_for("failed")
+    assert state["state"] == "failed" and "exit code 1" in state["cause"]
+    r = TestClient(shared_app(), client=LOCAL).get("/")
+    assert r.status_code == 503
+    assert "could not be built" in r.text and "exit code 1" in r.text
+    assert "web_build_" in r.text and "refresh" not in r.text
+
+
+def test_npm_missing_page(unbuilt, monkeypatch):
+    from vaf.core import node_runtime
+    monkeypatch.setattr(node_runtime, "find", lambda name: None)
+    assert ui_bundle._real_start_build_if_missing() is True
+    assert _wait_for("failed")["cause"].startswith("npm was not found")
+    r = TestClient(shared_app(), client=LOCAL).get("/")
+    assert r.status_code == 503 and "npm was not found" in r.text
+    assert unbuilt["runs"] == []
+
+
+def test_custom_dir_never_built(unbuilt, tmp_path, monkeypatch):
+    """A folder of someone's own is never built, even while VAF's own is missing.
+    MUTATION: build whatever folder is served - red."""
+    from vaf.core.config import Config
+    custom = make_bundle(tmp_path / "custom")
+    real_get = Config.get.__func__
+    monkeypatch.setattr(Config, "get", classmethod(
+        lambda cls, key, default=None: str(custom) if key == ui_bundle.CONFIG_KEY
+        else real_get(cls, key, default)))
+    assert ui_bundle._real_start_build_if_missing() is False
+    assert ui_bundle.build_state()["state"] == "idle" and unbuilt["runs"] == []
+    (custom / "index.html").unlink()
+    assert ui_bundle._real_start_build_if_missing() is False
+    r = TestClient(shared_app(), client=LOCAL).get("/")
+    assert r.status_code == 503 and "vaf server ui reset" in r.text
+
+
+def test_the_services_start_asks_for_the_build():
+    """The process services start the build; no other lane does. MUTATION: drop the call
+    from _start_process_services - red."""
+    import inspect
+
+    from vaf.harness import web_server
+    source = inspect.getsource(web_server._start_process_services)
+    assert "ui_bundle.start_build_if_missing()" in source
+    whole = inspect.getsource(web_server)
+    assert whole.count("start_build_if_missing(") == 1
+
+
+# ── criterion 2 and 12: no Node process anywhere ──────────────────────────────────
+
+def test_no_node_child_started(monkeypatch, tmp_path):
+    """The tray's window start, the headless start's helpers and the web lane of `vaf run`
+    start no process: the backend serves the pages. The module that started `npm run start`
+    is gone. MUTATION: call any `npm run start` again - red."""
+    import subprocess
+    import urllib.request
+
+    import vaf.tray as tray
+    from vaf.harness import desktop_window
+    spawned = []
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: spawned.append(a))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: spawned.append(a))
+    navigated, shown = [], []
+    monkeypatch.setattr(desktop_window, "navigate", navigated.append)
+    monkeypatch.setattr(desktop_window, "show", lambda: shown.append(1))
+
+    class _Answer:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda url, timeout=None: _Answer())
+    from vaf.network.binding import frontend_port
+    tray._open_window_when_served()
+    assert navigated == [f"http://127.0.0.1:{frontend_port()}"] and shown == [1]
+    assert tray._web_ui_url() == f"http://127.0.0.1:{frontend_port()}"
+    assert spawned == []
+    assert not (ROOT / "vaf" / "harness" / "frontend_manager.py").exists()
+    for rel in ("vaf/tray.py", "vaf/cli/cmd/run.py", "vaf/cli/tui_app/app.py",
+                "vaf/harness/web_server.py"):
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        assert "frontend_manager" not in text and '"start", "--"' not in text, rel
+    import inspect
+    assert "start_frontend" not in inspect.getsource(tray.run_headless)
+    assert "start_frontend" not in inspect.getsource(tray.run_app)
+    assert "stop_frontend" not in inspect.getsource(tray.quit_app)
+
+
+@pytest.mark.parametrize("service,tls,url", [
+    (True, False, "http://localhost:8001"), (True, True, "http://localhost:8005"),
+    (False, False, "http://localhost:8001"), (False, True, "https://localhost:8001"),
+])
+def test_vaf_run_web_prints_the_backends_address(monkeypatch, service, tls, url):
+    """The running service's plain local port, or this lane's own listener (TLS when on).
+    MUTATION: print localhost:3000 again - red."""
+    from vaf.cli.cmd import run as run_mod
+    from vaf.core.config import Config
+    real = Config.get.__func__
+    monkeypatch.setattr(Config, "get", classmethod(
+        lambda cls, key, default=None: tls if key == "local_network_tls_enabled"
+        else real(cls, key, default)))
+    address, port = run_mod._web_dashboard_address(service)
+    assert address == url and address.endswith(f":{port}")
+
+
+# ── criterion 15: `vaf update` removes web/out ────────────────────────────────────
+
+def test_update_invalidates_out(tmp_path):
+    """The next start builds web/out again (the service is stopped before). A stale
+    .next/BUILD_ID is no longer what decides. MUTATION: delete .next/BUILD_ID only - red."""
+    from vaf.cli.cmd import update
+    make_bundle(tmp_path / "web" / "out")
+    (tmp_path / "web" / ".next").mkdir()
+    (tmp_path / "web" / ".next" / "BUILD_ID").write_text("x", encoding="utf-8")
+    update._invalidate_web_build(tmp_path)
+    assert not (tmp_path / "web" / "out").exists()
+    update._invalidate_web_build(tmp_path)        # nothing there: no error
+    import inspect
+    source = inspect.getsource(update)
+    assert source.count("_invalidate_web_build(root)") == 2   # the update and the rollback
+    assert "remove web/out" in source
+
+
+# ── criterion 16: the update dialog and the login page lost their port-3000 lanes ─
+
+def test_no_direct_backend_voice_and_no_3000_redirect_in_the_web_interface():
+    """The update dialog polled the backend's port directly while the Next server rebuilt
+    after an update; the login page and the app sent a :3000 page to the HTTPS port. The
+    backend serves the pages now, so all three are gone, and the catalogue keys only the
+    direct poll used with them. MUTATION: leave the helper - red."""
+    import json
+    web = ROOT / "web"
+    sources = {p: p.read_text(encoding="utf-8") for top in ("app", "components", "lib")
+               for p in (web / top).rglob("*") if p.suffix in (".ts", ".tsx") and p.is_file()}
+    assert not [p for p, text in sources.items() if "getApiDirectBase" in text]
+    assert not [p for p, text in sources.items() if "port !== '3000'" in text]
+    gone = ("waitingRebuilding", "waitingBackOld", "waitingBackendDone", "timeoutRebuildBody")
+    for lang in ("de", "en", "tr", "zh", "ja", "ko", "th"):
+        catalogue = json.loads((web / "messages" / f"{lang}.json").read_text(encoding="utf-8"))
+        modal = catalogue["modals"]["updateRepair"]
+        for key in gone:
+            assert key not in json.dumps(catalogue), (lang, key)
+        assert "waitingBody" in modal and "timeoutBody" in modal
+    assert not [p for p, text in sources.items() for key in gone if key in text]
+

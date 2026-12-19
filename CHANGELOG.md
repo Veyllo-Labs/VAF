@@ -198,8 +198,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `thinking_memory_tidy_enabled`.
 - The web UI's Sub-Agent output of a coder running in the background shows the coder's own
   lines, each once, instead of text taken from its drawn panel: no header art, status lines
-  or box borders, and a burst of lines is no longer hidden. A coder started by VAF's server
-  or tray no longer writes its panel into the service log.
+  or box borders. A burst of lines no longer disappears without a trace: what the output
+  skips to keep up, it counts ("[... 25 lines skipped]"). A coder started by VAF's server or
+  tray no longer writes its panel into the service log.
 - An application built on VAF gets nothing of VAF on its stdout: building an agent no longer
   loads VAF's terminal printer, and the coder's progress arrives as `coder_output` events for
   your own UI (`vaf.UI_EVENT_TYPES`).
@@ -208,10 +209,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 - A coder run now closes its terminal panel when it ends, a run that fails included, so
   VAF's terminal lines come back afterwards. A sub-agent window or a research run that is
-  interrupted now marks its step in the chat's Sub-Agent window as failed instead of leaving
-  it running; a window interrupted after its result was delivered stays completed.
-- Ctrl+C in a sub-agent window now ends its step in the chat as stopped. The window used to
-  end as if the task had finished, and the chat's step stayed running.
+  interrupted, Ctrl+C in the window included, now marks its step in the chat's Sub-Agent
+  window as failed instead of leaving it running; a window interrupted after its result was
+  delivered stays completed. Ctrl+C used to end the window as if the task had finished.
 - The coder no longer sends a reply line back to the model twice when the model interrupted
   that line with its reasoning.
 - In the web UI's research window, every section after the first stayed on "planned" during

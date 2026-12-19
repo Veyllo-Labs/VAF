@@ -108,7 +108,12 @@ second turn implementation:
   narration, in a plain terminal and a sub-agent window. They stay off in app
   mode, and the printer is silent while a panel draws, so a line shows once, in
   the research panel's log. In app mode the bridge shows the coder's lines and
-  its finished files as `Coder` event notes instead. The coder publishes its
+  its finished files as `Coder` event notes instead. Those notes stay in the
+  app: they no longer reach the web chat's step list, as they did while they
+  were narration lines. Two other lanes show less than before, too: `vaf
+  prompt` shows no coder progress (it used to paint the panel's frames into its
+  machine output), and an application's own process gets no `[Coder]` lines in
+  an inline workflow's output (it hears `coder_output`). The coder publishes its
   events with or without a chat, so the classic lane (`vaf run --classic`)
   shows its whole panel. The research agent's live view needs a chat, and the
   classic lane binds none: its own research runs show plain step lines, and a

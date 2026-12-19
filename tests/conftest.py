@@ -621,16 +621,66 @@ def _isolated_provider_keys(tmp_path, monkeypatch):
 _SCRIPTED_MODULES: dict = {}
 
 
+def _local_imports(path, text) -> list:
+    """The files beside ``path`` (or under the suite's own `tests/` package) that its import
+    statements name, at any depth of the module: a helper imported inside a test function
+    builds the agent just the same. Third-party and `vaf` imports resolve to no file here."""
+    import ast as _ast
+    try:
+        tree = _ast.parse(text)
+    except (SyntaxError, ValueError):
+        return []
+    here = _Path(path).parent
+    suite = _Path(__file__).resolve().parent
+    names = []
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.Import):
+            names.extend(alias.name for alias in node.names)
+        elif isinstance(node, _ast.ImportFrom) and node.module and not node.level:
+            names.append(node.module)
+    found = []
+    for name in names:
+        parts = name.split(".")
+        candidates = [here.joinpath(*parts).with_suffix(".py")]
+        if parts[0] == suite.name and len(parts) > 1:
+            candidates.append(suite.joinpath(*parts[1:]).with_suffix(".py"))
+        for candidate in candidates:
+            if candidate.is_file():
+                found.append(candidate)
+                break
+    return found
+
+
 def uses_a_scripted_model(path) -> bool:
-    """True when the test module at ``path`` builds on `vaf.ScriptedBackend`."""
+    """True when the test module at ``path``, or a helper module of the suite it imports
+    (followed through the helper's own imports), builds on `vaf.ScriptedBackend`.
+
+    The helpers count because the agent is built where the helper builds it: a module that
+    only calls `app_link_env._run_app_turn` never names the primitive itself, and a
+    regression in the helper would start the local model for that module."""
     key = str(path or "")
-    if key not in _SCRIPTED_MODULES:
+    if key in _SCRIPTED_MODULES:
+        return _SCRIPTED_MODULES[key]
+    seen = set()
+    pending = [_Path(key)] if key else []
+    scripted = False
+    while pending and not scripted:
+        current = pending.pop()
         try:
-            text = _Path(key).read_bytes().decode("utf-8", errors="replace")
+            marker = current.resolve()
         except OSError:
-            text = ""
-        _SCRIPTED_MODULES[key] = "ScriptedBackend" in text
-    return _SCRIPTED_MODULES[key]
+            continue
+        if marker in seen:
+            continue
+        seen.add(marker)
+        try:
+            text = current.read_bytes().decode("utf-8", errors="replace")
+        except OSError:
+            continue
+        scripted = "ScriptedBackend" in text
+        pending.extend(_local_imports(current, text))
+    _SCRIPTED_MODULES[key] = scripted
+    return scripted
 
 
 @pytest.fixture(autouse=True)
@@ -643,7 +693,8 @@ def _no_local_model_beside_a_scripted_one(request, monkeypatch):
     that added the scripted model, such a mutation started a real llama-server on
     127.0.0.1:8080, and once downloaded a 6.6 GB model first. With it, that agent's turn is
     refused and the test fails red, starting nothing. Decided per module, by its use of
-    `ScriptedBackend`, so a new test on the primitive needs nothing to opt in.
+    `ScriptedBackend` or a suite helper's (`uses_a_scripted_model`), so a new test on the
+    primitive needs nothing to opt in.
 
     Named boundary: not for the whole suite. Measured over the 107 test files that touch the
     profile, the local engines, the speech fallbacks or the model roles (about 4000 tests):

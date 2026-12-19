@@ -1273,16 +1273,22 @@ def _take_log_window(key: Tuple[str, ...]) -> bool:
         return True
 
 
-def admit_step_line(*, session: str = "", room: str = "", scope: str = "") -> bool:
+def _admit_step_line(*, session: str = "", room: str = "", scope: str = "") -> bool:
     """Whether a narration line (``new_log``) for this audience may be sent now; if so, the
     audience's window starts. The audience is where the line goes: a room's view of the
     account it is sent to (``room`` and that ``scope``), else its chat (``session``), else
     every connection of an account (``scope`` alone). Keyed by that, a room turn's chat line
     and a chatless line of the same room share one window, and two accounts in one room
-    have one each. Both lanes admit through here: the listener in this process
-    (`_deliver_log_line`) and the server's endpoint for the lines other processes post
-    (``/api/subagent/stream``), which shares the server's store, so a chat fed by the server
-    and by a sub-agent child still gets one window. Nothing for an audience of nobody."""
+    have one each. Nothing for an audience of nobody.
+
+    Named boundary: the store is per process. A line is admitted once, by the process that
+    produced it; a sub-agent child posts what it admitted to ``/api/subagent/stream``, and
+    the server delivers it without admitting it again. Admitting twice dropped lines that
+    passed the first time: the server's own post while its loop is gone took its window here
+    and was refused at its endpoint, and a child's lines admitted 0.35 s apart arrive a few
+    milliseconds closer. Admitting only at the server would make every line of a child a
+    post. So a chat fed by the server and by a child can get one line per window from
+    each."""
     session, room, scope = (str(v or "").strip() for v in (session, room, scope))
     if room and scope:
         key: Tuple[str, ...] = ("room", room, scope)
@@ -1310,7 +1316,7 @@ def _deliver_log_line(web, data: dict, event) -> None:
     else to the browsers of its room's proven tenant, else to every connection of its account,
     else to nobody: a line names search queries, file names and tool output, so one that
     belongs to no person is never broadcast. At most one line per ``LOG_PUSH_THROTTLE_SEC`` per
-    audience (`admit_step_line`), so one busy chat does not silence the others; a line inside
+    audience (`_admit_step_line`), so one busy chat does not silence the others; a line inside
     its audience's window is dropped, never replayed, and a line that reaches nobody or cannot
     leave the process is not sent and takes no window. The chat goes through
     ``_push_session_update`` (its room lanes, and in a process without the server loop the
@@ -1329,16 +1335,16 @@ def _deliver_log_line(web, data: dict, event) -> None:
         # account (`_room_turn_now` is this event's room and account), the audience a chatless
         # line of that room reaches too, so the two share that window.
         turn = (room, account) if room and account else ("", "")
-        if admit_step_line(session=session, room=turn[0], scope=turn[1]):
+        if _admit_step_line(session=session, room=turn[0], scope=turn[1]):
             web._push_session_update(session, frame)
         return
     scope = web.room_audience(room) if room else None
     if scope:
-        if _step_line_can_leave(web, chat=False) and admit_step_line(room=room, scope=scope):
+        if _step_line_can_leave(web, chat=False) and _admit_step_line(room=room, scope=scope):
             web.push_update_to_user(scope, dict(frame, roomId=room))
         return
     if (account and _step_line_can_leave(web, chat=False)
-            and admit_step_line(scope=account)):
+            and _admit_step_line(scope=account)):
         web.push_update_to_user(account, frame)
 
 

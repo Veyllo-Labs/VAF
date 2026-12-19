@@ -1420,46 +1420,51 @@ def test_a_line_that_cannot_leave_takes_no_window(monkeypatch):
     assert _sent(calls)[1:] == [("push_update_to_user", BOB), ("push_update_to_user", ALICE)]
 
 
-def test_a_line_another_process_posts_shares_the_servers_window(web, monkeypatch):
-    """A sub-agent child posts its lines to /api/subagent/stream; the endpoint admits a
-    `new_log` through the server's window for the audience it sends to, so a chat fed by the
-    server and by a child gets one line per window, and a room's view one per account.
-    MUTATION: let the endpoint deliver `new_log` without the window - red."""
+def test_a_posted_line_is_admitted_once_by_its_own_process(web, monkeypatch):
+    """A line is admitted by the process that produced it and not again at the server's
+    endpoint. The server itself posts to its endpoint while its loop is gone: the line took
+    its chat's window on the way out, and a second admission there refused it in the same
+    store. A child's line within the window of the server's own line is delivered too (one
+    line per window from each process, the named boundary of `_admit_step_line`). A posted
+    line with no address is dropped and logged, never sent to every connection.
+    MUTATION: admit a posted `new_log` at the endpoint as well - red; let an addressless one
+    through - red (every connection)."""
     from vaf.core import subagent_ipc as ipc
     from vaf.core.narration import narrate
-    clock = _Clock(monkeypatch)
+    from vaf.core.outage import OutageMemory
+    _Clock(monkeypatch)
     monkeypatch.setattr(web_server, "manager", web)
-    monkeypatch.setattr(web, "room_owner_scope", lambda rid: ALICE if rid == ROOM_PROVEN else None)
+    dropped = []
+    monkeypatch.setattr(web_server, "append_domain_log",
+                        lambda lane, text: dropped.append(text) if "[DROP]" in text else None)
 
     def post(body):
         update = web_server.SubAgentStreamUpdate(**body)
         asyncio.run(web_server.receive_subagent_stream(update, _caller={}))
 
-    line = {"type": "new_log", "entry": dict(_ENTRY)}
+    monkeypatch.setattr(web_interface, "send",
+                        lambda path, body, timeout=None, base=None: post(body))
+    monkeypatch.setattr(web_interface, "LOCAL_API_DOWN", OutageMemory(60.0))
+    loop = web._server_loop
     token = ipc._session_ctx.set(CHAT_A)
+    web._server_loop = None
     try:
-        narrate("System", "from the server")
+        narrate("System", "posted to its own endpoint")
     finally:
+        web._server_loop = loop
         ipc._session_ctx.reset(token)
-    post(dict(line, sessionId=CHAT_A))
-    post(dict(line, sessionId=CHAT_B))
     out = _take(web)
-    assert len(out["a"]) == 1 and json.loads(out["a"][0])["entry"]["message"] == "from the server"
-    assert len(out["b"]) == len(out["a2"]) == 1, "another chat's posted line was held back"
-    clock.mono += web_interface.LOG_PUSH_THROTTLE_SEC
-    post(dict(line, roomId=ROOM_PROVEN))
-    post(dict(line, roomId=ROOM_PROVEN))
+    assert [json.loads(x)["entry"]["message"] for x in out["a"]] == ["posted to its own endpoint"]
+    assert ("chat", CHAT_A) in web_interface._log_windows
+    line = {"type": "new_log", "entry": dict(_ENTRY, message="from a child")}
     post(dict(line, sessionId=CHAT_A))
-    out = _take(web)
-    assert len(out["a"]) == 2 and out["b"] == []
-    assert [json.loads(x).get("roomId") for x in out["a"]] == [ROOM_PROVEN, None]
-    # A posted line with no address belongs to nobody: never the global lane, and no window.
-    # MUTATION: give an audience of nobody a window - red; admit it - red (every connection).
+    assert [json.loads(x)["entry"]["message"] for x in _take(web)["a"]] == ["from a child"]
     before = dict(web_interface._log_windows)
     post(dict(line))
     post(dict(line, sessionId="  "))
     assert all(v == [] for v in _take(web).values()), "a line of nobody reached a connection"
     assert web_interface._log_windows == before
+    assert len(dropped) == 2 and "new_log with no address" in dropped[0]
 
 
 def _window_model(events):

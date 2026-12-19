@@ -26,7 +26,7 @@ from collections import deque
 from datetime import date as _date, datetime as _datetime
 log("WebServer", "Basic imports done")
 
-from vaf.harness.web_interface import admit_step_line, get_web_interface
+from vaf.harness.web_interface import get_web_interface
 from vaf.harness.ws_protocol import PROTOCOL_VERSION, error_frame, read_command, refusal_frame
 from vaf.core.parent_relay import FILE_RECORD, address
 from vaf.core.session import (CREATED_FILES_KEY, TURN_ID_KEY, TURN_ROUNDS_KEY, SessionManager, Session,
@@ -3024,7 +3024,8 @@ async def receive_subagent_stream(update: SubAgentStreamUpdate, _caller: dict = 
         # One reading of the address with the sender (parent_relay.address): a blank
         # stamp is no address, and a blank room stamp is a room that cannot be proven.
         # A post that came with a stamp and has no usable address left is dropped; only
-        # one that never named a chat or a room takes the global lane below.
+        # one that never named a chat or a room takes the global lane below, except a
+        # narration line (`new_log`), which then belongs to no person and is dropped too.
         stamped = "sessionId" in data or "roomId" in data
         session_id, room_hint = address(data)
         if session_id:
@@ -3039,11 +3040,12 @@ async def receive_subagent_stream(update: SubAgentStreamUpdate, _caller: dict = 
                 return {"status": "ok"}
             data.pop("roomId", None)
             room_hint = ""
-        # A narration line posted by another process passes the server's step-line window
-        # too, for the audience it is sent to below, so a chat fed by the server and by a
-        # sub-agent child gets one window. The room route of a session is its chat's.
-        if data.get("type") == "new_log" and not admit_step_line(
-                session=session_id, room=room_hint, scope=room_scope or ""):
+        # A narration line names search queries, file names and tool output: without an
+        # address it is never sent to every connection, as the in-process listener never
+        # sends one. A posted line with an address is not admitted again here: its process
+        # admitted it (web_interface._admit_step_line, named boundary there).
+        if data.get("type") == "new_log" and not (session_id or room_hint):
+            append_domain_log("webui", "[DROP] /api/subagent/stream: new_log with no address")
             return {"status": "ok"}
         if room_hint:
             # The stripped room, as the session above: the browser compares room ids as

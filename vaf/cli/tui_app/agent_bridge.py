@@ -691,8 +691,8 @@ class AgentBridge:
         """`session new` / the panel's `n`: create, persist, switch to it.
 
         The scope stamp mirrors the boot create: the local admin owns what
-        this single-user lane creates, and the web's scope-filtered list
-        would otherwise show the session only by the legacy no-scope rule.
+        this single-user lane creates, and the strict readers (`list_owned`,
+        the Cross Chat Hint) see a chat only once it carries an owner.
         """
         def _run():
             try:
@@ -1624,9 +1624,10 @@ def boot_bridge(events, theme_key: str, session_id: Optional[str], verbose: bool
     _cleanup_stale_subagent_tasks()
     session_mgr.cleanup_empty(exclude_session_id=session.id)
 
-    # One-time repair: sessions from before scope stamping have no owner, and
-    # the list's legacy rule shows them to EVERY user. They can only be the
-    # machine owner's (multi-user arrived WITH scoping), so claim them.
+    # A data repair for chats without an owner (from before scope stamping,
+    # or saved by a lane that records none; see SessionManager.claim_unscoped):
+    # the owner rule already makes them the machine owner's, the claim writes
+    # that owner into the files.
     try:
         from vaf.core.config import get_local_admin_scope_id
         claimed = session_mgr.claim_unscoped(str(get_local_admin_scope_id()))

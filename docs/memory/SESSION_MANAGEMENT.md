@@ -277,17 +277,26 @@ declares the new session on the lane's thread (the engine's
 `load_session_context` does it) - boot always did, the switch once did not,
 so session-scoped IPC reads answered for the previous session.
 
-**Legacy unscoped sessions are claimed at boot.** The list's old legacy rule
+**Unscoped sessions are claimed at boot.** The list's old legacy rule
 showed sessions WITHOUT a `user_scope_id` to every user (while the ownership
-gate treats them as admin-only for actions) - so pre-scoping session names
+gate treated them as admin-only for actions) - so pre-scoping session names
 leaked into other users' sidebars. `SessionManager.claim_unscoped(scope)`
-stamps them with the machine owner's scope, which is the only owner they can
-have (multi-user arrived WITH scoping); both the terminal app's boot and the
-web server's startup run it once, idempotently. The chat lists no longer need
-it to stay correct: `list_conversations` gives an unscoped chat to the machine
-owner only (`is_session_owner`), as the gate does, and `vaf run` creates
-unscoped chats on every start. Plain `list()` keeps its lenient rule for its
-other callers.
+stamps them with the machine owner's scope; both the terminal app's boot and
+the web server's startup run it once, idempotently. The chat lists no longer
+need it to stay correct: `list_conversations` gives an unscoped chat to the
+machine owner only (`is_session_owner`), as the gate does. Unscoped chats are
+not only from before scoping: `vaf run`'s prompt lane (`tui_mode` "modern", or
+`--web`), `vaf prompt --save-session`, `vaf chat` and a facade `vaf.Agent`
+built without `user_scope` still save them, while the full-screen app and the
+web stamp their owner. What the claim still changes is the data: the strict
+readers (`iter_owned_sessions`, `list_owned`, the Cross Chat Hint) see a chat
+only once it carries an owner, and plain `list()`, which keeps its lenient rule
+for its other callers, stops showing it to every account. Named boundary:
+before the first admin account exists, the machine owner's scope is the
+placeholder `LEGACY_LOCAL_ADMIN_SCOPE_ID`; a chat claimed then keeps it after
+the first admin is created, since nothing re-owns it, and leaves the owner's
+list. An unscoped chat does not, because the owner rule reads the admin scope
+when it is asked.
 
 ## Session Storage Format
 

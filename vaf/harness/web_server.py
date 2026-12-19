@@ -2234,9 +2234,10 @@ async def _init_auth_db(spawn_retry: bool) -> None:
 async def _run_one_time_repairs() -> None:
     """The repairs that run once per process: a tray restart runs a new lifespan in the same
     process, and `start_maintenance_broadcast` starts a new thread on every call."""
-    # One-time repair: pre-scoping sessions have no owner and the list's
-    # legacy rule shows them to EVERY user; claim them for the machine owner
-    # (multi-user arrived WITH scoping, so they cannot be anyone else's).
+    # A data repair for chats without an owner (from before scope stamping, or
+    # saved by a lane that records none; see SessionManager.claim_unscoped):
+    # the owner rule already makes them the machine owner's, the claim writes
+    # that owner into the files.
     global _legacy_claim_done
     with _auth_db_init_gate:
         run_claim = not _legacy_claim_done

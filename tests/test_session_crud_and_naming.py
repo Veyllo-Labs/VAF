@@ -335,8 +335,8 @@ def test_the_session_words_route_new_and_rename():
 # ── the legacy-scope claim ──────────────────────────────────────────────────────────
 
 def test_claim_unscoped_stamps_only_the_ownerless(tmp_path):
-    """Pre-scoping sessions leak their names into every user's list via the
-    legacy visibility rule; the claim gives them their only possible owner."""
+    """Sessions without an owner pass the raw `list()`'s lenient rule for every
+    account; the claim writes the machine owner into them, and only into them."""
     mgr = _mgr(tmp_path)
     a = mgr.new()
     mgr.save(a, sync_state=False)
@@ -371,6 +371,41 @@ def test_claimed_sessions_leave_other_users_lists(tmp_path):
     mgr.claim_unscoped("12345678-1234-5678-1234-567812345678")
     assert not any(s["id"] == a.id for s in mgr.list(user_scope_id="ab12cd34")), (
         "the claimed session still leaks into a stranger's list")
+
+
+def test_an_ownerless_chat_is_the_owners_and_the_claim_only_reaches_the_strict_readers(
+        tmp_path, monkeypatch):
+    """A chat without an owner is the machine owner's on every chat list before the claim
+    as after it; the claim changes only the strict readers and the raw lenient list."""
+    import vaf.core.config as config
+    admin = "12345678-1234-5678-1234-567812345678"
+    monkeypatch.setattr(config, "get_local_admin_scope_id", lambda: admin)
+    mgr = _mgr(tmp_path)
+    a = mgr.new()
+    a.add_message("user", "hello")
+    mgr.save(a, sync_state=False)
+
+    def ids(rows):
+        return {r.get("id") for r in rows}
+
+    assert a.id in ids(mgr.list_ui(user_scope_id=None)), (
+        "an ownerless chat is missing from the machine owner's chat list")
+    assert a.id not in ids(mgr.list_ui(user_scope_id="ab12cd34")), (
+        "an ownerless chat is on another account's chat list")
+    assert a.id in ids(mgr.list(user_scope_id="ab12cd34")), (
+        "precondition: the raw list's lenient rule shows an ownerless chat to every account")
+    assert a.id not in ids(mgr.list_owned(user_scope_id=admin)), (
+        "precondition: the strict reader needs a recorded owner")
+
+    assert mgr.claim_unscoped(admin) == 1
+    assert a.id in ids(mgr.list_owned(user_scope_id=admin)), (
+        "the claim did not reach the strict reader")
+    assert a.id not in ids(mgr.list(user_scope_id="ab12cd34")), (
+        "the claimed chat is still on another account's raw list")
+    assert a.id in ids(mgr.list_ui(user_scope_id=None)), (
+        "the claimed chat left the machine owner's chat list")
+    assert a.id not in ids(mgr.list_ui(user_scope_id="ab12cd34")), (
+        "the claimed chat reached another account's chat list")
 
 
 # That the web/tray start claims the legacy sessions once per process, also across a

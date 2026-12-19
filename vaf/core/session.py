@@ -903,8 +903,9 @@ def is_session_owner(metadata: Optional[Dict[str, Any]], user_scope_id: Optional
     (`vaf.Agent(session=...)`, `Agent.load_session_context`).
 
     An account of None or blank is the local admin; a session whose owner is missing or blank
-    is the local admin's, because a chat from before accounts existed can only be the machine
-    owner's. So a legacy chat is the admin's and nobody else's, and a listing that hands out
+    is the local admin's: one from before accounts existed, and one saved by a lane that
+    records no owner (`SessionManager.claim_unscoped` names them). So such a chat is the
+    admin's and nobody else's, and a listing that hands out
     ids cannot hand another account a chat it could then claim. Scopes are compared as text,
     never parsed (`SessionManager.iter_owned_sessions`). The caller's account is stripped
     (the lanes that ask hand over scopes from config and task metadata); a stored owner that
@@ -1766,15 +1767,34 @@ class SessionManager:
     def claim_unscoped(self, user_scope_id: str) -> int:
         """Stamp every session WITHOUT an owner scope as `user_scope_id`'s.
 
-        One-time repair for sessions from before scope stamping existed: the
-        list's legacy rule shows no-scope sessions to EVERY user, so their
-        names leaked into other users' sidebars, while the ownership gate
-        already treated them as admin-only for actions. A pre-scoping session
-        can only belong to the machine owner - multi-user arrived WITH
-        scoping - so the local admin scope is the truth, not a guess.
-        Idempotent, cheap when there is nothing to claim; the launchers call
-        it at boot. Reads and writes without touching `_current` or the
-        state registry (`repoint=False` / `sync_state=False`).
+        A data repair, not an isolation fix. Under the owner rule
+        (`is_session_owner`) a chat without an owner is the machine owner's,
+        so the chat lists (`list_ui`, `list_conversations`) and the open gate
+        (`session_access_allowed`) give it to the machine owner alone, before
+        the claim as after it. What the claim changes: the strict readers
+        (`iter_owned_sessions`, `list_owned`, the Cross Chat Hint) see such a
+        chat only once it carries an owner, and the raw
+        `list(user_scope_id=...)` stops showing it to every account. The
+        sidebar did show these chats to every account while `list_ui` was
+        built on that raw rule; it no longer is.
+
+        They are not only from before scope stamping. `vaf run`'s prompt lane
+        (`tui_mode` "modern", or `--web`), `vaf prompt --save-session`,
+        `vaf chat` and a `vaf.Agent` built without `user_scope` still save
+        them; the full-screen app and the web stamp their owner. The terminal
+        app's boot and the web start call this, so such a chat stays without
+        an owner until the next one.
+
+        NAMED BOUNDARY: before the first admin account exists, the machine
+        owner's scope is the placeholder `LEGACY_LOCAL_ADMIN_SCOPE_ID`. A chat
+        claimed then keeps it after the first admin is created
+        (`vaf/auth/user_admin.py` writes the new scope into the config and
+        re-owns nothing), and leaves the owner's list. A chat without an owner
+        does not: the owner rule reads the admin scope when it is asked.
+
+        Idempotent, cheap when there is nothing to claim. Reads and writes
+        without touching `_current` or the state registry (`repoint=False` /
+        `sync_state=False`).
         """
         scope = str(user_scope_id or "").strip()
         if not scope:
@@ -2175,8 +2195,8 @@ def session_access_allowed(
       session;
     - an admin passes (the machine owner must never be locked out of their own store);
     - otherwise the session's recorded `user_scope_id` must be non-empty and equal to the
-      caller's - a session with NO scope predates isolation and therefore belongs to the
-      local admin alone, not to everyone;
+      caller's - a session with NO scope belongs to the local admin alone, not to
+      everyone (the owner rule, `is_session_owner`);
     - `allow_missing` passes an id that does not exist yet, for the flow where the first
       message creates the session - for a non-admin only an id the server hands out
       (`_may_name_new`: a minted ``<colour><6 digits>`` or the caller's own

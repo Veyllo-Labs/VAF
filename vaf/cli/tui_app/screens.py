@@ -509,6 +509,8 @@ class SettingsScreen(ModalScreen[None]):
             # service's agent keeps the value it read until it restarts.
             from vaf.cli.tui_app.service_bridge import SNAPSHOT_SAVED_NOTE
             self.app.add_system_note(SNAPSHOT_SAVED_NOTE)
+            # The transcript is behind this modal: the toast says it where the person looks.
+            self.app.notify(SNAPSHOT_SAVED_NOTE, timeout=6.0)
             return
         try:
             agent.config[key] = value

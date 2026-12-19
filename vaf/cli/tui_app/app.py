@@ -490,6 +490,9 @@ class VafApp(App):
         self._initial_message = initial_message
         self._live_msg = None
         self._restart_requested = False
+        # Set by a signal that arrived before the loop ran (`service_bridge.exit_on_signals`):
+        # the mount ends the app at once.
+        self.exit_requested = False
         self._avatar_host = None          # the newest AgentMessage; carries the dot
         # Set by `clear` while a turn is still streaming: its remaining chunks
         # belong to a discarded conversation and must not paint (see _cmd_clear).
@@ -578,6 +581,9 @@ class VafApp(App):
         # banner - not behind an empty transcript that pretends a fresh start.
         self._bridge.request_transcript_replay()
 
+        if self.exit_requested:
+            self.exit()
+            return
         if self._initial_message:
             self._send_user(self._initial_message)
 
@@ -901,6 +907,10 @@ class VafApp(App):
         CAPTURE through the bridge, not only the view."""
         if isinstance(self.screen, VoiceScreen):
             return                      # one capture at a time; esc cancels
+        if "listen" in getattr(self._bridge, "unavailable_commands", ()):
+            # Attached: no capture runs here, so the overlay does not open.
+            self._bridge.unavailable()
+            return
 
         def _closed(_result) -> None:
             self._bridge.cancel_listen()
@@ -1361,11 +1371,8 @@ class VafApp(App):
         reason = refusal() if callable(refusal) else ""
         if reason:
             # Attached and the message cannot go out (the connection ended, a chat is still
-            # opening): it is not shown as sent, and it goes back into the input box.
-            box = self.query_one("#promptbox", PromptBox)
-            if not box.text.strip():
-                box.text = text
-            self.add_system_note(reason)
+            # opening): it is not shown as sent.
+            self._unsent(text, reason)
             return
         # The same two stores the classic prompt writes: the shared history file
         # and the learned corpus (whose save is debounced, so this is free).
@@ -1374,13 +1381,30 @@ class VafApp(App):
             self._suggester.add_to_history(text)
         except Exception:
             pass
-        self._mount_scrolled(UserMessage(text))
+        bubble = UserMessage(text)
+        self._mount_scrolled(bubble)
         # A turn nobody started can be running (a fired timer). Without this the
         # message gets a sealed bubble, a reply that is not its own, and no
         # explanation. Same sentence the slash-command path already prints.
         if self._bridge.busy:
             self.add_system_note("queued, runs after the current turn")
-        self._bridge.submit_turn(text)
+        if self._bridge.submit_turn(text) is False:
+            # The frame did not go out (the connection ended between the check above and
+            # the send; the bridge said so): the bubble goes, the text comes back. Nothing of
+            # the bridge's lane can run in between, the UI thread is this one.
+            bubble.remove()
+            self._unsent(text, "")
+
+    def _unsent(self, text: str, reason: str) -> None:
+        """A message that was not sent: back into the input box when the box is empty, and
+        said either way. A box the person typed into again keeps what they typed."""
+        from vaf.cli.tui_app.service_bridge import BACK_IN_BOX, NOT_SENT
+        box = self.query_one("#promptbox", PromptBox)
+        restored = not box.text.strip()
+        if restored:
+            box.text = text
+        self.add_system_note(" ".join(part for part in (
+            reason, BACK_IN_BOX if restored else NOT_SENT) if part))
 
 
 def _exec_restart() -> None:
@@ -1430,43 +1454,52 @@ def _run_tui(message, theme, session_id, verbose, attach, guard) -> None:
     # mark a different row than the colors on screen.
     ThemeManager.set_theme(theme_key)
     events = TuiEvents()
-    if attach:
-        from vaf.cli.tui_app.service_bridge import boot_service_bridge
-        bridge = boot_service_bridge(events, theme_key, session_id)
-    else:
-        from vaf.cli.tui_app.agent_bridge import boot_bridge
-        bridge = boot_bridge(events, theme_key, session_id, verbose)
-
-    listening = not attach
+    bridge = app = None
+    listening = False
+    # One try for everything after the boot: an attached bridge's token ends on every way
+    # out, a signal (`exit_on_signals`) or a failure in the app's build included.
     try:
-        app = VafApp(bridge, theme_key=theme_key, initial_message=message)
-    except BaseException:
-        # The token of an attached bridge ends on every way out, this one included.
         if attach:
-            bridge.shutdown()
-        raise
-    if guard is not None:
-        guard.app = app
-    events.bind(app)
-    if listening:
-        add_event_listener(bridge.on_console_event)
-    UI.set_app_mode(True)
-    try:
-        app.run()
+            from vaf.cli.tui_app.service_bridge import boot_service_bridge
+            bridge = boot_service_bridge(events, theme_key, session_id, guard=guard)
+        else:
+            from vaf.cli.tui_app.agent_bridge import boot_bridge
+            bridge = boot_bridge(events, theme_key, session_id, verbose)
+        try:
+            app = VafApp(bridge, theme_key=theme_key, initial_message=message)
+        except BaseException:
+            if not attach:
+                bridge = None           # in process: no teardown for an app never built
+            raise
+        if guard is not None:
+            guard.app = app
+        events.bind(app)
+        if not attach:
+            add_event_listener(bridge.on_console_event)
+            listening = True
+        UI.set_app_mode(True)
+        if guard is None or not guard.signalled:
+            app.run()
     finally:
+        if guard is not None:
+            # From here a signal is only recorded: it must not cut through the token's end.
+            guard.stopping = True
+            bridge = bridge or guard.bridge
         UI.set_app_mode(False)
         if listening:
             remove_event_listener(bridge.on_console_event)
-        try:
-            app._suggester.flush()      # the debounced save must not be lost
-        except Exception:
-            pass
-        bridge.shutdown()
-        # Now that the alternate screen is gone, the plain terminal can carry
-        # the session id and the way back - the classic lane printed the same
-        # thing, just with a blocking question in front of it.
-        if getattr(bridge, "farewell", ""):
-            print(bridge.farewell)
+        if app is not None:
+            try:
+                app._suggester.flush()      # the debounced save must not be lost
+            except Exception:
+                pass
+        if bridge is not None:
+            bridge.shutdown()
+            # Now that the alternate screen is gone, the plain terminal can carry
+            # the session id and the way back - the classic lane printed the same
+            # thing, just with a blocking question in front of it.
+            if getattr(bridge, "farewell", ""):
+                print(bridge.farewell)
 
     # ONLY here, with the alternate screen released and the tty restored:
     # exec'ing from inside the app would hand the new process a raw terminal.

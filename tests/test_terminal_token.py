@@ -149,7 +149,8 @@ def test_token_never_printed(h, monkeypatch, capsys, caplog):
     assert minted, "the boot never minted a token"
     token = minted[0]
     out = capsys.readouterr()
-    assert "No VAF service answers" in out.out + out.err
+    assert "web server does not answer at http://127.0.0.1:" in " ".join(
+        (out.out + out.err).split())
     for text in (out.out, out.err, caplog.text, repr(caught.value), str(caught.value)):
         assert token not in text
     assert not any(r.is_active for r in h.sessions())

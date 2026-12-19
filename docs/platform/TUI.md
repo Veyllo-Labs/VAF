@@ -306,10 +306,14 @@ only and sends it to the service as the `vaf_token` cookie, never in an address.
 ends it, and so do a refused connection, an error after the mint, closing the terminal window
 (SIGHUP) and SIGTERM or SIGINT from outside: while attached these end the app through its own
 teardown (`exit_on_signals` in `service_bridge.py`), never through `vaf run`'s own Ctrl+C
-handler, whose sweep of empty chats would reach the service's store. A terminal killed outright
-(SIGKILL) leaves the token listed until it expires. A mint the start stopped waiting for (the
-account store answered after 30 seconds) is ended by the worker that made it. The service
-refuses a sign-in at the handshake (HTTP 403), which the terminal reports in one sentence.
+handler, whose sweep of empty chats would reach the service's store. Only the first signal
+acts: one that arrives while the teardown runs, or after a signal already ended the start, is
+recorded and never cuts through the token's end. A mint the start stopped waiting for (the
+account store answered after 30 seconds, or a signal ended the wait) is ended by the worker
+that made it, and the process waits up to 10 seconds on its way out for that work. A terminal
+killed outright (SIGKILL), or an account store that answers later than that, leaves the token
+listed until it expires. The service refuses a sign-in at the handshake (HTTP 403), which the
+terminal reports in one sentence.
 
 **The chat.** `--session <id>` opens that chat (its newest `REPLAY_CAP` messages under the
 start banner, as in-process; the terminal says "Opening chat <id> ..." while it waits, since
@@ -318,11 +322,18 @@ the account may not open ends the start with exit 1 before the app takes the scr
 `--session` the service creates a new chat. The chat the service opens on its own at connect
 (`autoLoad`) is never the one shown. A new chat the terminal created and nobody wrote in is
 removed when the terminal leaves it or quits, by the service's own rule (it removes only an
-untouched chat). One chat switch at a time: the service's answers name no request, and an
-empty chat opened reads like a chat created, so a second switch while one is open is refused
-with a note, and so is a message typed then, which goes back into the input box instead of
-going to the chat being left. A switch the service does not answer ends after 10 seconds with
-a note. A rename is reported once the service's chat list shows the new name.
+untouched chat). One chat switch at a time: a second switch while one is open is refused with
+a note, and so is a message typed then, which goes back into the input box (or, when the
+person typed into the box again meanwhile, is said not to have been sent). A switch the
+service does not answer ends after 10 seconds with a note. The service's answers name no
+request, but it handles one connection's frames in order, so each answer is matched to the
+switch it belongs to: a chat loaded by its id, a new chat by being empty and in none of the
+lists known when it was asked for. A late answer to a switch whose wait ran out is therefore
+never taken for a later new chat (an empty chat opened late was once taken for one, and marked
+for removal as untouched), and when nothing newer was asked for, the chat the service opened
+after all is shown with a note saying so. A rename is reported once the service's chat list
+shows the new name. A refusal (`access_denied`) names no request either: it goes to the oldest
+chat load, rename or delete still unanswered, and to a message only when none of those waits.
 
 **What works.** Typed messages (`@path` inlines a file, as in-process), the streamed reply
 with the reasoning block, one bubble per generation round, the tool cards, the confirmation
@@ -348,7 +359,9 @@ terminal." before anything else, a confirmation question included
 (`ServiceBridge.unavailable_commands`). The sub-agent tasks line stays empty, and a turn
 cannot be stopped from here. When the connection ends, the app says so, the top bar reads
 "disconnected", and nothing reconnects: a typed message is not shown as sent and goes back
-into the input box, and every later command answers with that note. A turn a browser starts
+into the input box (also when the connection ends between that check and the send), and
+every later command answers with that note. A message refused while a chat load, a rename or
+a delete also waits is taken for that request's refusal (the oldest of them). A turn a browser starts
 in the same chat streams here without the person's message above it until the chat is opened
 again. "Busy" (the note that a message is queued behind a running turn) counts the turns this
 terminal sent per chat and ends with each turn's end in that chat: the service's turn ends

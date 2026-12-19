@@ -140,7 +140,8 @@ def test_a_port_nobody_answers_on_is_a_refusal_without_the_token(caplog):
     caplog.set_level(logging.DEBUG)
     with pytest.raises(ServiceRefused) as caught:
         ServiceSocket.connect(TOKEN, base=f"http://127.0.0.1:{port}", open_timeout=3)
-    assert "No VAF service answers" in caught.value.reason
+    assert caught.value.reason == (f"VAF's web server does not answer at "
+                                   f"http://127.0.0.1:{port}. `vaf health` shows why.")
     assert TOKEN not in str(caught.value) and TOKEN not in caplog.text
 
 

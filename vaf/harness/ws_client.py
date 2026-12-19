@@ -48,7 +48,8 @@ TOKEN_COOKIE = "vaf_token"
 # What the handler's refusals mean for this client (`websocket_endpoint`): before it accepts,
 # a close is an HTTP 403 at the handshake; after, the close code.
 REFUSED_AT_HANDSHAKE = ("The VAF service refused this terminal's sign-in. Run `vaf run --attach` "
-                        "again.")
+                        "again. If it keeps happening, `vaf users sessions NAME` shows the "
+                        "account's sign-ins, the terminal's among them.")
 CLOSE_REASONS = {
     4001: "The VAF service did not accept this terminal's sign-in.",
     4003: "The VAF service refused the connection from this machine.",
@@ -142,8 +143,10 @@ class ServiceSocket:
                 "The VAF service refused the connection"
                 + (f" (HTTP {status})." if status else ".")) from None
         except (OSError, TimeoutError):
+            address = url.split("/ws", 1)[0].replace("ws://", "http://", 1)
             raise ServiceRefused(
-                f"No VAF service answers at {url.split('/ws', 1)[0]}.") from None
+                f"VAF's web server does not answer at {address}. `vaf health` shows "
+                "why.") from None
         try:
             greeting = json.loads(connection.recv(timeout=open_timeout))
         except Exception:

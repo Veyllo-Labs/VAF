@@ -23,8 +23,10 @@ for the agent before anything else): `vaf.auth.sessions.mint_terminal_token`, 12
 to this machine, listed as "Terminal app" with the account's sessions. It lives in this
 process's memory only, goes to the service as the `vaf_token` cookie, and ends (`end_session`)
 on every way out of the lane: quit, a refused connection, an exception after the mint, the
-window closed or a SIGTERM (`exit_on_signals`). A terminal killed outright leaves the row
-until it expires.
+window closed or a SIGTERM (`exit_on_signals`; only the first signal acts), and a mint the
+start stopped waiting for is ended by its worker, which the exit waits for
+(`_wait_for_inflight`, up to 10 s). A terminal killed outright leaves the row until it
+expires.
 
 THE STREAM. A round's `agent_message_update` carries the round's whole text so far. What this
 bridge feeds the app is the part beyond what it fed for that round, split on the model's
@@ -66,8 +68,11 @@ ATTACH_NOTE = ("Not available while attached to the VAF service yet. `vaf run` w
 CLOSED_NOTE = ("The connection to the VAF service ended. Quit and run `vaf run --attach` "
                "again to reconnect.")
 GATE_GONE_NOTE = "That question is no longer open."
-SWITCHING_NOTE = ("Still opening the chat you picked. Your message is back in the input box; "
-                  "send it once the chat is open.")
+SWITCHING_NOTE = "Still opening the chat you picked; send your message once it is open."
+# How a message that was not sent ends: back in the input box when the box was empty, else
+# only said (the app never replaces what the person typed again).
+BACK_IN_BOX = "Your message is back in the input box."
+NOT_SENT = "Your message was not sent."
 SNAPSHOT_SAVED_NOTE = ("Saved. The running VAF service keeps the value it read until it "
                        "restarts (`vaf restart`).")
 
@@ -305,17 +310,21 @@ class ServiceBridge:
         # while its turn runs keeps its count, which that turn's end (it reaches every
         # connection of the account) brings down.
         self._pending: Dict[str, int] = {}
-        self._last_chat_sid = ""
         self._tools_ran = False
         self._streaming = False
         self._tool_starts: Dict[str, str] = {}
         self._shown_gate_id = ""
         self._rows: List[Dict[str, Any]] = []
         self._list_wanted = False
-        # (mode, chat id or None, token) while the service has not answered a switch; one at a
-        # time, so an answer is never taken for another request's.
-        self._switch: Optional[Tuple[str, Optional[str], Any]] = None
-        self._switch_timer: Optional[threading.Timer] = None
+        # The chat switches the service has not answered, in the order they were sent. The
+        # service handles one connection's frames in order, so the answers come in that order,
+        # also the late answer of a switch whose wait ran out (`expired`). A switch is matched
+        # by its answer (`_on_history`), never by being the latest.
+        self._switches: List[Dict[str, Any]] = []
+        # Requests the service may refuse and has not answered (`_asks`): its `access_denied`
+        # names no request, so a refusal goes to the oldest of them (`_on_denied`).
+        self._asks: List[Dict[str, Any]] = []
+        self._state_lock = threading.RLock()
         # (chat id, new name, lists seen) until the service's chat list shows the rename.
         self._renaming: Optional[List[Any]] = None
         # Chats this bridge created and nobody wrote in yet: left behind, they are removed
@@ -323,7 +332,6 @@ class ServiceBridge:
         self._husks: set = set()
         self._husk_gone = threading.Event()
         self._closed = False
-        self._last_sent = ""
         self._stopping = threading.Event()
         self._reader: Optional[threading.Thread] = None
         self._feed = StreamFeed(events, on_text=self.note_streaming_started)
@@ -332,14 +340,14 @@ class ServiceBridge:
     def open_chat(self, session_id: Optional[str], timeout: float = OPEN_TIMEOUT_S) -> None:
         """Open `session_id`, or a new chat, and wait for the service's answer. Raises
         `ChatRefused` when the account may not open it or the service does not answer."""
+        request = self._new_switch("load" if session_id else "new",
+                                   str(session_id) if session_id else None, timer=False)
         if session_id:
-            self._switch = ("load", str(session_id), None)
             self._socket.send("load_session", id=str(session_id))
         else:
-            self._switch = ("new", None, None)
             self._socket.send("new_session")
         deadline = time.monotonic() + timeout
-        while self._switch is not None:
+        while request in self._switches:
             left = deadline - time.monotonic()
             if left <= 0:
                 raise ChatRefused(_not_opened(session_id))
@@ -412,6 +420,7 @@ class ServiceBridge:
         if sid != str(self.session.id):
             if kind in ("message_complete", "generation_stopped"):
                 self._turn_ended(sid)       # a turn of a chat no longer on screen
+                self._settle_ask("chat", sid)
             return
         handler = _HANDLERS.get(kind)
         if handler is not None:
@@ -420,15 +429,18 @@ class ServiceBridge:
     def _on_history(self, frame: Dict[str, Any], booting: bool) -> None:
         # The chat the service opened on its own at connect (`autoLoad`) is never the one
         # this terminal chose.
-        if frame.get("autoLoad") or self._switch is None:
+        if frame.get("autoLoad"):
             return
         sid = str(frame.get("sessionId") or "")
-        mode, wanted, _token = self._switch
-        if mode == "load" and sid != wanted:
+        with self._state_lock:
+            request, newer = self._answered_switch(sid, bool(frame.get("messages")))
+        if request is None:
+            return                       # no switch's answer (a repaint of the open chat)
+        mode = request["mode"]
+        if request["expired"] and newer:
+            # A late answer to a switch the person was told had failed, with a newer switch
+            # on its way: that one's answer follows and decides the chat on screen.
             return
-        if mode == "new" and (not sid or sid == str(self.session.id) or frame.get("messages")):
-            return
-        self._end_switch()
         previous = self.session
         messages = [m for m in (frame.get("messages") or []) if isinstance(m, dict)]
         name = next((r["name"] for r in self._rows if r.get("id") == sid), "") or ""
@@ -444,9 +456,38 @@ class ServiceBridge:
         _optional(self.events, "session_switched", sid, len(messages))
         _optional(self.events, "transcript_replay", entries, True)
         _optional(self.events, "chrome_changed")
+        if request["expired"]:
+            # The service did open it, after the note that it had not: it is the chat the
+            # service now sends, so it is the one shown, said out loud.
+            self.events.system_note(f"chat {sid[:12]} opened after all")
+
+    def _answered_switch(self, sid: str, has_messages: bool):
+        """The outstanding switch `sid`'s answer belongs to, taken off the list with every
+        switch sent before it (answers come in order, so those were answered nothing: a chat
+        the service cannot load sends no answer at all). Returns (request, newer switches
+        left) or (None, False). A load is matched by its chat id. A new chat's answer is an
+        empty chat that was in none of the lists known when it was asked for and is no chat
+        a load waits for: so an empty chat loaded late is never taken for the new one."""
+        loads = {r["wanted"] for r in self._switches if r["mode"] == "load"}
+        for index, request in enumerate(self._switches):
+            if request["mode"] == "load" and sid == request["wanted"]:
+                break
+            if (request["mode"] == "new" and sid and not has_messages
+                    and sid not in request["known"] and sid not in loads):
+                break
+        else:
+            return None, False
+        done = self._switches[:index + 1]
+        del self._switches[:index + 1]
+        for gone in done:
+            self._cancel_timer(gone)
+            if gone["mode"] == "load":
+                self._settle_ask("load", gone["wanted"])
+        return request, bool(self._switches)
 
     def _on_deleted(self, frame: Dict[str, Any]) -> None:
         sid = str(frame.get("id") or "")
+        self._settle_ask("delete", sid)
         if sid in self._husks:
             self._husks.discard(sid)
             self._husk_gone.set()
@@ -462,27 +503,74 @@ class ServiceBridge:
     def _on_error(self, frame: Dict[str, Any]) -> None:
         code = frame.get("code")
         if code == "access_denied":
-            if self._switch is not None:
-                _mode, wanted, _token = self._switch
-                self._end_switch()
-                self.events.event_note(
-                    "Session", f"cannot open {str(wanted or 'a new chat')[:12]}: this "
-                               "account may not open it; the current chat stays", "error")
-                return
-            if self._renaming is not None:
-                sid = self._renaming[0]
-                self._renaming = None
-                self.events.event_note("Session", f"cannot rename {sid[:12]}: this account "
-                                                  "may not change it", "warning")
-                return
-            # A refused `chat` never runs, so it never ends either: it ends here.
-            if self._last_sent == "chat":
-                self._turn_ended(self._last_chat_sid)
-            self.events.event_note("Session", "the VAF service refused that for this "
-                                              "account", "error")
+            self._on_denied()
             return
         self.events.system_note(str(frame.get("message") or "the VAF service answered an "
                                                              "error"))
+
+    # ── requests the service may refuse ─────────────────────────────────────────────
+    def _ask(self, kind: str, target: str) -> Dict[str, Any]:
+        entry = {"kind": kind, "target": str(target)}
+        with self._state_lock:
+            self._asks.append(entry)
+        return entry
+
+    def _settle_ask(self, kind: str, target: str) -> None:
+        """The request was answered (or ended): it can no longer be the one refused."""
+        with self._state_lock:
+            for entry in self._asks:
+                if entry["kind"] == kind and entry["target"] == str(target):
+                    self._asks.remove(entry)
+                    return
+
+    def _drop_ask(self, entry: Dict[str, Any]) -> None:
+        with self._state_lock:
+            if entry in self._asks:
+                self._asks.remove(entry)
+
+    def _on_denied(self) -> None:
+        """`access_denied` names no request. It goes to the oldest outstanding request the
+        service refuses that way (a chat load, a rename, a delete), and to a message only
+        when none of those waits: the service handles a connection's frames in order, and a
+        message goes to the chat on screen, which this account opened already, so a refused
+        message is the rarest of them. Named boundary: a message refused while a load, a
+        rename or a delete also waits is taken for that request's refusal."""
+        with self._state_lock:
+            entry = (next((a for a in self._asks if a["kind"] != "chat"), None)
+                     or next((a for a in self._asks if a["kind"] == "chat"), None))
+            if entry is not None:
+                self._asks.remove(entry)
+            request = None
+            if entry is not None and entry["kind"] == "load":
+                request = next((r for r in self._switches if r["mode"] == "load"
+                                and r["wanted"] == entry["target"]), None)
+                if request is not None:
+                    self._switches.remove(request)
+                    self._cancel_timer(request)
+        kind = entry["kind"] if entry is not None else ""
+        target = entry["target"] if entry is not None else ""
+        if kind == "load":
+            self.events.event_note(
+                "Session", f"cannot open {target[:12]}: this account may not open it; the "
+                           "current chat stays", "error")
+        elif kind == "rename":
+            if self._renaming is not None and self._renaming[0] == target:
+                self._renaming = None
+            self.events.event_note("Session", f"cannot rename {target[:12]}: this account "
+                                              "may not change it", "warning")
+        elif kind == "delete":
+            self._husks.discard(target)
+            self._husk_gone.set()
+            self.events.event_note("Session", f"cannot delete {target[:12]}: this account "
+                                              "may not delete it", "warning")
+        elif kind == "chat":
+            # A refused message never runs, so it never ends either: it ends here.
+            self._turn_ended(target)
+            self.events.event_note("Session", "the VAF service refused that message for "
+                                              "this account", "error")
+        else:
+            self.events.event_note("Session", "the VAF service refused that for this "
+                                              "account", "error")
 
     def _on_status(self, frame) -> None:
         status = frame.get("status")
@@ -538,6 +626,7 @@ class ServiceBridge:
         self._tools_ran = False
         self._streaming = False
         self._turn_ended(str(self.session.id))
+        self._settle_ask("chat", str(self.session.id))
         self.events.presence("idle", "")
 
     def _on_tool(self, frame) -> None:
@@ -617,7 +706,7 @@ class ServiceBridge:
         message, so a message that is not sent never looks sent."""
         if self._closed:
             return CLOSED_NOTE
-        if self._switch is not None:
+        if self._active_switch() is not None:
             return SWITCHING_NOTE
         return ""
 
@@ -625,7 +714,6 @@ class ServiceBridge:
         if self._closed:
             self.events.system_note(CLOSED_NOTE)
             return False
-        self._last_sent = kind
         try:
             self._socket.send(kind, **fields)
             return True
@@ -634,10 +722,11 @@ class ServiceBridge:
             self.events.system_note(CLOSED_NOTE)
             return False
 
-    def submit_turn(self, text: str) -> None:
+    def submit_turn(self, text: str) -> bool:
         """A typed message, as a `chat` frame for the open chat. A second one while a turn runs
         is queued by the service behind it, as in the browser. `@path` inlines a file as the
-        in-process lane does."""
+        in-process lane does. Returns whether the frame went out: the app takes the message
+        off the screen when it did not."""
         from vaf.cli.tui_app.agent_bridge import _inline_attachments
         self.history.append((time.strftime("%H:%M"), text))
         self.events.turn_started(text)
@@ -650,7 +739,7 @@ class ServiceBridge:
         sid = str(session.id)
         with self._lock:
             self._pending[sid] = self._pending.get(sid, 0) + 1
-            self._last_chat_sid = sid
+        ask = self._ask("chat", sid)
         message = {"role": "user", "content": text}
         session.messages.append(message)
         was_husk = sid in self._husks
@@ -658,10 +747,13 @@ class ServiceBridge:
         self.events.presence("thinking", "")
         if not self._send("chat", content=expanded, sessionId=sid):
             self._turn_ended(sid)
+            self._drop_ask(ask)
             if message in session.messages:
                 session.messages.remove(message)
             if was_husk:
                 self._husks.add(sid)
+            return False
+        return True
 
     def answer_gate(self, word: str) -> None:
         """Answer the question the gate screen shows, with its id: a question that is no
@@ -672,48 +764,76 @@ class ServiceBridge:
     # Each expectation is set BEFORE its frame goes out: the reader may hold the answer
     # before `send` returns.
     def load_session(self, session_id: str) -> None:
-        if self._begin_switch("load", str(session_id)):
+        request = self._begin_switch("load", str(session_id))
+        if request is not None:
+            ask = self._ask("load", str(session_id))
             if not self._send("load_session", id=str(session_id)):
-                self._end_switch()
+                self._drop_ask(ask)
+                self._retire(request)
 
     def new_session(self) -> None:
-        if self._begin_switch("new", None):
-            if not self._send("new_session"):
-                self._end_switch()
+        request = self._begin_switch("new", None)
+        if request is not None and not self._send("new_session"):
+            self._retire(request)
 
-    def _begin_switch(self, mode: str, wanted: Optional[str]) -> bool:
-        """One switch at a time: the service's answers carry no request id, and an empty chat
-        loaded and a chat created read alike."""
+    def _active_switch(self) -> Optional[Dict[str, Any]]:
+        with self._state_lock:
+            return next((r for r in self._switches if not r["expired"]), None)
+
+    def _new_switch(self, mode: str, wanted: Optional[str], *,
+                    timer: bool = True) -> Dict[str, Any]:
+        """A switch request, recorded before its frame goes out. `known`: every chat this
+        terminal knows of now (the list, the chat on screen, the chats loads wait for), none
+        of which can be the answer to a new chat."""
+        with self._state_lock:
+            known = {str(r.get("id")) for r in self._rows}
+            known.add(str(self.session.id))
+            known |= {str(r["wanted"]) for r in self._switches if r["mode"] == "load"}
+            request = {"mode": mode, "wanted": wanted, "known": known, "expired": False,
+                       "timer": None}
+            self._switches.append(request)
+        if timer:
+            # The service answers nothing for a chat it cannot load: the wait ends with a note.
+            waiter = threading.Timer(OPEN_TIMEOUT_S, self._switch_timed_out, args=(request,))
+            waiter.daemon = True
+            waiter.name = "vaf-attach-switch"
+            request["timer"] = waiter
+            waiter.start()
+        return request
+
+    def _begin_switch(self, mode: str, wanted: Optional[str]) -> Optional[Dict[str, Any]]:
+        """One switch at a time for the person: a second one while one is open is refused."""
         if self._closed:
             self.events.system_note(CLOSED_NOTE)
-            return False
-        if self._switch is not None:
+            return None
+        if self._active_switch() is not None:
             self.events.event_note("Session", "still opening the chat picked before; try "
                                               "again in a moment", "warning")
-            return False
-        token = object()
-        self._switch = (mode, wanted, token)
-        # The service answers nothing for a chat it cannot load: the wait ends with a note.
-        timer = threading.Timer(OPEN_TIMEOUT_S, self._switch_timed_out, args=(token,))
-        timer.daemon = True
-        timer.name = "vaf-attach-switch"
-        self._switch_timer = timer
-        timer.start()
-        return True
+            return None
+        return self._new_switch(mode, wanted)
 
-    def _end_switch(self) -> None:
-        self._switch = None
-        timer, self._switch_timer = self._switch_timer, None
-        if timer is not None:
-            timer.cancel()
+    @staticmethod
+    def _cancel_timer(request: Dict[str, Any]) -> None:
+        waiter, request["timer"] = request.get("timer"), None
+        if waiter is not None:
+            waiter.cancel()
 
-    def _switch_timed_out(self, token) -> None:
-        switch = self._switch
-        if switch is None or switch[2] is not token or self._stopping.is_set():
-            return
-        self._switch = None
-        self._switch_timer = None
-        self.events.event_note("Session", _not_opened(switch[1]), "error")
+    def _retire(self, request: Dict[str, Any]) -> None:
+        """A switch whose frame never went out: no answer will come."""
+        with self._state_lock:
+            if request in self._switches:
+                self._switches.remove(request)
+        self._cancel_timer(request)
+
+    def _switch_timed_out(self, request: Dict[str, Any]) -> None:
+        """The wait for an answer ran out. The request stays on the list, marked expired, so
+        its late answer is still recognised as its own; the person may switch again."""
+        with self._state_lock:
+            if request not in self._switches or request["expired"] or self._stopping.is_set():
+                return
+            request["expired"] = True
+            request["timer"] = None
+        self.events.event_note("Session", _not_opened(request["wanted"]), "error")
 
     def rename_session(self, session_id: str, new_name: str) -> None:
         """Rename a chat. Reported once the service's chat list shows the new name, never on
@@ -724,8 +844,10 @@ class ServiceBridge:
             return
         self._renaming = [str(session_id), name, 0]
         self._list_wanted = True
+        ask = self._ask("rename", str(session_id))
         if not self._send("rename_session", id=str(session_id), newName=name):
             self._renaming = None
+            self._drop_ask(ask)
 
     def _check_rename(self) -> None:
         """A chat list after a rename: the row under its new name is the success; no row is
@@ -738,6 +860,7 @@ class ServiceBridge:
         row = next((r for r in self._rows if r.get("id") == sid), None)
         if row is not None and row.get("name") == name:
             self._renaming = None
+            self._settle_ask("rename", sid)
             if str(self.session.id) == sid:
                 self.session.name = name
             self.events.system_note(f"session renamed to {name}")
@@ -745,6 +868,7 @@ class ServiceBridge:
             return
         if row is None or seen >= 2:
             self._renaming = None
+            self._settle_ask("rename", sid)
             self.events.event_note("Session", f"cannot rename {sid[:12]}: the VAF service "
                                               "did not take the new name", "warning")
             return
@@ -757,7 +881,9 @@ class ServiceBridge:
             self.events.event_note("Session", "cannot delete the session you are in - "
                                               "switch to another one first", "warning")
             return
-        self._send("delete_session", id=str(session_id), confirmed=True)
+        ask = self._ask("delete", str(session_id))
+        if not self._send("delete_session", id=str(session_id), confirmed=True):
+            self._drop_ask(ask)
 
     def list_sessions(self) -> list:
         return list(self._rows)
@@ -866,13 +992,17 @@ class ServiceBridge:
         otherwise."""
         if session_id in self._husks:
             self._husk_gone.clear()
+            ask = self._ask("delete", str(session_id))
             if not self._send("delete_session", id=str(session_id)):
+                self._drop_ask(ask)
                 self._husks.discard(session_id)
 
     def shutdown(self) -> None:
         """Close the connection and end the token, whatever else fails."""
         self._stopping.set()
-        self._end_switch()
+        with self._state_lock:
+            for request in self._switches:
+                self._cancel_timer(request)
         try:
             self.farewell = self._farewell()
             current = str(self.session.id)
@@ -936,7 +1066,8 @@ def _not_opened(session_id) -> str:
     if session_id:
         return (f"The VAF service did not open chat {session_id}. `vaf session list` shows "
                 "the chats.")
-    return "The VAF service did not open a new chat."
+    return ("The VAF service did not open a new chat. Try again; `vaf health` shows whether "
+            "the service is well.")
 
 
 def _duration(start: str, end: str) -> str:
@@ -964,15 +1095,50 @@ def _fail(reason: str) -> "AttachFailed":
     return AttachFailed()
 
 
+# The account-store workers still running (`_run_auth`), and how long the process waits for
+# them on its way out: a worker is a daemon (a store that never answers must not hold the
+# terminal open forever), and a daemon is stopped at exit without a word. One that minted a
+# token nobody holds yet ends it before the process goes, if it can do so in this time.
+_INFLIGHT: set = set()
+_INFLIGHT_LOCK = threading.Lock()
+EXIT_WAIT_S = 10.0
+_exit_hook = []
+
+
+def _wait_for_inflight(timeout: float = None) -> None:
+    """At exit: wait, at most `EXIT_WAIT_S` in all, for the account-store work still running."""
+    deadline = time.monotonic() + (EXIT_WAIT_S if timeout is None else timeout)
+    with _INFLIGHT_LOCK:
+        workers = list(_INFLIGHT)
+    for worker in workers:
+        worker.join(max(0.0, deadline - time.monotonic()))
+
+
+def _track(worker: threading.Thread) -> None:
+    with _INFLIGHT_LOCK:
+        _INFLIGHT.add(worker)
+        if not _exit_hook:
+            import atexit
+            atexit.register(_wait_for_inflight)
+            _exit_hook.append(True)
+
+
+def _untrack(worker: threading.Thread) -> None:
+    with _INFLIGHT_LOCK:
+        _INFLIGHT.discard(worker)
+
+
 def _run_auth(work, *, timeout: float = 30.0, on_abandoned=None):
     """`work(db)` against the account store, on a thread of its own with its own event loop:
     the store's main-thread engine keeps a pool tied to the first loop, and this process asks
     the store twice (the mint at the start, the end at quit) from two loops.
 
-    A caller that stops waiting (`timeout`) gets TimeoutError. A result that arrives after
-    that is handed to `on_abandoned`, on the worker's thread: what a late mint committed is
-    ended there, since no caller holds it. The lock makes the two sides agree on which of
-    them owns the result."""
+    The caller owns the result only when it returns it. Every other way out gives the result
+    to `on_abandoned`: a wait that ran out (TimeoutError), and a signal or any other exception
+    that ends the wait. A result that arrives later is handed over on the worker's thread; one
+    that had arrived already, on a thread of its own. Both are waited for at exit
+    (`_wait_for_inflight`), so a token a late mint committed is ended before the process
+    goes. The lock makes the two sides agree on which of them owns the result."""
     import asyncio
 
     box: Dict[str, Any] = {}
@@ -980,29 +1146,42 @@ def _run_auth(work, *, timeout: float = 30.0, on_abandoned=None):
     abandoned = threading.Event()
 
     def _go():
-        async def _main():
-            from vaf.auth.database import get_auth_db
-            async with get_auth_db() as db:
-                return await work(db)
         try:
-            value, error = asyncio.run(_main()), None
-        except BaseException as exc:      # handed to the caller's thread
-            value, error = None, exc
-        with lock:
-            if error is None:
-                box["value"] = value
-            else:
-                box["error"] = error
-            late = abandoned.is_set()
-        if late and error is None and on_abandoned is not None:
+            async def _main():
+                from vaf.auth.database import get_auth_db
+                async with get_auth_db() as db:
+                    return await work(db)
             try:
-                on_abandoned(value)
-            except Exception:
-                logger.debug("cleaning up an abandoned result failed", exc_info=True)
+                value, error = asyncio.run(_main()), None
+            except BaseException as exc:      # handed to the caller's thread
+                value, error = None, exc
+            with lock:
+                if error is None:
+                    box["value"] = value
+                else:
+                    box["error"] = error
+                late = abandoned.is_set()
+            if late and error is None and on_abandoned is not None:
+                _hand_over(on_abandoned, value)
+        finally:
+            _untrack(threading.current_thread())
 
     worker = threading.Thread(target=_go, daemon=True, name="vaf-attach-auth")
+    _track(worker)
     worker.start()
-    worker.join(timeout)
+    try:
+        worker.join(timeout)
+    except BaseException:
+        # A signal (or anything else) ended the wait: nobody here takes the result.
+        with lock:
+            abandoned.set()
+            arrived = "value" in box
+        if arrived and on_abandoned is not None:
+            helper = threading.Thread(target=_hand_over, args=(on_abandoned, box["value"]),
+                                      daemon=True, name="vaf-attach-auth-end")
+            _track(helper)
+            helper.start()
+        raise
     with lock:
         if "value" not in box and "error" not in box:
             abandoned.set()
@@ -1010,6 +1189,15 @@ def _run_auth(work, *, timeout: float = 30.0, on_abandoned=None):
     if "error" in box:
         raise box["error"]
     return box.get("value")
+
+
+def _hand_over(on_abandoned, value) -> None:
+    try:
+        on_abandoned(value)
+    except Exception:
+        logger.debug("cleaning up an abandoned result failed", exc_info=True)
+    finally:
+        _untrack(threading.current_thread())
 
 
 def _end_token_now(token: str) -> None:
@@ -1051,11 +1239,13 @@ def mint_token() -> Tuple[str, Callable[[], None]]:
     return token, lambda: _end_token_now(token)
 
 
-def boot_service_bridge(events, theme_key: str, session_id: Optional[str]) -> ServiceBridge:
+def boot_service_bridge(events, theme_key: str, session_id: Optional[str], *,
+                        guard=None) -> ServiceBridge:
     """The attach lane's boot, in the plain terminal: the door, the token, the connection, the
     chat. Each refusal prints one sentence and ends with exit 1; the token ends on every way
     out after its mint. Everything the in-process boot does besides (module docstring, WHAT
-    RUNS WHERE) is the service's."""
+    RUNS WHERE) is the service's. `guard` (`exit_on_signals`) is handed the bridge before it
+    is returned: from then on the caller's teardown owns it, and a signal is only recorded."""
     from vaf.cli.gate import require_admin_password
     from vaf.harness.ws_client import ServiceRefused, ServiceSocket
 
@@ -1081,6 +1271,8 @@ def boot_service_bridge(events, theme_key: str, session_id: Optional[str]) -> Se
             bridge.open_chat(session_id)
         except ChatRefused as exc:
             raise _fail(str(exc)) from None
+        if guard is not None:
+            guard.bridge = bridge
         return bridge
     except BaseException:
         if socket is not None:
@@ -1094,23 +1286,50 @@ def boot_service_bridge(events, theme_key: str, session_id: Optional[str]) -> Se
 
 @contextlib.contextmanager
 def exit_on_signals():
-    """While attached, SIGINT, SIGTERM and SIGHUP (the terminal window closed) end the app
+    """While attached, SIGINT, SIGTERM and SIGHUP (the terminal window closed) end the lane
     the way Ctrl+Q does, so its teardown runs: the connection closes and the token's session
-    ends. Before the app runs they end the start with exit 1, through the boot's own cleanup.
-    The process-wide SIGINT handler of `vaf run` (vaf/cli/cmd/run.py) is not used here: it
-    sweeps the session store's empty chats, which are the service's while attached. Yields a
-    holder whose `app` the caller sets once the app exists. Main thread only (a handler
-    cannot be set elsewhere, and nothing is changed then)."""
+    ends. The process-wide SIGINT handler of `vaf run` (vaf/cli/cmd/run.py) is not used here:
+    it sweeps the session store's empty chats, which are the service's while attached.
+
+    What a signal does depends on who owns the lane's teardown at that moment:
+    - the app's loop runs: it asks the app to exit, through the loop (public asyncio);
+    - the app exists but its loop does not run (before `run`, after it): it is recorded
+      (`signalled`, and the app's `exit_requested`, which its mount reads);
+    - the bridge exists, the app not yet: it is recorded, `_run_tui`'s teardown follows;
+    - the teardown has begun (`stopping`), or a signal already ended the start: recorded,
+      so a second signal never cuts through the token's end;
+    - otherwise (the boot: the door, the mint, the connection): it ends the start with
+      exit 1, through the boot's own cleanup and `_run_auth`'s hand-over.
+
+    Yields the holder: the caller sets `app` and `stopping`, the boot sets `bridge`. Main
+    thread only (a handler cannot be set elsewhere, and nothing is changed then)."""
+    import asyncio
     import signal
 
-    holder = SimpleNamespace(app=None)
+    holder = SimpleNamespace(app=None, bridge=None, signalled=False, stopping=False,
+                             raised=False)
 
     def _handler(signum, _frame):
-        app = holder.app
-        loop = getattr(app, "_loop", None) if app is not None else None
-        if loop is not None and loop.is_running() and not loop.is_closed():
-            loop.call_soon_threadsafe(app.exit)
+        holder.signalled = True
+        if holder.stopping or holder.raised:
             return
+        app = holder.app
+        if app is not None:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop is not None:
+                try:
+                    loop.call_soon_threadsafe(app.exit)
+                    return
+                except RuntimeError:
+                    pass
+            app.exit_requested = True
+            return
+        if holder.bridge is not None:
+            return
+        holder.raised = True
         raise AttachFailed()
 
     previous = {}

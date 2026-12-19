@@ -457,7 +457,7 @@ What it can change is decided by where a key is READ, not by how it looks:
 - The app lane does not start the web dashboard, whatever `web_ui_enabled`
   says (that key only vetoes `--web` and the tray's desktop window);
   `vaf run --web` therefore keeps the modern lane, which owns the web-input
-  watcher and the result notifier. That lane hosts backend and frontend ITSELF
+  watcher and the result notifier. That lane hosts the backend, and with it the web interface, ITSELF
   and no longer auto-starts the tray as a detached background service - the
   dashboard ends with the session, which is what README promises for this
   flag; the persistent service is `vaf tray`. The boundary is now SAID at
@@ -540,8 +540,8 @@ What it can change is decided by where a key is READ, not by how it looks:
   When a VAF service already runs (`vaf.core.instance.find_service()`), the
   lane starts no backend of its own: uvicorn runs the server's startup before
   it binds the port, so a second server started a second set of bridges, the
-  mail sync and the schedulers before it failed on port 8001. The frontend
-  step then reuses the running frontend. NAMED BOUNDARY: `find_service()`
+  mail sync and the schedulers before it failed on port 8001. The running
+  service already serves the web interface, so nothing else starts. NAMED BOUNDARY: `find_service()`
   answers only for the tray's singleton port (8002), which `vaf run --web`
   does not hold. So a second `vaf run --web` of the same account, and a tray
   or `vaf start` started AFTER a `vaf run --web`, still run the server's

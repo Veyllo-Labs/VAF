@@ -110,7 +110,7 @@ The Memory System is enabled by default. There is no UI toggle - it stays on unl
 ### 3. Access the Memory Graph
 
 - **Via Settings**: the **View Graph** button in Settings → Persona (RAG / memory section)
-- **Direct URL**: `http://localhost:3000/memory`
+- **Direct URL**: `http://localhost:8001/memory`
 
 ## Configuration
 

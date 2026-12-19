@@ -12,9 +12,9 @@ The **Local Network** tab is the central command center for managing local netwo
 
 #### **A. Global Toggle**
 *   **Element:** "Enable Local Network Hosting" Switch.
-*   **Behavior:** Starts/Stops the integrated HTTPS proxy that fronts VAF for the LAN. The Next.js frontend stays bound to `127.0.0.1` (localhost only); LAN devices reach VAF exclusively via the proxy at `https://<LAN-IP>:8443`. The proxy binds the configured `local_network_https_port` (default 443) and automatically falls back to `8443` on any platform (Linux/macOS/Windows) when 443 is privileged/unbindable by a non-root user; the effective bound port is what the UI displays. On Linux the firewall port is opened automatically: VAF prefers `firewalld` and adds rich rules scoped to the admitted networks (the LAN subnet, admitted VPN networks, the admin's own) for the effective proxy port (e.g. `8443`), elevating via a `pkexec` polkit password prompt in a desktop session (or `sudo -n` headless); `iptables`/`ufw` are the fallback when firewalld is not running. A process that cannot gain root at all, like the server's systemd service, does not try; the installer and `vaf server provision` open the port there. Disabling hosting truly stops the proxy and the internal plain channel so LAN access closes (the permanent firewall rule remains, harmless, as nothing then listens on the port).
+*   **Behavior:** Starts/Stops the integrated HTTPS proxy that fronts VAF for the LAN. VAF's own web server, which serves the web interface too, stays bound to `127.0.0.1` (localhost only); LAN devices reach VAF exclusively via the proxy at `https://<LAN-IP>:8443`. The proxy binds the configured `local_network_https_port` (default 443) and automatically falls back to `8443` on any platform (Linux/macOS/Windows) when 443 is privileged/unbindable by a non-root user; the effective bound port is what the UI displays. On Linux the firewall port is opened automatically: VAF prefers `firewalld` and adds rich rules scoped to the admitted networks (the LAN subnet, admitted VPN networks, the admin's own) for the effective proxy port (e.g. `8443`), elevating via a `pkexec` polkit password prompt in a desktop session (or `sudo -n` headless); `iptables`/`ufw` are the fallback when firewalld is not running. A process that cannot gain root at all, like the server's systemd service, does not try; the installer and `vaf server provision` open the port there. Disabling hosting truly stops the proxy and the internal plain channel so LAN access closes (the permanent firewall rule remains, harmless, as nothing then listens on the port).
 *   **Access URL for other devices:** The tab shows the full copyable LAN URL - including `https://` and the effective proxy port (e.g. `https://192.168.1.50:8443`) - that other devices open. The backend port (8001) is shown for reference but binds `127.0.0.1` and is unreachable from the LAN. The values come from `GET /api/network/access-url`.
-*   **CLI alternative:** The same behavior can be triggered from the terminal: `vaf server on` (enable hosting + SSL), `vaf server off` (disable), `vaf server status` (show status and the access URL per LAN and VPN interface). The Tray observes config changes and restarts backend/frontend automatically.
+*   **CLI alternative:** The same behavior can be triggered from the terminal: `vaf server on` (enable hosting + SSL), `vaf server off` (disable), `vaf server status` (show status and the access URL per LAN and VPN interface). The Tray observes config changes and restarts the backend automatically.
 
 #### **A2. Remote access (VPN)**
 *   **Element:** "Remote access (VPN)" section below the network settings (`web/components/settings/RemoteAccessSection.tsx`), admin-only like the whole tab, dimmed while hosting is off.
@@ -89,7 +89,7 @@ The Login Portal is the entry point for other devices on the network. It simulat
 ### 2.1 Authentication Flow
 
 #### **Step 1: Primary Authentication**
-*   **URL (LAN devices):** `https://<LAN-IP>:8443/login` (TLS via the integrated HTTPS proxy; install VAF's certificate authority on the device first, after comparing its fingerprint, see section A3). The desktop app reaches the local UI directly at `http://127.0.0.1:3000`; port 3000 is localhost-only and not reachable from the LAN.
+*   **URL (LAN devices):** `https://<LAN-IP>:8443/login` (TLS via the integrated HTTPS proxy; install VAF's certificate authority on the device first, after comparing its fingerprint, see section A3). The desktop app reaches the local UI directly at `http://127.0.0.1:8005` (the internal plain channel; with TLS off `http://127.0.0.1:8001`); both ports are localhost-only and not reachable from the LAN.
 *   **UI:** Clean, branded login form.
 *   **Inputs:** Username & Password.
 *   **Logic:**
@@ -193,7 +193,7 @@ To turn these Dummy UIs into functional features, the following backend logic is
 *   Store `totp_secret` encrypted in the database.
 
 ### **Phase 4: Docker Networking**
-*   Update `docker-compose.yml` to expose ports securely. The integrated HTTPS proxy port (`8443`) is the only port exposed to the LAN; the backend (`8001`) and frontend (`3000`) stay bound to `127.0.0.1` and are not LAN-reachable.
+*   Update `docker-compose.yml` to expose ports securely. The integrated HTTPS proxy port (`8443`) is the only port exposed to the LAN; the backend (`8001`, which also serves the web interface) and its internal plain channel (`8005`) stay bound to `127.0.0.1` and are not LAN-reachable.
 *   Implement a helper script to detect and display the Host Machine's LAN IP address automatically in the Settings UI.
 
 ---

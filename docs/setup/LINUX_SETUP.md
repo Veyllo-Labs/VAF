@@ -128,8 +128,8 @@ so pick one lane per machine rather than mixing them.
 
 **stop:**
 - Sends SIGTERM to VAF process, waits up to 10 seconds
-- Stops Next.js frontend and llama-server cleanly
-- Releases ports 8001, 8080 and 3000
+- Stops llama-server cleanly, and a `next dev` development server if one runs
+- Releases ports 8001, 8080 and 3000 (the development server's port)
 - Stops all Docker containers (`docker compose down`)
 - Fallback: SIGKILL if process does not respond
 
@@ -163,7 +163,7 @@ vaf repair
 
 `vaf.sh start` runs VAF in **headless mode** (`VAF_NATIVE_WRAPPER=1 vaf.main tray`). In this mode `pystray` is never imported, so no X11 display is required. This works on Wayland, pure server sessions, and any environment without a desktop.
 
-The backend, agent loop, and frontend manager all start as daemon threads inside the same process - no tray icon is shown.
+The backend (which also serves the web interface) and the agent loop start as daemon threads inside the same process - no tray icon is shown.
 
 If you want the X11 tray icon (XWayland required):
 ```bash

@@ -77,6 +77,6 @@ First launch opens the setup wizard in your browser - see [FIRST_RUN.md](FIRST_R
   microphone"). If it stops working after a `brew upgrade python@X.Y` (the upgrade replaces the
   patched bundle), re-run `bash scripts/macos_mic_plist.sh ./venv/bin/python` from the VAF
   directory. On non-framework Pythons (e.g. uv standalone builds) there is no Python.app to
-  patch - use the Web UI in a normal browser at `http://localhost:3000` instead.
+  patch - use the Web UI in a normal browser at `http://localhost:8001` instead.
 
 For services, networking, and integrations see the [documentation index](../README.md).

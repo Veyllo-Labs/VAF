@@ -122,7 +122,7 @@ Qt desktop window; a bare `vaf` / `run_vaf.sh` with no arguments defaults to the
   VAF wires Qt6-correct `downloadRequested` / print handlers parented to the main
   window (`desktop_window.py`).
 - **Startup splash.** The window opens on a self-contained splash screen and only
-  switches to the Web UI once the Next.js frontend is serving. See
+  switches to the Web UI once the backend answers `GET /api/version`. See
   [STARTUP_SPLASH.md](./STARTUP_SPLASH.md).
 - **Autostart is freedesktop-native.** Tray login-autostart writes
   `~/.config/autostart/vaf-tray.desktop` (`Platform.set_tray_autostart`). Note
@@ -170,7 +170,7 @@ had been launched from the browser.
 - **Tray icon depends on typelibs.** Without the AppIndicator + WebKitGTK
   GObject-introspection typelibs (or if `PyGObject` failed to build), the tray
   icon may be missing. The app window and Web UI still work; open the UI from the
-  menu launcher or `http://localhost:3000`.
+  menu launcher or `http://localhost:8001`.
 - **High-refresh displays are capped.** True 120/240 Hz rendering is only
   reachable via the framerate flag that leaks on this engine, so the window
   intentionally runs vsync-capped (~60 fps).

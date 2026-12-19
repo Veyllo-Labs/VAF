@@ -942,11 +942,18 @@ Four things to know, stated plainly:
 - **Stop needs a stored chat.** `vaf.stop_session(id)` ends the reply of the agent that is on
   that chat at its next chunk. An agent on no chat (never given `session=`, never moved with
   `Agent.new_session` or `Agent.load_session_context`) has nothing to stop by id.
-- **A browser UI over VAF's own web server is not a contract yet.** The web server's
-  WebSocket and HTTP routes are VAF's product and change with it; build a browser UI on a
-  server of your own that runs the agent through the names above. And VAF's terminal printer
-  is a listener in your process too: it prints VAF's narration on your stdout (the named
-  boundary at the end of the events section).
+- **A browser UI over VAF's own web server is the other lane.** VAF's web server serves the
+  web interface itself, from a folder of built files, and `vaf server ui set <folder>` makes
+  it serve a folder you built yourself instead: on VAF's own address, behind VAF's sign-in
+  ([WEB_UI.md](web-ui/WEB_UI.md#serving-your-own-web-interface)). Your pages then talk to the
+  agent through the WebSocket `/ws`, which is versioned (its message types and the version
+  rule are in [WEBUI_WEBSOCKET_FLOW.md](web-ui/WEBUI_WEBSOCKET_FLOW.md#message-types)), and
+  through the HTTP routes under `/api`, which are recorded and checked by the tests (every
+  change is listed in the changelog) but not versioned yet: a route can change in a release
+  of its own (named boundary). A browser UI served from another origin is not supported: the
+  backend admits no foreign origin with the sign-in cookie. And VAF's terminal printer is a
+  listener in your process too: it prints VAF's narration on your stdout (the named boundary
+  at the end of the events section).
 
 ---
 

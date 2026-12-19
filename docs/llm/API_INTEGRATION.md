@@ -575,4 +575,4 @@ Tells the caller which WebSocket transport to use; the answer differs per client
 
 - TLS off -> `{ "useWss": false, "port": 8001 }` (plain backend port).
 - TLS on, request carries `X-Forwarded-Proto: https` (a LAN client behind the proxy) -> `{ "useWss": true, "port": <effective proxy port> }`.
-- TLS on, no such header (the local desktop on `http://127.0.0.1:3000`) -> `{ "useWss": false, "port": 8005 }` - the internal plain channel, since the desktop's QtWebEngine rejects the proxy's self-signed certificate.
+- TLS on, no such header (the local desktop on `http://127.0.0.1:8005`) -> `{ "useWss": false, "port": 8005 }` - the internal plain channel, since the desktop's QtWebEngine rejects the proxy's self-signed certificate.

@@ -1,15 +1,15 @@
 # Nginx Reverse Proxy for HTTPS (Network Mode)
 
-**Note:** VAF includes an **integrated HTTPS proxy**. If you enable **Local Network** and **SSL/TLS** in settings and set certificate/key paths, VAF starts the proxy on port 443 (or `local_network_https_port`, e.g. 8443 on Windows). **Nginx is not required** - the integrated proxy is the single HTTPS entry point (localhost and LAN). It forwards `/api` and `/ws` to the internal backend channel and allows all HTTP methods (so login and API calls work). See [NETWORK_FEATURES.md](NETWORK_FEATURES.md).
+**Note:** VAF includes an **integrated HTTPS proxy**. If you enable **Local Network** and **SSL/TLS** in settings and set certificate/key paths, VAF starts the proxy on port 443 (or `local_network_https_port`, e.g. 8443 on Windows). **Nginx is not required** - the integrated proxy is the single HTTPS entry point (localhost and LAN). It forwards every path (the pages, `/api` and `/ws`) to the internal backend channel, which serves the web interface itself, and allows all HTTP methods (so login and API calls work). See [NETWORK_FEATURES.md](NETWORK_FEATURES.md).
 
-**Private networks only.** nginx here terminates TLS for devices on your LAN or VPN. Do not use it to publish VAF on the internet; see "Scope: private networks only" in [NETWORK_FEATURES.md](NETWORK_FEATURES.md#scope-private-networks-only). The `allow` and `deny` lines below are required, not optional: nginx serves the pages straight from the frontend, and VAF judges only `/api` and the sockets itself.
+**Private networks only.** nginx here terminates TLS for devices on your LAN or VPN. Do not use it to publish VAF on the internet; see "Scope: private networks only" in [NETWORK_FEATURES.md](NETWORK_FEATURES.md#scope-private-networks-only). The `allow` and `deny` lines below are required, not optional: VAF judges the address of every request itself, pages included, but only by the `X-Forwarded-For` nginx writes, and those lines keep nginx and its TLS handshake to the same devices.
 
 If you would rather use **Nginx** instead (e.g. for advanced configuration), the following applies.
 
 If you want to run VAF in network mode with **HTTPS** (e.g. accessing it from other devices at `https://192.168.2.114`), you can use **Nginx** as a reverse proxy. Nginx handles TLS; VAF keeps running over HTTP (localhost).
 
 **Result (with Nginx):**
-- **On the same PC:** `http://localhost:3000` as usual (without Nginx).
+- **On the same PC:** `http://localhost:8001` as usual (without Nginx; `http://localhost:8005` while TLS is on in VAF).
 - **Other devices on the network:** `https://<YOUR-IP>` (e.g. `https://192.168.2.114`) – Nginx terminates SSL and forwards to VAF.
 
 ---
@@ -53,8 +53,8 @@ server {
     ssl_certificate_key /pfad/zu/deinem/key.pem;
 
     # Required: only the LAN (and your VPN) may connect. VAF checks the address of
-    # every /api and /ws request itself, but the pages under / come from the frontend
-    # on port 3000, and nothing there checks who asks. Keep the ranges you use. A
+    # every request itself (pages, /api and /ws, from X-Forwarded-For), but these lines
+    # keep nginx and its TLS handshake to the same devices. Keep the ranges you use. A
     # forward in front of nginx must keep the client's address (or everything arrives as
     # 127.0.0.1); never expose this server publicly, it is for the LAN and the VPN only.
     allow 127.0.0.1;
@@ -64,18 +64,9 @@ server {
     # allow 100.64.0.0/10;   # a mesh VPN such as Tailscale, when you admit it in VAF
     deny all;
 
-    # Frontend (Next.js)
+    # Everything: the pages of the web interface, which the backend serves itself,
+    # the API and the notification sounds
     location / {
-        proxy_pass http://127.0.0.1:3000;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-
-    # Backend-API
-    location /api/ {
         proxy_pass http://127.0.0.1:8005;
         proxy_http_version 1.1;
         proxy_set_header Host $proxy_host;
@@ -100,7 +91,7 @@ server {
 }
 ```
 
-**Why these forwarding headers.** VAF's origin guard (see [NETWORK_FEATURES.md](NETWORK_FEATURES.md#origin-guard-every-mode)) refuses a browser request whose `Host` is a DNS name, because that is what a DNS-rebinding page looks like. Keep `Host` at the upstream address (`$proxy_host`) and pass the name the browser used as `X-Forwarded-Host`, with `X-Forwarded-Proto` `https`: the browser's `Origin` then matches `https://` + `X-Forwarded-Host` and is recognised as VAF's own. `X-Forwarded-For` is set to `$remote_addr`, which names exactly the client nginx saw. VAF reads that header only from a loopback peer and takes the rightmost hop that is not this machine, so `$proxy_add_x_forwarded_for` is safe as well (whatever a device writes ends up to the left of the address nginx appends), but `$remote_addr` stays the recommendation: one hop, nothing to walk. Never replace nginx with a raw TCP forward (`ssh -R`, socat, a stream block): it writes no header, and VAF then takes every client it carries for the machine itself. This setup is for the LAN or a VPN: VAF refuses public addresses on `/api` and `/ws`, and exposing it to the public internet is not supported. The `allow`/`deny` lines are what keeps the pages to the same devices: nginx serves them from the frontend, which checks no address, so without those lines (or a firewall rule doing the same) an nginx reachable from outside hands the pages to anyone. Those lines judge the address nginx sees: anything that forwards connections to nginx (a tunnel, a port forward on this machine) must keep the client's own address, or every client it carries arrives as `127.0.0.1`, passes `allow 127.0.0.1` and is named `127.0.0.1` to VAF as well. Never expose this server publicly; it is for the LAN and the VPN only.
+**Why these forwarding headers.** VAF's origin guard (see [NETWORK_FEATURES.md](NETWORK_FEATURES.md#origin-guard-every-mode)) refuses a browser request whose `Host` is a DNS name, because that is what a DNS-rebinding page looks like. Keep `Host` at the upstream address (`$proxy_host`) and pass the name the browser used as `X-Forwarded-Host`, with `X-Forwarded-Proto` `https`: the browser's `Origin` then matches `https://` + `X-Forwarded-Host` and is recognised as VAF's own. `X-Forwarded-For` is set to `$remote_addr`, which names exactly the client nginx saw. VAF reads that header only from a loopback peer and takes the rightmost hop that is not this machine, so `$proxy_add_x_forwarded_for` is safe as well (whatever a device writes ends up to the left of the address nginx appends), but `$remote_addr` stays the recommendation: one hop, nothing to walk. Never replace nginx with a raw TCP forward (`ssh -R`, socat, a stream block): it writes no header, and VAF then takes every client it carries for the machine itself. This setup is for the LAN or a VPN: VAF refuses public addresses on every path, and exposing it to the public internet is not supported. The `allow`/`deny` lines keep nginx itself to the same devices: VAF refuses an address it does not admit on every path, pages included, but it learns the address only from `X-Forwarded-For`, and an nginx reachable from outside still completes its TLS handshake with anyone. Those lines judge the address nginx sees: anything that forwards connections to nginx (a tunnel, a port forward on this machine) must keep the client's own address, or every client it carries arrives as `127.0.0.1`, passes `allow 127.0.0.1` and is named `127.0.0.1` to VAF as well. Never expose this server publicly; it is for the LAN and the VPN only.
 
 ---
 
@@ -122,16 +113,16 @@ server {
 
 | Where           | URL                          |
 |-----------------|------------------------------|
-| Same PC         | `http://localhost:3000`      |
+| Same PC         | `http://localhost:8001` (`:8005` with TLS on) |
 | Other devices   | `https://192.168.2.114` (or your IP, port 443) |
 
-The frontend detects access over port 443 and uses the same origin for the API and WebSocket (`/api/`, `/ws`), so Nginx forwards everything correctly.
+The web interface detects access over port 443 and uses the same origin for the API and WebSocket (`/api/`, `/ws`), so Nginx forwards everything correctly.
 
 ---
 
 ## Troubleshooting
 
-- **502 Bad Gateway:** VAF (Tray) must be running; frontend on 3000, backend channel on 8005.
+- **502 Bad Gateway:** VAF (Tray) must be running, with its backend channel on 8005 (TLS on in VAF) or 8001.
 - **403 "Request from another web origin refused":** the forwarding headers above are missing, or `Host` carries a DNS name. See "Why these forwarding headers".
 - **WebSocket closes immediately:** Make sure the `location /ws` block with `Upgrade` and `Connection` is present.
 - **Certificate warning:** install the authority of the certificate nginx serves (`ssl_certificate` in its configuration) on the device. When that is VAF's own pair, it is VAF's authority: compare its fingerprint with `vaf server ca`. For any other certificate, compare its authority's fingerprint with what that authority's operator gives you by a channel of its own; `vaf server ca` names VAF's authority, not that one. Clicking past the warning encrypts to whoever answered. See [NETWORK_FEATURES.md](NETWORK_FEATURES.md#eliminating-browser-warnings).

@@ -81,16 +81,16 @@ Certain settings trigger an automatic server restart when changed in the Web UI:
 | Setting | Effect |
 | :--- | :--- |
 | `n_ctx`, `gpu_layers` | Stops and restarts `llama-server` with new values (local provider only). |
-| `local_network_enabled`, `local_network_port`, `local_network_port_frontend` | Restarts both uvicorn backend and Next.js frontend with new network binding. |
+| `local_network_enabled`, `local_network_port`, `local_network_port_frontend` | Restarts the uvicorn backend (which serves the web interface too) with the new network binding, then sends the desktop window to the web interface's local address (8005 with TLS on, else 8001). |
 | `provider`, any `api_key_*` | `on_config_changed` re-applies the backend to **every** agent in the process (`reload_all_api_backends`), forcing the reload for a key change because that leaves the provider equal. A provider change additionally marks config refresh (`requires_refresh`) and triggers backend `RELOAD_CONFIG`; a key-only change does neither, so it produces no UI signal. What the activity loop (not `on_config_changed`) handles is the local model's memory: unload on a cloud/API provider, (re)load on switch back to local. |
 
 You can also toggle local network hosting and SSL from the CLI (no UI needed):
 
 | Command | Effect |
 | :--- | :--- |
-| `vaf server on` | Enable local network + TLS/HTTPS entrypoint. Tray restarts backend and frontend automatically. |
+| `vaf server on` | Enable local network + TLS/HTTPS entrypoint. Tray restarts the backend automatically. |
 | `vaf server off` | Disable local network (back to 127.0.0.1) and SSL. Tray restarts with localhost-only binding. |
-| `vaf server status` | Show whether hosting is enabled, SSL state, backend port, and the network URLs (e.g. https://192.168.x.x:3000) for other devices. |
+| `vaf server status` | Show whether hosting is enabled, SSL state, backend port, and the network URLs (e.g. https://192.168.x.x:8443) for other devices. |
 
 This is implemented via the Config observer pattern: `Config.save()` detects changes to critical keys and notifies `on_config_changed()` in `tray.py`, which performs the restart in a background thread.
 
@@ -103,7 +103,7 @@ The system uses a shared `TrayContext` to manage state between the Uvicorn web s
 - **Native download/print dialogs** (Qt backend): `_install_download_print_handlers()` wires the embedded QtWebEngine view so WebUI actions get native dialogs - `downloadRequested` opens a save dialog (file downloads and blob exports like Save-as-PDF), `printRequested`/`printRequestedByFrame` open a save-as-PDF dialog and render via `printToPdf()`. The frame variant matters: `window.print()` inside an iframe (Document Editor, research report print) prints the frame's content, not the app shell. pywebview's own download handler is not used - it calls the Qt5-only `download.setPath()`, which does not exist on PySide6/Qt6.
 - **Thread model**:
   - Main thread → `webview.start()` (pywebview GUI loop)
-  - Background threads → pystray tray icon, uvicorn backend, Next.js frontend, agent loop
+  - Background threads → pystray tray icon, uvicorn backend (which serves the web interface: no Node.js process), agent loop
 - **HTTP Backend**: The tray starts and unloads the local backend; health checks reuse an existing backend to avoid multiple processes.
 
 ### Linux system dependencies
@@ -254,8 +254,8 @@ not `build_app.sh`.
   `vaf top` ask that one. The listener on that port (`command_listener` in
   `vaf/tray.py`) therefore sees connections that send nothing; a reset or a
   silent client costs it that one connection, never the thread.
-- **Quit stops what this instance started, nothing else.** After the frontend,
-  llama-server and the agent's background commands are stopped by name, every
+- **Quit stops what this instance started, nothing else.** After llama-server and
+  the agent's background commands are stopped by name, every
   process the tray still has as a direct child (the WhatsApp bridge, sub-agent and
   workflow children, MCP servers) is stopped with its tree and process group
   (`_stop_what_we_started` in `vaf/tray.py`, via `Platform.terminate_process_tree`),

@@ -1,43 +1,26 @@
 # Desktop Startup Splash (Loading Screen)
 
-When the VAF desktop app launches, the native window now opens on a small,
+When the VAF desktop app launches, the native window opens on a small,
 self-contained **splash / loading screen** - a sleeping agent on a screen that
-powers up, and only switches to the real Web UI once the frontend is actually
-serving. This replaces the old behaviour where the window briefly showed
-whatever happened to be on `http://127.0.0.1:3000`.
+powers up, and only switches to the real Web UI once the backend answers. The
+backend serves the web interface itself, so the same splash also stands in for
+every page while VAF builds its own web interface (a fresh checkout, the first
+start after an update).
 
-## The problem it fixes (the `:3000` flash edge case)
+## The problem it fixed (the `:3000` flash edge case)
 
-The desktop window (`vaf/harness/desktop_window.py`) is created on the **main
-thread** during startup, while the Next.js frontend boots in a **background
-thread** (`vaf/tray.py` → `start_frontend_bg`). Previously the window was
-created pointing at a hardcoded startup URL:
+The window used to be created pointing at a hardcoded startup URL,
+`http://127.0.0.1:3000`, while a Next.js server process booted in a background
+thread and picked the first *free* port from 3000 on. Until that server was
+ready the window showed whatever answered on `:3000`. Concrete repro: with
+another dev server running on `:3000`, launching VAF made the window flash that
+site's landing page before snapping to VAF's frontend on `:3001`.
 
-```python
-_default_port = Config.get("local_network_port_frontend", 3000)  # 3000
-_startup_url  = f"http://127.0.0.1:{_default_port}"
-_dw.init(_startup_url, title="VAF")
-```
-
-Two things then go wrong at the moment the window opens:
-
-1. **The frontend usually isn't listening yet** - it takes a moment (or, on a
-   first run, minutes: `npm install`, `next build`, model download) before
-   `:3000` answers.
-2. **The frontend may not even be on `:3000`.** `FrontendManager` picks the
-   first *free* port starting at 3000. If another process already holds 3000,
-   VAF's frontend lands on 3001 (etc.), but the window still opened on
-   `http://127.0.0.1:3000` - i.e. on **whatever other app owns that port**.
-
-The frontend thread only calls `desktop_window.navigate(f"http://127.0.0.1:{port}")`
-with the *resolved* port once it's ready, so until then the window showed the
-hardcoded `:3000` page.
-
-Concrete repro: with the `veyllo-web` marketing-site dev server running on
-`:3000`, launching VAF made the window flash the **veyllo.app landing page**
-before snapping to the real VAF frontend on `:3001`. Nothing in the code opens
-the veyllo website on purpose - it was purely "load `localhost:3000`, and
-something else was sitting there."
+There is no such process or port any more: the backend serves the pages on its
+own port (`http://127.0.0.1:8001`, or the internal plain channel
+`http://127.0.0.1:8005` while TLS is on; `frontend_port()` in
+`vaf/network/binding.py`). The splash still matters, because the backend takes a
+moment to start and the window must never show anything but VAF.
 
 ## Why a splash (UX rationale)
 
@@ -46,10 +29,9 @@ something else was sitting there."
   a stray foreign page all read as "the app is broken."
 - A branded loading screen communicates **"VAF is starting"** and keeps the
   first impression on-brand (the agent, not a random page).
-- It **removes the dependency on `:3000` being VAF.** The window shows local,
-  self-owned content until the real frontend URL is known, so no other process
-  can leak into VAF's window during boot.
-- The splash covers the **frontend** boot only. On a fresh machine the
+- The window shows local, self-owned content until the backend answers, so no
+  other process can leak into VAF's window during boot.
+- The splash covers the **backend** boot only. On a fresh machine the
   **database** may still be starting after the UI appears - the login page then
   shows "Starting the database..." and switches to the first-run setup wizard on
   its own once PostgreSQL is ready.
@@ -71,9 +53,16 @@ something else was sitting there."
    else:
        _window = _wv.create_window(title, url, **_create_kwargs)
    ```
-3. When `start_frontend_bg` finishes, it calls
-   `desktop_window.navigate("http://127.0.0.1:<resolved-port>")` and the window
-   swaps from the splash to the live Web UI.
+3. A thread (`_open_window_when_served` in `vaf/tray.py`) waits until the
+   backend answers `GET /api/version` on the web interface's local address, then
+   calls `desktop_window.navigate("http://127.0.0.1:<8001 or 8005>")` and the
+   window swaps from the splash to the live Web UI. A network settings restart
+   does the same after the backend is back, because switching TLS moves the
+   address between 8001 and 8005.
+4. While VAF's own web interface is being built (`web/out` missing), the backend
+   answers every page with this same file, status 503, plus
+   `<meta http-equiv="refresh" content="5">`, so the window and every browser
+   reload on their own until the build is done (`vaf/harness/ui_bundle.py`).
 
 There is **no artificial minimum display time** - the splash is visible exactly
 as long as boot takes. On a warm start that can be a fraction of a second; on a
@@ -108,6 +97,7 @@ centred instead of being dragged by the body's breathing transform.
 | `vaf/media/splash.html` | **new** - self-contained splash (inline CSS only, no external assets, no JS) |
 | `vaf/harness/desktop_window.py` | `init()` gains an optional `html` param; `create_window` uses `html=` when provided |
 | `vaf/tray.py` | loads `splash.html` and passes it to `init(..., html=...)` on startup |
+| `vaf/harness/ui_bundle.py` | answers every page with `splash.html` (503, reload every 5 s) while `web/out` is built |
 
 ## Constraints / notes
 
@@ -115,11 +105,8 @@ centred instead of being dragged by the body's breathing transform.
   URL, so relative asset references (`/logo.png`, external fonts, …) will not
   resolve. Keep everything inline: pure CSS / shape-based art, no `<img src>`,
   no external `<link>`/`<script>`.
-- The hardcoded `http://127.0.0.1:3000` in the network-restart path
-  (`vaf/tray.py`, `desktop_window.navigate(...)` after a TLS/LAN change) is a
-  separate flow and is intentionally left as-is; it is not part of cold startup.
 - The window's exposed native bridges (`save_file_as`, etc.) persist across the
-  splash → frontend navigation, since they are bound to the window, not the page.
+  splash → web interface navigation, since they are bound to the window, not the page.
 
 ## Future ideas
 

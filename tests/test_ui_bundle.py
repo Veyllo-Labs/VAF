@@ -850,3 +850,35 @@ def test_no_direct_backend_voice_and_no_3000_redirect_in_the_web_interface():
         assert "waitingBody" in modal and "timeoutBody" in modal
     assert not [p for p, text in sources.items() for key in gone if key in text]
 
+# ── criterion 18: no doc describes the Next.js server as current ──────────────────
+
+_GONE = re.compile(r"(localhost|127\.0\.0\.1):3000\b|frontend_manager|FrontendManager|`next start`"
+                   r"|\bnpm start\b|npm run start\b|web/proxy\.ts|app/api/\[\.\.\.path\]"
+                   r"|VAF_WEB_UI_PORT|getApiDirectBase")
+# The sections that name the old server as history, or the development server (`next dev`
+# on 3000, admitted only through VAF_WEB_UI_DEV_ORIGIN), by (file, heading).
+_HISTORY_OR_DEV = {
+    ("docs/platform/STARTUP_SPLASH.md", "The problem it fixed (the `:3000` flash edge case)"),
+    ("docs/setup/NETWORK_FEATURES.md", "Who the client is"),
+    ("docs/setup/NETWORK_FEATURES.md", "CORS Configuration"),
+    ("docs/web-ui/WEB_UI.md", "How the web interface is served"),
+    ("docs/web-ui/WEB_UI.md", "Running Frontend Locally"),
+    ("docs/web-ui/WEB_UI.md", "Building for Production"),
+    ("docs/web-ui/WEB_UI.md", "Security"),
+}
+
+
+def test_no_doc_states_the_next_server_as_current():
+    """A doc that still sends the reader to localhost:3000, `next start` or the frontend
+    manager describes a server that is gone. MUTATION: leave one stale sentence (put
+    `http://localhost:3000` back into docs/setup/FIRST_RUN.md) - red."""
+    hits = []
+    for path in sorted((ROOT / "docs").rglob("*.md")) + [ROOT / "README.md"]:
+        rel = path.relative_to(ROOT).as_posix()
+        heading = ""
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if line.startswith("#"):
+                heading = line.lstrip("#").strip()
+            if _GONE.search(line) and (rel, heading) not in _HISTORY_OR_DEV:
+                hits.append(f"{rel}:{number} ({heading})")
+    assert hits == [], hits

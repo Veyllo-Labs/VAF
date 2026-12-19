@@ -8,7 +8,7 @@ instead of the login screen. This page walks through it. Installation comes firs
 ## Where to open it
 
 - **Desktop mode:** the tray opens the web UI automatically, or browse to
-  `http://localhost:3000`.
+  `http://localhost:8001`.
 - **Server mode:** open the LAN HTTPS URL shown by the installer / `vaf status`. The
   certificate comes from VAF's own authority, which a device trusts only once it is
   installed: compare its fingerprint with `vaf server ca` and install it instead of clicking

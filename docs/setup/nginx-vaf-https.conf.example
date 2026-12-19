@@ -15,8 +15,8 @@ server {
     ssl_certificate_key /path/to/key.pem;
 
     # Required: only the LAN (and your VPN) may connect. VAF checks the address of
-    # every /api and /ws request itself, but the pages under / come from the frontend
-    # on port 3000, and nothing there checks who asks. Keep the ranges you use. A
+    # every request itself (pages, /api and /ws, from X-Forwarded-For), but these lines
+    # keep nginx and its TLS handshake to the same devices. Keep the ranges you use. A
     # forward in front of nginx must keep the client's address (or everything arrives as
     # 127.0.0.1); never expose this server publicly, it is for the LAN and the VPN only.
     allow 127.0.0.1;
@@ -26,16 +26,10 @@ server {
     # allow 100.64.0.0/10;   # a mesh VPN such as Tailscale, when you admit it in VAF
     deny all;
 
+    # Everything: the pages of the web interface (served by VAF's backend itself),
+    # the API and the notification sounds. 8005 is VAF's plain channel while TLS is on
+    # in VAF; with TLS off in VAF use 8001 here and below.
     location / {
-        proxy_pass http://127.0.0.1:3000;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-
-    location /api/ {
         proxy_pass http://127.0.0.1:8005;
         proxy_http_version 1.1;
         proxy_set_header Host $proxy_host;

@@ -98,7 +98,7 @@ Then start VAF - two ways:
 - **Easiest:** launch **VAF** from your application menu.
 - **From a terminal:** open a new terminal (so the `vaf` command is loaded), then run `vaf tray`.
 
-(`vaf` is a shortcut the installer added to your shell; running `./run_vaf.sh` from inside the folder does the same thing.) VAF opens its own desktop window with the dashboard - if that window can't start, it falls back to your browser, and you can always open `http://localhost:3000` in any browser. Continue with [First-run setup](#first-run-setup-all-platforms).
+(`vaf` is a shortcut the installer added to your shell; running `./run_vaf.sh` from inside the folder does the same thing.) VAF opens its own desktop window with the dashboard - if that window can't start, it falls back to your browser, and you can always open `http://localhost:8001` in any browser. Continue with [First-run setup](#first-run-setup-all-platforms).
 
 ### Common Linux problems
 
@@ -156,7 +156,7 @@ Start VAF - two ways:
 - **Easiest:** open **VAF.app** (it's in your `~/Applications` folder - find it with Spotlight or Launchpad by typing "VAF").
 - **From a terminal:** close and reopen Terminal (or run `source ~/.zshrc`) so the `vaf` command is available, then run `vaf tray`.
 
-(`./run_vaf.sh` from inside the folder does the same thing.) The web UI is built on the **first** launch (on every Mac), so that first start takes a few extra minutes - this is normal. VAF then shows its dashboard (a desktop app window, or in your browser) at `http://localhost:3000` - continue with [First-run setup](#first-run-setup-all-platforms).
+(`./run_vaf.sh` from inside the folder does the same thing.) The web UI is built on the **first** launch (on every Mac), so that first start takes a few extra minutes - this is normal. VAF then shows its dashboard (a desktop app window, or in your browser) at `http://localhost:8001` - continue with [First-run setup](#first-run-setup-all-platforms).
 
 ### Common macOS problems
 
@@ -166,7 +166,7 @@ Start VAF - two ways:
 - **`vaf: command not found`** - run `source ~/.zshrc` or reopen Terminal; or run `./run_vaf.sh` from the folder.
 - **"Container engine not ready" / Docker features unavailable** - Colima's VM may still be starting. Run `colima start` (or open Docker Desktop), then `vaf start` again. Check with `docker ps`.
 - **"Python 3.10.11 cannot safely unpack the backend archive"** (or "the Piper archive") - VAF was installed with python.org's Python 3.10, too old to unpack the local AI engine safely. Run `./install.sh` again: it rebuilds VAF's environment on Python 3.12.
-- **Microphone / voice doesn't work in the desktop window** - a known limitation of the desktop window. Allow the app under System Settings -> Privacy & Security -> Microphone, or open `http://localhost:3000` in a normal browser.
+- **Microphone / voice doesn't work in the desktop window** - a known limitation of the desktop window. Allow the app under System Settings -> Privacy & Security -> Microphone, or open `http://localhost:8001` in a normal browser.
 
 ---
 
@@ -218,7 +218,7 @@ Start VAF - two ways:
 - **Easiest:** double-click the **VAF Agent** shortcut on your Desktop or in the Start Menu.
 - **From a terminal:** open the VAF folder in PowerShell and run `.\run_vaf.bat tray`.
 
-On macOS/Linux the terminal command is `vaf tray`; Windows doesn't add `vaf` to your PATH, so the equivalent is `.\run_vaf.bat tray` (use `.\run_vaf.bat start` to run it in the background instead). It works regardless of PowerShell's script policy. The web UI was already built during install, so the first launch is fast. VAF shows its dashboard (a desktop app window, or in your browser) at `http://localhost:3000` - continue with [First-run setup](#first-run-setup-all-platforms). The tray icon may be hidden under the **^** (up-arrow) near the clock.
+On macOS/Linux the terminal command is `vaf tray`; Windows doesn't add `vaf` to your PATH, so the equivalent is `.\run_vaf.bat tray` (use `.\run_vaf.bat start` to run it in the background instead). It works regardless of PowerShell's script policy. The web UI was already built during install, so the first launch is fast. VAF shows its dashboard (a desktop app window, or in your browser) at `http://localhost:8001` - continue with [First-run setup](#first-run-setup-all-platforms). The tray icon may be hidden under the **^** (up-arrow) near the clock.
 
 ### Common Windows problems
 
@@ -229,13 +229,13 @@ On macOS/Linux the terminal command is `vaf tray`; Windows doesn't add `vaf` to 
 - **A UAC "Run as Administrator?" pop-up appears mid-install** - expected when the Visual C++ runtime or Rancher Desktop need installing; just click **Yes**.
 - **`vaf` is not recognized** - use the **VAF Agent** shortcut or `run_vaf.bat <command>` (e.g. `run_vaf.bat tray`). The bare `vaf` command needs the venv active (`.\venv\Scripts\Activate.ps1`); if that activation is blocked by the script policy, stick with `run_vaf.bat`, which isn't affected.
 - **Tray icon doesn't appear** - it's probably hidden; click the **^** up-arrow near the clock to reveal it.
-- **Ports 3000 or 8001 already in use** - find the process with `netstat -ano | findstr :3000`, then `taskkill /F /PID <PID> /T`.
+- **Port 8001 already in use** - find the process with `netstat -ano | findstr :8001`, then `taskkill /F /PID <PID> /T`.
 
 ---
 
 ## First-run setup (all platforms)
 
-The first time VAF launches, it shows a **setup wizard** (not a login screen) at `http://localhost:3000`. On a desktop install this appears in VAF's own app window; you can also open that address in any browser. The web UI is built on this first launch and, on the Full profile, the default model is downloaded with the first message, so the first start does some extra work.
+The first time VAF launches, it shows a **setup wizard** (not a login screen) at `http://localhost:8001`. On a desktop install this appears in VAF's own app window; you can also open that address in any browser. The web UI is built on this first launch and, on the Full profile, the default model is downloaded with the first message, so the first start does some extra work.
 
 The wizard walks you through:
 1. **Language** - English or German (this only affects the UI).

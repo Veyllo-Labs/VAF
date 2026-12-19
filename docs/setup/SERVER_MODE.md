@@ -242,9 +242,8 @@ VAF listens on `https://<LAN-IP>:8443` in the usual case: the configured HTTPS p
 | Port | Purpose |
 |------|---------|
 | 8443 | HTTPS proxy (LAN access, TLS) - effective port; 8443 only when 443 falls back |
-| 3000 | Next.js frontend (internal, localhost only) |
-| 8001 | FastAPI backend (internal, localhost only) |
-| 8005 | Internal plain-HTTP backend channel (internal, localhost only) |
+| 8001 | FastAPI backend, which also serves the web interface (internal, localhost only) |
+| 8005 | Internal plain-HTTP backend channel the proxy relays to (internal, localhost only) |
 | 8080 | llama-server LLM backend (internal, localhost only) |
 
 Only the HTTPS proxy access port (8443 after a 443 fallback) is exposed on the network interface. All other ports are bound to `127.0.0.1`, apart from the sandbox's tool bridge, which listens on a random port for the length of a `python_sandbox` run that calls VAF's tools, guarded by a token per run (a named boundary in [NETWORK_FEATURES.md](NETWORK_FEATURES.md#scope-private-networks-only)).

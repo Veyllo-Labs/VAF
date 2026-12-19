@@ -82,7 +82,7 @@ VAF includes secure capabilities to share the agent within your local network (L
 - **Connection Tracking**: Real-time monitoring of connected devices via the **Network Topology** map.
 
 ### Configuration
-- **Port**: Customizable frontend port (Default: 3000).
+- **Port**: The web interface and the API share one port (Default: 8001).
 - **Host IP**: Displays your machine's LAN IP address for easy sharing.
 
 ---
@@ -100,12 +100,12 @@ If the application fails to launch, consult these logs (in order of usefulness):
 **Tray icon hidden?** On Windows 10/11, the VAF icon may be in the overflow area. Click the `^` arrow in the system tray to see all icons.
 
 ### 2. Network Port Conflicts
-If VAF cannot bind to the required ports (3000/8001):
+If VAF cannot bind to the required ports (8001, and 8005 with TLS on):
 1. The system attempts to automatically kill stale processes.
 2. If issues persist, verify no other applications are using these ports.
 3. **Manual Cleanup**:
    ```powershell
-   netstat -ano | findstr :3000
+   netstat -ano | findstr :8001
    taskkill /F /PID <PID> /T
    ```
 

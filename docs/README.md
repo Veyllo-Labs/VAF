@@ -118,7 +118,7 @@ Docs are grouped into category folders. Full index by category:
 - [WINDOWS.md](platform/WINDOWS.md) - How VAF runs on Windows (WebView2, `.lnk` launcher, tray).
 - [MACOS.md](platform/MACOS.md) - How VAF runs on macOS (WKWebView, menu-bar tray, startup splash).
 - [SYSTEM_TRAY.md](platform/SYSTEM_TRAY.md) - Tray architecture and platform notes.
-- [STARTUP_SPLASH.md](platform/STARTUP_SPLASH.md) - Desktop startup splash screen shown until the frontend is actually serving.
+- [STARTUP_SPLASH.md](platform/STARTUP_SPLASH.md) - Desktop startup splash screen shown until the backend answers and serves the web interface.
 - [AUTOMATIONS.md](platform/AUTOMATIONS.md) - Automations, timers, planner.
 - [I18N.md](platform/I18N.md) - Internationalization.
 - [TRANSLATION_SYSTEM.md](platform/TRANSLATION_SYSTEM.md) - Translation system.
@@ -156,8 +156,7 @@ docker ps --filter "name=vaf-"
 | TTS | 5002 | Text-to-Speech (Full profile only) |
 | STT | 5003 | Speech-to-Text (Full profile only) |
 | Gotenberg | 5005 | Document conversion (Office→PDF) |
-| Web UI | 3000 | Browser interface |
-| API | 8000 | Backend API |
+| Web UI and API | 8001 | Browser interface and backend API, served by one process |
 
 ---
 

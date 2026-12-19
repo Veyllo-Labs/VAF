@@ -91,8 +91,8 @@ harness - a reference build - and a third party could build a different one on
 the same framework.
 
 Lives in [vaf/harness/](../vaf/harness/__init__.py) (the web server, the web interface,
-the live chat record, the Next.js process, the desktop window and the display check) +
-`web/` (web UI), `vaf/cli/` (TUI), [vaf/tray.py](../vaf/tray.py) and
+the live chat record, the serving and the build of the web interface's files, the desktop
+window and the display check) + `web/` (web UI, a static export the web server serves), `vaf/cli/` (TUI), [vaf/tray.py](../vaf/tray.py) and
 [vaf/main.py](../vaf/main.py) (tray and entry point), `vaf/api/` (routes and the
 messenger bridges, whose send halves live in the engine: `vaf/core/telegram_send.py`,
 `vaf/core/whatsapp_send.py`, `vaf/core/discord_send.py`), and the integration modules.

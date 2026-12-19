@@ -116,7 +116,7 @@ Confirm the install works with a one-shot prompt:
 vaf prompt "Hello"
 ```
 
-Then launch the desktop app (system tray + web UI at `http://localhost:3000`) with `vaf tray`, or start an interactive terminal chat with `vaf run`. See [Modes](#modes) for all the ways to run VAF.
+Then launch the desktop app (system tray + web UI at `http://localhost:8001`) with `vaf tray`, or start an interactive terminal chat with `vaf run`. See [Modes](#modes) for all the ways to run VAF.
 
 ---
 
@@ -144,7 +144,7 @@ VAF runs in three modes depending on your use case.
        alt="The VAF desktop window: conversation list on the left, the agent's mark, and a prompt">
 </p>
 
-The desktop app: system-tray icon + agent window, web UI at `http://localhost:3000`. Easiest start: double-click the **VAF Agent** shortcut the installer created, or run:
+The desktop app: system-tray icon + agent window, web UI at `http://localhost:8001`. Easiest start: double-click the **VAF Agent** shortcut the installer created, or run:
 
 ```bash
 vaf tray       # Start the desktop app (tray + web UI)
@@ -434,7 +434,7 @@ Both are auto-discovered at startup, no registration needed.
 |---|---|---|---|
 | Desktop mode | Tray icon | Menu bar icon | Headless (no icon) |
 | GPU backend | CUDA | Metal | Vulkan |
-| Web UI | `localhost:3000` | `localhost:3000` | `localhost:3000` |
+| Web UI | `localhost:8001` | `localhost:8001` | `localhost:8001` |
 | Install | `install.bat` | `install.sh` | `install.sh` |
 
 Linux headless mode requires no display server. See [docs/setup/LINUX_SETUP.md](https://github.com/Veyllo-Labs/VAF/blob/main/docs/setup/LINUX_SETUP.md) for details.

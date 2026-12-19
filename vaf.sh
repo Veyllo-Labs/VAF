@@ -285,10 +285,13 @@ cmd_stop() {
         fi
         if [ -n "$PID_ON_PORT" ]; then
             # Only a listener of VAF's own: another program may hold the port (8005 while
-            # VAF runs without TLS), and stopping VAF must not stop it.
+            # VAF runs without TLS), and stopping VAF must not stop it. VAF's own is the
+            # vaf.main module, the vaf console script or the llama server, never a program
+            # that merely has "vaf" somewhere in its path.
             CMD_ON_PORT=$(ps -o args= -p "$PID_ON_PORT" 2>/dev/null || true)
-            case "$CMD_ON_PORT" in
-                *vaf*|*llama-server*)
+            PROG_ON_PORT=${CMD_ON_PORT%% *}
+            case "$CMD_ON_PORT|$PROG_ON_PORT" in
+                *vaf.main*|*"|vaf"|*"/vaf"|*"|llama-server"|*"/llama-server")
                     kill -TERM "$PID_ON_PORT" 2>/dev/null || true
                     ok "Port $PORT released"
                     ;;

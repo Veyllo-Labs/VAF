@@ -776,25 +776,34 @@ def _web_dashboard_address(service_runs: bool) -> tuple:
 
 
 def _served_scheme(port: int, timeout: float = 0.5):
-    """"https" when the listener on this machine's ``port`` completes a TLS handshake, "http"
-    when it accepts the connection but not TLS, None when nothing listens. The certificate is
-    not checked: this only asks which protocol answers, for the line it prints."""
+    """Which protocol the listener on this machine's ``port`` speaks, for the line `vaf run
+    --web` prints: "https", "http", or None while that is not known yet (nothing listens, a
+    handshake that timed out). Verification stays on: a certificate the default trust refuses
+    was still presented, which is the answer here. "http" only for a real HTTP answer, so a
+    slow TLS handshake is never taken for plain HTTP."""
     import socket
     import ssl
     try:
         raw = socket.create_connection(("127.0.0.1", port), timeout=timeout)
     except OSError:
         return None
-    context = ssl.create_default_context()
-    context.check_hostname = False
-    context.verify_mode = ssl.CERT_NONE
     try:
-        with context.wrap_socket(raw, server_hostname="localhost"):
+        with ssl.create_default_context().wrap_socket(raw, server_hostname="localhost"):
             return "https"
-    except (ssl.SSLError, OSError):
-        return "http"
+    except ssl.SSLCertVerificationError:
+        return "https"          # it presented a certificate: TLS answered
+    except ssl.SSLError:
+        pass                    # not a TLS answer; asked as plain HTTP below
+    except OSError:
+        return None             # a timeout or a reset: not known yet
     finally:
         raw.close()
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout) as plain:
+            plain.sendall(b"HEAD /api/version HTTP/1.0\r\nHost: localhost\r\n\r\n")
+            return "http" if plain.recv(5) == b"HTTP/" else None
+    except OSError:
+        return None
 
 
 def _cleanup_before_exit():
@@ -1441,8 +1450,9 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                     dashboard_url = f"{served}://localhost:{dashboard_port}"
                     tui.event("WebUI", f"Dashboard active at {dashboard_url}", style="success")
                     if served == "https":
-                        tui.event("WebUI", "The browser warns about the certificate until VAF's "
-                                  "authority is installed (vaf server ca).", style="dim")
+                        tui.event("WebUI", "The browser warns about the certificate until it "
+                                  "trusts VAF's authority (its fingerprint: vaf server ca).",
+                                  style="dim")
                 else:
                     tui.warning(f"Dashboard launch taking longer than expected ({dashboard_url})...")
 

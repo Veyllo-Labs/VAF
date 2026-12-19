@@ -197,13 +197,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         curl.standardOutput = pipe
         curl.standardError = Pipe()
         do { try curl.run() } catch { return false }
-        curl.waitUntilExit()
+        // Read to the end first: waiting for the exit while the pipe is full would never end.
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        curl.waitUntilExit()
         let text = String(data: data, encoding: .utf8) ?? ""
         return curl.terminationStatus == 0 && text.contains("\"version\"")
     }
 
-    /// Whether the process with this pid is one of VAF's (its command line names vaf).
+    /// Whether the process with this pid is one of VAF's: its command line runs the vaf.main
+    /// module or the vaf console script. A program that only has "vaf" somewhere in its path
+    /// is not one of them.
     func isVafProcess(_ pid: Int32) -> Bool {
         let ps = Process()
         ps.executableURL = URL(fileURLWithPath: "/bin/ps")
@@ -212,10 +215,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         ps.standardOutput = pipe
         ps.standardError = Pipe()
         do { try ps.run() } catch { return false }
-        ps.waitUntilExit()
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        let text = (String(data: data, encoding: .utf8) ?? "").lowercased()
-        return text.contains("vaf")
+        ps.waitUntilExit()
+        let text = (String(data: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.contains("vaf.main") { return true }
+        let program = text.components(separatedBy: " ").first ?? ""
+        return program == "vaf" || program.hasSuffix("/vaf")
     }
 
     @objc func openWebUI() {
@@ -266,8 +271,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             lsof.standardOutput = pipe
             lsof.standardError = Pipe()
             try? lsof.run()
-            lsof.waitUntilExit()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            lsof.waitUntilExit()
             if let pids = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
                !pids.isEmpty {
                 for pid in pids.components(separatedBy: "\n") {

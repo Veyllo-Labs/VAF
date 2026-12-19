@@ -30,8 +30,9 @@ def test_lifespan_closes_httpx_clients():
         async def aclose(self):
             self.is_closed = True
 
-    fc, bc = _FakeClient(), _FakeClient()
-    proxy._frontend_client = fc
+    # One pooled client: every path, the pages included, goes to the backend.
+    assert not hasattr(proxy, "_frontend_client")
+    bc = _FakeClient()
     proxy._backend_client = bc
 
     app = proxy.create_proxy_app()
@@ -48,8 +49,9 @@ def test_lifespan_closes_httpx_clients():
         await app({"type": "lifespan"}, receive, send)
 
     asyncio.run(_drive())
-    # The lifespan shutdown must have awaited _shutdown_clients(), closing both pooled clients.
-    assert fc.is_closed and bc.is_closed
+    # The lifespan shutdown must have awaited _shutdown_clients(), closing the pooled client
+    # and dropping it, so the next app builds a fresh one.
+    assert bc.is_closed and proxy._backend_client is None
 
 
 def test_stop_https_proxy_signals_exit_and_resets_status():

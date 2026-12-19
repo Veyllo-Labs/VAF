@@ -46,7 +46,7 @@ init_db_sync()
 ### 4. Access the Memory System
 
 - **Web UI**: Navigate to `http://localhost:8001/memory` (`http://localhost:8005/memory` while HTTPS is on)
-- **API**: Available at `http://localhost:8001/api/memory/`
+- **API**: Available at `http://localhost:8001/api/memory/` (`http://localhost:8005/api/memory/` while HTTPS is on)
 
 ## Configuration
 

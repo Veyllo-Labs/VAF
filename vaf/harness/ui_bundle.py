@@ -137,6 +137,9 @@ _COMPRESSIBLE = frozenset({".html", ".js", ".mjs", ".css", ".txt", ".json", ".ma
 GZIP_CACHE_MAX_BYTES = 64 * 1024 * 1024
 
 IMMUTABLE_PREFIX = "/_next/static/"
+
+# A page larger than this gets its nonce in a worker thread (the exported pages are about 10 KB).
+INLINE_NONCE_MAX_BYTES = 256 * 1024
 CACHE_IMMUTABLE = "public, max-age=31536000, immutable"
 
 # The report-only script policy every page carries. A browser runs everything as before and
@@ -152,14 +155,12 @@ CACHE_IMMUTABLE = "public, max-age=31536000, immutable"
 CSP_REPORT_PATH = "/api/security/csp-report"
 
 # What insert_nonce looks for: a comment, a `<script` or `<link` start tag (the tag name
-# followed by whitespace, `>` or `/`, ASCII case-insensitive), and the end of a script's text.
-# Each is found with one linear scan without backtracking.
+# followed by whitespace, `>` or `/`, ASCII case-insensitive), and the end tag of a script's
+# text (`</script` followed by whitespace, `/` or `>`, so `</scripture>` ends nothing). Neither
+# pattern can backtrack: each is a literal prefix and a one-character lookahead.
 _NONCE_TOKEN = re.compile(rb"<!--|<(script|link)(?=[\s>/])", re.IGNORECASE)
-_SCRIPT_END = re.compile(rb"</script", re.IGNORECASE)
-# A `<link>` that loads a script: rel="preload" as="script" (Next.js writes one per page) or
-# rel="modulepreload". Under 'strict-dynamic' such a link without the nonce is a violation.
-_SCRIPT_LINK = re.compile(rb"""\bas\s*=\s*["']?script\b|\brel\s*=\s*["']?[^"'>]*\bmodulepreload\b""",
-                          re.IGNORECASE)
+_SCRIPT_END = re.compile(rb"</script(?=[\s>/])", re.IGNORECASE)
+_SPACE = re.compile(rb"\s")
 
 _SPLASH_PATH = Path(__file__).resolve().parents[1] / "media" / "splash.html"
 
@@ -191,13 +192,54 @@ def new_nonce() -> str:
     return base64.b64encode(secrets.token_bytes(16)).decode("ascii")
 
 
+def _link_loads_script(tag: bytes) -> bool:
+    """Whether the attributes of a ``<link`` (the bytes between its name and its ``>``) load a
+    script: ``as=script``, or ``modulepreload`` among the ``rel`` tokens. Under 'strict-dynamic'
+    such a link without the nonce is a violation (Next.js writes a preload as script per page).
+
+    One pass from left to right, never back: every byte is looked at a bounded number of
+    times, so the cost is linear in the tag, whatever it holds."""
+    low = tag.lower()
+    size = len(low)
+    pos = 0
+    while pos < size:
+        equals = low.find(b"=", pos)
+        if equals < 0:
+            return False
+        words = low[pos:equals].split()
+        name = words[-1].lstrip(b"/") if words else b""
+        start = equals + 1
+        while start < size and low[start:start + 1].isspace():
+            start += 1
+        quote = low[start:start + 1]
+        if quote in (b'"', b"'"):
+            end = low.find(quote, start + 1)
+            end = size if end < 0 else end
+            value = low[start + 1:end]
+            pos = end + 1
+        else:
+            space = _SPACE.search(low, start)
+            end = size if space is None else space.start()
+            value = low[start:end]
+            pos = end
+        if name == b"as" and value.strip() == b"script":
+            return True
+        if name == b"rel" and b"modulepreload" in value.split():
+            return True
+    return False
+
+
 def insert_nonce(page: bytes, nonce: str) -> bytes:
     """``page`` with ``nonce="<nonce>"`` right after the tag name of every ``<script`` start
     tag and of every ``<link`` that loads a script (preload as script, modulepreload).
 
     The text of a script and of a comment is skipped, as an HTML parser skips it: a string
-    such as ``'<script>'`` inside an inline script is data and stays as it was. On the
-    exported pages the script tags it stamps are exactly the ones html.parser reports."""
+    such as ``'<script>'`` inside an inline script is data and stays as it was, and so is
+    everything inside a ``<link ...>`` tag. On the exported pages the script tags it stamps are
+    exactly the ones html.parser reports.
+
+    Linear in the page: the scan only moves forward, and a ``<link`` or ``<script`` without a
+    ``>`` ends it (the rest is copied), as an unclosed tag ends a document."""
     attribute = b' nonce="' + nonce.encode("ascii") + b'"'
     out = []
     pos = 0
@@ -215,9 +257,13 @@ def insert_nonce(page: bytes, nonce: str) -> bytes:
         pos = found.end()
         if found.group(1).lower() == b"link":
             tag_end = page.find(b">", pos)
-            tag = page[pos:len(page) if tag_end < 0 else tag_end]
-            if _SCRIPT_LINK.search(tag):
+            if tag_end < 0:
+                break
+            if _link_loads_script(page[pos:tag_end]):
                 out.append(attribute)
+            # The whole tag at once: a `<script` or `<link` inside it is an attribute name.
+            out.append(page[pos:tag_end])
+            pos = tag_end
             continue
         out.append(attribute)
         # The script's own text up to its end tag is data, never a tag.
@@ -415,7 +461,7 @@ def _finish(state: str, cause: str = "", hint: str = "", log_path: str = "") -> 
         _build.update(state=state, cause=cause, hint=hint, log=log_path)
 
 
-_BUILD_LOG_HINT = ("The build log below says why; fix that, then start VAF again, or run "
+_BUILD_LOG_HINT = ("The build log named here says why; fix that, then start VAF again, or run "
                    "\"npm run build\" in the web folder of the checkout.")
 
 
@@ -471,6 +517,11 @@ def _build_web_out() -> None:
             step = ["ci"] if locked else ["install"]
             result = _run(step)
             if result.returncode != 0:
+                # npm leaves a half-installed node_modules behind, and the next start would
+                # take it for installed and build against it: it goes, so that start installs
+                # again.
+                import shutil
+                shutil.rmtree(folder / "node_modules", ignore_errors=True)
                 tail = _tail(result)
                 logger.error("npm %s failed (exit %s)%s", step[0], result.returncode,
                              f":\n{tail}" if tail else "")
@@ -856,7 +907,12 @@ async def serve(request):
         headers["Vary"] = "Accept-Encoding"
     if is_html:
         nonce = new_nonce()
-        body = insert_nonce(body, nonce)
+        # Linear, a few milliseconds per 100 KB (measured); a larger page goes to a worker thread so the
+        # event loop that carries every chat and socket never waits on it.
+        if len(body) > INLINE_NONCE_MAX_BYTES:
+            body = await run_in_threadpool(insert_nonce, body, nonce)
+        else:
+            body = insert_nonce(body, nonce)
         headers["Content-Security-Policy-Report-Only"] = report_only_policy(nonce)
         headers["Cache-Control"] = "no-store"
     else:

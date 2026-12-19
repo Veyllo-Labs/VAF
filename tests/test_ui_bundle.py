@@ -506,6 +506,7 @@ def test_fuzz_the_resolver(tmp_path):
 
 _TOKENS = ["<script", "<SCRIPT", "<Script", "<scripts", "<script/", "<script\t", "<script\n",
            "<script>", "<!-- <script -->", "<!--", "-->", "</script>", "</SCRIPT >", '"', "'",
+           "</scripture>", "</script/", "</script",
            ">", " ", "x", "\u00e4", "<scrip", "script", "<", "<script ", "<scriptx",
            '<link rel="preload" as="script" href="/a.js">', "<link rel=modulepreload href=m.js>",
            '<link rel="stylesheet" href="/a.css">', "<LINK AS=script>", "<link as='style'>",
@@ -517,7 +518,8 @@ _ATTR = re.compile(rb"""([a-z][a-z-]*)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)""")
 def _reference_marks(text: bytes) -> list:
     """Where a nonce goes, written again as a plain loop: right after the name of a script
     start tag or of a link whose `as` is script or whose `rel` lists modulepreload; nothing
-    inside a comment or inside a script's text."""
+    inside a comment, inside a script's text (it ends at `</script` and a delimiter) or inside
+    a link tag; a `<script` or `<link` without its `>` ends the scan."""
     low = text.lower()
     n = len(low)
     marks = []
@@ -532,16 +534,23 @@ def _reference_marks(text: bytes) -> list:
             tag_end = low.find(b">", i + 7)
             if tag_end < 0:
                 break
-            closing = low.find(b"</script", tag_end + 1)
+            closing = tag_end + 1
+            while True:
+                closing = low.find(b"</script", closing)
+                if closing < 0 or low[closing + 8:closing + 9] in _GAP and closing + 8 < n:
+                    break
+                closing += 1
             i = n if closing < 0 else closing
             continue
         if low.startswith(b"<link", i) and low[i + 5:i + 6] in _GAP and i + 5 < n:
             tag_end = low.find(b">", i + 5)
+            if tag_end < 0:
+                break
             attrs = {name: value.strip(b"\"'") for name, value in
-                     _ATTR.findall(low[i + 5:n if tag_end < 0 else tag_end])}
+                     _ATTR.findall(low[i + 5:tag_end])}
             if attrs.get(b"as") == b"script" or b"modulepreload" in attrs.get(b"rel", b"").split():
                 marks.append(i + 5)
-            i += 5
+            i = tag_end
             continue
         i += 1
     return marks
@@ -1118,16 +1127,26 @@ def test_a_build_that_cannot_start_does_not_stay_building(unbuilt, monkeypatch):
     assert _wait_for("failed")["state"] == "failed"
 
 
-def test_a_failed_npm_ci_is_never_retried_with_install(unbuilt, tmp_path):
+def test_a_failed_npm_ci_is_never_retried_with_install(unbuilt, tmp_path, monkeypatch):
     """npm install rewrites the lockfile, and a dirty lockfile stops every later `vaf update`.
-    MUTATION: fall back to npm install - red."""
+    The half-installed node_modules a failed ci leaves goes, so the next start installs again
+    instead of building against it. MUTATIONS: fall back to npm install; keep the partial
+    node_modules - red."""
     import shutil
-    shutil.rmtree(ui_bundle.web_dir() / "node_modules")
-    unbuilt["code"] = 1
-    unbuilt["release"].set()
+    import subprocess
+    modules = ui_bundle.web_dir() / "node_modules"
+    shutil.rmtree(modules)
+
+    def _partial_ci(args, **kwargs):
+        unbuilt["runs"].append(args[1:])
+        (modules / "half-installed").mkdir(parents=True)
+        return subprocess.CompletedProcess(args, 1, b"", b"npm error\n")
+
+    monkeypatch.setattr(ui_bundle.subprocess, "run", _partial_ci)
     assert ui_bundle._real_start_build_if_missing() is True
     state = _wait_for("failed")
     assert unbuilt["runs"] == [["ci"]] and "npm ci" in state["cause"]
+    assert not modules.exists()
 
 
 def test_the_window_waits_for_its_creation_and_falls_back_to_the_browser(monkeypatch):
@@ -1172,9 +1191,11 @@ def test_wait_for_window_sees_the_window(monkeypatch):
 
 
 def test_vaf_run_web_names_the_protocol_that_answers(tmp_path):
-    """The printed scheme is the one the listener speaks: TLS when it completes a handshake,
-    else plain, nothing when nothing listens (run_server falls back to HTTP without a
-    certificate). MUTATION: decide by the configuration alone - red."""
+    """The printed scheme is the one the listener speaks: TLS when it presents a certificate
+    (verification stays on: a refused certificate still is TLS), HTTP only on a real HTTP
+    answer, nothing yet when nothing listens or the handshake times out (run_server falls
+    back to HTTP without a certificate). MUTATIONS: decide by the configuration alone; take a
+    timeout for HTTP; take any non-TLS answer for HTTP - red."""
     import datetime
     import socket
     import ssl
@@ -1198,43 +1219,135 @@ def test_vaf_run_web_names_the_protocol_that_answers(tmp_path):
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
         serialization.NoEncryption()))
 
-    def _listener(tls):
+    def _listener(kind):
+        """A listener on a free port: "tls" completes handshakes with its own certificate,
+        "http" answers HTTP, "other" answers with something that is not HTTP (an SSH banner),
+        "silent" accepts and says nothing. Its accept loop ends on its
+        own (a timeout), so the thread never outlives the test."""
         server = socket.socket()
         server.bind(("127.0.0.1", 0))
         server.listen(4)
+        server.settimeout(1.0)
         context = None
-        if tls:
+        if kind == "tls":
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.load_cert_chain(tmp_path / "c.pem", tmp_path / "k.pem")
+        held = []
 
         def _serve():
-            for _ in range(2):
+            while True:
                 try:
                     conn, _addr = server.accept()
                 except OSError:
                     return
                 try:
-                    if context is not None:
+                    conn.settimeout(2.0)
+                    if kind == "tls":
                         conn = context.wrap_socket(conn, server_side=True)
+                    elif kind == "http":
+                        conn.recv(200)
+                        conn.sendall(b"HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n")
+                    elif kind == "other":
+                        conn.sendall(b"SSH-2.0-OpenSSH_9.0\r\n")
                     else:
-                        conn.recv(10)
+                        held.append(conn)
+                        continue
                 except (OSError, ssl.SSLError):
                     pass
-                finally:
-                    conn.close()
+                conn.close()
         thread = threading.Thread(target=_serve, daemon=True)
         thread.start()
-        return server, thread
+        return server, thread, held
 
-    for tls, expected in ((True, "https"), (False, "http")):
-        server, thread = _listener(tls)
+    for kind, expected in (("tls", "https"), ("http", "http"), ("other", None), ("silent", None)):
+        server, thread, held = _listener(kind)
         try:
-            assert run_mod._served_scheme(server.getsockname()[1], timeout=2) == expected
+            assert run_mod._served_scheme(server.getsockname()[1], timeout=0.5) == expected, kind
         finally:
-            server.close()
             thread.join(5)
+            assert not thread.is_alive(), kind
+            server.close()
+            for conn in held:
+                conn.close()
     free = socket.socket()
     free.bind(("127.0.0.1", 0))
     port = free.getsockname()[1]
     free.close()
     assert run_mod._served_scheme(port) is None
+
+
+# ── review round 2: the scanner's cost, the script end tag, weak validators ─────────
+
+_SHAPES = {
+    "unclosed-links": lambda n: b"<link " * n,
+    "unclosed-rel": lambda n: b"<link rel=" * n,
+    "one-tag-many-rel": lambda n: b"<link " + b"rel=aaaa " * n + b">",
+    "links-in-a-link": lambda n: b"<link a=b " * n + b">",
+    "long-name": lambda n: b"<link " + b"a" * (6 * n) + b">",
+    "unclosed-scripts": lambda n: b"<script " * n,
+    "unclosed-comments": lambda n: b"<!--" * n,
+    "many-scripts": lambda n: b"<script>x</script>" * n,
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_SHAPES))
+def test_the_nonce_scan_is_linear(shape):
+    """Pinned by growth, the house form of a cost gate (tests/command_cost.py): four times
+    the input costs at most eight times the time, between the linear ratio and the quadratic
+    one. Each shape took seconds or never finished at 6,500 to 20,000 repeats when an unclosed
+    `<link` searched to the end per occurrence and the rel pattern backtracked. MUTATIONS:
+    copy only up to the link's name and go on scanning; read rel with the backtracking
+    pattern - red."""
+    from command_cost import best_cpu_time, cpu_clock_step
+    build = _SHAPES[shape]
+    short_page, long_page = build(2_500), build(10_000)
+    assert ui_bundle.insert_nonce(long_page, "N").replace(b' nonce="N"', b"") == long_page
+    short = max(best_cpu_time(lambda: ui_bundle.insert_nonce(short_page, "N")),
+                4 * cpu_clock_step())
+    long = best_cpu_time(lambda: ui_bundle.insert_nonce(long_page, "N"), bound=8 * short)
+    assert long <= 8 * short, (shape, short, long)
+
+
+def test_a_script_ends_only_at_its_own_end_tag():
+    """`</scripture>` inside a script's text is data: the link after it is not stamped, and
+    the string keeps its quotes. MUTATION: end the script text at any `</script` - red."""
+    page = b'<script>const markup = "</scripture><link rel=modulepreload>";</script><p>x</p>'
+    out = ui_bundle.insert_nonce(page, "N")
+    assert out == page.replace(b"<script>", b'<script nonce="N">', 1)
+
+
+def test_a_weak_validator_matches():
+    """A browser may send the validator back as weak (`W/`). MUTATION: compare without
+    stripping W/ - red."""
+    assert ui_bundle._etag_matches('W/"abc"', '"abc"')
+    assert ui_bundle._etag_matches('"x", W/"abc"', '"abc"')
+    assert not ui_bundle._etag_matches('W/"abd"', '"abc"')
+
+
+@pytest.mark.parametrize("command,stopped", [
+    ("/venv/bin/python -m vaf.main tray", True),
+    ("/home/user/venv/bin/vaf tray", True),
+    ("vaf tray", True),
+    ("/opt/llama/llama-server -m model.gguf", True),
+    ("/home/user/vafstuff/server.py", False),
+    ("/usr/bin/node /home/user/vaf-site/server.js", False),
+    ("python3 -m http.server 8005", False),
+])
+def test_vaf_sh_stops_only_vafs_own_listeners(command, stopped):
+    """`vaf.sh stop` frees a port only from VAF's own listener (8005 may be another program's
+    while VAF runs without TLS), and "vaf" somewhere in a path is not VAF. The script's own
+    case expression is run. MUTATION: match `*vaf*` again - red."""
+    import shutil
+    import subprocess
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("no bash on this machine")
+    script = (ROOT / "vaf.sh").read_text(encoding="utf-8")
+    start = script.index('            PROG_ON_PORT=${CMD_ON_PORT%% *}')
+    block = script[start:script.index("            esac", start) + len("            esac")]
+    block = re.sub(r'kill -TERM "\$PID_ON_PORT"[^\n]*', "echo STOP", block)
+    block = re.sub(r'\n\s*ok "Port[^\n]*', "", block)
+    block = re.sub(r'\n\s*warn "Port[^\n]*', "\n echo KEEP", block)
+    probe = f"CMD_ON_PORT={command!r}\n{block}\n"
+    out = subprocess.run([bash, "-c", probe], capture_output=True, text=True, timeout=10).stdout
+    assert out.strip() == ("STOP" if stopped else "KEEP"), (command, out, block)

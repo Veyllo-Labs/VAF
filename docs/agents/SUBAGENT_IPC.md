@@ -69,15 +69,21 @@ process then exits with a non-zero code (130 with the typer VAF installs). Ctrl+
 handler because `vaf subagent run` restores Python's own Ctrl+C first
 (`signal.default_int_handler`): `vaf.cli.cmd.run`, which every `vaf` command imports,
 installs at import a SIGINT handler that exits 0, and under it a window's Ctrl+C ended as if
-the task had finished while its chat step stayed running. An interrupt after the completion
-(while the window prints its success line, or inside `complete_task` after the result was
-written) fails nothing, sends no error line and ends the process like a finished run, with
-exit code 0: the piped lane's parent reports any other exit code as an error of the step.
-Whether the result was written the handler asks the process's own record first
+the task had finished while its chat step stayed running. Two windows of the queue are kept
+free of Ctrl+C, because each moves the task in two writes (out of the active list, into the
+results) and an interrupt between them left it in neither, where no zombie check finds it:
+`complete_task` runs with Ctrl+C held back and raised once it returned, and the handler
+ignores every further Ctrl+C (a held key repeats it within milliseconds) before it records
+the failure. An interrupt after the completion (while the window prints its success line, a
+Ctrl+C held back during `complete_task`, or one inside it after the result was written)
+fails nothing, sends no error line and ends the process like a finished run, with exit code
+0: the piped lane's parent reports any other exit code as an error of the step. Whether the
+result was written the handler asks the process's own record first
 (`SubAgentIPC.completed_here`, set by `complete_task` right after it wrote the result), then
 the queue: the parent may have consumed the result already, and the queue then no longer
-knows the task. The record is in memory only, so no persisted format is added; not covered
-is an interrupt in the two bytecodes between the write and the record. The research agent
+knows the task. The record is in memory only, so no persisted format is added. Not covered:
+an interrupt other than the window's Ctrl+C (none is raised in that process today) between
+the two writes. The research agent
 publishes its progress. Each is a `subagent_update`; the child's web listener relays them to
 the parent like every live view. No sub-agent lane posts to the server by hand
 (`tests/test_agent_events.py::test_only_the_listener_posts_to_the_server`).

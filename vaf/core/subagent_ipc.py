@@ -941,9 +941,10 @@ class SubAgentIPC:
             self._write_json(self.active_file, active)
             self._write_json(self.results_file, results)
             # The evidence that this process delivered, which outlives the parent consuming
-            # the result: an interrupt from here on (a window's Ctrl+C) is after the delivery,
-            # even once the queue no longer knows the task. Not covered: an interrupt in the
-            # two bytecodes between the write above and this line.
+            # the result: an interrupt from here on is after the delivery, even once the queue
+            # no longer knows the task. A window's Ctrl+C cannot land inside this method
+            # (`vaf subagent run` holds it back for the call); any other interrupt between the
+            # two writes above, or between the results write and this line, is not covered.
             self.completed_here.add(task_id)
 
         # <ipc-notification>: wake the consumer NOW instead of waiting for its poll.

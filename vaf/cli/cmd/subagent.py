@@ -13,6 +13,7 @@ import signal
 import sys
 import os
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 
@@ -56,6 +57,36 @@ def _publish_window_line(session_id, task_id, agent_type, status, presence) -> N
     data.update(agentName=(agent_type or "sub-agent").replace("_", " ").title(),
                 status=status, presence=presence)
     publish(None, "subagent_update", data, session_id=session_id)
+
+
+@contextmanager
+def _ctrl_c_held_back():
+    """Ctrl+C during the block is held back and raised as KeyboardInterrupt once the block is
+    done. For complete_task: it writes the active list and then the results, and an
+    interrupt between the two writes left the task in neither, a result lost and a step that
+    no zombie check finds. Outside the main thread (a test calling run_subagent in a worker)
+    nothing is held back."""
+    pressed = []
+    try:
+        previous = signal.signal(signal.SIGINT, lambda *_args: pressed.append(True))
+    except ValueError:
+        yield
+        return
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    if pressed:
+        raise KeyboardInterrupt()
+
+
+def _ignore_ctrl_c() -> None:
+    """No further Ctrl+C: the interrupt handler records the failure in two writes too, and a
+    held key repeats the signal within milliseconds."""
+    try:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+    except ValueError:      # not the main thread
+        pass
 
 
 @app.command(name="run")
@@ -274,8 +305,9 @@ def run_subagent(
         
         # IPC first (file I/O) - MUST happen before any stdout writes
         if ipc and task_id and result:
-            ipc.complete_task(task_id, result)
-            delivered = True
+            with _ctrl_c_held_back():
+                ipc.complete_task(task_id, result)
+                delivered = True
             if lg:
                 lg.event("ipc_complete_task", ok=True, **summarize_result(result))
             try:
@@ -330,6 +362,7 @@ def run_subagent(
         # agent type, whose task is failed already.
         if isinstance(e, SystemExit):
             raise
+        _ignore_ctrl_c()
         if not delivered and ipc and task_id:
             # An interrupt inside complete_task, after its result was written and before it
             # returned, is after the delivery too. This process's own record says so even

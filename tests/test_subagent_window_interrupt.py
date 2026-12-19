@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 _PRELUDE = r'''
 import json
 import os
+import signal
 import sys
 from pathlib import Path
 
@@ -39,6 +40,7 @@ web_listener.install_web_listener = lambda *a, **k: None    # nothing posts to a
 # The run's debug log goes to the scratch folder, not the checkout's logs/debug.
 subagent_debug.get_debug_root_dir = lambda: Path(os.environ["PROBE_DEBUG_ROOT"])
 calls, statuses, interrupt_after_write, consumed_before_lookup = [], {}, set(), set()
+queue_only, signal_inside = set(), set()
 
 
 class _Ipc:
@@ -49,12 +51,21 @@ class _Ipc:
 
     def complete_task(self, task_id, result):
         calls.append(["complete_task", [task_id]])
+        if task_id in signal_inside:             # a real Ctrl+C between the two writes
+            os.kill(os.getpid(), signal.SIGINT)
         statuses[task_id] = "completed"
-        self.completed_here.add(task_id)
+        if task_id not in queue_only:            # only the queue knows the delivery
+            self.completed_here.add(task_id)
         if task_id in consumed_before_lookup:    # the parent took the result meanwhile
             statuses.pop(task_id, None)
+        calls.append(["complete_task_done", [task_id]])
         if task_id in interrupt_after_write:     # after the write, before the return
             raise KeyboardInterrupt()
+
+    def fail_task(self, task_id, error):
+        # Whether a second Ctrl+C could still interrupt recording the failure.
+        calls.append(["fail_task", [task_id, error],
+                      signal.getsignal(signal.SIGINT) is signal.SIG_IGN])
 
     def get_task_status(self, task_id):
         return statuses.get(task_id)
@@ -93,13 +104,19 @@ def arrange(case, task_id):
     # interrupted: Ctrl+C while the agent works. delivered: while the window prints its
     # success line. written: inside complete_task, after the result was written. consumed:
     # the same, with the result consumed by the parent before the window asks the queue.
+    # queue: the same, with only the queue knowing the delivery. signal: a real SIGINT in the
+    # middle of complete_task.
     CodingAgentTool.run = _interrupted if case == "interrupted" else _done
     UI.success = (staticmethod(_interrupt_the_success_line) if case == "delivered"
                   else _real_success)
-    if case in ("written", "consumed"):
+    if case in ("written", "consumed", "queue"):
         interrupt_after_write.add(task_id)
     if case == "consumed":
         consumed_before_lookup.add(task_id)
+    if case == "queue":
+        queue_only.add(task_id)
+    if case == "signal":
+        signal_inside.add(task_id)
 '''
 
 # run_subagent called directly, case by case, with what it published and asked of the queue.
@@ -107,9 +124,11 @@ _CHILD = _PRELUDE + r'''
 from vaf.cli.cmd.subagent import run_subagent
 
 report = {}
-for case, agent_type in (("interrupted", "coding_agent"), ("unknown", "nope"),
-                         ("delivered", "coding_agent"), ("written", "coding_agent"),
-                         ("consumed", "coding_agent")):
+cases = [("interrupted", "coding_agent"), ("unknown", "nope"), ("delivered", "coding_agent"),
+         ("written", "coding_agent"), ("consumed", "coding_agent"), ("queue", "coding_agent")]
+if os.name != "nt":                              # SIGINT to one process is a POSIX signal
+    cases.append(("signal", "coding_agent"))
+for case, agent_type in cases:
     task_id = f"panel-seam-probe-{case}"
     calls.clear()
     events.clear()
@@ -126,7 +145,9 @@ for case, agent_type in (("interrupted", "coding_agent"), ("unknown", "nope"),
     report[case] = {
         "ended": ended,
         "fail_task": [c[1] for c in calls if c[0] == "fail_task"],
+        "ctrl_c_ignored": [c[2] for c in calls if c[0] == "fail_task"],
         "complete_task": [c[1][0] for c in calls if c[0] == "complete_task"],
+        "complete_task_done": [c[1][0] for c in calls if c[0] == "complete_task_done"],
         "updates": [e[1] for e in events if e[0] == "subagent_update"],
     }
 print("REPORT " + json.dumps(report))
@@ -168,9 +189,12 @@ def test_an_interrupted_window_fails_its_task_and_its_step(tmp_path):
     SystemExit exclusion - red (the unknown agent type's task is failed twice and its step
     gets an error line of the interrupt's). MUTATION: drop the delivered branch - red (a
     step reported complete is turned to failed). MUTATION: drop the queue's answer - red
-    (an interrupt inside complete_task, after its write, fails the step). MUTATION: drop
-    `completed_here` from the handler - red (a result the parent consumed before the lookup
-    fails the step after its delivery). MUTATION: show the class name again - red."""
+    (the `queue` case: an interrupt inside complete_task, after its write, fails the step).
+    MUTATION: drop `completed_here` from the handler - red (a result the parent consumed
+    before the lookup fails the step after its delivery). MUTATION: call complete_task
+    outside `_ctrl_c_held_back` - red (`signal`: a real Ctrl+C between its writes fails the
+    step and cuts the write short). MUTATION: drop `_ignore_ctrl_c()` - red (a second Ctrl+C
+    could interrupt recording the failure). MUTATION: show the class name again - red."""
     out = subprocess.run([sys.executable, "-c", _CHILD], capture_output=True, text=True,
                          env=_scratch_env(tmp_path), timeout=180, cwd=str(tmp_path))
     lines = [line for line in out.stdout.splitlines() if line.startswith("REPORT ")]
@@ -181,6 +205,7 @@ def test_an_interrupted_window_fails_its_task_and_its_step(tmp_path):
     coder = report["interrupted"]
     assert coder["ended"] == "KeyboardInterrupt"
     assert coder["fail_task"] == [["panel-seam-probe-interrupted", stopped]]
+    assert coder["ctrl_c_ignored"] == [True]
     errors = [u for u in coder["updates"] if u.get("presence") == "error"]
     assert len(errors) == 1 and errors[0]["status"] == stopped, coder
     assert errors[0].get("taskId") == "panel-seam-probe-interrupted"
@@ -192,10 +217,14 @@ def test_an_interrupted_window_fails_its_task_and_its_step(tmp_path):
 
     # Interrupted after the delivery: while the window prints its success line, or inside
     # complete_task after the result was written, also when the parent consumed it before
-    # the window asked the queue. Nothing is failed, no error line goes out, and the process
-    # ends like a finished run (exit code 0 in a piped spawn).
-    for case in ("delivered", "written", "consumed"):
+    # the window asked the queue, or when only the queue knows it; and a real Ctrl+C in the
+    # middle of complete_task, held back until the call is done. complete_task always runs to
+    # its end, nothing is failed, no error line goes out, and the process ends like a
+    # finished run (exit code 0 in a piped spawn).
+    for case in ("delivered", "written", "consumed", "queue") + (
+            ("signal",) if os.name != "nt" else ()):
         done = report[case]
+        assert done["complete_task_done"] == [f"panel-seam-probe-{case}"], (case, done)
         assert done["ended"] == "SystemExit(0)", (case, done)
         assert done["complete_task"] == [f"panel-seam-probe-{case}"], (case, done)
         assert done["fail_task"] == [], (case, done)
@@ -206,7 +235,7 @@ def test_an_interrupted_window_fails_its_task_and_its_step(tmp_path):
     assert not any((ROOT / "logs" / "debug" / agent / f"panel-seam-probe-{case}").exists()
                    for agent in ("coding_agent", "nope")
                    for case in ("interrupted", "unknown", "delivered", "written",
-                                "consumed"))
+                                "consumed", "queue", "signal"))
 
 
 @pytest.mark.parametrize("case, finished", [("interrupted", False), ("delivered", True),

@@ -945,11 +945,16 @@ def _rand_coder_event(rng):
     if rng.random() < 0.5:
         shape = rng.random()
         if shape < 0.7:
-            event["tasks"] = [{"title": _rand_coder_value(rng),
+            # A long title only now and then: 300 rows of 60,000 characters would make the
+            # draw's own text the cost of the test.
+            event["tasks"] = [{"title": (_rand_coder_value(rng) if rng.random() < 0.02
+                                         else rng.choice([_rand_text(rng, 80), None, 7])),
                                "status": rng.choice(["completed", "running", "pending", None,
                                                      5])}
                               if rng.random() < 0.9 else rng.choice(["row", None])
-                              for _ in range(rng.randint(0, 300))]
+                              # Past the 200 rows the panel keeps in one list of two.
+                              for _ in range(rng.choice([rng.randint(0, 30),
+                                                         rng.randint(230, 300)]))]
         else:
             event["tasks"] = rng.choice([{"a": 1}, "tasks", None])
     return event

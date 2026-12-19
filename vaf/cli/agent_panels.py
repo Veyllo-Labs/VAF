@@ -47,7 +47,8 @@ Named boundaries, so nobody looks for them elsewhere:
 
 The coder publishes ``coder_output`` (``vaf.tools.coder.CoderOutput``: ``runId`` and ``kind``,
 one event per step of its run, with or without a chat), and this module shows it in one of
-these lanes, decided per event in this order:
+these lanes. The events of the run whose panel is open go to that panel; every other event's
+lane is decided in this order:
 
 * while a full-screen app owns the screen: nothing (the app's bridge shows the lines,
   ``vaf/cli/tui_app/agent_bridge.py``);
@@ -308,6 +309,9 @@ class CoderPanel:
         self.current_line_buffer = ""
         # The code being written: {filename, content, language, first_line, timestamp}
         self.active_code_preview = None
+        # The code last found in the stream: a preview is stamped when it shows new code, so an
+        # unchanged one expires and is not found again on the next frame.
+        self._detected = None
 
     def _touch(self):
         self.last_status_update_time = time.time()
@@ -466,14 +470,15 @@ class CoderPanel:
 
                 code_content = full_text[start_idx:].strip()
 
-                # Only show if substantial content
-                if len(code_content) > 20:
+                # Only show if substantial content, and new
+                if len(code_content) > 20 and code_content != self._detected:
+                    self._detected = code_content
                     self.active_code_preview = {
                         "filename": "Generating...",
                         "content": code_content,  # Will auto-scroll if > 25 lines
                         "language": language,
                         "first_line": 1,
-                        "timestamp": time.time()  # Always fresh
+                        "timestamp": time.time()
                     }
             elif self.stream_active and len(full_text) > 50:
                 # Heuristic fallback: Check for code patterns without markdown
@@ -495,10 +500,11 @@ class CoderPanel:
                         code_score += 1
                         detected_lang = "javascript"
 
-                if code_score >= 2:
+                # Show recent part (auto-scroll to end)
+                recent_text = full_text[-2000:]  # Capture more context for scrolling
+                if code_score >= 2 and recent_text != self._detected:
                     # Heuristic match! Show as code preview
-                    # Show recent part (auto-scroll to end)
-                    recent_text = full_text[-2000:]  # Capture more context for scrolling
+                    self._detected = recent_text
                     self.active_code_preview = {
                         "filename": "Generating (detected)...",
                         "content": recent_text,
@@ -704,13 +710,14 @@ class CoderPanel:
                     all_text += clean_incomplete + "\n"
 
             # CRITICAL: Show separator or stream status even if buffer seems empty
-            # This ensures user sees that something is happening. Plain words: the lines
-            # below are text, never markup.
+            # This ensures user sees that something is happening. Plain words with a style
+            # of their own: the lines below are text, never markup.
+            placeholder_style = None
             if not all_text.strip():
                 if self.stream_active:
-                    all_text = "Waiting for model response...\n"
+                    all_text, placeholder_style = "Waiting for model response...\n", "yellow"
                 else:
-                    all_text = "Ready\n"
+                    all_text, placeholder_style = "Ready\n", "dim"
 
             # Wrap into fixed-width lines (like terminal)
             wrapped_lines = []
@@ -755,6 +762,8 @@ class CoderPanel:
                     style = "dim cyan"
                 else:
                     style = "white"
+                if placeholder_style:
+                    style = placeholder_style
 
                 output_text.append(line, style=style)
                 if i < len(filtered_lines) - 1:
@@ -791,6 +800,8 @@ class CoderPanel:
 # would print again. Written under the lock; `panel_open` reads the reference without it.
 _lock = threading.Lock()
 _open = None
+# Held for the whole of opening a coder panel (``open_coder_panel``).
+_coder_opening = threading.Lock()
 _librarian_pending = False
 
 
@@ -859,17 +870,19 @@ def open_coder_panel(data) -> CoderPanel:
     still open (an earlier run's, or a research panel). It draws on a console of its own: a
     second ``Live`` on ``UI.console`` would raise Rich's ``LiveError`` while another one runs
     there. Rich's own refresh thread renders it, twelve times a second; the run's ``end``
-    closes it."""
+    closes it. Two starts at once open one after the other (``_coder_opening``), so the one
+    that opened last is the one installed, never an earlier one finishing after it."""
     global _open
-    close_panel()
-    console = TerminalConsole(force_terminal=True)
-    panel = CoderPanel(data.get("runId"), data.get("task"), console=console)
-    live = UI.live(panel, console=console, refresh_per_second=12, transient=False)
-    live.start()
-    with _lock:
-        previous, _open = _open, (panel, live, None)
+    with _coder_opening:
+        close_panel()
+        console = TerminalConsole(force_terminal=True)
+        panel = CoderPanel(data.get("runId"), data.get("task"), console=console)
+        live = UI.live(panel, console=console, refresh_per_second=12, transient=False)
+        live.start()
+        with _lock:
+            previous, _open = _open, (panel, live, None)
     if previous is not None:
-        # Another thread opened a panel meanwhile: the newest start wins.
+        # A research panel opened by another thread meanwhile: this start replaces it.
         try:
             previous[1].stop()
         except Exception:
@@ -900,7 +913,22 @@ def _flag(name: str) -> bool:
 
 
 def _on_coder_output(data) -> None:
-    """One ``coder_output`` event in its lane (module docstring). Never raises."""
+    """One ``coder_output`` event in its lane (module docstring). Never raises.
+
+    The lane is decided by the run's ``start``: the later events of the run whose panel is
+    open go to that panel whatever the markers say then. ``VAF_IN_WORKFLOW_TERMINAL`` is set
+    process-wide for an in-process workflow step, and a run whose end went to the print lane
+    instead would leave its panel open, and the narration silent, for the rest of the
+    process."""
+    kind = data.get("kind")
+    current = _open
+    if (kind != "start" and current is not None and isinstance(current[0], CoderPanel)
+            and current[0].run_id == data.get("runId")):
+        if kind == "end":
+            close_panel(current[0])
+        else:
+            current[0].apply(data)
+        return
     if UI.app_mode_active():
         return
     if _flag("VAF_IN_WORKFLOW_TERMINAL"):
@@ -914,19 +942,8 @@ def _on_coder_output(data) -> None:
         if text:
             print(prefix + terminal_text(text), flush=True)
         return
-    kind = data.get("kind")
-    if kind == "start":
-        if terminal_is_ours():
-            open_coder_panel(data)
-        return
-    current = _open
-    if (current is None or not isinstance(current[0], CoderPanel)
-            or current[0].run_id != data.get("runId")):
-        return
-    if kind == "end":
-        close_panel(current[0])
-    else:
-        current[0].apply(data)
+    if kind == "start" and terminal_is_ours():
+        open_coder_panel(data)
 
 
 @contextmanager

@@ -1049,3 +1049,113 @@ def test_the_print_lanes_print_what_the_coder_printed(monkeypatch):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(UI, "_app_mode", False)
     assert _lane_fuzz(int(os.environ.get("VAF_FUZZ_DRAWS", "300"))) == 0
+
+
+def test_a_runs_later_events_reach_its_panel_whatever_the_markers_say(coder_lanes, monkeypatch,
+                                                                       capsys):
+    """The lane is decided at the run's start. An in-process workflow step sets
+    `VAF_IN_WORKFLOW_TERMINAL` process-wide while another run's panel draws: that run's lines
+    and its end still go to its panel, so the panel closes.
+    MUTATION: decide the lane per event again (the marker checks before the open-panel
+    check) - red (the end is printed away, the panel stays open)."""
+    from vaf.core import agent_events
+
+    panels = coder_lanes.panels
+    agent_events.publish_declared("coder_output", _coder("start", task="t"))
+    panel = panels._open[0]
+    monkeypatch.setenv("VAF_IN_WORKFLOW_TERMINAL", "1")
+    agent_events.publish_declared("coder_output", _coder("line", line="still mine"))
+    agent_events.publish_declared("coder_output", _coder("end"))
+    assert panel.stream_buffer == ["still mine"]
+    assert panels._open is None and coder_lanes.log == ["start", "stop"]
+    assert capsys.readouterr().out == ""
+    # Another run in that step prints its lines, as the workflow terminal wants.
+    agent_events.publish_declared("coder_output", {"kind": "line", "line": "theirs",
+                                                   "runId": "run00002"})
+    assert capsys.readouterr().out == "[Coder] theirs\n"
+
+
+def test_the_later_of_two_starts_keeps_the_panel(coder_lanes, monkeypatch):
+    """Two runs start at once on two threads. The one that opens last is the one installed:
+    an earlier start that was still opening never replaces it afterwards.
+    MUTATION: open without `_coder_opening` - red (the first start, released last, wins)."""
+    import threading
+
+    from timing import wait_until
+
+    from vaf.cli.tui import UI
+
+    panels = coder_lanes.panels
+    entered, release, log = threading.Event(), threading.Event(), []
+
+    class _SlowFirstLive:
+        def __init__(self, renderable):
+            self.renderable = renderable
+
+        def start(self):
+            if self.renderable.run_id == "first":
+                entered.set()
+                release.wait(10)
+            log.append(("start", self.renderable.run_id))
+
+        def stop(self):
+            log.append(("stop", self.renderable.run_id))
+
+    monkeypatch.setattr(UI, "live", staticmethod(lambda r=None, **k: _SlowFirstLive(r)))
+    first = threading.Thread(target=panels.open_coder_panel,
+                             args=({"runId": "first", "task": "a"},))
+    first.start()
+    assert entered.wait(10)
+    second = threading.Thread(target=panels.open_coder_panel,
+                              args=({"runId": "second", "task": "b"},))
+    second.start()
+    # Without the lock the second start finishes here, while the first one still opens.
+    wait_until(lambda: not second.is_alive(), timeout=0.5)
+    release.set()
+    first.join(10)
+    second.join(10)
+    assert panels._open[0].run_id == "second", log
+    assert ("stop", "first") in log and ("stop", "second") not in log
+
+
+def test_an_unchanged_preview_from_the_stream_expires(coder_lanes):
+    """Code found in the stream (an open fence) is stamped when it is new, so a preview whose
+    code no longer changes goes after its ten seconds and does not come back.
+    MUTATION: stamp the found code on every frame again - red."""
+    from vaf.cli.agent_panels import CoderPanel
+
+    panel = CoderPanel(_RUN, "t")
+    panel.apply(_coder("line", line="```python"))
+    panel.apply(_coder("line", line="print('a fairly long line of code')"))
+    console = _console()
+    console.print(panel)
+    assert "Generating..." in _plain(console)
+    panel.active_code_preview["timestamp"] -= 11
+    for _ in range(2):
+        console = _console()
+        console.print(panel)
+        assert "Generating..." not in _plain(console)
+    # New code shows again.
+    panel.apply(_coder("line", line="print('the next line')"))
+    console = _console()
+    console.print(panel)
+    assert "Generating..." in _plain(console)
+
+
+def test_the_empty_stream_box_keeps_its_old_look():
+    """`Ready` dim and the wait for the model yellow, as the old markup meant them.
+    MUTATION: drop the placeholder style - red."""
+    from vaf.cli.agent_panels import CoderPanel
+
+    for live, word, color in ((False, "Ready", None),
+                              (True, "Waiting for model response...", "yellow")):
+        panel = CoderPanel(_RUN, "t")
+        panel.stream_active = live        # a live stream with no line yet
+        console = _console()
+        segments = [s for s in console.render(panel) if s.text.strip() == word]
+        assert segments, word
+        style = segments[0].style
+        if color is None:
+            assert style.dim, style
+        else:
+            assert style.color is not None and style.color.name == color, style

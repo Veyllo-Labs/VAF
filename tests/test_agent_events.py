@@ -57,7 +57,9 @@ UI_TYPES = ("tool_update", "context_status", "context_checkpoint", "real_context
             "new_log",
             # The machine's model downloads (vaf/core/model_download_state.py) and VAF's
             # runner's turn leaving the queue.
-            "model_download_progress", "model_download_done", "turn_left_queue")
+            "model_download_progress", "model_download_done", "turn_left_queue",
+            # The coder's display (vaf.tools.coder.CoderOutput).
+            "coder_output")
 
 
 @pytest.fixture(autouse=True)

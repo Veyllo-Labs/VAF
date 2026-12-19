@@ -2695,10 +2695,14 @@ def _process_agent_message(agent, user_input: str, tui, session):
                 web_copy["shown"] = keep
         
         # A panel of VAF's terminal draws (the coder's, the research agent's): stay off its
-        # screen, whose frame a line printed above it breaks.
-        if agent_panels.panel_open():
-            return
-            
+        # screen, whose frame a line printed above it breaks. The chunk is still read below,
+        # so a `</think>` that came while the panel drew ends the reasoning for the next one.
+        quiet = agent_panels.panel_open()
+
+        def _show(piece, style):
+            if not quiet:
+                tui.console.print(piece, end="", markup=False, emoji=False, style=style)
+
         remaining_text = text
         
         # START FILTER: Handle "Resposta" artifact at the very beginning
@@ -2712,7 +2716,7 @@ def _process_agent_message(agent, user_input: str, tui, session):
             if len(buf) >= len(target):
                 if buf[:len(target)].lower() == target:
                      # Match! Print "Resposta" part as DIM
-                     tui.console.print(buf[:len(target)], end="", markup=False, emoji=False, style="dim")
+                     _show(buf[:len(target)], "dim")
                      # Process rest normally
                      remaining_text = buf[len(target):]
                      start_filter["done"] = True
@@ -2740,7 +2744,7 @@ def _process_agent_message(agent, user_input: str, tui, session):
                 if idx != -1:
                     # Found start tag - print prior part normally
                     if idx > 0:
-                        tui.console.print(current_text[:idx], end="", markup=False, emoji=False, style=f"bold {tui.primary}")
+                        _show(current_text[:idx], f"bold {tui.primary}")
                     
                     # Switch to thinking mode (print tag HIDDEN)
                     # tui.console.print("<think>", end="", markup=False, emoji=False, style="dim")
@@ -2748,14 +2752,14 @@ def _process_agent_message(agent, user_input: str, tui, session):
                     current_text = current_text[idx+7:] # +7 len of <think>
                 else:
                     # No tag, print all normally
-                    tui.console.print(current_text, end="", markup=False, emoji=False, style=f"bold {tui.primary}")
+                    _show(current_text, f"bold {tui.primary}")
                     current_text = ""
             else:
                 # Thinking mode: search for end of thinking
                 idx = current_text.find("</think>")
                 if idx != -1:
                     # Found end tag - print prior part dim
-                    tui.console.print(current_text[:idx], end="", markup=False, emoji=False, style="dim")
+                    _show(current_text[:idx], "dim")
                     
                     # Print end tag also HIDDEN
                     # tui.console.print("</think>", end="", markup=False, emoji=False, style="dim")
@@ -2765,7 +2769,7 @@ def _process_agent_message(agent, user_input: str, tui, session):
                     current_text = current_text[idx+8:] # +8 len of </think>
                 else:
                     # No end tag, print all dim
-                    tui.console.print(current_text, end="", markup=False, emoji=False, style="dim")
+                    _show(current_text, "dim")
                     current_text = ""
     
     try:

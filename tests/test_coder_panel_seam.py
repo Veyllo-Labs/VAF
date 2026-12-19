@@ -243,6 +243,26 @@ def test_each_seam_call_publishes_its_event(heard):
     assert out.current_action == "Reading" and out.loop_count == 1
 
 
+def test_a_plan_known_at_the_start_follows_the_start(heard):
+    """A run that resumes a stored plan has rows before it opens: the start comes first, so a
+    listener has its panel before the rows arrive.
+    MUTATION: send the rows before the start in open() - red."""
+    plan = _Plan()
+    plan.todos = [{"task": "One", "status": "pending"}]
+    CoderOutput("t", plan).open()
+    assert [e["kind"] for e in heard] == ["start", "tasks"]
+
+
+def test_a_file_known_from_an_update_is_not_reset_to_writing(heard):
+    """A file the run updated (an edit of a file it did not create) is known: noting it as
+    written afterwards publishes no `file` event that would reset it to writing.
+    MUTATION: drop the name from `update_file` - red."""
+    out = CoderOutput("t")
+    out.update_file("main.py", status="done", size=12)
+    out.note_writing("main.py")
+    assert [e["kind"] for e in heard] == ["file_status"]
+
+
 def test_two_publishers_have_two_run_ids(heard):
     CoderOutput("a").open()
     CoderOutput("b").open()

@@ -441,7 +441,7 @@ TABLED_UI_TYPES = frozenset({
     "model_download_progress", "model_download_done", "turn_left_queue", "status_update",
     "workflow_start", "workflow_update", "workflow_output_stream", "workflow_done",
     "workflow_created", "workflows_list", "sidebar_documents_set", "editor_apply_edit",
-    "cursor_animation", "subagent_output_stream", "new_log"})
+    "cursor_animation", "subagent_output_stream", "new_log", "coder_output"})
 
 
 def test_the_ui_event_types_are_one_set_on_the_facade(tmp_path):

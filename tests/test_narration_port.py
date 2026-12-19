@@ -352,6 +352,42 @@ def test_the_reply_stream_stays_off_a_drawing_panel(monkeypatch):
         assert mirrored and mirrored[-1]["content"] == "PANEL_REPLY_PROBE"
 
 
+def test_reasoning_that_ended_while_a_panel_drew_does_not_dim_the_answer(monkeypatch):
+    """`<think>` before a panel opens, `</think>` while it draws, the answer after it closed:
+    the reply stream still reads the chunk it does not print, so the answer prints as the
+    answer, not as dim reasoning.
+    MUTATION: return before the parser while a panel draws again - red."""
+    from test_tui_agent_bridge import FakeAgent
+
+    import vaf.cli.cmd.run as run_mod
+    import vaf.core.session as session_mod
+    import vaf.core.speech as speech_mod
+    from vaf.cli import agent_panels
+
+    monkeypatch.setattr(speech_mod, "get_speech_manager",
+                        lambda: SimpleNamespace(stop=lambda: None))
+    monkeypatch.setattr(run_mod, "_check_subagent_results", lambda tui, agent: [])
+    monkeypatch.setattr(run_mod, "get_web_interface", lambda: SimpleNamespace(
+        push_update_to_user=lambda *a, **k: None))
+    monkeypatch.setattr(session_mod, "SessionManager", lambda *a, **k: SimpleNamespace(
+        save=lambda *a, **k: None, list=lambda *a, **k: [], list_ui=lambda **k: []))
+    monkeypatch.setattr(agent_events, "_listeners", ())
+    drawing = iter([False, True, False])
+    monkeypatch.setattr(agent_panels, "panel_open", lambda: next(drawing, False))
+    printed = []
+    tui = SimpleNamespace(
+        console=SimpleNamespace(print=lambda *a, **k: printed.append((a, k.get("style")))),
+        spinner=lambda *a, **k: nullcontext(), newline=lambda: None, error=lambda m: None,
+        primary="cyan")
+    session = SimpleNamespace(id=CHAT_A, metadata={}, messages=[],
+                              add_message=lambda *a, **k: None)
+    run_mod._process_agent_message(FakeAgent(["<think>planning", "</think>", "The answer"]),
+                                   "hi", tui, session)
+    shown = [(a[0], style) for a, style in printed if a]
+    assert ("planning", "dim") in shown
+    assert ("The answer", "bold cyan") in shown, shown
+
+
 def test_other_event_types_print_nothing(printer):
     """MUTATION: drop the type check in `_print_narration` - red."""
     from vaf.cli.tui import _print_narration

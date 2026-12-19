@@ -528,13 +528,17 @@ _TOKENS = ["<script", "<SCRIPT", "<Script", "<scripts", "<script/", "<script\t",
            "<!-->", "<!--->", "--!>", "<!doctype html>", "<?x <script>?>", "</ <script>", "</>",
            "<![CDATA[<script>]]>", "<style/>",
            # An unquoted value that starts with a tag name and a `/`.
-           "<img title=<script/onerror=x()>", " title=<link/as=script ", "<svg>"]
+           "<img title=<script/onerror=x()>", " title=<link/as=script ", "<svg>",
+           # Whitespace and a `=` after the name.
+           "<script = ", "<script\t=\t", " = onerror=x()>", "<link = as=script>"]
 _SCRIPTING_TEXT = ("script", "style", "xmp", "iframe", "noembed", "noframes", "noscript",
                    "plaintext", "textarea", "title")
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 _COMMENT_ABRUPT = re.compile(r"-?>")
 _COMMENT_CLOSE = re.compile(r"--!?>")
-_NAME_THEN_SLASH = re.compile(r"<[a-zA-Z][^\t\n\f\r />]*/")
+# A start tag insert_nonce leaves without a stamp: a `/` right after the name, or whitespace
+# and then `=`.
+_NO_STAMP_AFTER_NAME = re.compile(r"<[a-zA-Z][^\t\n\f\r />]*(?:/|[\t\n\f\r ]+=)")
 
 
 class _Tokens(html.parser.HTMLParser):
@@ -552,7 +556,7 @@ class _Tokens(html.parser.HTMLParser):
             super().__init__()
             self._noscript_here = True
         self.events = []
-        self.name_then_slash = []   # per start tag: `<script/` as written
+        self.no_stamp = []   # per start tag: `<script/` or `<script =` as written
 
     def _text_mode(self, tag):
         try:
@@ -562,7 +566,7 @@ class _Tokens(html.parser.HTMLParser):
 
     def _start(self, tag, attrs):
         self.events.append(("start", tag, tuple((name, value or "") for name, value in attrs)))
-        self.name_then_slash.append(bool(_NAME_THEN_SLASH.match(self.get_starttag_text())))
+        self.no_stamp.append(bool(_NO_STAMP_AFTER_NAME.match(self.get_starttag_text())))
 
     def handle_starttag(self, tag, attrs):
         self._start(tag, attrs)
@@ -648,8 +652,9 @@ _SPEC_TOKENIZER = _tokens(_SPEC_PROBE) == _SPEC_TOKENS
 def _check_against_html_parser(page: bytes, out: bytes, nonce: str) -> None:
     """The stamped page holds the same tokens as the page, and a nonce, as the first attribute,
     exactly on the start tags a browser runs as a script or a script-loading link, except one
-    written with a `/` right after its name (`<script/`). Only with a parser that follows
-    HTML's tokenizer; the callers' written-out expectations hold either way."""
+    written with a `/` right after its name (`<script/`) or with whitespace and `=` after it
+    (`<script =`). Only with a parser that follows HTML's tokenizer; the callers' written-out
+    expectations hold either way."""
     if not _SPEC_TOKENIZER:
         return
     stamped, cleaned = [], []
@@ -662,9 +667,9 @@ def _check_against_html_parser(page: bytes, out: bytes, nonce: str) -> None:
     parsed = _parsed(page)
     tokens = parsed.events
     assert cleaned == tokens, page[:300]
-    expected = [_loads_a_script(e[1], e[2]) and not slash
-                for e, slash in zip((e for e in tokens if e[0] == "start"),
-                                    parsed.name_then_slash, strict=True)]
+    expected = [_loads_a_script(e[1], e[2]) and not no_stamp
+                for e, no_stamp in zip((e for e in tokens if e[0] == "start"),
+                                       parsed.no_stamp, strict=True)]
     assert stamped == expected, page[:300]
 
 
@@ -713,7 +718,7 @@ def test_a_link_loads_a_script_as_an_html_parser_reads_it(tag, loads):
         tokens = _tokens(tag.encode())
         assert [_loads_a_script(e[1], e[2]) for e in tokens if e[0] == "start"] == [loads], tokens
     stamped = ui_bundle.insert_nonce(tag.encode(), "N").startswith(b'<link nonce=N ')
-    assert stamped == (loads and not tag.startswith("<link/")), tag
+    assert stamped == (loads and not _NO_STAMP_AFTER_NAME.match(tag)), tag
     _check_against_html_parser(tag.encode(), ui_bundle.insert_nonce(tag.encode(), "N"), "N")
 
 
@@ -785,9 +790,10 @@ def test_a_misplaced_stamp_adds_no_markup(page, stamped):
         assert out.count(markup) == page.count(markup), markup
 
 
-# The bytes a stamp may stand before: HTML's whitespace and `>`, which end an attribute name
-# and an unquoted value at the same place.
-_NAME_ENDS_HERE = (b"\t", b"\n", b"\x0c", b"\r", b" ", b">")
+# What a stamp may stand before: `>`, or HTML's whitespace whose next other byte is not `=`.
+# Both end an attribute name and an unquoted value at the same place, and only a `=` is read
+# differently after the stamp than without it.
+_STAMP_FITS = re.compile(rb"[\t\n\f\r ]+(?![\t\n\f\r =])|>")
 
 
 @pytest.mark.parametrize("page,stamped", [
@@ -805,28 +811,45 @@ _NAME_ENDS_HERE = (b"\t", b"\n", b"\x0c", b"\r", b" ", b">")
      b"title=<script/onerror=evil()>",
      b"<script nonce=N ><!--<script></script><a x='--></script><img y='>' src=x "
      b"title=<script/onerror=evil()>"),
-    # The same, and a link, where a browser reads a tag: only the nonce is missing.
-    (b"<script/src=a.js></script><link/rel=modulepreload href=m.js><script/>x()</script>", None),
-    # Followed by whitespace or `>`, every script and script-loading link is stamped.
+    # The same desync, with `<script` read as an attribute name of the img: the `=` after the
+    # whitespace gives it its value. Stamped, the `=` would start an attribute of its own and
+    # `onerror` would become one of the img's: Chromium ran evil() once.
+    (b'<svg><style><img x="</style>" src=x <script = onerror=evil()>', None),
+    (b'<svg><style><img x="</style>" src=x title<script = onerror=evil()>', None),
+    (b'<svg><title><img x="</title>" src=x <script\t=\tonerror=evil()>', None),
+    (b'<svg><style><img x="</style>" src=x <script \n\t = onerror=evil()>', None),
+    (b"<script><!--<script></script><a x='--></script><img y='>' src=x "
+     b"<script = onerror=evil()>",
+     b"<script nonce=N ><!--<script></script><a x='--></script><img y='>' src=x "
+     b"<script = onerror=evil()>"),
+    # The same, and links, where a browser reads a tag: only the nonce is missing.
+    (b"<script/src=a.js></script><link/rel=modulepreload href=m.js><script/>x()</script>"
+     b"<script = src=b.js></script><script \n = src=c.js></script>"
+     b"<link\t=\trel=modulepreload href=m.js>", None),
+    # Followed by `>`, or by whitespace and anything but `=`, every script and script-loading
+    # link is stamped.
     (b'<script>a()</script><script src=b.js></script><SCRIPT\tsrc=c.js></SCRIPT>'
+     b'<script \n src=f.js></script>'
      b'<link rel=modulepreload href=m.js><link rel="preload" as="script" href="/d.js">'
      b'<link rel=stylesheet href=e.css>',
      b'<script nonce=N >a()</script><script nonce=N  src=b.js></script>'
-     b'<SCRIPT nonce=N \tsrc=c.js></SCRIPT><link nonce=N  rel=modulepreload href=m.js>'
+     b'<SCRIPT nonce=N \tsrc=c.js></SCRIPT><script nonce=N  \n src=f.js></script>'
+     b'<link nonce=N  rel=modulepreload href=m.js>'
      b'<link nonce=N  rel="preload" as="script" href="/d.js"><link rel=stylesheet href=e.css>'),
 ])
-def test_a_tag_name_followed_by_a_slash_is_never_stamped(page, stamped):
-    """A `<script/` or `<link/` misses its nonce: inside an unquoted value a browser reads the
-    `/` as part of the value, so a stamp's space there would end the value and turn what
-    follows into attributes, event handlers included. Measured in headless Chromium (the six
-    pages above the link row): 0 runs of evil() before stamping, 1 with the stamp after the
-    name, 0 now. Every other script and script-loading link keeps its nonce. Written out
-    (None: nothing stamped). MUTATIONS: stamp a name followed by `/` again; skip a name
-    followed by `>` or whitespace too - red."""
+def test_a_tag_name_followed_by_a_slash_or_an_equals_is_never_stamped(page, stamped):
+    """A `<script/` or `<script =` (and the same `<link`) misses its nonce. Inside an unquoted
+    value a browser reads the `/` as part of the value; after an attribute name and whitespace
+    it reads a `=` as that name's value to come. In both, the stamp would turn what follows
+    into attributes, event handlers included. Measured in headless Chromium (the eleven pages
+    above the link row): 0 runs of evil() before stamping, 1 with the stamp after the name,
+    0 now. Every other script and script-loading link keeps its nonce. Written out (None:
+    nothing stamped). MUTATIONS: stamp a name followed by `/` again; stamp a name followed by
+    whitespace and `=` again; skip a name followed by `>` or whitespace too - red."""
     out = ui_bundle.insert_nonce(page, "N")
     assert out == (page if stamped is None else stamped)
     for stamp in re.finditer(rb" nonce=N ", out):
-        assert out[stamp.end():stamp.end() + 1] in _NAME_ENDS_HERE
+        assert _STAMP_FITS.match(out, stamp.end()), out
 
 
 def test_the_nonce_is_base64url_and_stands_unquoted():
@@ -867,7 +890,7 @@ def test_fuzz_the_nonce():
     value or the text of an element whose content is text). MUTATIONS: insert before the tag
     name; only on the first tag; skip the links; stamp inside a script's text; take only
     double quotes as quotes; keep the `/` before an attribute name; end a tag at the first
-    `>`; stamp a `<script/` - red."""
+    `>`; stamp a `<script/`; stamp a `<script =` - red."""
     rng = random.Random(570)
     nonce = "QUJ-RA_0"
     attribute = f' nonce={nonce} '.encode()
@@ -884,7 +907,7 @@ def test_fuzz_the_nonce():
         out = ui_bundle.insert_nonce(page, nonce)
         assert out.replace(attribute, b"") == page, page[:200]
         for stamp in re.finditer(re.escape(attribute), out):
-            assert out[stamp.end():stamp.end() + 1] in _NAME_ENDS_HERE, page[:200]
+            assert _STAMP_FITS.match(out, stamp.end()), page[:200]
         _check_against_html_parser(page, out, nonce)
 
 

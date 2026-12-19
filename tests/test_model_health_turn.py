@@ -642,31 +642,34 @@ def test_a_model_written_intent_is_never_quoted(make):
 
 # ── Stop ─────────────────────────────────────────────────────────────────────────────────
 
+class _StopAfterSay(_Buffer):
+    """The person presses Stop once the reply's first sentence is on the screen, before the
+    rest of the round streams."""
+
+    def __call__(self, text):
+        super().__call__(text)
+        if SAY in self.text:
+            from vaf.core.task_queue import TaskQueue
+            TaskQueue().request_stop(SESSION)
+
+
 def test_stop_never_reruns(make, monkeypatch):
-    agent = make("openai")
+    """The stopped reply alone would be re-run (no tool ran for a request that needs one), so
+    the re-run is what the Stop prevents. MUTATION: never press Stop (`_Buffer` instead of
+    `_StopAfterSay`) - red."""
+    backend = ScriptedBackend([SAY + " und dann noch"], aside="ok")
+    agent = make(backend=backend)
     _ledger(agent, 5.0)
     lines = []
     monkeypatch.setattr(agent_mod, "append_domain_log",
                         lambda domain, msg, *a, **kw: lines.append(str(msg)))
     from vaf.core.task_queue import TaskQueue
-    calls = []
-
-    def backend(messages=None, **kw):
-        if not kw.get("tools"):
-            yield "ok"
-            return
-        calls.append(kw)
-        yield SAY
-        TaskQueue().request_stop(SESSION)       # the person pressed Stop mid-generation
-        yield " und dann noch"
-
-    agent.api_backend.chat_completion = backend
     before = agent.main_persistence.get_model_health()
     try:
-        agent.chat_step(user_input=ASK, raw_user_input=ASK, stream_callback=_Buffer())
+        agent.chat_step(user_input=ASK, raw_user_input=ASK, stream_callback=_StopAfterSay())
     finally:
         TaskQueue().clear_stop(SESSION)
-    assert len(calls) == 1, "a stopped generation was re-run"
+    assert len([r for r in backend.requests if r.streamed]) == 1, "a stopped generation was re-run"
     assert not [ln for ln in lines if ln.startswith("[MODEL_HEALTH]")]
     assert agent.main_persistence.get_model_health() == before, "the ledger was committed"
 

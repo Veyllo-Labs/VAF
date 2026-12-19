@@ -374,17 +374,20 @@ def test_no_phrase_list_in_the_cleaners(func):
 @pytest.fixture
 def api_agent(monkeypatch, tmp_path):
     """The real Agent on a scripted model: one streamed round per turn, every round's chunks
-    joined into its text."""
+    joined into its text. The scripted round streams that text in deltas cut at whitespace,
+    so a marker is never cut inside itself here; what these cases pin is the cleaner and the
+    answer probe over a whole round. A delta edge right after `</think>` is the third case
+    below; the exact provider splits are the local lane's cases (`_Stream`)."""
     from vaf.core.platform import Platform
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
     for var in ("VAF_IN_SUBAGENT_TERMINAL", "VAF_THINKING_MODE", "VAF_IN_AUTOMATION"):
         monkeypatch.delenv(var, raising=False)
     from vaf import ScriptedBackend
-    script = {"rounds": []}
+    script = {"rounds": [], "before": 0}
 
     def step(request):
-        if len([r for r in backend.requests if r.streamed]) > 6:
+        if len([r for r in backend.requests if r.streamed]) - script["before"] > 6:
             raise AssertionError("runaway turn: more than six requests")
         rounds = script["rounds"]
         return "".join(rounds.pop(0) if len(rounds) > 1 else rounds[0])
@@ -402,11 +405,12 @@ def api_agent(monkeypatch, tmp_path):
 
     def run(chunks):
         script["rounds"] = list(chunks) if chunks and isinstance(chunks[0], list) else [chunks]
+        script["before"] = len([r for r in backend.requests if r.streamed])
         streamed = []
         returned = a.chat_step(user_input="Kannst du das erledigen?",
                                raw_user_input="Kannst du das erledigen?",
                                stream_callback=streamed.append)
-        a.main_requests = len([r for r in backend.requests if r.streamed])
+        a.main_requests = len([r for r in backend.requests if r.streamed]) - script["before"]
         return "".join(c for c in streamed if isinstance(c, str)), returned
 
     a.run = run
@@ -418,7 +422,10 @@ def api_agent(monkeypatch, tmp_path):
      "I will send the report to Alice at 9:00 tomorrow, as you asked."),
     (["<think>Plan.</think>", "I will answer in detail below.\n\nThe disk is 40% full."],
      "I will answer in detail below.\n\nThe disk is 40% full."),
-], ids=["i-will-one-line", "marked-then-answer-in-detail"])
+    # "<think>Plan.</think>\n\n" is one delta and the answer starts the next one.
+    (["<think>Plan.</think>\n\n", "I will answer in detail below."],
+     "I will answer in detail below."),
+], ids=["i-will-one-line", "marked-then-answer-in-detail", "marker-ends-a-delta"])
 def test_api_turn_returns_its_answer_whole(api_agent, chunks, expected):
     streamed, returned = api_agent.run(chunks)
     assert expected in streamed

@@ -12,8 +12,7 @@ now marks each generation (`round_start`, `TurnStatus.rounds`) and the hosts lay
 per round.
 
 On the real `Agent` with only the model replaced (the local server's HTTP post, or a
-`vaf.ScriptedBackend`), and through the real queue runner with the API lane's
-`chat_completion` faked (one of its turns needs a Stop after a round's last frame).
+`vaf.ScriptedBackend`), and through the real queue runner on a `vaf.ScriptedBackend`.
 
 MUTATIONS, each turns the named test red:
 - remove the `round_start` emit, or move it below the provider request
@@ -471,15 +470,16 @@ def runner_world(monkeypatch, tmp_path):
         var.reset(token)
 
 
-def _run_one_turn(monkeypatch, world, text, provider, keep_grounding=False, stop=None):
+def _run_one_turn(monkeypatch, world, text, backend, keep_grounding=False, stop=None):
+    """One task through the real runner loop, on an agent built on ``backend`` (a
+    `vaf.ScriptedBackend`)."""
     import time as _time
 
     import vaf.core.headless_runner as hr
     import vaf.core.subagent_ipc as ipc_mod
     from vaf.core.agent import Agent
     from vaf.core.task_queue import AgentTask
-    agent = Agent(register_signals=False, run_kind="chat",
-                  config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
+    agent = Agent(register_signals=False, run_kind="chat", backend=backend)
     agent._current_chat_source = "web"
     monkeypatch.setattr(agent, "_try_workflow", lambda *a, **k: None)
     monkeypatch.setattr(agent, "_route_tools", lambda text: [TASK])
@@ -491,7 +491,6 @@ def _run_one_turn(monkeypatch, world, text, provider, keep_grounding=False, stop
     sinks = []
     real_set = agent.set_event_sink
     monkeypatch.setattr(agent, "set_event_sink", lambda s: (sinks.append(s), real_set(s))[1])
-    agent.api_backend.chat_completion = provider
     listeners_before = agent._event_listeners
 
     task = AgentTask(session_id=SESSION, input_text=text, source="web", metadata={
@@ -538,23 +537,11 @@ def test_runner_streams_and_stores_a_turn_per_round(runner_world, monkeypatch):
     projection of the stored chat shows the round-1 text above the tool card."""
     from vaf.harness.web_server import _history_projection
     from vaf.core.session import SessionManager
-    calls = []
+    backend = ScriptedBackend([ScriptedBackend.tool_call(TASK, {}, text="Ich schaue nach."),
+                               "Fertig: alle zehn Pakete sind installiert."], aside="ok")
 
-    def provider(messages=None, **kw):
-        if not kw.get("tools"):
-            yield "ok"
-            return
-        calls.append(kw)
-        if len(calls) == 1:
-            yield "Ich schaue nach."
-            yield json.dumps({"tool_calls": [{"index": 0, "id": "c1", "type": "function",
-                                              "function": {"name": TASK, "arguments": "{}"}}]})
-            yield json.dumps({"finish_reason": "tool_calls"})
-            return
-        yield "Fertig: alle zehn Pakete sind installiert."
-
-    run = _run_one_turn(monkeypatch, runner_world, ASK, provider)
-    assert len(calls) == 2
+    run = _run_one_turn(monkeypatch, runner_world, ASK, backend)
+    assert len([r for r in backend.requests if r.streamed]) == 2
 
     updates = [kw for name, _, kw in run.web.events if name == "emit_agent_message"]
     assert updates and all(isinstance(u.get("round"), int) for u in updates), updates
@@ -568,14 +555,15 @@ def test_runner_streams_and_stores_a_turn_per_round(runner_world, monkeypatch):
     answer = [m for m in run.stored["messages"] if m["role"] == "assistant"][-1]
     assert answer["content"] == "Fertig: alle zehn Pakete sind installiert."
     assert answer["metadata"]["rounds"] == [
-        {"round": 1, "text": "Ich schaue nach.", "tool_call_ids": ["c1"], "answer": False},
+        {"round": 1, "text": "Ich schaue nach.", "tool_call_ids": ["call_1"], "answer": False},
         {"round": 2, "text": "Fertig: alle zehn Pakete sind installiert.", "tool_call_ids": [],
          "answer": True},
     ]
     shown = _history_projection(SessionManager().load(SESSION), SESSION)
     turn = shown[next(i for i, e in enumerate(shown) if e["role"] == "user" and e["content"] == ASK):]
     assert [(e["role"], e.get("round"), e.get("toolId")) for e in turn] == [
-        ("user", None, None), ("assistant", 1, None), ("tool", None, "c1"), ("assistant", 2, None)]
+        ("user", None, None), ("assistant", 1, None), ("tool", None, "call_1"),
+        ("assistant", 2, None)]
 
 
 def test_runner_stores_the_turn_id_on_the_answer(runner_world, monkeypatch):
@@ -584,10 +572,8 @@ def test_runner_stores_the_turn_id_on_the_answer(runner_world, monkeypatch):
     MUTATION: drop the turn id from the runner's answer metadata - red."""
     from vaf.core.session import TURN_ID_KEY
 
-    def provider(messages=None, **kw):
-        yield "Erledigt."
-
-    run = _run_one_turn(monkeypatch, runner_world, "Mach es kurz", provider)
+    backend = ScriptedBackend(lambda request: "Erledigt.", aside="Erledigt.")
+    run = _run_one_turn(monkeypatch, runner_world, "Mach es kurz", backend)
     answer = [m for m in run.stored["messages"] if m["role"] == "assistant"][-1]
     assert answer["content"] == "Erledigt."
     assert answer["metadata"][TURN_ID_KEY] == run.task.turn_id
@@ -609,17 +595,13 @@ def test_runner_stores_a_corrected_turn_whole(runner_world, monkeypatch):
     fixed = "Korrektur: gespeichert wurde nichts, es lief kein Werkzeug."
     verdicts = iter([(True, "Die Datei ist gespeichert.")])
 
-    def provider(messages=None, **kw):
-        if not kw.get("tools"):
-            yield "ok"
-            return
-        provider.n = getattr(provider, "n", 0) + 1
-        yield flagged if provider.n == 1 else fixed
+    first = iter([flagged])
+    backend = ScriptedBackend(lambda request: next(first, fixed), aside="ok")
 
     from vaf.core.agent import Agent
     monkeypatch.setattr(Agent, "_detect_ungrounded_result_claim",
                         lambda self, text, res: next(verdicts, (False, None)))
-    run = _run_one_turn(monkeypatch, runner_world, "Speichere bitte die Datei", provider,
+    run = _run_one_turn(monkeypatch, runner_world, "Speichere bitte die Datei", backend,
                         keep_grounding=True)
     answer = [m for m in run.stored["messages"] if m["role"] == "assistant"][-1]
     assert flagged in answer["content"] and fixed in answer["content"]
@@ -676,22 +658,17 @@ def test_runner_stop_from_the_stream_stays_in_its_round(runner_world, monkeypatc
     flagged = "Die Datei liegt jetzt im Projektordner und ist gespeichert."
     state = {"stop": False}
 
-    def provider(messages=None, **kw):
-        if not kw.get("tools"):
-            yield "ok"
-            return
-        provider.n = getattr(provider, "n", 0) + 1
-        if provider.n == 1:
-            yield flagged
-            return
+    def second_round(request):
+        # Pressed as round 2 starts to stream: the runner's stream raises on its next delta.
         state["stop"] = True
-        yield "Korrektur: gespeichert wurde nichts."
+        return "Korrektur: gespeichert wurde nichts."
 
+    backend = ScriptedBackend([flagged, second_round], aside="ok")
     from vaf.core.agent import Agent
     verdicts = iter([(True, "Die Datei ist gespeichert.")])
     monkeypatch.setattr(Agent, "_detect_ungrounded_result_claim",
                         lambda self, text, res: next(verdicts, (False, None)))
-    run = _run_one_turn(monkeypatch, runner_world, "Speichere bitte die Datei", provider,
+    run = _run_one_turn(monkeypatch, runner_world, "Speichere bitte die Datei", backend,
                         keep_grounding=True, stop=lambda: state["stop"])
     clears, updates = _stop_events(run)
     assert clears == [], "a stop cleared a bubble by position"
@@ -711,26 +688,28 @@ def test_runner_engine_stop_stays_in_its_round_and_is_stored_per_round(runner_wo
     state = {"stop": False}
     monkeypatch.setattr(tq_mod.TaskQueue, "should_stop", lambda self, sid: state["stop"])
     monkeypatch.setattr(tq_mod.TaskQueue, "clear_stop", lambda self, sid: None)
+    backend = ScriptedBackend([ScriptedBackend.tool_call(TASK, {}, text="Erster Schritt."),
+                               ScriptedBackend.tool_call(TASK, {}, text="Zweiter Schritt.")],
+                              aside="ok")
+    real_run = _Install.run
 
-    def provider(messages=None, **kw):
-        if not kw.get("tools"):
-            yield "ok"
-            return
-        provider.n = getattr(provider, "n", 0) + 1
-        yield ("Erster Schritt." if provider.n == 1 else "Zweiter Schritt.")
-        yield json.dumps({"tool_calls": [{"index": 0, "id": f"c{provider.n}", "type": "function",
-                                          "function": {"name": TASK, "arguments": "{}"}}]})
-        yield json.dumps({"finish_reason": "tool_calls"})
-        if provider.n == 2:
+    def run_then_stop(self, **kwargs):
+        # Pressed while round 2's tool runs, so the engine sees it at the top of round 3.
+        result = real_run(self, **kwargs)
+        if len(self.calls) == 2:
             state["stop"] = True
+        return result
 
-    run = _run_one_turn(monkeypatch, runner_world, ASK, provider)
+    monkeypatch.setattr(_Install, "run", run_then_stop)
+    run = _run_one_turn(monkeypatch, runner_world, ASK, backend)
     clears, updates = _stop_events(run)
     assert clears == []
     assert (updates[-1]["round"], updates[-1]["content"]) == (2, "Zweiter Schritt.\n\n*[Generation stopped]*")
     answer = [m for m in run.stored["messages"] if m["role"] == "assistant"][-1]
     assert [(r["round"], r["text"], r["tool_call_ids"]) for r in answer["metadata"]["rounds"]] == [
-        (1, "Erster Schritt.", ["c1"]), (2, "Zweiter Schritt.\n\n*[Generation stopped]*", ["c2"])]
+        (1, "Erster Schritt.", ["call_1"]),
+        (2, "Zweiter Schritt.\n\n*[Generation stopped]*", ["call_2"])]
+    assert len([r for r in backend.requests if r.streamed]) == 2, "a third round was asked"
     # The stored text and the reloaded round hold the notice the live bubble showed.
     assert answer["content"] == "Zweiter Schritt.\n\n*[Generation stopped]*"
 

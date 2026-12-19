@@ -29,6 +29,7 @@ from app_link_env import SCOPE_A, SCOPE_B, app_link_home, open_app_turn  # noqa:
 from test_agent_events_web_sink import (ALICE, BOB, CHAT_A, _add_bob_elsewhere, _Sock, _take,
                                         web)  # noqa: F401  (fixture)
 from test_turn_rounds import ASK, _run_one_turn, runner_world  # noqa: F401  (fixture)
+from vaf import ScriptedBackend
 from vaf.core import agent_events
 from vaf.core.agent_events import AgentEvent
 
@@ -578,7 +579,8 @@ def test_the_round_listener_comes_off_when_the_turn_raises(runner_world, monkeyp
         raise RuntimeError("the model broke")
 
     monkeypatch.setattr(Agent, "chat_step", chat_step)
-    run = _run_one_turn(monkeypatch, runner_world, ASK, lambda *a, **k: iter(()))
+    # chat_step itself is replaced, so the model is never asked.
+    run = _run_one_turn(monkeypatch, runner_world, ASK, ScriptedBackend())
     assert seen == [1], "the round listener was not on the agent during the turn"
     assert run.agent._event_listeners == run.listeners_before
     assert run.sinks == []
@@ -590,14 +592,12 @@ def test_the_round_listener_comes_off_when_the_turn_is_stopped(runner_world, mon
     MUTATION: remove the `remove_event_listener` in the turn's `finally` - red."""
     state = {"stop": False}
 
-    def provider(messages=None, **kw):
-        if not kw.get("tools"):
-            yield "ok"
-            return
+    def first_round(request):
         state["stop"] = True
-        yield "Ich fange an."
+        return "Ich fange an."
 
-    run = _run_one_turn(monkeypatch, runner_world, ASK, provider, stop=lambda: state["stop"])
+    run = _run_one_turn(monkeypatch, runner_world, ASK, ScriptedBackend([first_round], aside="ok"),
+                        stop=lambda: state["stop"])
     assert run.agent._event_listeners == run.listeners_before
     assert run.sinks == []
     updates = [kw for n, _, kw in run.web.events if n == "emit_agent_message"]

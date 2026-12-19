@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""Ratchet: the hand-written fake models do not grow back.
+"""Ratchet: the two known spellings of a hand-written fake model do not grow back.
 
 Before `vaf.ScriptedBackend`, a test that wanted an agent turn without a model replaced a
 private attribute, `agent.api_backend.chat_completion`, with a generator of its own, after
@@ -11,10 +11,12 @@ converted. What is left is pinned here site for site, per file, each with the re
 scripted model cannot stand in for it:
 
 - K1, the protocol below the request record is the subject: a malformed or partial frame, a
-  Stop between two chunks, a provider's literal error text, the engine's own `[Error]`
-  status, or a request parameter the record does not carry (`max_tokens`). A scripted model
-  refuses to produce these by design: its chunks are content and its record is the messages,
-  the tools and whether the request streamed.
+  Stop at an exact chunk edge or between raw frames, a provider's literal error text, the
+  engine's own `[Error]` status, or a request parameter the record does not carry
+  (`max_tokens`). A scripted model refuses to produce these by design: its chunks are
+  content and its record is the messages, the tools and whether the request streamed. A Stop
+  between text deltas alone is no reason: a scripted round streams its text in several
+  deltas so a Stop can land between them.
 - K2, a provider lane is the subject: `tool_choice` and the forced re-run exist only where a
   provider's spec offers them, and a scripted model is no provider.
 - The class-level patches: the subject is the layer below the scripted model (the real
@@ -24,6 +26,9 @@ scripted model cannot stand in for it:
 
 The maps are exact, not ceilings: a converted site must leave its map, a new site in a kept
 file is refused, and a new file is refused. A new test builds on the primitive instead.
+Named boundary: the maps see these two spellings only. A fake installed another way (a whole
+stand-in object assigned as `agent.api_backend`, a manager subclass handed to a lane) is not
+counted; matching those would also match the many legitimate `api_backend = None` lines.
 
 What the class-patch pattern does not count: a tripwire. A test that binds the manager
 class to a local name and replaces a method with one that only raises refuses a lane (it
@@ -55,7 +60,6 @@ VOICE_PATCHED = re.compile(
     r"setattr\([^\n]*[\"'](voice_reply|chime_in_reply|_call_model|is_exclusive)[\"']")
 
 _K1_ERROR_TEXT = "K1: the provider's literal error text and a raise mid-stream are the subject"
-_K1_STOP = "K1: a Stop pressed between two chunks of one round is the subject"
 _K2_TOOL_CHOICE = ("K2: the provider lane's request shape (tool_choice, the forced re-run) is "
                    "the subject")
 
@@ -70,23 +74,20 @@ HAND_ASSIGNED_KEPT = {
            "not carry it"),
     "tests/test_contact_turn_error_reply.py": (1, _K1_ERROR_TEXT),
     "tests/test_empty_retry_history.py": (
-        1, "K1: the shared turn driver presses Stop between chunks, and one importer runs it "
-           "on the local server lane"),
+        1, "K1: the shared turn driver presses Stop at an exact chunk edge (`[first_chunk, "
+           "STOP, ...]`), and the stopped text is asserted byte for byte"),
     "tests/test_failed_turn_context.py": (
         1, "K1: the 401 text with the key, the engine's own `[Error]` status and a raise "
            "mid-stream are the subject"),
     "tests/test_front_office_tool_set.py": (1, _K2_TOOL_CHOICE + " (the OpenAI lane)"),
-    "tests/test_model_health_turn.py": (
-        2, _K2_TOOL_CHOICE + " per `provider_name`; and " + _K1_STOP),
+    "tests/test_model_health_turn.py": (1, _K2_TOOL_CHOICE + " per `provider_name`"),
     "tests/test_stop_after_tool_call.py": (
-        1, _K1_STOP + ", with raw tool-call frames"),
+        1, "K1: a Stop pressed between raw tool-call frames (before the finish frame, inside "
+           "the arguments, before the name frame) is the subject"),
     "tests/test_tool_advice.py": (1, _K2_TOOL_CHOICE + " (deepseek against openai)"),
     "tests/test_tool_arguments_decode.py": (
         1, "K1: a malformed argument string is the subject; a scripted tool call takes only "
            "a JSON object"),
-    "tests/test_turn_rounds.py": (
-        1, "K1: a Stop set after a round's last frame and before its tool runs is the "
-           "subject"),
 }
 
 _BELOW = "the layer below a scripted model is the subject: "

@@ -73,7 +73,7 @@ SWITCHING_NOTE = "Still opening the chat you picked; send your message once it i
 # only said (the app never replaces what the person typed again).
 BACK_IN_BOX = "Your message is back in the input box."
 NOT_SENT = "Your message was not sent."
-CHAT_CHANGED_NOTE = "Another chat opened while your message was being sent."
+CHAT_CHANGED_NOTE = "Another chat opened before your message went out."
 SNAPSHOT_SAVED_NOTE = ("Saved. The running VAF service keeps the value it read until it "
                        "restarts (`vaf restart`).")
 
@@ -81,6 +81,9 @@ SNAPSHOT_SAVED_NOTE = ("Saved. The running VAF service keeps the value it read u
 OPEN_TIMEOUT_S = 10.0
 # How long quitting waits for the service to answer the removal of an untouched chat.
 QUIT_WAIT_S = 2.0
+# How long a start stopped by a signal waits for the new chat it already asked for, to
+# learn its id and remove it again.
+NEW_CHAT_GRACE_S = 1.0
 
 THINK_OPEN = "<think>"
 THINK_CLOSE = "</think>"
@@ -347,6 +350,8 @@ class ServiceBridge:
         `ChatRefused` when the account may not open it or the service does not answer, and
         AttachFailed as soon as `should_stop()` says a signal was recorded (the wait is read
         in short slices for that)."""
+        if should_stop is not None and should_stop():
+            raise AttachFailed()                # before anything is asked of the service
         request = self._new_switch("load" if session_id else "new",
                                    str(session_id) if session_id else None, timer=False)
         if session_id:
@@ -354,9 +359,16 @@ class ServiceBridge:
         else:
             self._socket.send("new_session")
         deadline = time.monotonic() + timeout
+        stop_at = None
         while request in self._switches:
             if should_stop is not None and should_stop():
-                raise AttachFailed()
+                # A new chat asked for is made by the service whether or not this start goes
+                # on: its answer, which names it, is waited for a moment, so the boot's
+                # cleanup can remove it. A load leaves nothing behind.
+                if stop_at is None:
+                    stop_at = time.monotonic() + (NEW_CHAT_GRACE_S if not session_id else 0.0)
+                if time.monotonic() >= stop_at:
+                    raise AttachFailed()
             left = deadline - time.monotonic()
             if left <= 0:
                 raise ChatRefused(_not_opened(session_id))
@@ -860,7 +872,8 @@ class ServiceBridge:
             # so a later refusal is not taken for it (named boundary: a service slower than
             # the wait that then refuses it gives that refusal to the next request).
             self._settle_ask("load", request["wanted"])
-        self.events.event_note("Session", _not_opened(request["wanted"]), "error")
+        title = next((r["name"] for r in self._rows if r.get("id") == request["wanted"]), "")
+        self.events.event_note("Session", _not_opened(request["wanted"], title), "error")
 
     def rename_session(self, session_id: str, new_name: str) -> None:
         """Rename a chat. Reported once the service's chat list shows the new name, never on
@@ -1099,7 +1112,10 @@ def _chat_label(name: str, sid: str) -> str:
     return f'chat "{name}"' if name else f"chat {sid[:12]}"
 
 
-def _not_opened(session_id) -> str:
+def _not_opened(session_id, title: str = "") -> str:
+    if session_id and title:
+        return (f'The VAF service did not open chat "{title}". `vaf session list` shows the '
+                "chats.")
     if session_id:
         return (f"The VAF service did not open chat {session_id}. `vaf session list` shows "
                 "the chats.")
@@ -1162,19 +1178,50 @@ EXIT_WAIT_S = 10.0
 SLOW_NOTE_S = 1.0
 
 
+ENDING_NOTE = "Ending this terminal's sign-in ..."
+STAYS_LISTED_NOTE = ("The account store did not answer in time. The sign-in stays listed under "
+                     "Settings, Account until it expires; end it there.")
+STOPPING_NOTE = "Stopping after the sign-in ..."
+# The lines said once per process: a slow store and the exit wait after it say one line.
+_said: set = set()
+
+
+def _say_once(line: str) -> None:
+    if line in _said:
+        return
+    _said.add(line)
+    from vaf.cli.ui import UI
+    UI.info(line)
+
+
+def _teardown_left() -> float:
+    """What is left of the lane's one teardown budget (`EXIT_WAIT_S` from the first teardown
+    step, `stopping_at`): the token's end and the exit wait share it, so a slow store holds
+    the terminal at most that long in all."""
+    guard = _ACTIVE_GUARD[-1] if _ACTIVE_GUARD else None
+    if guard is None:
+        return EXIT_WAIT_S
+    if guard.stopping_at is None:
+        guard.stopping_at = time.monotonic()
+    return max(0.0, guard.stopping_at + EXIT_WAIT_S - time.monotonic())
+
+
 def _wait_for_inflight(deadline: float) -> None:
-    """Wait, until `deadline` (monotonic), for the account-store work still running."""
+    """Wait, until `deadline` (monotonic), for the account-store work still running; say
+    what it waits for, once, and what a person can do when the time ran out first."""
     with _INFLIGHT_LOCK:
         pending = [done for done in _INFLIGHT if not done.is_set()]
     if not pending:
         return
-    from vaf.cli.ui import UI
-    UI.info("Ending this terminal's sign-in ...")
+    _say_once(ENDING_NOTE)
     for done in pending:
         done.wait(max(0.0, deadline - time.monotonic()))
+    if not all(done.is_set() for done in pending):
+        _say_once(STAYS_LISTED_NOTE)
 
 
-def _run_auth(work, *, timeout: float = 30.0, undo=None, slow_note: str = ""):
+def _run_auth(work, *, timeout: float = 30.0, undo=None, slow_note: str = "",
+              stop_note: str = ""):
     """`work(db)` against the account store, on a thread of its own with its own event loop:
     the store's main-thread engine keeps a pool tied to the first loop, and this process asks
     the store twice (the mint at the start, the end at quit) from two loops.
@@ -1186,7 +1233,9 @@ def _run_auth(work, *, timeout: float = 30.0, undo=None, slow_note: str = ""):
     attached lane nothing ends the wait but its timeout (`exit_on_signals` never raises while
     the lane owns work); a caller without that guard whose wait a KeyboardInterrupt ends
     leaves a result that had already arrived to nobody (named boundary: only tests call it
-    so). `slow_note` is said once when the wait passes `SLOW_NOTE_S`."""
+    so). `slow_note` is said once when the wait passes `SLOW_NOTE_S`; `stop_note` once when a
+    signal is recorded while it waits, so a Ctrl+C that has to wait for the store is
+    answered at once (the wait is read in short slices for both)."""
     import asyncio
 
     box: Dict[str, Any] = {}
@@ -1224,13 +1273,18 @@ def _run_auth(work, *, timeout: float = 30.0, undo=None, slow_note: str = ""):
     with _INFLIGHT_LOCK:
         _INFLIGHT.add(done)
     worker = threading.Thread(target=_go, daemon=True, name="vaf-attach-auth")
-    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    deadline = started + timeout
     try:
         worker.start()
-        if slow_note and not done.wait(min(SLOW_NOTE_S, timeout)):
-            from vaf.cli.ui import UI
-            UI.info(slow_note)
-        done.wait(max(0.0, deadline - time.monotonic()))
+        while not done.wait(max(0.0, min(0.1, deadline - time.monotonic()))):
+            if time.monotonic() >= deadline:
+                break
+            if slow_note and time.monotonic() - started >= SLOW_NOTE_S:
+                _say_once(slow_note)
+            guard = _ACTIVE_GUARD[-1] if _ACTIVE_GUARD else None
+            if stop_note and guard is not None and guard.signalled:
+                _say_once(stop_note)
     except BaseException:
         with lock:
             abandoned.set()
@@ -1256,8 +1310,7 @@ def _end_token_now(token: str) -> None:
     """End this terminal's session row of `token` (`sessions.end_session`)."""
     async def _do(db):
         await _end_session(db, (token,))
-    _run_auth(_do, timeout=EXIT_WAIT_S,
-              slow_note="Ending this terminal's sign-in (the account store is slow) ...")
+    _run_auth(_do, timeout=_teardown_left(), slow_note=ENDING_NOTE)
 
 
 def mint_token() -> Tuple[str, Callable[[], None]]:
@@ -1278,7 +1331,7 @@ def mint_token() -> Tuple[str, Callable[[], None]]:
 
     try:
         minted = _run_auth(_mint, undo=_end_session,
-                           slow_note="Signing this terminal in ...")
+                           slow_note="Signing this terminal in ...", stop_note=STOPPING_NOTE)
     except sessions.ProgramTokenRefused as exc:
         raise _fail(exc.message) from None
     except Exception as exc:
@@ -1312,27 +1365,33 @@ def boot_service_bridge(events, theme_key: str, session_id: Optional[str], *,
     from vaf.cli.gate import require_admin_password
     from vaf.harness.ws_client import ServiceRefused, ServiceSocket
 
-    if not require_admin_password():
-        from vaf.cli.ui import UI
+    from vaf.cli.ui import UI
+    try:
+        opened = require_admin_password()
+    except AttachFailed:
+        # Ctrl+C at the password prompt: the prompt's line ends, and it says what the
+        # in-process lane says.
+        print()
+        UI.info("Authentication failed.")
+        raise
+    if not opened:
         UI.info("Authentication failed.")
         raise AttachFailed()
 
     if guard is not None:
         guard.owning = True
     token, end_token = mint_token()
-    socket = None
+    socket = bridge = None
     try:
         _signalled(guard)
         try:
             socket = ServiceSocket.connect(token)
         except ServiceRefused as exc:
             raise _fail(exc.reason) from None
-        _signalled(guard)
         bridge = ServiceBridge(socket, events, end_token=end_token)
         if session_id:
             # The service says nothing about a chat it cannot load, so the wait below is
             # silent; this line says what it waits for.
-            from vaf.cli.ui import UI
             UI.info(f"Opening chat {session_id} ...")
         try:
             bridge.open_chat(session_id,
@@ -1344,6 +1403,14 @@ def boot_service_bridge(events, theme_key: str, session_id: Optional[str], *,
             guard.bridge = bridge
         return bridge
     except BaseException:
+        # The teardown's one budget starts here (`_teardown_left`): the token's end and the
+        # exit wait share it.
+        if guard is not None and guard.stopping_at is None:
+            guard.stopping_at = time.monotonic()
+        if bridge is not None:
+            # A new chat the service already made for this start is not left behind: the
+            # service removes it when it is still untouched (`_remove_if_untouched`).
+            bridge._remove_if_untouched(str(bridge.session.id))
         if socket is not None:
             socket.close()
         try:

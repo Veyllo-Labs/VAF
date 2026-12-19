@@ -1364,3 +1364,11 @@ def test_an_answer_a_load_waits_for_is_never_the_new_chat(boot, monkeypatch):
                        "messages": []})
     assert _until(lambda: bridge.session.id == "web_chat-unlisted-0009")
     assert "web_chat-unlisted-0009" not in bridge._husks
+
+
+
+def test_a_chat_that_did_not_open_is_named_by_its_title():
+    from vaf.cli.tui_app.service_bridge import _not_opened
+    assert _not_opened("web_chat-x-0001", "Trip plans").startswith(
+        'The VAF service did not open chat "Trip plans".')
+    assert "web_chat-x-0001" in _not_opened("web_chat-x-0001")

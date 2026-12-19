@@ -3099,18 +3099,50 @@ def test_no_test_searches_an_oserror_for_its_raw_filename():
 # business: they end that process, and a test that does it fails visibly.
 
 _OWN_PROCESS = {"os.getpid()", "os.getpgrp()", "0"}
+_SIGNAL_CALLS = {"os.kill", "os.killpg"}
+
+
+def _from_os(tree: ast.Module) -> dict:
+    """The names a module imports from `os` (`from os import kill as k`), as `os.<name>`."""
+    names = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "os":
+            for alias in node.names:
+                names[alias.asname or alias.name] = f"os.{alias.name}"
+    return names
+
+
+def _canonical(node, imported: dict) -> str:
+    """`ast.unparse(node)` with a bare name imported from `os` spelled `os.<name>`."""
+    if isinstance(node, ast.Call):
+        return _canonical(node.func, imported) + "()" if not node.args else ast.unparse(node)
+    if isinstance(node, ast.Name) and node.id in imported:
+        return imported[node.id]
+    return ast.unparse(node)
 
 
 def _own_process_signals(source: str):
     """(line_no, function, call) per `os.kill`/`os.killpg` a test sends to its own process
-    (or process group) in a function the Windows leg runs. Code in a string (a child
-    process's script) is not a call here."""
+    (or process group) where the Windows leg runs it: in a function the leg enters, up to
+    the statement that skips it (`_windows_runs`' last line). The process is named directly
+    (`os.getpid()`, `os.getpgrp()`, 0), through a name the function bound to one of those
+    (`pid = os.getpid()`), and the calls may be imported from `os` (`from os import kill`).
+    Code in a string (a child process's script) is not a call here."""
+    tree = ast.parse(source)
+    imported = _from_os(tree)
     hits = []
-    for fn in _functions_run_on_windows(ast.parse(source)):
+    for fn, last in _windows_runs(tree):
+        aliases = set()
         for node in ast.walk(fn):
-            if (isinstance(node, ast.Call) and node.args
-                    and ast.unparse(node.func) in ("os.kill", "os.killpg")
-                    and ast.unparse(node.args[0]) in _OWN_PROCESS):
+            if (isinstance(node, ast.Assign)
+                    and _canonical(node.value, imported) in _OWN_PROCESS):
+                aliases |= {t.id for t in node.targets if isinstance(t, ast.Name)}
+        for node in ast.walk(fn):
+            if (isinstance(node, ast.Call) and node.args and node.lineno <= last
+                    and _canonical(node.func, imported) in _SIGNAL_CALLS
+                    and (_canonical(node.args[0], imported) in _OWN_PROCESS
+                         or (isinstance(node.args[0], ast.Name)
+                             and node.args[0].id in aliases))):
                 hits.append((node.lineno, fn.name, ast.unparse(node)))
     return hits
 
@@ -3130,22 +3162,66 @@ def test_the_own_process_signal_class_is_read_as_intended():
     nested = ("import os, signal\ndef test_x():\n    def mint():\n"
               "        os.kill(os.getpid(), signal.SIGTERM)\n    mint()\n")
     assert _own_process_signals(nested) == [(4, "test_x", "os.kill(os.getpid(), signal.SIGTERM)")]
+    aliased = ("import os, signal\ndef test_x():\n    pid = os.getpid()\n"
+               "    os.kill(pid, signal.SIGTERM)\n")
+    assert _own_process_signals(aliased) == [(4, "test_x", "os.kill(pid, signal.SIGTERM)")]
+    imported = ("import signal\nfrom os import getpid, kill\ndef test_x():\n"
+                "    kill(getpid(), signal.SIGTERM)\n")
+    assert _own_process_signals(imported) == [(4, "test_x", "kill(getpid(), signal.SIGTERM)")]
+    # A test that skips itself in its body runs on Windows up to that statement: a signal
+    # before the skip is a hit, one after it is not.
+    before = ("import os, signal, pytest\ndef test_x():\n    os.kill(os.getpid(), signal.SIGTERM)\n"
+              '    if os.name == "nt":\n        pytest.skip("posix")\n')
+    assert _own_process_signals(before) == [(3, "test_x", "os.kill(os.getpid(), signal.SIGTERM)")]
+    after = ('import os, signal, pytest\ndef test_x():\n    if os.name == "nt":\n'
+             '        pytest.skip("posix")\n    os.kill(os.getpid(), signal.SIGTERM)\n')
+    assert _own_process_signals(after) == []
 
 
-def _a_program(rel: str, tree: ast.Module) -> bool:
+def _a_program(rel: str, tree: ast.Module, imported_modules) -> bool:
     """A module the tests start as a child program (`python fake_soffice.py ...`): not a test
-    module, and it has a top-level `if __name__ == "__main__":`. Its own process is the
+    module, it has exactly `if __name__ == "__main__":` at its top level, and no test module
+    imports it (an imported helper's functions run in the runner). Its own process is the
     child, never the runner."""
+    def _main_guard(node) -> bool:
+        return (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)
+                and isinstance(node.test.left, ast.Name) and node.test.left.id == "__name__"
+                and len(node.test.ops) == 1 and isinstance(node.test.ops[0], ast.Eq)
+                and isinstance(node.test.comparators[0], ast.Constant)
+                and node.test.comparators[0].value == "__main__")
     return (not Path(rel).name.startswith("test_")
-            and any(isinstance(n, ast.If) and "__main__" in ast.unparse(n.test)
-                    for n in tree.body))
+            and Path(rel).stem not in imported_modules
+            and any(_main_guard(n) for n in tree.body))
+
+
+def _imported_modules(trees) -> set:
+    names = set()
+    for _rel, tree, _source in trees:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names |= {a.name.split(".")[0] for a in node.names}
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                names.add(node.module.split(".")[0])
+    return names
+
+
+def test_a_program_is_only_a_module_nothing_imports():
+    """MUTATION: accept any test of `__name__`, or a module a test imports - red."""
+    program = ast.parse('def main():\n    pass\nif __name__ == "__main__":\n    main()\n')
+    assert _a_program("tests/fake_x.py", program, set())
+    assert not _a_program("tests/fake_x.py", program, {"fake_x"})
+    assert not _a_program("tests/test_x.py", program, set())
+    reversed_guard = ast.parse('if __name__ != "__main__":\n    pass\n')
+    assert not _a_program("tests/fake_x.py", reversed_guard, set())
 
 
 def test_no_test_signals_its_own_process_on_windows():
     """MUTATION: the attached-lane test that sent SIGTERM to its own process from inside a
     mint, back without a skip - red, naming its line."""
-    hits = [f"{rel}:{line}: {name}: {call}" for rel, tree, source in _test_trees()
-            if not _a_program(rel, tree)
+    trees = list(_test_trees())
+    imported = _imported_modules(trees)
+    hits = [f"{rel}:{line}: {name}: {call}" for rel, tree, source in trees
+            if not _a_program(rel, tree, imported)
             for line, name, call in _own_process_signals(source)]
     assert hits == [], (
         "On Windows os.kill(os.getpid(), ...) is TerminateProcess: it ends the test runner "

@@ -55,7 +55,7 @@ def store(monkeypatch):
     from vaf.harness import ws_client
 
     state = SimpleNamespace(minted=[], ended=[], on_mint=None, mint_delay=0.0,
-                            service=FakeService(), connects=0)
+                            service=FakeService(), connects=0, on_connect=None)
 
     @contextlib.asynccontextmanager
     async def _db(*a, **k):
@@ -86,9 +86,25 @@ def store(monkeypatch):
     monkeypatch.setattr(gate, "require_admin_password", lambda *a, **k: True)
     def _connect(cls, token, **k):
         state.connects += 1
+        if state.on_connect is not None:
+            state.on_connect()
         return state.service
     monkeypatch.setattr(ws_client.ServiceSocket, "connect", classmethod(_connect))
     return state
+
+
+@pytest.fixture(autouse=True)
+def _fresh_lines(monkeypatch):
+    """The lines said once per process start unsaid in every test, and no store work of a
+    test outlives it: a slow mint's worker would otherwise end its token through the NEXT
+    test's patched store."""
+    from vaf.cli.tui_app import service_bridge as sb
+    monkeypatch.setattr(sb, "_said", set())
+    yield
+    with sb._INFLIGHT_LOCK:
+        pending = list(sb._INFLIGHT)
+    for done in pending:
+        assert done.wait(10), "a test left the account store's work running"
 
 
 def _handler():
@@ -276,7 +292,13 @@ def _child(tmp_path, body):
                                                          os.environ.get("PYTHONPATH")))))
     done = subprocess.run([sys.executable, "-c", textwrap.dedent(body)], env=env,
                           capture_output=True, text=True, timeout=180)
-    return done.returncode, done.stdout.split()
+    return done.returncode, done.stdout.split(), done.stdout
+
+
+def _markers(words):
+    """The child's marker words (MINTED, ENDED, EXIT 1, DONE ...), without the lines the lane
+    says to the person."""
+    return [w for w in words if w.isupper() and w.isalpha() or w.isdigit()]
 
 
 # The whole attached lane as `vaf run --attach` runs it (`_run_attached`, the real boot and
@@ -360,7 +382,8 @@ def _lane(tmp_path, *, on_mint="pass", mint_delay=0.0, in_app="pass", on_end="pa
              f"    def ON_END():\n        {on_end}\n"
              "    import os, signal, threading\n"
              f"    {pre}\n")
-    return _child(tmp_path, setup + _LANE)
+    code, words, text = _child(tmp_path, setup + _LANE)
+    return code, _markers(words), text
 
 
 _posix = pytest.mark.skipif(os.name == "nt" or not hasattr(signal, "SIGHUP"),
@@ -371,7 +394,7 @@ _posix = pytest.mark.skipif(os.name == "nt" or not hasattr(signal, "SIGHUP"),
 @_posix
 def test_closing_the_window_ends_the_token(tmp_path):
     """MUTATION: drop the guard from the lane - red."""
-    code, out = _lane(tmp_path, in_app="os.kill(os.getpid(), signal.SIGHUP)")
+    code, out, text = _lane(tmp_path, in_app="os.kill(os.getpid(), signal.SIGHUP)")
     assert code == 0 and out == ["MINTED", "RAN", "ENDED", "DONE"], (code, out)
 
 
@@ -379,7 +402,7 @@ def test_closing_the_window_ends_the_token(tmp_path):
 def test_a_second_signal_never_cuts_through_the_tokens_end(tmp_path):
     """The window closes, then a SIGTERM arrives while the token's end runs on a slow store.
     MUTATION: raise while tearing down - red."""
-    code, out = _lane(tmp_path, in_app="os.kill(os.getpid(), signal.SIGHUP)",
+    code, out, text = _lane(tmp_path, in_app="os.kill(os.getpid(), signal.SIGHUP)",
                       on_end="os.kill(os.getpid(), signal.SIGTERM); threading.Event().wait(0.3)")
     assert code == 0 and out == ["MINTED", "RAN", "ENDED", "DONE"], (code, out)
 
@@ -388,7 +411,7 @@ def test_a_second_signal_never_cuts_through_the_tokens_end(tmp_path):
 def test_a_signal_before_the_app_runs_still_ends_the_token(tmp_path):
     """A SIGTERM after the bridge exists and before the app's loop runs: the app does not
     run, the teardown ends the token. MUTATION: run the app whatever was recorded - red."""
-    code, out = _lane(tmp_path, pre=(
+    code, out, text = _lane(tmp_path, pre=(
         "import vaf.cli.tui as _tui; _real = _tui.UI.set_app_mode; "
         "_tui.UI.set_app_mode = lambda on: (on and os.kill(os.getpid(), signal.SIGTERM), "
         "_real(on))"))
@@ -399,7 +422,7 @@ def test_a_signal_before_the_app_runs_still_ends_the_token(tmp_path):
 def test_a_real_signal_during_the_mint_ends_its_token(tmp_path):
     """SIGTERM from inside the mint, while the main thread waits for it: the start ends with
     exit 1, the token is ended once, the app never runs. MUTATION: raise while owning - red."""
-    code, out = _lane(tmp_path, on_mint="os.kill(os.getpid(), signal.SIGTERM)", mint_delay=0.2)
+    code, out, text = _lane(tmp_path, on_mint="os.kill(os.getpid(), signal.SIGTERM)", mint_delay=0.2)
     assert code == 0 and out == ["MINTED", "ENDED", "EXIT", "1", "DONE"], (code, out)
 
 
@@ -408,16 +431,18 @@ def test_ctrl_c_twice_during_a_slow_mint_never_sweeps_the_store(tmp_path):
     """Two Ctrl+C while the store is slow: no sweep of the session store, the token ended,
     exit 1. MUTATION: give `vaf run`'s handler back before the store's work has ended, or
     install the guard only in `run_tui` - red."""
-    code, out = _lane(tmp_path, mint_delay=0.5, on_mint=(
+    code, out, text = _lane(tmp_path, mint_delay=0.5, on_mint=(
         "os.kill(os.getpid(), signal.SIGINT); os.kill(os.getpid(), signal.SIGINT)"))
     assert "SWEPT" not in out
     assert code == 0 and out == ["MINTED", "ENDED", "EXIT", "1", "DONE"], (code, out)
+    # Answered at once, while the store is still slow; said once for both signals.
+    assert text.count("Stopping after the sign-in ...") == 1
 
 
 @_posix
 def test_sighup_twice_during_a_slow_mint_does_not_kill_the_process(tmp_path):
     """MUTATION: restore the default SIGHUP action before the mint's end - red."""
-    code, out = _lane(tmp_path, mint_delay=0.5, on_mint=(
+    code, out, text = _lane(tmp_path, mint_delay=0.5, on_mint=(
         "os.kill(os.getpid(), signal.SIGHUP); os.kill(os.getpid(), signal.SIGHUP)"))
     assert code == 0 and out == ["MINTED", "ENDED", "EXIT", "1", "DONE"], (code, out)
 
@@ -427,7 +452,7 @@ def test_a_mint_the_lane_stopped_waiting_for_is_ended_before_it_exits(tmp_path):
     """The store answers after the start gave up and the process is about to exit: the guard
     waits for the worker, which ends the token in its own thread (no new thread at exit).
     MUTATION: drop the guard's wait - red."""
-    code, out = _child(tmp_path, """
+    code, out, text = _child(tmp_path, """
     import asyncio, contextlib, sys
     import vaf.auth.database as database
     from vaf.cli.tui_app import service_bridge as sb
@@ -469,3 +494,92 @@ def test_a_signal_while_the_chat_opens_stops_the_wait_and_ends_the_token(store, 
     assert store.ended == ["tok-1"]
     # Stopped by the signal, not by the wait running out.
     assert "did not open" not in " ".join(capsys.readouterr().out.split())
+
+
+
+# ── round 1: what a stopped start leaves behind, and what it says ──────────────────
+
+def test_a_signal_during_the_connection_asks_the_service_for_nothing(store):
+    """The signal comes while the connection opens: no new chat is asked for (the service
+    would make one), and the token ends. MUTATION: check for the signal only after the new
+    chat was asked for - red."""
+    from vaf.cli.tui_app.service_bridge import AttachFailed, boot_service_bridge, exit_on_signals
+    store.on_connect = lambda: _handler()(signal.SIGTERM, None)
+    with exit_on_signals() as guard:
+        with pytest.raises(AttachFailed):
+            boot_service_bridge(Recorder(), "vaf", None, guard=guard)
+    assert store.service.sent == [] and store.ended == ["tok-1"]
+
+
+def test_a_new_chat_already_made_is_removed_when_the_start_stops(store):
+    """The signal comes after the new chat was asked for: its answer is waited for a moment,
+    and the chat is removed again (by the service's untouched rule), the token ended.
+    MUTATION: drop the removal in the boot's cleanup, or stop without the moment's wait (the
+    chat's id stays unknown) - red."""
+    from vaf.cli.tui_app.service_bridge import AttachFailed, boot_service_bridge, exit_on_signals
+    store.service.on_send = lambda frame: (frame["type"] == "new_session"
+                                           and _handler()(signal.SIGTERM, None))
+    with exit_on_signals() as guard:
+        with pytest.raises(AttachFailed):
+            boot_service_bridge(Recorder(), "vaf", None, guard=guard)
+    assert {"type": "delete_session", "id": store.service.new_id} in store.service.sent
+    assert store.ended == ["tok-1"]
+
+
+def test_ctrl_c_at_the_password_prompt_says_so(store, monkeypatch, capsys):
+    """MUTATION: let the door's interruption leave in silence - red."""
+    import vaf.cli.gate as gate
+    from vaf.cli.tui_app.service_bridge import AttachFailed, boot_service_bridge, exit_on_signals
+    with exit_on_signals() as guard:
+        monkeypatch.setattr(gate, "require_admin_password",
+                            lambda *a, **k: _handler()(signal.SIGINT, None))
+        with pytest.raises(AttachFailed):
+            boot_service_bridge(Recorder(), "vaf", None, guard=guard)
+    out = capsys.readouterr().out
+    assert out.startswith("\n") and "Authentication failed." in out
+    assert store.minted == []
+
+
+def test_a_store_slower_than_the_exit_wait_says_where_to_end_the_sign_in(store, monkeypatch,
+                                                                         capsys):
+    """The exit wait runs out with the store's work still running: one ending line (the end's
+    own wait and the exit wait would each say it), then where the person ends the sign-in
+    themselves. MUTATION: say nothing when the time ran out; say the ending line twice -
+    red."""
+    from vaf.cli.tui_app import service_bridge as sb
+    monkeypatch.setattr(sb, "EXIT_WAIT_S", 0.1)
+    monkeypatch.setattr(sb, "SLOW_NOTE_S", 0.01)      # the end's own wait says it too
+    store.mint_delay = 1.0
+    with sb.exit_on_signals():
+        with pytest.raises(TimeoutError):
+            sb._run_auth(_mint_through_store, timeout=0.2, undo=sb._end_session,
+                         slow_note=sb.ENDING_NOTE)
+    out = " ".join(capsys.readouterr().out.split())
+    assert out.count(sb.ENDING_NOTE) == 1
+    assert sb.STAYS_LISTED_NOTE in out
+
+
+def test_the_tokens_end_and_the_exit_wait_share_one_budget(store, monkeypatch):
+    """A failed start: the budget starts at the cleanup's first step, and the token's end
+    gets only what is left of it, so a slow store holds the terminal `EXIT_WAIT_S` in all.
+    MUTATION: give the token's end a fresh `EXIT_WAIT_S` - red."""
+    from vaf.cli.tui_app import service_bridge as sb
+    store.service.denied.add("web_chat-foreign-0001")
+    timeouts = []
+    real_run_auth = sb._run_auth
+
+    def _spy(work, *, timeout=30.0, **kw):
+        timeouts.append(timeout)
+        return real_run_auth(work, timeout=timeout, **kw)
+    monkeypatch.setattr(sb, "_run_auth", _spy)
+    real_close = store.service.close
+
+    def _slow_close():
+        guard.stopping_at -= 7.0               # as if the cleanup's first steps took 7 s
+        real_close()
+    store.service.close = _slow_close
+    with sb.exit_on_signals() as guard:
+        with pytest.raises(sb.AttachFailed):
+            sb.boot_service_bridge(Recorder(), "vaf", "web_chat-foreign-0001", guard=guard)
+    assert store.ended == ["tok-1"]
+    assert timeouts[-1] <= sb.EXIT_WAIT_S - 6.9

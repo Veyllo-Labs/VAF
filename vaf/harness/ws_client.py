@@ -92,16 +92,14 @@ def service_ws_url(base: Optional[str] = None) -> str:
 
 
 def http_address(url: str) -> str:
-    """The server's address a person can read, from its socket address: the trailing `/ws`
-    taken off, `wss://` read as `https://` and `ws://` as `http://`."""
-    base = str(url)
-    if base.endswith("/ws"):
-        base = base[:-len("/ws")]
-    if base.startswith("wss://"):
-        return "https://" + base[len("wss://"):]
-    if base.startswith("ws://"):
-        return "http://" + base[len("ws://"):]
-    return base
+    """The server's address a person can read, from its socket address: `wss` read as
+    `https` and `ws` as `http`, and a path of `/ws` taken off. The path is read apart from
+    the host, so a host named `ws` stays whole."""
+    from urllib.parse import urlsplit
+    parts = urlsplit(str(url))
+    scheme = {"wss": "https", "ws": "http"}.get(parts.scheme, parts.scheme)
+    path = "" if parts.path in ("/ws", "/ws/") else parts.path
+    return f"{scheme}://{parts.netloc}{path}" if scheme else str(url)
 
 
 def check_greeting(frame: Any) -> None:
@@ -147,6 +145,9 @@ class ServiceSocket:
                 proxy=None,
                 max_size=WS_MAX_SIZE_BYTES,
                 open_timeout=open_timeout,
+                # A clean closing handshake is not needed on the way out: a service that does
+                # not answer it holds the quit at most this long.
+                close_timeout=2.0,
                 logger=_quiet_logger(),
             )
         except InvalidHandshake as exc:

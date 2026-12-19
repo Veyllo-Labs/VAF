@@ -74,6 +74,8 @@ def test_a_vaf_greeting_opens_and_the_token_is_a_cookie():
         sock = ServiceSocket.connect(TOKEN, base=base, open_timeout=5)
         try:
             assert sock.greeting["accountId"] == "ab12cd34"
+            # A service that never answers the closing handshake holds the quit 2 s at most.
+            assert sock._socket.close_timeout == 2.0
         finally:
             sock.close()
     assert seen[0]["path"] == "/ws"
@@ -261,6 +263,8 @@ def test_frames_that_are_not_objects_do_not_extend_the_wait():
     ("wss://127.0.0.1:8443/ws", "https://127.0.0.1:8443"),
     ("ws://wsbox:8001/ws", "http://wsbox:8001"),
     ("ws://127.0.0.1:8001", "http://127.0.0.1:8001"),
+    ("ws://ws", "http://ws"),
+    ("ws://ws/ws", "http://ws"),
 ])
 def test_the_address_a_refusal_names(url, shown):
     """Only a trailing /ws comes off, and wss reads as https. MUTATION: split on the first

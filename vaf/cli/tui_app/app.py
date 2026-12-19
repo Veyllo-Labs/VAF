@@ -1489,7 +1489,8 @@ def _run_tui(message, theme, session_id, verbose, attach, guard) -> None:
             # From here a signal is only recorded, and the token's end and the wait for the
             # store's work after it share one `EXIT_WAIT_S`.
             guard.stopping = True
-            guard.stopping_at = time.monotonic()
+            if guard.stopping_at is None:
+                guard.stopping_at = time.monotonic()
             bridge = bridge or guard.bridge
         UI.set_app_mode(False)
         if listening:

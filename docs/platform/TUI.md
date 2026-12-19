@@ -317,10 +317,19 @@ the teardown), so no signal can land between two statements of the token's lifec
 not a second one during its end. Two paths end a token: its owner (the start's failure, the
 quit), and the worker that minted it for nobody (the account store answered after the start
 stopped waiting, 30 seconds), which ends it in its own thread. On its way out the lane waits
-up to 10 seconds in all for the store's work, the token's end included, with its handlers
-still in force, and says "Ending this terminal's sign-in ..." when it has to wait. A terminal
-killed outright (SIGKILL), or an account store that answers later than that, leaves the token
-listed until it expires. Named boundary, Windows: there is no SIGHUP, and a console window
+up to 10 seconds in all for the store's work, counted from the teardown's first step and
+shared by the token's end and the wait after it, with its handlers still in force; it says
+"Ending this terminal's sign-in ..." once when it has to wait, and when the store has not
+answered by then, that the sign-in stays listed under Settings, Account until it expires and
+can be ended there. A terminal killed outright (SIGKILL) leaves the token listed too.
+
+How long a Ctrl+C can take to act while attached, at most: during the mint, until the
+account store answers or 30 seconds (the terminal says "Stopping after the sign-in ..." at
+once); during the connection, 10 seconds (the connection's own limit, handshake included);
+during the wait for the chat, a quarter of a second, or one second when a new chat was
+already asked for (its answer names it, so the start removes it again; a service that answers
+later than that leaves that empty chat behind, named boundary); on the way out, the 10
+seconds above, which also hold the connection's close (at most 2 seconds of them). Named boundary, Windows: there is no SIGHUP, and a console window
 that is closed ends the process without a handler, so the token stays listed until it
 expires. The service refuses a sign-in at the handshake (HTTP 403), which the terminal reports
 in one sentence.

@@ -207,7 +207,8 @@ def _link_loads_script(tag: bytes) -> bool:
         if equals < 0:
             return False
         words = low[pos:equals].split()
-        name = words[-1].lstrip(b"/") if words else b""
+        # A `/` ends an attribute name as whitespace does: `<link a/rel=x>` holds a and rel.
+        name = words[-1].rsplit(b"/", 1)[-1] if words else b""
         start = equals + 1
         while start < size and low[start:start + 1].isspace():
             start += 1
@@ -239,7 +240,12 @@ def insert_nonce(page: bytes, nonce: str) -> bytes:
     exactly the ones html.parser reports.
 
     Linear in the page: the scan only moves forward, and a ``<link`` or ``<script`` without a
-    ``>`` ends it (the rest is copied), as an unclosed tag ends a document."""
+    ``>`` ends it (the rest is copied), as an unclosed tag ends a document.
+
+    Named boundary: the first ``>`` ends a link or script tag, even inside a quoted value, where
+    an HTML parser reads on. ``<link title=">" as=script>`` gets no nonce and a browser reports
+    it under the report-only policy; the exported pages hold no such value, and a quote-aware
+    tag end would have to track every attribute's quoting to stay linear."""
     attribute = b' nonce="' + nonce.encode("ascii") + b'"'
     out = []
     pos = 0
@@ -463,6 +469,10 @@ def _finish(state: str, cause: str = "", hint: str = "", log_path: str = "") -> 
 
 _BUILD_LOG_HINT = ("The build log named here says why; fix that, then start VAF again, or run "
                    "\"npm run build\" in the web folder of the checkout.")
+# After a failed install there are no packages to build with (the half-installed node_modules
+# is removed), so "npm run build" would fail too; the next start installs them again.
+_INSTALL_LOG_HINT = ("The build log named here says why; fix that, then start VAF again, which "
+                     "installs the packages anew.")
 
 
 def _run_build() -> None:
@@ -526,7 +536,7 @@ def _build_web_out() -> None:
                 logger.error("npm %s failed (exit %s)%s", step[0], result.returncode,
                              f":\n{tail}" if tail else "")
                 _finish("failed", f"npm {step[0]} ended with exit code {result.returncode}",
-                        _BUILD_LOG_HINT, log_path)
+                        _INSTALL_LOG_HINT, log_path)
                 return
         logger.info("Building the web interface (npm run build)")
         result = _run(["run", "build"])

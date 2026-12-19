@@ -48,6 +48,10 @@ init_db_sync()
 - **Web UI**: Navigate to `http://localhost:8001/memory` (`http://localhost:8005/memory` while HTTPS is on)
 - **API**: Available at `http://localhost:8001/api/memory/` (`http://localhost:8005/api/memory/` while HTTPS is on)
 
+While HTTPS is on, 8001 speaks HTTPS and the running VAF service keeps 8005 as its plain
+channel on this machine. `vaf run --web` without a running service opens no 8005: it serves
+`https://localhost:8001` then.
+
 ## Configuration
 
 Settings are available in:

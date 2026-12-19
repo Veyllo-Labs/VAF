@@ -458,6 +458,32 @@ def test_the_server_starts_when_no_vaf_runs(modern_lane):
     assert len(rec["server_starts"]) == 1 and rec["server_starts"][0]["port"] == 8001
 
 
+
+def test_the_dashboard_line_after_the_wait_says_it_may_still_come_up(modern_lane):
+    """A listener that has not answered after the wait may still come up: the line names the
+    address and says to open it then, rather than leaving the person to guess. The module's
+    own `time` is a namespace of its own here (a module-local seam), so the half-second waits
+    pass at once and no other module's sleep changes. MUTATION: the old "taking longer than
+    expected" line - red."""
+    import time as real_time
+    import types
+
+    from vaf.cli.cmd import run as run_mod
+    clock = types.SimpleNamespace(**{name: getattr(real_time, name) for name in dir(real_time)
+                                     if not name.startswith("_")})
+    clock.sleep = lambda seconds: None
+    probes = []
+
+    def _not_yet(port, timeout=0.5):
+        probes.append(port)
+        return None
+    modern_lane.monkeypatch.setattr(run_mod, "time", clock)
+    modern_lane.monkeypatch.setattr(run_mod, "_served_scheme", _not_yet)
+    rec = modern_lane.run(web_enabled=True)
+    assert probes == [8001] * 30
+    assert ("The dashboard is not answering yet at http://localhost:8001. It may still come "
+            "up: open that address when it does.") in rec["warnings"], rec["warnings"]
+
 def test_channel_task_sources_is_the_one_composition():
     assert CHANNEL_TASK_SOURCES == CHAT_CHANNELS + (MAIL_CHANNEL,)
     pattern = re.compile(r"""\+\s*\(\s*["']email["']\s*,\s*\)""")

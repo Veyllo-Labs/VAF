@@ -780,7 +780,9 @@ def _served_scheme(port: int, timeout: float = 0.5):
     --web` prints: "https", "http", or None while that is not known yet (nothing listens, a
     handshake that timed out). Verification stays on: a certificate the default trust refuses
     was still presented, which is the answer here. "http" only for a real HTTP answer, so a
-    slow TLS handshake is never taken for plain HTTP."""
+    slow TLS handshake is never taken for plain HTTP. The answer's first five bytes are read
+    until ``timeout`` runs out, as many reads as they take: a read returns what has arrived,
+    which can be ``b"HT"`` of a real ``HTTP/``."""
     import socket
     import ssl
     try:
@@ -801,7 +803,18 @@ def _served_scheme(port: int, timeout: float = 0.5):
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=timeout) as plain:
             plain.sendall(b"HEAD /api/version HTTP/1.0\r\nHost: localhost\r\n\r\n")
-            return "http" if plain.recv(5) == b"HTTP/" else None
+            deadline = time.monotonic() + timeout
+            head = b""
+            while len(head) < 5 and b"HTTP/".startswith(head):
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None
+                plain.settimeout(left)
+                chunk = plain.recv(5 - len(head))
+                if not chunk:
+                    break               # the peer closed before five bytes
+                head += chunk
+            return "http" if head == b"HTTP/" else None
     except OSError:
         return None
 
@@ -1441,7 +1454,7 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                 # running service's plain local port.
                 dashboard_url, dashboard_port = _web_dashboard_address(running_service is not None)
                 served = None
-                for _ in range(30):  # 15 seconds
+                for _ in range(30):  # half a second apart, each probe up to half a second
                     served = _served_scheme(dashboard_port)
                     if served:
                         break
@@ -1454,7 +1467,8 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                                   "trusts VAF's authority (its fingerprint: vaf server ca).",
                                   style="dim")
                 else:
-                    tui.warning(f"Dashboard launch taking longer than expected ({dashboard_url})...")
+                    tui.warning(f"The dashboard is not answering yet at {dashboard_url}. It may "
+                                "still come up: open that address when it does.")
 
             except Exception as e:
                 tui.error(f"Web UI Startup FAILED: {e}")

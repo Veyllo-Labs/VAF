@@ -204,9 +204,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         return curl.terminationStatus == 0 && text.contains("\"version\"")
     }
 
-    /// Whether the process with this pid is one of VAF's: its command line runs the vaf.main
-    /// module or the vaf console script. A program that only has "vaf" somewhere in its path
-    /// is not one of them.
+    /// Whether the process with this pid is one of VAF's, read from its command line: the
+    /// vaf.main module run by an interpreter (`python -m vaf.main tray`), or the vaf console
+    /// script, which ps shows behind its shebang interpreter (`/venv/bin/python /venv/bin/vaf
+    /// tray`). Whole words only: a program that has "vaf" or "vaf.main" somewhere in a path
+    /// or an argument is not one of them. The rule of is_vaf_command in vaf.sh (which also
+    /// takes the llama server), after the shapes of is_tray_entry in vaf/core/instance.py.
     func isVafProcess(_ pid: Int32) -> Bool {
         let ps = Process()
         ps.executableURL = URL(fileURLWithPath: "/bin/ps")
@@ -218,9 +221,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         ps.waitUntilExit()
         let text = (String(data: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.contains("vaf.main") { return true }
-        let program = text.components(separatedBy: " ").first ?? ""
-        return program == "vaf" || program.hasSuffix("/vaf")
+        let words = text.split(separator: " ").map(String.init)
+        if words.contains("-mvaf.main") || zip(words, words.dropFirst()).contains(where: { pair in pair.0 == "-m" && pair.1 == "vaf.main" }) {
+            return true
+        }
+        let program = words.first ?? ""
+        if program == "vaf" || program.hasSuffix("/vaf") { return true }
+        let name = program.components(separatedBy: "/").last ?? ""
+        guard name.hasPrefix("python") || name == "Python", words.count > 1 else { return false }
+        return words[1] == "vaf" || words[1].hasSuffix("/vaf")
     }
 
     @objc func openWebUI() {

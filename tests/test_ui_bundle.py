@@ -510,7 +510,9 @@ _TOKENS = ["<script", "<SCRIPT", "<Script", "<scripts", "<script/", "<script\t",
            ">", " ", "x", "\u00e4", "<scrip", "script", "<", "<script ", "<scriptx",
            '<link rel="preload" as="script" href="/a.js">', "<link rel=modulepreload href=m.js>",
            '<link rel="stylesheet" href="/a.css">', "<LINK AS=script>", "<link as='style'>",
-           '<link rel="preload" as="font">', "<link", "<links as=script>"]
+           '<link rel="preload" as="font">', "<link", "<links as=script>",
+           "<link rel='modulepreload'>", "<link/rel=modulepreload>", "<link as='script'>",
+           "<link/as=script href=a.js>", "<link rel = 'preload modulepreload'>"]
 _GAP = (b" ", b"\t", b"\n", b"\r", b"\f", b"\v", b">", b"/")
 _ATTR = re.compile(rb"""([a-z][a-z-]*)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)""")
 
@@ -556,6 +558,34 @@ def _reference_marks(text: bytes) -> list:
     return marks
 
 
+
+@pytest.mark.parametrize("tag,loads", [
+    # Found by the fuzz at 50,000 draws: a `/` inside an attribute name ends it, so what
+    # follows is a name of its own (html.parser reads the same).
+    ("<link <link/rel=modulepreload>", True),
+    ("<link <link/as=script href=a.js>", True),
+    ("<link a/rel=modulepreload>", True),
+    ("<link/as=script>", True),
+    ("<link rel/=modulepreload>", False),
+    ("<link x=y/rel=modulepreload>", False),
+    ("<link rel='modulepreload'>", True),
+    ("<link as='style'>", False),
+])
+def test_a_link_loads_a_script_as_an_html_parser_reads_it(tag, loads):
+    """The attribute rule against html.parser's reading of the same tag. MUTATION: strip only
+    a leading `/` from the attribute name - red."""
+    class _Attrs(html.parser.HTMLParser):
+        def handle_starttag(self, name, attrs):
+            self.attrs = attrs
+        handle_startendtag = handle_starttag
+    parser = _Attrs()
+    parser.feed(tag)
+    values = {name: value or "" for name, value in parser.attrs}
+    parsed = values.get("as") == "script" or "modulepreload" in values.get("rel", "").split()
+    assert parsed == loads, (tag, parser.attrs)
+    stamped = ui_bundle.insert_nonce(tag.encode(), "N").startswith(b'<link nonce="N"')
+    assert stamped == loads, tag
+
 def _inserted_at(out: bytes, attribute: bytes) -> list:
     """The positions in the input where ``attribute`` was inserted into ``out``."""
     found, start = [], 0
@@ -572,7 +602,8 @@ def test_fuzz_the_nonce(tmp_path):
     and the nonces stand exactly where the reference puts them (after the tag name of every
     script start tag and every script-loading link, never inside a comment or a script's
     text). MUTATIONS: insert before the tag name; only on the first tag; skip the links; stamp
-    inside a script's text - red."""
+    inside a script's text; take only double quotes as quotes; keep the `/` before an
+    attribute name (`<link/rel=modulepreload>`) - red."""
     rng = random.Random(570)
     nonce = "QUJDRA=="
     attribute = f' nonce="{nonce}"'.encode()
@@ -587,6 +618,29 @@ def test_fuzz_the_nonce(tmp_path):
         assert out.replace(attribute, b"") == page, page[:200]
         assert _inserted_at(out, attribute) == _reference_marks(page), page[:300]
 
+
+
+def test_a_large_page_gets_its_nonce_in_a_worker_thread(client, bundle, monkeypatch):
+    """The event loop carries every chat and socket, so a page over INLINE_NONCE_MAX_BYTES is
+    stamped in a worker thread, and a page of the export's size inline (the same bytes come
+    out either way, so only the path shows it). MUTATION: stamp every page inline - red."""
+    import starlette.concurrency
+    real = starlette.concurrency.run_in_threadpool
+    offloaded = []
+
+    async def _recording(func, *args, **kwargs):
+        offloaded.append(getattr(func, "__name__", ""))
+        return await real(func, *args, **kwargs)
+    monkeypatch.setattr(starlette.concurrency, "run_in_threadpool", _recording)
+    small = client.get("/login")
+    assert small.status_code == 200 and "insert_nonce" not in offloaded
+    page = PAGE.replace("{label}", "login").replace(
+        "</body>", "<p>" + "x" * (ui_bundle.INLINE_NONCE_MAX_BYTES + 1) + "</p></body>")
+    (bundle / "login.html").write_text(page, encoding="utf-8")
+    large = client.get("/login")
+    assert large.status_code == 200 and offloaded.count("insert_nonce") == 1
+    nonce = re.search(r"nonce-([^']+)'", large.headers["content-security-policy-report-only"])
+    assert f'<script nonce="{nonce.group(1)}"' in large.text
 
 class _ScriptCounter(html.parser.HTMLParser):
     def __init__(self):
@@ -773,6 +827,7 @@ def test_build_failure_page(unbuilt):
     assert ui_bundle._real_start_build_if_missing() is True
     state = _wait_for("failed")
     assert state["state"] == "failed" and "exit code 1" in state["cause"]
+    assert '"npm run build" in the web folder' in state["hint"]
     r = TestClient(shared_app(), client=LOCAL).get("/")
     assert r.status_code == 503
     assert "could not be built" in r.text and "exit code 1" in r.text
@@ -1131,7 +1186,8 @@ def test_a_failed_npm_ci_is_never_retried_with_install(unbuilt, tmp_path, monkey
     """npm install rewrites the lockfile, and a dirty lockfile stops every later `vaf update`.
     The half-installed node_modules a failed ci leaves goes, so the next start installs again
     instead of building against it. MUTATIONS: fall back to npm install; keep the partial
-    node_modules - red."""
+    node_modules; name "npm run build" in the hint, which cannot work without the packages -
+    red."""
     import shutil
     import subprocess
     modules = ui_bundle.web_dir() / "node_modules"
@@ -1147,6 +1203,7 @@ def test_a_failed_npm_ci_is_never_retried_with_install(unbuilt, tmp_path, monkey
     state = _wait_for("failed")
     assert unbuilt["runs"] == [["ci"]] and "npm ci" in state["cause"]
     assert not modules.exists()
+    assert "npm run build" not in state["hint"] and "start VAF again" in state["hint"]
 
 
 def test_the_window_waits_for_its_creation_and_falls_back_to_the_browser(monkeypatch):
@@ -1278,6 +1335,61 @@ def test_vaf_run_web_names_the_protocol_that_answers(tmp_path):
 
 # ── review round 2: the scanner's cost, the script end tag, weak validators ─────────
 
+
+def test_vaf_run_web_reads_an_http_answer_that_arrives_in_pieces(monkeypatch):
+    """A read returns what has arrived, so a real HTTP answer can come as `HT` and then the
+    rest. The listener answers in two writes, and this test's connections hand over at most
+    two bytes per read (what a short read looks like, every time, not only when the timing
+    happens to split it). MUTATION: compare the first read alone with `HTTP/` - red."""
+    import socket
+    import threading
+
+    from vaf.cli.cmd import run as run_mod
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(4)
+    server.settimeout(1.0)
+    port = server.getsockname()[1]
+
+    def _serve():
+        while True:
+            try:
+                conn, _addr = server.accept()
+            except OSError:
+                return
+            try:
+                conn.settimeout(2.0)
+                conn.recv(200)
+                conn.sendall(b"HT")
+                conn.sendall(b"TP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n")
+            except OSError:
+                pass
+            conn.close()
+    thread = threading.Thread(target=_serve, daemon=True)
+    thread.start()
+
+    class _Trickle(socket.socket):
+        def recv(self, size, *flags):
+            return super().recv(min(size, 2), *flags)
+
+    real_connect = socket.create_connection
+
+    def _connect(address, *args, **kwargs):
+        sock = real_connect(address, *args, **kwargs)
+        if address[1] != port:
+            return sock
+        timeout = sock.gettimeout()
+        trickle = _Trickle(sock.family, sock.type, sock.proto, fileno=sock.detach())
+        trickle.settimeout(timeout)
+        return trickle
+    monkeypatch.setattr(socket, "create_connection", _connect)
+    try:
+        assert run_mod._served_scheme(port, timeout=0.5) == "http"
+    finally:
+        thread.join(5)
+        assert not thread.is_alive()
+        server.close()
+
 _SHAPES = {
     "unclosed-links": lambda n: b"<link " * n,
     "unclosed-rel": lambda n: b"<link rel=" * n,
@@ -1326,28 +1438,78 @@ def test_a_weak_validator_matches():
 
 @pytest.mark.parametrize("command,stopped", [
     ("/venv/bin/python -m vaf.main tray", True),
-    ("/home/user/venv/bin/vaf tray", True),
+    ("/venv/bin/python3.13 -u -m vaf.main tray", True),
+    ("/venv/bin/python3 -mvaf.main tray", True),
+    # The console script as ps shows it: the kernel runs it through its shebang interpreter.
+    ("/home/user/venv/bin/python /home/user/venv/bin/vaf run --web", True),
+    ("/Library/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/"
+     "Python /Users/user/venv/bin/vaf tray", True),
     ("vaf tray", True),
     ("/opt/llama/llama-server -m model.gguf", True),
     ("/home/user/vafstuff/server.py", False),
     ("/usr/bin/node /home/user/vaf-site/server.js", False),
     ("python3 -m http.server 8005", False),
+    ("/usr/bin/ruby /tmp/vaf.main-tools/server.rb", False),
+    ("/usr/bin/python3 /srv/tools/vaf.main.py", False),
+    ("/usr/bin/python3 -m vaf.mainline", False),
+    ("/usr/bin/node /home/user/bin/vaf", False),
+    ("/usr/bin/python3 /srv/run.py --config /home/user/vaf", False),
+    ("", False),
 ])
 def test_vaf_sh_stops_only_vafs_own_listeners(command, stopped):
     """`vaf.sh stop` frees a port only from VAF's own listener (8005 may be another program's
-    while VAF runs without TLS), and "vaf" somewhere in a path is not VAF. The script's own
-    case expression is run. MUTATION: match `*vaf*` again - red."""
+    while VAF runs without TLS), and "vaf" or "vaf.main" somewhere in a path is not VAF. The
+    script's own is_vaf_command is run. MUTATIONS: match `*vaf.main*` as a substring again;
+    drop the interpreter-and-script arm; accept any interpreter before a script named vaf -
+    red."""
     import shutil
     import subprocess
     bash = shutil.which("bash")
     if bash is None:
         pytest.skip("no bash on this machine")
     script = (ROOT / "vaf.sh").read_text(encoding="utf-8")
-    start = script.index('            PROG_ON_PORT=${CMD_ON_PORT%% *}')
-    block = script[start:script.index("            esac", start) + len("            esac")]
-    block = re.sub(r'kill -TERM "\$PID_ON_PORT"[^\n]*', "echo STOP", block)
-    block = re.sub(r'\n\s*ok "Port[^\n]*', "", block)
-    block = re.sub(r'\n\s*warn "Port[^\n]*', "\n echo KEEP", block)
-    probe = f"CMD_ON_PORT={command!r}\n{block}\n"
-    out = subprocess.run([bash, "-c", probe], capture_output=True, text=True, timeout=10).stdout
+    start = script.index("is_vaf_command() {")
+    block = script[start:script.index("\n}\n", start) + 3]
+    probe = f'{block}\nif is_vaf_command "$1"; then echo STOP; else echo KEEP; fi\n'
+    out = subprocess.run([bash, "-c", probe, "probe", command], capture_output=True, text=True,
+                         timeout=10).stdout
     assert out.strip() == ("STOP" if stopped else "KEEP"), (command, out, block)
+
+
+
+@pytest.mark.parametrize("command,stopped", [
+    ("/venv/bin/python -m vaf.main tray", True),
+    ("/opt/homebrew/bin/python3.13 -u -m vaf.main", True),
+    ("/venv/bin/python3 -mvaf.main tray", True),
+    ("/Library/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/"
+     "Python -m vaf.main tray", True),
+    ("/usr/bin/python3 /srv/tools/vaf.main.py", False),
+    ("/usr/bin/python3 -m vaf.mainline", False),
+    ("/usr/bin/ruby /tmp/vaf.main-tools/server.rb", False),
+])
+def test_vaf_sh_stops_only_the_vaf_main_module(command, stopped):
+    """`vaf.sh stop` stops every interpreter running the vaf.main module, found with pgrep -f
+    and the script's own extended regular expression (grep -E reads the same syntax).
+    MUTATION: the old `python.*vaf.main` - red."""
+    import shutil
+    import subprocess
+    grep = shutil.which("grep")
+    if grep is None:
+        pytest.skip("no grep on this machine")
+    script = (ROOT / "vaf.sh").read_text(encoding="utf-8")
+    pattern = re.search(r"VAF_MAIN_PROCESS='([^']+)'", script).group(1)
+    assert script.count('pgrep -f "$VAF_MAIN_PROCESS"') == 2
+    found = subprocess.run([grep, "-E", "-q", pattern], input=command, text=True, timeout=10)
+    assert (found.returncode == 0) == stopped, (command, pattern)
+
+def test_the_mac_tray_matches_vafs_processes_by_whole_words():
+    """The Mac tray's isVafProcess follows vaf.sh's rule (no Swift compiler here, so its text
+    is read): the module invocation `-m vaf.main` as two words, never `vaf.main` as a
+    substring, and the console script behind a Python interpreter. MUTATIONS: contains
+    "vaf.main" again; drop the interpreter arm - red."""
+    source = (ROOT / "scripts" / "macos" / "VAFTray.swift").read_text(encoding="utf-8")
+    body = source[source.index("func isVafProcess"):source.index("@objc func openWebUI")]
+    assert 'contains("vaf.main")' not in body and 'words.contains("-mvaf.main")' in body
+    assert 'pair.0 == "-m" && pair.1 == "vaf.main"' in body
+    assert 'name.hasPrefix("python") || name == "Python"' in body
+    assert 'words[1].hasSuffix("/vaf")' in body

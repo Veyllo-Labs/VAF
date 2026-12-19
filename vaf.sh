@@ -60,6 +60,36 @@ backend_is_up() {
     fi
 }
 
+# Is this command line (ps -o args=) one of VAF's own processes? The vaf.main module run
+# by an interpreter (`python -m vaf.main tray`, what 'vaf.sh start' and the tray launch),
+# the vaf console script (`vaf tray`, or `/venv/bin/python /venv/bin/vaf run --web`: the
+# kernel runs a script through its shebang interpreter, so ps shows the interpreter first)
+# or the llama server. Whole words only: a program that merely has "vaf" or "vaf.main"
+# somewhere in a path or an argument is not VAF's. The shapes of is_tray_entry in
+# vaf/core/instance.py, for any VAF command rather than the tray alone, kept in the shell
+# so that stopping works without the Python environment.
+is_vaf_command() {
+    local cmd="$1" prog rest script
+    prog=${cmd%% *}
+    case " $cmd " in
+        *" -m vaf.main "*|*" -mvaf.main "*) return 0 ;;
+    esac
+    case "$prog" in
+        vaf|*/vaf|llama-server|*/llama-server) return 0 ;;
+    esac
+    rest=${cmd#"$prog"}
+    rest=${rest# }
+    script=${rest%% *}
+    case "${prog##*/}" in
+        python*|Python)
+            case "$script" in
+                vaf|*/vaf) return 0 ;;
+            esac
+            ;;
+    esac
+    return 1
+}
+
 # ============================================================
 # STATUS
 # ============================================================
@@ -245,12 +275,14 @@ cmd_stop() {
         echo "$NEXT_PIDS" | xargs kill -TERM 2>/dev/null || true
     fi
 
-    # 4. Stop any remaining VAF Python processes
-    PIDS=$(pgrep -f "python.*vaf.main" 2>/dev/null || true)
+    # 4. Stop any remaining VAF Python processes: an interpreter running the vaf.main module
+    # (pgrep reads an extended regular expression), not "vaf.main" anywhere in a command line.
+    VAF_MAIN_PROCESS='[Pp]ython[^ ]* (.* )?-m ?vaf\.main( |$)'
+    PIDS=$(pgrep -f "$VAF_MAIN_PROCESS" 2>/dev/null || true)
     if [ -n "$PIDS" ]; then
         echo "$PIDS" | xargs kill -TERM 2>/dev/null || true
         sleep 2
-        REMAINING=$(pgrep -f "python.*vaf.main" 2>/dev/null || true)
+        REMAINING=$(pgrep -f "$VAF_MAIN_PROCESS" 2>/dev/null || true)
         if [ -n "$REMAINING" ]; then
             echo "$REMAINING" | xargs kill -KILL 2>/dev/null || true
         fi
@@ -284,21 +316,15 @@ cmd_stop() {
             PID_ON_PORT=$(ss -tlnp 2>/dev/null | grep ":$PORT " | sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' | head -1 || true)
         fi
         if [ -n "$PID_ON_PORT" ]; then
-            # Only a listener of VAF's own: another program may hold the port (8005 while
-            # VAF runs without TLS), and stopping VAF must not stop it. VAF's own is the
-            # vaf.main module, the vaf console script or the llama server, never a program
-            # that merely has "vaf" somewhere in its path.
+            # Only a listener of VAF's own (is_vaf_command): another program may hold the
+            # port (8005 while VAF runs without TLS), and stopping VAF must not stop it.
             CMD_ON_PORT=$(ps -o args= -p "$PID_ON_PORT" 2>/dev/null || true)
-            PROG_ON_PORT=${CMD_ON_PORT%% *}
-            case "$CMD_ON_PORT|$PROG_ON_PORT" in
-                *vaf.main*|*"|vaf"|*"/vaf"|*"|llama-server"|*"/llama-server")
-                    kill -TERM "$PID_ON_PORT" 2>/dev/null || true
-                    ok "Port $PORT released"
-                    ;;
-                *)
-                    warn "Port $PORT is held by another program (PID $PID_ON_PORT), left running"
-                    ;;
-            esac
+            if is_vaf_command "$CMD_ON_PORT"; then
+                kill -TERM "$PID_ON_PORT" 2>/dev/null || true
+                ok "Port $PORT released"
+            else
+                warn "Port $PORT is held by another program (PID $PID_ON_PORT), left running"
+            fi
         fi
     done
 

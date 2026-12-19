@@ -130,7 +130,7 @@ cmd_start() {
     # Check if already running — probe the live backend first so we also catch
     # an instance started via the tray / native wrapper (which writes no
     # .vaf.pid).  Order: health (:8001) → PID file → only then spawn.  This
-    # prevents a second instance fighting over port 8001/3000.
+    # prevents a second instance fighting over port 8001.
     if backend_is_up; then
         if [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
             warn "VAF is already running (PID $(cat "$PID_FILE"))"
@@ -281,12 +281,14 @@ cmd_stop() {
         ok "llama-server stopped"
     fi
 
-    # 6. Release VAF ports (8001 = web server, 8080 = llama, 3000 = Next.js)
-    for PORT in 8001 8080 3000; do
+    # 6. Release VAF ports (8001 = web server and web interface, 8005 = its plain
+    # channel while TLS is on, 8080 = llama). Not 3000: nothing of VAF listens there
+    # any more, and whatever does belongs to someone else.
+    for PORT in 8001 8005 8080; do
         # Two Linux-isms in one line before this: `ss` (iproute2, absent on macOS)
         # and `grep -oP` (a GNU extension BSD grep refuses outright with "invalid
         # option -- P"). So on a Mac the port was never released, and `vaf.sh stop`
-        # left the web UI holding 3000 while reporting that it had stopped.
+        # left the web UI holding its port while reporting that it had stopped.
         PID_ON_PORT=$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | head -1 || true)
         if [ -z "$PID_ON_PORT" ] && command -v ss >/dev/null 2>&1; then
             # sed, not grep -oP: the capture works on both BSD and GNU.

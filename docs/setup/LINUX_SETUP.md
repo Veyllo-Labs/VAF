@@ -129,7 +129,7 @@ so pick one lane per machine rather than mixing them.
 **stop:**
 - Sends SIGTERM to VAF process, waits up to 10 seconds
 - Stops llama-server cleanly, and a `next dev` development server if one runs
-- Releases ports 8001, 8080 and 3000 (the development server's port)
+- Releases ports 8001, 8005 and 8080 (not 3000: nothing of VAF listens there)
 - Stops all Docker containers (`docker compose down`)
 - Fallback: SIGKILL if process does not respond
 

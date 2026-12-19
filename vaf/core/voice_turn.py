@@ -114,7 +114,13 @@ class VoiceTurnEngine:
 
     All model/IO seams are injectable with real defaults, so the unit tests drive
     the pipeline without any model: `transcribe`, `lane_speaks`, `subagents_busy`,
-    `request_confirmation`, `clock`, `log`.
+    `request_confirmation`, `clock`, `log`, `backend`.
+
+    `backend` is a `vaf.ScriptedBackend` that answers the reply layer instead of the
+    provider configured for the voice call: each first-layer reply and each chime-in
+    is one streamed request, so it takes one step of the script. With it the
+    exclusive-model belt (step 0a) is skipped, because no local server serves the
+    reply. One backend serves one engine or one agent, as `Agent(backend=...)` does.
     """
 
     def __init__(self, state: Dict[str, Any], *,
@@ -123,7 +129,19 @@ class VoiceTurnEngine:
                  subagents_busy: Optional[Callable[[], bool]] = None,
                  request_confirmation: Optional[Callable] = None,
                  clock: Callable[[], float] = time.monotonic,
-                 log: Optional[Callable[[str], None]] = None) -> None:
+                 log: Optional[Callable[[str], None]] = None,
+                 backend: Any = None) -> None:
+        # Checked and bound before anything else, like Agent(backend=...): a wrong value
+        # fails at construction, and a backend another agent or engine owns is refused.
+        # Imported here, never at module level: the module level stays stdlib.
+        self._backend = None
+        if backend is not None:
+            from vaf.core.scripted_backend import ScriptedBackend
+            if not isinstance(backend, ScriptedBackend):
+                raise TypeError("backend= takes a vaf.ScriptedBackend (or None for the "
+                                f"configured provider), not {type(backend).__name__}")
+            backend._bind(self)
+            self._backend = backend
         self.state = state
         self._transcribe = transcribe
         self._lane_speaks = lane_speaks
@@ -221,8 +239,9 @@ class VoiceTurnEngine:
         # live SUB-AGENTS of this session also hold the one model (the main turn may
         # have ended, clearing the frontend's mainTask) - a voice turn then would
         # swap the server to the voice GGUF mid-inference and crash the sub-agent
-        # (live incident).
-        if _va.is_exclusive():
+        # (live incident). A scripted backend shares no model with anything, and
+        # is_exclusive() would read the configured lane, so the belt is skipped.
+        if self._backend is None and _va.is_exclusive():
             _busy_belt = bool(main_busy)
             if not _busy_belt:
                 try:
@@ -602,7 +621,8 @@ class VoiceTurnEngine:
                             _text, scope_id=_call["scope"],
                             lang=_turn_lang, user_name=_display,
                             agent_name=_call.get("agent_name", ""),
-                            speaker_ok=_speaker_ok, transcript=_digest)
+                            speaker_ok=_speaker_ok, transcript=_digest,
+                            backend=self._backend)
                         _chime_recent = _call.setdefault("chime_recent", [])
                         _dup = False
                         if _remark:
@@ -685,6 +705,7 @@ class VoiceTurnEngine:
             persona=_call.get("agent_soul", ""),
             scene=_scene,
             group_context=_group_ctx,
+            backend=self._backend,
         )
         _tm_mark("llm")
         if _res is None:

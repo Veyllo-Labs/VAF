@@ -54,6 +54,16 @@ wire, ownership gate, TTS timeouts, the delegation enqueue),
   (its repo comes from the voice ref), so vision keeps working mid-call.
   A non-local provider that is unavailable keeps `reason: "no_model"` and
   the muted-mic state.
+  **The embedder lane needs no live LLM.** `VoiceTurnEngine(state, ...,
+  backend=vaf.ScriptedBackend([...]))` answers the reply layer from a script:
+  `voice_reply` and `chime_in_reply` receive the backend, resolve no lane from
+  the configuration (no `_resolve_backend`, no model role, no local server, no
+  voice GGUF) and `_call_model` streams from it in the slot a configured manager
+  fills, with the same filtering. Each reply and each chime-in is one streamed
+  round, so one step of the script; the scripted backend books nothing. Only a
+  `ScriptedBackend` is accepted, and one backend serves one engine or one agent.
+  The web call never passes one: both of its engines are built from the
+  configuration.
   **Nothing keeps a model resident for a call that has not started.** Loading it is the
   call's own job, which is why the load-then-heal path above exists at all. The tray's
   cloud-provider unload used to spare the model whenever `voice_agent_provider` was `local`
@@ -90,7 +100,9 @@ suffices.
    `voice_agent.is_exclusive()` and the turn carries `main_busy`, the server
    answers `voice_call_error "busy_local"` immediately, before the noise
    gate and STT (invariant 10). The frontend normally never sends these
-   turns; this is the server-side belt.
+   turns; this is the server-side belt. An engine built with a scripted
+   `backend=` skips the belt: no local server serves its reply, and
+   `is_exclusive()` would read the configured lane, which the script does not use.
 1. **Noise gate**: `voice_agent.active_speech_seconds()` - clips with less
    than 0.3 s of audible 30 ms frames never reach STT (Whisper-class models
    hallucinate text on silence). Convenience gate, fail-open on analysis
@@ -524,6 +536,13 @@ Reflex awareness (user-writable, see [VOICE_REFLEX.md](VOICE_REFLEX.md)):
   configurable lane: dedicated-local swap + exclusivity, API override),
   guest privacy, chime-in (grounded/silent/no-delegate/guest-memory), and
   addressee clarification.
+- `tests/test_voice_scripted_backend.py` - the engine on a scripted
+  `backend=`: no configured lane is touched (every lane function refuses, the
+  configuration names the local server for both lanes, no socket connect), one
+  step per reply and per chime-in, the delegate gates, an exhausted script,
+  nothing booked, and the belt unchanged without a backend. The facade side
+  (signature, TypeError, one owner) is in
+  `tests/contract/test_contract_voice_turn.py`.
 - `tests/test_voice_policy.py` - reflex Stage 1: trigger match, embedding
   interest score, scene modes + activity dial (`chime_decision`), chime dedup.
 - `tests/test_local_model_swap.py` - model-aware server reuse,

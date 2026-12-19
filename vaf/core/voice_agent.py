@@ -13,8 +13,12 @@ while the main agent works, and the finished result is spoken as an update.
 
 Mirrors vision_infer.py: standalone module, private APIBackendManager, one
 try/except per public function, never raises - on any problem the caller
-gets None and the call degrades gracefully. Like vision, this lane needs an
-API provider; pure-local mode is a later iteration.
+gets None and the call degrades gracefully. The lane runs on the provider
+resolved for the voice call (an API provider, or the one local llama server),
+or on a `vaf.ScriptedBackend` the embedder handed to `VoiceTurnEngine(backend=...)`:
+then `voice_reply` and `chime_in_reply` receive it as `backend=`, no lane is
+resolved from the configuration and `_call_model` streams from that object in the
+slot a configured manager fills (docs/EMBEDDING.md, "Running a voice turn yourself").
 
 Delegation protocol (model-facing): the model appends
 ``<delegate>task description</delegate>`` on its own line when work is
@@ -693,13 +697,19 @@ def _local_chat(messages) -> Optional[str]:
 
 
 @usage_lane("voice")
-def _call_model(messages: List[Dict[str, str]], provider: str, model) -> Optional[str]:
+def _call_model(messages: List[Dict[str, str]], provider: str, model,
+                backend=None) -> Optional[str]:
     """One first-layer completion on the resolved backend. Returns the raw
     assistant text (local: reasoning still wrapped in <think> for the
     post-processor to strip; API: reasoning already stripped from the stream) or
     None on any failure. Shared by voice_reply and chime_in_reply so the delicate
-    reasoning-strip and tool-call-leak filtering live in exactly one place."""
-    if provider == "local":
+    reasoning-strip and tool-call-leak filtering live in exactly one place.
+
+    `backend`: an injected `vaf.ScriptedBackend`. It takes the slot the configured
+    manager fills below, with the same streamed request and the same filtering, so a
+    scripted reply is one streamed round (one step of the script). Neither the local
+    server nor a provider's manager is touched; the scripted backend books nothing."""
+    if backend is None and provider == "local":
         # Time-shared single llama server: one non-streaming call. The caller
         # pauses turns while the main agent holds the model.
         if model:
@@ -712,8 +722,9 @@ def _call_model(messages: List[Dict[str, str]], provider: str, model) -> Optiona
                 return None
         return _local_chat(messages)
 
-    from vaf.core.api_backend import APIBackendManager
-    backend = APIBackendManager(provider)
+    if backend is None:
+        from vaf.core.api_backend import APIBackendManager
+        backend = APIBackendManager(provider)
     text = ""
     saw_error = False
     in_reasoning = False
@@ -855,6 +866,7 @@ def voice_reply(
     persona: str = "",
     scene: Optional[Dict] = None,
     group_context: str = "",
+    backend=None,
 ) -> Optional[Dict]:
     """One first-layer turn. Returns {'reply': spoken_text, 'delegate': task|None,
     'engage_guest': bool, 'end_guest': bool} or None on any failure (no provider,
@@ -879,13 +891,19 @@ def voice_reply(
     (other, unsure, scoring failed). The prompt rule tells the model not to
     obey strangers; THIS drops any <delegate> in code regardless - a stranger
     claiming to be the user must never be able to trigger real work.
+
+    backend: an injected `vaf.ScriptedBackend` (VoiceTurnEngine(backend=...)). The
+    reply comes from it, and the voice lane is not resolved from the configuration.
     """
     try:
         if not (user_text or "").strip():
             return None
-        provider, model = _resolve_backend()
-        if not provider:
-            return None
+        if backend is not None:
+            provider, model = "scripted", None
+        else:
+            provider, model = _resolve_backend()
+            if not provider:
+                return None
 
         system = _SYSTEM_PROMPT.format(
             lang=lang,
@@ -942,7 +960,7 @@ def voice_reply(
                     messages.append({"role": role, "content": content[:800]})
         messages.append({"role": "user", "content": user_text.strip()[:2000]})
 
-        raw = _call_model(messages, provider, model)
+        raw = _call_model(messages, provider, model, backend=backend)
         if raw is None:
             return None
         return _postprocess_reply(raw, lang=lang, main_busy=main_busy,
@@ -961,6 +979,7 @@ def chime_in_reply(
     agent_name: str = "",
     speaker_ok: bool = True,
     transcript: str = "",
+    backend=None,
 ) -> str:
     """A proactive, unprompted chime-in on something OVERHEARD (not addressed to
     the agent). The local policy has already judged it interesting/grounded; this
@@ -972,14 +991,19 @@ def chime_in_reply(
     a chime-in triggered by a guest is grounded in general knowledge and the guest's
     own words, never the owner's memory OR the rolling room transcript (which can hold
     the owner's earlier private talk from before the guest was present) - guest-privacy
-    invariant, Phase 1."""
+    invariant, Phase 1.
+
+    backend: an injected `vaf.ScriptedBackend`, as in voice_reply."""
     try:
         core = (overheard or "").strip()
         if not core:
             return ""
-        provider, model = _resolve_backend()
-        if not provider:
-            return ""
+        if backend is not None:
+            provider, model = "scripted", None
+        else:
+            provider, model = _resolve_backend()
+            if not provider:
+                return ""
         system = _CHIME_SYSTEM.format(
             agent_name=(agent_name or "").strip() or "VAF",
             lang=lang,
@@ -1001,7 +1025,7 @@ def chime_in_reply(
                              "content": "Recently overheard in the room:\n" + ctx[:1200]})
         messages.append({"role": "user", "content": "Latest: " + core[:800]})
 
-        raw = _call_model(messages, provider, model)
+        raw = _call_model(messages, provider, model, backend=backend)
         if raw is None:
             return ""
         return _postprocess_chime(raw, lang=lang)

@@ -38,9 +38,11 @@ Named boundaries:
   answer canned text would be a hazard.
 - One backend serves one engine: the first engine that binds it owns it, and its events
   carry that engine's stamp. A second engine binding the same instance raises ValueError.
-- Lanes that build their own backend from the configuration (voice, vision, the librarian,
-  sub-agents and workflows in a process of their own) do not see it and use the configured
-  provider.
+  A voice turn engine is an owner too: `VoiceTurnEngine(backend=...)` binds it the same way.
+- The voice turn takes one through `VoiceTurnEngine(backend=...)`: its reply layer then
+  answers from the script. Lanes that build their own backend from the configuration
+  (vision, the librarian, sub-agents and workflows in a process of their own) do not see it
+  and use the configured provider.
 """
 from __future__ import annotations
 
@@ -310,8 +312,9 @@ class ScriptedBackend(APIBackendManager):
         engine alive."""
         with self._lock:
             if self._owner is not None and self._owner() is not engine:
-                raise ValueError("this ScriptedBackend already serves another agent; "
-                                 "build one ScriptedBackend per agent")
+                raise ValueError("this ScriptedBackend already serves another agent or "
+                                 "voice turn engine; build one ScriptedBackend per agent "
+                                 "or engine")
             self._owner = weakref.ref(engine)
 
     @staticmethod

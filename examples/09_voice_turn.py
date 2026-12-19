@@ -16,9 +16,19 @@ Two seams make this example self-contained:
 
 The reply layer runs on your configured provider (like every engine call),
 so a provider key (or the local model) must be set up - see EMBEDDING.md.
+
+    venv/bin/python examples/09_voice_turn.py             # your configured model
+    venv/bin/python examples/09_voice_turn.py --offline   # no model, no key
+
+--offline answers the reply layer from a script (vaf.ScriptedBackend passed as
+backend=): one reply is one step of the script, nothing reaches a network and
+nothing is booked as spend. Like the other examples, it runs in your VAF home
+(the rolling call transcript is written there and cleared again at the end).
 """
 import io
+import os
 import struct
+import sys
 import wave
 
 import vaf
@@ -45,6 +55,21 @@ def my_stt(wav_bytes: bytes, **kwargs) -> tuple:
 
 
 def main() -> None:
+    # Only --offline is a flag here: a mistyped one must not quietly run on your model.
+    usage = f"usage: python {os.path.basename(sys.argv[0])} [--offline]"
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print(usage)
+        return
+    if sys.argv[1:] not in ([], ["--offline"]):
+        sys.exit(usage)
+    # Offline: the one reply is this script's one step - the spoken part, then the
+    # marker the engine turns into outcome.delegate (it is never spoken).
+    backend = vaf.ScriptedBackend(
+        ["Ich kann mit dir sprechen und echte Aufgaben an deinen Hauptagenten "
+         "weitergeben. Ich lasse dir die ganze Liste zusammenstellen.\n"
+         "<delegate>Stelle eine kurze Liste zusammen, was du alles kannst</delegate>"]
+    ) if "--offline" in sys.argv else None
+
     # One engine per call. The state dict is yours to hold; a NEW call gets a
     # fresh dict and a fresh engine - never merge an old one.
     state = {"history": [], "lang": "de", "scope": "example-scope",
@@ -53,6 +78,7 @@ def main() -> None:
         state,
         transcribe=my_stt,
         lane_speaks=lambda lang: True,   # which languages YOUR tts can speak
+        backend=backend,                 # None: the provider your config selects
     )
 
     outcome = engine.turn(tiny_wav(), session_id="call-1",

@@ -5,7 +5,10 @@
 
 `--offline` hands the agent a `vaf.ScriptedBackend`, so examples 01, 02, 04, 05 and 06 run
 their real code path (the engine, the tools, the session store) with no provider, no key and
-no network. Example 11 (rooms) and the new example 14 (an own UI) need no model at all.
+no network; example 09 hands one to its `VoiceTurnEngine`, whose reply layer then answers
+from it. Example 11 (rooms) and the new example 14 (an own UI) need no model at all.
+Example 03 drives the `vaf` command, which has no offline switch on purpose; it runs here
+unchanged against tests/_scripted_vaf_cli.py, a test-side stand-in for that command.
 
 Each one runs in a SUBPROCESS, as a reader runs it, under a scratch home and scratch XDG and
 Windows store directories, with the key backend pinned to a file, with
@@ -15,7 +18,8 @@ keeps its working context in the current directory, and two runs sharing one wit
 homes cannot decrypt each other's. The output encoding is cp1252, the Windows console
 default, so every line must be printable there.
 
-Without `--offline`, every example builds its agent exactly as before: `backend=None`.
+Without `--offline`, every example builds its agent (or its voice engine) exactly as
+before: `backend=None`.
 
 VAF's terminal printer is a listener in the example's process and prints VAF's narration on
 the same stdout (docs/EMBEDDING.md names that boundary), so these tests look for the lines
@@ -39,7 +43,10 @@ OFFLINE = {
     "04": "04_inline_tool.py",
     "05": "05_chatbot_with_memory.py",
     "06": "06_custom_persona.py",
+    "09": "09_voice_turn.py",
 }
+# The constructor each example hands its backend to.
+BUILDS = {"09": "VoiceTurnEngine"}
 
 
 def _env(home: Path) -> dict:
@@ -81,7 +88,7 @@ def _run(script: str, workdir: Path, home: Path, *args, stdin: str = "") -> str:
     return proc.stdout
 
 
-# ── 01, 02, 04, 05, 06 with --offline ─────────────────────────────────────────
+# ── 01, 02, 04, 05, 06, 09 with --offline ─────────────────────────────────────
 
 @pytest.fixture(scope="module")
 def offline_runs(tmp_path_factory):
@@ -109,6 +116,10 @@ EXPECTED = {
     "05": ["You said: hello (0 earlier replies in this chat)",
            "You said: second line (1 earlier replies in this chat)"],
     "06": ["- Bug: add() subtracts.", "- Fix: def add(a, b): return a + b"],
+    "09": ["AGENT (de): Ich kann mit dir sprechen und echte Aufgaben an deinen Hauptagenten "
+           "weitergeben. Ich lasse dir die ganze Liste zusammenstellen.",
+           "[delegate to your worker: 'Stelle eine kurze Liste zusammen, was du alles "
+           "kannst']"],
 }
 
 
@@ -134,8 +145,8 @@ def test_example_05_resumes(offline_runs):
 
 @pytest.mark.parametrize("key", sorted(OFFLINE))
 def test_examples_default_to_the_configured_backend(key):
-    """Without --offline, the agent is built with backend=None: the reader's configured
-    model, exactly as before the switch existed."""
+    """Without --offline, the agent (09: the voice engine) is built with backend=None: the
+    reader's configured model, exactly as before the switch existed."""
     source = (EXAMPLES / OFFLINE[key]).read_bytes().decode("utf-8")
     tree = ast.parse(source)
     switches = [node for node in ast.walk(tree) if isinstance(node, ast.IfExp)
@@ -143,8 +154,9 @@ def test_examples_default_to_the_configured_backend(key):
     assert len(switches) == 1, f"{OFFLINE[key]}: one `... if \"--offline\" in sys.argv` switch"
     assert ast.unparse(switches[0].orelse) == "None"
     assert "ScriptedBackend(" in ast.unparse(switches[0].body)
+    builds = BUILDS.get(key, "Agent")
     calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
-             and ast.unparse(node.func) == "Agent"]
+             and ast.unparse(node.func) == builds]
     assert calls and all(any(kw.arg == "backend" and ast.unparse(kw.value) == "backend"
                              for kw in call.keywords) for call in calls), OFFLINE[key]
 
@@ -159,10 +171,65 @@ def test_a_mistyped_flag_runs_nothing(tmp_path, key):
     assert proc.returncode == 1, (proc.stdout[-2000:], proc.stderr[-2000:])
     assert f"usage: python {OFFLINE[key]} [--offline]" in proc.stderr
     assert "Chat - type" not in proc.stdout and "Answer:" not in proc.stdout
+    assert "AGENT (" not in proc.stdout and "[no reply" not in proc.stdout
     for flag in ("--help", "-h"):
         proc = _spawn(OFFLINE[key], tmp_path / "work", tmp_path / "home", flag)
         assert proc.returncode == 0, (flag, proc.stdout[-2000:], proc.stderr[-2000:])
         assert proc.stdout.strip() == f"usage: python {OFFLINE[key]} [--offline]", proc.stdout
+
+
+def test_example_03_runs_against_the_scripted_command(tmp_path, monkeypatch, capsys):
+    """Example 03, byte for byte as shipped, drives `vaf prompt --output-format
+    stream-json`; here the command is tests/_scripted_vaf_cli.py, which runs the real
+    command line with a scripted model (the `vaf` command has no offline switch). The
+    example runs in this process, its child in the scratch environment of the other
+    examples. Popen with a list is used, not a PATH shim: on Windows `Popen(["vaf"])`
+    resolves only `.exe`. MUTATION: in the stand-in, stop binding `Agent` to the scripted
+    model (the child finds no model, the answer is missing); let the example's parser skip
+    `tool_start` (the tools line reads none) - red."""
+    import runpy
+    import shutil
+
+    stand_in = ROOT / "tests" / "_scripted_vaf_cli.py"
+    # Read, never imported here: it imports vaf.main, whose CLI installs a SIGINT handler.
+    answer = next(ast.literal_eval(node.value)
+                  for node in ast.parse(stand_in.read_bytes().decode("utf-8")).body
+                  if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "ANSWER")
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    env = _env(tmp_path / "home")
+    real_popen = subprocess.Popen
+    spawned = []
+
+    def popen(argv, *args, **kwargs):
+        assert argv[0] == "vaf", argv
+        spawned.append(list(argv))
+        kwargs.update(env=env, cwd=workdir, encoding="cp1252", errors="replace")
+        return real_popen([sys.executable, str(stand_in), *argv[1:]], *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **kw: f"/stand-in/{name}")
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    runpy.run_path(str(EXAMPLES / "03_stream_json_subprocess.py"), run_name="__main__")
+    out = capsys.readouterr().out
+
+    assert spawned == [["vaf", "prompt", "-p", "In one sentence, what is an agent framework?",
+                        "--output-format", "stream-json"]]
+    assert "Tools used: utc_time" in out, out[-3000:]
+    # The answer the example rebuilt from the text deltas spans lines: the tool round's
+    # text, then the scripted answer.
+    printed = re.search(r"^Answer: (.*?)^Exit code: (\d+)$", out, re.S | re.M)
+    assert printed, out[-3000:]
+    assert printed.group(1).strip().endswith(answer), out[-3000:]
+    assert printed.group(2) == "0", out[-3000:]
+
+
+def test_the_command_line_has_no_scripted_route():
+    """The `vaf` command selects no scripted model: no flag, no environment variable, no
+    import of it. MUTATION: import ScriptedBackend anywhere under vaf/cli - red."""
+    hits = [path.relative_to(ROOT).as_posix()
+            for path in sorted((ROOT / "vaf" / "cli").rglob("*.py")) + [ROOT / "vaf" / "main.py"]
+            if "ScriptedBackend" in path.read_bytes().decode("utf-8", errors="replace")]
+    assert hits == []
 
 
 def test_example_05_echoes_the_person_not_the_engines_turn_block():

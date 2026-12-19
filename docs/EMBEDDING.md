@@ -516,7 +516,9 @@ scripted step for round <n> raised ...`).
 
 **One backend serves one agent.** The first agent that builds its engine with it owns it;
 another agent building its engine with the same instance raises ValueError. Build one per
-agent. The binding is made when the engine starts to build and is not undone, also when that
+agent. A `VoiceTurnEngine(backend=...)` (see "Running a voice turn yourself") is an owner
+the same way: one engine on a backend that an agent or another engine already serves
+raises ValueError, and so does an agent built on an engine's backend. The binding is made when the engine starts to build and is not undone, also when that
 build fails afterwards: an agent that you build again after a failed construction needs a new
 `ScriptedBackend`.
 
@@ -533,13 +535,18 @@ key in `config=` or on disk are not used for the agent's turns: `Agent(config={"
   selects it, `"scripted"` is not a provider (`Agent(config={"provider": "scripted"})` builds
   no model backend at all, as any unknown provider name does), and `vaf prompt` / `vaf run`
   have no switch for it: a setting that makes an installation answer canned text would be a
-  hazard.
+  hazard. VAF's own suite still runs example 03, which drives `vaf prompt`, unchanged: a
+  test-side stand-in for the `vaf` command (`tests/_scripted_vaf_cli.py`) runs the real
+  command line with the CLI module's agent bound to a `ScriptedBackend`. That route exists
+  only in the test tree.
 - A scripted agent never falls over to a configured provider, and a provider change in the
   configuration (`reload_api_backend`) leaves it scripted.
-- Lanes that build their own model backend from the configuration do not see it: the voice
-  turn, image description, the librarian, and sub-agents or workflows that run in a process
-  of their own use the configured provider. A scripted turn that reaches one of them spends
-  real money when a key is configured.
+- Lanes that build their own model backend from the configuration do not see it: image
+  description, the librarian, and sub-agents or workflows that run in a process of their
+  own use the configured provider. A scripted turn that reaches one of them spends real
+  money when a key is configured. The voice turn is not one of them: a `VoiceTurnEngine`
+  takes its own `backend=` (one backend per engine, as per agent), and its reply layer
+  then answers from that script.
 - One loopback request is the engine's own, not the model's: on an installation that runs
   local models, whose main provider is `local` and that sets no `vision_provider`, a turn
   that picks its tools asks the local model server whether it can see images (`GET
@@ -559,7 +566,7 @@ key in `config=` or on disk are not used for the agent's turns: `Agent(config={"
   test that builds on a scripted model, and the contract suite sets it for all of its
   tests.
 
-Examples 01, 02, 04, 05 and 06 take `--offline` and run this way, and
+Examples 01, 02, 04, 05, 06 and 09 take `--offline` and run this way, and
 [examples/14_own_ui.py](../examples/14_own_ui.py) is built on it (see "Build your own UI").
 
 ---
@@ -635,7 +642,8 @@ dict decides the provider and model of THIS agent's chat. Which provider reads i
 runs the browser agent, the background thinking runs, the sub-agents and the voice call
 is decided from the machine configuration (`~/.vaf/config.json`), whatever an embedded
 `Agent` carries: those lanes read `Config.get`, and none is handed the agent's config.
-The decision is made in one place in the framework, `vaf/core/model_roles.py`
+(A `VoiceTurnEngine` built with a scripted `backend=` asks no provider at all; see
+"Running a voice turn yourself".) The decision is made in one place in the framework, `vaf/core/model_roles.py`
 (`resolve_role`, `resolve_roles`), which every one of those lanes asks and which
 `vaf providers` prints. It is not on the facade yet, deliberately: a public
 `vaf.model_roles(config)` would promise a per-agent answer the lanes cannot keep. Its
@@ -2703,7 +2711,7 @@ print(caller.execute("tenant_notes", {"path": "todo.md"}))
 Runnable version, including the authorizer below:
 [examples/07_tool_caller_and_authorizer.py](../examples/07_tool_caller_and_authorizer.py).
 It needs no provider and no network, like examples 08 and 10 to 14; examples 01, 02,
-04, 05 and 06 run without one when started with `--offline` (see "Running without a
+04, 05, 06 and 09 run without one when started with `--offline` (see "Running without a
 model").
 
 What one `execute()` does, in order: write one audit line to
@@ -2883,7 +2891,8 @@ state = {"history": [], "lang": "de", "scope": "your-tenant-scope",
 engine = VoiceTurnEngine(
     state,
     transcribe=my_stt,            # (wav_bytes, **kw) -> (text, detected_lang)
-    lane_speaks=lambda lang: True # which languages YOUR tts can speak
+    lane_speaks=lambda lang: True,# which languages YOUR tts can speak
+    backend=None,                 # or vaf.ScriptedBackend([...]): no model needed
 )
 outcome = engine.turn(wav_bytes, session_id="call-1",
                       main_busy=False, pending_task="", username="alice")
@@ -2942,8 +2951,21 @@ The division of labor, stated plainly:
   live turn waits at most 15 s for its slot (`busy` after that), and a cloud
   provider lane is never held back. The queue lives in your process, see
   "Sharing a scarce resource fairly".
-- **The reply layer needs an LLM.** `voice_reply` runs on the configured
-  provider (API key or the one local server), like every other engine call.
+- **The reply layer needs an LLM, or a script.** It runs on the provider
+  configured for the voice call (API key or the one local server), like every
+  other engine call, or on a `vaf.ScriptedBackend` you pass as
+  `VoiceTurnEngine(state, ..., backend=vaf.ScriptedBackend([...]))`. Each
+  first-layer reply and each chime-in is one streamed round, so it takes one
+  step of the script; a step may end with `<delegate>task</delegate>`, which
+  becomes `outcome.delegate` under the same gates as a model's. A script that
+  runs out, or a `failure(...)` step, makes a reply `llm_failed` and a chime-in
+  silent; nothing raises. With a backend the exclusive-model belt (`busy_local`)
+  is skipped, because no local server serves the reply, no lane is resolved from
+  the configuration and nothing is booked as spend. Only a `ScriptedBackend` is
+  accepted (TypeError at construction otherwise), and one backend serves one
+  engine or one agent (ValueError otherwise). The memory lookup for a verified
+  speaker is not part of the model and still runs, as in a normal turn, when the
+  call's `scope` is an account id.
 - **Speaker security works, or fails open, exactly as documented.** With no
   enrolled voice profile every speaker is the owner (documented fail-open).
   With one, only a voice-verified owner can produce `outcome.delegate`; guests
@@ -2956,8 +2978,9 @@ The division of labor, stated plainly:
 - It is **sync**, like every engine object - run it in your own executor.
 
 Runnable version: [examples/09_voice_turn.py](../examples/09_voice_turn.py)
-(injects a scripted STT, prints instead of speaking; needs only a configured
-provider). The full pipeline semantics - every gate, every outcome kind - are
+(injects a scripted STT, prints instead of speaking; needs a configured
+provider, or nothing at all with `--offline`, which passes a `ScriptedBackend`
+as `backend=`). The full pipeline semantics - every gate, every outcome kind - are
 documented in [docs/agents/VOICE_AGENT.md](agents/VOICE_AGENT.md).
 
 ---
@@ -4484,7 +4507,9 @@ Stable public surface (safe to build on):
 - `BaseTool` - the tool contract, including the `identity_kwargs` declaration
   and `self.log(message)`.
 - `vaf.VoiceTurnEngine` / `vaf.TurnOutcome` - the voice turn pipeline: the
-  constructor's documented seams, `turn(wav, ...) -> TurnOutcome`, the
+  constructor's documented seams (`backend=`, the last keyword-only parameter,
+  among them: only a `vaf.ScriptedBackend` or None, one backend per engine or
+  agent), `turn(wav, ...) -> TurnOutcome`, the
   outcome's documented fields and the five INITIAL state-dict keys are the
   promise; the keys the engine adds at runtime are not - hold the dict,
   do not read its insides. `turn(..., on_wait=, cancelled=)` and the `busy`

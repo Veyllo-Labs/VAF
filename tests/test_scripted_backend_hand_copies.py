@@ -11,7 +11,10 @@ The facade-level ones are converted; what is left is pinned here as a ceiling, s
 test uses the primitive instead of writing the eighty-sixth copy.
 
 Embedder-facing code (the vendorable contract suite, the examples) has none at all: it is
-what a stranger copies, and it must show the supported way.
+what a stranger copies, and it must show the supported way. That includes the voice turn's
+reply layer: a `VoiceTurnEngine` takes its scripted model as `backend=`, so patching
+`voice_reply`, `chime_in_reply`, `_call_model` or `is_exclusive` on the voice module is a
+hand-written fake of the same kind.
 
 The remaining sites are converted site by site in a later change, each checked for a
 provider-specific branch it may exercise (a test of a `provider == "deepseek"` lane keeps its
@@ -29,6 +32,10 @@ HAND_ASSIGNED = re.compile(r"\.api_backend\.chat_completion\s*=(?!=)")
 CLASS_PATCHED = re.compile(
     r"setattr\([^\n]*APIBackendManager|APIBackendManager\s*=\s*"
     r"|vaf\.core\.api_backend\.APIBackendManager")
+
+# A patch of the voice turn's reply layer or its exclusive-model belt.
+VOICE_PATCHED = re.compile(
+    r"setattr\([^\n]*[\"'](voice_reply|chime_in_reply|_call_model|is_exclusive)[\"']")
 
 HAND_ASSIGNED_CEILING = 64
 CLASS_PATCHED_CEILING = 15
@@ -62,6 +69,15 @@ def test_class_level_manager_patches_do_not_grow():
 
 
 def test_embedder_facing_code_has_none():
-    """MUTATION: add one hand-assigned model to tests/contract/ - red."""
+    """MUTATION: add one hand-assigned model to tests/contract/, or put a
+    `monkeypatch.setattr(va, "voice_reply", ...)` back into its voice turn test - red."""
     assert _sites(HAND_ASSIGNED, "tests/contract", "examples") == []
     assert _sites(CLASS_PATCHED, "tests/contract", "examples") == []
+    assert _sites(VOICE_PATCHED, "tests/contract", "examples") == []
+
+
+def test_the_voice_pattern_sees_the_hand_fakes():
+    """The pattern matches the four internal voice fakes it was written on (they stay: their
+    oracle is the engine's kwargs, a frozen baseline and the STT queue), so a green
+    `test_embedder_facing_code_has_none` is not vacuous."""
+    assert len(_sites(VOICE_PATCHED, "tests")) >= 4

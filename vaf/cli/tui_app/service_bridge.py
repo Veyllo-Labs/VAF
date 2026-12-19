@@ -1181,7 +1181,7 @@ SLOW_NOTE_S = 1.0
 ENDING_NOTE = "Ending this terminal's sign-in ..."
 STAYS_LISTED_NOTE = ("The account store did not answer in time. The sign-in stays listed under "
                      "Settings, Account until it expires; end it there.")
-STOPPING_NOTE = "Stopping after the sign-in ..."
+STOPPING_NOTE = "Stopping as soon as the sign-in has finished ..."
 # The lines said once per process: a slow store and the exit wait after it say one line.
 _said: set = set()
 
@@ -1280,11 +1280,13 @@ def _run_auth(work, *, timeout: float = 30.0, undo=None, slow_note: str = "",
         while not done.wait(max(0.0, min(0.1, deadline - time.monotonic()))):
             if time.monotonic() >= deadline:
                 break
-            if slow_note and time.monotonic() - started >= SLOW_NOTE_S:
-                _say_once(slow_note)
             guard = _ACTIVE_GUARD[-1] if _ACTIVE_GUARD else None
             if stop_note and guard is not None and guard.signalled:
                 _say_once(stop_note)
+            # Once the stop was said, the wait is not described a second way.
+            if (slow_note and time.monotonic() - started >= SLOW_NOTE_S
+                    and not (stop_note and stop_note in _said)):
+                _say_once(slow_note)
     except BaseException:
         with lock:
             abandoned.set()

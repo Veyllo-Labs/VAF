@@ -324,15 +324,17 @@ answered by then, that the sign-in stays listed under Settings, Account until it
 can be ended there. A terminal killed outright (SIGKILL) leaves the token listed too.
 
 How long a Ctrl+C can take to act while attached, at most: during the mint, until the
-account store answers or 30 seconds (the terminal says "Stopping after the sign-in ..." at
-once); during the connection, 10 seconds (the connection's own limit, handshake included);
-during the wait for the chat, a quarter of a second, or one second when a new chat was
-already asked for (its answer names it, so the start removes it again; a service that answers
-later than that leaves that empty chat behind, named boundary); on the way out, the 10
-seconds above, which also hold the connection's close (at most 2 seconds of them). Named boundary, Windows: there is no SIGHUP, and a console window
-that is closed ends the process without a handler, so the token stays listed until it
-expires. The service refuses a sign-in at the handshake (HTTP 403), which the terminal reports
+account store answers or 30 seconds (the terminal says "Stopping as soon as the sign-in has
+finished ..." at once); during the connection, 10 seconds (the connection's own limit,
+handshake included); during the wait for the chat, a quarter of a second, or one second when
+a new chat was already asked for (its answer names it, so the start removes it again; a
+service that answers later than that leaves that empty chat behind, named boundary); on the
+way out, the 10 seconds above, which also hold the connection's close (at most 2 seconds of
+them). The service refuses a sign-in at the handshake (HTTP 403), which the terminal reports
 in one sentence.
+
+Named boundary, Windows: there is no SIGHUP, and a console window that is closed ends the
+process without a handler, so the token stays listed until it expires.
 
 **The chat.** `--session <id>` opens that chat (its newest `REPLAY_CAP` messages under the
 start banner, as in-process; the terminal says "Opening chat <id> ..." while it waits, since

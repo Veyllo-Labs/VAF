@@ -3098,53 +3098,51 @@ def test_no_test_searches_an_oserror_for_its_raw_filename():
 # (tests/test_attach_token_lifecycle.py). Signals to OTHER processes are not this guard's
 # business: they end that process, and a test that does it fails visibly.
 
-_OWN_PROCESS = {"os.getpid()", "os.getpgrp()", "0"}
-_SIGNAL_CALLS = {"os.kill", "os.killpg"}
+_SIGNAL_TARGETS = {("os", "kill"), ("os", "killpg")}
+_OWN_PROCESS_TARGETS = {("os", "getpid"), ("os", "getpgrp")}
 
 
-def _from_os(tree: ast.Module) -> dict:
-    """The names a module imports from `os` (`from os import kill as k`), as `os.<name>`."""
-    names = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == "os":
-            for alias in node.names:
-                names[alias.asname or alias.name] = f"os.{alias.name}"
-    return names
-
-
-def _canonical(node, imported: dict) -> str:
-    """`ast.unparse(node)` with a bare name imported from `os` spelled `os.<name>`."""
-    if isinstance(node, ast.Call):
-        return _canonical(node.func, imported) + "()" if not node.args else ast.unparse(node)
-    if isinstance(node, ast.Name) and node.id in imported:
-        return imported[node.id]
-    return ast.unparse(node)
+def _names_the_own_process(node, names: dict, imports: dict) -> bool:
+    """`os.getpid()`, `os.getpgrp()` or 0, directly or through the one value a name was
+    assigned (`_resolved`), with calls resolved through the module's imports
+    (`_call_target`: `_os.getpid()` after `import os as _os`, `getpid()` after `from os
+    import getpid`)."""
+    node = _resolved(node, names)
+    if isinstance(node, ast.Constant) and node.value == 0 and not isinstance(node.value, bool):
+        return True
+    return (isinstance(node, ast.Call) and not node.args
+            and _call_target(node, imports) in _OWN_PROCESS_TARGETS)
 
 
 def _own_process_signals(source: str):
     """(line_no, function, call) per `os.kill`/`os.killpg` a test sends to its own process
     (or process group) where the Windows leg runs it: in a function the leg enters, up to
-    the statement that skips it (`_windows_runs`' last line). The process is named directly
-    (`os.getpid()`, `os.getpgrp()`, 0), through a name the function bound to one of those
-    (`pid = os.getpid()`), and the calls may be imported from `os` (`from os import kill`).
-    Code in a string (a child process's script) is not a call here."""
+    the statement that skips it (`_windows_runs`' last line). The file's resolvers read the
+    names: `_call_target` for the call (also `_os.kill`, an imported `kill`), `_bindings`
+    for what a name holds in its scope chain (a name bound once by a plain assignment, at the
+    module's top level too; a second binding, a parameter or an annotation leaves it
+    unknown, so a rebound name is never the own process). Code in a string (a child
+    process's script) is not a call here. Named boundary: a pattern guard over those
+    resolvers, not a data-flow analysis - an annotated alias (`pid: int = os.getpid()`) and a
+    pid passed in from a helper are not followed."""
     tree = ast.parse(source)
-    imported = _from_os(tree)
+    imports = _imports(tree)
+    declared = _declared(tree)
+    module_names = _bindings(tree, {}, declared)
     hits = []
     for fn, last in _windows_runs(tree):
-        aliases = set()
-        for node in ast.walk(fn):
-            if (isinstance(node, ast.Assign)
-                    and _canonical(node.value, imported) in _OWN_PROCESS):
-                aliases |= {t.id for t in node.targets if isinstance(t, ast.Name)}
-        for node in ast.walk(fn):
-            if (isinstance(node, ast.Call) and node.args and node.lineno <= last
-                    and _canonical(node.func, imported) in _SIGNAL_CALLS
-                    and (_canonical(node.args[0], imported) in _OWN_PROCESS
-                         or (isinstance(node.args[0], ast.Name)
-                             and node.args[0].id in aliases))):
-                hits.append((node.lineno, fn.name, ast.unparse(node)))
-    return hits
+        pending = [(fn, module_names)]
+        while pending:
+            scope, outer = pending.pop()
+            names = _bindings(scope, outer, declared)
+            for node in _scope_nodes(scope):
+                if isinstance(node, _SCOPES):
+                    pending.append((node, outer if isinstance(scope, ast.ClassDef) else names))
+                if (isinstance(node, ast.Call) and node.args and node.lineno <= last
+                        and _call_target(node, imports) in _SIGNAL_TARGETS
+                        and _names_the_own_process(node.args[0], names, imports)):
+                    hits.append((node.lineno, fn.name, ast.unparse(node)))
+    return sorted(hits)
 
 
 def test_the_own_process_signal_class_is_read_as_intended():
@@ -3168,6 +3166,23 @@ def test_the_own_process_signal_class_is_read_as_intended():
     imported = ("import signal\nfrom os import getpid, kill\ndef test_x():\n"
                 "    kill(getpid(), signal.SIGTERM)\n")
     assert _own_process_signals(imported) == [(4, "test_x", "kill(getpid(), signal.SIGTERM)")]
+    module_alias = ("import os as _os, signal\ndef test_x():\n"
+                    "    _os.kill(_os.getpid(), signal.SIGTERM)\n")
+    assert _own_process_signals(module_alias) == [
+        (3, "test_x", "_os.kill(_os.getpid(), signal.SIGTERM)")]
+    rebound = ("import os, signal\ndef test_x(p):\n    pid = os.getpid()\n    pid = p.pid\n"
+               "    os.kill(pid, signal.SIGTERM)\n")
+    assert _own_process_signals(rebound) == []
+    # Named boundary: the shared resolver leaves an annotated binding unknown.
+    annotated = ("import os, signal\ndef test_x():\n    pid: int = os.getpid()\n"
+                 "    os.kill(pid, signal.SIGTERM)\n")
+    assert _own_process_signals(annotated) == []
+    at_module = ("import os, signal\nPID = os.getpid()\ndef test_x():\n"
+                 "    os.kill(PID, signal.SIGTERM)\n")
+    assert _own_process_signals(at_module) == [(4, "test_x", "os.kill(PID, signal.SIGTERM)")]
+    shadowed = ("import os, signal\nPID = os.getpid()\ndef test_x(PID):\n"
+                "    os.kill(PID, signal.SIGTERM)\n")
+    assert _own_process_signals(shadowed) == []
     # A test that skips itself in its body runs on Windows up to that statement: a signal
     # before the skip is a hit, one after it is not.
     before = ("import os, signal, pytest\ndef test_x():\n    os.kill(os.getpid(), signal.SIGTERM)\n"

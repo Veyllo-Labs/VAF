@@ -436,7 +436,9 @@ def test_ctrl_c_twice_during_a_slow_mint_never_sweeps_the_store(tmp_path):
     assert "SWEPT" not in out
     assert code == 0 and out == ["MINTED", "ENDED", "EXIT", "1", "DONE"], (code, out)
     # Answered at once, while the store is still slow; said once for both signals.
-    assert text.count("Stopping after the sign-in ...") == 1
+    assert text.count("Stopping as soon as the sign-in has finished ...") == 1
+    # The slow store is not described a second way once the stop was said.
+    assert "Signing this terminal in" not in text
 
 
 @_posix
@@ -583,3 +585,62 @@ def test_the_tokens_end_and_the_exit_wait_share_one_budget(store, monkeypatch):
             sb.boot_service_bridge(Recorder(), "vaf", "web_chat-foreign-0001", guard=guard)
     assert store.ended == ["tok-1"]
     assert timeouts[-1] <= sb.EXIT_WAIT_S - 6.9
+
+
+
+# ── round 2: a stopped start removes only what it made, and a load stops at once ─────
+
+def test_a_stopped_boot_never_removes_a_chat_it_did_not_create(store, monkeypatch):
+    """`--session X`: the chat opened, then the signal, before the boot handed the bridge
+    over. The cleanup asks the service to remove nothing: X was not made by this start.
+    MUTATION: remove whatever chat is on screen (`_remove_if_untouched` without its check)
+    - red."""
+    from vaf.cli.tui_app.service_bridge import AttachFailed, boot_service_bridge, exit_on_signals
+    chat = "web_chat-loaded-0001"
+    store.service.chats[chat] = []                  # empty: the service would remove it
+    real_recv = store.service.recv
+
+    def _recv(timeout=None):
+        frame = real_recv(timeout)
+        if frame and frame.get("type") == "history_update" and frame.get("sessionId") == chat:
+            _handler()(signal.SIGTERM, None)        # right after the chat's answer was read
+        return frame
+    monkeypatch.setattr(store.service, "recv", _recv)
+    with exit_on_signals() as guard:
+        with pytest.raises(AttachFailed):
+            boot_service_bridge(Recorder(), "vaf", chat, guard=guard)
+    assert not [f for f in store.service.sent if f["type"] == "delete_session"]
+    assert store.ended == ["tok-1"]
+
+
+def test_a_stopped_load_stops_at_once(store):
+    """A load leaves nothing behind, so it gets no grace: the stop does not read on, and the
+    chat's answer is left unread. MUTATION: give a load the new chat's grace - red."""
+    from vaf.cli.tui_app.service_bridge import AttachFailed, boot_service_bridge, exit_on_signals
+    chat = "web_chat-loaded-0001"
+    store.service.chats[chat] = [{"role": "user", "content": "hello"}]
+    store.service.on_send = lambda frame: (frame["type"] == "load_session"
+                                           and _handler()(signal.SIGTERM, None))
+    with exit_on_signals() as guard:
+        with pytest.raises(AttachFailed):
+            boot_service_bridge(Recorder(), "vaf", chat, guard=guard)
+    unread = list(store.service._inbox.queue)
+    assert any(isinstance(f, dict) and f.get("sessionId") == chat
+               and f.get("type") == "history_update" for f in unread)
+
+
+def test_after_the_stop_line_the_wait_is_not_described_again(store, monkeypatch):
+    """A signal recorded before the store turns slow: the stop line, and no "Signing this
+    terminal in ..." after it. MUTATION: say the slow line whatever was said - red."""
+    from vaf.cli.tui_app import service_bridge as sb
+    from vaf.cli.ui import UI
+    said = []
+    monkeypatch.setattr(UI, "info", staticmethod(lambda m, *a, **k: said.append(m)))
+    monkeypatch.setattr(sb, "SLOW_NOTE_S", 0.01)
+    store.mint_delay = 0.3
+    with sb.exit_on_signals() as guard:
+        guard.owning = True
+        _handler()(signal.SIGTERM, None)
+        token, _end = sb.mint_token()
+        _end()
+    assert said[:1] == [sb.STOPPING_NOTE] and "Signing this terminal in ..." not in said

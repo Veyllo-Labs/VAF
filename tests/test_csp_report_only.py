@@ -27,7 +27,7 @@ def test_pages_get_a_report_only_policy():
     MUTATION: make the nonce once at module load - red."""
     from vaf.harness import ui_bundle
     a, b = ui_bundle.new_nonce(), ui_bundle.new_nonce()
-    assert a != b and len(a) == 24
+    assert a != b and len(a) == 22 and re.fullmatch(r"[A-Za-z0-9_-]+", a)
     policy = ui_bundle.report_only_policy(a)
     directives = dict(d.split(" ", 1) for d in policy.split("; "))
     assert directives["script-src"] == f"'self' 'nonce-{a}' 'strict-dynamic'"
@@ -56,7 +56,7 @@ def test_the_page_policy_is_wired_report_only(tmp_path, monkeypatch):
         policy = page.headers["content-security-policy-report-only"]
         nonce = re.search(r"'nonce-([^']+)'", policy).group(1)
         # Every script tag; the fixture's '<script>' inside a script's text is data.
-        assert page.text.count(f'<script nonce="{nonce}"') == (
+        assert page.text.count(f'<script nonce={nonce} ') == (
             page.text.count("<script") - page.text.count("'<script>'"))
         assert page.headers["content-security-policy"] == "frame-ancestors 'none'"
         nonces.append(nonce)

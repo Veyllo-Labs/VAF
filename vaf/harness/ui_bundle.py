@@ -73,7 +73,6 @@ NAMED BOUNDARIES.
 
 from __future__ import annotations
 
-import base64
 import gzip
 import logging
 import os
@@ -200,9 +199,14 @@ def report_only_policy(nonce: str) -> str:
     ))
 
 
+# The nonce's alphabet: base64url, which CSP's nonce-source accepts. It holds no quote, `<`,
+# `>`, `&` or `/`, so insert_nonce can write the attribute unquoted.
+_NONCE_ALPHABET = re.compile(r"[A-Za-z0-9_-]+")
+
+
 def new_nonce() -> str:
-    """A fresh, unguessable nonce for one page."""
-    return base64.b64encode(secrets.token_bytes(16)).decode("ascii")
+    """A fresh, unguessable nonce for one page: 16 random bytes, base64url."""
+    return secrets.token_urlsafe(16)
 
 
 def _link_loads_script(attributes: list) -> bool:
@@ -260,14 +264,13 @@ def _read_tag(page: bytes, pos: int):
 
 
 def insert_nonce(page: bytes, nonce: str) -> bytes:
-    """``page`` with ``nonce="<nonce>"`` right after the tag name of every ``<script`` start
+    """``page`` with `` nonce=<nonce> `` right after the tag name of every ``<script`` start
     tag and of every ``<link`` that loads a script (preload as script, modulepreload).
 
     The page is read as HTML's tokenizer reads it, so only what a browser takes for such a
     start tag is stamped: never a ``<script`` inside a comment, inside another tag's quoted
-    attribute value (``<div title="<script>">``; an inserted quote there would end the value
-    and turn the rest into markup) or inside the text of a script, style, textarea, title or
-    another element whose content is text. On the exported pages the tags it stamps are
+    attribute value (``<div title="<script>">``) or inside the text of a script, style,
+    textarea, title or another element whose content is text. On the exported pages the tags it stamps are
     exactly the ones html.parser reports.
 
     Linear in the page: one pass that only moves forward, every byte looked at a bounded number
@@ -275,13 +278,27 @@ def insert_nonce(page: bytes, nonce: str) -> bytes:
     without its end tag) ends the scan and the rest is copied as it is: a browser makes no tag
     of it either.
 
-    Named boundaries, each of which can only leave a tag without its nonce (a report under
-    the report-only policy), never stamp one a browser does not run:
-    - character references in ``as`` and ``rel`` are not decoded (``as="&#115;cript"``);
+    The stamp is written unquoted with a space on both sides, and the nonce is base64url
+    (``new_nonce``): it holds no quote, ``<``, ``>``, ``&`` or ``/``. So wherever a boundary
+    below puts it, it cannot open, close or quote anything and cannot add an element. A browser
+    reads a misplaced stamp as text, or, inside a tag it reads there, as one more attribute of
+    that tag.
+
+    Named boundaries, where this reading and a browser's part:
+    - character references in ``as`` and ``rel`` are not decoded (``as="&#115;cript"``): the
+      link misses its nonce;
     - a script's text ends at the first ``</script``, also where a browser reads on (the
-      ``<!--<script>`` escape inside a script); the script itself is stamped either way;
-    - SVG and MathML content is read as HTML."""
-    attribute = b' nonce="' + nonce.encode("ascii") + b'"'
+      ``<!--<script>`` escape and its double-escaped state, ``"<!--<script></script>"`` in a
+      string): the script itself is stamped, and a ``<script`` further on in its text gets a
+      stamp a browser reads as script text;
+    - SVG and MathML content is read as HTML, so an SVG ``style`` or ``title`` is taken for
+      text where a browser reads markup, and CDATA sections are not known: a tag inside them
+      can miss its nonce, a stamp can land in text, and a tag a browser reads there can get
+      the nonce attribute (measured in Chromium: ``<svg><style><script a="</style>"<script>``
+      gives the SVG script one)."""
+    if not _NONCE_ALPHABET.fullmatch(nonce):
+        raise ValueError("the nonce must be base64url, so it can stand unquoted")
+    attribute = b" nonce=" + nonce.encode("ascii") + b" "
     out = []
     copied = 0
     pos = 0
@@ -986,9 +1003,10 @@ async def serve(request):
         headers["Vary"] = "Accept-Encoding"
     if is_html:
         nonce = new_nonce()
-        # Linear, about 8 ms per 100 KB of markup with a tag every 26 bytes (measured), so the
-        # event loop waits at most about 5 ms; a larger page goes to a worker thread so the event
-        # loop that carries every chat and socket never waits longer.
+        # Linear: up to INLINE_NONCE_MAX_BYTES (64 KB) it takes about 5 ms for markup of the
+        # export's shape (a tag every 26 bytes) and 23 ms at worst (a tag every 3 bytes, `<p>`
+        # repeated), measured; a larger page goes to a worker thread, so the event loop that
+        # carries every chat and socket never waits longer.
         if len(body) > INLINE_NONCE_MAX_BYTES:
             body = await run_in_threadpool(insert_nonce, body, nonce)
         else:

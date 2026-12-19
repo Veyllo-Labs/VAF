@@ -227,7 +227,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let program = words.first ?? ""
         let name = program.components(separatedBy: "/").last ?? ""
         if name == "vaf" { return true }
-        guard name.hasPrefix("python") || name == "Python", words.count > 1 else { return false }
+        // A Python interpreter: python, python3, python3.13, python3.13t, pythonw, or the
+        // framework binary Python (the shape of is_tray_entry's _INTERPRETER).
+        var version = name.hasPrefix("python") ? name.dropFirst(6) : ""
+        if version.hasSuffix("t") || version.hasSuffix("w") { version = version.dropLast() }
+        let isInterpreter = name == "Python" || (name.hasPrefix("python")
+            && version.allSatisfy { $0 == "." || ($0.isASCII && $0.isNumber) })
+        guard isInterpreter, words.count > 1 else { return false }
         if words[1] == "vaf" || words[1].hasSuffix("/vaf") { return true }
         // CPython's options up to -m: switches that may be clustered (-uB), -W and -X with a
         // value joined or as the next word, and long options. -c, a script or "-" ends them.
@@ -275,9 +281,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             proc.terminate()
         }
         
-        // Known gap: the two pkills below match by name, so they also end any Python process of
-        // this user with "vaf" in its command line (and any Node one with "VAF") before the
-        // whole-word check of isVafProcess runs. Moving them onto that check needs a Mac build.
+        // Known gap: the two pkills below match the whole command line, unanchored, before the
+        // whole-word check of isVafProcess runs, so they can end unrelated processes of this
+        // user: any whose command line holds "python" and later "vaf" (`ruby
+        // /tmp/python_notes.rb vaf` too), or "node" and later "VAF". Moving them onto that
+        // check needs a Mac build.
         // Kill all Node.js VAF processes
         let killNode = Process()
         killNode.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")

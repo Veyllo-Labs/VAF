@@ -75,13 +75,15 @@ backend_is_up() {
 # "Application Support") is not recognised; such a listener is left running and named.
 is_vaf_command() {
     local cmd="$1" words prog i word switches='^-[bBdEhiIOPqRsSuvVx]*'
+    local interpreter='^(python[0-9.]*[tw]?|Python)$'
     read -r -a words <<< "$cmd"
     prog=${words[0]-}
     case "${prog##*/}" in
         vaf|llama-server) return 0 ;;
-        python*|Python) ;;
-        *) return 1 ;;
     esac
+    # A Python interpreter as the program: python, python3, python3.13, python3.13t, pythonw,
+    # or the macOS framework binary Python (the shape of is_tray_entry's _INTERPRETER).
+    [[ ${prog##*/} =~ $interpreter ]] || return 1
     case "${words[1]-}" in
         vaf|*/vaf) return 0 ;;
     esac
@@ -293,7 +295,7 @@ cmd_stop() {
     # the vaf.main module through interpreter options only (is_vaf_command's first shape;
     # pgrep reads an extended regular expression), never "vaf.main" as some other program's
     # argument.
-    VAF_MAIN_PROCESS='^([^ ]*/)?([Pp]ython[0-9.]*[tw]?) ((-[bBdEhiIOPqRsSuvVx]+|-[bBdEhiIOPqRsSuvVx]*[WX] ?[^ ]+|--[a-z][^ ]*) )*-[bBdEhiIOPqRsSuvVx]*m ?vaf\.main( |$)'
+    VAF_MAIN_PROCESS='^([^ ]*/)?(python[0-9.]*[tw]?|Python) ((-[bBdEhiIOPqRsSuvVx]+|-[bBdEhiIOPqRsSuvVx]*[WX] ?[^ ]+|--check-hash-based-pycs [^ ]+|--[a-z][^ ]*) )*-[bBdEhiIOPqRsSuvVx]*m ?vaf\.main( |$)'
     PIDS=$(pgrep -f "$VAF_MAIN_PROCESS" 2>/dev/null || true)
     if [ -n "$PIDS" ]; then
         echo "$PIDS" | xargs kill -TERM 2>/dev/null || true
@@ -341,8 +343,15 @@ cmd_stop() {
                 kill -TERM "$PID_ON_PORT" 2>/dev/null || true
                 ok "Port $PORT released"
             else
-                PROG_ON_PORT=${CMD_ON_PORT%% *}
-                warn "Port $PORT is held by another program (PID $PID_ON_PORT, ${PROG_ON_PORT##*/}), left running"
+                # The process's own name (comm: on macOS its executable's path), not the
+                # first word of its command line, which a space in a path would cut short.
+                NAME_ON_PORT=$(ps -o comm= -p "$PID_ON_PORT" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' || true)
+                NAME_ON_PORT=${NAME_ON_PORT##*/}
+                if [ -n "$NAME_ON_PORT" ]; then
+                    warn "Port $PORT is held by another program (PID $PID_ON_PORT, $NAME_ON_PORT), left running"
+                else
+                    warn "Port $PORT is held by another program (PID $PID_ON_PORT), left running"
+                fi
             fi
         fi
     done

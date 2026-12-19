@@ -16,23 +16,30 @@ export function isStepListSource(source: string): boolean {
     return STEP_LIST_SOURCE_WORDS.some((word) => source.includes(word));
 }
 
-// The longest head taken as a speaker. Every speaker VAF names fits the terminal's
-// 14-character column (tests/test_narration_port.py); a longer head is a sentence of another
-// system row, such as a file name with `Info` in it before a colon, and the label is never
-// shrunk, so on a phone a long one would push the text out of the line.
-export const MAX_SPEAKER_LENGTH = 24;
+// The shape of a speaker: letters, digits, spaces, `/` and `-`, starting with a letter, at most
+// MAX_SPEAKER_LENGTH characters, the width of the terminal's speaker column, which every speaker
+// VAF names fits (tests/test_narration_port.py). A head of another shape is a sentence of
+// another system row, such as an attachment that is too large (`Info.pdf (120 MB)`): it keeps
+// the System label, and the label, which is never shrunk, cannot push the text out of the line.
+export const MAX_SPEAKER_LENGTH = 14;
+const SPEAKER_SHAPE = /^[A-Za-z][A-Za-z0-9 /-]*$/;
+
+// True when a head before a separator reads as a step-list speaker: its shape and a word.
+export function isStepSpeaker(head: string): boolean {
+    return head.length <= MAX_SPEAKER_LENGTH && SPEAKER_SHAPE.test(head) && isStepListSource(head);
+}
 
 // A stored step line (`<source>: <text>`) as its speaker and its text. The head before the
-// first `:` or `|` is the speaker when it is a step-list source of at most MAX_SPEAKER_LENGTH
-// characters; otherwise the whole line is System's, as it always showed. A linear scan, never
-// a backtracking pattern: a line can be a tool's output of any length.
+// first `:` or `|` is the speaker when it is a step speaker (isStepSpeaker); otherwise the whole
+// line is System's, as it always showed. A linear scan, never a backtracking pattern: a line can
+// be a tool's output of any length (the shape test runs on at most MAX_SPEAKER_LENGTH characters).
 export function stepLineParts(content: string): { source: string; text: string } {
     const colon = content.indexOf(':');
     const bar = content.indexOf('|');
     const cut = colon === -1 ? bar : bar === -1 ? colon : Math.min(colon, bar);
     if (cut !== -1) {
         const head = content.slice(0, cut).trim();
-        if (head && head.length <= MAX_SPEAKER_LENGTH && isStepListSource(head)) {
+        if (isStepSpeaker(head)) {
             return { source: head, text: content.slice(cut + 1).trimStart() };
         }
     }

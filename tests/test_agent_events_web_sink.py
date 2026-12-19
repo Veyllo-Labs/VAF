@@ -126,9 +126,10 @@ def _recorder(monkeypatch, loop=True):
         push_update=lambda data: calls.append(("push_update", data)),
         broadcast=lambda data: calls.append(("broadcast", data)),
         # The room the tests prove: ROOM_PROVEN has a tenant, any other room has none.
-        room_audience=lambda room: ALICE if room == ROOM_PROVEN else None,
+        room_audience=_room_audience,
         _server_loop=object() if loop else None,
     )
+    fake._get_dispatch_loop = lambda: fake._server_loop
     monkeypatch.setattr(web_interface, "get_web_interface", lambda: fake)
     monkeypatch.setattr("vaf.core.session.record_created_file",
                         lambda sid, path, entry=None: calls.append(("record", sid, path, entry)))
@@ -139,6 +140,18 @@ def _recorder(monkeypatch, loop=True):
 
 
 ROOM_PROVEN = "room-7"
+
+
+def _room_audience(room):
+    """`WebInterfaceManager.room_audience` for the proven room: the account producing the
+    line while its own room turn runs (the event's stamp, `_LISTENER_ROUTE`), else the room's
+    owner, Alice. Any other room cannot be proven."""
+    if room != ROOM_PROVEN:
+        return None
+    turn_room, acting = web_interface._LISTENER_ROUTE.get() or (None, None)
+    if str(turn_room or "").strip() == room and str(acting or "").strip():
+        return str(acting).strip()
+    return ALICE
 
 
 def _event(event_type, data, session_id=CHAT_A, user_scope_id=ALICE, room_id=None):
@@ -1152,10 +1165,11 @@ def _sent(calls):
 def test_narration_lines_are_throttled_per_audience(monkeypatch):
     """Two lines of one chat inside `LOG_PUSH_THROTTLE_SEC` give one frame; a line for another
     account's chat inside that window gets its own; a line that reaches nobody takes no
-    window; after the window the same chat gets its next line. MUTATION: drop the window
-    check - red; one constant key for every audience - red."""
+    window; after the window the same chat gets its next line, at the window's exact edge (a
+    clock from 0, so 0.35 - 0 is 0.35 in float). MUTATION: drop the window check - red; one
+    constant key for every audience - red; `<=` for `<` - red."""
     calls = _recorder(monkeypatch)
-    clock = _Clock(monkeypatch)
+    clock = _Clock(monkeypatch, start=0.0)
     deliver = web_interface._deliver_agent_event
     deliver(_line(session_id=None, user_scope_id=None))
     assert web_interface._log_windows == {}, "a line that reached nobody took a window"
@@ -1166,10 +1180,10 @@ def test_narration_lines_are_throttled_per_audience(monkeypatch):
     assert _sent(calls) == [("_push_session_update", CHAT_A), ("_push_session_update", CHAT_B),
                             ("push_update_to_user", BOB)]
     assert calls[0][2]["entry"]["message"] == "RAG: 2 hit(s)"
-    clock.mono += web_interface.LOG_PUSH_THROTTLE_SEC - 0.01
+    clock.mono = web_interface.LOG_PUSH_THROTTLE_SEC - 0.01
     deliver(_line(entry=dict(_ENTRY, message="third")))
     assert len(_sent(calls)) == 3
-    clock.mono += 0.01
+    clock.mono = web_interface.LOG_PUSH_THROTTLE_SEC
     deliver(_line(entry=dict(_ENTRY, message="fourth")))
     assert _sent(calls)[-1] == ("_push_session_update", CHAT_A)
     assert calls[-1][2]["entry"]["message"] == "fourth"
@@ -1331,17 +1345,138 @@ def test_one_busy_chat_no_longer_silences_another_account(monkeypatch):
     assert 0 < sent.count(CHAT_A) < 1200
 
 
+def test_a_room_turns_chat_line_shares_the_rooms_window(monkeypatch):
+    """A room turn's line with a chat goes to the room's view of the acting account, as a
+    chatless line of that room does: one window for the two, so the room's step list gets
+    one line per window. A plain line of the same chat has the chat's own. MUTATION: key a
+    chat line by its chat always - red."""
+    calls = _recorder(monkeypatch)
+    _Clock(monkeypatch)
+    deliver = web_interface._deliver_agent_event
+    deliver(_line(room_id=ROOM_PROVEN))
+    deliver(_line(session_id=None, room_id=ROOM_PROVEN))
+    deliver(_line())
+    assert _sent(calls) == [("_push_session_update", CHAT_A), ("_push_session_update", CHAT_A)]
+    assert ("room", ROOM_PROVEN, ALICE) in web_interface._log_windows
+
+
+def test_two_accounts_in_one_room_have_a_window_each(monkeypatch):
+    """Chatless lines of Alice's and Bob's room turns in one shared room go to each producer's
+    own screen: Bob's line inside Alice's window is still sent. MUTATION: key a room line by
+    the room alone - red."""
+    calls = _recorder(monkeypatch)
+    _Clock(monkeypatch)
+    deliver = web_interface._deliver_agent_event
+    deliver(_line(session_id=None, room_id=ROOM_PROVEN, user_scope_id=ALICE))
+    deliver(_line(session_id=None, room_id=ROOM_PROVEN, user_scope_id=BOB))
+    deliver(_line(session_id=None, room_id=ROOM_PROVEN, user_scope_id=BOB))
+    assert _sent(calls) == [("push_update_to_user", ALICE), ("push_update_to_user", BOB)]
+
+
+def test_the_window_starts_when_the_line_is_admitted(monkeypatch):
+    """The room's owner may be a disk read: a lookup that took 0.4 s must not let the next
+    line in 0.01 s after the first was sent. The clock is read at admission, under the lock.
+    MUTATION: read the clock before the audience is resolved - red."""
+    calls = _recorder(monkeypatch)
+    clock = _Clock(monkeypatch)
+    fake = web_interface.get_web_interface()
+    slow = [0.4]
+
+    def lookup(room):
+        clock.mono += slow.pop() if slow else 0.0
+        return ALICE if room == ROOM_PROVEN else None
+
+    fake.room_audience = lookup
+    deliver = web_interface._deliver_agent_event
+    deliver(_line(session_id=None, room_id=ROOM_PROVEN))
+    clock.mono += 0.01
+    deliver(_line(session_id=None, room_id=ROOM_PROVEN))
+    assert _sent(calls) == [("push_update_to_user", ALICE)]
+
+
+def test_a_line_that_cannot_leave_takes_no_window(monkeypatch):
+    """Without the server's loop a room or account line is sent nowhere, and a chat line only
+    by the post to the server while that post is not paused: such a line takes no window, so
+    the first line after the loop is back is sent. MUTATION: take the window whether or not
+    the line can leave - red."""
+    from vaf.core.outage import OutageMemory
+    calls = _recorder(monkeypatch, loop=False)
+    _Clock(monkeypatch)
+    fake = web_interface.get_web_interface()
+    down = OutageMemory(60.0)
+    down.failed(web_interface.internal_api_base())
+    monkeypatch.setattr(web_interface, "LOCAL_API_DOWN", down)
+    deliver = web_interface._deliver_agent_event
+    deliver(_line(session_id=None, user_scope_id=BOB))
+    deliver(_line(session_id=None, room_id=ROOM_PROVEN))
+    deliver(_line())
+    assert calls == [] and web_interface._log_windows == {}
+    monkeypatch.setattr(web_interface, "LOCAL_API_DOWN", OutageMemory(60.0))
+    deliver(_line())
+    assert _sent(calls) == [("_push_session_update", CHAT_A)]
+    fake._server_loop = object()
+    deliver(_line(session_id=None, user_scope_id=BOB))
+    deliver(_line(session_id=None, room_id=ROOM_PROVEN))
+    assert _sent(calls)[1:] == [("push_update_to_user", BOB), ("push_update_to_user", ALICE)]
+
+
+def test_a_line_another_process_posts_shares_the_servers_window(web, monkeypatch):
+    """A sub-agent child posts its lines to /api/subagent/stream; the endpoint admits a
+    `new_log` through the server's window for the audience it sends to, so a chat fed by the
+    server and by a child gets one line per window, and a room's view one per account.
+    MUTATION: let the endpoint deliver `new_log` without the window - red."""
+    from vaf.core import subagent_ipc as ipc
+    from vaf.core.narration import narrate
+    clock = _Clock(monkeypatch)
+    monkeypatch.setattr(web_server, "manager", web)
+    monkeypatch.setattr(web, "room_owner_scope", lambda rid: ALICE if rid == ROOM_PROVEN else None)
+
+    def post(body):
+        update = web_server.SubAgentStreamUpdate(**body)
+        asyncio.run(web_server.receive_subagent_stream(update, _caller={}))
+
+    line = {"type": "new_log", "entry": dict(_ENTRY)}
+    token = ipc._session_ctx.set(CHAT_A)
+    try:
+        narrate("System", "from the server")
+    finally:
+        ipc._session_ctx.reset(token)
+    post(dict(line, sessionId=CHAT_A))
+    post(dict(line, sessionId=CHAT_B))
+    out = _take(web)
+    assert len(out["a"]) == 1 and json.loads(out["a"][0])["entry"]["message"] == "from the server"
+    assert len(out["b"]) == len(out["a2"]) == 1, "another chat's posted line was held back"
+    clock.mono += web_interface.LOG_PUSH_THROTTLE_SEC
+    post(dict(line, roomId=ROOM_PROVEN))
+    post(dict(line, roomId=ROOM_PROVEN))
+    post(dict(line, sessionId=CHAT_A))
+    out = _take(web)
+    assert len(out["a"]) == 2 and out["b"] == []
+    assert [json.loads(x).get("roomId") for x in out["a"]] == [ROOM_PROVEN, None]
+    # A posted line with no address belongs to nobody: never the global lane, and no window.
+    # MUTATION: give an audience of nobody a window - red; admit it - red (every connection).
+    before = dict(web_interface._log_windows)
+    post(dict(line))
+    post(dict(line, sessionId="  "))
+    assert all(v == [] for v in _take(web).values()), "a line of nobody reached a connection"
+    assert web_interface._log_windows == before
+
+
 def _window_model(events):
     """The reference the listener must match: a plain dict of the last line sent per audience
     key; a line goes out when its audience's last one is at least the window old."""
     last, out = {}, []
     for at, session, room, account in events:
-        if session.strip():
-            key, target = "chat:" + session.strip(), ("_push_session_update", session.strip())
-        elif room.strip() and room.strip() == ROOM_PROVEN:
-            key, target = "room:" + room.strip(), ("push_update_to_user", ALICE)
-        elif account.strip():
-            key, target = "account:" + account.strip(), ("push_update_to_user", account.strip())
+        session, room, account = session.strip(), room.strip(), account.strip()
+        if session:
+            # A room turn's chat line goes to the room's view of the acting account.
+            key = ("room", room, account) if room and account else ("chat", session)
+            target = ("_push_session_update", session)
+        elif room == ROOM_PROVEN:
+            scope = account or ALICE
+            key, target = ("room", room, scope), ("push_update_to_user", scope)
+        elif account:
+            key, target = ("account", account), ("push_update_to_user", account)
         else:
             continue
         if key in last and at - last[key] < web_interface.LOG_PUSH_THROTTLE_SEC:

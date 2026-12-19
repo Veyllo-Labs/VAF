@@ -26,7 +26,7 @@ from collections import deque
 from datetime import date as _date, datetime as _datetime
 log("WebServer", "Basic imports done")
 
-from vaf.harness.web_interface import get_web_interface
+from vaf.harness.web_interface import admit_step_line, get_web_interface
 from vaf.harness.ws_protocol import PROTOCOL_VERSION, error_frame, read_command, refusal_frame
 from vaf.core.parent_relay import FILE_RECORD, address
 from vaf.core.session import (CREATED_FILES_KEY, TURN_ID_KEY, TURN_ROUNDS_KEY, SessionManager, Session,
@@ -3039,6 +3039,12 @@ async def receive_subagent_stream(update: SubAgentStreamUpdate, _caller: dict = 
                 return {"status": "ok"}
             data.pop("roomId", None)
             room_hint = ""
+        # A narration line posted by another process passes the server's step-line window
+        # too, for the audience it is sent to below, so a chat fed by the server and by a
+        # sub-agent child gets one window. The room route of a session is its chat's.
+        if data.get("type") == "new_log" and not admit_step_line(
+                session=session_id, room=room_hint, scope=room_scope or ""):
+            return {"status": "ok"}
         if room_hint:
             # The stripped room, as the session above: the browser compares room ids as
             # written.

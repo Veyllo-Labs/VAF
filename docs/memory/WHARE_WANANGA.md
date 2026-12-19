@@ -373,13 +373,24 @@ strictly gated on `status=confirmed` + `challenge_passed` + a probed `learn_mode
 
 **What the learning loop says (built).** Three moments are narrated as lines with the speaker
 `Whare Wananga` (`vaf.core.narration.narrate`): the re-feed after a failed call ("re-fed the
-learned procedure" for a known pitfall, "re-fed know-how and queued a background re-learn" for a
-novel error), a tool whose definition changed and whose record is marked stale, and a runtime re-learn that added pitfalls ("Learned from a runtime error: ..."). They show
-in the terminal, in the terminal app and in the web chat's live step line (the speaker is one of
-the step-list words of `vaf/harness/ws_protocol.py`). The re-learn runs on a thread of its own,
-which starts with an empty context, so `maybe_relearn` reads the chat on the calling thread and
-the line goes to the chat whose failure taught it; it names only the tool and a count, which that
-chat already saw fail. The store stays global: every account reads the lesson.
+learned procedure" for a known pitfall, "re-fed know-how and queued a background re-learn" for
+a novel error), a tool whose definition changed and whose record is marked stale, and a runtime
+re-learn that added pitfalls ("Learned from a runtime error: ..."). They reach every listener
+of the event port: VAF's terminal printer, the terminal app, and the web chat's live step line
+(the speaker is one of the step-list words of `vaf/harness/ws_protocol.py`). The re-learn runs
+on a thread of its own, which starts with an empty context, so `maybe_relearn` reads the chat
+on the calling thread and the line goes to the chat whose failure taught it; it names only the
+tool and a count, which that chat already saw fail. The store stays global: every account reads
+the lesson.
+
+Named boundary, the web step line: it shows a line only while that chat's turn runs, and
+keeps none afterwards (the page holds step lines as hidden rows). The re-feed line comes
+inside the turn. The re-learn line comes when its distil call ends, which is often after the
+reply: then the web chat never shows it, and the lesson is still stored and delivered from the
+next turn on. Showing a late line would need a place of its own in the chat (a notice that
+outlives the turn); the step line is the place for what the agent is doing now. Each line also
+passes the step line's window, at most one line per 0.35 s per chat, so a line right behind
+another one of the same chat is dropped there (docs/web-ui/WEBUI_WEBSOCKET_FLOW.md, `new_log`).
 
 **Re-training queue (built).** A record that fails the delivery gate no longer rots: every gate
 reject (and every record newly marked `stale` by the schema-hash invalidation) is enqueued in

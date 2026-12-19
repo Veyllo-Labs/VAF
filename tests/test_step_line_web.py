@@ -16,6 +16,8 @@ MUTATIONS, each turns the named test red:
 - drop a word in stepLine.ts by filtering the list -> the same test;
 - always return the default in stepLineParts -> test_the_label_and_the_text_of_a_line;
 - replace the scan with /^([^:|]*?)\\s*[:|]\\s*/ -> test_a_long_line_without_a_separator_is_linear;
+- drop the shape test in isStepSpeaker -> test_the_label_and_the_text_of_a_line (the attachment rows);
+- bound 24 -> test_every_speaker_vaf_names_is_classified_as_python_does;
 - change the registry without --write -> test_the_generated_list_is_the_registry.
 """
 import ast
@@ -73,6 +75,16 @@ def _js_length(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
+_SPEAKER_SHAPE = re.compile(r"[A-Za-z][A-Za-z0-9 /-]*")
+
+
+def _python_speaker(head: str, bound: int) -> bool:
+    """The page's rule for a head before a separator (`isStepSpeaker`), written again here: a
+    speaker's shape, at most `bound` UTF-16 units, and a registered word."""
+    return (_js_length(head) <= bound and _SPEAKER_SHAPE.fullmatch(head) is not None
+            and _python_rule(head))
+
+
 # The receivers of the terminal's narration calls (`UI.event(...)` and its wrappers).
 _RECEIVERS = frozenset({"UI", "_UI", "UI_Class", "Narration", "tui"})
 _WRAPPERS = {"error": "Error", "success": "Success", "warning": "Warning", "info": "Info"}
@@ -123,9 +135,14 @@ def test_every_speaker_vaf_names_is_classified_as_python_does():
              "Document Agent", "Sub-Agent", "Router Debug", "Info"]
     assert _node("return input.map((s) => m.isStepListSource(s));", fixed) == [
         True, False, False, False, False, False, True, True, True, True, True]
-    # Every speaker the step list takes fits the label's length bound.
+    # Every speaker the step list takes is speaker-shaped and fits the label's bound, which is
+    # the terminal's speaker column. MUTATION: bound 24 in stepLine.ts - red.
+    from vaf.cli.tui import NARRATION_SOURCE_WIDTH
     bound = _node("return m.MAX_SPEAKER_LENGTH;")
-    assert all(_js_length(s) <= bound for s in speakers if _python_rule(s)), bound
+    assert bound == NARRATION_SOURCE_WIDTH
+    step_speakers = [s for s in speakers if _python_rule(s)]
+    got = _node("return input.map((s) => m.isStepSpeaker(s));", step_speakers)
+    assert dict(zip(step_speakers, got)) == {s: True for s in step_speakers}
 
 
 _TABLE = [
@@ -144,11 +161,21 @@ _TABLE = [
     ("Attachment System-Info-export-2026-final-version.pdf (120 MB): too large",
      {"source": "System",
       "text": "Attachment System-Info-export-2026-final-version.pdf (120 MB): too large"}),
-    # The bound counts what JavaScript counts, UTF-16 units: 24 still names the speaker, and
-    # an emoji is two (found by the fuzz at 20 000 draws: 24 code points, 25 units).
-    ("Router " + "x" * 17 + ": at the bound", {"source": "Router " + "x" * 17, "text": "at the bound"}),
+    # The bound is the terminal's speaker column, 14: at it the head names the speaker, one
+    # past it does not.
+    ("Router " + "x" * 7 + ": at the bound", {"source": "Router " + "x" * 7, "text": "at the bound"}),
+    ("Router " + "x" * 8 + ": past it", {"source": "System", "text": "Router " + "x" * 8 + ": past it"}),
+    # Found by the fuzz at 20 000 draws (24 code points, 25 UTF-16 units): never a speaker.
     ("RouterFoundSmart Search\U0001F600| | Response",
      {"source": "System", "text": "RouterFoundSmart Search\U0001F600| | Response"}),
+    # An attachment the page refused (page.tsx stores `<warning sign> <name> (<n> MB): ...`):
+    # a file name with a registered word in it is no speaker, short or not.
+    ("\u26a0\ufe0f Info.pdf (120 MB): x", {"source": "System", "text": "\u26a0\ufe0f Info.pdf (120 MB): x"}),
+    ("System-Info.pdf (120 MB): x", {"source": "System", "text": "System-Info.pdf (120 MB): x"}),
+    ("Agent-Notes.pdf (110 MB), Router.zip (130 MB): x",
+     {"source": "System", "text": "Agent-Notes.pdf (110 MB), Router.zip (130 MB): x"}),
+    ("Info.pdf: x", {"source": "System", "text": "Info.pdf: x"}),
+    ("1 Agent: x", {"source": "System", "text": "1 Agent: x"}),
 ]
 
 
@@ -204,7 +231,7 @@ def test_step_line_parts_and_the_classifier_fuzz():
             mismatches.append(("suffix", s, parts))
         cuts = [i for i in (s.find(":"), s.find("|")) if i != -1]
         head = s[:min(cuts)].strip() if cuts else None
-        named = bool(head) and _js_length(head) <= bound and _python_rule(head)
+        named = bool(head) and _python_speaker(head, bound)
         if named:
             if parts != {"source": head, "text": s[min(cuts) + 1:].lstrip()}:
                 mismatches.append(("named", s, parts))

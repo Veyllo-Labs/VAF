@@ -36,11 +36,11 @@ measures, the test ties them. web/lib/wsProtocol.ts is generated from this modul
 docs/web-ui/WEBUI_WEBSOCKET_FLOW.md.
 
 Named boundaries: the payload fields of each type are not declared here (the doc describes
-them), except the step-list speaker words of ``new_log``; the ``error``/``reason`` texts inside the other answer frames (``skill_error``,
-``stt_error`` and the like) carry no code yet; a type is registered once, not per direction
-of a reply. Three types the web UI handles are sent by nothing and are therefore not
-registered: ``api_models``, ``contact_reply_pending`` and ``config`` (``get_config`` answers
-``config_update``).
+them), except the step-list speaker words of ``new_log``; the ``error``/``reason`` texts
+inside the other answer frames (``skill_error``, ``stt_error`` and the like) carry no code
+yet; a type is registered once, not per direction of a reply. Three types the web UI
+handles are sent by nothing and are therefore not registered: ``api_models``,
+``contact_reply_pending`` and ``config`` (``get_config`` answers ``config_update``).
 
 Harness, not framework: /ws is VAF's product wire. A stranger's own harness never speaks it;
 a stranger's own UI against VAF's server does, and reads this table through the doc and the

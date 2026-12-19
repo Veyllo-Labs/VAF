@@ -371,6 +371,16 @@ knowledge (document_writer's declare-mode record contained the fix for the live 
 never delivered). The vacuous-pitfall filter still applies. The A-track turn-block delivery stays
 strictly gated on `status=confirmed` + `challenge_passed` + a probed `learn_mode`.
 
+**What the learning loop says (built).** Three moments are narrated as lines with the speaker
+`Whare Wananga` (`vaf.core.narration.narrate`): the re-feed after a failed call ("re-fed the
+learned procedure" for a known pitfall, "re-fed know-how and queued a background re-learn" for a
+novel error), a tool whose definition changed and whose record is marked stale, and a runtime re-learn that added pitfalls ("Learned from a runtime error: ..."). They show
+in the terminal, in the terminal app and in the web chat's live step line (the speaker is one of
+the step-list words of `vaf/harness/ws_protocol.py`). The re-learn runs on a thread of its own,
+which starts with an empty context, so `maybe_relearn` reads the chat on the calling thread and
+the line goes to the chat whose failure taught it; it names only the tool and a count, which that
+chat already saw fail. The store stays global: every account reads the lesson.
+
 **Re-training queue (built).** A record that fails the delivery gate no longer rots: every gate
 reject (and every record newly marked `stale` by the schema-hash invalidation) is enqueued in
 `~/.vaf/whare_wananga_retrain.json` -- deliberately OUTSIDE the store dir, which `store.list_tools`

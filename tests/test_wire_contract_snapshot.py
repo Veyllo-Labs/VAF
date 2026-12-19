@@ -719,9 +719,35 @@ def test_the_typescript_refuses_a_name_it_cannot_carry():
     """A registry name is written into a TypeScript string as is: only lower case, digits and
     underscores. MUTATION: drop the check - red."""
     registry = {"protocol_version": 1, "client_types": ["chat"], "server_types": ["it's"],
-                "error_codes": []}
+                "error_codes": [], "step_list_source_words": ["System"]}
     with pytest.raises(wire.ExtractorError, match="TypeScript cannot carry"):
         wire.render_ts(registry)
+
+
+@pytest.mark.parametrize("word", ["it's", "back\\slash", "", " System", "Gr\u00fc\u00dfe", 7])
+def test_the_typescript_refuses_a_step_word_it_cannot_carry(word):
+    """A step-list word is written into a TypeScript string as is: ASCII letters, digits,
+    spaces, `/` and `-`, starting with a letter or digit. MUTATION: drop the word check - red."""
+    registry = {"protocol_version": 1, "client_types": ["chat"], "server_types": ["error"],
+                "error_codes": [], "step_list_source_words": ["System", word]}
+    with pytest.raises(wire.ExtractorError, match="step-list word"):
+        wire.render_ts(registry)
+
+
+def test_the_step_words_keep_the_registrys_order_and_leave_the_digest_alone(built):
+    """The words reach the TypeScript in the registry's order, and the snapshot's digest does
+    not read them: they are no type and no field. MUTATION: sort the words in render_ts - red;
+    record them in ws_types.json - red."""
+    from vaf.harness.ws_protocol import STEP_LIST_SOURCE_WORDS
+    assert built[wire.REGISTRY]["step_list_source_words"] == list(STEP_LIST_SOURCE_WORDS)
+    shuffled = {**built[wire.REGISTRY],
+                "step_list_source_words": ["Whare Wananga", "Agent"]}
+    text = wire.render_ts(shuffled).decode("ascii")
+    assert text.endswith("export const STEP_LIST_SOURCE_WORDS = [\n    'Whare Wananga',\n"
+                         "    'Agent',\n] as const;\n")
+    assert "Whare Wananga" not in json.dumps(built["ws_types.json"])
+    changed = {**built, wire.REGISTRY: shuffled}
+    assert wire.digest(changed) == wire.digest(built)
 
 
 def test_a_path_level_field_does_not_break_the_drift_text():

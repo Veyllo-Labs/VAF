@@ -173,7 +173,11 @@ def maybe_relearn(agent, tool: str, args: Any, error: str) -> None:
             if tool in _inflight:
                 return
             _inflight.add(tool)
+        # The chat whose failure this is, read here on the calling thread: the thread below
+        # starts with an empty context, so it would read no chat of its own (Python 3.13).
+        from vaf.core.subagent_ipc import get_current_session_id
         threading.Thread(target=_relearn, args=(agent, tool, args, error),
+                         kwargs={"session_id": get_current_session_id()},
                          name=f"ww-relearn-{tool}", daemon=True).start()
     except Exception:
         try:
@@ -183,7 +187,7 @@ def maybe_relearn(agent, tool: str, args: Any, error: str) -> None:
             pass
 
 
-def _relearn(agent, tool: str, args: Any, error: str) -> None:
+def _relearn(agent, tool: str, args: Any, error: str, *, session_id: Optional[str] = None) -> None:
     try:
         with _lock:                                # at most one background distil at a time
             rec = store.load(tool)
@@ -235,12 +239,17 @@ def _relearn(agent, tool: str, args: Any, error: str) -> None:
             except Exception:
                 pass
             # Visible half: learning events used to live only in the debug file, so nobody
-            # could tell whether this system did anything at all. No chat of its own: tool
-            # knowledge is global by design (the store is), so the line carries what this
-            # thread declared, and on a thread with no turn it reaches the terminal only.
+            # could tell whether this system did anything at all. The lesson is global (the
+            # store is), the line is not: it goes to the chat whose failure taught it, which
+            # already saw that tool fail, and names only the tool and a count. Without a chat
+            # (a caller that declared none) it carries what this thread declared, in a
+            # sub-agent child its VAF_SESSION_ID, and in the server it reaches the terminal only.
             from vaf.core.narration import narrate
-            narrate("Whare Wananga",
-                    f"Learned from a runtime error: {tool} gained {len(added)} new pitfall(s).")
+            line = f"Learned from a runtime error: {tool} gained {len(added)} new pitfall(s)."
+            if isinstance(session_id, str) and session_id.strip():
+                narrate("Whare Wananga", line, session_id=session_id.strip())
+            else:
+                narrate("Whare Wananga", line)
     except Exception:
         pass
     finally:

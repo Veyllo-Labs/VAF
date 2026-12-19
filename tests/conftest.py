@@ -955,6 +955,24 @@ def _no_product_loop_outlives_its_test():
                     "TestClient(create_app()) without `with`.", pytrace=False)
 
 
+@pytest.fixture(autouse=True)
+def _fresh_step_line_windows():
+    """Every test starts with no step-line window taken.
+
+    The web listener keeps the window of each audience as module state
+    (`vaf.harness.web_interface._log_windows`, one entry per chat, room and account). Tests
+    reuse the same chat and account ids, so a line one test sent would drop the first line of
+    the next test for that chat when the two run within 0.35 s. Cleared only when the module is
+    already imported: a test that never touched the web interface pays nothing."""
+    import sys
+
+    web_interface = sys.modules.get("vaf.harness.web_interface")
+    if web_interface is not None:
+        with web_interface._log_windows_lock:
+            web_interface._log_windows.clear()
+    yield
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _browser_pool_off():
     """No test may start a browser CONTAINER, so the pool is switched off for the

@@ -7,8 +7,11 @@ runner's steps, a tool's progress line.
 One call, ``narrate(source, message, level)``, publishes one ``new_log`` event on the event
 port (``vaf.core.agent_events``); every audience is a listener. VAF's terminal printer is one
 (``vaf.cli.tui._print_narration``, registered when ``vaf.cli.tui`` is imported), VAF's web
-interface another (it shows the line in its chat's step list), the terminal app a third, and an
-application's own UI hears the same event with ``vaf.add_event_listener``.
+interface another (it shows a line whose speaker is registered for the step list,
+``vaf.harness.ws_protocol.STEP_LIST_SOURCE_WORDS``, in its chat's live step line), the terminal
+app a third, and an application's own UI hears the same event with ``vaf.add_event_listener``.
+A direct ``narrate`` speaker is one of those words (tests/test_narration_port.py), so every
+line VAF narrates directly reaches the web step list too.
 
 The vocabulary is the wire's (the port's one-vocabulary rule): the type is ``new_log`` and the
 data is ``{"entry": {"timestamp", "message", "level", "source"}}``, the frame VAF's web
@@ -32,6 +35,10 @@ own members.
 
 Named boundaries, so nobody looks for them elsewhere:
 
+* No closed set of speakers. ``source`` is free text; which speakers a product shows in a live
+  step line is that product's presentation choice. The one consumer of such a set is VAF's web
+  page, so the list lives in its wire registry, ``vaf.harness.ws_protocol``; the terminal
+  printer and the terminal app show every speaker.
 * No facade name for the publisher. VAF's engine and CLI are its only callers; a stranger's
   tool narrates with ``BaseTool.log``, and a listener needs nothing new (``new_log`` is one more
   type on ``vaf.add_event_listener``).

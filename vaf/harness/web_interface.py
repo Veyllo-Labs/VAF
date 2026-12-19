@@ -12,7 +12,9 @@ from contextvars import ContextVar
 from typing import Any, Dict, List, Optional, Tuple
 
 # Throttle the narration lines (`new_log`) sent to the browsers so typing and the UI stay
-# responsive (at most about 3 lines a second; a line inside the window is not sent).
+# responsive: at most about 3 lines a second PER AUDIENCE (a chat, a room's tenant, an
+# account), so one busy chat never silences another's step line. A line inside its
+# audience's window is not sent and not replayed.
 LOG_PUSH_THROTTLE_SEC = 0.35
 
 # Session-scoped events that must ALSO reach the session's owner when no
@@ -149,7 +151,6 @@ class WebInterfaceManager:
         self.initialized = True
         self.agent_instance = None  # Reference to the active Agent
         self._server_loop = None
-        self._last_log_push_time = 0.0
         # An account whose access was taken away loses its open sockets: they carry the role
         # and identity of the token they were opened with (vaf.core.revocation).
         try:
@@ -1245,35 +1246,58 @@ def _deliver_to_chat_or_room(web, payload: dict, event) -> None:
         web.push_update_to_user(scope, dict(payload, roomId=room))
 
 
+# The step-line window per audience (`_take_log_window`): the monotonic time of the last line
+# each audience was sent. Above `_LOG_WINDOWS_PRUNE_AT` keys, the keys whose window has passed
+# are dropped first, so the store holds the audiences of the last window plus fewer than that
+# many older ones.
+_log_windows: Dict[str, float] = {}
+_log_windows_lock = threading.Lock()
+_LOG_WINDOWS_PRUNE_AT = 512
+
+
+def _take_log_window(key: str, now: float) -> bool:
+    """Whether the audience ``key`` may be sent a line at ``now`` (monotonic seconds), and if
+    so, its window starts. Check and record are one step under the lock, so two threads never
+    both take one window. A monotonic clock, so a wall clock stepped back blocks no line."""
+    with _log_windows_lock:
+        last = _log_windows.get(key)
+        if last is not None and now - last < LOG_PUSH_THROTTLE_SEC:
+            return False
+        if len(_log_windows) >= _LOG_WINDOWS_PRUNE_AT:
+            for old in [k for k, t in _log_windows.items() if now - t >= LOG_PUSH_THROTTLE_SEC]:
+                del _log_windows[old]
+        _log_windows[key] = now
+        return True
+
+
 def _deliver_log_line(web, data: dict, event) -> None:
     """One narration line (``new_log``, ``vaf.core.narration``) to the step list of its chat,
     else to the browsers of its room's proven tenant, else to every connection of its account,
     else to nobody: a line names search queries, file names and tool output, so one that
-    belongs to no person is never broadcast. At most one line per ``LOG_PUSH_THROTTLE_SEC``
-    across the process; a line inside that window, and a line that reaches nobody, is not sent
-    and does not take the window. The chat goes through ``_push_session_update`` (its room
-    lanes, and in a process without the server loop the synchronous post to the server)."""
+    belongs to no person is never broadcast. At most one line per ``LOG_PUSH_THROTTLE_SEC`` per
+    audience (the chat, the room, the account the line goes to), so one busy chat does not
+    silence the others; a line inside its audience's window is dropped, never replayed, and a
+    line that reaches nobody is not sent and takes no window. The chat goes through
+    ``_push_session_update`` (its room lanes, and in a process without the server loop the
+    synchronous post to the server)."""
     entry = data.get("entry")
     if not isinstance(entry, dict):
         return
-    now = time.time()
-    if now - web._last_log_push_time < LOG_PUSH_THROTTLE_SEC:
-        return
     frame = {"type": "new_log", "entry": dict(entry)}
+    now = time.monotonic()
     session = str(event.session_id or "").strip()
     if session:
-        web._last_log_push_time = now
-        web._push_session_update(session, frame)
+        if _take_log_window(f"chat:{session}", now):
+            web._push_session_update(session, frame)
         return
     room = str(event.room_id or "").strip()
     scope = web.room_audience(room) if room else None
     if scope:
-        web._last_log_push_time = now
-        web.push_update_to_user(scope, dict(frame, roomId=room))
+        if _take_log_window(f"room:{room}", now):
+            web.push_update_to_user(scope, dict(frame, roomId=room))
         return
     account = str(event.user_scope_id or "").strip()
-    if account:
-        web._last_log_push_time = now
+    if account and _take_log_window(f"account:{account}", now):
         web.push_update_to_user(account, frame)
 
 

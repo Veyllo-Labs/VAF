@@ -29,6 +29,7 @@ import type { SheetDraft } from '@/lib/workbookEdit';
 import { cacheChat, purgeLegacySessionCache } from '@/lib/sessionCache';
 import { artifactUnconfirmed, connectAccount, documentWork, markMissingBaselineReload, markProtocolReload, MISSING_BASELINE_RELOAD_KEY, PROTOCOL_RELOAD_KEY, PROTOCOL_RELOAD_RETRY_MS, protocolReloadHold, protocolVerdict, reloadedVersions, warnProtocolOnce, type UnsavedWork } from '@/lib/socketAccount';
 import { WS_PROTOCOL_VERSION, type WsErrorCode } from '@/lib/wsProtocol';
+import { isStepListSource, stepLineParts } from '@/lib/stepLine';
 import { historyMessage, entryActivity, dropUnlisted, artifactSaveTarget, keepCachedOrphan, ComposerDrafts, LiveHistoryHold, planReplay, closesOwnWorkflow, dictationLanding, sameView, type OpenView, type PendingArtifactSave } from '@/components/chat/liveView';
 import { anchoredScrollTop, anchorKey, pickAnchor, resolveAnchor, type ChatAnchor, type ChatAnchorRow } from '@/components/chat/chatAnchor';
 import SettingsModal, { type SettingsModalProps } from '@/components/SettingsModal';
@@ -1088,9 +1089,8 @@ const SystemStep = ({ message, isLoading, onClick, useBotIcon = false }: { messa
     const isSafety = message.includes('Safety');
     const isSubAgentResult = message.includes('Sub-Agent') && (message.includes('Output saved') || message.includes('completed'));
 
-    // Extract clean text
-    const cleanText = message.replace(/^(Router|Step \d+\/\d+|System|Agent|Info)\s*[:\|]?\s*/, '');
-    const source = message.match(/^(Router|Step \d+\/\d+|System|Agent|Info)/)?.[0] || "System";
+    // The speaker and the text of the line (web/lib/stepLine.ts, the registered speakers)
+    const { source, text: cleanText } = stepLineParts(message);
 
     // Ensure we don't show empty steps (fixes lag if empty router logs sent)
     if (!cleanText.trim()) return null;
@@ -1234,8 +1234,7 @@ const PlanBox = ({ active, filled }: { active: boolean; filled: boolean }) => (
 // `plan` animation + the ▢–▢–▢ step boxes loop CONTINUOUSLY; only `message` updates. The full step
 // trace lives in the logs/terminal, so the chat stays clean.
 const SetupLine = ({ message }: { message: string }) => {
-    const cleanText = message.replace(/^(Router|Step \d+\/\d+|System|Agent|Info)\s*[:\|]?\s*/, '');
-    const source = message.match(/^(Router|Step \d+\/\d+|System|Agent|Info)/)?.[0] || 'System';
+    const { source, text: cleanText } = stepLineParts(message);
     // The ▢ sequence is driven HERE (one stable element → no remount, animation never restarts per
     // step): every ~800ms the next box becomes "active" (bigger + opaque), the others idle (small,
     // faint). The active box is RANDOMLY black-filled or just a bigger outline (~45% hollow), toggled
@@ -5930,7 +5929,9 @@ function VAFDashboardContent() {
                         return;
                     }
 
-                    if (src.includes('Step') || src.includes('Router') || src.includes('System') || src.includes('Agent') || src.includes('Info')) {
+                    // A step-list speaker (the registry's words, web/lib/stepLine.ts); every other
+                    // speaker is terminal narration.
+                    if (isStepListSource(src)) {
                         const cleanMsg = rawMsg.replace(/^\|\s*/, '');
 
                         // Strip ALL dots, ellipsis, and whitespace from start/end

@@ -207,6 +207,14 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- The Whare Wananga lines (a failed tool call re-fed with what was learned about it, a tool
+  whose definition changed, a lesson learned from a runtime error) now show in the web chat's
+  live step line, as they already did in the terminal; the lesson line goes to the chat whose
+  failure taught it. The step line also names every speaker as it is (Document Agent,
+  Sub-Agent and the like used to show as System).
+- In the web UI, one busy chat no longer silences the step lines of every other chat and
+  account: the limit of about three step lines a second now applies per chat, room and
+  account instead of across the whole server.
 - A coder run now closes its terminal panel when it ends, a run that fails included, so
   VAF's terminal lines come back afterwards. A sub-agent window or a research run that is
   interrupted, Ctrl+C in the window included, now marks its step in the chat's Sub-Agent

@@ -17,9 +17,13 @@ The table, in one place:
 * ``PROTOCOL_VERSION``: sent in the first frame of every connection (``auth_state``,
   ``protocolVersion``). The version rule: it goes up only for a break, a type or a field a
   client reads removed or renamed, or a field whose meaning changed. A new type, a new
-  optional field or a new error code keeps it. Every change of the table, breaking or not,
-  changes the digest of tests/fixtures/wire_contract/ws_types.json and so needs a CHANGELOG
-  line (scripts/wire_contract.py).
+  optional field or a new error code keeps it. Every change of the types, the version or the
+  codes, breaking or not, changes the digest of tests/fixtures/wire_contract/ws_types.json and
+  so needs a CHANGELOG line (scripts/wire_contract.py).
+* ``STEP_LIST_SOURCE_WORDS``: the speakers of a ``new_log`` line the web UI shows in a chat's
+  live step line. A line is a step line when its ``source`` CONTAINS one of the words. The
+  words are no type and no field, so they are not part of the snapshot's digest; they reach
+  the page through the generated TypeScript, which is compared byte for byte.
 
 What ties the table to the code (tests/test_ws_protocol.py): ``CLIENT_TYPES`` equals what the
 snapshot's extractor reads off the handler's if/elif chain; ``SERVER_TYPES`` holds every type
@@ -32,7 +36,7 @@ measures, the test ties them. web/lib/wsProtocol.ts is generated from this modul
 docs/web-ui/WEBUI_WEBSOCKET_FLOW.md.
 
 Named boundaries: the payload fields of each type are not declared here (the doc describes
-them); the ``error``/``reason`` texts inside the other answer frames (``skill_error``,
+them), except the step-list speaker words of ``new_log``; the ``error``/``reason`` texts inside the other answer frames (``skill_error``,
 ``stt_error`` and the like) carry no code yet; a type is registered once, not per direction
 of a reply. Three types the web UI handles are sent by nothing and are therefore not
 registered: ``api_models``, ``contact_reply_pending`` and ``config`` (``get_config`` answers
@@ -42,6 +46,11 @@ Harness, not framework: /ws is VAF's product wire. A stranger's own harness neve
 a stranger's own UI against VAF's server does, and reads this table through the doc and the
 generated TypeScript. Stdlib and the ``vaf`` facade only, so the generator's child can import
 it without the web server.
+
+The step-list words are harness, not framework, for the same reason: the framework's speaker is
+free text (``vaf.core.narration``), its terminal printer and the terminal app show every
+speaker, and the one consumer of a set of shown speakers is VAF's own page. A stranger's UI
+gets every line with its speaker and decides for itself (docs/EMBEDDING.md, ``new_log``).
 """
 from __future__ import annotations
 
@@ -124,6 +133,17 @@ SERVER_OWN_TYPES = frozenset({
 })
 
 SERVER_TYPES = PORT_FRAME_TYPES | SERVER_OWN_TYPES
+
+# The speakers of a `new_log` line the web UI shows in the chat's live step line: a line is a
+# step line when its source contains one of these words (so `Step 2/3`, `Router Debug`,
+# `Document Agent` and `Sub-Agent` are step lines too). Every other speaker - the CLI
+# commands' `Error`, `Warning` and `Success`, `Debug`, `Context` and the like - is terminal
+# narration the step list leaves out on purpose. A speaker a direct `narrate(...)` call names
+# must contain one of them (tests/test_narration_port.py). Generated into web/lib/wsProtocol.ts
+# in this order; a word is ASCII letters, digits, spaces, `/` and `-`.
+STEP_LIST_SOURCE_WORDS: Tuple[str, ...] = (
+    "Agent", "Info", "Router", "Step", "System", "Whare Wananga",
+)
 
 # The `code` of an error frame, and what it means. A client decides by the code.
 ERROR_CODES: Dict[str, str] = {

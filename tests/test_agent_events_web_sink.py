@@ -128,7 +128,6 @@ def _recorder(monkeypatch, loop=True):
         # The room the tests prove: ROOM_PROVEN has a tenant, any other room has none.
         room_audience=lambda room: ALICE if room == ROOM_PROVEN else None,
         _server_loop=object() if loop else None,
-        _last_log_push_time=0.0,
     )
     monkeypatch.setattr(web_interface, "get_web_interface", lambda: fake)
     monkeypatch.setattr("vaf.core.session.record_created_file",
@@ -1116,7 +1115,6 @@ def test_a_narration_line_reaches_its_chat_as_the_log_frame(web):
     sockets get it. MUTATION: send the entry under another key - red."""
     from vaf.core import subagent_ipc as ipc
     from vaf.core.narration import narrate
-    web._last_log_push_time = 0.0
     token = ipc._session_ctx.set(CHAT_A)
     try:
         narrate("System", "RAG: 2 hit(s)")
@@ -1134,16 +1132,253 @@ def test_a_narration_line_reaches_its_chat_as_the_log_frame(web):
     assert [k for k, _ in dict(pairs)["entry"]] == ["timestamp", "message", "level", "source"]
 
 
-def test_narration_lines_are_throttled(monkeypatch):
-    """Two lines inside `LOG_PUSH_THROTTLE_SEC` give one frame, and a line that reaches nobody
-    does not take the window. MUTATION: drop the throttle check - red."""
+class _Clock:
+    """The listener's clock, moved by hand: `monotonic` is the window's, `time` the wall clock
+    the window must not read. Every other name of the time module is the real one."""
+
+    def __init__(self, monkeypatch, start=1000.0):
+        self.mono = start
+        self.wall = 1_700_000_000.0
+        real = {name: getattr(time, name) for name in dir(time) if not name.startswith("_")}
+        real.update(monotonic=lambda: self.mono, time=lambda: self.wall)
+        monkeypatch.setattr(web_interface, "time", SimpleNamespace(**real))
+
+
+def _sent(calls):
+    """Who was sent a line, in order: the chat or the account the frame went to."""
+    return [(c[0], c[1]) for c in calls if c[0] in ("_push_session_update", "push_update_to_user")]
+
+
+def test_narration_lines_are_throttled_per_audience(monkeypatch):
+    """Two lines of one chat inside `LOG_PUSH_THROTTLE_SEC` give one frame; a line for another
+    account's chat inside that window gets its own; a line that reaches nobody takes no
+    window; after the window the same chat gets its next line. MUTATION: drop the window
+    check - red; one constant key for every audience - red."""
     calls = _recorder(monkeypatch)
+    clock = _Clock(monkeypatch)
     deliver = web_interface._deliver_agent_event
     deliver(_line(session_id=None, user_scope_id=None))
+    assert web_interface._log_windows == {}, "a line that reached nobody took a window"
     deliver(_line())
     deliver(_line(entry=dict(_ENTRY, message="second")))
-    assert [c[0] for c in calls] == ["_push_session_update"]
+    deliver(_line(session_id=CHAT_B, user_scope_id=BOB))
+    deliver(_line(session_id=None, user_scope_id=BOB))
+    assert _sent(calls) == [("_push_session_update", CHAT_A), ("_push_session_update", CHAT_B),
+                            ("push_update_to_user", BOB)]
     assert calls[0][2]["entry"]["message"] == "RAG: 2 hit(s)"
+    clock.mono += web_interface.LOG_PUSH_THROTTLE_SEC - 0.01
+    deliver(_line(entry=dict(_ENTRY, message="third")))
+    assert len(_sent(calls)) == 3
+    clock.mono += 0.01
+    deliver(_line(entry=dict(_ENTRY, message="fourth")))
+    assert _sent(calls)[-1] == ("_push_session_update", CHAT_A)
+    assert calls[-1][2]["entry"]["message"] == "fourth"
+
+
+def test_a_room_line_takes_its_rooms_window(monkeypatch):
+    """A room's tenant view has its own window, apart from the tenant's account: a room line
+    and an account line of the same person inside one window are both sent. MUTATION: key a
+    room line by its tenant's account - red."""
+    calls = _recorder(monkeypatch)
+    _Clock(monkeypatch)
+    deliver = web_interface._deliver_agent_event
+    deliver(_line(session_id=None, room_id=ROOM_PROVEN))
+    deliver(_line(session_id=None, room_id=ROOM_PROVEN))
+    deliver(_line(session_id=None, user_scope_id=ALICE))
+    assert _sent(calls) == [("push_update_to_user", ALICE), ("push_update_to_user", ALICE)]
+    assert calls[0][2]["roomId"] == ROOM_PROVEN and "roomId" not in calls[1][2]
+
+
+def test_the_window_reads_the_monotonic_clock(monkeypatch):
+    """A wall clock stepped back by an hour between two lines of one chat, with the monotonic
+    clock one second on, does not block the second line. MUTATION: read `time.time()` in the
+    window - red."""
+    calls = _recorder(monkeypatch)
+    clock = _Clock(monkeypatch)
+    deliver = web_interface._deliver_agent_event
+    deliver(_line())
+    clock.wall -= 3600
+    clock.mono += 1.0
+    deliver(_line(entry=dict(_ENTRY, message="after the step")))
+    assert [c[2]["entry"]["message"] for c in calls] == ["RAG: 2 hit(s)", "after the step"]
+
+
+def test_the_window_store_stays_bounded(monkeypatch):
+    """Lines for 5000 distinct chats, the clock past the window between batches of 100: the
+    store keeps at most `_LOG_WINDOWS_PRUNE_AT` + 100 keys. MUTATION: delete the prune - red."""
+    calls = _recorder(monkeypatch)
+    clock = _Clock(monkeypatch)
+    deliver = web_interface._deliver_agent_event
+    peak = 0
+    for batch in range(50):
+        for n in range(100):
+            deliver(_line(session_id=f"chat-{batch}-{n}"))
+            peak = max(peak, len(web_interface._log_windows))
+        clock.mono += web_interface.LOG_PUSH_THROTTLE_SEC
+    assert len(calls) == 5000
+    assert peak <= web_interface._LOG_WINDOWS_PRUNE_AT + 100, peak
+
+
+@pytest.mark.parametrize("distinct", [False, True])
+def test_one_window_is_taken_once_across_threads(monkeypatch, distinct):
+    """Eight threads, 200 lines each, at one frozen instant: one frame for one chat, one frame
+    per chat for eight chats. The gap between a thread's check and its record is a few
+    bytecodes that a real thread switch rarely meets, so the store and the lock open it on
+    purpose: a thread that found no window waits on each release of the lock until another
+    thread holds it, and on its record until another thread checked (50 ms at most each).
+    With check and record under one hold of the lock, nobody can check in between and the
+    waits just end. MUTATION: check and record in two separate lock blocks, or no lock at all
+    - red (two threads take one window)."""
+    import sys
+    calls = []
+    lock = threading.Lock()
+
+    class _Store(dict):
+        def __init__(self):
+            super().__init__()
+            self.checked = threading.Event()
+            self.recording = None
+            self.found_none = set()
+
+        def get(self, key, default=None):
+            if self.recording not in (None, threading.get_ident()):
+                self.checked.set()
+            value = super().get(key, default)
+            if value is None:
+                self.found_none.add(threading.get_ident())
+            return value
+
+        def __setitem__(self, key, value):
+            self.checked.clear()
+            self.recording = threading.get_ident()
+            self.checked.wait(0.05)
+            self.recording = None
+            super().__setitem__(key, value)
+
+    class _Lock:
+        def __init__(self, store):
+            self.lock = threading.Lock()
+            self.store = store
+            self.taken = threading.Event()
+
+        def __enter__(self):
+            self.lock.acquire()
+            self.taken.set()
+            return self
+
+        def __exit__(self, *exc):
+            me = threading.get_ident()
+            waiting = me in self.store.found_none
+            self.store.found_none.discard(me)
+            if waiting:
+                self.taken.clear()
+            self.lock.release()
+            if waiting:
+                self.taken.wait(0.05)
+            return False
+
+    store = _Store()
+    monkeypatch.setattr(web_interface, "_log_windows", store)
+    monkeypatch.setattr(web_interface, "_log_windows_lock", _Lock(store))
+
+    def push(sid, data):
+        with lock:
+            calls.append(sid)
+
+    calls_rec = _recorder(monkeypatch)
+    fake = web_interface.get_web_interface()
+    fake._push_session_update = push
+    _Clock(monkeypatch)
+    start = threading.Barrier(8)
+
+    def run(i):
+        start.wait()
+        for _ in range(200):
+            web_interface._deliver_agent_event(_line(session_id=f"chat-{i}" if distinct else CHAT_A))
+
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        threads = [threading.Thread(target=run, args=(i,)) for i in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+    finally:
+        sys.setswitchinterval(interval)
+    assert calls_rec == []
+    if distinct:
+        assert sorted(calls) == sorted(f"chat-{i}" for i in range(8))
+    else:
+        assert calls == [CHAT_A]
+
+
+def test_one_busy_chat_no_longer_silences_another_account(monkeypatch):
+    """Chat A narrates 20 lines a second, chat B of another account one line a second, for 60
+    simulated seconds (B offset by 0.137 s): B gets every one of its 60 lines, where the
+    process-wide window gave it none. MUTATION: one window for the whole process - red (B 0 of
+    60)."""
+    calls = _recorder(monkeypatch)
+    clock = _Clock(monkeypatch, start=0.0)
+    deliver = web_interface._deliver_agent_event
+    events = [(i * 0.05, CHAT_A, ALICE) for i in range(1200)]
+    events += [(0.137 + i * 1.0, CHAT_B, BOB) for i in range(60)]
+    for at, chat, account in sorted(events):
+        clock.mono = at
+        deliver(_line(session_id=chat, user_scope_id=account))
+    sent = [c[1] for c in _sent(calls)]
+    assert sent.count(CHAT_B) == 60
+    assert 0 < sent.count(CHAT_A) < 1200
+
+
+def _window_model(events):
+    """The reference the listener must match: a plain dict of the last line sent per audience
+    key; a line goes out when its audience's last one is at least the window old."""
+    last, out = {}, []
+    for at, session, room, account in events:
+        if session.strip():
+            key, target = "chat:" + session.strip(), ("_push_session_update", session.strip())
+        elif room.strip() and room.strip() == ROOM_PROVEN:
+            key, target = "room:" + room.strip(), ("push_update_to_user", ALICE)
+        elif account.strip():
+            key, target = "account:" + account.strip(), ("push_update_to_user", account.strip())
+        else:
+            continue
+        if key in last and at - last[key] < web_interface.LOG_PUSH_THROTTLE_SEC:
+            continue
+        last[key] = at
+        out.append(target)
+    return out
+
+
+def test_the_window_matches_its_reference_model_fuzz(monkeypatch):
+    """Seeded random sequences of up to 60 lines (time steps of 0 to 0.8 s; six chats, two
+    rooms, three accounts and nobody): the frames sent equal the reference model's, line by
+    line. `VAF_FUZZ_DRAWS` raises the draw count outside the suite."""
+    import os
+    import random
+    calls = _recorder(monkeypatch)
+    clock = _Clock(monkeypatch)
+    deliver = web_interface._deliver_agent_event
+    chats = ["", "  ", "c1", "c2", "c3", "c4", "c5", "c6"]
+    rooms = ["", ROOM_PROVEN, "room-unproven"]
+    accounts = ["", ALICE, BOB, "ab12cd34-0000-4000-8000-00000000000c"]
+    rng = random.Random(633)
+    draws = int(os.environ.get("VAF_FUZZ_DRAWS") or 300)
+    for draw in range(draws):
+        web_interface._log_windows.clear()
+        calls.clear()
+        at, events = 0.0, []
+        for _ in range(rng.randint(1, 60)):
+            at += rng.choice([0.0, 0.0, 0.1, 0.34, 0.35, 0.36, rng.uniform(0, 0.8)])
+            # The absolute instant, so the model subtracts the same floats as the listener.
+            events.append((1000.0 + at, rng.choice(chats), rng.choice(rooms),
+                           rng.choice(accounts)))
+        for at, session, room, account in events:
+            clock.mono = at
+            deliver(_line(session_id=session or None, room_id=room or None,
+                          user_scope_id=account or None))
+        assert _sent(calls) == _window_model(events), (draw, events)
 
 
 def test_narration_routes_chat_then_room_then_account_then_nobody(monkeypatch):
@@ -1167,7 +1402,7 @@ def test_narration_routes_chat_then_room_then_account_then_nobody(monkeypatch):
         (_line(session_id="  ", user_scope_id="  ", room_id="  "), []),
     ]
     for event, expected in cases:
-        fake._last_log_push_time = 0.0
+        web_interface._log_windows.clear()
         calls.clear()
         deliver(event)
         assert calls == expected, event
@@ -1191,7 +1426,6 @@ def test_a_line_follows_its_own_chat_not_the_registered_agents_room(web):
     from vaf.core.narration import narrate
     web.agent_instance = SimpleNamespace(_room_turn={"room_id": ROOM_PROVEN},
                                          _current_user_scope_id=ALICE)
-    web._last_log_push_time = 0.0
     # Declared and then reset by token: a declared None would outlive the test and hide
     # VAF_SESSION_ID from the next one.
     tokens = [(ipc._session_ctx, ipc._session_ctx.set(CHAT_B)),

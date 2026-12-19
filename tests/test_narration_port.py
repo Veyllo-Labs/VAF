@@ -646,24 +646,60 @@ def test_a_terminal_turn_narrates_nothing_of_the_input(heard, monkeypatch, fail)
     assert [e.type for e in heard if e.type == "status_update"], "the turn was not driven"
 
 
-def test_a_runtime_lesson_is_narrated_with_its_old_source(heard, monkeypatch):
-    """Whare Wananga's runtime re-learn publishes its line as narration: source, level and
-    text as the web log line had them, with no chat of its own. MUTATION: delete the
-    `narrate` call in `_relearn` - red."""
-    import vaf.whare_wananga.runtime as runtime
+def _lesson_store(monkeypatch, runtime):
     saved = []
     rec = {"status": "confirmed", "tuatea": {"pitfalls": []}}
     monkeypatch.setattr(runtime, "store", SimpleNamespace(
         load=lambda tool: rec, save=saved.append,
         is_duplicate_pitfall=lambda new, existing: False))
     tool = SimpleNamespace(query_llm=lambda *a, **k: '{"pitfalls": ["Quote the path."]}')
-    runtime._relearn(SimpleNamespace(tools={"read_file": tool}), "read_file", {"p": 1},
-                     "No such file")
+    return saved, SimpleNamespace(tools={"read_file": tool})
+
+
+_LESSON = "Learned from a runtime error: read_file gained 1 new pitfall(s)."
+
+
+def test_a_runtime_lesson_without_a_chat_keeps_the_threads_stamp(heard, monkeypatch):
+    """Whare Wananga's runtime re-learn publishes its line as narration: source, level and
+    text as the web log line had them. Started with no chat, it names none, and the line
+    carries what its thread declared (here nothing). MUTATION: delete the `narrate` call in
+    `_relearn` - red."""
+    import vaf.whare_wananga.runtime as runtime
+    saved, agent = _lesson_store(monkeypatch, runtime)
+    runtime._relearn(agent, "read_file", {"p": 1}, "No such file")
     assert saved, "the lesson was not stored"
     assert [(e.session_id, e.data["entry"]["source"], e.data["entry"]["level"],
              e.data["entry"]["message"]) for e in _lines(heard)] == [
-        (None, "Whare Wananga", "info",
-         "Learned from a runtime error: read_file gained 1 new pitfall(s).")]
+        (None, "Whare Wananga", "info", _LESSON)]
+
+
+def test_a_runtime_lesson_goes_to_the_chat_whose_failure_taught_it(heard, monkeypatch):
+    """The re-learn runs on a thread of its own, which starts with an empty context: the chat
+    is read where the failure happened, on the calling thread, and the line names it. The
+    lesson store stays global. MUTATION: drop the capture in `maybe_relearn` - red (the
+    line carries no chat)."""
+    import threading
+    import vaf.whare_wananga.runtime as runtime
+    saved, agent = _lesson_store(monkeypatch, runtime)
+    started = []
+
+    class _Recorded(threading.Thread):
+        def start(self):
+            started.append(self)
+            super().start()
+
+    monkeypatch.setattr(runtime, "threading", SimpleNamespace(Thread=_Recorded))
+    token = ipc._session_ctx.set(CHAT_A)
+    try:
+        runtime.maybe_relearn(agent, "read_file", {"p": 1}, "No such file")
+    finally:
+        ipc._session_ctx.reset(token)
+    assert len(started) == 1, "no re-learn was started"
+    started[0].join(10)
+    assert not started[0].is_alive()
+    assert saved, "the lesson was not stored"
+    assert [(e.session_id, e.data["entry"]["source"], e.data["entry"]["message"])
+            for e in _lines(heard)] == [(CHAT_A, "Whare Wananga", _LESSON)]
 
 
 _NARRATION_ATTRS = frozenset({"event", "error", "warning", "success", "info"})
@@ -908,37 +944,53 @@ def test_a_line_is_never_broken_at_the_console_width(printer):
     assert "2 Veyllo App devices pin this authority and will have to pair again" in out
 
 
-# The speakers the chat's step list does not show, deliberately named: Whare Wananga's lines
-# never passed the page's filter (before narration moved to the port either).
-_NOT_IN_THE_STEP_LIST = frozenset({"Whare Wananga"})
-
-
-def _page_step_sources():
-    """The words a `new_log` source must contain for web/app/page.tsx to show the line as a
-    system step, read from the page itself (`src.includes('...')` in the handler)."""
-    import re as _re
-    page = (ROOT / "web" / "app" / "page.tsx").read_text(encoding="utf-8")
-    line = next(ln for ln in page.splitlines()
-                if "src.includes('Step')" in ln and "src.includes('System')" in ln)
-    return _re.findall(r"src\.includes\('([^']+)'\)", line)
-
-
 def test_every_direct_narration_reaches_the_step_list():
     """The lines VAF narrates directly (`narrate(...)`: the runner's steps, the context and
-    router lines, once web-only) keep a speaker the chat's step list shows. MUTATION: give the
-    emergency purge line the source "Context" - red."""
-    words = _page_step_sources()
-    assert {"Step", "Router", "System", "Agent", "Info"} <= set(words)
-    hidden = []
+    router lines, Whare Wananga's learning) keep a speaker the chat's step list shows, by the
+    registered words (vaf/harness/ws_protocol.py). MUTATION: give the emergency purge line the
+    source "Context" - red; drop "Whare Wananga" from the registry - red, naming its three
+    lines."""
+    from vaf.harness.ws_protocol import STEP_LIST_SOURCE_WORDS
+    assert set(STEP_LIST_SOURCE_WORDS) == {"Agent", "Info", "Router", "Step", "System",
+                                           "Whare Wananga"}
+    hidden, seen = [], set()
     for path in sorted((ROOT / "vaf").rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_bytes())):
             if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                     and node.func.id == "narrate" and node.args
                     and isinstance(node.args[0], ast.Constant)):
                 source = node.args[0].value
-                if source not in _NOT_IN_THE_STEP_LIST and not any(w in source for w in words):
+                seen.add(source)
+                if not any(w in source for w in STEP_LIST_SOURCE_WORDS):
                     hidden.append(f"{path.relative_to(ROOT).as_posix()}:{node.lineno} {source}")
     assert hidden == []
+    assert "Whare Wananga" in seen, "the walk found no Whare Wananga line any more"
+
+
+def _page_function(page, name):
+    """The source of one top-level component of page.tsx, from its `const` to the next one."""
+    start = page.index(f"const {name} = (")
+    end = page.find("\nconst ", start + 1)
+    return page[start:] if end == -1 else page[start:end]
+
+
+def test_the_page_reads_the_step_speakers_from_the_registry():
+    """page.tsx types no speaker list of its own: the step check of the `new_log` handler and
+    the label of `SystemStep` and `SetupLine` come from web/lib/stepLine.ts, which reads the
+    generated registry. MUTATION: put the five `src.includes(...)` back into the handler - red;
+    put the `(Router|Step` pattern back into `SetupLine` - red."""
+    page = (ROOT / "web" / "app" / "page.tsx").read_bytes().decode("utf-8")
+    lines = page.splitlines()
+    line = next((ln for ln in lines if "isStepListSource(src)" in ln), None)
+    assert line is not None, "the step filter in page.tsx moved"
+    assert line.strip().startswith("if (isStepListSource(src))"), line
+    assert "src.includes('" not in page
+    assert "(Router|Step" not in page
+    assert "from '@/lib/stepLine'" in page
+    for name in ("SystemStep", "SetupLine"):
+        assert "stepLineParts(message)" in _page_function(page, name), name
+    helper = (ROOT / "web" / "lib" / "stepLine.ts").read_bytes().decode("utf-8")
+    assert "import { STEP_LIST_SOURCE_WORDS } from './wsProtocol';" in helper
 
 
 @pytest.mark.parametrize("gate", ["app", "VAF_IN_WORKFLOW_TERMINAL", "VAF_IN_SUBAGENT_TERMINAL"])

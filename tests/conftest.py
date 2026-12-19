@@ -619,12 +619,32 @@ def _isolated_provider_keys(tmp_path, monkeypatch):
 
 # Modules that build agents on `vaf.ScriptedBackend`, by file: read once per module.
 _SCRIPTED_MODULES: dict = {}
+# Per file, by resolved path: (names the primitive, the suite files it imports). A helper
+# imported by many modules is read and parsed once.
+_FILE_FACTS: dict = {}
+
+
+def _module_file(parts, base, suite):
+    """The suite file a dotted module name stands for, looked up from ``base`` and, for the
+    `tests.` package spelling, from the suite's own directory; None for anything else."""
+    candidates = [base.joinpath(*parts).with_suffix(".py")] if parts else []
+    if len(parts) > 1 and parts[0] == suite.name:
+        candidates.append(suite.joinpath(*parts[1:]).with_suffix(".py"))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def _local_imports(path, text) -> list:
-    """The files beside ``path`` (or under the suite's own `tests/` package) that its import
-    statements name, at any depth of the module: a helper imported inside a test function
-    builds the agent just the same. Third-party and `vaf` imports resolve to no file here."""
+    """The suite files that the import statements of ``path`` name, at any depth of the
+    module: a helper imported inside a test function builds the agent just the same.
+
+    Covered spellings: `import helper`, `from helper import x`, `from tests.helper import x`,
+    `from tests import helper`, and the relative `from .helper import x` / `from . import
+    helper`. Third-party and `vaf` imports resolve to no file here. A `conftest.py` is never a
+    helper: pytest loads it for every module anyway, and it names the primitive in its own
+    prose (this guard), which would mark every module that imports one of its helpers."""
     import ast as _ast
     try:
         tree = _ast.parse(text)
@@ -632,23 +652,43 @@ def _local_imports(path, text) -> list:
         return []
     here = _Path(path).parent
     suite = _Path(__file__).resolve().parent
-    names = []
+    found = []
+
+    def add(parts, base):
+        target = _module_file(parts, base, suite)
+        if target is not None and target.name != "conftest.py" and target not in found:
+            found.append(target)
+
     for node in _ast.walk(tree):
         if isinstance(node, _ast.Import):
-            names.extend(alias.name for alias in node.names)
-        elif isinstance(node, _ast.ImportFrom) and node.module and not node.level:
-            names.append(node.module)
-    found = []
-    for name in names:
-        parts = name.split(".")
-        candidates = [here.joinpath(*parts).with_suffix(".py")]
-        if parts[0] == suite.name and len(parts) > 1:
-            candidates.append(suite.joinpath(*parts[1:]).with_suffix(".py"))
-        for candidate in candidates:
-            if candidate.is_file():
-                found.append(candidate)
-                break
+            for alias in node.names:
+                add(alias.name.split("."), here)
+        elif isinstance(node, _ast.ImportFrom):
+            base = here
+            for _ in range(max(node.level - 1, 0)):
+                base = base.parent
+            module = node.module.split(".") if node.module else []
+            add(module, base)
+            # `from package import module` names a module too, not only an attribute.
+            for alias in node.names:
+                if alias.name != "*":
+                    add(module + [alias.name], base)
     return found
+
+
+def _file_facts(path):
+    try:
+        marker = _Path(path).resolve()
+    except OSError:
+        return False, []
+    if marker not in _FILE_FACTS:
+        try:
+            text = marker.read_bytes().decode("utf-8", errors="replace")
+        except OSError:
+            _FILE_FACTS[marker] = (False, [])
+        else:
+            _FILE_FACTS[marker] = ("ScriptedBackend" in text, _local_imports(marker, text))
+    return _FILE_FACTS[marker]
 
 
 def uses_a_scripted_model(path) -> bool:
@@ -673,12 +713,8 @@ def uses_a_scripted_model(path) -> bool:
         if marker in seen:
             continue
         seen.add(marker)
-        try:
-            text = current.read_bytes().decode("utf-8", errors="replace")
-        except OSError:
-            continue
-        scripted = "ScriptedBackend" in text
-        pending.extend(_local_imports(current, text))
+        scripted, imports = _file_facts(marker)
+        pending.extend(imports)
     _SCRIPTED_MODULES[key] = scripted
     return scripted
 

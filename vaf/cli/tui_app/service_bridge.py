@@ -23,10 +23,10 @@ for the agent before anything else): `vaf.auth.sessions.mint_terminal_token`, 12
 to this machine, listed as "Terminal app" with the account's sessions. It lives in this
 process's memory only, goes to the service as the `vaf_token` cookie, and ends (`end_session`)
 on every way out of the lane: quit, a refused connection, an exception after the mint, the
-window closed or a SIGTERM (`exit_on_signals`; only the first signal acts), and a mint the
-start stopped waiting for is ended by its worker, which the exit waits for
-(`_wait_for_inflight`, up to 10 s). A terminal killed outright leaves the row until it
-expires.
+window closed or a SIGTERM. From the mint on a signal handler never raises (THE RULE THAT
+CLOSES THE CLASS, at `exit_on_signals`); two paths end a token, its owner and the worker that
+minted it for nobody; the lane waits for that work before it gives the handlers back. A
+terminal killed outright leaves the row until it expires.
 
 THE STREAM. A round's `agent_message_update` carries the round's whole text so far. What this
 bridge feeds the app is the part beyond what it fed for that round, split on the model's
@@ -73,6 +73,7 @@ SWITCHING_NOTE = "Still opening the chat you picked; send your message once it i
 # only said (the app never replaces what the person typed again).
 BACK_IN_BOX = "Your message is back in the input box."
 NOT_SENT = "Your message was not sent."
+CHAT_CHANGED_NOTE = "Another chat opened while your message was being sent."
 SNAPSHOT_SAVED_NOTE = ("Saved. The running VAF service keeps the value it read until it "
                        "restarts (`vaf restart`).")
 
@@ -331,15 +332,21 @@ class ServiceBridge:
         # (the service removes only a chat that is still untouched).
         self._husks: set = set()
         self._husk_gone = threading.Event()
+        # The chat the person sees: set once the app has shown it (the switch's events
+        # return when the screen has them). A message goes only to that chat.
+        self._shown_id = ""
         self._closed = False
         self._stopping = threading.Event()
         self._reader: Optional[threading.Thread] = None
         self._feed = StreamFeed(events, on_text=self.note_streaming_started)
 
     # ── opening the chat (boot, before the reader runs) ─────────────────────────────
-    def open_chat(self, session_id: Optional[str], timeout: float = OPEN_TIMEOUT_S) -> None:
+    def open_chat(self, session_id: Optional[str], timeout: float = OPEN_TIMEOUT_S,
+                  should_stop: Optional[Callable[[], bool]] = None) -> None:
         """Open `session_id`, or a new chat, and wait for the service's answer. Raises
-        `ChatRefused` when the account may not open it or the service does not answer."""
+        `ChatRefused` when the account may not open it or the service does not answer, and
+        AttachFailed as soon as `should_stop()` says a signal was recorded (the wait is read
+        in short slices for that)."""
         request = self._new_switch("load" if session_id else "new",
                                    str(session_id) if session_id else None, timer=False)
         if session_id:
@@ -348,13 +355,15 @@ class ServiceBridge:
             self._socket.send("new_session")
         deadline = time.monotonic() + timeout
         while request in self._switches:
+            if should_stop is not None and should_stop():
+                raise AttachFailed()
             left = deadline - time.monotonic()
             if left <= 0:
                 raise ChatRefused(_not_opened(session_id))
             try:
-                frame = self._socket.recv(timeout=left)
+                frame = self._socket.recv(timeout=min(left, 0.25) if should_stop else left)
             except TimeoutError:
-                raise ChatRefused(_not_opened(session_id)) from None
+                continue
             if frame is None:
                 raise ChatRefused("The VAF service closed the connection before it opened "
                                   "the chat.")
@@ -449,6 +458,7 @@ class ServiceBridge:
             self._husks.add(sid)
         self._feed.reset()
         if booting:
+            self._shown_id = sid            # the app's mount replays it under the banner
             return
         if previous.id and previous.id != sid:
             self._remove_if_untouched(previous.id)
@@ -456,10 +466,11 @@ class ServiceBridge:
         _optional(self.events, "session_switched", sid, len(messages))
         _optional(self.events, "transcript_replay", entries, True)
         _optional(self.events, "chrome_changed")
+        self._shown_id = sid
         if request["expired"]:
             # The service did open it, after the note that it had not: it is the chat the
             # service now sends, so it is the one shown, said out loud.
-            self.events.system_note(f"chat {sid[:12]} opened after all")
+            self.events.system_note(f"{_chat_label(name, sid)} opened after all")
 
     def _answered_switch(self, sid: str, has_messages: bool):
         """The outstanding switch `sid`'s answer belongs to, taken off the list with every
@@ -472,7 +483,7 @@ class ServiceBridge:
         for index, request in enumerate(self._switches):
             if request["mode"] == "load" and sid == request["wanted"]:
                 break
-            if (request["mode"] == "new" and sid and not has_messages
+            if (request["mode"] == "new" and not has_messages
                     and sid not in request["known"] and sid not in loads):
                 break
         else:
@@ -720,6 +731,7 @@ class ServiceBridge:
         except Exception:
             self._closed = True
             self.events.system_note(CLOSED_NOTE)
+            self.events.presence("disconnected", "")
             return False
 
     def submit_turn(self, text: str) -> bool:
@@ -728,15 +740,24 @@ class ServiceBridge:
         in-process lane does. Returns whether the frame went out: the app takes the message
         off the screen when it did not."""
         from vaf.cli.tui_app.agent_bridge import _inline_attachments
-        self.history.append((time.strftime("%H:%M"), text))
-        self.events.turn_started(text)
+        # The message goes to the chat the person sees, or nowhere: the reader can take the
+        # bridge to another chat (a late switch's answer) before the screen shows it, and
+        # while the file reads below run.
+        session = self.session
+        sid = str(session.id)
+        if sid != self._shown_id:
+            self.events.system_note(CHAT_CHANGED_NOTE)
+            return False
         expanded = _inline_attachments(
             text, on_error=lambda msg: self.events.event_note("Error", msg, "error"))
+        if self.session is not session:
+            self.events.system_note(CHAT_CHANGED_NOTE)
+            return False
+        self.history.append((time.strftime("%H:%M"), text))
+        self.events.turn_started(text)
         # Everything about the turn is recorded for the chat it is sent to, and before the
         # frame goes out: the reader may end the turn, or finish a switch, before `send`
         # returns.
-        session = self.session
-        sid = str(session.id)
         with self._lock:
             self._pending[sid] = self._pending.get(sid, 0) + 1
         ask = self._ask("chat", sid)
@@ -833,6 +854,12 @@ class ServiceBridge:
                 return
             request["expired"] = True
             request["timer"] = None
+        if request["mode"] == "load":
+            # The service answers a load at once, also a refusal: a load whose wait ran out
+            # was a chat it could not load, which gets no answer at all. Its ask is settled,
+            # so a later refusal is not taken for it (named boundary: a service slower than
+            # the wait that then refuses it gives that refusal to the next request).
+            self._settle_ask("load", request["wanted"])
         self.events.event_note("Session", _not_opened(request["wanted"]), "error")
 
     def rename_session(self, session_id: str, new_name: str) -> None:
@@ -841,6 +868,11 @@ class ServiceBridge:
         name = " ".join(str(new_name).split())
         if not name:
             self.events.event_note("Session", "a name cannot be empty", "warning")
+            return
+        if self._renaming is not None:
+            # One at a time: the confirmation is a chat list, which names no request.
+            self.events.event_note("Session", "still renaming the chat before; try again in a "
+                                              "moment", "warning")
             return
         self._renaming = [str(session_id), name, 0]
         self._list_wanted = True
@@ -1062,6 +1094,11 @@ class ChatRefused(Exception):
     """The service did not open the chat the attach boot asked for."""
 
 
+def _chat_label(name: str, sid: str) -> str:
+    """How a note names a chat: its title when it has one, else the start of its id."""
+    return f'chat "{name}"' if name else f"chat {sid[:12]}"
+
+
 def _not_opened(session_id) -> str:
     if session_id:
         return (f"The VAF service did not open chat {session_id}. `vaf session list` shows "
@@ -1095,64 +1132,77 @@ def _fail(reason: str) -> "AttachFailed":
     return AttachFailed()
 
 
-# The account-store workers still running (`_run_auth`), and how long the process waits for
-# them on its way out: a worker is a daemon (a store that never answers must not hold the
-# terminal open forever), and a daemon is stopped at exit without a word. One that minted a
-# token nobody holds yet ends it before the process goes, if it can do so in this time.
+# ── the token's lifecycle and the signals ───────────────────────────────────────────
+#
+# THE RULE THAT CLOSES THE CLASS. While the lane owns anything that must end (a mint in flight,
+# a token, a bridge), a signal handler never raises: it records the signal, and asks a running
+# app to exit. Only code ends the token, at the points where it checks what was recorded. An
+# exception thrown into an arbitrary statement (between a thread's start and the `try` that
+# owns it, inside a join, inside the token's end) was the race three rounds of review kept
+# finding one instance of; there is now no such exception. Blocking the signals with
+# `pthread_sigmask` was measured against this and does not hold: a signal the main thread
+# blocks is delivered to another thread of the process, and CPython then runs the Python
+# handler on the main thread all the same; it also does not exist on Windows.
+#
+# TWO PATHS END A TOKEN: its owner, through `end_token` (the boot's failure, the bridge's
+# shutdown), and the worker that minted it for nobody (`_run_auth`'s `undo`: the start
+# stopped waiting for the store), in the worker's own thread, never a new one. The handlers
+# stay installed until that work has ended (`_wait_for_inflight`, inside `exit_on_signals`),
+# so neither a second Ctrl+C (`vaf run`'s handler sweeps the session store's empty chats)
+# nor a second SIGTERM or SIGHUP (their default kills the process) meets it.
+
+# The account-store work still running, by the Event its worker sets when it has finished,
+# its undo included: an Event, never `Thread.join`, which CPython ends at once for a thread
+# whose earlier join was interrupted. How long the lane waits for it on its way out, in all
+# (the end of the token at shutdown counts against the same time).
 _INFLIGHT: set = set()
 _INFLIGHT_LOCK = threading.Lock()
 EXIT_WAIT_S = 10.0
-_exit_hook = []
+# After this long a wait says what it waits for, once.
+SLOW_NOTE_S = 1.0
 
 
-def _wait_for_inflight(timeout: float = None) -> None:
-    """At exit: wait, at most `EXIT_WAIT_S` in all, for the account-store work still running."""
-    deadline = time.monotonic() + (EXIT_WAIT_S if timeout is None else timeout)
+def _wait_for_inflight(deadline: float) -> None:
+    """Wait, until `deadline` (monotonic), for the account-store work still running."""
     with _INFLIGHT_LOCK:
-        workers = list(_INFLIGHT)
-    for worker in workers:
-        worker.join(max(0.0, deadline - time.monotonic()))
+        pending = [done for done in _INFLIGHT if not done.is_set()]
+    if not pending:
+        return
+    from vaf.cli.ui import UI
+    UI.info("Ending this terminal's sign-in ...")
+    for done in pending:
+        done.wait(max(0.0, deadline - time.monotonic()))
 
 
-def _track(worker: threading.Thread) -> None:
-    with _INFLIGHT_LOCK:
-        _INFLIGHT.add(worker)
-        if not _exit_hook:
-            import atexit
-            atexit.register(_wait_for_inflight)
-            _exit_hook.append(True)
-
-
-def _untrack(worker: threading.Thread) -> None:
-    with _INFLIGHT_LOCK:
-        _INFLIGHT.discard(worker)
-
-
-def _run_auth(work, *, timeout: float = 30.0, on_abandoned=None):
+def _run_auth(work, *, timeout: float = 30.0, undo=None, slow_note: str = ""):
     """`work(db)` against the account store, on a thread of its own with its own event loop:
     the store's main-thread engine keeps a pool tied to the first loop, and this process asks
     the store twice (the mint at the start, the end at quit) from two loops.
 
-    The caller owns the result only when it returns it. Every other way out gives the result
-    to `on_abandoned`: a wait that ran out (TimeoutError), and a signal or any other exception
-    that ends the wait. A result that arrives later is handed over on the worker's thread; one
-    that had arrived already, on a thread of its own. Both are waited for at exit
-    (`_wait_for_inflight`), so a token a late mint committed is ended before the process
-    goes. The lock makes the two sides agree on which of them owns the result."""
+    The caller owns the result when it returns it. When its wait runs out (TimeoutError), or
+    ends in an exception, the result is nobody's: a worker that publishes into that state
+    runs `undo(db, value)` itself, in its own thread (for the mint: it ends the token it
+    made). The lock makes the two sides agree on which of them owns the result. Inside the
+    attached lane nothing ends the wait but its timeout (`exit_on_signals` never raises while
+    the lane owns work); a caller without that guard whose wait a KeyboardInterrupt ends
+    leaves a result that had already arrived to nobody (named boundary: only tests call it
+    so). `slow_note` is said once when the wait passes `SLOW_NOTE_S`."""
     import asyncio
 
     box: Dict[str, Any] = {}
     lock = threading.Lock()
     abandoned = threading.Event()
+    done = threading.Event()
+
+    async def _with_db(job):
+        from vaf.auth.database import get_auth_db
+        async with get_auth_db() as db:
+            return await job(db)
 
     def _go():
         try:
-            async def _main():
-                from vaf.auth.database import get_auth_db
-                async with get_auth_db() as db:
-                    return await work(db)
             try:
-                value, error = asyncio.run(_main()), None
+                value, error = asyncio.run(_with_db(work)), None
             except BaseException as exc:      # handed to the caller's thread
                 value, error = None, exc
             with lock:
@@ -1160,27 +1210,33 @@ def _run_auth(work, *, timeout: float = 30.0, on_abandoned=None):
                     box["value"] = value
                 else:
                     box["error"] = error
-                late = abandoned.is_set()
-            if late and error is None and on_abandoned is not None:
-                _hand_over(on_abandoned, value)
+                mine = abandoned.is_set()
+            if mine and error is None and value and undo is not None:
+                try:
+                    asyncio.run(_with_db(lambda db: undo(db, value)))
+                except Exception:
+                    logger.debug("undoing an abandoned result failed", exc_info=True)
         finally:
-            _untrack(threading.current_thread())
+            with _INFLIGHT_LOCK:
+                _INFLIGHT.discard(done)
+            done.set()
 
+    with _INFLIGHT_LOCK:
+        _INFLIGHT.add(done)
     worker = threading.Thread(target=_go, daemon=True, name="vaf-attach-auth")
-    _track(worker)
-    worker.start()
+    deadline = time.monotonic() + timeout
     try:
-        worker.join(timeout)
+        worker.start()
+        if slow_note and not done.wait(min(SLOW_NOTE_S, timeout)):
+            from vaf.cli.ui import UI
+            UI.info(slow_note)
+        done.wait(max(0.0, deadline - time.monotonic()))
     except BaseException:
-        # A signal (or anything else) ended the wait: nobody here takes the result.
         with lock:
             abandoned.set()
-            arrived = "value" in box
-        if arrived and on_abandoned is not None:
-            helper = threading.Thread(target=_hand_over, args=(on_abandoned, box["value"]),
-                                      daemon=True, name="vaf-attach-auth-end")
-            _track(helper)
-            helper.start()
+        if not worker.is_alive() and not done.is_set():
+            with _INFLIGHT_LOCK:              # never started: nothing to wait for
+                _INFLIGHT.discard(done)
         raise
     with lock:
         if "value" not in box and "error" not in box:
@@ -1191,22 +1247,17 @@ def _run_auth(work, *, timeout: float = 30.0, on_abandoned=None):
     return box.get("value")
 
 
-def _hand_over(on_abandoned, value) -> None:
-    try:
-        on_abandoned(value)
-    except Exception:
-        logger.debug("cleaning up an abandoned result failed", exc_info=True)
-    finally:
-        _untrack(threading.current_thread())
+async def _end_session(db, minted) -> None:
+    from vaf.auth import sessions
+    await sessions.end_session(db, minted[0])
 
 
 def _end_token_now(token: str) -> None:
     """End this terminal's session row of `token` (`sessions.end_session`)."""
-    from vaf.auth import sessions
-
     async def _do(db):
-        return await sessions.end_session(db, token)
-    _run_auth(_do, timeout=10.0)
+        await _end_session(db, (token,))
+    _run_auth(_do, timeout=EXIT_WAIT_S,
+              slow_note="Ending this terminal's sign-in (the account store is slow) ...")
 
 
 def mint_token() -> Tuple[str, Callable[[], None]]:
@@ -1226,7 +1277,8 @@ def mint_token() -> Tuple[str, Callable[[], None]]:
         return await sessions.mint_terminal_token(db, user)
 
     try:
-        minted = _run_auth(_mint, on_abandoned=lambda late: late and _end_token_now(late[0]))
+        minted = _run_auth(_mint, undo=_end_session,
+                           slow_note="Signing this terminal in ...")
     except sessions.ProgramTokenRefused as exc:
         raise _fail(exc.message) from None
     except Exception as exc:
@@ -1239,13 +1291,24 @@ def mint_token() -> Tuple[str, Callable[[], None]]:
     return token, lambda: _end_token_now(token)
 
 
+def _signalled(guard) -> None:
+    """A point where the boot may stop for a recorded signal: it raises, and the boot's own
+    cleanup ends what it owns."""
+    if guard is not None and guard.signalled:
+        raise AttachFailed()
+
+
 def boot_service_bridge(events, theme_key: str, session_id: Optional[str], *,
                         guard=None) -> ServiceBridge:
     """The attach lane's boot, in the plain terminal: the door, the token, the connection, the
     chat. Each refusal prints one sentence and ends with exit 1; the token ends on every way
     out after its mint. Everything the in-process boot does besides (module docstring, WHAT
-    RUNS WHERE) is the service's. `guard` (`exit_on_signals`) is handed the bridge before it
-    is returned: from then on the caller's teardown owns it, and a signal is only recorded."""
+    RUNS WHERE) is the service's.
+
+    With `guard` (`exit_on_signals`): a signal before the mint ends the start at once (nothing
+    is owned yet); from the mint on (`guard.owning`) it is only recorded, and the boot stops
+    at its next point (`_signalled`), through its cleanup. The bridge is handed to the guard
+    before it is returned: from then on the caller's teardown owns it."""
     from vaf.cli.gate import require_admin_password
     from vaf.harness.ws_client import ServiceRefused, ServiceSocket
 
@@ -1254,13 +1317,17 @@ def boot_service_bridge(events, theme_key: str, session_id: Optional[str], *,
         UI.info("Authentication failed.")
         raise AttachFailed()
 
+    if guard is not None:
+        guard.owning = True
     token, end_token = mint_token()
     socket = None
     try:
+        _signalled(guard)
         try:
             socket = ServiceSocket.connect(token)
         except ServiceRefused as exc:
             raise _fail(exc.reason) from None
+        _signalled(guard)
         bridge = ServiceBridge(socket, events, end_token=end_token)
         if session_id:
             # The service says nothing about a chat it cannot load, so the wait below is
@@ -1268,9 +1335,11 @@ def boot_service_bridge(events, theme_key: str, session_id: Optional[str], *,
             from vaf.cli.ui import UI
             UI.info(f"Opening chat {session_id} ...")
         try:
-            bridge.open_chat(session_id)
+            bridge.open_chat(session_id,
+                             should_stop=(lambda: guard.signalled) if guard else None)
         except ChatRefused as exc:
             raise _fail(str(exc)) from None
+        _signalled(guard)
         if guard is not None:
             guard.bridge = bridge
         return bridge
@@ -1284,53 +1353,56 @@ def boot_service_bridge(events, theme_key: str, session_id: Optional[str], *,
         raise
 
 
+# The guard in force, so `vaf run --attach` installs it once, before anything of the lane
+# starts, and `run_tui` takes the same one.
+_ACTIVE_GUARD: list = []
+
+
 @contextlib.contextmanager
 def exit_on_signals():
     """While attached, SIGINT, SIGTERM and SIGHUP (the terminal window closed) end the lane
     the way Ctrl+Q does, so its teardown runs: the connection closes and the token's session
-    ends. The process-wide SIGINT handler of `vaf run` (vaf/cli/cmd/run.py) is not used here:
-    it sweeps the session store's empty chats, which are the service's while attached.
+    ends. `vaf run`'s own SIGINT handler (vaf/cli/cmd/run.py) is never reached while attached:
+    it sweeps the session store's empty chats, which are the service's.
 
-    What a signal does depends on who owns the lane's teardown at that moment:
-    - the app's loop runs: it asks the app to exit, through the loop (public asyncio);
-    - the app exists but its loop does not run (before `run`, after it): it is recorded
-      (`signalled`, and the app's `exit_requested`, which its mount reads);
-    - the bridge exists, the app not yet: it is recorded, `_run_tui`'s teardown follows;
-    - the teardown has begun (`stopping`), or a signal already ended the start: recorded,
-      so a second signal never cuts through the token's end;
-    - otherwise (the boot: the door, the mint, the connection): it ends the start with
-      exit 1, through the boot's own cleanup and `_run_auth`'s hand-over.
+    The handler (module comment above, THE RULE THAT CLOSES THE CLASS):
+    - nothing owned yet (`owning` false: the checks before the start, the door): it ends the
+      start with exit 1, since nothing has to end;
+    - otherwise it never raises. It records the signal (`signalled`, which the boot and
+      `_run_tui` read at their points), and with an app it sets `exit_requested` and asks a
+      running loop to exit the app (public asyncio).
 
-    Yields the holder: the caller sets `app` and `stopping`, the boot sets `bridge`. Main
-    thread only (a handler cannot be set elsewhere, and nothing is changed then)."""
+    On the way out it waits for the account-store work still running (`_wait_for_inflight`,
+    up to `EXIT_WAIT_S` from `stopping_at`) BEFORE it gives the previous handlers back.
+    Reentrant: an inner use yields the guard in force. Main thread only (a handler cannot be
+    set elsewhere, and nothing is changed then). Named boundary, Windows: no SIGHUP, and a
+    console window closed ends the process without a handler; the token stays listed until
+    it expires."""
+    if _ACTIVE_GUARD:
+        yield _ACTIVE_GUARD[-1]
+        return
     import asyncio
     import signal
 
-    holder = SimpleNamespace(app=None, bridge=None, signalled=False, stopping=False,
-                             raised=False)
+    holder = SimpleNamespace(app=None, bridge=None, owning=False, signalled=False,
+                             stopping=False, stopping_at=None)
 
     def _handler(signum, _frame):
         holder.signalled = True
-        if holder.stopping or holder.raised:
-            return
+        if not holder.owning:
+            raise AttachFailed()
         app = holder.app
-        if app is not None:
-            try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
-                loop = None
-            if loop is not None:
-                try:
-                    loop.call_soon_threadsafe(app.exit)
-                    return
-                except RuntimeError:
-                    pass
-            app.exit_requested = True
+        if app is None or holder.stopping:
             return
-        if holder.bridge is not None:
+        app.exit_requested = True
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
             return
-        holder.raised = True
-        raise AttachFailed()
+        try:
+            loop.call_soon_threadsafe(app.exit)
+        except RuntimeError:
+            pass
 
     previous = {}
     for name in ("SIGINT", "SIGTERM", "SIGHUP"):
@@ -1341,11 +1413,18 @@ def exit_on_signals():
             previous[number] = signal.signal(number, _handler)
         except (ValueError, OSError):
             pass
+    _ACTIVE_GUARD.append(holder)
     try:
         yield holder
     finally:
-        for number, handler in previous.items():
-            try:
-                signal.signal(number, handler)
-            except (ValueError, OSError):
-                pass
+        holder.stopping = True
+        start = holder.stopping_at if holder.stopping_at is not None else time.monotonic()
+        try:
+            _wait_for_inflight(start + EXIT_WAIT_S)
+        finally:
+            _ACTIVE_GUARD.remove(holder)
+            for number, handler in previous.items():
+                try:
+                    signal.signal(number, handler)
+                except (ValueError, OSError):
+                    pass

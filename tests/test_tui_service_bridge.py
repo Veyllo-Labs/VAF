@@ -1038,265 +1038,7 @@ def test_the_boot_says_which_chat_it_waits_for(boot, capsys):
     assert f"Opening chat {CHAT} ..." in " ".join(capsys.readouterr().out.split())
 
 
-# ── round 1: signals and the abandoned mint ────────────────────────────────────────
-
-def test_a_signal_ends_the_lane_by_who_owns_its_teardown():
-    """The boot (nothing owns the bridge): the first signal ends the start, a second one is
-    only recorded. The bridge handed over, or the app built and its loop not running: only
-    recorded (the app's mount reads `exit_requested`). The loop runs: the app is asked to
-    exit through the loop. The teardown begun: recorded. The previous handlers come back.
-    MUTATION: raise for every signal - red."""
-    import asyncio
-    import signal
-
-    from vaf.cli.tui_app.service_bridge import AttachFailed, exit_on_signals
-    before = signal.getsignal(signal.SIGTERM)
-    with exit_on_signals() as guard:
-        handler = signal.getsignal(signal.SIGTERM)
-        assert handler is not before
-        with pytest.raises(AttachFailed):
-            handler(signal.SIGTERM, None)
-        handler(signal.SIGTERM, None)                   # a second one: recorded
-    with exit_on_signals() as guard:
-        handler = signal.getsignal(signal.SIGTERM)
-        guard.bridge = object()
-        handler(signal.SIGTERM, None)
-        assert guard.signalled
-        asked = []
-        app = SimpleNamespace(exit=lambda: asked.append("exit"), exit_requested=False)
-        guard.app = app
-        handler(signal.SIGTERM, None)
-        assert app.exit_requested is True and asked == []
-
-        async def _in_the_loop():
-            handler(signal.SIGTERM, None)
-            await asyncio.sleep(0)
-        asyncio.run(_in_the_loop())
-        assert asked == ["exit"]
-        guard.stopping = True
-        guard.app = None
-        guard.bridge = None
-        handler(signal.SIGTERM, None)                   # tearing down: never raises
-    assert signal.getsignal(signal.SIGTERM) is before
-
-
-def _child(tmp_path, body):
-    """`body` in a Python process of its own (scratch home), so a signal that is not handled
-    ends that process, never the test runner. Returns (returncode, stdout lines)."""
-    import os
-    import subprocess
-    import sys
-    import textwrap
-    env = dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path),
-               XDG_CONFIG_HOME=str(tmp_path / "c"), XDG_DATA_HOME=str(tmp_path / "d"),
-               XDG_CACHE_HOME=str(tmp_path / "k"), XDG_STATE_HOME=str(tmp_path / "s"),
-               PYTHONPATH=os.pathsep.join(filter(None, (str(ROOT),
-                                                         os.environ.get("PYTHONPATH")))))
-    done = subprocess.run([sys.executable, "-c", textwrap.dedent(body)], env=env,
-                          capture_output=True, text=True, timeout=180)
-    return done.returncode, done.stdout.split()
-
-
-_ATTACHED_LANE = """
-    import asyncio, os, signal, threading
-    from types import SimpleNamespace
-    import vaf.cli.cmd.run as run_mod
-    import vaf.cli.tui as tui_mod
-    from vaf.cli.tui_app import app as app_mod, service_bridge as sb
-
-    run_mod._cleanup_before_exit = lambda: print("SWEPT", flush=True)
-
-    def shutdown():
-        SLOW_END()
-        print("ENDED", flush=True)
-    bridge = SimpleNamespace(shutdown=shutdown, farewell="", on_console_event=lambda e: None)
-
-    def boot(*a, guard=None, **k):
-        guard.bridge = bridge
-        return bridge
-    sb.boot_service_bridge = boot
-
-    class App:
-        def __init__(self, *a, **k):
-            self._suggester = SimpleNamespace(flush=lambda: None)
-            self.exit_requested = False
-            self._done = None
-
-        def exit(self):
-            self._done.set()
-
-        def run(self):
-            print("RAN", flush=True)
-            async def main():
-                self._done = asyncio.Event()
-                os.kill(os.getpid(), signal.SIGHUP)
-                await asyncio.wait_for(self._done.wait(), 20)
-            asyncio.run(main())
-    app_mod.VafApp = App
-"""
-
-
-@pytest.mark.skipif(not hasattr(__import__("signal"), "SIGHUP"), reason="no SIGHUP here")
-def test_closing_the_window_ends_the_token(tmp_path):
-    """SIGHUP while the app runs: the app exits through its loop, the teardown ends the token,
-    the store's empty chats are not swept, and the process ends normally. In a child process:
-    a regression kills that one, not the test runner. MUTATION: drop `exit_on_signals` from
-    `run_tui` - red."""
-    code, out = _child(tmp_path, "\n    SLOW_END = lambda: None\n" + _ATTACHED_LANE + """
-    app_mod.run_tui(attach=True)
-    print("DONE", flush=True)
-    """)
-    assert code == 0 and out == ["RAN", "ENDED", "DONE"], (code, out)
-
-
-@pytest.mark.skipif(not hasattr(__import__("signal"), "SIGHUP"), reason="no SIGHUP here")
-def test_a_second_signal_never_cuts_through_the_tokens_end(tmp_path):
-    """The window closes, then a SIGTERM arrives while the token's end is still being written
-    (a slow store): recorded, and the end completes. MUTATION: raise for a signal during the
-    teardown - red."""
-    code, out = _child(tmp_path, """
-    import os, signal, threading
-    def SLOW_END():
-        os.kill(os.getpid(), signal.SIGTERM)
-        threading.Event().wait(0.3)
-    """ + _ATTACHED_LANE + """
-    app_mod.run_tui(attach=True)
-    print("DONE", flush=True)
-    """)
-    assert code == 0 and out == ["RAN", "ENDED", "DONE"], (code, out)
-
-
-def test_a_signal_before_the_app_runs_still_ends_the_token(tmp_path):
-    """A SIGTERM after the bridge exists and before the app's loop runs: the app does not
-    run, and the teardown ends the token. MUTATION: set up the app outside the try that ends
-    the bridge - red."""
-    code, out = _child(tmp_path, "\n    SLOW_END = lambda: None\n" + _ATTACHED_LANE + """
-    real_mode = tui_mod.UI.set_app_mode
-    def set_app_mode(on):
-        if on:
-            os.kill(os.getpid(), signal.SIGTERM)
-        real_mode(on)
-    tui_mod.UI.set_app_mode = set_app_mode
-    app_mod.run_tui(attach=True)
-    print("DONE", flush=True)
-    """)
-    assert code == 0 and out == ["ENDED", "DONE"], (code, out)
-
-
-def test_a_mint_the_process_left_behind_is_ended_before_it_exits(tmp_path):
-    """The start stops waiting for the store and the process exits at once: the exit waits
-    for the mint still running and ends what it committed. MUTATION: drop the wait at exit
-    (the daemon worker dies with its token) - red."""
-    code, out = _child(tmp_path, """
-    import asyncio, contextlib, sys
-    import vaf.auth.database as database
-    from vaf.cli.tui_app import service_bridge as sb
-
-    @contextlib.asynccontextmanager
-    async def _db(*a, **k):
-        yield None
-    database.get_auth_db = _db
-
-    async def slow_mint(db):
-        await asyncio.sleep(0.5)
-        return ("late-token", "row")
-    try:
-        sb._run_auth(slow_mint, timeout=0.05,
-                     on_abandoned=lambda late: print("ENDED", late[0], flush=True))
-    except TimeoutError:
-        print("TIMEOUT", flush=True)
-    sys.exit(1)
-    """)
-    assert out == ["TIMEOUT", "ENDED", "late-token"], (code, out)
-
-
-def test_a_signal_during_the_mint_ends_its_token(monkeypatch):
-    """A SIGTERM while the start waits for the mint ends the start; the token the worker then
-    commits is ended by the worker. MUTATION: let a signal end the wait without abandoning
-    the result - red."""
-    import contextlib
-    import os
-    import signal
-
-    import vaf.auth.database as database
-    from vaf.cli.tui_app import service_bridge as sb
-
-    @contextlib.asynccontextmanager
-    async def _db(*a, **k):
-        yield None
-    monkeypatch.setattr(database, "get_auth_db", _db)
-    release = threading.Event()
-    ended = []
-
-    async def _mint(db):
-        import asyncio
-        os.kill(os.getpid(), signal.SIGTERM)      # the main thread waits in join: it raises
-        await asyncio.get_running_loop().run_in_executor(None, release.wait, 5)
-        return ("tok", "row")
-
-    with sb.exit_on_signals():
-        with pytest.raises(sb.AttachFailed):
-            sb._run_auth(_mint, timeout=10, on_abandoned=ended.append)
-    release.set()
-    assert _until(lambda: ended == [("tok", "row")])
-
-
-def test_a_mint_that_arrived_before_the_signal_is_ended(monkeypatch):
-    """The result arrived, then a signal ended the wait before the caller took it: nobody
-    holds the token, so it is handed over. MUTATION: hand over only a result that arrives
-    later - red."""
-    import contextlib
-
-    import vaf.auth.database as database
-    from vaf.cli.tui_app import service_bridge as sb
-
-    @contextlib.asynccontextmanager
-    async def _db(*a, **k):
-        yield None
-    monkeypatch.setattr(database, "get_auth_db", _db)
-
-    class _JoinThenSignal(threading.Thread):
-        def join(self, timeout=None):
-            super().join(timeout)
-            raise KeyboardInterrupt                 # what a signal does right after the join
-
-    monkeypatch.setattr(sb, "threading", SimpleNamespace(
-        Thread=_JoinThenSignal, Lock=threading.Lock, Event=threading.Event,
-        current_thread=threading.current_thread))
-    ended = []
-
-    async def _mint(db):
-        return ("tok", "row")
-
-    with pytest.raises(KeyboardInterrupt):
-        sb._run_auth(_mint, timeout=10, on_abandoned=ended.append)
-    assert _until(lambda: ended == [("tok", "row")])
-
-
-def test_a_mint_the_start_stopped_waiting_for_is_ended(monkeypatch):
-    """The store answers after the start gave up: the worker that made the token ends it.
-    MUTATION: drop the late hand-over in `_run_auth` - red."""
-    import contextlib
-
-    import vaf.auth.database as database
-    from vaf.cli.tui_app import service_bridge as sb
-
-    @contextlib.asynccontextmanager
-    async def _db(*a, **k):
-        yield None
-    monkeypatch.setattr(database, "get_auth_db", _db)
-    release = threading.Event()
-    ended = []
-
-    async def _slow_mint(db):
-        import asyncio
-        await asyncio.get_running_loop().run_in_executor(None, release.wait, 5)
-        return ("late-token", "row")
-
-    with pytest.raises(TimeoutError):
-        sb._run_auth(_slow_mint, timeout=0.05, on_abandoned=lambda late: ended.append(late))
-    release.set()
-    assert _until(lambda: ended == [("late-token", "row")])
+# The token's lifecycle under signals: tests/test_attach_token_lifecycle.py.
 
 
 def test_a_refused_sign_in_is_one_sentence_from_the_real_server(live_service):
@@ -1369,8 +1111,9 @@ def test_a_late_answer_of_an_empty_chat_never_becomes_the_new_chat(boot, monkeyp
     boot.service.push({"type": "session_list", "sessions": boot.service.rows() + [
         {"id": made, "title": "New Chat", "date": "", "messageCount": 0, "kind": "chat"}]})
     boot.service.push({"type": "history_update", "sessionId": made, "messages": []})
-    assert _until(lambda: bridge.session.id == made)
-    assert empty not in bridge._husks and made in bridge._husks
+    # The session first, the empty-chat record right after it: both are waited for.
+    assert _until(lambda: bridge.session.id == made and made in bridge._husks)
+    assert empty not in bridge._husks
     assert not any(f.get("id") == empty for f in boot.service.sent
                    if f["type"] == "delete_session")
 
@@ -1385,12 +1128,15 @@ def test_a_late_answer_alone_is_shown_after_all(boot, monkeypatch):
     boot.service.chats[other] = [{"role": "user", "content": "older"}]
     bridge, events = boot.run(CHAT)
     _start(bridge)
+    bridge.request_session_list()                     # the panel's list: the chat's title
+    assert _until(lambda: any(r["id"] == other for r in bridge.list_sessions()))
     boot.service.silent.add("load_session")
     bridge.load_session(other)
     assert _until(lambda: bridge.send_refusal() == "")
     boot.service.push({"type": "history_update", "sessionId": other,
                        "messages": [{"role": "user", "content": "older"}]})
-    assert _until(lambda: (f"chat {other[:12]} opened after all",) in events.of("system_note"))
+    # The chat's title, not the start of its id: the person knows chats by their titles.
+    assert _until(lambda: ('chat "Chat 0002" opened after all',) in events.of("system_note"))
     assert bridge.session.id == other
 
 
@@ -1507,19 +1253,6 @@ def test_an_app_asked_to_exit_before_its_loop_ran_exits_at_mount(attached_app, m
     assert exits
 
 
-def test_the_boot_hands_its_bridge_to_the_guard(boot):
-    """From the boot's return on, a signal is only recorded and the caller's teardown ends
-    the token: the guard must know the bridge before the caller does. MUTATION: return the
-    bridge without handing it over - red."""
-    from vaf.cli.tui_app import service_bridge as sb
-    guard = SimpleNamespace(bridge=None)
-    bridge = sb.boot_service_bridge(Recorder(), "vaf", None, guard=guard)
-    try:
-        assert guard.bridge is bridge
-    finally:
-        bridge.shutdown()
-
-
 def test_an_empty_chat_the_terminal_knows_is_never_the_new_chat(boot):
     """While a new chat is asked for, an answer for an empty chat that was already on the list
     (not the answer of any switch) is not taken for it; the new chat's own answer is. MUTATION:
@@ -1537,3 +1270,97 @@ def test_an_empty_chat_the_terminal_knows_is_never_the_new_chat(boot):
                        "messages": []})
     assert _until(lambda: bridge.session.id == "web_chat-made-0007")
     assert empty not in bridge._husks
+
+
+
+# ── after round 2: the chat on screen, one rename, the refusal of an expired load ─────
+
+def test_a_message_goes_only_to_the_chat_on_screen(boot, monkeypatch):
+    """The bridge has moved to another chat the screen does not show yet (a late switch's
+    answer), or moves while the message's files are read: the message is not sent, and the
+    app gets it back. MUTATION: send to whatever chat the bridge holds - red."""
+    from vaf.cli.tui_app import agent_bridge
+    from vaf.cli.tui_app.service_bridge import CHAT_CHANGED_NOTE
+    bridge, events = boot.run(CHAT)
+    other = SimpleNamespace(id="web_chat-other-0002", name="", messages=[])
+    bridge.session = other                          # held, not shown yet
+    assert bridge.submit_turn("to A") is False
+    assert not [f for f in boot.service.sent if f["type"] == "chat"]
+    bridge.session = SimpleNamespace(id=CHAT, name="", messages=[])
+    monkeypatch.setattr(agent_bridge, "_inline_attachments",
+                        lambda text, on_error=None: (setattr(bridge, "session", other), text)[1])
+    assert bridge.submit_turn("read @x") is False
+    assert not [f for f in boot.service.sent if f["type"] == "chat"]
+    assert events.of("system_note").count((CHAT_CHANGED_NOTE,)) == 2
+    assert not bridge.busy
+
+
+def test_an_expired_load_does_not_take_a_later_refusal(boot, monkeypatch):
+    """A chat the service cannot load gets no answer; its wait runs out. A later load of a
+    chat this account may not open is refused: the refusal is that load's. MUTATION: keep
+    the expired load's ask - red."""
+    from vaf.cli.tui_app import service_bridge as sb
+    monkeypatch.setattr(sb, "OPEN_TIMEOUT_S", 0.05)
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    boot.service.silent.add("load_session")
+    bridge.load_session("web_chat-gone-0004")
+    assert _until(lambda: bridge.send_refusal() == "")
+    boot.service.silent.discard("load_session")
+    boot.service.denied.add("web_chat-foreign-0008")
+    bridge.load_session("web_chat-foreign-0008")
+    assert _until(lambda: any("cannot open web_chat-for" in n[1]
+                              for n in events.of("event_note")))
+    assert bridge.send_refusal() == ""
+
+
+def test_one_rename_at_a_time(boot):
+    """The confirmation is a chat list, which names no request. MUTATION: let a second rename
+    replace the first one's record - red."""
+    bridge, events = boot.run(CHAT)
+    boot.service.silent.add("rename_session")
+    bridge.rename_session(CHAT, "First")
+    bridge.rename_session(CHAT, "Second")
+    assert [f["newName"] for f in boot.service.sent if f["type"] == "rename_session"] == ["First"]
+    assert any("still renaming" in n[1] for n in events.of("event_note"))
+
+
+def test_a_queued_note_only_for_a_message_on_its_way(attached_app):
+    """MUTATION: say "queued" before the send - red."""
+    from vaf.cli.tui_app.widgets import UserMessage
+    app, bridge, service = attached_app.app, attached_app.bridge, attached_app.service
+
+    async def drive(pilot):
+        assert await _settle(pilot, lambda: len(app.query(UserMessage)) == 1)
+        bridge.submit_turn("a turn runs")
+        service.send_fails = True
+        app._send_user("this one fails")
+        await pilot.pause()
+        assert not any("queued" in n for n in _notes(app))
+    _run(app, drive)
+
+
+def test_a_failed_send_shows_the_connection_ended(boot):
+    """MUTATION: leave the presence at "thinking" when the send fails - red."""
+    bridge, events = boot.run(CHAT)
+    boot.service.send_fails = True
+    assert bridge.submit_turn("hello") is False
+    assert events.of("presence")[-1] == ("disconnected", "")
+
+
+def test_an_answer_a_load_waits_for_is_never_the_new_chat(boot, monkeypatch):
+    """A new chat was asked for and its wait ran out; then an empty chat the terminal did not
+    know was loaded. That chat's answer is the load's, not the new chat's. MUTATION: drop the
+    check against the chats loads wait for - red."""
+    from vaf.cli.tui_app import service_bridge as sb
+    monkeypatch.setattr(sb, "OPEN_TIMEOUT_S", 0.05)
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    boot.service.silent |= {"new_session", "load_session"}
+    bridge.new_session()
+    assert _until(lambda: bridge.send_refusal() == "")
+    bridge.load_session("web_chat-unlisted-0009")
+    boot.service.push({"type": "history_update", "sessionId": "web_chat-unlisted-0009",
+                       "messages": []})
+    assert _until(lambda: bridge.session.id == "web_chat-unlisted-0009")
+    assert "web_chat-unlisted-0009" not in bridge._husks

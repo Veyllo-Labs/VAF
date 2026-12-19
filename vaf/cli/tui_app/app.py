@@ -1385,15 +1385,19 @@ class VafApp(App):
         self._mount_scrolled(bubble)
         # A turn nobody started can be running (a fired timer). Without this the
         # message gets a sealed bubble, a reply that is not its own, and no
-        # explanation. Same sentence the slash-command path already prints.
-        if self._bridge.busy:
-            self.add_system_note("queued, runs after the current turn")
+        # explanation. Same sentence the slash-command path already prints, said once the
+        # message is on its way (a message that did not go out is queued nowhere).
+        queued = self._bridge.busy
         if self._bridge.submit_turn(text) is False:
             # The frame did not go out (the connection ended between the check above and
-            # the send; the bridge said so): the bubble goes, the text comes back. Nothing of
-            # the bridge's lane can run in between, the UI thread is this one.
+            # the send, another chat opened meanwhile; the bridge said which): the bubble
+            # goes, the text comes back. Nothing of the bridge's lane can run in between, the
+            # UI thread is this one.
             bubble.remove()
             self._unsent(text, "")
+            return
+        if queued:
+            self.add_system_note("queued, runs after the current turn")
 
     def _unsent(self, text: str, reason: str) -> None:
         """A message that was not sent: back into the input box when the box is empty, and
@@ -1482,8 +1486,10 @@ def _run_tui(message, theme, session_id, verbose, attach, guard) -> None:
             app.run()
     finally:
         if guard is not None:
-            # From here a signal is only recorded: it must not cut through the token's end.
+            # From here a signal is only recorded, and the token's end and the wait for the
+            # store's work after it share one `EXIT_WAIT_S`.
             guard.stopping = True
+            guard.stopping_at = time.monotonic()
             bridge = bridge or guard.bridge
         UI.set_app_mode(False)
         if listening:

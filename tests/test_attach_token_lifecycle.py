@@ -1,0 +1,471 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""The attached terminal's token under signals (`vaf run --attach`, service_bridge.py).
+
+The rule under test: while the lane owns anything that must end, a signal handler never
+raises; it records, and asks a running app to exit. Only code ends the token, at its points.
+Two paths end a token: its owner (`end_token`) and the worker that minted it for nobody
+(`_run_auth`'s undo). The handlers stay installed until the store's work has ended, so no
+second signal meets `vaf run`'s own SIGINT handler (which sweeps the session store's empty
+chats) or the default action of SIGTERM or SIGHUP.
+
+The portable tests call the handler as the interpreter would; real signals are sent only in
+child processes on POSIX, where an unhandled one ends that child, never the test runner
+(tests/test_windows_path_hygiene.py refuses a signal to the runner's own process outside a
+POSIX-only test). Each test names the mutation it catches.
+"""
+import contextlib
+import os
+import signal
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from attach_harness import FakeService, Recorder
+
+ROOT = Path(__file__).resolve().parents[1]
+POSIX = os.name != "nt"
+
+
+def _until(pred, timeout=5.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(0.01)
+    return pred()
+
+
+@pytest.fixture
+def store(monkeypatch):
+    """An account store that records each mint and each end. `on_mint` runs inside the mint,
+    after the token is committed; `mint_delay` makes the store slow."""
+    import vaf.auth.database as database
+    import vaf.auth.sessions as sessions
+    import vaf.auth.user_admin as user_admin
+    import vaf.cli.gate as gate
+    import vaf.core.config as config_mod
+    from vaf.harness import ws_client
+
+    state = SimpleNamespace(minted=[], ended=[], on_mint=None, mint_delay=0.0,
+                            service=FakeService(), connects=0)
+
+    @contextlib.asynccontextmanager
+    async def _db(*a, **k):
+        yield None
+
+    async def _find_user(db, name):
+        return SimpleNamespace(is_active=True)
+
+    async def _mint(db, user, **k):
+        import asyncio
+        token = f"tok-{len(state.minted) + 1}"
+        state.minted.append(token)
+        if state.on_mint is not None:
+            state.on_mint()
+        if state.mint_delay:
+            await asyncio.sleep(state.mint_delay)
+        return (token, "row")
+
+    async def _end(db, token):
+        state.ended.append(token)
+        return 1
+
+    monkeypatch.setattr(database, "get_auth_db", _db)
+    monkeypatch.setattr(user_admin, "find_user", _find_user)
+    monkeypatch.setattr(sessions, "mint_terminal_token", _mint)
+    monkeypatch.setattr(sessions, "end_session", _end)
+    monkeypatch.setattr(config_mod, "get_local_admin_username", lambda: "admin-test")
+    monkeypatch.setattr(gate, "require_admin_password", lambda *a, **k: True)
+    def _connect(cls, token, **k):
+        state.connects += 1
+        return state.service
+    monkeypatch.setattr(ws_client.ServiceSocket, "connect", classmethod(_connect))
+    return state
+
+
+def _handler():
+    return signal.getsignal(signal.SIGTERM)
+
+
+async def _mint_through_store(db):
+    """The store fixture's mint, looked up when called (the fixture patches the module)."""
+    from vaf.auth import sessions
+    return await sessions.mint_terminal_token(db, None)
+
+
+# ── the handler, called as the interpreter calls it ───────────────────────────────
+
+def test_before_anything_is_owned_a_signal_ends_the_start():
+    """The checks before the start and the door: nothing has to end, so the start ends.
+    MUTATION: record instead (Ctrl+C at the password prompt would do nothing) - red."""
+    from vaf.cli.tui_app.service_bridge import AttachFailed, exit_on_signals
+    with exit_on_signals():
+        with pytest.raises(AttachFailed):
+            _handler()(signal.SIGTERM, None)
+
+
+def test_while_the_lane_owns_work_a_signal_never_raises():
+    """It records; with an app it sets `exit_requested` first and asks a running loop to exit
+    the app (public asyncio, no private attribute). MUTATION: raise while owning; set
+    `exit_requested` only without a running loop - red."""
+    import asyncio
+
+    from vaf.cli.tui_app.service_bridge import exit_on_signals
+    with exit_on_signals() as guard:
+        guard.owning = True
+        _handler()(signal.SIGTERM, None)
+        assert guard.signalled
+        asked = []
+        app = SimpleNamespace(exit=lambda: asked.append("exit"), exit_requested=False)
+        guard.app = app
+
+        async def _in_the_loop():
+            _handler()(signal.SIGTERM, None)
+            seen = app.exit_requested
+            await asyncio.sleep(0)
+            return seen
+        assert asyncio.run(_in_the_loop()) is True
+        assert asked == ["exit"]
+        guard.stopping = True
+        _handler()(signal.SIGTERM, None)              # tearing down: recorded only
+
+
+def test_the_guard_is_installed_once_and_given_back(monkeypatch):
+    """`vaf run --attach` installs it before anything of the lane; `run_tui` takes the same
+    one; the previous handlers come back at the end."""
+    from vaf.cli.tui_app.service_bridge import exit_on_signals
+    before = signal.getsignal(signal.SIGINT)
+    with exit_on_signals() as outer:
+        inner_handler = signal.getsignal(signal.SIGINT)
+        with exit_on_signals() as inner:
+            assert inner is outer
+        assert signal.getsignal(signal.SIGINT) is inner_handler is not before
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+def test_no_attached_path_meets_vaf_runs_own_sigint_handler(monkeypatch):
+    """`vaf run`'s SIGINT handler sweeps every account's empty chats in the shared store: from
+    the first check of `--attach` on, a Ctrl+C meets the lane's handler. MUTATION: install the
+    guard in `run_tui` only (the checks before it meet `vaf run`'s handler) - red."""
+    import vaf.cli.cmd.run as run_mod
+    import vaf.cli.tui_app.app as app_mod
+    import vaf.core.instance as instance_mod
+    seen = []
+    monkeypatch.setattr(run_mod, "_require_server_extra",
+                        lambda *a, **k: seen.append(signal.getsignal(signal.SIGINT)))
+    monkeypatch.setattr(instance_mod, "find_service", lambda: SimpleNamespace(pid=1))
+    monkeypatch.setattr(app_mod, "run_tui",
+                        lambda **k: seen.append(signal.getsignal(signal.SIGINT)))
+    run_mod._run_attached(None, None, None, web=False, classic=False)
+    assert len(seen) == 2
+    assert all(h is not run_mod.signal_handler and h is not signal.default_int_handler
+               for h in seen)
+
+
+# ── the mint and the boot ───────────────────────────────────────────────────────────
+
+def test_a_signal_during_the_mint_ends_its_token(store):
+    """The signal comes while the mint is in flight, after the token was committed: the mint
+    completes, the boot stops at its next point and ends the token, exactly once. The order
+    is fixed (the handler is called from inside the mint), so this cannot depend on timing.
+    MUTATION: raise while owning (the error crosses the worker and nobody ends the token);
+    drop the check right after the mint (a connection is opened after the signal) - red."""
+    from vaf.cli.tui_app.service_bridge import AttachFailed, boot_service_bridge, exit_on_signals
+    with exit_on_signals() as guard:
+        store.on_mint = lambda: _handler()(signal.SIGTERM, None)
+        with pytest.raises(AttachFailed):
+            boot_service_bridge(Recorder(), "vaf", None, guard=guard)
+    assert store.minted == ["tok-1"] and store.ended == ["tok-1"]
+    # It stopped at the first point after the mint: no connection was opened.
+    assert store.connects == 0 and guard.bridge is None and store.service.sent == []
+
+
+def test_a_signal_during_the_boots_cleanup_still_ends_the_token(store):
+    """The service refuses the chat; a signal arrives while the boot closes the socket: the
+    token's end still runs. MUTATION: raise while owning - red."""
+    from vaf.cli.tui_app.service_bridge import AttachFailed, boot_service_bridge, exit_on_signals
+    store.service.denied.add("web_chat-foreign-0001")
+    real_close = store.service.close
+
+    def _close():
+        _handler()(signal.SIGTERM, None)
+        real_close()
+    store.service.close = _close
+    with exit_on_signals() as guard:
+        with pytest.raises(AttachFailed):
+            boot_service_bridge(Recorder(), "vaf", "web_chat-foreign-0001", guard=guard)
+    assert store.ended == ["tok-1"]
+
+
+def test_the_boot_hands_its_bridge_to_the_guard(store):
+    """MUTATION: return the bridge without handing it over - red."""
+    from vaf.cli.tui_app.service_bridge import boot_service_bridge, exit_on_signals
+    with exit_on_signals() as guard:
+        bridge = boot_service_bridge(Recorder(), "vaf", None, guard=guard)
+        try:
+            assert guard.bridge is bridge and guard.owning
+        finally:
+            bridge.shutdown()
+    assert store.ended == ["tok-1"]
+
+
+def test_a_mint_the_start_stopped_waiting_for_is_ended_by_its_worker(store):
+    """The store answers after the wait ran out: the worker that minted the token ends it, in
+    its own thread. MUTATION: drop the undo - red."""
+    from vaf.cli.tui_app import service_bridge as sb
+    store.mint_delay = 0.3
+    with sb.exit_on_signals():
+        with pytest.raises(TimeoutError):
+            sb._run_auth(_mint_through_store,
+                         timeout=0.05, undo=sb._end_session)
+    assert store.ended == ["tok-1"]                 # the guard waited for it on its way out
+
+
+def test_the_handlers_stay_until_the_stores_work_has_ended(store):
+    """The worker undoes an abandoned mint during the guard's exit wait, and the lane's
+    handlers are still the ones in force then. MUTATION: give the previous handlers back
+    before the wait - red."""
+    from vaf.cli.tui_app import service_bridge as sb
+    store.mint_delay = 0.3
+    seen = []
+
+    async def _undo(db, value):
+        seen.append(signal.getsignal(signal.SIGINT))
+    before = signal.getsignal(signal.SIGINT)
+    with sb.exit_on_signals():
+        ours = signal.getsignal(signal.SIGINT)
+        with pytest.raises(TimeoutError):
+            sb._run_auth(_mint_through_store, timeout=0.05, undo=_undo)
+    assert seen == [ours] and ours is not before
+
+
+def test_the_wait_says_what_it_waits_for(store, monkeypatch):
+    """A slow store and a quit that waits for it each say so once."""
+    from vaf.cli.tui_app import service_bridge as sb
+    from vaf.cli.ui import UI
+    said = []
+    monkeypatch.setattr(UI, "info", staticmethod(lambda m, *a, **k: said.append(m)))
+    monkeypatch.setattr(sb, "SLOW_NOTE_S", 0.01)
+    store.mint_delay = 0.2
+    token, _end = sb.mint_token()
+    assert said == ["Signing this terminal in ..."] and token == "tok-1"
+    store.mint_delay = 0.3
+    with sb.exit_on_signals():
+        with pytest.raises(TimeoutError):
+            sb._run_auth(_mint_through_store, timeout=0.05, undo=sb._end_session)
+    assert "Ending this terminal's sign-in ..." in said
+
+
+# ── real signals, in a child process (POSIX) ───────────────────────────────────────
+
+def _child(tmp_path, body):
+    """`body` in a Python process of its own (scratch home): a signal that is not handled ends
+    that process, never the test runner. Returns (returncode, stdout words)."""
+    env = dict(os.environ, HOME=str(tmp_path), USERPROFILE=str(tmp_path),
+               XDG_CONFIG_HOME=str(tmp_path / "c"), XDG_DATA_HOME=str(tmp_path / "d"),
+               XDG_CACHE_HOME=str(tmp_path / "k"), XDG_STATE_HOME=str(tmp_path / "s"),
+               PYTHONPATH=os.pathsep.join(filter(None, (str(ROOT), str(ROOT / "tests"),
+                                                         os.environ.get("PYTHONPATH")))))
+    done = subprocess.run([sys.executable, "-c", textwrap.dedent(body)], env=env,
+                          capture_output=True, text=True, timeout=180)
+    return done.returncode, done.stdout.split()
+
+
+# The whole attached lane as `vaf run --attach` runs it (`_run_attached`, the real boot and
+# `run_tui`), with a fake account store, service and app. `ON_MINT` runs inside the mint after
+# the commit, `MINT_DELAY` slows the store, `IN_APP` runs in the app's loop, `ON_END` inside the
+# token's end. `vaf run`'s own SIGINT handler is the real one (run.py installs it at import);
+# its sweep prints SWEPT.
+_LANE = """
+    import asyncio, contextlib, os, signal, sys, threading
+    from types import SimpleNamespace
+    import vaf.cli.cmd.run as run_mod
+    import vaf.core.instance as instance_mod
+    import vaf.cli.gate as gate
+    import vaf.core.config as config_mod
+    import vaf.auth.database as database
+    import vaf.auth.user_admin as user_admin
+    import vaf.auth.sessions as sessions
+    from vaf.harness import ws_client
+    from vaf.cli.tui_app import app as app_mod
+    from attach_harness import FakeService
+
+    run_mod._cleanup_before_exit = lambda: print("SWEPT", flush=True)
+    instance_mod.find_service = lambda: SimpleNamespace(pid=1)
+    gate.require_admin_password = lambda *a, **k: True
+    config_mod.get_local_admin_username = lambda: "admin"
+
+    @contextlib.asynccontextmanager
+    async def _db(*a, **k):
+        yield None
+    database.get_auth_db = _db
+
+    async def _find(db, name):
+        return SimpleNamespace(is_active=True)
+    user_admin.find_user = _find
+
+    async def _mint(db, user, **k):
+        print("MINTED", flush=True)
+        ON_MINT()
+        await asyncio.sleep(MINT_DELAY)
+        return ("tok", "row")
+    sessions.mint_terminal_token = _mint
+
+    async def _end(db, token):
+        ON_END()
+        print("ENDED", flush=True)
+        return 1
+    sessions.end_session = _end
+    service = FakeService()
+    ws_client.ServiceSocket.connect = classmethod(lambda cls, token, **k: service)
+
+    class App:
+        def __init__(self, *a, **k):
+            self._suggester = SimpleNamespace(flush=lambda: None)
+            self.exit_requested = False
+            self._done = None
+
+        def exit(self):
+            self._done.set()
+
+        def run(self):
+            print("RAN", flush=True)
+            async def main():
+                self._done = asyncio.Event()
+                IN_APP()
+                await asyncio.wait_for(self._done.wait(), 20)
+            asyncio.run(main())
+    app_mod.VafApp = App
+    try:
+        run_mod._run_attached(None, None, None, web=False, classic=False)
+    except SystemExit as exc:
+        print("EXIT", exc.code, flush=True)
+    print("DONE", flush=True)
+"""
+
+
+def _lane(tmp_path, *, on_mint="pass", mint_delay=0.0, in_app="pass", on_end="pass",
+          pre="pass"):
+    setup = (f"\n    MINT_DELAY = {mint_delay}\n"
+             f"    def ON_MINT():\n        {on_mint}\n"
+             f"    def IN_APP():\n        {in_app}\n"
+             f"    def ON_END():\n        {on_end}\n"
+             "    import os, signal, threading\n"
+             f"    {pre}\n")
+    return _child(tmp_path, setup + _LANE)
+
+
+_posix = pytest.mark.skipif(os.name == "nt" or not hasattr(signal, "SIGHUP"),
+                            reason="real signal delivery is POSIX; on Windows a SIGTERM to a "
+                                   "process ends it without a handler")
+
+
+@_posix
+def test_closing_the_window_ends_the_token(tmp_path):
+    """MUTATION: drop the guard from the lane - red."""
+    code, out = _lane(tmp_path, in_app="os.kill(os.getpid(), signal.SIGHUP)")
+    assert code == 0 and out == ["MINTED", "RAN", "ENDED", "DONE"], (code, out)
+
+
+@_posix
+def test_a_second_signal_never_cuts_through_the_tokens_end(tmp_path):
+    """The window closes, then a SIGTERM arrives while the token's end runs on a slow store.
+    MUTATION: raise while tearing down - red."""
+    code, out = _lane(tmp_path, in_app="os.kill(os.getpid(), signal.SIGHUP)",
+                      on_end="os.kill(os.getpid(), signal.SIGTERM); threading.Event().wait(0.3)")
+    assert code == 0 and out == ["MINTED", "RAN", "ENDED", "DONE"], (code, out)
+
+
+@_posix
+def test_a_signal_before_the_app_runs_still_ends_the_token(tmp_path):
+    """A SIGTERM after the bridge exists and before the app's loop runs: the app does not
+    run, the teardown ends the token. MUTATION: run the app whatever was recorded - red."""
+    code, out = _lane(tmp_path, pre=(
+        "import vaf.cli.tui as _tui; _real = _tui.UI.set_app_mode; "
+        "_tui.UI.set_app_mode = lambda on: (on and os.kill(os.getpid(), signal.SIGTERM), "
+        "_real(on))"))
+    assert code == 0 and out == ["MINTED", "ENDED", "DONE"], (code, out)
+
+
+@_posix
+def test_a_real_signal_during_the_mint_ends_its_token(tmp_path):
+    """SIGTERM from inside the mint, while the main thread waits for it: the start ends with
+    exit 1, the token is ended once, the app never runs. MUTATION: raise while owning - red."""
+    code, out = _lane(tmp_path, on_mint="os.kill(os.getpid(), signal.SIGTERM)", mint_delay=0.2)
+    assert code == 0 and out == ["MINTED", "ENDED", "EXIT", "1", "DONE"], (code, out)
+
+
+@_posix
+def test_ctrl_c_twice_during_a_slow_mint_never_sweeps_the_store(tmp_path):
+    """Two Ctrl+C while the store is slow: no sweep of the session store, the token ended,
+    exit 1. MUTATION: give `vaf run`'s handler back before the store's work has ended, or
+    install the guard only in `run_tui` - red."""
+    code, out = _lane(tmp_path, mint_delay=0.5, on_mint=(
+        "os.kill(os.getpid(), signal.SIGINT); os.kill(os.getpid(), signal.SIGINT)"))
+    assert "SWEPT" not in out
+    assert code == 0 and out == ["MINTED", "ENDED", "EXIT", "1", "DONE"], (code, out)
+
+
+@_posix
+def test_sighup_twice_during_a_slow_mint_does_not_kill_the_process(tmp_path):
+    """MUTATION: restore the default SIGHUP action before the mint's end - red."""
+    code, out = _lane(tmp_path, mint_delay=0.5, on_mint=(
+        "os.kill(os.getpid(), signal.SIGHUP); os.kill(os.getpid(), signal.SIGHUP)"))
+    assert code == 0 and out == ["MINTED", "ENDED", "EXIT", "1", "DONE"], (code, out)
+
+
+@_posix
+def test_a_mint_the_lane_stopped_waiting_for_is_ended_before_it_exits(tmp_path):
+    """The store answers after the start gave up and the process is about to exit: the guard
+    waits for the worker, which ends the token in its own thread (no new thread at exit).
+    MUTATION: drop the guard's wait - red."""
+    code, out = _child(tmp_path, """
+    import asyncio, contextlib, sys
+    import vaf.auth.database as database
+    from vaf.cli.tui_app import service_bridge as sb
+
+    @contextlib.asynccontextmanager
+    async def _db(*a, **k):
+        yield None
+    database.get_auth_db = _db
+
+    async def slow_mint(db):
+        await asyncio.sleep(0.5)
+        return ("late-token", "row")
+
+    async def undo(db, value):
+        print("ENDED", value[0], flush=True)
+    with sb.exit_on_signals():
+        try:
+            sb._run_auth(slow_mint, timeout=0.05, undo=undo)
+        except TimeoutError:
+            print("TIMEOUT", flush=True)
+    sys.exit(1)
+    """)
+    # Between the two: the line that says what the exit waits for.
+    assert out[0] == "TIMEOUT" and out[-2:] == ["ENDED", "late-token"], (code, out)
+    assert "Ending" in out
+
+
+def test_a_signal_while_the_chat_opens_stops_the_wait_and_ends_the_token(store, capsys):
+    """The service has not answered the chat yet when the signal comes: the boot stops at
+    once, not after the whole wait, and ends the token. MUTATION: ignore `should_stop` in the
+    wait (it ends 10 s later, as "did not open") - red."""
+    from vaf.cli.tui_app.service_bridge import AttachFailed, boot_service_bridge, exit_on_signals
+    store.service.silent.add("load_session")
+    store.service.on_send = lambda frame: (frame["type"] == "load_session"
+                                           and _handler()(signal.SIGTERM, None))
+    with exit_on_signals() as guard:
+        with pytest.raises(AttachFailed):
+            boot_service_bridge(Recorder(), "vaf", "web_chat-slow-0001", guard=guard)
+    assert store.ended == ["tok-1"]
+    # Stopped by the signal, not by the wait running out.
+    assert "did not open" not in " ".join(capsys.readouterr().out.split())

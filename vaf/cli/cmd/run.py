@@ -986,7 +986,17 @@ def _run_attached(message, theme, session, *, web: bool, classic: bool) -> None:
     """`vaf run --attach`: the full-screen app as a client of the running service
     (`vaf/cli/tui_app/service_bridge.py`). Refuses, each with one sentence and exit 1, before
     anything starts: with --web (that lane hosts a server of its own), with --classic (only
-    the full-screen app attaches), without websockets, and when no service runs."""
+    the full-screen app attaches), without websockets, and when no service runs.
+
+    The lane's signal guard is installed first, before any of it: `vaf run`'s own SIGINT
+    handler sweeps the session store's empty chats, which are the service's while attached,
+    so it is never the one a Ctrl+C meets here (`service_bridge.exit_on_signals`)."""
+    from vaf.cli.tui_app.service_bridge import exit_on_signals
+    with exit_on_signals():
+        _run_attached_lane(message, theme, session, web=web, classic=classic)
+
+
+def _run_attached_lane(message, theme, session, *, web: bool, classic: bool) -> None:
     if web:
         UI.error("--attach and --web do not go together: --attach uses the VAF service that "
                  "already runs, --web starts a server of its own.")

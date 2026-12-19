@@ -253,3 +253,17 @@ def test_frames_that_are_not_objects_do_not_extend_the_wait():
         stop.set()
         sock.close()
     assert box.get("timed_out") is True
+
+
+
+@pytest.mark.parametrize("url, shown", [
+    ("ws://127.0.0.1:8001/ws", "http://127.0.0.1:8001"),
+    ("wss://127.0.0.1:8443/ws", "https://127.0.0.1:8443"),
+    ("ws://wsbox:8001/ws", "http://wsbox:8001"),
+    ("ws://127.0.0.1:8001", "http://127.0.0.1:8001"),
+])
+def test_the_address_a_refusal_names(url, shown):
+    """Only a trailing /ws comes off, and wss reads as https. MUTATION: split on the first
+    /ws (a host named ws... is cut) - red."""
+    from vaf.harness.ws_client import http_address
+    assert http_address(url) == shown

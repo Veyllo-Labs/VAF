@@ -3082,3 +3082,72 @@ def test_no_test_searches_an_oserror_for_its_raw_filename():
         "Windows path, so the plain path is never found there. Search for str(err) of the "
         "error the test raised, or for a piece without a separator (Path(p).name):\n  "
         + "\n  ".join(hits))
+
+
+
+# ---------------------------------------------------------------------------
+# A signal a test sends to the runner's own process
+# ---------------------------------------------------------------------------
+#
+# On POSIX `os.kill(os.getpid(), signal.SIGTERM)` runs the process's Python handler; on
+# Windows it is TerminateProcess, so a test that does it outside a POSIX-only test ends the
+# pytest process of the Windows leg (no failure, no report, the leg just stops). SIGINT is
+# no better there: only a console's own Ctrl+C event reaches a handler. A real signal to
+# the process under test belongs in a child process of a test skipped on Windows; a
+# portable test calls the handler as the interpreter would
+# (tests/test_attach_token_lifecycle.py). Signals to OTHER processes are not this guard's
+# business: they end that process, and a test that does it fails visibly.
+
+_OWN_PROCESS = {"os.getpid()", "os.getpgrp()", "0"}
+
+
+def _own_process_signals(source: str):
+    """(line_no, function, call) per `os.kill`/`os.killpg` a test sends to its own process
+    (or process group) in a function the Windows leg runs. Code in a string (a child
+    process's script) is not a call here."""
+    hits = []
+    for fn in _functions_run_on_windows(ast.parse(source)):
+        for node in ast.walk(fn):
+            if (isinstance(node, ast.Call) and node.args
+                    and ast.unparse(node.func) in ("os.kill", "os.killpg")
+                    and ast.unparse(node.args[0]) in _OWN_PROCESS):
+                hits.append((node.lineno, fn.name, ast.unparse(node)))
+    return hits
+
+
+def test_the_own_process_signal_class_is_read_as_intended():
+    """MUTATION: count a call inside a child's script string, or ignore a POSIX skip - red."""
+    bare = "import os, signal\ndef test_x():\n    os.kill(os.getpid(), signal.SIGTERM)\n"
+    assert _own_process_signals(bare) == [(3, "test_x", "os.kill(os.getpid(), signal.SIGTERM)")]
+    skipped = ('import os, signal, pytest\n@pytest.mark.skipif(os.name == "nt", reason="r")\n'
+               "def test_x():\n    os.kill(os.getpid(), signal.SIGTERM)\n")
+    assert _own_process_signals(skipped) == []
+    child = ('import os\ndef test_x():\n'
+             '    run_child("os.kill(os.getpid(), signal.SIGTERM)")\n')
+    assert _own_process_signals(child) == []
+    other = "import os, signal\ndef test_x(p):\n    os.kill(p.pid, signal.SIGKILL)\n"
+    assert _own_process_signals(other) == []
+    nested = ("import os, signal\ndef test_x():\n    def mint():\n"
+              "        os.kill(os.getpid(), signal.SIGTERM)\n    mint()\n")
+    assert _own_process_signals(nested) == [(4, "test_x", "os.kill(os.getpid(), signal.SIGTERM)")]
+
+
+def _a_program(rel: str, tree: ast.Module) -> bool:
+    """A module the tests start as a child program (`python fake_soffice.py ...`): not a test
+    module, and it has a top-level `if __name__ == "__main__":`. Its own process is the
+    child, never the runner."""
+    return (not Path(rel).name.startswith("test_")
+            and any(isinstance(n, ast.If) and "__main__" in ast.unparse(n.test)
+                    for n in tree.body))
+
+
+def test_no_test_signals_its_own_process_on_windows():
+    """MUTATION: the attached-lane test that sent SIGTERM to its own process from inside a
+    mint, back without a skip - red, naming its line."""
+    hits = [f"{rel}:{line}: {name}: {call}" for rel, tree, source in _test_trees()
+            if not _a_program(rel, tree)
+            for line, name, call in _own_process_signals(source)]
+    assert hits == [], (
+        "On Windows os.kill(os.getpid(), ...) is TerminateProcess: it ends the test runner "
+        "itself. Send a real signal only from a child process of a test skipped on Windows, "
+        "or call the handler directly:\n  " + "\n  ".join(hits))

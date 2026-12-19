@@ -49,7 +49,8 @@ TOKEN_COOKIE = "vaf_token"
 # a close is an HTTP 403 at the handshake; after, the close code.
 REFUSED_AT_HANDSHAKE = ("The VAF service refused this terminal's sign-in. Run `vaf run --attach` "
                         "again. If it keeps happening, `vaf users sessions NAME` shows the "
-                        "account's sign-ins, the terminal's among them.")
+                        "account's sign-ins, the terminal's among them (`vaf users list` "
+                        "names the accounts).")
 CLOSE_REASONS = {
     4001: "The VAF service did not accept this terminal's sign-in.",
     4003: "The VAF service refused the connection from this machine.",
@@ -88,6 +89,19 @@ def service_ws_url(base: Optional[str] = None) -> str:
     elif base.startswith("http://"):
         base = "ws://" + base[len("http://"):]
     return f"{base}/ws"
+
+
+def http_address(url: str) -> str:
+    """The server's address a person can read, from its socket address: the trailing `/ws`
+    taken off, `wss://` read as `https://` and `ws://` as `http://`."""
+    base = str(url)
+    if base.endswith("/ws"):
+        base = base[:-len("/ws")]
+    if base.startswith("wss://"):
+        return "https://" + base[len("wss://"):]
+    if base.startswith("ws://"):
+        return "http://" + base[len("ws://"):]
+    return base
 
 
 def check_greeting(frame: Any) -> None:
@@ -143,7 +157,7 @@ class ServiceSocket:
                 "The VAF service refused the connection"
                 + (f" (HTTP {status})." if status else ".")) from None
         except (OSError, TimeoutError):
-            address = url.split("/ws", 1)[0].replace("ws://", "http://", 1)
+            address = http_address(url)
             raise ServiceRefused(
                 f"VAF's web server does not answer at {address}. `vaf health` shows "
                 "why.") from None

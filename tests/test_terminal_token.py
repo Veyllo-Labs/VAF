@@ -142,6 +142,15 @@ def test_token_never_printed(h, monkeypatch, capsys, caplog):
 
     from vaf.core.parent_relay import internal_api_base
     assert urlsplit(internal_api_base()).port in conftest.REFUSED_SERVICE_PORTS
+    # Plain on both settings (8001, or the internal 8005 with TLS on): a refusal names http.
+    from vaf.core.config import Config
+    real_get = Config.get
+    for tls in (True, False):
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(Config, "get", staticmethod(
+                lambda key, default=None, _t=tls: _t if key == "local_network_tls_enabled"
+                else real_get(key, default)))
+            assert internal_api_base().startswith("http://127.0.0.1:")
     assert {8001, 8005} <= conftest.REFUSED_SERVICE_PORTS
     caplog.set_level(logging.DEBUG)
     with pytest.raises(SystemExit) as caught:

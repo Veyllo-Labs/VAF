@@ -304,16 +304,26 @@ anything else), the terminal mints one for the local admin's account
 `vaf users sessions`, where it can be ended like any session. The terminal keeps it in memory
 only and sends it to the service as the `vaf_token` cookie, never in an address. Quitting
 ends it, and so do a refused connection, an error after the mint, closing the terminal window
-(SIGHUP) and SIGTERM or SIGINT from outside: while attached these end the app through its own
-teardown (`exit_on_signals` in `service_bridge.py`), never through `vaf run`'s own Ctrl+C
-handler, whose sweep of empty chats would reach the service's store. Only the first signal
-acts: one that arrives while the teardown runs, or after a signal already ended the start, is
-recorded and never cuts through the token's end. A mint the start stopped waiting for (the
-account store answered after 30 seconds, or a signal ended the wait) is ended by the worker
-that made it, and the process waits up to 10 seconds on its way out for that work. A terminal
+(SIGHUP) and SIGTERM or SIGINT from outside.
+
+**Signals while attached** (`exit_on_signals` in `service_bridge.py`, installed by `vaf run
+--attach` before anything of the lane runs, so `vaf run`'s own Ctrl+C handler, whose sweep of
+empty chats would reach every account's chats in the service's store, is never the one a
+signal meets). Before the token is minted (the checks, the password door) a signal ends the
+start: nothing has to end yet. From the mint on, the handler never raises: it records the
+signal, and with the app running it asks the app to exit. The code that owns the token ends
+it at its next step (after the mint, after the connection, while it waits for the chat, in
+the teardown), so no signal can land between two statements of the token's lifecycle, also
+not a second one during its end. Two paths end a token: its owner (the start's failure, the
+quit), and the worker that minted it for nobody (the account store answered after the start
+stopped waiting, 30 seconds), which ends it in its own thread. On its way out the lane waits
+up to 10 seconds in all for the store's work, the token's end included, with its handlers
+still in force, and says "Ending this terminal's sign-in ..." when it has to wait. A terminal
 killed outright (SIGKILL), or an account store that answers later than that, leaves the token
-listed until it expires. The service refuses a sign-in at the handshake (HTTP 403), which the
-terminal reports in one sentence.
+listed until it expires. Named boundary, Windows: there is no SIGHUP, and a console window
+that is closed ends the process without a handler, so the token stays listed until it
+expires. The service refuses a sign-in at the handshake (HTTP 403), which the terminal reports
+in one sentence.
 
 **The chat.** `--session <id>` opens that chat (its newest `REPLAY_CAP` messages under the
 start banner, as in-process; the terminal says "Opening chat <id> ..." while it waits, since
@@ -331,9 +341,15 @@ switch it belongs to: a chat loaded by its id, a new chat by being empty and in 
 lists known when it was asked for. A late answer to a switch whose wait ran out is therefore
 never taken for a later new chat (an empty chat opened late was once taken for one, and marked
 for removal as untouched), and when nothing newer was asked for, the chat the service opened
-after all is shown with a note saying so. A rename is reported once the service's chat list
-shows the new name. A refusal (`access_denied`) names no request either: it goes to the oldest
-chat load, rename or delete still unanswered, and to a message only when none of those waits.
+after all is shown with a note saying its title. A message goes only to the chat on screen:
+when the terminal has moved to another chat the screen does not show yet (a late answer), the
+message is not sent and comes back. One rename at a time, reported once the service's chat
+list shows the new name. A refusal (`access_denied`) names no request either: it goes to the
+oldest chat load, rename or delete still unanswered, and to a message only when none of those
+waits. A load whose wait ran out drops out of that count: the service answers a load at once,
+also with a refusal, so a load it never answered was a chat it could not load. Named boundary:
+a service slower than the 10-second wait that then refuses that load gives the refusal to the
+next request.
 
 **What works.** Typed messages (`@path` inlines a file, as in-process), the streamed reply
 with the reasoning block, one bubble per generation round, the tool cards, the confirmation

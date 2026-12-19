@@ -121,9 +121,9 @@ def _push_session_update(self, session_id: str, data: dict):
 
 ### 5. User isolation (multi-user)
 
-- **Session list:** The backend filters sessions by the connection's `user_scope_id` (`SessionManager.list(..., user_scope_id=...)`). Users only see their own sessions and legacy sessions (no scope).
+- **Session list:** The sidebar is `SessionManager.list_ui(..., user_scope_id=...)` with the connection's `user_scope_id`, built on `list_conversations` and the owner rule `is_session_owner`. Users only see their own sessions; a session with no scope is the machine owner's and is listed for the machine owner only.
 - **An empty chat, defined once.** `is_untouched(session)` in `vaf/core/session.py` answers "did anybody put anything in here": no message with role `user` or `assistant`, no stored `sidebar_documents`, no file in the chat's workspace folder. System and tool rows are scaffolding and do not count, which is what makes an abandoned chat collectable at all. Every surface that can remove a chat asks THIS: the husk sweep (`SessionManager.cleanup_empty`), the terminal app on leaving and on quitting, and the Web UI's delete and hide commands, which use it to decide whether they may skip the confirmation dialog. There used to be four separate versions of the question and they disagreed - most consequentially the browser's, which read a cached message count that nothing refreshes after a turn and so deleted a full conversation without asking. An assistant message counts on its own because automation results and proactive questions are delivered into chats nobody has answered yet; the older rule read those as husks and collected them.
-- **Session-command ownership:** A single shared gate verifies ownership before the first side effect of every Web UI session command - chat (before subscribing), load, delete, rename, hide, and artifact edit. The session's `metadata.user_scope_id` must match the current user, or the connection must be admin (connection role `admin` or local-admin scope). A session with no recorded scope is treated as admin-only (unlike the session list, which still shows no-scope sessions to all users). On denial the server replies `Access denied` and keeps the connection open.
+- **Session-command ownership:** A single shared gate verifies ownership before the first side effect of every Web UI session command - chat (before subscribing), load, delete, rename, hide, and artifact edit. The session's `metadata.user_scope_id` must match the current user, or the connection must be admin (connection role `admin` or local-admin scope). A session with no recorded scope is treated as admin-only, and the session list agrees: it lists them for the machine owner only. On denial the server replies `Access denied` and keeps the connection open.
 - **Default session:** When no session is selected, the fallback session ID is per-user (`web-default-<scope>`, `default_session_id`), not a single global `web-default`.
 - **New ids:** a non-admin can start a chat only under an id the server hands out (a minted `<colour><6 digits>` or their own default chat); any other id with no file yet is refused, so nobody claims a channel chat's id, another account's default chat or a variant of an existing id before its first message. An id that is not one plain file name is refused for everyone. Details in [USER_ISOLATION.md](../security/USER_ISOLATION.md).
 - **Reading session CONTENT uses the strict rule, not the list rule.** `SessionManager.iter_owned_sessions()` / `list_owned()` require the caller's scope and the session's scope to both be non-empty and equal, so a no-scope session belongs to nobody and an admin is not widened. `SessionManager.search()` runs on that walker and takes a mandatory `user_scope_id`; it previously globbed the whole store unscoped, and its only caller is `vaf session search`, which now passes the machine owner's scope. Cross Chat Hint uses the same walker. Details in [USER_ISOLATION.md](../security/USER_ISOLATION.md).
@@ -279,16 +279,23 @@ so session-scoped IPC reads answered for the previous session.
 
 **Unscoped sessions are claimed at boot.** The list's old legacy rule
 showed sessions WITHOUT a `user_scope_id` to every user (while the ownership
-gate treated them as admin-only for actions) - so pre-scoping session names
+gate treats them as admin-only for actions) - so pre-scoping session names
 leaked into other users' sidebars. `SessionManager.claim_unscoped(scope)`
 stamps them with the machine owner's scope; both the terminal app's boot and
 the web server's startup run it once, idempotently. The chat lists no longer
 need it to stay correct: `list_conversations` gives an unscoped chat to the
-machine owner only (`is_session_owner`), as the gate does. Unscoped chats are
-not only from before scoping: `vaf run`'s prompt lane (`tui_mode` "modern", or
-`--web`), `vaf prompt --save-session`, `vaf chat` and a facade `vaf.Agent`
-built without `user_scope` still save them, while the full-screen app and the
-web stamp their owner. What the claim still changes is the data: the strict
+machine owner only (`is_session_owner`), and the gate admits no non-admin
+account to it. Unscoped chats are not only from before scoping. Among the lanes
+that still save them: `vaf run`'s prompt lane (`tui_mode` "modern", or
+`--web`), `vaf prompt --save-session`, `vaf chat`, a facade `vaf.Agent` built
+without `user_scope`, an outbound Telegram message into a chat that has no file
+yet, the document tools when they open a document into a chat that has no file
+yet, and the web's first message into a fresh chat that carries side context
+(an editor document, a selection, a marked region), which writes the file
+before the headless runner records the owner. The full-screen app stamps its
+owner when it creates a chat; the web's chats get theirs from the runner, which
+writes one only into a chat that has none. What the claim still changes is
+the data: the strict
 readers (`iter_owned_sessions`, `list_owned`, the Cross Chat Hint) see a chat
 only once it carries an owner, and plain `list()`, which keeps its lenient rule
 for its other callers, stops showing it to every account. Named boundary:
@@ -296,7 +303,14 @@ before the first admin account exists, the machine owner's scope is the
 placeholder `LEGACY_LOCAL_ADMIN_SCOPE_ID`; a chat claimed then keeps it after
 the first admin is created, since nothing re-owns it, and leaves the owner's
 list. An unscoped chat does not, because the owner rule reads the admin scope
-when it is asked.
+when it is asked. Known gap, not closed by the claim: it takes every unscoped
+chat for the machine owner, which is right only for the machine owner's chats.
+A chat another account is about to own (the web's side-context first message
+before the runner has written the owner, or a prompt-lane fallback that can
+recreate another account's missing task chat with no owner) gets the admin
+scope if a claim runs in that window, and since the runner never relabels an
+owned chat, that account is refused its own chat from then on. The fix belongs
+in those lanes, which know the owner and must write it.
 
 ## Session Storage Format
 

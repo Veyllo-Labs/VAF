@@ -905,15 +905,15 @@ def is_session_owner(metadata: Optional[Dict[str, Any]], user_scope_id: Optional
     An account of None or blank is the local admin; a session whose owner is missing or blank
     is the local admin's: one from before accounts existed, and one saved by a lane that
     records no owner (`SessionManager.claim_unscoped` names them). So such a chat is the
-    admin's and nobody else's, and a listing that hands out
-    ids cannot hand another account a chat it could then claim. Scopes are compared as text,
-    never parsed (`SessionManager.iter_owned_sessions`). The caller's account is stripped
-    (the lanes that ask hand over scopes from config and task metadata); a stored owner that
-    is not blank is compared EXACTLY, unstripped, as the web's ownership gate
-    (`session_access_allowed`) compares it, so an owner written with padding (only a
-    hand-edited or restored file has one) is nobody's here as it is there, and the facade
-    cannot open or list a chat the gate refuses. False when no account can be named at all
-    (no scope given and none configured)."""
+    admin's and nobody else's, and a listing that hands out ids cannot hand another account
+    a chat it could then claim. Scopes are compared as text, never parsed
+    (`SessionManager.iter_owned_sessions`). The caller's account is stripped (the lanes that
+    ask hand over scopes from config and task metadata); a stored owner that is not blank is
+    compared EXACTLY, unstripped, as the web's ownership gate (`session_access_allowed`)
+    compares it, so an owner written with padding (only a hand-edited or restored file has
+    one) is nobody's here as it is there, and the facade cannot open or list a chat the gate
+    refuses. False when no account can be named at all (no scope given and none
+    configured)."""
     from vaf.core.config import get_local_admin_scope_id
     meta = metadata if isinstance(metadata, dict) else {}
     admin = str(get_local_admin_scope_id() or "").strip()
@@ -1769,21 +1769,39 @@ class SessionManager:
 
         A data repair, not an isolation fix. Under the owner rule
         (`is_session_owner`) a chat without an owner is the machine owner's,
-        so the chat lists (`list_ui`, `list_conversations`) and the open gate
-        (`session_access_allowed`) give it to the machine owner alone, before
-        the claim as after it. What the claim changes: the strict readers
-        (`iter_owned_sessions`, `list_owned`, the Cross Chat Hint) see such a
-        chat only once it carries an owner, and the raw
-        `list(user_scope_id=...)` stops showing it to every account. The
-        sidebar did show these chats to every account while `list_ui` was
-        built on that raw rule; it no longer is.
+        so the chat lists (`list_ui`, `list_conversations`) give it to the
+        machine owner alone and the open gate (`session_access_allowed`)
+        admits no non-admin account to it, before the claim as after it. What
+        the claim changes: the strict readers (`iter_owned_sessions`,
+        `list_owned`, the Cross Chat Hint) see such a chat only once it
+        carries an owner, and the raw `list(user_scope_id=...)` stops showing
+        it to every account. The sidebar did show these chats to every
+        account while `list_ui` was built on that raw rule; it no longer is.
 
-        They are not only from before scope stamping. `vaf run`'s prompt lane
-        (`tui_mode` "modern", or `--web`), `vaf prompt --save-session`,
-        `vaf chat` and a `vaf.Agent` built without `user_scope` still save
-        them; the full-screen app and the web stamp their owner. The terminal
-        app's boot and the web start call this, so such a chat stays without
-        an owner until the next one.
+        They are not only from before scope stamping. Among the lanes that
+        still save them: `vaf run`'s prompt lane (`tui_mode` "modern", or
+        `--web`), `vaf prompt --save-session`, `vaf chat`, a `vaf.Agent` built
+        without `user_scope`, an outbound Telegram message into a chat that
+        has no file yet (`vaf/tools/send_telegram.py`), the document tools
+        when they open a document into a chat that has no file yet
+        (`vaf/tools/document_viewer.py`, `vaf/tools/cloud_storage.py`), and
+        the web's first message into a fresh chat that carries side context
+        (an editor document, a selection, a marked region), which writes the
+        file before the headless runner records the owner. The full-screen
+        app stamps its owner when it creates a chat; the web's chats get
+        theirs from the runner, which writes one only into a chat that has
+        none. The terminal app's boot and the web start call this, so such a
+        chat stays without an owner until the next one.
+
+        Known gap, not closed here: the claim takes every chat without an
+        owner for the machine owner, which is right only for the machine
+        owner's chats. A chat another account is about to own (the web's
+        side-context first message before the runner has written the owner,
+        or a prompt-lane fallback that can recreate another account's missing
+        task chat with no owner) gets the admin scope if a claim runs in that window, and since
+        the runner never relabels an owned chat, that account is refused its
+        own chat from then on. The fix belongs in those lanes, which know the
+        owner and must write it.
 
         NAMED BOUNDARY: before the first admin account exists, the machine
         owner's scope is the placeholder `LEGACY_LOCAL_ADMIN_SCOPE_ID`. A chat

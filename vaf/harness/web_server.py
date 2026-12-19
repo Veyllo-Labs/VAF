@@ -281,7 +281,7 @@ def _viewer_agent_workers(user_scope_id) -> list:
     CLOSED: the IPC file is global to every user and its records carry a session
     id, not a scope, so a task is shown only when its session PROVABLY belongs to
     the viewer (same ownership rule the workspace resolver applies: a scopeless
-    legacy session belongs to the local admin, never to everyone). A task with
+    session belongs to the local admin, never to everyone). A task with
     neither a session nor a room is never shown - its description is user
     content, and "probably mine" is not an ownership answer. A SESSIONLESS task
     that a room ordered is proven by that room's manifest instead: room turns
@@ -3427,7 +3427,7 @@ def _resolve_session_workspace(session_id: str, request: Request, create: bool =
 
     User isolation: the session must belong to the requesting user - the SAME
     policy as _ws_session_owner_ok (the WebSocket gate): a session with NO
-    recorded scope is ADMIN-ONLY (legacy/pre-isolation sessions belong to the
+    recorded scope is ADMIN-ONLY (a session without an owner belongs to the
     local admin), never "open to any authenticated user". An earlier version
     treated scopeless as owned-by-everyone here, which let an unrelated user
     create/browse/delete inside another user's workspace (audit finding,
@@ -4185,7 +4185,7 @@ async def describe_image(request: Request):
         sess = None
     # User isolation: never read or write another user's session (same ownership rule as
     # _resolve_session_workspace / the WS load_session gate). A session with NO recorded
-    # scope is ADMIN-ONLY (legacy/pre-isolation sessions belong to the local admin) -
+    # scope is ADMIN-ONLY (a session without an owner belongs to the local admin) -
     # this copy had the same owned-by-everyone hole as _resolve_session_workspace and was
     # tightened with it (audit finding, fbf9250..HEAD). Fail closed if unverifiable.
     if sess is not None:

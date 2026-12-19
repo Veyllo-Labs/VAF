@@ -106,7 +106,7 @@ def test_another_users_chat_is_refused(store):
 
 
 def test_the_admin_reaches_a_legacy_session_but_a_stranger_does_not(store):
-    """A session with no recorded scope predates isolation: admin-only, not open."""
+    """A session with no recorded scope is the local admin's: admin-only, not open."""
     from fastapi import HTTPException
     from vaf.core.session import Session
 

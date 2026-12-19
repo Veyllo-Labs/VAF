@@ -153,7 +153,7 @@ def test_the_handoff_vets_the_chat_it_is_handed(monkeypatch, world):
 def test_the_handoff_without_a_chat_picks_the_accounts_newest_own_chat(monkeypatch, world):
     """`ask_user` names no chat any more; `deliver_handoff` without one anchors to the
     account's newest web chat it owns, not to a newer chat of another account or the admin's
-    newer ownerless legacy chat (which every account's listing includes). MUTATION: drop the
+    newer ownerless legacy chat (which the raw `list()` shows every account). MUTATION: drop the
     owner comparison in `is_owned_web_chat` - the legacy chat, red."""
     import vaf.core.handoff_bundle as hb
     import vaf.core.thinking_requests as treq

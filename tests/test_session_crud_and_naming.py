@@ -367,7 +367,7 @@ def test_claimed_sessions_leave_other_users_lists(tmp_path):
     a = mgr.new()
     mgr.save(a, sync_state=False)
     assert any(s["id"] == a.id for s in mgr.list(user_scope_id="ab12cd34")), (
-        "precondition: the legacy rule shows unscoped sessions to strangers")
+        "precondition: the raw list's lenient rule shows unscoped sessions to strangers")
     mgr.claim_unscoped("12345678-1234-5678-1234-567812345678")
     assert not any(s["id"] == a.id for s in mgr.list(user_scope_id="ab12cd34")), (
         "the claimed session still leaks into a stranger's list")

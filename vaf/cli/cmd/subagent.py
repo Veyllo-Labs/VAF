@@ -62,10 +62,12 @@ def _publish_window_line(session_id, task_id, agent_type, status, presence) -> N
 @contextmanager
 def _ctrl_c_held_back():
     """Ctrl+C during the block is held back and raised as KeyboardInterrupt once the block is
-    done. For complete_task: it writes the active list and then the results, and an
-    interrupt between the two writes left the task in neither, a result lost and a step that
-    no zombie check finds. Outside the main thread (a test calling run_subagent in a worker)
-    nothing is held back."""
+    done. For the queue's moves of this window's task (mark_task_running, complete_task,
+    fail_task): each takes the task out of one list and puts it into the next in two writes,
+    and an interrupt between them left it in neither, a result lost and a step that no zombie
+    check finds. Outside the main thread (a test calling run_subagent in
+    a worker) nothing is held back. A block that raises drops a held Ctrl+C: its own
+    exception goes on, and every path that handles one fails the task anyway."""
     pressed = []
     try:
         previous = signal.signal(signal.SIGINT, lambda *_args: pressed.append(True))
@@ -159,6 +161,8 @@ def run_subagent(
 
     # Get IPC instance if we have a task_id
     ipc = get_ipc() if task_id else None
+    # A Ctrl+C held back while the task was marked running (below), raised in the try.
+    interrupted_at_start = False
     
     # ═══════════════════════════════════════════════════════════════════════════
     # HEARTBEAT THREAD
@@ -187,12 +191,19 @@ def run_subagent(
         hb_thread = threading.Thread(target=heartbeat_worker, daemon=True)
         hb_thread.start()
         
-        # Also mark as running immediately (in case startup takes time)
+        # Also mark as running immediately (in case startup takes time). It moves the task
+        # from the pending list to the active one in two writes, so a Ctrl+C is held back
+        # until both are done, outside the bare except that would swallow it, and then goes
+        # to the interrupt handler below, which fails the task that is active by then.
         try:
-            ipc.mark_task_running(task_id)
-            if lg:
-                lg.event("ipc_mark_task_running", ok=True)
-        except: pass
+            with _ctrl_c_held_back():
+                try:
+                    ipc.mark_task_running(task_id)
+                    if lg:
+                        lg.event("ipc_mark_task_running", ok=True)
+                except: pass
+        except KeyboardInterrupt:
+            interrupted_at_start = True
     
     success = False
     # Set once the task is reported complete: an interrupt after that point fails nothing.
@@ -205,6 +216,8 @@ def run_subagent(
     install_web_listener()
 
     try:
+        if interrupted_at_start:
+            raise KeyboardInterrupt()
         result = None
         
         if agent_type == "coding_agent":
@@ -297,7 +310,8 @@ def run_subagent(
             except (BrokenPipeError, OSError):
                 pass
             if ipc and task_id:
-                ipc.fail_task(task_id, f"Unknown sub-agent type: {agent_type}")
+                with _ctrl_c_held_back():
+                    ipc.fail_task(task_id, f"Unknown sub-agent type: {agent_type}")
                 if lg:
                     lg.event("ipc_fail_task", ok=True, error="Unknown sub-agent type")
             
@@ -335,19 +349,23 @@ def run_subagent(
                 traceback=traceback.format_exc()[:4000],
             )
         
-        # IPC first (file I/O) - MUST happen before any stdout writes
-        if ipc and task_id:
-            try:
-                ipc.fail_task(task_id, error_msg)
-                if lg:
-                    lg.event("ipc_fail_task", ok=True, error=error_msg)
-            except Exception:
-                pass
-        
-        # The Sub-Agent window shows the error at once.
-        if session_id:
-            _publish_window_line(session_id, task_id, agent_type,
-                                 f"ERROR: {error_msg[:120]}", "error")
+        # IPC first (file I/O) - MUST happen before any stdout writes. A Ctrl+C meanwhile is
+        # held back until the failure is recorded and the window shows it: this branch is no
+        # interrupt handler's, so an interrupt between fail_task's two writes would leave the
+        # task in neither list.
+        with _ctrl_c_held_back():
+            if ipc and task_id:
+                try:
+                    ipc.fail_task(task_id, error_msg)
+                    if lg:
+                        lg.event("ipc_fail_task", ok=True, error=error_msg)
+                except Exception:
+                    pass
+
+            # The Sub-Agent window shows the error at once.
+            if session_id:
+                _publish_window_line(session_id, task_id, agent_type,
+                                     f"ERROR: {error_msg[:120]}", "error")
 
         try:
             UI.error(f"Sub-agent execution failed: {error_msg}")

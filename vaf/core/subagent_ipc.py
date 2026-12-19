@@ -943,8 +943,9 @@ class SubAgentIPC:
             # The evidence that this process delivered, which outlives the parent consuming
             # the result: an interrupt from here on is after the delivery, even once the queue
             # no longer knows the task. A window's Ctrl+C cannot land inside this method
-            # (`vaf subagent run` holds it back for the call); any other interrupt between the
-            # two writes above, or between the results write and this line, is not covered.
+            # (`vaf subagent run` holds it back for every move of its task); an interrupt of
+            # another kind between the two writes above, or between the results write and
+            # this line, is not covered.
             self.completed_here.add(task_id)
 
         # <ipc-notification>: wake the consumer NOW instead of waiting for its poll.

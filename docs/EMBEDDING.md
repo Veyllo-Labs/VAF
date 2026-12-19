@@ -2965,10 +2965,11 @@ The division of labor, stated plainly:
   silent; nothing raises. With a backend the exclusive-model belt (`busy_local`)
   is skipped, because no local server serves the reply, no model lane is resolved
   from the configuration and nothing is booked as spend. That covers the reply
-  layer only: speech-to-text and speaker ID keep their configured lanes unless
-  you inject them (without a `transcribe` seam the configured recognizer gets the
-  audio, which for a cloud speech provider means an upload; example 09 injects
-  `transcribe` and has no enrolled voice profile). Only a `ScriptedBackend` is
+  layer only. Speech-to-text keeps its configured lane unless you inject
+  `transcribe` (without it the configured recognizer gets the audio, which for a
+  cloud speech provider means an upload; example 09 injects it). Speaker ID has
+  no seam: it scores the audio locally whenever a voice profile is enrolled for
+  the call's `scope` (example 09 has none). Only a `ScriptedBackend` is
   accepted (TypeError at construction otherwise), and one backend serves one
   engine or one agent (ValueError otherwise). The memory lookup for a verified
   speaker is not part of the model and still runs, as in a normal turn, when the

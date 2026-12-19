@@ -24,8 +24,9 @@ Three seams make this example self-contained:
 --offline answers the reply layer from a script (vaf.ScriptedBackend passed as
 backend=): one reply is one step of the script, and the reply needs no key,
 reaches no network and books nothing as spend. Only the reply layer is
-scripted: speech-to-text and speaker ID keep their configured lanes unless you
-inject them (here `transcribe` is injected, and no voice profile is enrolled).
+scripted: speech-to-text keeps its configured lane unless you inject
+`transcribe` (done here), and speaker ID scores locally whenever a voice
+profile is enrolled for the call's scope (none is, for this example's scope).
 Like the other examples, it runs in your VAF home: the reply's clock line reads
 the time zone of `username`, which creates that user's default profile under
 ~/.vaf/users/alice/ (identity.json, user_identity.json, soul.md) when there is

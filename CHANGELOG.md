@@ -31,8 +31,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - The voice turn runs without a model too: `VoiceTurnEngine(backend=vaf.ScriptedBackend([...]))`
   answers the reply layer from your script, with no key, no network and nothing booked as
   spend for it, so a car assistant or a home speaker built on VAF can be tested offline.
-  Speech-to-text and speaker ID keep their configured lanes unless you inject them
-  (example 09 injects its recognizer).
+  Speech-to-text keeps its configured lane unless you inject `transcribe` (example 09
+  does); speaker ID scores locally whenever a voice profile is enrolled for the call's
+  scope.
   `examples/09_voice_turn.py` takes `--offline`, and example 03 now runs in VAF's own test
   suite against a scripted model, while the `vaf` command itself keeps no offline switch.
 - Applications built on VAF can show what the agent is doing in their own interface:

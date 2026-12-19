@@ -302,7 +302,7 @@ def test_error_frames_name_their_command():
     `type` itself, so a client with several requests in flight knows which one was refused.
     MUTATION: drop `command=type` at one site - red; write `command="chat"` - red."""
     calls, _ = _error_sites()
-    assert len(calls) >= 27
+    assert len(calls) >= 34
     for call in calls:
         command = [k.value for k in call.keywords if k.arg == "command"]
         assert len(command) == 1, f"web_server.py:{call.lineno}: no command="
@@ -364,9 +364,35 @@ def _name_bindings(function, name):
     return out
 
 
+# The one helper an answer frame may call for its code: it maps a caught exception to a code
+# (`_answer_code` in web_server.py), and every return of it must be a registered literal.
+_CODE_HELPER = "_answer_code"
+
+
+def _helper_returns():
+    """The values `_answer_code` returns, as AST nodes (empty when it is missing)."""
+    tree = ast.parse(SERVER.read_bytes())
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == _CODE_HELPER:
+            return [n.value for n in ast.walk(node) if isinstance(n, ast.Return)]
+    return []
+
+
 def _code_problem(value, function, allow_none=True):
     """Why `value` is no valid `code`, or None: a registered literal, `None`, a conditional of
-    those, or a name every binding of which in the enclosing function is a literal of them."""
+    those, a name every binding of which in the enclosing function is a literal of them, or a
+    call of `_answer_code` with one argument, every return of which is a registered literal."""
+    if isinstance(value, ast.Call) and getattr(value.func, "id", None) == _CODE_HELPER:
+        if len(value.args) != 1 or value.keywords:
+            return f"{_CODE_HELPER} takes the caught exception alone"
+        returns = _helper_returns()
+        if not returns:
+            return f"{_CODE_HELPER} is missing or returns nothing"
+        for ret in returns:
+            if not (isinstance(ret, ast.Constant) and isinstance(ret.value, str)
+                    and ret.value in ERROR_CODES):
+                return f"{_CODE_HELPER} returns {ast.unparse(ret) if ret else 'None'}, not a registered literal"
+        return None
     if isinstance(value, ast.Constant):
         if value.value is None:
             return None if allow_none else "None beside an error text that is always set"
@@ -412,6 +438,8 @@ def _answer_sites():
 
 
 def _literal_codes(value, function):
+    if isinstance(value, ast.Call) and getattr(value.func, "id", None) == _CODE_HELPER:
+        return {r.value for r in _helper_returns() if isinstance(r, ast.Constant)}
     if isinstance(value, ast.Constant):
         return {value.value} if isinstance(value.value, str) else set()
     if isinstance(value, ast.IfExp):
@@ -478,10 +506,22 @@ def test_answer_codes_by_site():
         ("model_download_done", "'Admin permission required to download models.'"): "'admin_required'",
         ("model_download_done", "err"): "None if success else 'failed'",
         ("thinking_workspace_handoff_result", "refusal"): "refusal_code",
+        # A busy voice model answers `busy`; a turn that produced nothing, `failed`.
+        ("voice_call_error", "_outcome.error"): "'busy' if _outcome.error == 'busy_local' else 'failed'",
+        # The catch-alls that hold the handlers' own refusals, and the automation ones (a busy
+        # store), read the exception's class.
+        ("workflow_error", "describe_error(e)"): None,
+        ("update_automation_result", "describe_error(e)"): "_answer_code(e)",
+        ("create_automation_result", "describe_error(e)"): "_answer_code(e)",
+        ("automation_todos_list", "describe_error(e)"): "_answer_code(e)",
     }
     for site, code in expect.items():
         assert site in sites, site
-        assert set(sites[site]) == {code}, (site, sites[site])
+        if code is not None:
+            assert set(sites[site]) == {code}, (site, sites[site])
+    assert sites[("workflow_error", "describe_error(e)")] == 3 * ["_answer_code(e)"]
+    assert sites[("custom_tool_error", "describe_error(e)")].count("_answer_code(e)") == 1
+    assert sorted(sites[("skill_error", "describe_error(e)")]).count("_answer_code(e)") == 2
     # The handoff's refusal and its code are bound together, each pair in both decisions.
     tree = ast.parse(SERVER.read_bytes())
     pairs = []
@@ -501,7 +541,51 @@ def test_answer_codes_by_site():
             counts[code.value] = counts.get(code.value, 0) + 1
     assert counts == {"admin_required": 18, "invalid_command": 23, "not_found": 5, "conflict": 4,
                       "busy": 2, "unavailable": 4, "blocked": 2, "access_denied": 2,
-                      "failed": 51}, counts
+                      "failed": 33}, counts
+    helper = sum(1 for _, _, _, code, _ in _answer_sites()
+                 if isinstance(code, ast.Call) and getattr(code.func, "id", None) == _CODE_HELPER)
+    assert helper == 17, helper
+
+
+def test_the_answer_code_of_a_caught_exception():
+    """The handlers' own refusals keep their meaning through the catch-all: a missing field is
+    `invalid_command`, a taken id `conflict`, a missing one `not_found`, a path that names no
+    single entry `invalid_command`, a busy automation store `busy`; the rest stays `failed`.
+    MUTATION: answer CommandConflict `failed` - red; drop the AutomationStoreBusy branch - red;
+    return a computed string from the helper - red (the guard)."""
+    from vaf import PathEscape
+    from vaf.core.automation import AutomationStoreBusy
+    from vaf.harness import web_server as ws
+    assert ws._answer_code(ws.InvalidCommand("name is required")) == "invalid_command"
+    assert ws._answer_code(ws.CommandConflict("taken")) == "conflict"
+    assert ws._answer_code(ws.CommandTargetMissing("gone")) == "not_found"
+    assert ws._answer_code(PathEscape("a/b")) == "invalid_command"
+    assert ws._answer_code(AutomationStoreBusy("automation store is busy")) == "busy"
+    assert ws._answer_code(OSError("automation store could not be locked")) == "failed"
+    assert ws._answer_code(ValueError("from a library")) == "failed"
+    assert ws._answer_code(RuntimeError("boom")) == "failed"
+    # A ValueError still, so a caller that catches ValueError keeps catching them, and the
+    # text a client is shown is the same as before the class had a name of its own.
+    assert issubclass(ws.CommandRefused, ValueError)
+    from vaf import describe_error
+    assert describe_error(ws.InvalidCommand("name is required")) == "name is required"
+    for cls in (ws.InvalidCommand, ws.CommandConflict, ws.CommandTargetMissing):
+        assert issubclass(cls, ws.CommandRefused)
+
+
+def test_the_handler_raises_no_bare_value_error():
+    """Inside the /ws handler a refusal is raised as one of the refusal classes, so its
+    catch-all can answer the right code; a bare ValueError would answer `failed`. MUTATION:
+    raise `ValueError("name is required")` again - red."""
+    tree = ast.parse(SERVER.read_bytes())
+    endpoint = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef)
+                    and n.name == "websocket_endpoint")
+    bare = [n.lineno for n in ast.walk(endpoint) if isinstance(n, ast.Raise)
+            and isinstance(n.exc, ast.Call) and getattr(n.exc.func, "id", None) == "ValueError"]
+    assert bare == [], f"web_server.py raises a bare ValueError at lines {bare}"
+    raised = {getattr(n.exc.func, "id", None) for n in ast.walk(endpoint)
+              if isinstance(n, ast.Raise) and isinstance(n.exc, ast.Call)}
+    assert {"InvalidCommand", "CommandConflict", "CommandTargetMissing"} <= raised
 
 
 def test_the_messages_stayed_the_same():

@@ -194,7 +194,8 @@ Key rules:
   proactive message instead of silently dropping it. Also whitelisted are the
   **terminal/bookkeeping events** `message_complete`, `generation_stopped` and the
   attachment index family (`attachment_indexing` / `attachment_indexed` /
-  `attachment_index_error` / `attachment_index_cancelled`): their handlers write
+  `attachment_index_error` / `attachment_index_cancelled`, and `sidebar_documents_denied`,
+  which ends the indexing a refused attachment had started): their handlers write
   per-session state first and gate every visible mutation on the active session
   themselves. They must pass because a terminal event can race the user's switch away
   from its session; dropping it froze that session's client-side state at
@@ -436,7 +437,19 @@ name the snapshot's digest.
   `custom_tool_error`, `stt_error`, `trusted_source_updated`, the automation results and the
   like) carries a `code` from the same table beside it, non-null exactly when `error` is (so a
   `model_download_done` that succeeded has `"error": null, "code": null`). The same rule as for
-  error frames: decide by `code`, show your own words for it; `error` is the server's English.
+  error frames: decide by `code`, show your own words for it; `error` is the server's English,
+  except on `voice_call_error`, where `error` stays the token VAF's call window reads
+  (`no_call`, `bad_format`, `busy`, `busy_local`, `no_speech`, `llm_failed`,
+  `session_not_owned`) and `code` is still the field to decide on. An answer built in a
+  handler's catch-all carries the code of what it caught (`_answer_code`): the handler's own
+  refusals keep their meaning (a missing or malformed field and the id of a built-in workflow
+  `invalid_command`, a workflow or skill id that is taken `conflict`, a skill to update that does
+  not exist `not_found`), a busy automation store answers `busy` (the same command may succeed
+  later; a store whose lock cannot be opened stays `failed`), anything else `failed`. Named
+  boundary: an input error a library raises rather than the handler still answers `failed`, for
+  example a schedule time of `create_automation` or `update_automation` that is no number, a
+  `limit` of `get_notifications` that is no number, and audio of `process_audio` or the zip of
+  `upload_skill` that is not base64.
   Not part of this rule: `code` on `subagent_update`, which is the coder's file content, a field
   of the port's event; the frames whose `reason` is already a token keep it and carry no `code`
   (`learn_denied`, `regenerate_refused`, `sidebar_documents_denied`, `document_preview_busy`,
@@ -804,8 +817,11 @@ name the snapshot's digest.
   `default_language`, then `ui_lang`; `sessionId` only feeds a digest of the open chat, built
   only when the caller owns that chat. `voice_call_turn` (`{ audio, format: "wav", sessionId?,
   main_busy?, pending_task?, timings? }`) answers `voice_call_reply` or `voice_call_error`
-  (`no_call`, `bad_format`, `busy`, an error of the turn engine, or `session_not_owned` when a
-  delegation would be queued into a chat the caller does not own). `voice_call_chunk`
+  (`error` is a token: `no_call` with `code: "not_found"`, `bad_format` with `invalid_command`,
+  `busy` with `busy`, an outcome of the turn engine (`busy_local` with `busy` while the chat or
+  a sub-agent holds the local model, `no_speech` and `llm_failed` with `failed`), or
+  `session_not_owned` with `access_denied` when a delegation would be queued into a chat the
+  caller does not own). `voice_call_chunk`
   (`{ pcm }`) feeds the semantic endpointer and answers only `voice_turn_end`
   (`{ reason: "semantic" }`); it is ignored with no call or with that lane off.
   `voice_call_reset` (no payload, no reply) clears the endpointer state. `voice_call_speak`
@@ -1223,7 +1239,9 @@ name the snapshot's digest.
   the Document Viewer's indexing banner and the learn button's ready state.
 - `sidebar_documents_denied` (`{ sessionId, reason: "not_owned_or_unreadable" }`): answers
   `set_sidebar_documents` on the asking socket when the ownership check fails (another
-  account's chat, or a session file that cannot be read). The page shows a passing notice in
+  account's chat, or a session file that cannot be read). The page ends that chat's indexing
+  banner (attaching set it before the send, and a refused list is never indexed, so no
+  indexing event follows), also for a chat switched away from, and shows a passing notice in
   the neutral toast (`main.sidebarDocumentsDenied`) for the chat on screen.
 - `learn_started` (`{ sessionId, name, taskId }`) and `learn_denied` (`{ sessionId, name,
   reason, message? }`) answer `learn_document_start` on the asking socket; see that command

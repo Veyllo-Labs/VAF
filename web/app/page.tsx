@@ -4417,6 +4417,13 @@ function VAFDashboardContent() {
     // button right after it turned gold (first live run).
     const [attachmentIndexedDone, setAttachmentIndexedDone] = useState<Record<string, boolean>>({});
     const activeAttachmentIndexStatus = currentSessionId ? attachmentIndexStatus[currentSessionId] : undefined;
+    // A chat's indexing banner ends without a result: a cancel, a Stop, or a document list the
+    // server refused (it indexes nothing then, and no indexing event will follow). The state
+    // setters are stable, so the frame handler built at connect may call it.
+    const dropAttachmentIndexing = (sid: string) => {
+        setAttachmentIndexStatus(prev => { const next = { ...prev }; delete next[sid]; return next; });
+        setAttachmentIndexCount(prev => { const next = { ...prev }; delete next[sid]; return next; });
+    };
     const activeAttachmentIndexCount = currentSessionId ? attachmentIndexCount[currentSessionId] : undefined;
     // True while the LLM is indexing attached documents — blocks prompting + closing the
     // Document Viewer, and surfaces the stop button so the user can cancel.
@@ -5816,7 +5823,9 @@ function VAFDashboardContent() {
                         // A preview's place is kept per chat, so the grant or busy of a chat
                         // switched away from must still clear its entry (the toast is gated).
                         data.type === 'document_preview_wait' ||
-                        data.type === 'document_preview_busy'
+                        data.type === 'document_preview_busy' ||
+                        // A refused document list ends that chat's indexing banner (the toast is gated).
+                        data.type === 'sidebar_documents_denied'
                     );
                     if (!crossSessionAllowed) {
                         console.log(`🔍 [FILTER] Rejecting ${data.type}: backend=${data.sessionId}, frontend=${activeSessionId}`);
@@ -6237,12 +6246,7 @@ function VAFDashboardContent() {
                         if (data.type === 'attachment_index_cancelled') {
                             // User cancelled via the stop button — drop the status entirely so the
                             // banner disappears and prompting/closing unblocks immediately.
-                            setAttachmentIndexStatus(prev => {
-                                const next = { ...prev }; delete next[sid]; return next;
-                            });
-                            setAttachmentIndexCount(prev => {
-                                const next = { ...prev }; delete next[sid]; return next;
-                            });
+                            dropAttachmentIndexing(sid);
                         } else {
                             const status: 'indexing' | 'ready' | 'error' =
                                 data.type === 'attachment_indexing' ? 'indexing'
@@ -8138,10 +8142,16 @@ function VAFDashboardContent() {
                 }
                 else if (data.type === 'sidebar_documents_denied') {
                     // The documents beside this chat were not kept: the chat belongs to another
-                    // account or its file cannot be read. The neutral passing toast, as above; a
-                    // frame of another chat never gets here (the session filter drops it).
-                    setDownloadToast({ show: true, message: tMain('sidebarDocumentsDenied'), success: false, notice: true });
-                    setTimeout(() => setDownloadToast(prev => ({ ...prev, show: false })), 4000);
+                    // account or its file cannot be read. Attaching set the chat's banner to
+                    // indexing before the send, and a refused list is never indexed, so the
+                    // banner ends here, for that chat even after a switch away (the frame passes
+                    // the session filter for this); the neutral passing toast only on screen.
+                    const deniedSessionId = typeof data.sessionId === 'string' ? data.sessionId : '';
+                    if (deniedSessionId) dropAttachmentIndexing(deniedSessionId);
+                    if (!deniedSessionId || deniedSessionId === activeSessionId) {
+                        setDownloadToast({ show: true, message: tMain('sidebarDocumentsDenied'), success: false, notice: true });
+                        setTimeout(() => setDownloadToast(prev => ({ ...prev, show: false })), 4000);
+                    }
                 }
                 else if (data.type === 'stt_wait') {
                     // The dictation waits for the speech recognizer: position 0 = it is its turn now.
@@ -8898,11 +8908,7 @@ function VAFDashboardContent() {
         if (!ws || !currentSessionId) return;
         // Unblock attachment indexing locally right away (the backend cancels the task
         // server-side too) so prompting + closing the Document Viewer recover instantly.
-        if (isIndexing) {
-            const sid = currentSessionId;
-            setAttachmentIndexStatus(prev => { const next = { ...prev }; delete next[sid]; return next; });
-            setAttachmentIndexCount(prev => { const next = { ...prev }; delete next[sid]; return next; });
-        }
+        if (isIndexing) dropAttachmentIndexing(currentSessionId);
         // Stop scope (chat-while-subagent-runs): while a reply is streaming, a press stops
         // ONLY the generation — the backend keeps active sub-agents alive (scoped stop).
         // When nothing is streaming but a sub-agent runs, the press can only mean the
@@ -13729,6 +13735,12 @@ function VAFDashboardContent() {
                 </div>
             )}
 
+            {/* The shared passing toast's words for a screen reader: always mounted, so a message
+                that appears is announced without moving focus; the visible toast below is
+                unchanged. */}
+            <div role="status" aria-live="polite" className="sr-only" data-toast-announcer>
+                {downloadToast.show ? downloadToast.message : ''}
+            </div>
             {/* Model download toast (success / error) */}
             {downloadToast.show && (
                 <div className="fixed bottom-8 left-1/2 -translate-x-1/2 z-[85] animate-in fade-in slide-in-from-bottom-4 duration-300 max-md:w-[calc(100vw-2rem)] max-md:max-w-none">

@@ -570,6 +570,30 @@ def test_a_handler_for_a_type_nothing_sent_can_go(tmp_path):
     assert "no longer sent by the server" not in text
 
 
+def test_a_sent_type_the_page_starts_to_handle_stays_sent(tmp_path):
+    """A frame the web modules send and no listener handles (sent_without_a_handler) gets a
+    page handler: it moves to handled_by_the_web_ui and, being registered, still counts as
+    sent, so the move is listed and not BREAKING. And the committed snapshot holds no sent or
+    handled-with-a-sender type the registry lacks, so the registered intersection drops none
+    (test_ws_protocol.py requires every frame literal of the web modules to be registered).
+    MUTATION: drop `| sent_without_a_handler` from `_sent` - red."""
+    root = _tree(tmp_path)
+    before = wire.build_ws_types(root, _REGISTRY)
+    assert "denied_a" in before["server_to_client"]["sent_without_a_handler"]
+    _edit(root, "web/app/page.tsx", "  else if (data.type === 'ok_a') {}\n",
+          "  else if (data.type === 'ok_a') {}\n  else if (data.type === 'denied_a') {}\n")
+    after = wire.build_ws_types(root, _REGISTRY)
+    assert "denied_a" in after["server_to_client"]["handled_by_the_web_ui"]
+    text = wire.describe_drift("ws_types.json", before, after)
+    assert not text.startswith("BREAKING"), text
+    assert "no longer sent by the server" not in text
+    assert "denied_a" in wire._sent(wire._ws_lists(before)) & wire._sent(wire._ws_lists(after))
+    committed = json.loads((FIXTURES / "ws_types.json").read_bytes())["server_to_client"]
+    registered = set(committed["registered"])
+    assert set(committed["sent_without_a_handler"]) <= registered
+    assert set(committed["handled_by_the_web_ui"]) - set(committed["handled_without_a_sender"]) <= registered
+
+
 def test_the_registry_is_no_sender(tmp_path):
     """The registry names every type and sends none: a type whose last sender went is lost
     though vaf/harness/ws_protocol.py still lists it. MUTATION: count the registry's constants

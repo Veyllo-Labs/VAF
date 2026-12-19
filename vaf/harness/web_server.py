@@ -1131,6 +1131,45 @@ def _call_wait_hooks(websocket, loop):
                                      resource=_call_resource)
 
 
+class CommandRefused(ValueError):
+    """A /ws handler's own refusal of a command it checks inside a `try` whose catch-all
+    answers with the exception's text. The catch-all reads the class through `_answer_code`,
+    so a missing field and a broken disk no longer carry the same code. A ValueError, so a
+    caller that catches ValueError still does."""
+
+
+class InvalidCommand(CommandRefused):
+    """A field the command needs is missing, empty or holds a value the command does not take."""
+
+
+class CommandConflict(CommandRefused):
+    """The command collides with the current state (the id is taken)."""
+
+
+class CommandTargetMissing(CommandRefused):
+    """What the command names does not exist."""
+
+
+def _answer_code(exc: BaseException) -> str:
+    """The registry code (vaf/harness/ws_protocol.py) of an answer frame built from a caught
+    exception: the handler's own refusals and a path that names no single entry by their
+    meaning, a busy automation store as `busy` (the same command may succeed later), anything
+    else as `failed`. Every return is a literal, which tests/test_ws_protocol.py checks."""
+    if isinstance(exc, (InvalidCommand, PathEscape)):
+        return "invalid_command"
+    if isinstance(exc, CommandConflict):
+        return "conflict"
+    if isinstance(exc, CommandTargetMissing):
+        return "not_found"
+    try:
+        from vaf.core.automation import AutomationStoreBusy
+    except Exception:
+        return "failed"
+    if isinstance(exc, AutomationStoreBusy):
+        return "busy"
+    return "failed"
+
+
 log("WebServer", "Getting SessionManager...")
 session_mgr = SessionManager()
 tray_context = TrayContext()
@@ -8206,7 +8245,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             # Basic name validation: snake_case identifiers only
                             import re as _re
                             if not _re.match(r'^[a-z][a-z0-9_]*$', _ct_name):
-                                raise ValueError(
+                                raise InvalidCommand(
                                     "Tool name must be lowercase snake_case (e.g. my_tool)."
                                 )
 
@@ -8238,7 +8277,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         await websocket.send_json({
                             "type": "custom_tool_error",
                             "error": describe_error(e),
-                            "code": "failed",
+                            "code": _answer_code(e),
                         })
 
                 elif type == "update_custom_tool":
@@ -8618,20 +8657,20 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             _wf_steps    = cmd.get("steps") or []
 
                             if not _re_wf.match(r'^[a-z][a-z0-9_]*$', _wf_id):
-                                raise ValueError(f"workflow_id must be lowercase snake_case, got '{_wf_id}'")
+                                raise InvalidCommand(f"workflow_id must be lowercase snake_case, got '{_wf_id}'")
                             if not _wf_name:
-                                raise ValueError("name is required")
+                                raise InvalidCommand("name is required")
                             if workflow_text_problem("name", _wf_name):
-                                raise ValueError(workflow_text_problem("name", _wf_name))
+                                raise InvalidCommand(workflow_text_problem("name", _wf_name))
                             if not _wf_steps:
-                                raise ValueError("at least one step is required")
+                                raise InvalidCommand("at least one step is required")
 
                             _user_wf_dir = _os_wf.path.expanduser("~/.vaf/workflows")
                             _os_wf.makedirs(_user_wf_dir, exist_ok=True)
                             _wf_path = _os_wf.path.join(_user_wf_dir, f"{_wf_id}.py")
 
                             if _os_wf.path.exists(_wf_path):
-                                raise ValueError(
+                                raise CommandConflict(
                                     f"Workflow '{_wf_id}' already exists. "
                                     "Use update_workflow to modify it."
                                 )
@@ -8649,7 +8688,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             await websocket.send_json({"type": "workflow_created", "workflow_id": _wf_id})
                             await websocket.send_json({"type": "workflows_list", "workflows": list_templates()})
                         except Exception as e:
-                            await websocket.send_json({"type": "workflow_error", "error": describe_error(e), "code": "failed"})
+                            await websocket.send_json({"type": "workflow_error", "error": describe_error(e), "code": _answer_code(e)})
 
                 elif type == "update_workflow":
                     _wf_scope       = manager.get_connection_user(websocket)
@@ -8678,17 +8717,17 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             # (PathEscape is a ValueError and answers as workflow_error).
                             safe_entry_name(f"{_wf_id}.py")
                             if not _wf_name:
-                                raise ValueError("name is required")
+                                raise InvalidCommand("name is required")
                             if workflow_text_problem("name", _wf_name):
-                                raise ValueError(workflow_text_problem("name", _wf_name))
+                                raise InvalidCommand(workflow_text_problem("name", _wf_name))
                             if not _wf_steps:
-                                raise ValueError("at least one step is required")
+                                raise InvalidCommand("at least one step is required")
 
                             _user_wf_dir = _os_wf.path.expanduser("~/.vaf/workflows")
                             _wf_path = _os_wf.path.join(_user_wf_dir, f"{_wf_id}.py")
 
                             if not _os_wf.path.exists(_wf_path):
-                                raise ValueError(
+                                raise InvalidCommand(
                                     f"Workflow '{_wf_id}' is a built-in workflow and cannot be modified."
                                 )
 
@@ -8705,7 +8744,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             await websocket.send_json({"type": "workflow_updated", "workflow_id": _wf_id})
                             await websocket.send_json({"type": "workflows_list", "workflows": list_templates()})
                         except Exception as e:
-                            await websocket.send_json({"type": "workflow_error", "error": describe_error(e), "code": "failed"})
+                            await websocket.send_json({"type": "workflow_error", "error": describe_error(e), "code": _answer_code(e)})
 
                 elif type == "delete_workflow":
                     _wf_scope       = manager.get_connection_user(websocket)
@@ -8729,7 +8768,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             _wf_path = _os_wf.path.join(_user_wf_dir, f"{_wf_id}.py")
 
                             if not _os_wf.path.exists(_wf_path):
-                                raise ValueError(
+                                raise InvalidCommand(
                                     f"Workflow '{_wf_id}' is a built-in workflow and cannot be deleted."
                                 )
 
@@ -8738,7 +8777,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             await websocket.send_json({"type": "workflow_deleted", "workflow_id": _wf_id})
                             await websocket.send_json({"type": "workflows_list", "workflows": list_templates()})
                         except Exception as e:
-                            await websocket.send_json({"type": "workflow_error", "error": describe_error(e), "code": "failed"})
+                            await websocket.send_json({"type": "workflow_error", "error": describe_error(e), "code": _answer_code(e)})
 
                 # ─────────────────────────────────────────────────────────────
                 # SKILLS (Anthropic Agent Skills / SKILL.md). The second routing
@@ -8834,7 +8873,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             # Validate BEFORE writing so a bad edit never clobbers a good skill.
                             _parsed = _parse_text(_content, _sk_id)
                             if not _parsed["valid"]:
-                                raise ValueError(f"invalid skill: {_parsed['error']}")
+                                raise InvalidCommand(f"invalid skill: {_parsed['error']}")
 
                             # resolve_skill_folder counts the shipped copy too. Updating
                             # a shipped skill IS the supported customisation: the save
@@ -8843,9 +8882,9 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             # way any taken id is - it would shadow a working skill.
                             _sk_resolved = _skr.resolve_skill_folder(_sk_id)
                             if _is_update and _sk_resolved is None:
-                                raise ValueError(f"Skill '{_sk_id}' does not exist. Use create_skill.")
+                                raise CommandTargetMissing(f"Skill '{_sk_id}' does not exist. Use create_skill.")
                             if not _is_update and _sk_resolved is not None:
-                                raise ValueError(f"Skill '{_sk_id}' already exists. Use update_skill to modify it.")
+                                raise CommandConflict(f"Skill '{_sk_id}' already exists. Use update_skill to modify it.")
 
                             # Security scan the instruction body. HIGH risk blocks unless the
                             # admin explicitly overrides; the result is recorded either way.
@@ -8889,7 +8928,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 })
                                 await _broadcast_skills_update(manager)
                         except Exception as e:
-                            await websocket.send_json({"type": "skill_error", "error": describe_error(e), "code": "failed"})
+                            await websocket.send_json({"type": "skill_error", "error": describe_error(e), "code": _answer_code(e)})
 
                 elif type == "delete_skill":
                     _sk_scope = manager.get_connection_user(websocket)
@@ -8947,7 +8986,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
 
                             _raw_bytes = _b64m.b64decode(cmd.get("data") or "")
                             if not _raw_bytes:
-                                raise ValueError("no zip data received")
+                                raise InvalidCommand("no zip data received")
                             _fd, _tmpzip = _tf_sk.mkstemp(suffix=".zip")
                             with _os_sk.fdopen(_fd, "wb") as _f:
                                 _f.write(_raw_bytes)
@@ -8971,7 +9010,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 await websocket.send_json({"type": "skill_created", "skill_id": _sid})
                                 await _broadcast_skills_update(manager)
                         except Exception as e:
-                            await websocket.send_json({"type": "skill_error", "error": describe_error(e), "code": "failed"})
+                            await websocket.send_json({"type": "skill_error", "error": describe_error(e), "code": _answer_code(e)})
                         finally:
                             if _tmpzip:
                                 try:
@@ -9109,7 +9148,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             "type": "automations_list",
                             "automations": [],
                             "error": describe_error(e),
-                            "code": "failed"
+                            "code": _answer_code(e)
                         })
 
                 elif type == "create_automation":
@@ -9189,7 +9228,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             "type": "create_automation_result",
                             "ok": False,
                             "error": describe_error(e),
-                            "code": "failed"
+                            "code": _answer_code(e)
                         })
 
                 elif type == "delete_automation":
@@ -9205,7 +9244,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         ok = bool(mgr is not None and mgr.delete(task_id, permanent=True))
                         await websocket.send_json({"type": "delete_automation_result", "ok": ok})
                     except Exception as e:
-                        await websocket.send_json({"type": "delete_automation_result", "ok": False, "error": describe_error(e), "code": "failed"})
+                        await websocket.send_json({"type": "delete_automation_result", "ok": False, "error": describe_error(e), "code": _answer_code(e)})
 
                 elif type == "update_automation":
                     try:
@@ -9264,7 +9303,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             "automation": _automation_wire(updated),
                         })
                     except Exception as e:
-                        await websocket.send_json({"type": "update_automation_result", "ok": False, "error": describe_error(e), "code": "failed"})
+                        await websocket.send_json({"type": "update_automation_result", "ok": False, "error": describe_error(e), "code": _answer_code(e)})
 
                 elif type == "get_automation_notes":
                     try:
@@ -9273,7 +9312,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         notes = list_notes(user_scope_id)
                         await websocket.send_json({"type": "automation_notes_list", "notes": notes})
                     except Exception as e:
-                        await websocket.send_json({"type": "automation_notes_list", "notes": [], "error": describe_error(e), "code": "failed"})
+                        await websocket.send_json({"type": "automation_notes_list", "notes": [], "error": describe_error(e), "code": _answer_code(e)})
 
                 elif type == "get_automation_todos":
                     try:
@@ -9282,7 +9321,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         todos = list_todos(user_scope_id)
                         await websocket.send_json({"type": "automation_todos_list", "todos": todos})
                     except Exception as e:
-                        await websocket.send_json({"type": "automation_todos_list", "todos": [], "error": describe_error(e), "code": "failed"})
+                        await websocket.send_json({"type": "automation_todos_list", "todos": [], "error": describe_error(e), "code": _answer_code(e)})
 
                 elif type == "get_thinking_workspace_handoffs":
                     try:
@@ -9507,7 +9546,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         note = add_note(user_scope_id, content, title=title)
                         await websocket.send_json({"type": "create_automation_note_result", "ok": True, "note": note})
                     except Exception as e:
-                        await websocket.send_json({"type": "create_automation_note_result", "ok": False, "error": describe_error(e), "code": "failed"})
+                        await websocket.send_json({"type": "create_automation_note_result", "ok": False, "error": describe_error(e), "code": _answer_code(e)})
 
                 elif type == "create_automation_todo":
                     try:
@@ -9521,7 +9560,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         todo = add_todo(user_scope_id, text, due_at=due_at)
                         await websocket.send_json({"type": "create_automation_todo_result", "ok": True, "todo": todo})
                     except Exception as e:
-                        await websocket.send_json({"type": "create_automation_todo_result", "ok": False, "error": describe_error(e), "code": "failed"})
+                        await websocket.send_json({"type": "create_automation_todo_result", "ok": False, "error": describe_error(e), "code": _answer_code(e)})
 
                 elif type == "update_automation_todo":
                     try:
@@ -9540,7 +9579,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             continue
                         await websocket.send_json({"type": "update_automation_todo_result", "ok": True, "todo": updated})
                     except Exception as e:
-                        await websocket.send_json({"type": "update_automation_todo_result", "ok": False, "error": describe_error(e), "code": "failed"})
+                        await websocket.send_json({"type": "update_automation_todo_result", "ok": False, "error": describe_error(e), "code": _answer_code(e)})
 
                 elif type == "delete_automation_note":
                     try:
@@ -9553,7 +9592,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         ok = delete_note(user_scope_id, note_id)
                         await websocket.send_json({"type": "delete_automation_note_result", "ok": ok, "id": note_id if ok else None})
                     except Exception as e:
-                        await websocket.send_json({"type": "delete_automation_note_result", "ok": False, "error": describe_error(e), "code": "failed"})
+                        await websocket.send_json({"type": "delete_automation_note_result", "ok": False, "error": describe_error(e), "code": _answer_code(e)})
 
                 elif type == "delete_automation_todo":
                     try:
@@ -9566,7 +9605,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         ok = delete_todo(user_scope_id, todo_id)
                         await websocket.send_json({"type": "delete_automation_todo_result", "ok": ok, "id": todo_id if ok else None})
                     except Exception as e:
-                        await websocket.send_json({"type": "delete_automation_todo_result", "ok": False, "error": describe_error(e), "code": "failed"})
+                        await websocket.send_json({"type": "delete_automation_todo_result", "ok": False, "error": describe_error(e), "code": _answer_code(e)})
 
                 elif type == "process_audio":
                     # Process audio for STT: Docker (HTTP) or local (faster-whisper)
@@ -10234,8 +10273,13 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             continue
 
                         if _outcome.error is not None:
+                            # `busy_local`: the main chat or a sub-agent holds the local model;
+                            # the same turn may go through later. `no_speech` and `llm_failed`
+                            # are turns that ran and produced nothing.
                             await websocket.send_json({"type": "voice_call_error",
-                                                       "error": _outcome.error, "code": "failed"})
+                                                       "error": _outcome.error,
+                                                       "code": ("busy" if _outcome.error == "busy_local"
+                                                                else "failed")})
                             continue
 
                         if _outcome.kind == "silent":

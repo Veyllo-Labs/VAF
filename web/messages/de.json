@@ -478,8 +478,8 @@
     "docPreviewWaiting": "Warte auf die Vorschau: Platz {position}, etwa {seconds} s",
     "docPreviewWaitingNoEta": "Warte auf die Vorschau: Platz {position}",
     "docPreviewBusy": "Die Vorschau ist gerade ausgelastet, {name} wird deshalb einfacher dargestellt.",
-    "protocolUpdateWaiting": "Eine neuere Version von VAF ist bereit. Die Seite lädt neu, sobald gesendet, gespeichert oder fertig ist, woran du gerade arbeitest.",
-    "sidebarDocumentsDenied": "Die Dokumente konnten nicht mit diesem Chat gespeichert werden, weil sich seine Datei nicht lesen lässt.",
+    "protocolUpdateWaiting": "Eine neuere Version von VAF steht bereit. Die Seite lädt neu, sobald du abgeschickt, gespeichert oder abgeschlossen hast, woran du gerade arbeitest.",
+    "sidebarDocumentsDenied": "Die Dokumente konnten nicht mit diesem Chat gespeichert werden, weil die Datei dieses Chats nicht gelesen werden kann. Starte bei Bedarf einen neuen Chat.",
     "ttsBusy": "Das Vorlesen ist gerade ausgelastet. Versuch es bitte gleich noch einmal."
   },
   "nav": {

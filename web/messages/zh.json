@@ -479,7 +479,7 @@
     "docPreviewWaitingNoEta": "正在等待预览：第 {position} 位",
     "docPreviewBusy": "预览当前繁忙，因此 {name} 以简化版式显示。",
     "protocolUpdateWaiting": "VAF 的新版本已就绪。你正在处理的内容发送、保存或完成后，此页面将重新加载。",
-    "sidebarDocumentsDenied": "无法读取此聊天的文件，因此文档未能随此聊天保存。",
+    "sidebarDocumentsDenied": "无法读取此聊天的文件，因此文档未能随此聊天保存。如有需要，请开始新的聊天。",
     "ttsBusy": "朗读当前繁忙，请稍后再试。"
   },
   "nav": {

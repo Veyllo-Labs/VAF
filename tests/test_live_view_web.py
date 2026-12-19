@@ -1142,10 +1142,57 @@ def test_the_page_reads_answer_codes_through_the_registry_and_says_a_refused_doc
     assert "const sttCode = data.code as WsErrorCode | undefined;" in stt
     assert "if (sttCode === 'busy') {" in stt
     assert "data.code === 'busy'" not in src
-    denied = _between(src, "else if (data.type === 'sidebar_documents_denied') {", "\n                }")
+    denied = _between(src, "else if (data.type === 'sidebar_documents_denied') {",
+                      "\n                else if (")
     assert ("setDownloadToast({ show: true, message: tMain('sidebarDocumentsDenied'), success: false, "
             "notice: true });") in denied
     assert "setTimeout(() => setDownloadToast(prev => ({ ...prev, show: false })), 4000);" in denied
+
+
+def test_a_refused_document_list_ends_its_chats_indexing_banner():
+    """Attaching sets the chat's banner to indexing before `set_sidebar_documents` goes out,
+    and a refused list is never indexed, so no indexing event would end it: typing and closing
+    the viewer stayed blocked until Stop. The refusal ends it for its own chat, also after a
+    switch away (the frame passes the session filter), and the toast shows only on screen. One
+    function drops the state, for the cancel, Stop and the refusal. MUTATION: drop the
+    dropAttachmentIndexing call from the refusal branch - red; leave the frame out of the
+    session filter - red; show the toast for another chat - red."""
+    src = _page()
+    attach = _between(src, "setAttachmentIndexStatus(prev2 => ({ ...prev2, [currentSessionId]: 'indexing' }));",
+                      "sidebarDocsSyncedForSessionRef.current = currentSessionId;")
+    assert "type: 'set_sidebar_documents'," in attach
+    denied = _between(src, "else if (data.type === 'sidebar_documents_denied') {",
+                      "\n                else if (")
+    assert "const deniedSessionId = typeof data.sessionId === 'string' ? data.sessionId : '';" in denied
+    assert "if (deniedSessionId) dropAttachmentIndexing(deniedSessionId);" in denied
+    assert denied.index("dropAttachmentIndexing(deniedSessionId)") < denied.index(
+        "if (!deniedSessionId || deniedSessionId === activeSessionId) {") < denied.index("setDownloadToast(")
+    allowed = _between(src, "const crossSessionAllowed = (", ");")
+    assert "data.type === 'sidebar_documents_denied'" in allowed
+    drop = _between(src, "const dropAttachmentIndexing = (sid: string) => {", "\n    };")
+    assert "setAttachmentIndexStatus(prev => { const next = { ...prev }; delete next[sid]; return next; });" in drop
+    assert "setAttachmentIndexCount(prev => { const next = { ...prev }; delete next[sid]; return next; });" in drop
+    assert src.count("dropAttachmentIndexing(") == 3          # the cancel, Stop and the refusal
+    assert src.count("setAttachmentIndexCount(prev => { const next = { ...prev }; delete next[") == 1
+    cancelled = _between(src, "if (data.type === 'attachment_index_cancelled') {", "} else {")
+    assert "dropAttachmentIndexing(sid);" in cancelled
+    stop = _between(src, "const stopGeneration = () => {", "// Stop scope")
+    assert "if (isIndexing) dropAttachmentIndexing(currentSessionId);" in stop
+
+
+def test_the_shared_toast_is_announced():
+    """The passing toast (download results, the busy notices, the refused document list) is
+    read out by a polite live region that is always mounted, so the message is announced when
+    it appears; the visible toast is unchanged. MUTATION: mount the region only while the toast
+    shows - red; drop aria-live - red."""
+    src = _page()
+    region = _between(src, '<div role="status" aria-live="polite" className="sr-only" data-toast-announcer>',
+                      "</div>")
+    assert "{downloadToast.show ? downloadToast.message : ''}" in region
+    before = src[:src.index("data-toast-announcer")]
+    tail = before[before.rindex("\n            {"):]
+    assert "downloadToast.show &&" not in tail, "the region must stay mounted"
+    assert src.index("data-toast-announcer") < src.index("{downloadToast.show && (")
 
 
 def test_the_page_decides_before_any_other_frame():

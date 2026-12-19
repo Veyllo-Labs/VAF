@@ -1493,7 +1493,7 @@ def test_busy_store_answers_without_a_path(store, monkeypatch):
     with _Held(store / TENANT_A):
         busy = _ws(monkeypatch, role="user", scope=TENANT_A, frames=[_upd(A_ID, name="x")])[0]
     assert busy == {"type": "update_automation_result", "ok": False,
-                    "error": "automation store is busy", "code": "failed"}
+                    "error": "automation store is busy", "code": "busy"}
 
     real_cls = secure_store._get_filelock_cls()
 

@@ -65,12 +65,21 @@ child, `vaf subagent run` publishes its completion and its error line, and, when
 interrupted before its task was reported complete, fails its IPC task and sends an error line
 before the interrupt goes on (`Stopped: interrupted in the window (Ctrl+C)` for a
 `KeyboardInterrupt`, `Stopped` for anything else; the class name goes to its debug log); the
-process then exits with code 130. An interrupt after the completion (while the window prints
-its success line, or inside `complete_task` after the result was written, which the handler
-asks the queue about) fails nothing, sends no error line and ends the process like a finished
-run, with exit code 0: the piped lane's parent reports any other exit code as an error of the
-step. The research agent publishes its progress. Each is a `subagent_update`; the child's web listener relays them to the parent
-like every live view. No sub-agent lane posts to the server by hand
+process then exits with a non-zero code (130 with the typer VAF installs). Ctrl+C reaches that
+handler because `vaf subagent run` restores Python's own Ctrl+C first
+(`signal.default_int_handler`): `vaf.cli.cmd.run`, which every `vaf` command imports,
+installs at import a SIGINT handler that exits 0, and under it a window's Ctrl+C ended as if
+the task had finished while its chat step stayed running. An interrupt after the completion
+(while the window prints its success line, or inside `complete_task` after the result was
+written) fails nothing, sends no error line and ends the process like a finished run, with
+exit code 0: the piped lane's parent reports any other exit code as an error of the step.
+Whether the result was written the handler asks the process's own record first
+(`SubAgentIPC.completed_here`, set by `complete_task` right after it wrote the result), then
+the queue: the parent may have consumed the result already, and the queue then no longer
+knows the task. The record is in memory only, so no persisted format is added; not covered
+is an interrupt in the two bytecodes between the write and the record. The research agent
+publishes its progress. Each is a `subagent_update`; the child's web listener relays them to
+the parent like every live view. No sub-agent lane posts to the server by hand
 (`tests/test_agent_events.py::test_only_the_listener_posts_to_the_server`).
 
 **A piped coder child prints lines, not a panel.** The coder paints nothing: it publishes

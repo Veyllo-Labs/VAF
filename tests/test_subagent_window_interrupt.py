@@ -38,14 +38,21 @@ import vaf.core.subagent_ipc as subagent_ipc
 web_listener.install_web_listener = lambda *a, **k: None    # nothing posts to a running VAF
 # The run's debug log goes to the scratch folder, not the checkout's logs/debug.
 subagent_debug.get_debug_root_dir = lambda: Path(os.environ["PROBE_DEBUG_ROOT"])
-calls, statuses, interrupt_after_write = [], {}, set()
+calls, statuses, interrupt_after_write, consumed_before_lookup = [], {}, set(), set()
 
 
 class _Ipc:
-    # The queue as far as the window uses it: a completed task reads as completed.
+    # The queue as far as the window uses it: a completed task reads as completed, and the
+    # process records what it wrote (`completed_here`), as SubAgentIPC does.
+    def __init__(self):
+        self.completed_here = set()
+
     def complete_task(self, task_id, result):
         calls.append(["complete_task", [task_id]])
         statuses[task_id] = "completed"
+        self.completed_here.add(task_id)
+        if task_id in consumed_before_lookup:    # the parent took the result meanwhile
+            statuses.pop(task_id, None)
         if task_id in interrupt_after_write:     # after the write, before the return
             raise KeyboardInterrupt()
 
@@ -84,12 +91,15 @@ _real_success = UI.success
 
 def arrange(case, task_id):
     # interrupted: Ctrl+C while the agent works. delivered: while the window prints its
-    # success line. written: inside complete_task, after the result was written.
+    # success line. written: inside complete_task, after the result was written. consumed:
+    # the same, with the result consumed by the parent before the window asks the queue.
     CodingAgentTool.run = _interrupted if case == "interrupted" else _done
     UI.success = (staticmethod(_interrupt_the_success_line) if case == "delivered"
                   else _real_success)
-    if case == "written":
+    if case in ("written", "consumed"):
         interrupt_after_write.add(task_id)
+    if case == "consumed":
+        consumed_before_lookup.add(task_id)
 '''
 
 # run_subagent called directly, case by case, with what it published and asked of the queue.
@@ -98,7 +108,8 @@ from vaf.cli.cmd.subagent import run_subagent
 
 report = {}
 for case, agent_type in (("interrupted", "coding_agent"), ("unknown", "nope"),
-                         ("delivered", "coding_agent"), ("written", "coding_agent")):
+                         ("delivered", "coding_agent"), ("written", "coding_agent"),
+                         ("consumed", "coding_agent")):
     task_id = f"panel-seam-probe-{case}"
     calls.clear()
     events.clear()
@@ -157,8 +168,9 @@ def test_an_interrupted_window_fails_its_task_and_its_step(tmp_path):
     SystemExit exclusion - red (the unknown agent type's task is failed twice and its step
     gets an error line of the interrupt's). MUTATION: drop the delivered branch - red (a
     step reported complete is turned to failed). MUTATION: drop the queue's answer - red
-    (an interrupt inside complete_task, after its write, fails the step). MUTATION: show the
-    class name again - red."""
+    (an interrupt inside complete_task, after its write, fails the step). MUTATION: drop
+    `completed_here` from the handler - red (a result the parent consumed before the lookup
+    fails the step after its delivery). MUTATION: show the class name again - red."""
     out = subprocess.run([sys.executable, "-c", _CHILD], capture_output=True, text=True,
                          env=_scratch_env(tmp_path), timeout=180, cwd=str(tmp_path))
     lines = [line for line in out.stdout.splitlines() if line.startswith("REPORT ")]
@@ -179,9 +191,10 @@ def test_an_interrupted_window_fails_its_task_and_its_step(tmp_path):
     assert [u for u in unknown["updates"] if u.get("presence") == "error"] == []
 
     # Interrupted after the delivery: while the window prints its success line, or inside
-    # complete_task after the result was written. Nothing is failed, no error line goes out,
-    # and the process ends like a finished run (exit code 0 in a piped spawn).
-    for case in ("delivered", "written"):
+    # complete_task after the result was written, also when the parent consumed it before
+    # the window asked the queue. Nothing is failed, no error line goes out, and the process
+    # ends like a finished run (exit code 0 in a piped spawn).
+    for case in ("delivered", "written", "consumed"):
         done = report[case]
         assert done["ended"] == "SystemExit(0)", (case, done)
         assert done["complete_task"] == [f"panel-seam-probe-{case}"], (case, done)
@@ -192,23 +205,89 @@ def test_an_interrupted_window_fails_its_task_and_its_step(tmp_path):
     assert (tmp_path / "debug" / "coding_agent" / "panel-seam-probe-interrupted").is_dir()
     assert not any((ROOT / "logs" / "debug" / agent / f"panel-seam-probe-{case}").exists()
                    for agent in ("coding_agent", "nope")
-                   for case in ("interrupted", "unknown", "delivered", "written"))
+                   for case in ("interrupted", "unknown", "delivered", "written",
+                                "consumed"))
 
 
-@pytest.mark.parametrize("case, code", [("interrupted", 130), ("delivered", 0),
-                                        ("written", 0)])
-def test_the_exit_code_the_parent_reads(tmp_path, case, code):
+@pytest.mark.parametrize("case, finished", [("interrupted", False), ("delivered", True),
+                                            ("written", True)])
+def test_the_exit_code_the_parent_reads(tmp_path, case, finished):
     """Through VAF's real entry point. The piped lane's parent reports any exit code but 0
     as an error of the step (Platform.open_new_terminal), after the child's own lines: an
-    interrupted run exits 130 (the step is failed already), and a run interrupted after
-    its delivery exits 0, so its completed step stays completed.
-    MUTATION: re-raise the interrupt in the delivered branch - red (130)."""
+    interrupted run exits with a non-zero code (130 with the typer VAF installs; the step is
+    failed already), and a run interrupted after its delivery exits 0, so its completed step
+    stays completed.
+    MUTATION: re-raise the interrupt in the delivered branch - red (non-zero)."""
     out = subprocess.run([sys.executable, "-c", _EXIT_CHILD, case], capture_output=True,
                          text=True, env=_scratch_env(tmp_path), timeout=180, cwd=str(tmp_path))
-    assert out.returncode == code, (out.returncode, out.stdout[-2000:], out.stderr[-3000:])
+    assert (out.returncode == 0) is finished, (out.returncode, out.stdout[-2000:],
+                                                out.stderr[-3000:])
     assert not any((ROOT / "logs" / "debug" / "coding_agent" /
                     f"panel-seam-probe-exit-{c}").exists()
                    for c in ("interrupted", "delivered", "written"))
+
+
+# A real Ctrl+C: SIGINT to the process while the coder works, through VAF's entry point. The
+# run tells the test it is working through a file; the records go out at the process's exit.
+_SIGINT_CHILD = _PRELUDE + r'''
+import atexit
+import time
+
+
+def _working(self, **kwargs):
+    # Next to the scratch debug folder: the test's `running` file.
+    (Path(os.environ["PROBE_DEBUG_ROOT"]).parent / "running").write_text("working",
+                                                                      encoding="utf-8")
+    time.sleep(60)
+    return "finished"
+
+
+def _report():
+    print("REPORT " + json.dumps({
+        "fail_task": [c[1] for c in calls if c[0] == "fail_task"],
+        "updates": [e[1] for e in events if e[0] == "subagent_update"]}), flush=True)
+
+
+atexit.register(_report)
+CodingAgentTool.run = _working
+sys.argv = ["vaf", "subagent", "run", "coding_agent", "--task", "x", "--task-id",
+            "panel-seam-probe-sigint"]
+from vaf.main import main
+main()
+'''
+
+
+@pytest.mark.skipif(os.name == "nt", reason="SIGINT to one process is a POSIX signal")
+def test_a_real_ctrl_c_fails_the_step(tmp_path):
+    """Every vaf command imports vaf.cli.cmd.run, which installs at import a SIGINT handler
+    that exits 0: a window's Ctrl+C then ended as if the task had finished, and its step
+    stayed running. `run_subagent` restores Python's own Ctrl+C.
+    MUTATION: drop the `default_int_handler` line - red (exit 0, nothing failed)."""
+    import signal
+
+    from timing import wait_until
+
+    running = tmp_path / "running"
+    child = subprocess.Popen([sys.executable, "-c", _SIGINT_CHILD], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, env=_scratch_env(tmp_path),
+                             cwd=str(tmp_path))
+    try:
+        assert wait_until(running.exists, timeout=120), "the coder's run never started"
+        child.send_signal(signal.SIGINT)
+        stdout, stderr = child.communicate(timeout=60)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.communicate(timeout=10)
+    lines = [line for line in stdout.splitlines() if line.startswith("REPORT ")]
+    assert lines, (child.returncode, stdout[-2000:], stderr[-3000:])
+    report = json.loads(lines[-1][len("REPORT "):])
+    stopped = "Stopped: interrupted in the window (Ctrl+C)"
+    assert child.returncode != 0, (child.returncode, stderr[-3000:])
+    assert report["fail_task"] == [["panel-seam-probe-sigint", stopped]], report
+    errors = [u for u in report["updates"] if u.get("presence") == "error"]
+    assert len(errors) == 1 and errors[0]["status"] == stopped, report
+    assert "Traceback" not in stderr, stderr[-3000:]
 
 
 def test_the_interrupt_handler_re_raises():

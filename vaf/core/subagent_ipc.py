@@ -295,6 +295,9 @@ class SubAgentIPC:
         self._mutation_tlock = threading.RLock()
         self._mutation_lock_file = self.queue_dir / ".mutation.lock"
 
+        # The tasks whose result this process wrote (complete_task).
+        self.completed_here: set = set()
+
         # Initialize files if they don't exist
         self._init_queue_files()
 
@@ -937,6 +940,11 @@ class SubAgentIPC:
             # Write with retry
             self._write_json(self.active_file, active)
             self._write_json(self.results_file, results)
+            # The evidence that this process delivered, which outlives the parent consuming
+            # the result: an interrupt from here on (a window's Ctrl+C) is after the delivery,
+            # even once the queue no longer knows the task. Not covered: an interrupt in the
+            # two bytecodes between the write above and this line.
+            self.completed_here.add(task_id)
 
         # <ipc-notification>: wake the consumer NOW instead of waiting for its poll.
         _push_result_ready(task_id, task_data.get('session_id'))

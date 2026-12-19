@@ -210,6 +210,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   VAF's terminal lines come back afterwards. A sub-agent window or a research run that is
   interrupted now marks its step in the chat's Sub-Agent window as failed instead of leaving
   it running; a window interrupted after its result was delivered stays completed.
+- Ctrl+C in a sub-agent window now ends its step in the chat as stopped. The window used to
+  end as if the task had finished, and the chat's step stayed running.
 - The coder no longer sends a reply line back to the model twice when the model interrupted
   that line with its reasoning.
 - In the web UI's research window, every section after the first stayed on "planned" during

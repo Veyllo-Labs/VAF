@@ -9,6 +9,7 @@ Uses IPC (Inter-Process Communication) to report results back to the main agent.
 """
 import typer
 import json
+import signal
 import sys
 import os
 import time
@@ -74,6 +75,14 @@ def run_subagent(
     """
     Run a sub-agent in a separate terminal window.
     """
+    # Ctrl+C in this window raises KeyboardInterrupt, which the handler below turns into a
+    # failed step: vaf.cli.cmd.run installs, at import, a SIGINT handler that exits 0, and
+    # every vaf command imports it.
+    try:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+    except ValueError:      # not the main thread (a test calling this in a worker)
+        pass
+
     # Mark that we're in a sub-agent terminal (enables TUI, IPC reporting)
     # NOTE: We do NOT set VAF_NONINTERACTIVE because the terminal IS interactive
     # and we WANT the Live TUI to work (Research Agent, Coding Agent animations)
@@ -323,12 +332,20 @@ def run_subagent(
             raise
         if not delivered and ipc and task_id:
             # An interrupt inside complete_task, after its result was written and before it
-            # returned, is after the delivery too: the queue says so.
+            # returned, is after the delivery too. This process's own record says so even
+            # when the parent consumed the result in between and the queue no longer knows
+            # the task; otherwise the queue does.
             try:
-                from vaf.core.subagent_ipc import SubAgentStatus
-                delivered = ipc.get_task_status(task_id) == SubAgentStatus.COMPLETED.value
+                delivered = task_id in getattr(ipc, "completed_here", ())
             except Exception:
                 pass
+            if not delivered:
+                try:
+                    from vaf.core.subagent_ipc import SubAgentStatus
+                    delivered = (ipc.get_task_status(task_id)
+                                 == SubAgentStatus.COMPLETED.value)
+                except Exception:
+                    pass
         if delivered:
             # An interrupt after the task was delivered (while the window prints its success
             # line) leaves the completed step alone, and the process ends like a finished run:

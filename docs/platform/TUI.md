@@ -36,6 +36,7 @@ theme. The previous lanes remain available:
 | Lane | How to get it | What it is |
 |------|---------------|------------|
 | `app` (default) | `vaf run` | The full-screen terminal app described here. |
+| `app`, attached | `vaf run --attach` | The same app as a client of the VAF service that already runs: the service runs the agent ([Attached to the VAF service](#attached-to-the-vaf-service)). |
 | `modern` | `tui_mode: modern` in the config, or `vaf run --web` (unless the `--classic` flag is given) | The prompt-toolkit lane with the bottom toolbar. |
 | `classic` | `vaf run --classic` | The plain text prompt. |
 
@@ -52,8 +53,11 @@ is shown is always shown whole.
 
 ## Architecture: a client over the framework seams
 
-The app is an in-process client of the same seams the web UI uses - there is no
-second turn implementation:
+The app is a client in one of two ways. Started with `vaf run`, it is an in-process
+client of the same seams the web UI uses, with an agent of its own, described in this
+section. Started with `vaf run --attach`, it owns no agent and is a client of the running
+service's versioned `/ws` ([Attached to the VAF service](#attached-to-the-vaf-service)).
+Either way there is no second turn implementation:
 
 - **Module map** (`vaf/cli/tui_app/`): `theme_bridge.py` converts the vaf theme
   catalog (`vaf.cli.themes.THEMES`, single source of truth) into Textual
@@ -79,7 +83,8 @@ second turn implementation:
   command does. Every theme in the
   catalog is dark by contract (pinned by a test): the agent's mark and several
   accents are white, so a light background would make them invisible. `widgets.py` holds transcript and chrome widgets; `screens.py` the
-  overlays; `agent_bridge.py` the single agent lane; `app.py` the assembly and
+  overlays; `agent_bridge.py` the single agent lane; `service_bridge.py` the same bridge
+  contract over the service's `/ws` (`vaf run --attach`); `app.py` the assembly and
   `run_tui` entry point. Textual is imported lazily inside the `vaf run`
   dispatch, so every other command keeps the slim import graph.
 - **Turns** run through the imported classic function `_process_agent_message`
@@ -267,6 +272,73 @@ from the browser on the browser's chat. A chat whose file is gone is created aga
 id. A chat that cannot be read is not replaced: the terminal says so, runs no message, saves
 nothing into it (`quit` and Ctrl+C leave the file as it is, `/export` has nothing to export),
 and still runs every command, so `/session <id>` switches away and `quit` ends the session.
+
+## Attached to the VAF service
+
+`vaf run --attach` opens the same app while VAF runs as a service (`vaf start` or
+`vaf tray`), without loading a second agent or model in the terminal. The service runs the
+turn; the app shows it.
+
+**What runs where.** The service owns the agent, the model, the task queue, the sub-agent
+results (its runner delivers them, never the terminal), the timer and background-command
+turns, the Docker services and the at-rest migration. The terminal boots none of them: no
+agent, no model load, no queue sweep, no wake runner, no heartbeat, no listening socket. The
+open connection is what counts as a client for the tray. The app talks to the service
+through `ServiceBridge` (`vaf/cli/tui_app/service_bridge.py`), which keeps the app's bridge
+contract and speaks the service's versioned `/ws` (`vaf/harness/ws_client.py`, the protocol
+of [WEBUI_WEBSOCKET_FLOW.md](../web-ui/WEBUI_WEBSOCKET_FLOW.md#message-types)) on this
+machine's own address of the server (port 8001, or the plain internal port 8005 while TLS is
+on).
+
+**Refused before anything starts**, each with one sentence and exit code 1: no service
+found (`vaf.core.instance.find_service`, the tray's singleton port), `--attach` with `--web`
+or with `--classic`, and an install without `websockets` (the `server` extra). An explicit
+`--attach` never falls back to the in-process lane.
+
+**The sign-in.** The service's `/ws` wants a token from this machine too. After the terminal
+door (`require_admin_password`, which refuses a command VAF started for the agent before
+anything else), the terminal mints one for the local admin's account
+(`vaf.auth.sessions.mint_terminal_token`): 12 hours, valid only from this machine (the
+`this_machine` claim), listed as "Terminal app" under Settings, Account and in
+`vaf users sessions`, where it can be ended like any session. It travels as the `vaf_token`
+cookie, never in an address, and lives in the terminal's memory only. Quitting ends it, and
+so do a refused connection and an error after the mint; a terminal that is killed leaves it
+listed until it expires.
+
+**The chat.** `--session <id>` opens that chat (its newest `REPLAY_CAP` messages under the
+start banner, as in-process); a chat the account may not open ends the start with exit 1
+before the app takes the screen. Without `--session` the service creates a new chat. The
+chat the service opens on its own at connect (`autoLoad`) is never the one shown. A new chat
+the terminal created and nobody wrote in is removed when the terminal leaves it or quits,
+by the service's own rule (it removes only an untouched chat).
+
+**What works.** Typed messages (`@path` inlines a file, as in-process), the streamed reply
+with the reasoning block, one bubble per generation round, the tool cards, the confirmation
+gate with the same choices (its answer names the question's id, and a question that is no
+longer open says so), the narration lines, the context gauge, the sessions panel and
+`/session` (list, open, new, rename, delete; the chat on screen cannot be deleted),
+standalone messages and wake cards. A round's text arrives whole in every frame; the app is
+fed what it adds, and a frame that does not extend what was shown feeds nothing, so text
+already on screen is never taken back. The engine's retraction before a retry removes
+nothing here: the retry's text starts a bubble of its own below. A second message while a
+turn runs is queued by the service, as in the browser.
+
+**Named boundaries** (later parts of this lane): `settings`, `model` and the engine switch,
+`clear`, `undo`, `restore`, `context`, `export`, `repair`, `tools`, voice input and `halt`
+have no wire equivalent yet and each answers "Not available while attached to the VAF
+service yet. `vaf run` without --attach runs it in this terminal." The sub-agent tasks line
+stays empty, and a turn cannot be stopped from here. When the connection ends, the app says
+so and is not reconnected: every later command answers with that note. A turn a browser
+starts in the same chat streams here without the person's message above it until the chat
+is opened again. `vaf run` without `--attach` stays the default; it starts no server either.
+
+**The sub-agent queue at a terminal start.** Both in-process boots (`boot_bridge` and the
+prompt interface) sweep the sub-agent queue of other chats' entries
+(`cleanup_other_sessions`) only while no VAF service runs
+(`_cleanup_stale_subagent_tasks` in `vaf/cli/cmd/run.py`). The queue is shared with the
+service, and with the service running those entries are the web chats' live work. Before,
+a `vaf run` while the tray ran timed out the web chats' running sub-agent tasks and deleted
+their undelivered results.
 
 ## Keys and commands
 

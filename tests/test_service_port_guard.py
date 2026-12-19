@@ -301,10 +301,14 @@ def _product_ports():
     from urllib.parse import urlsplit
 
     from vaf.core.config import Config
+    from vaf.core.instance import TRAY_SINGLETON_PORT
     from vaf.core.parent_relay import internal_api_base
     from vaf.core.service_stack import SERVICES
 
     ports = {spec.default_port for spec in SERVICES if spec.default_port}
+    # The tray's singleton port: `find_service()` dials it from every terminal start, and a
+    # test must not find the developer's running tray there.
+    ports.add(TRAY_SINGLETON_PORT)
     ports |= {int(Config.DEFAULTS["local_network_port"]),
               # No listener of VAF's own any more: the web interface's development server.
               int(Config.DEFAULTS["local_network_port_frontend"]),
@@ -325,7 +329,8 @@ def test_every_product_port_is_on_the_one_list(monkeypatch):
     listed = set(_hostile()._VAF_SERVICE_PORTS)
     missing = sorted((_product_ports() | {Config.get_llama_server_port()}) - listed)
     assert not missing, f"VAF listens on {missing} by default; add them to _VAF_SERVICE_PORTS"
-    assert listed == {443, 3000, 5002, 5003, 5005, 5432, 6379, 8001, 8005, 8080, 8443, 9222}
+    assert listed == {443, 3000, 5002, 5003, 5005, 5432, 6379, 8001, 8002, 8005, 8080, 8443,
+                      9222}
     assert conftest.REFUSED_SERVICE_PORTS == frozenset(listed)
     installed = getattr(socket.socket.connect, "_vaf_service_port_guard", False)
     assert installed is (not conftest.HOSTILE_COUNTS_REFUSALS)

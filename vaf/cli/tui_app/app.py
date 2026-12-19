@@ -555,18 +555,22 @@ class VafApp(App):
         self._refresh_chrome()
         self._bridge.request_session_list()
 
-        # The classic result-notifier thread, as timers: the drain runs on the
-        # bridge lane, the tasks poll on its own daemon (file IO off the UI thread).
-        self.set_interval(2.5, self._bridge.drain_tick)
-        # A SECOND, independent interval - deliberately not folded into the one
-        # above. That one polls a shared file for finished children; this one pops
-        # an in-memory heap for "something woke me". A 60-second timer must not
-        # inherit the file poll's cadence, and a slow drain must not delay a wake.
-        self.set_interval(1.0, self._bridge.queue_tick)
-        # That lane runs this process's wake turns for its session: a background job
-        # started here may promise its report (processes.background_refusal).
-        from vaf.core.task_queue import declare_wake_runner
-        declare_wake_runner("tui")
+        # Attached to the service (`vaf run --attach`), the service drains the sub-agent
+        # results, consumes the task queue and runs the wake turns: none of the three
+        # starts here, or this process would claim work that is the service's to deliver.
+        if not getattr(self._bridge, "attached", False):
+            # The classic result-notifier thread, as timers: the drain runs on the
+            # bridge lane, the tasks poll on its own daemon (file IO off the UI thread).
+            self.set_interval(2.5, self._bridge.drain_tick)
+            # A SECOND, independent interval - deliberately not folded into the one
+            # above. That one polls a shared file for finished children; this one pops
+            # an in-memory heap for "something woke me". A 60-second timer must not
+            # inherit the file poll's cadence, and a slow drain must not delay a wake.
+            self.set_interval(1.0, self._bridge.queue_tick)
+            # That lane runs this process's wake turns for its session: a background job
+            # started here may promise its report (processes.background_refusal).
+            from vaf.core.task_queue import declare_wake_runner
+            declare_wake_runner("tui")
         threading.Thread(target=self._tasks_loop, daemon=True,
                          name="vaf-tui-tasks").start()
         self._bridge.refresh_context()
@@ -583,8 +587,9 @@ class VafApp(App):
         # runs only after app.run() returned, which is too late to stop a drain
         # closure already sitting in the lane's queue.
         self._bridge.begin_stopping()
-        from vaf.core.task_queue import withdraw_wake_runner
-        withdraw_wake_runner("tui")
+        if not getattr(self._bridge, "attached", False):
+            from vaf.core.task_queue import withdraw_wake_runner
+            withdraw_wake_runner("tui")
 
     def _tasks_loop(self) -> None:
         maint_was_active = False
@@ -1279,6 +1284,11 @@ class VafApp(App):
         self._bridge.export_session(args[0])
 
     def _cmd_clear(self, args) -> None:
+        if getattr(self._bridge, "attached", False):
+            # The conversation lives in the service and stays: the transcript stays with it,
+            # and the bridge says why.
+            self._bridge.clear_conversation()
+            return
         # The transcript goes NOW (the user asked for it); the agent-side reset
         # is queued on the lane and confirms itself when it lands.
         self.transcript.clear()
@@ -1296,8 +1306,14 @@ class VafApp(App):
         self._bridge.clear_conversation()
 
     def action_tools(self) -> None:
+        agent = self._bridge.agent
+        if agent is None:
+            # Attached: the agent and its tools are the service's.
+            from vaf.cli.tui_app.service_bridge import ATTACH_NOTE
+            self.add_system_note(ATTACH_NOTE)
+            return
         from vaf.cli.tool_catalog import describe_tools
-        self.push_screen(ToolsScreen(describe_tools(self._bridge.agent)))
+        self.push_screen(ToolsScreen(describe_tools(agent)))
 
     def _request_restart(self) -> None:
         """Exec only AFTER the screen is released - see run_tui's finally."""
@@ -1361,14 +1377,17 @@ def _exec_restart() -> None:
 
 
 def run_tui(message: str = None, theme: str = None, session_id: str = None,
-            verbose: bool = False) -> None:
+            verbose: bool = False, attach: bool = False) -> None:
     """Boot the agent classically (plain terminal), then hand the screen to the
     app; tear the listeners down in the reverse order on the way out. The app hears VAF's
     narration as a listener of the event port (`new_log`), and app mode keeps the terminal
-    printer off the screen it owns."""
+    printer off the screen it owns.
+
+    `attach` (`vaf run --attach`): no agent in this process. The bridge is a client of the
+    running service's `/ws` (`service_bridge.boot_service_bridge`), the narration arrives as
+    its `new_log` frames, so no listener of this process's event port is added."""
     from vaf import add_event_listener, remove_event_listener
     from vaf.cli.tui import UI
-    from vaf.cli.tui_app.agent_bridge import boot_bridge
 
     theme_key = initial_theme_key(theme)
     # Seed the per-process theme cache the same way the modern lane does
@@ -1377,17 +1396,31 @@ def run_tui(message: str = None, theme: str = None, session_id: str = None,
     # mark a different row than the colors on screen.
     ThemeManager.set_theme(theme_key)
     events = TuiEvents()
-    bridge = boot_bridge(events, theme_key, session_id, verbose)
+    if attach:
+        from vaf.cli.tui_app.service_bridge import boot_service_bridge
+        bridge = boot_service_bridge(events, theme_key, session_id)
+    else:
+        from vaf.cli.tui_app.agent_bridge import boot_bridge
+        bridge = boot_bridge(events, theme_key, session_id, verbose)
 
-    app = VafApp(bridge, theme_key=theme_key, initial_message=message)
+    listening = not attach
+    try:
+        app = VafApp(bridge, theme_key=theme_key, initial_message=message)
+    except BaseException:
+        # The token of an attached bridge ends on every way out, this one included.
+        if attach:
+            bridge.shutdown()
+        raise
     events.bind(app)
-    add_event_listener(bridge.on_console_event)
+    if listening:
+        add_event_listener(bridge.on_console_event)
     UI.set_app_mode(True)
     try:
         app.run()
     finally:
         UI.set_app_mode(False)
-        remove_event_listener(bridge.on_console_event)
+        if listening:
+            remove_event_listener(bridge.on_console_event)
         try:
             app._suggester.flush()      # the debounced save must not be lost
         except Exception:

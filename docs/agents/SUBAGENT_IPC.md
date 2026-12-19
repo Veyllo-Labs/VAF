@@ -880,9 +880,14 @@ an accepted residual).
 
 **Startup cleanup:** `cleanup_other_sessions()` runs at exactly two places, the startups
 of the two single-user terminal lanes: the classic `vaf run` loop and the terminal app's
-boot (`boot_bridge`). It moves any active tasks of every other session to the results
-queue with status `timeout` and an appropriate error message, drops their results and
-pending tasks, and drops other sessions' paused workflows. It never runs on a session
+boot (`boot_bridge`), both through `_cleanup_stale_subagent_tasks` in `vaf/cli/cmd/run.py`,
+and only while no VAF service runs (`vaf.core.instance.find_service`). It moves any active
+tasks of every other session to the results queue with status `timeout` and an appropriate
+error message, drops their results and pending tasks, and drops other sessions' paused
+workflows. With the service running, the other sessions' entries are the web chats' live
+work, which its runner still delivers, so a terminal start leaves the queue as it is (before,
+a `vaf run` while the tray ran timed those tasks out and dropped their results). The terminal
+app attached to the service (`vaf run --attach`) never runs it. It never runs on a session
 switch (the terminal app's `session <id>`, a web chat switch, `vaf.Agent.load_session_context`
 or `new_session`): the queue is shared under the VAF home, so on a switch in a process that
 shares it with VAF's server it would end other chats' and other accounts' running work.

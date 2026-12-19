@@ -97,6 +97,12 @@ window and the display check) + `web/` (web UI, a static export the web server s
 messenger bridges, whose send halves live in the engine: `vaf/core/telegram_send.py`,
 `vaf/core/whatsapp_send.py`, `vaf/core/discord_send.py`), and the integration modules.
 
+The terminal app is a harness client in one of two ways: in process, over the framework's
+seams with an agent of its own (`vaf run`), or attached to the running service over its
+versioned `/ws` with no agent in the terminal (`vaf run --attach`, through
+[vaf/harness/ws_client.py](../vaf/harness/ws_client.py);
+[TUI.md](platform/TUI.md#attached-to-the-vaf-service)).
+
 ---
 
 ## Terminology (read this before arguing about words)

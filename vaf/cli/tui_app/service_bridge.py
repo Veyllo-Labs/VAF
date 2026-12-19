@@ -1,0 +1,919 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""The full-screen app as a client of the running VAF service (`vaf run --attach`).
+
+`AgentBridge` (agent_bridge.py) owns an agent in this process. With VAF already running as a
+service, that is a second agent and a second model beside the service's, writing the same
+stores as if it were alone. This bridge owns no agent: the service runs the turn, and the
+bridge speaks the service's versioned `/ws` (`vaf/harness/ws_client.py`) and turns its frames
+into the same `TuiEvents` calls the app already answers. The app's bridge contract stays as it
+is; what has no wire equivalent yet answers with one note (`ATTACH_NOTE`) and changes nothing.
+
+WHAT RUNS WHERE. The service runs the agent, the task queue, the sub-agent drain (Rule 4.3:
+it delivers the results, never this process), the wake turns, the Docker stack, the at-rest
+migration and the heartbeat's reason to exist. The boot here does none of them: no agent, no
+model, no `cleanup_other_sessions`, no `set_current_session_id`, no `declare_wake_runner`,
+no heartbeat thread, no listening socket. The open socket is what counts as a client for the
+tray.
+
+THE CREDENTIAL. The service's `/ws` requires a token from this machine too. The boot mints
+one after the terminal's door (`require_admin_password`, which refuses a command VAF started
+for the agent before anything else): `vaf.auth.sessions.mint_terminal_token`, 12 hours, bound
+to this machine, listed as "Terminal app" with the account's sessions. It lives in this
+process's memory only and ends (`end_session`) on every way out of the lane: quit, a refused
+connection, an exception after the mint. A terminal that is killed leaves the row until it
+expires.
+
+THE STREAM. A round's `agent_message_update` carries the round's whole text so far. What this
+bridge feeds the app is the part beyond what it fed for that round, split on the model's
+reasoning marks (`<think>`, `</think>`, possibly cut across frames) into the think and the
+reply channel. A frame whose text does not extend what was fed feeds nothing: text already
+shown is never taken back (Rule 4.2). A stream without `round` (the sub-agent summary, the
+terminal lane's own turns) is fed the same way under a key of its own. `clear_last_assistant`
+(the engine's retraction before a retry) takes nothing off the screen: the round's next text
+starts a bubble of its own below.
+
+NAMED BOUNDARIES (part 1 of the attach lane):
+- The settings, the provider, model and engine switches, `clear`, `undo`, `restore`,
+  `context`, `export`, `repair`, voice input, the tool list, stopping a turn and the sub-agent
+  tasks line have no wire equivalent here yet: each answers `ATTACH_NOTE`.
+- The connection is not re-opened when it ends: the app says so and every later command
+  answers with that note.
+- A turn a browser starts in the same chat streams here without the person's message above
+  it, until the chat is opened again.
+- The chat's running turn when it is opened (`live_replay`) is not drawn; its next frame
+  carries the round's whole text, which is drawn then.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from types import SimpleNamespace
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
+
+ATTACH_NOTE = ("Not available while attached to the VAF service yet. `vaf run` without "
+               "--attach runs it in this terminal.")
+CLOSED_NOTE = ("The connection to the VAF service ended. Quit and run `vaf run --attach` "
+               "again to reconnect.")
+GATE_GONE_NOTE = "That question is no longer open."
+
+# How long the boot waits for the service to open the chosen chat, in seconds.
+OPEN_TIMEOUT_S = 10.0
+# How long quitting waits for the service to answer the removal of an untouched chat.
+QUIT_WAIT_S = 2.0
+
+THINK_OPEN = "<think>"
+THINK_CLOSE = "</think>"
+
+
+class AttachedUnavailable(RuntimeError):
+    """A query the attached terminal cannot answer (the local engine's state, the local model
+    files): raised after the bridge said `ATTACH_NOTE`, so a menu that renders the answer shows
+    the reason instead of an empty list."""
+
+
+# ── the reasoning split ─────────────────────────────────────────────────────────────
+
+class ThinkSplit:
+    """The model's reasoning marks, split out of a text that arrives in pieces.
+
+    The same state machine as the terminal's own stream (`_process_agent_message` in
+    `vaf/cli/cmd/run.py`): outside a block a `<think>` opens one, inside it a `</think>`
+    closes it, and the marks themselves are never shown. A piece may end in the first
+    characters of the mark the machine waits for; those are held until the next piece shows
+    whether they are the mark, and `flush` gives them back as text. The result is therefore
+    the same however the text was cut."""
+
+    def __init__(self) -> None:
+        self.in_think = False
+        self._held = ""
+
+    def feed(self, text: str) -> List[Tuple[str, str]]:
+        """(channel, text) pieces, channel `think` or `reply`, for `text` appended."""
+        out: List[Tuple[str, str]] = []
+        rest = self._held + str(text or "")
+        self._held = ""
+        while rest:
+            mark = THINK_CLOSE if self.in_think else THINK_OPEN
+            channel = "think" if self.in_think else "reply"
+            at = rest.find(mark)
+            if at != -1:
+                if at:
+                    out.append((channel, rest[:at]))
+                rest = rest[at + len(mark):]
+                self.in_think = not self.in_think
+                continue
+            keep = _mark_prefix_len(rest, mark)
+            if len(rest) > keep:
+                out.append((channel, rest[:len(rest) - keep]))
+            self._held = rest[len(rest) - keep:] if keep else ""
+            break
+        return out
+
+    def flush(self) -> List[Tuple[str, str]]:
+        """What is held, as text of the current channel: the stream is over."""
+        held, self._held = self._held, ""
+        if not held:
+            return []
+        return [("think" if self.in_think else "reply", held)]
+
+
+def _mark_prefix_len(text: str, mark: str) -> int:
+    """The length of the longest end of `text` that is a proper beginning of `mark`."""
+    for n in range(min(len(mark) - 1, len(text)), 0, -1):
+        if text.endswith(mark[:n]):
+            return n
+    return 0
+
+
+def split_reasoning(text: str) -> Tuple[str, str]:
+    """(reply, reasoning) of a whole text, by the same split `ThinkSplit` applies piecewise."""
+    splitter = ThinkSplit()
+    pieces = splitter.feed(text) + splitter.flush()
+    return ("".join(t for c, t in pieces if c == "reply"),
+            "".join(t for c, t in pieces if c == "think"))
+
+
+class StreamFeed:
+    """The rounds of one turn, fed to the app as the frames grow (module docstring, THE STREAM).
+
+    `update(key, content)`: `key` is the frame's `round` (None for a stream without one),
+    `content` the round's whole text so far. Each key keeps what was fed and its own split
+    state, so frames of several rounds may interleave: a piece of a round other than the one
+    the live bubble shows starts a bubble of its own (`agent_round`). `finish` gives back what
+    the splits held; `clear(key)` forgets a retracted round's text without taking it off the
+    screen."""
+
+    def __init__(self, events, on_text: Optional[Callable[[], None]] = None) -> None:
+        self.events = events
+        self._on_text = on_text
+        self._fed: Dict[Any, str] = {}
+        self._split: Dict[Any, ThinkSplit] = {}
+        self._open: Any = _NOTHING
+        self.any_bubble = False
+        self._told_stale = False
+
+    def reset(self) -> None:
+        self._fed.clear()
+        self._split.clear()
+        self._open = _NOTHING
+        self.any_bubble = False
+
+    def seal(self) -> None:
+        """The live bubble was closed by something else (a standalone message): the next piece
+        of any round starts a new one."""
+        self._open = _NOTHING
+
+    def update(self, key, content) -> bool:
+        """Feed what `content` adds for `key`; True when it extended what was fed."""
+        content = content if isinstance(content, str) else ""
+        fed = self._fed.get(key, "")
+        if not content.startswith(fed):
+            if not self._told_stale:
+                logger.debug("a stream frame did not extend what was shown; nothing fed")
+                self._told_stale = True
+            return False
+        suffix = content[len(fed):]
+        self._fed[key] = content
+        if suffix:
+            self._emit(key, self._split.setdefault(key, ThinkSplit()).feed(suffix))
+        return True
+
+    def clear(self, key=None) -> None:
+        """A retraction: the round (`key`, else the one on screen) starts over, below."""
+        if key is None and self._open is not _NOTHING:
+            key = self._open
+        self._fed.pop(key, None)
+        self._split.pop(key, None)
+        self._open = _NOTHING
+
+    def finish(self) -> None:
+        """The turn is over: every round's held characters, each in its own bubble."""
+        for key in list(self._split):
+            self._emit(key, self._split[key].flush())
+
+    def _emit(self, key, pieces) -> None:
+        pieces = [(c, t) for c, t in pieces if t]
+        if not pieces:
+            return
+        if not self.any_bubble:
+            self.events.agent_message_start()
+            self.any_bubble = True
+        elif self._open != key:
+            _optional(self.events, "agent_round", key if isinstance(key, int) else 0)
+        self._open = key
+        for channel, text in pieces:
+            if channel == "think":
+                self.events.agent_think(text)
+            else:
+                if self._on_text is not None:
+                    self._on_text()
+                self.events.agent_chunk(text)
+
+
+_NOTHING = object()
+
+
+def _optional(events, name: str, *args) -> None:
+    """An event a recorder or an older events object may not have; never raises."""
+    fn = getattr(events, name, None)
+    if callable(fn):
+        try:
+            fn(*args)
+        except Exception:
+            logger.debug("event %s failed", name, exc_info=True)
+
+
+# ── the chat list in the panel's shape ─────────────────────────────────────────────
+
+def panel_rows(sessions) -> List[Dict[str, Any]]:
+    """The wire's chat list (`session_list_payload` in vaf/core/session.py) in the shape the
+    sessions panel reads (`SessionManager.list_ui`'s rows)."""
+    rows = []
+    for item in sessions or []:
+        if not isinstance(item, dict):
+            continue
+        app_room = item.get("appRoom") or {}
+        row = {
+            "id": str(item.get("id") or ""),
+            "name": str(item.get("title") or ""),
+            "message_count": item.get("messageCount") or 0,
+            "updated_at": str(item.get("date") or ""),
+            "kind": item.get("kind") or "chat",
+            "room_id": item.get("roomId"),
+            "room_kind": item.get("roomKind") or "",
+            "members": item.get("members") or 0,
+            "closed": bool(item.get("closed")),
+            "unread": item.get("unread") or 0,
+            "invited": bool(item.get("invited")),
+            "invited_by": item.get("invitedBy") or "",
+            "app_room": {"connected": bool(app_room.get("connected"))},
+        }
+        rows.append(row)
+    return rows
+
+
+# ── the bridge ─────────────────────────────────────────────────────────────────────
+
+class ServiceBridge:
+    """The app's bridge contract over the service's `/ws`. `socket` sends frames
+    (`send(type, **fields)`), reads them (`recv(timeout)`, None once the connection ended)
+    and closes (`ServiceSocket`); `end_token` ends this terminal's token, once."""
+
+    attached = True
+    agent = None
+
+    DECISIONS = {"once": "allow_once", "chat": "allow_chat", "always": "allow_always",
+                 "cancel": "cancel"}
+
+    def __init__(self, socket, events, *, end_token: Optional[Callable[[], None]] = None) -> None:
+        self._socket = socket
+        self.events = events
+        self._end_token = end_token
+        self.session = SimpleNamespace(id="", name="", messages=[])
+        self.history: list = []
+        self.farewell = ""
+        self._lock = threading.Lock()
+        self._pending_turns = 0
+        self._tools_ran = False
+        self._streaming = False
+        self._tool_starts: Dict[str, str] = {}
+        self._shown_gate_id = ""
+        self._rows: List[Dict[str, Any]] = []
+        self._list_wanted = False
+        # ("load", id) or ("new", None) while the service has not answered a switch yet.
+        self._switch: Optional[Tuple[str, Optional[str]]] = None
+        # Chats this bridge created and nobody wrote in yet: left behind, they are removed
+        # (the service removes only a chat that is still untouched).
+        self._husks: set = set()
+        self._husk_gone = threading.Event()
+        self._closed = False
+        self._last_sent = ""
+        self._stopping = threading.Event()
+        self._reader: Optional[threading.Thread] = None
+        self._feed = StreamFeed(events, on_text=self.note_streaming_started)
+
+    # ── opening the chat (boot, before the reader runs) ─────────────────────────────
+    def open_chat(self, session_id: Optional[str], timeout: float = OPEN_TIMEOUT_S) -> None:
+        """Open `session_id`, or a new chat, and wait for the service's answer. Raises
+        `ChatRefused` when the account may not open it or the service does not answer."""
+        if session_id:
+            self._switch = ("load", str(session_id))
+            self._socket.send("load_session", id=str(session_id))
+        else:
+            self._switch = ("new", None)
+            self._socket.send("new_session")
+        deadline = time.monotonic() + timeout
+        while self._switch is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise ChatRefused(_not_opened(session_id))
+            try:
+                frame = self._socket.recv(timeout=left)
+            except TimeoutError:
+                raise ChatRefused(_not_opened(session_id)) from None
+            if frame is None:
+                raise ChatRefused("The VAF service closed the connection before it opened "
+                                  "the chat.")
+            if frame.get("type") == "error" and frame.get("code") == "access_denied":
+                raise ChatRefused(f"This account may not open chat {session_id}.")
+            self._on_frame(frame, booting=True)
+
+    def start(self) -> None:
+        """Start reading the service's frames on a daemon thread of its own, once. The app
+        starts it from its mount (its first `request_session_list`), when the screen can draw
+        what arrives: a frame read before that (the open question a chat re-sends when it is
+        opened) would reach an app that is not running yet and be lost. Until then the
+        frames wait in the connection."""
+        with self._lock:
+            if self._reader is not None or self._stopping.is_set():
+                return
+            self._reader = threading.Thread(target=self._read_loop, daemon=True,
+                                            name="vaf-attach-reader")
+        self._reader.start()
+
+    def _read_loop(self) -> None:
+        while True:
+            try:
+                frame = self._socket.recv(None)
+            except Exception:
+                frame = None
+            if frame is None:
+                break
+            try:
+                self._on_frame(frame)
+            except Exception:
+                logger.debug("frame not shown", exc_info=True)
+        self._closed = True
+        with self._lock:
+            self._pending_turns = 0
+        if not self._stopping.is_set():
+            self.events.system_note(CLOSED_NOTE)
+            self.events.presence("idle", "")
+
+    # ── the frames ──────────────────────────────────────────────────────────────────
+    def _on_frame(self, frame: Dict[str, Any], booting: bool = False) -> None:
+        kind = frame.get("type")
+        if kind == "session_list":
+            self._rows = panel_rows(frame.get("sessions"))
+            if self._list_wanted and not booting:
+                self._list_wanted = False
+                _optional(self.events, "session_list", list(self._rows))
+            return
+        if kind == "history_update":
+            self._on_history(frame, booting)
+            return
+        if kind == "session_delete_result":
+            self._on_deleted(frame)
+            return
+        if kind == "error":
+            self._on_error(frame)
+            return
+        if booting or str(frame.get("sessionId") or "") != str(self.session.id):
+            return
+        handler = _HANDLERS.get(kind)
+        if handler is not None:
+            handler(self, frame)
+
+    def _on_history(self, frame: Dict[str, Any], booting: bool) -> None:
+        # The chat the service opened on its own at connect (`autoLoad`) is never the one
+        # this terminal chose.
+        if frame.get("autoLoad") or self._switch is None:
+            return
+        sid = str(frame.get("sessionId") or "")
+        mode, wanted = self._switch
+        if mode == "load" and sid != wanted:
+            return
+        if mode == "new" and (not sid or sid == str(self.session.id) or frame.get("messages")):
+            return
+        self._switch = None
+        previous = self.session
+        messages = [m for m in (frame.get("messages") or []) if isinstance(m, dict)]
+        name = next((r["name"] for r in self._rows if r.get("id") == sid), "") or ""
+        self.session = SimpleNamespace(id=sid, name=name, messages=messages)
+        if mode == "new":
+            self._husks.add(sid)
+        self._feed.reset()
+        if booting:
+            return
+        if previous.id and previous.id != sid:
+            self._remove_if_untouched(previous.id)
+        entries = self.transcript_entries()
+        _optional(self.events, "session_switched", sid, len(messages))
+        _optional(self.events, "transcript_replay", entries, True)
+        _optional(self.events, "chrome_changed")
+
+    def _on_deleted(self, frame: Dict[str, Any]) -> None:
+        sid = str(frame.get("id") or "")
+        if sid in self._husks:
+            self._husks.discard(sid)
+            self._husk_gone.set()
+            if frame.get("deleted") and not self._stopping.is_set():
+                self.events.system_note("the empty session you left was discarded")
+            return
+        if frame.get("deleted"):
+            self.events.system_note(f"session {sid[:12]} deleted")
+        else:
+            self.events.event_note("Session", f"{sid[:12]} not found", "warning")
+        self._list_wanted = True
+
+    def _on_error(self, frame: Dict[str, Any]) -> None:
+        code = frame.get("code")
+        if code == "access_denied":
+            if self._switch is not None:
+                mode, wanted = self._switch
+                self._switch = None
+                self.events.event_note(
+                    "Session", f"cannot open {str(wanted or 'a new chat')[:12]}: this "
+                               "account may not open it; the current chat stays", "error")
+                return
+            # A refused `chat` never runs, so it never ends either: it ends here.
+            with self._lock:
+                if self._last_sent == "chat" and self._pending_turns:
+                    self._pending_turns -= 1
+            self.events.event_note("Session", "the VAF service refused that for this "
+                                              "account", "error")
+            return
+        self.events.system_note(str(frame.get("message") or "the VAF service answered an "
+                                                             "error"))
+
+    def _on_status(self, frame) -> None:
+        status = frame.get("status")
+        if status == "thinking":
+            self.events.presence("thinking", "")
+        elif status == "idle" and not self.busy:
+            self.events.presence("idle", "")
+
+    def _on_message_update(self, frame) -> None:
+        if frame.get("role", "assistant") != "assistant":
+            return
+        key = frame.get("round")
+        key = key if isinstance(key, int) and not isinstance(key, bool) else None
+        self._feed.update(key, frame.get("content"))
+
+    def _on_message_append(self, frame) -> None:
+        text = str(frame.get("content") or "")
+        if not text.strip():
+            return
+        if frame.get("role") == "user":
+            _optional(self.events, "wake_message", text, str(frame.get("kind") or "timer"))
+            return
+        # A standalone message (an automation's result, a thinking question): a bubble of its
+        # own, never merged into a reply being streamed.
+        self.events.agent_message_start()
+        splitter = ThinkSplit()
+        for channel, piece in splitter.feed(text) + splitter.flush():
+            (self.events.agent_think if channel == "think" else self.events.agent_chunk)(piece)
+        self.events.agent_message_done()
+        self._feed.seal()
+
+    def _on_turn_end(self, frame) -> None:
+        content = str(frame.get("content") or "") if frame.get("type") == "message_complete" else ""
+        if not self._feed.any_bubble and content.strip():
+            # Nothing of this turn was streamed (a delegation's acknowledgement, a reply the
+            # stream did not carry): the final text is the turn's one bubble.
+            self._feed.update(_FINAL_KEY, content)
+        self._feed.finish()
+        self.events.agent_message_done()
+        self.events.turn_finished(self._tools_ran)
+        if content.strip():
+            self.session.messages.append({"role": "assistant", "content": content})
+        self._feed.reset()
+        self._tools_ran = False
+        self._streaming = False
+        with self._lock:
+            if self._pending_turns:
+                self._pending_turns -= 1
+        self.events.presence("idle", "")
+
+    def _on_tool(self, frame) -> None:
+        sub = frame.get("subType")
+        name = str(frame.get("name") or "")
+        if sub == "start":
+            self._tools_ran = True
+            args = frame.get("data")
+            if isinstance(args, str):
+                try:
+                    import json
+                    args = json.loads(args)
+                except Exception:
+                    args = None
+            from vaf.cli.tui_app.agent_bridge import tool_args_preview
+            self._tool_starts[str(frame.get("toolId") or name)] = str(frame.get("timestamp") or "")
+            self.events.tool_start(name, tool_args_preview(args))
+            self.events.presence("working", name)
+            return
+        if sub not in ("end", "error"):
+            return
+        started = self._tool_starts.pop(str(frame.get("toolId") or name), "")
+        output = frame.get("data")
+        if output is not None and not isinstance(output, str):
+            import json
+            output = json.dumps(output, ensure_ascii=False, default=str)
+        self.events.tool_end(name, sub == "end" and not frame.get("aborted"),
+                             _duration(started, str(frame.get("timestamp") or "")),
+                             output or "")
+        self.events.presence("thinking", "")
+
+    def _on_gate(self, frame) -> None:
+        from vaf.cli.tui_app.agent_bridge import show_gate_event
+        self._shown_gate_id = show_gate_event(self.events, frame)
+
+    def _on_gate_decision(self, frame) -> None:
+        self.events.gate_decision(str(frame.get("decision") or ""))
+
+    def _on_gate_expired(self, frame) -> None:
+        self.events.system_note(GATE_GONE_NOTE)
+
+    def _on_context(self, frame) -> None:
+        stats = frame.get("stats") or {}
+        used, total = stats.get("tokens"), stats.get("max_tokens")
+        if isinstance(used, (int, float)) and isinstance(total, (int, float)) and total:
+            self.events.context(int(used), int(total))
+
+    def _on_log(self, frame) -> None:
+        entry = frame.get("entry")
+        if isinstance(entry, dict):
+            self.events.event_note(str(entry.get("source", "")), str(entry.get("message", "")),
+                                   str(entry.get("level", "info")))
+
+    def _on_retraction(self, frame) -> None:
+        key = frame.get("round")
+        self._feed.clear(key if isinstance(key, int) and not isinstance(key, bool) else None)
+
+    # ── what the app calls ──────────────────────────────────────────────────────────
+    @property
+    def busy(self) -> bool:
+        with self._lock:
+            return self._pending_turns > 0
+
+    def _send(self, kind: str, **fields) -> bool:
+        if self._closed:
+            self.events.system_note(CLOSED_NOTE)
+            return False
+        self._last_sent = kind
+        try:
+            self._socket.send(kind, **fields)
+            return True
+        except Exception:
+            self._closed = True
+            self.events.system_note(CLOSED_NOTE)
+            return False
+
+    def submit_turn(self, text: str) -> None:
+        """A typed message, as a `chat` frame for the open chat. A second one while a turn runs
+        is queued by the service behind it, as in the browser. `@path` inlines a file as the
+        in-process lane does."""
+        from vaf.cli.tui_app.agent_bridge import _inline_attachments
+        self.history.append((time.strftime("%H:%M"), text))
+        self.events.turn_started(text)
+        expanded = _inline_attachments(
+            text, on_error=lambda msg: self.events.event_note("Error", msg, "error"))
+        # Counted before the frame goes out: the service may refuse it before `send` returns.
+        with self._lock:
+            self._pending_turns += 1
+        if not self._send("chat", content=expanded, sessionId=str(self.session.id)):
+            with self._lock:
+                self._pending_turns = max(0, self._pending_turns - 1)
+            return
+        self._husks.discard(str(self.session.id))
+        self.session.messages.append({"role": "user", "content": text})
+        self.events.presence("thinking", "")
+
+    def answer_gate(self, word: str) -> None:
+        """Answer the question the gate screen shows, with its id: a question that is no
+        longer open is answered nothing, and the service says so (`gate_expired`)."""
+        self._send("gate_response", decision=self.DECISIONS.get(word, "cancel"),
+                   gate_id=self._shown_gate_id, sessionId=str(self.session.id))
+
+    # Each expectation is set BEFORE its frame goes out: the reader may hold the answer
+    # before `send` returns.
+    def load_session(self, session_id: str) -> None:
+        self._switch = ("load", str(session_id))
+        if not self._send("load_session", id=str(session_id)):
+            self._switch = None
+
+    def new_session(self) -> None:
+        self._switch = ("new", None)
+        if not self._send("new_session"):
+            self._switch = None
+
+    def rename_session(self, session_id: str, new_name: str) -> None:
+        name = " ".join(str(new_name).split())
+        if not name:
+            self.events.event_note("Session", "a name cannot be empty", "warning")
+            return
+        self._list_wanted = True
+        if not self._send("rename_session", id=str(session_id), newName=name):
+            return
+        if str(self.session.id) == str(session_id):
+            self.session.name = name
+        self.events.system_note(f"session renamed to {name}")
+        _optional(self.events, "chrome_changed")
+
+    def delete_session(self, session_id: str) -> None:
+        """Delete a chat; the person confirmed it in the app's own dialog. The chat on screen
+        is refused, as in the in-process lane."""
+        if str(self.session.id) == str(session_id):
+            self.events.event_note("Session", "cannot delete the session you are in - "
+                                              "switch to another one first", "warning")
+            return
+        self._send("delete_session", id=str(session_id), confirmed=True)
+
+    def list_sessions(self) -> list:
+        return list(self._rows)
+
+    def request_session_list(self) -> None:
+        self.start()
+        self._list_wanted = True
+        self._send("get_sessions")
+
+    def describe_session(self) -> None:
+        s = self.session
+        parts = [f"id {s.id}"]
+        if s.name:
+            parts.append(f"name {s.name}")
+        parts.append(f"{len(s.messages)} messages")
+        parts.append("attached to the VAF service")
+        self.events.system_note(" · ".join(parts))
+
+    def transcript_entries(self) -> list:
+        from vaf.cli.tui_app.agent_bridge import AgentBridge
+        return AgentBridge._transcript_entries(self.session)
+
+    def request_transcript_replay(self) -> None:
+        """The opened chat's conversation under the start banner (the boot read it)."""
+        self.start()
+        entries = self.transcript_entries()
+        if entries:
+            _optional(self.events, "transcript_replay", entries, False)
+
+    def note_streaming_started(self) -> None:
+        if not self._streaming:
+            self._streaming = True
+            self.events.presence("talking", "")
+
+    def begin_stopping(self) -> None:
+        self._stopping.set()
+
+    def cancel_listen(self) -> None:
+        """Nothing listens in this process: closing the voice overlay cancels nothing."""
+
+    # The in-process lane's timers and seams, which the service owns here.
+    def drain_tick(self) -> None:
+        """The service's runner delivers the sub-agent results (Rule 4.3)."""
+
+    def queue_tick(self) -> None:
+        """The service consumes its task queue."""
+
+    def refresh_context(self) -> None:
+        """The gauge follows the service's `context_status` frames."""
+
+    def tasks_snapshot(self) -> list:
+        return []
+
+    def on_console_event(self, event) -> None:
+        """No listener of this process's event port: narration arrives as `new_log`."""
+
+    def on_sink_event(self, evt) -> None:
+        """No agent here, no sink."""
+
+    # ── what has no wire equivalent yet ─────────────────────────────────────────────
+    def _unavailable(self, *_a, **_k) -> None:
+        self.events.system_note(ATTACH_NOTE)
+
+    apply_provider_change = _unavailable
+    apply_engine = _unavailable
+    apply_local_model = _unavailable
+    clear_conversation = _unavailable
+    undo_last_change = _unavailable
+    restore_context = _unavailable
+    show_context = _unavailable
+    export_session = _unavailable
+    repair_stack = _unavailable
+
+    def stop_speech(self, *, announce: bool = True) -> None:
+        """No speech plays in this process; the quiet stop every submit makes is no
+        command."""
+        if announce:
+            self._unavailable()
+
+    def listen_voice(self) -> None:
+        self._unavailable()
+        # The overlay the app opened for the capture closes again.
+        _optional(self.events, "voice_done", None, "cancelled")
+
+    def engine_state(self, model=None) -> dict:
+        self._unavailable()
+        raise AttachedUnavailable(ATTACH_NOTE)
+
+    def list_local_models(self):
+        self._unavailable()
+        raise AttachedUnavailable(ATTACH_NOTE)
+
+    # ── the way out ─────────────────────────────────────────────────────────────────
+    def _remove_if_untouched(self, session_id: str) -> None:
+        """A chat this bridge created and nobody wrote in: the service removes it when it is
+        still untouched by its own rule (a `delete_session` without `confirmed`), and keeps it
+        otherwise."""
+        if session_id in self._husks:
+            self._husk_gone.clear()
+            if not self._send("delete_session", id=str(session_id)):
+                self._husks.discard(session_id)
+
+    def shutdown(self) -> None:
+        """Close the connection and end the token, whatever else fails."""
+        self._stopping.set()
+        try:
+            self.farewell = self._farewell()
+            current = str(self.session.id)
+            if current in self._husks and not self._closed:
+                self._remove_if_untouched(current)
+                if self._reader is not None and self._reader.is_alive():
+                    self._husk_gone.wait(QUIT_WAIT_S)
+        except Exception:
+            logger.debug("leaving the chat failed", exc_info=True)
+        finally:
+            try:
+                self._socket.close()
+            except Exception:
+                pass
+            if self._reader is not None:
+                self._reader.join(timeout=QUIT_WAIT_S)
+            self.end_token()
+
+    def end_token(self) -> None:
+        end, self._end_token = self._end_token, None
+        if end is not None:
+            try:
+                end()
+            except Exception:
+                logger.debug("ending the terminal's token failed", exc_info=True)
+
+    def _farewell(self) -> str:
+        session_id = str(self.session.id)
+        if not session_id or not self.session.messages:
+            return ""
+        return "\n".join([
+            f"Chat {session_id} stays with the VAF service ({len(self.session.messages)} messages).",
+            "", "  To come back to it:",
+            f"    vaf run --attach --session {session_id}",
+            f"    vaf run --session {session_id}"])
+
+
+_FINAL_KEY = "final"
+
+_HANDLERS = {
+    "status_update": ServiceBridge._on_status,
+    "agent_message_update": ServiceBridge._on_message_update,
+    "agent_message_append": ServiceBridge._on_message_append,
+    "message_complete": ServiceBridge._on_turn_end,
+    "generation_stopped": ServiceBridge._on_turn_end,
+    "tool_update": ServiceBridge._on_tool,
+    "gate_required": ServiceBridge._on_gate,
+    "gate_decision": ServiceBridge._on_gate_decision,
+    "gate_expired": ServiceBridge._on_gate_expired,
+    "context_status": ServiceBridge._on_context,
+    "new_log": ServiceBridge._on_log,
+    "clear_last_assistant": ServiceBridge._on_retraction,
+}
+
+
+class ChatRefused(Exception):
+    """The service did not open the chat the attach boot asked for."""
+
+
+def _not_opened(session_id) -> str:
+    if session_id:
+        return (f"The VAF service did not open chat {session_id}. `vaf session list` shows "
+                "the chats.")
+    return "The VAF service did not open a new chat."
+
+
+def _duration(start: str, end: str) -> str:
+    from datetime import datetime
+    try:
+        secs = (datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds()
+    except Exception:
+        return ""
+    return f"{max(secs, 0.0):.1f}s"
+
+
+# ── the boot (plain terminal, before the app takes the screen) ─────────────────────
+
+class AttachFailed(SystemExit):
+    """The attach boot stops with exit 1; the reason was printed."""
+
+    def __init__(self) -> None:
+        super().__init__(1)
+
+
+def _fail(reason: str) -> "AttachFailed":
+    from vaf.cli.ui import UI
+    UI.error(reason)
+    UI.info("`vaf run` without --attach chats in this terminal.")
+    return AttachFailed()
+
+
+def _run_auth(work, *, timeout: float = 30.0):
+    """`work(db)` against the account store, on a thread of its own with its own event loop:
+    the store's main-thread engine keeps a pool tied to the first loop, and this process asks
+    the store twice (the mint at the start, the end at quit) from two loops."""
+    import asyncio
+
+    box: Dict[str, Any] = {}
+
+    def _go():
+        async def _main():
+            from vaf.auth.database import get_auth_db
+            async with get_auth_db() as db:
+                return await work(db)
+        try:
+            box["value"] = asyncio.run(_main())
+        except BaseException as exc:      # handed to the caller's thread
+            box["error"] = exc
+
+    worker = threading.Thread(target=_go, daemon=True, name="vaf-attach-auth")
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        raise TimeoutError("the account store did not answer")
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
+def mint_token() -> Tuple[str, Callable[[], None]]:
+    """The terminal's token for the local admin's account, and the function that ends it.
+    Raises AttachFailed, with the reason printed, when there is no such account or the store
+    cannot be asked."""
+    from vaf.auth import sessions
+    from vaf.auth.user_admin import find_user
+    from vaf.core.config import get_local_admin_username
+
+    username = get_local_admin_username()
+
+    async def _mint(db):
+        user = await find_user(db, username)
+        if user is None or not user.is_active:
+            return None
+        return await sessions.mint_terminal_token(db, user)
+
+    try:
+        minted = _run_auth(_mint)
+    except sessions.ProgramTokenRefused as exc:
+        raise _fail(exc.message) from None
+    except Exception as exc:
+        raise _fail(f"The account store cannot be asked for this terminal's sign-in "
+                    f"({type(exc).__name__}).") from None
+    if minted is None:
+        raise _fail(f"There is no active account named {username!r} on this machine "
+                    "(`vaf users list` shows them).")
+    token = minted[0]
+
+    def _end() -> None:
+        async def _do(db):
+            return await sessions.end_session(db, token)
+        _run_auth(_do, timeout=10.0)
+
+    return token, _end
+
+
+def boot_service_bridge(events, theme_key: str, session_id: Optional[str]) -> ServiceBridge:
+    """The attach lane's boot, in the plain terminal: the door, the token, the connection, the
+    chat. Each refusal prints one sentence and ends with exit 1; the token ends on every way
+    out after its mint. Everything the in-process boot does besides (module docstring, WHAT
+    RUNS WHERE) is the service's."""
+    from vaf.cli.gate import require_admin_password
+    from vaf.harness.ws_client import ServiceRefused, ServiceSocket
+
+    if not require_admin_password():
+        from vaf.cli.ui import UI
+        UI.info("Authentication failed.")
+        raise AttachFailed()
+
+    token, end_token = mint_token()
+    socket = None
+    try:
+        try:
+            socket = ServiceSocket.connect(token)
+        except ServiceRefused as exc:
+            raise _fail(exc.reason) from None
+        bridge = ServiceBridge(socket, events, end_token=end_token)
+        try:
+            bridge.open_chat(session_id)
+        except ChatRefused as exc:
+            raise _fail(str(exc)) from None
+        return bridge
+    except BaseException:
+        if socket is not None:
+            socket.close()
+        try:
+            end_token()
+        except Exception:
+            logger.debug("ending the terminal's token failed", exc_info=True)
+        raise

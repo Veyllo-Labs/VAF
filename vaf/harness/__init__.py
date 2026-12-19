@@ -15,6 +15,8 @@ The web and desktop layer of the VAF app, apart from the engine in ``vaf.core``:
   (VAF's own ``web/out`` or a folder of your own), and the one-shot build of ``web/out``.
 - ``desktop_window``: the native app window (pywebview).
 - ``display_platform``: the Linux display-server choice for the desktop window.
+- ``ws_client``: a program's connection to the running server's ``/ws``, the attached
+  terminal app's (``vaf run --attach``).
 
 None of this is framework surface: a stranger builds their own product on ``vaf`` instead.
 The engine never imports this package, nor ``vaf.tray`` or ``vaf.main``:

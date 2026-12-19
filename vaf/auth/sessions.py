@@ -51,7 +51,9 @@ THE LIST AND TOKENS FOR PROGRAMS. `list_account_sessions` answers an account's l
 for Settings, Account and `vaf users sessions`, never a token hash. `mint_program_token`
 makes a token for a script of the account's own after the caller proved it (the 2FA code in
 the web UI, the terminal's proof in `vaf users token`): the token is shown once, acts as
-the account, and is listed and revoked like a device.
+the account, and is listed and revoked like a device. `mint_terminal_token` makes the
+terminal app's own (`vaf run --attach`): 12 hours, bound to this machine, never shown, ended
+when the terminal quits.
 
 The standing is cached per token for the permission lookups' few seconds and cleared by every
 ending in this process, so an ending here takes effect on the next request.
@@ -541,6 +543,37 @@ async def mint_program_token(db, user, *, name: str, days: int, ip: str = "",
                            detail=f"{cleaned}, {days} days" + (f", {where}" if where else ""))
     except Exception:
         pass
+    return token, session_id
+
+
+# The terminal app's token (`vaf run --attach`): how long it lives, and how it is listed.
+TERMINAL_TOKEN_HOURS = 12
+TERMINAL_TOKEN_NAME = "Terminal app"
+TERMINAL_TOKEN_AGENT = "vaf run --attach"
+
+
+async def mint_terminal_token(db, user, *, hours: float = TERMINAL_TOKEN_HOURS) -> Tuple[str, str]:
+    """The token the terminal app uses to talk to the running VAF service (`vaf run --attach`),
+    minted inside that terminal after its door (`vaf.cli.gate.require_admin_password`): the
+    person at the terminal is the account, as the in-process lane already treats them.
+
+    It lives `hours` (12), carries the `this_machine` claim, so a copy presented from another
+    address is refused (`refused_by_claim`), and is recorded as a token for programs named
+    "Terminal app": Settings, Account and `vaf users sessions` list it and end it like any
+    other. The terminal keeps it in memory only and ends it (`end_session`) when it quits; a
+    terminal that is killed leaves the row until it expires. Returns (token, session id); the
+    token is never logged. Raises ProgramTokenRefused('record_changed') when the account's
+    seal does not verify."""
+    from vaf.auth import account_seal
+    from vaf.auth.crypto import create_access_token
+
+    if not account_seal.check(user, where="terminal app", ip="127.0.0.1"):
+        raise ProgramTokenRefused("record_changed", account_seal.REFUSAL_LOGIN)
+    token = create_access_token(str(user.id), user.username, user.role, str(user.user_scope_id),
+                                expires_hours=hours, is_2fa_verified=True, this_machine=True)
+    session_id = await open_session(db, user, token, ip="127.0.0.1",
+                                    user_agent=TERMINAL_TOKEN_AGENT, kind=PROGRAM,
+                                    name=TERMINAL_TOKEN_NAME)
     return token, session_id
 
 

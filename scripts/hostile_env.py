@@ -876,6 +876,7 @@ _VAF_SERVICE_PORTS = (
     5432,   # the memory and auth database (memory_db_url's default)
     6379,   # Redis (service_stack.py)
     8001,   # the API server (web_server.py)
+    8002,   # the tray's singleton port (vaf/core/instance.py), which find_service() dials
     8005,   # the voice server, the API's plain internal port under TLS
     8080,   # the local llama server
     8443,   # the HTTPS door, the proxy's port when 443 needs admin rights

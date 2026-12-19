@@ -50,14 +50,16 @@ def get_web_interface():
     return _real()
 
 
-def _require_server_extra() -> None:
-    """Friendly --web gate for slim installs, checked before any heavy startup."""
+def _require_server_extra(modules=("fastapi", "uvicorn"), what: str = "The Web UI") -> None:
+    """Friendly gate for slim installs, checked before any heavy startup: `--web` needs
+    `modules` fastapi and uvicorn, `--attach` only websockets, all three from the server
+    extra."""
     import importlib.util
 
-    missing = [m for m in ("fastapi", "uvicorn") if importlib.util.find_spec(m) is None]
+    missing = [m for m in modules if importlib.util.find_spec(m) is None]
     if missing:
         console.print(
-            f"[red]The Web UI needs VAF's optional server dependencies (missing: {', '.join(missing)}).[/red]"
+            f"[red]{what} needs VAF's optional server dependencies (missing: {', '.join(missing)}).[/red]"
         )
         # markup=False: rich would otherwise eat the [server]/[all] extras as tags.
         console.print(
@@ -819,6 +821,26 @@ def _served_scheme(port: int, timeout: float = 0.5):
         return None
 
 
+def _cleanup_stale_subagent_tasks() -> bool:
+    """The terminal lanes' start-up sweep of the sub-agent queue (`cleanup_other_sessions`),
+    run only while no VAF service runs on this machine. Returns whether it ran.
+
+    The queue lives under the VAF home and is shared with the service: the sweep times out
+    every other chat's running task, drops their undelivered results, their pending tasks and
+    their paused workflows. With the service running those are the web chats' live work and
+    its runner still delivers them, so a terminal start must not touch them. Without a
+    service, the entries of other chats are the leftovers of earlier terminal sessions that
+    nobody will deliver, and the sweep keeps their timeout notices out of this session.
+    `find_service()` answers for the tray's singleton port; a `vaf run --web` that hosts
+    the server itself holds no such port (its named boundary in docs/platform/TUI.md)."""
+    from vaf.core.instance import find_service
+    if find_service() is not None:
+        return False
+    from vaf.core.subagent_ipc import cleanup_other_sessions
+    cleanup_other_sessions()
+    return True
+
+
 def _cleanup_before_exit():
     """Helper to clean up empty sessions on exit."""
     try:
@@ -851,7 +873,10 @@ def run(
     classic: bool = typer.Option(False, "--classic", "-c", help="Use classic interface (no TUI)"),
     theme: str = typer.Option(None, "--theme", "-t", help="UI theme"),
     session: str = typer.Option(None, "--session", "-s", help="Load a previous session by ID"),
-    web: bool = typer.Option(False, "--web/--no-web", help="Start Web UI server (default: False)")
+    web: bool = typer.Option(False, "--web/--no-web", help="Start Web UI server (default: False)"),
+    attach: bool = typer.Option(False, "--attach",
+                                help="Chat with the running VAF service from the terminal app "
+                                     "(the service runs the agent)"),
 ):
     """
     Start the VAF Agent interaction loop.
@@ -864,8 +889,18 @@ def run(
         vaf run --session abc123     Resume session abc123
         vaf run --classic            Use simple text interface
         vaf run --web                Also start the Web UI (modern lane)
+        vaf run --attach             Chat with the running VAF service from the terminal
     """
     if ctx.invoked_subcommand:
+        return
+
+    # `is True`: called as a plain function (the dispatch tests, a wrapper), an argument left
+    # out is typer's OptionInfo default, which is truthy.
+    if attach is True:
+        # Every refusal of this lane comes before anything starts: no door, no token, no
+        # socket, no agent. An explicit --attach never falls back to the in-process lane,
+        # which would load a second agent and model beside the service's.
+        _run_attached(message, theme, session, web=web, classic=classic)
         return
 
     # Slim-install gate: --web needs the [server] extra. Fail fast and friendly
@@ -941,6 +976,39 @@ def run(
         _run_modern(message, verbose, theme, session, web_enabled=web)
     else:
         _run_classic(message, verbose, session)
+
+
+ATTACH_NO_SERVICE = ("No VAF service runs on this machine. Start it with `vaf start` or "
+                     "`vaf tray`, or run `vaf run` without --attach to chat in this terminal.")
+
+
+def _run_attached(message, theme, session, *, web: bool, classic: bool) -> None:
+    """`vaf run --attach`: the full-screen app as a client of the running service
+    (`vaf/cli/tui_app/service_bridge.py`). Refuses, each with one sentence and exit 1, before
+    anything starts: with --web (that lane hosts a server of its own), with --classic (only
+    the full-screen app attaches), without websockets, and when no service runs."""
+    if web:
+        UI.error("--attach and --web do not go together: --attach uses the VAF service that "
+                 "already runs, --web starts a server of its own.")
+        raise typer.Exit(1)
+    if classic:
+        UI.error("--attach opens the full-screen app; the plain prompt (--classic) does not "
+                 "attach. Leave out one of the two.")
+        raise typer.Exit(1)
+    _require_server_extra(("websockets",), what="The attached terminal app")
+    from vaf.core.instance import find_service
+    if find_service() is None:
+        UI.error(ATTACH_NO_SERVICE)
+        raise typer.Exit(1)
+    _quiet_cli_http_logs()
+    from vaf.core.config import Config
+    try:
+        from vaf.cli.tui_app.app import run_tui
+    except ImportError as e:
+        UI.error(f"The full-screen app cannot load ({e}); `vaf run --attach` needs it.")
+        raise typer.Exit(1)
+    run_tui(message=message, theme=theme or Config.get("theme", "vaf"), session_id=session,
+            attach=True)
 
 
 def prompt_text(positional, option) -> str:
@@ -1259,12 +1327,12 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
     # ═══════════════════════════════════════════════════════════════
     # SESSION-BASED SUB-AGENT CLEANUP
     # ═══════════════════════════════════════════════════════════════
-    # Set current session ID for sub-agent tracking and clean up stale tasks
+    # Set current session ID for sub-agent tracking and clean up stale tasks, unless the
+    # service runs and still owns them (_cleanup_stale_subagent_tasks).
     from vaf import set_current_session_id
-    from vaf.core.subagent_ipc import cleanup_other_sessions
 
     set_current_session_id(current_session.id)
-    cleanup_other_sessions()  # Remove active tasks from previous sessions
+    _cleanup_stale_subagent_tasks()
 
     # At-rest migration + retention. The web/tray lane runs the same call from its
     # lifespan; both are wired because a repair that lives in only one of them

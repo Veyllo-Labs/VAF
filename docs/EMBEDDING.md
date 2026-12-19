@@ -951,7 +951,12 @@ Four things to know, stated plainly:
   through the HTTP routes under `/api`, which are recorded and checked by the tests (every
   change is listed in the changelog) but not versioned yet: a route can change in a release
   of its own (named boundary). A browser UI served from another origin is not supported: the
-  backend admits no foreign origin with the sign-in cookie. VAF's terminal printer is a
+  backend admits no foreign origin with the sign-in cookie. A program that is not a browser
+  speaks the same `/ws` with a token for programs (Settings, Account, or `vaf users token`) in
+  `?token=` or in the `vaf_token` cookie, and checks the first frame, `auth_state`, for
+  `authenticated` and the `protocolVersion` it was built for; VAF's own terminal app is such a
+  client under `vaf run --attach` (`vaf/harness/ws_client.py`, with a token of its own that
+  never leaves its process). VAF's terminal printer is a
   listener only where VAF's own lanes load it: an agent you build loads no `vaf.cli`, so
   nothing of VAF prints on your stdout (the end of the events section).
 

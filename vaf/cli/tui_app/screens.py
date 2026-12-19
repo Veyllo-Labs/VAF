@@ -488,8 +488,15 @@ class SettingsScreen(ModalScreen[None]):
     def _sync_live_agent(self, key, value) -> None:
         if key not in self._AGENT_SNAPSHOT_KEYS:
             return
+        agent = self.app._bridge.agent
+        if agent is None:
+            # Attached: the running agent is the service's, and this terminal cannot reach
+            # its snapshot; the config is written, the service's agent keeps what it read.
+            from vaf.cli.tui_app.service_bridge import ATTACH_NOTE
+            self.app.add_system_note(ATTACH_NOTE)
+            return
         try:
-            self.app._bridge.agent.config[key] = value
+            agent.config[key] = value
         except Exception:
             pass
 

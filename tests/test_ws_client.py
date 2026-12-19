@@ -1,0 +1,213 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""A program's connection to the running service's `/ws` (vaf/harness/ws_client.py).
+
+A stub `websockets` server on a free loopback port plays the service: it greets the way
+`websocket_endpoint` does, or refuses the way it does (close 4001, 4003), or greets with
+something this client must not talk to. The token travels as the `vaf_token` cookie and never
+in an address, a message or a log record. Each test names the mutation it catches.
+"""
+import contextlib
+import json
+import logging
+import socket
+import threading
+
+import pytest
+
+TOKEN = "eyJ.test-terminal-token.sig"
+
+
+@contextlib.contextmanager
+def stub_service(handler):
+    """A websockets server on 127.0.0.1 and a free port, running `handler(connection)`;
+    yields (base address, the requests it saw)."""
+    from websockets.sync.server import serve
+
+    seen = []
+
+    def _handle(connection):
+        seen.append({"path": connection.request.path,
+                     "cookie": connection.request.headers.get("Cookie", ""),
+                     "origin": connection.request.headers.get("Origin")})
+        handler(connection)
+
+    # The stub's own log is not the client's: it logs the request headers at debug level,
+    # and the tests below search the log for the token the client sent.
+    quiet = logging.Logger("stub-service", level=logging.CRITICAL)
+    quiet.addHandler(logging.NullHandler())
+    server = serve(_handle, "127.0.0.1", 0, logger=quiet)
+    port = server.socket.getsockname()[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{port}", seen
+    finally:
+        server.shutdown()
+        thread.join(5)
+
+
+def _greeting(**over):
+    frame = {"type": "auth_state", "authenticated": True, "accountId": "ab12cd34",
+             "username": "admin", "role": "admin", "protocolVersion": 1}
+    frame.update(over)
+    return frame
+
+
+def _greets(frame, then=None):
+    def handler(connection):
+        connection.send(json.dumps(frame))
+        if then is not None:
+            then(connection)
+        else:
+            with contextlib.suppress(Exception):
+                connection.recv(timeout=5)
+    return handler
+
+
+def test_a_vaf_greeting_opens_and_the_token_is_a_cookie():
+    """The greeting is kept, the token is the `vaf_token` cookie, the address is `/ws` with no
+    query, and no Origin is sent. MUTATION: put the token in the query string."""
+    from vaf.harness.ws_client import ServiceSocket
+    with stub_service(_greets(_greeting())) as (base, seen):
+        sock = ServiceSocket.connect(TOKEN, base=base, open_timeout=5)
+        try:
+            assert sock.greeting["accountId"] == "ab12cd34"
+        finally:
+            sock.close()
+    assert seen[0]["path"] == "/ws"
+    assert seen[0]["cookie"] == f"vaf_token={TOKEN}"
+    assert seen[0]["origin"] is None
+
+
+@pytest.mark.parametrize("frame, words", [
+    ({"type": "session_list", "sessions": []}, "greeting"),
+    (_greeting(authenticated=False), "did not sign this terminal in"),
+    (_greeting(authenticated="yes"), "did not sign this terminal in"),
+    (_greeting(protocolVersion=2), "version 2"),
+    (_greeting(protocolVersion=0), "version 0"),
+    (_greeting(protocolVersion=True), "version True"),
+    (_greeting(protocolVersion=None), "version None"),
+])
+def test_a_greeting_this_client_cannot_talk_to_is_refused(frame, words):
+    """Every greeting that is not VAF's, signed in, at this protocol version: closed and
+    refused. MUTATION: accept any first frame; compare the version with >= - red."""
+    from vaf.harness.ws_client import ServiceRefused, ServiceSocket
+    closed = threading.Event()
+
+    def then(connection):
+        with contextlib.suppress(Exception):
+            connection.recv(timeout=5)
+        closed.set()
+
+    with stub_service(_greets(frame, then)) as (base, _seen):
+        with pytest.raises(ServiceRefused) as caught:
+            ServiceSocket.connect(TOKEN, base=base, open_timeout=5)
+        assert closed.wait(5), "the client left the refused connection open"
+    assert words in caught.value.reason
+    assert TOKEN not in str(caught.value)
+
+
+@pytest.mark.parametrize("code", [4001, 4003])
+def test_the_handlers_close_codes_are_refusals(code):
+    """MUTATION: map the close codes to nothing (a generic sentence, code 0) - red."""
+    from vaf.harness.ws_client import CLOSE_REASONS, ServiceRefused, ServiceSocket
+
+    def handler(connection):
+        connection.close(code, "Authentication required")
+
+    with stub_service(handler) as (base, _seen):
+        with pytest.raises(ServiceRefused) as caught:
+            ServiceSocket.connect(TOKEN, base=base, open_timeout=5)
+    assert caught.value.code == code
+    assert caught.value.reason == CLOSE_REASONS[code]
+
+
+def test_a_port_nobody_answers_on_is_a_refusal_without_the_token(caplog):
+    """MUTATION: let the OSError through, or name the token in the reason - red."""
+    from vaf.harness.ws_client import ServiceRefused, ServiceSocket
+    holder = socket.socket()
+    holder.bind(("127.0.0.1", 0))
+    port = holder.getsockname()[1]
+    holder.close()
+    caplog.set_level(logging.DEBUG)
+    with pytest.raises(ServiceRefused) as caught:
+        ServiceSocket.connect(TOKEN, base=f"http://127.0.0.1:{port}", open_timeout=3)
+    assert "No VAF service answers" in caught.value.reason
+    assert TOKEN not in str(caught.value) and TOKEN not in caplog.text
+
+
+def test_the_handshake_is_never_logged_with_the_cookie(caplog):
+    """The websockets client logs the request headers at debug level; its logger writes
+    nowhere here. MUTATION: pass no logger (the module's default) - red."""
+    from vaf.harness.ws_client import ServiceSocket
+    caplog.set_level(logging.DEBUG)
+    with stub_service(_greets(_greeting())) as (base, _seen):
+        ServiceSocket.connect(TOKEN, base=base, open_timeout=5).close()
+    assert TOKEN not in caplog.text
+
+
+def test_send_refuses_a_type_the_server_does_not_dispatch_on():
+    """MUTATION: drop the CLIENT_TYPES check - red."""
+    from vaf.harness.ws_client import ServiceSocket
+    got = []
+
+    def then(connection):
+        with contextlib.suppress(Exception):
+            got.append(json.loads(connection.recv(timeout=5)))
+
+    with stub_service(_greets(_greeting(), then)) as (base, _seen):
+        sock = ServiceSocket.connect(TOKEN, base=base, open_timeout=5)
+        try:
+            with pytest.raises(ValueError):
+                sock.send("not_a_type", content="x")
+            sock.send("get_sessions")
+        finally:
+            sock.close()
+    assert got == [{"type": "get_sessions"}]
+
+
+def test_frames_yield_every_dict_and_end_with_the_connection():
+    from vaf.harness.ws_client import ServiceSocket
+
+    def then(connection):
+        connection.send(json.dumps({"type": "a_type_from_a_newer_server"}))
+        connection.send("not json")
+        connection.send(json.dumps([1, 2]))
+        connection.send(json.dumps({"type": "session_list", "sessions": []}))
+
+    with stub_service(_greets(_greeting(), then)) as (base, _seen):
+        sock = ServiceSocket.connect(TOKEN, base=base, open_timeout=5)
+        frames = list(sock.frames())
+    assert [f["type"] for f in frames] == ["a_type_from_a_newer_server", "session_list"]
+
+
+def test_the_address_is_this_machines_server_and_8005_with_tls(monkeypatch):
+    """The one address rule for a process on this machine (`internal_api_base`): 8001, and
+    the plain internal port 8005 while TLS is on. MUTATION: hardcode 8001 - red."""
+    from vaf.core.config import Config
+    from vaf.harness.ws_client import service_ws_url
+    real_get = Config.get
+    monkeypatch.setattr(Config, "get", staticmethod(
+        lambda key, default=None: True if key == "local_network_tls_enabled"
+        else real_get(key, default)))
+    assert service_ws_url() == "ws://127.0.0.1:8005/ws"
+    monkeypatch.setattr(Config, "get", staticmethod(
+        lambda key, default=None: False if key == "local_network_tls_enabled"
+        else real_get(key, default)))
+    assert service_ws_url() == "ws://127.0.0.1:8001/ws"
+
+
+def test_the_module_imports_without_the_web_server():
+    """`import vaf.harness.ws_client` loads neither fastapi nor websockets (the server
+    extra is needed only to open a socket)."""
+    import subprocess
+    import sys
+    code = ("import sys; import vaf.harness.ws_client; "
+            "print(sorted(m for m in ('fastapi', 'websockets', 'vaf.harness.web_server') "
+            "if m in sys.modules))")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         timeout=120)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "[]"

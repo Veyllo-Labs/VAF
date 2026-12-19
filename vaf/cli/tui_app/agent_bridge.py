@@ -134,6 +134,41 @@ def _inline_attachments(text: str, on_error=None) -> str:
     return _ATTACH_RE.sub(_read, text) if "@" in text else text
 
 
+def tool_args_preview(args) -> str:
+    """A tool card's one-line input: the first three arguments, each value cut at 24
+    characters. Shared by both bridges (the agent's sink event, the service's `tool_update`)."""
+    if not isinstance(args, dict):
+        return ""
+    return ", ".join(f"{k}={str(v)[:24]}" for k, v in list(args.items())[:3])
+
+
+def show_gate_event(events, evt: dict) -> str:
+    """Show the gate screen for a `gate_required` payload and return the id of the question it
+    shows. One branch for both bridges: the agent's sink event and the service's frame carry
+    the same fields (`vaf/core/confirmation_store.py` builds both)."""
+    gate_id = str(evt.get("gate_id") or "")
+    events.presence("waiting", "needs your permission")
+    # The arguments were dropped here once: the modal asked the user to approve a tool NAME.
+    # The preview is already neutralized and redacted by the gate, and the screen escapes it
+    # again.
+    notes = []
+    if evt.get("args_preview_neutralized"):
+        notes.append(f"{evt['args_preview_neutralized']} hidden char(s) shown")
+    if evt.get("args_preview_redacted"):
+        notes.append(f"{evt['args_preview_redacted']} secret(s) redacted")
+    if evt.get("args_preview_truncated"):
+        notes.append("truncated")
+    if evt.get("command_categories"):
+        notes.append(", ".join(evt["command_categories"]))
+    events.gate_required(str(evt.get("tool", "")),
+                         str(evt.get("reason", "")),
+                         str(evt.get("args_preview", "") or ""),
+                         "; ".join(notes),
+                         offer_standing=evt.get("offer_standing") is not False,
+                         trusts_folder=evt.get("always_trusts_folder") is not False)
+    return gate_id
+
+
 def _write_crash_log():
     """Append the current traceback to the dated crash log; return its path.
 
@@ -482,9 +517,8 @@ class AgentBridge:
             etype = evt.get("type", "")
             if etype == "tool_start":
                 self._tools_ran = True
-                args = evt.get("args") or {}
-                preview = ", ".join(f"{k}={str(v)[:24]}" for k, v in list(args.items())[:3])
-                self.events.tool_start(str(evt.get("tool", "")), preview)
+                self.events.tool_start(str(evt.get("tool", "")),
+                                       tool_args_preview(evt.get("args")))
                 self.events.presence("working", str(evt.get("tool", "")))
             elif etype == "tool_end":
                 ms = evt.get("duration_ms")
@@ -494,26 +528,7 @@ class AgentBridge:
                                      str(evt.get("result", "") or ""))
                 self.events.presence("thinking", "")
             elif etype == "gate_required":
-                self._shown_gate_id = str(evt.get("gate_id") or "")
-                self.events.presence("waiting", "needs your permission")
-                # The arguments were dropped here: the modal asked the user to
-                # approve a tool NAME. The preview is already neutralized and
-                # redacted by the gate, and the screen escapes it again.
-                _notes = []
-                if evt.get("args_preview_neutralized"):
-                    _notes.append(f"{evt['args_preview_neutralized']} hidden char(s) shown")
-                if evt.get("args_preview_redacted"):
-                    _notes.append(f"{evt['args_preview_redacted']} secret(s) redacted")
-                if evt.get("args_preview_truncated"):
-                    _notes.append("truncated")
-                if evt.get("command_categories"):
-                    _notes.append(", ".join(evt["command_categories"]))
-                self.events.gate_required(str(evt.get("tool", "")),
-                                          str(evt.get("reason", "")),
-                                          str(evt.get("args_preview", "") or ""),
-                                          "; ".join(_notes),
-                                          offer_standing=evt.get("offer_standing") is not False,
-                                          trusts_folder=evt.get("always_trusts_folder") is not False)
+                self._shown_gate_id = show_gate_event(self.events, evt)
             elif etype == "gate_decision":
                 self.events.gate_decision(str(evt.get("decision", "")))
             elif etype == "round_start":
@@ -1530,6 +1545,7 @@ def boot_bridge(events, theme_key: str, session_id: Optional[str], verbose: bool
 
     from vaf.cli.cmd.run import (
         _check_and_install_git,
+        _cleanup_stale_subagent_tasks,
         _heartbeat_loop,
         _make_cli_agent,
         _quiet_cli_http_logs,
@@ -1538,7 +1554,6 @@ def boot_bridge(events, theme_key: str, session_id: Optional[str], verbose: bool
     from vaf.cli.tui import TUI
     from vaf.core.session import SessionManager
     from vaf import set_current_session_id
-    from vaf.core.subagent_ipc import cleanup_other_sessions
 
     _quiet_cli_http_logs()
     boot_tui = TUI(theme_key)
@@ -1602,7 +1617,8 @@ def boot_bridge(events, theme_key: str, session_id: Optional[str], verbose: bool
         session_mgr.save(session)
 
     set_current_session_id(session.id)
-    cleanup_other_sessions()
+    # The queue is shared with a running service, whose chats' tasks this must not end.
+    _cleanup_stale_subagent_tasks()
     session_mgr.cleanup_empty(exclude_session_id=session.id)
 
     # One-time repair: sessions from before scope stamping have no owner, and

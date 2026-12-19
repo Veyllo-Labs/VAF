@@ -1,0 +1,216 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""A program's connection to the running VAF service over its versioned `/ws`.
+
+The terminal app attached to the service (`vaf run --attach`, `vaf/cli/tui_app/service_bridge.py`)
+is the first client of it that is not a browser. `ServiceSocket.connect` opens the socket on
+this machine's own address of the server (`parent_relay.internal_api_base()`: port 8001, or
+the plain internal port 8005 while TLS is on), checks the greeting, and hands back a socket
+that sends only the registered client types (`ws_protocol.CLIENT_TYPES`) and yields every frame
+the server sends as a dict.
+
+THE TOKEN never forms part of an address. It travels as the `vaf_token` cookie, the way the
+web UI's own socket carries it: an address is what gets written down (the websockets client
+logs its request line at debug level, a proxy logs what it relays, an exception names the
+address it failed on), and a token in the query string would be in each of them. The
+websockets client logs to a logger of its own here that writes nowhere, since at debug level
+it also logs the request headers. No message this module raises names the token or the
+address it was sent with.
+
+THE GREETING decides whether this is a VAF it can talk to: the first frame must be
+`auth_state`, `authenticated` must be true, and `protocolVersion` must equal this side's
+`PROTOCOL_VERSION`. Anything else closes the socket and raises `ServiceRefused`, as do the
+handler's close codes (4001 sign-in refused, 4003 refused by the network rules) and a port
+that nobody answers on.
+
+Harness, not framework, for the reason `ws_protocol.py` gives: `/ws` is VAF's product wire,
+and a stranger's own harness never speaks it. Stdlib, the `vaf` facade and `ws_protocol` at
+import; `websockets` (the `server` extra) only when a socket is opened, so importing this
+module needs no fastapi.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from typing import Any, Dict, Iterator, Optional
+
+from vaf.harness.ws_protocol import CLIENT_TYPES, PROTOCOL_VERSION
+
+__all__ = ["ServiceRefused", "ServiceSocket", "check_greeting", "service_ws_url"]
+
+# The cookie the server reads the token from (`VAF_TOKEN_COOKIE` in vaf/harness/web_server.py,
+# which this module may not import: that one needs fastapi).
+TOKEN_COOKIE = "vaf_token"
+
+# What the handler's close codes mean for this client (`websocket_endpoint`).
+CLOSE_REASONS = {
+    4001: "The VAF service did not accept this terminal's sign-in.",
+    4003: "The VAF service refused the connection (its network rules or the second factor).",
+}
+
+
+class ServiceRefused(Exception):
+    """The service could not be reached, or refused this client. `reason` is a sentence for a
+    person; `code` the close code (0 when there was none). Neither ever names the token."""
+
+    def __init__(self, reason: str, code: int = 0) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.code = int(code or 0)
+
+
+def _quiet_logger() -> logging.Logger:
+    """A logger outside the logging tree that writes nowhere: the websockets client logs the
+    handshake's request line and headers, the cookie among them, at debug level, and the
+    root logger of the process (or a test's capture) must never receive them."""
+    quiet = logging.Logger("vaf.harness.ws_client.wire", level=logging.CRITICAL)
+    quiet.addHandler(logging.NullHandler())
+    quiet.propagate = False
+    return quiet
+
+
+def service_ws_url(base: Optional[str] = None) -> str:
+    """`ws://...:port/ws` of this machine's VAF server: `base` (an `http://` address), else
+    `parent_relay.internal_api_base()`, the one address rule for a process on this machine."""
+    if base is None:
+        from vaf.core.parent_relay import internal_api_base
+        base = internal_api_base()
+    base = str(base).rstrip("/")
+    if base.startswith("https://"):
+        base = "wss://" + base[len("https://"):]
+    elif base.startswith("http://"):
+        base = "ws://" + base[len("http://"):]
+    return f"{base}/ws"
+
+
+def check_greeting(frame: Any) -> None:
+    """Raise `ServiceRefused` unless `frame` is the greeting of a VAF this client can talk to:
+    `auth_state`, `authenticated` true, `protocolVersion` equal to `PROTOCOL_VERSION`."""
+    if not isinstance(frame, dict) or frame.get("type") != "auth_state":
+        raise ServiceRefused("The VAF service did not answer with its greeting.")
+    if frame.get("authenticated") is not True:
+        raise ServiceRefused("The VAF service did not sign this terminal in.")
+    version = frame.get("protocolVersion")
+    if isinstance(version, bool) or version != PROTOCOL_VERSION:
+        raise ServiceRefused(
+            f"The VAF service speaks version {version!r} of its connection protocol and this "
+            f"terminal speaks version {PROTOCOL_VERSION}. Run the same VAF version for both.")
+
+
+class ServiceSocket:
+    """One connection to the running service's `/ws`."""
+
+    def __init__(self, connection, greeting: Dict[str, Any]) -> None:
+        self._socket = connection
+        self.greeting = greeting
+        self._send_lock = threading.Lock()
+
+    @classmethod
+    def connect(cls, token: str, *, base: Optional[str] = None,
+                open_timeout: float = 10.0) -> "ServiceSocket":
+        from websockets.exceptions import InvalidHandshake
+        from websockets.sync.client import connect
+
+        from vaf.core.log_helper import WS_MAX_SIZE_BYTES
+
+        url = service_ws_url(base)
+        try:
+            connection = connect(
+                url,
+                additional_headers={"Cookie": f"{TOKEN_COOKIE}={token}"},
+                # A program, not a page: no Origin, so the origin guard does not judge it.
+                origin=None,
+                # The address is this machine's: a proxy from the environment would see the
+                # cookie, and has no business with a loopback connection.
+                proxy=None,
+                max_size=WS_MAX_SIZE_BYTES,
+                open_timeout=open_timeout,
+                logger=_quiet_logger(),
+            )
+        except InvalidHandshake as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            raise ServiceRefused(
+                "The VAF service refused the connection"
+                + (f" (HTTP {status})." if status else ".")) from None
+        except (OSError, TimeoutError):
+            raise ServiceRefused(
+                f"No VAF service answers at {url.split('/ws', 1)[0]}.") from None
+        try:
+            greeting = json.loads(connection.recv(timeout=open_timeout))
+        except Exception:
+            code = _close_code(connection)
+            _close_quietly(connection)
+            raise ServiceRefused(
+                CLOSE_REASONS.get(code, "The VAF service closed the connection before its "
+                                        "greeting."), code=code) from None
+        try:
+            check_greeting(greeting)
+        except ServiceRefused:
+            _close_quietly(connection)
+            raise
+        return cls(connection, greeting)
+
+    def send(self, type: str, **fields: Any) -> None:
+        """Send one frame. A `type` the server does not dispatch on (`CLIENT_TYPES`) is refused
+        here, before anything is sent. Safe from any thread."""
+        if type not in CLIENT_TYPES:
+            raise ValueError(f"not a /ws client type: {type!r}")
+        frame = dict(fields)
+        frame["type"] = type
+        with self._send_lock:
+            self._socket.send(json.dumps(frame, ensure_ascii=False))
+
+    def recv(self, timeout: Optional[float] = None) -> Optional[Dict[str, Any]]:
+        """The next frame as a dict, None once the connection has ended. Raises TimeoutError
+        when `timeout` passes without a frame. A frame that is not a JSON object is skipped."""
+        from websockets.exceptions import ConnectionClosed
+        while True:
+            try:
+                raw = self._socket.recv(timeout=timeout)
+            except ConnectionClosed:
+                return None
+            try:
+                frame = json.loads(raw)
+            except Exception:
+                continue
+            if isinstance(frame, dict):
+                return frame
+
+    def frames(self) -> Iterator[Dict[str, Any]]:
+        """Every frame the server sends, until the connection ends. A type the protocol table
+        does not list is yielded too: a newer server may add types, and a reader skips what it
+        does not know."""
+        while True:
+            frame = self.recv()
+            if frame is None:
+                return
+            yield frame
+
+    @property
+    def close_code(self) -> int:
+        return _close_code(self._socket)
+
+    def close(self) -> None:
+        _close_quietly(self._socket)
+
+    def __enter__(self) -> "ServiceSocket":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+
+def _close_code(connection) -> int:
+    try:
+        return int(getattr(connection, "close_code", None) or 0)
+    except Exception:
+        return 0
+
+
+def _close_quietly(connection) -> None:
+    try:
+        connection.close()
+    except Exception:
+        pass

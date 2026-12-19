@@ -420,7 +420,12 @@ def test_own_ui_uses_the_facade_only():
 
 def test_the_own_ui_section_names_real_primitives():
     """Every `vaf.X` and `Agent.X` the "Build your own UI" section of docs/EMBEDDING.md
-    names exists. MUTATION: rename one name in the section - red."""
+    names exists. A `vaf.X` that is a subpackage (`vaf.cli`) counts when Python finds the
+    module, not only when an earlier test happened to import it: `hasattr(vaf, "cli")`
+    alone made this test pass in the full suite and fail when its file ran alone.
+    MUTATION: rename one name in the section, a function or the subpackage - red."""
+    import importlib.util
+
     import vaf
 
     doc = (ROOT / "docs" / "EMBEDDING.md").read_bytes().decode("utf-8")
@@ -432,4 +437,6 @@ def test_the_own_ui_section_names_real_primitives():
     for name in sorted(names):
         owner, attr = name.split(".", 1)
         target = vaf if owner == "vaf" else vaf.Agent
-        assert hasattr(target, attr), f"docs/EMBEDDING.md names {name}, which does not exist"
+        found = hasattr(target, attr) or (
+            owner == "vaf" and importlib.util.find_spec(f"vaf.{attr}") is not None)
+        assert found, f"docs/EMBEDDING.md names {name}, which does not exist"

@@ -10,6 +10,12 @@ patching `APIBackendManager` on its module. Seventy and fifteen such lines were 
 The facade-level ones are converted; what is left is pinned here as a ceiling, so a new
 test uses the primitive instead of writing the eighty-sixth copy.
 
+What the class-patch pattern does not count: a tripwire. A test that binds the manager
+class to a local name and replaces a method with one that only raises refuses a lane (it
+proves the lane is never reached) and fakes no model; tests/test_voice_scripted_backend.py
+does that for `APIBackendManager.__init__`. Anything that answers instead of raising is a
+fake and belongs to the ceiling.
+
 Embedder-facing code (the vendorable contract suite, the examples) has none at all: it is
 what a stranger copies, and it must show the supported way. That includes the voice turn's
 reply layer: a `VoiceTurnEngine` takes its scripted model as `backend=`, so patching

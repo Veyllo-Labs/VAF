@@ -8,22 +8,29 @@ microphone, the transport and the TTS; the engine owns the decision - noise
 gate, STT, speaker verification, the reflex policy, the first-layer reply and
 the delegate decision - and hands you ONE TurnOutcome per utterance.
 
-Two seams make this example self-contained:
+Three seams make this example self-contained:
 - `transcribe` is injected (a scripted STT here; plug in your recognizer),
-  so the example needs neither the speech extra nor a microphone.
+  so the example needs neither the speech extra nor a microphone, and no
+  audio goes to a speech provider.
 - TTS is simply `print()` - the outcome carries text + language; speaking
   it is the embedder's half.
-
-The reply layer runs on your configured provider (like every engine call),
-so a provider key (or the local model) must be set up - see EMBEDDING.md.
+- `backend` decides the reply layer. Without --offline it is None and the
+  reply runs on your configured provider (like every engine call), so a
+  provider key (or the local model) must be set up - see EMBEDDING.md.
 
     venv/bin/python examples/09_voice_turn.py             # your configured model
     venv/bin/python examples/09_voice_turn.py --offline   # no model, no key
 
 --offline answers the reply layer from a script (vaf.ScriptedBackend passed as
-backend=): one reply is one step of the script, nothing reaches a network and
-nothing is booked as spend. Like the other examples, it runs in your VAF home
-(the rolling call transcript is written there and cleared again at the end).
+backend=): one reply is one step of the script, and the reply needs no key,
+reaches no network and books nothing as spend. Only the reply layer is
+scripted: speech-to-text and speaker ID keep their configured lanes unless you
+inject them (here `transcribe` is injected, and no voice profile is enrolled).
+Like the other examples, it runs in your VAF home: the reply's clock line reads
+the time zone of `username`, which creates that user's default profile under
+~/.vaf/users/alice/ (identity.json, user_identity.json, soul.md) when there is
+none, and nothing removes it. The rolling call transcript is kept in memory
+only and cleared by engine.end().
 """
 import io
 import os

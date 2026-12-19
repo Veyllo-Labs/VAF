@@ -38,8 +38,9 @@ venv/bin/python examples/01_hello_agent.py
     model" in [docs/EMBEDDING.md](../docs/EMBEDDING.md)) through the real engine,
     tools and session store, and 09's voice turn engine takes the script for its
     reply layer; without it they use your configured model. Offline mode still
-    writes into your VAF home like a normal run: 05 saves its chat there, 09 its
-    rolling call transcript (cleared at the end), and none of them books spend.
+    writes into your VAF home like a normal run: 05 saves its chat there, 09 the
+    default profile of its user `alice` (`~/.vaf/users/alice/`, created by the
+    reply's clock line and never removed), and none of them books spend.
     Any other argument (`--help`, a mistyped flag) prints the usage line and
     stops, so it never runs on your model by accident.
   - **A working model backend:** 03, and the six above without `--offline`.

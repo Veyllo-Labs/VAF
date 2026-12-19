@@ -518,9 +518,11 @@ scripted step for round <n> raised ...`).
 another agent building its engine with the same instance raises ValueError. Build one per
 agent. A `VoiceTurnEngine(backend=...)` (see "Running a voice turn yourself") is an owner
 the same way: one engine on a backend that an agent or another engine already serves
-raises ValueError, and so does an agent built on an engine's backend. The binding is made when the engine starts to build and is not undone, also when that
-build fails afterwards: an agent that you build again after a failed construction needs a new
-`ScriptedBackend`.
+raises ValueError, and so does an agent built on an engine's backend. The binding is made
+when the engine starts to build and is not undone, also when that build fails afterwards:
+an agent that you build again after a failed construction needs a new `ScriptedBackend`.
+A voice turn engine holds its backend for good as well: `engine.end()` ends the call, not
+the binding, so the next call's engine gets a new `ScriptedBackend`.
 
 **The backend wins over the configuration.** With `backend=`, the provider, the model and the
 key in `config=` or on disk are not used for the agent's turns: `Agent(config={"provider":
@@ -642,9 +644,10 @@ dict decides the provider and model of THIS agent's chat. Which provider reads i
 runs the browser agent, the background thinking runs, the sub-agents and the voice call
 is decided from the machine configuration (`~/.vaf/config.json`), whatever an embedded
 `Agent` carries: those lanes read `Config.get`, and none is handed the agent's config.
-(A `VoiceTurnEngine` built with a scripted `backend=` asks no provider at all; see
-"Running a voice turn yourself".) The decision is made in one place in the framework, `vaf/core/model_roles.py`
-(`resolve_role`, `resolve_roles`), which every one of those lanes asks and which
+(A `VoiceTurnEngine` built with a scripted `backend=` asks no provider for its reply
+layer; see "Running a voice turn yourself".) The decision is made in one place in the
+framework, `vaf/core/model_roles.py` (`resolve_role`, `resolve_roles`), which every one
+of those lanes asks and which
 `vaf providers` prints. It is not on the facade yet, deliberately: a public
 `vaf.model_roles(config)` would promise a per-agent answer the lanes cannot keep. Its
 `config` parameter is the seam for the change that makes them read the agent's config,
@@ -2891,7 +2894,7 @@ state = {"history": [], "lang": "de", "scope": "your-tenant-scope",
 engine = VoiceTurnEngine(
     state,
     transcribe=my_stt,            # (wav_bytes, **kw) -> (text, detected_lang)
-    lane_speaks=lambda lang: True,# which languages YOUR tts can speak
+    lane_speaks=lambda lang: True,  # which languages YOUR tts can speak
     backend=None,                 # or vaf.ScriptedBackend([...]): no model needed
 )
 outcome = engine.turn(wav_bytes, session_id="call-1",
@@ -2960,8 +2963,12 @@ The division of labor, stated plainly:
   becomes `outcome.delegate` under the same gates as a model's. A script that
   runs out, or a `failure(...)` step, makes a reply `llm_failed` and a chime-in
   silent; nothing raises. With a backend the exclusive-model belt (`busy_local`)
-  is skipped, because no local server serves the reply, no lane is resolved from
-  the configuration and nothing is booked as spend. Only a `ScriptedBackend` is
+  is skipped, because no local server serves the reply, no model lane is resolved
+  from the configuration and nothing is booked as spend. That covers the reply
+  layer only: speech-to-text and speaker ID keep their configured lanes unless
+  you inject them (without a `transcribe` seam the configured recognizer gets the
+  audio, which for a cloud speech provider means an upload; example 09 injects
+  `transcribe` and has no enrolled voice profile). Only a `ScriptedBackend` is
   accepted (TypeError at construction otherwise), and one backend serves one
   engine or one agent (ValueError otherwise). The memory lookup for a verified
   speaker is not part of the model and still runs, as in a normal turn, when the

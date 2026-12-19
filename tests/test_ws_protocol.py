@@ -213,9 +213,9 @@ def frame_built_types():
 def test_server_types_cover_every_sender():
     """Three sources, each must be inside SERVER_TYPES: the types the web UI's listeners
     handle that some code in vaf/ builds a frame of, every `{"type": ...}` literal of the two
-    web modules, and every literal frame type at a web sink call anywhere in vaf/. What the UI
-    handles and nothing sends is exactly the three named in the registry's docstring.
-    MUTATION: remove `chat_wait` from SERVER_OWN_TYPES - red."""
+    web modules, and every literal frame type at a web sink call anywhere in vaf/. No listener
+    handles a type nothing sends. MUTATION: remove `chat_wait` from SERVER_OWN_TYPES - red;
+    restore the page's `config` branch - red."""
     consumed = set(wire.extract_consumed(ROOT))
     built = frame_built_types()
     handled = consumed & built
@@ -227,7 +227,7 @@ def test_server_types_cover_every_sender():
     unregistered = {name: sites for name, sites in sinks.items() if name not in SERVER_TYPES}
     assert not unregistered, f"sent to a browser but not registered: {unregistered}"
     unsent = consumed - built - vaf.UI_EVENT_TYPES
-    assert unsent == {"api_models", "contact_reply_pending", "config"}, sorted(unsent)
+    assert unsent == set(), sorted(unsent)
 
 
 def test_no_dead_server_type():
@@ -279,9 +279,229 @@ def test_error_frames_carry_a_registered_code():
             f"web_server.py:{call.lineno}: the code must be a literal")
         assert code.value in ERROR_CODES, f"web_server.py:{call.lineno}: {code.value!r}"
         assert len(call.args) >= 2, f"web_server.py:{call.lineno}: no message"
-    used = {call.args[0].value for call in calls}
-    # Every code but the gate's two (sent through refusal_frame) has a site here.
-    assert used == set(ERROR_CODES) - {"unknown_type", "bad_frame"}, sorted(used)
+    used = {call.args[0].value for call in calls} | _answer_codes_used()
+    # Every code but the gate's two (sent through refusal_frame) has a site here, in an error
+    # frame or an answer frame. MUTATION: register a code nobody sends - red.
+    assert used == set(ERROR_CODES) - {"unknown_type", "bad_frame"}, sorted(
+        used ^ (set(ERROR_CODES) - {"unknown_type", "bad_frame"}))
+
+
+def test_the_registry_holds_the_eighteen_codes():
+    """One table for error frames and answer frames, each code with its meaning. MUTATION: drop
+    `blocked` from ERROR_CODES - red (here, and in the doc table test)."""
+    assert set(ERROR_CODES) == {
+        "access_denied", "room_rate", "room_failed", "room_refused", "app_not_paired",
+        "invitation_closed", "unknown_account", "own_account", "unknown_type", "bad_frame",
+        "admin_required", "invalid_command", "not_found", "conflict", "busy", "unavailable",
+        "blocked", "failed"}
+    assert all(isinstance(m, str) and m.strip() and "\n" not in m for m in ERROR_CODES.values())
+
+
+def test_error_frames_name_their_command():
+    """Every error frame of the server names the client type it answers, the dispatched
+    `type` itself, so a client with several requests in flight knows which one was refused.
+    MUTATION: drop `command=type` at one site - red; write `command="chat"` - red."""
+    calls, _ = _error_sites()
+    assert len(calls) >= 27
+    for call in calls:
+        command = [k.value for k in call.keywords if k.arg == "command"]
+        assert len(command) == 1, f"web_server.py:{call.lineno}: no command="
+        assert isinstance(command[0], ast.Name) and command[0].id == "type", (
+            f"web_server.py:{call.lineno}: command must be the dispatched type")
+
+
+# ── answer frames ───────────────────────────────────────────────────────────
+
+def _parents(tree):
+    parents = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[child] = node
+    return parents
+
+
+def _enclosing_function(node, parents):
+    while node in parents:
+        node = parents[node]
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return node
+    return None
+
+
+def _binds(target, name):
+    return any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(target))
+
+
+def _name_bindings(function, name):
+    """Every value bound to `name` in `function`: `(node, value)` for a plain or tuple
+    assignment, value None for any form that hides it (augmented, annotated, walrus, a loop
+    or `with` target), so the caller refuses those."""
+    out = []
+    for node in ast.walk(function):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == name:
+                    out.append((node, node.value))
+                elif isinstance(target, (ast.Tuple, ast.List)):
+                    for index, element in enumerate(target.elts):
+                        if isinstance(element, ast.Name) and element.id == name:
+                            value = node.value
+                            ok = (isinstance(value, (ast.Tuple, ast.List))
+                                  and len(value.elts) == len(target.elts))
+                            out.append((node, value.elts[index] if ok else None))
+                        elif not isinstance(element, ast.Name) and _binds(element, name):
+                            out.append((node, None))
+        elif isinstance(node, (ast.AugAssign, ast.AnnAssign)) and _binds(node.target, name):
+            out.append((node, None))
+        elif isinstance(node, ast.NamedExpr) and node.target.id == name:
+            out.append((node, None))
+        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)) and _binds(node.target, name):
+            out.append((node, None))
+        elif isinstance(node, (ast.With, ast.AsyncWith)) and any(
+                item.optional_vars is not None and _binds(item.optional_vars, name)
+                for item in node.items):
+            out.append((node, None))
+    return out
+
+
+def _code_problem(value, function, allow_none=True):
+    """Why `value` is no valid `code`, or None: a registered literal, `None`, a conditional of
+    those, or a name every binding of which in the enclosing function is a literal of them."""
+    if isinstance(value, ast.Constant):
+        if value.value is None:
+            return None if allow_none else "None beside an error text that is always set"
+        if isinstance(value.value, str) and value.value in ERROR_CODES:
+            return None
+        return f"unregistered code {value.value!r}"
+    if isinstance(value, ast.IfExp):
+        return _code_problem(value.body, function) or _code_problem(value.orelse, function)
+    if isinstance(value, ast.Name):
+        bindings = _name_bindings(function, value.id)
+        if not bindings:
+            return f"`{value.id}` is never bound"
+        for node, bound in bindings:
+            if bound is None:
+                return f"`{value.id}` is bound by a {type(node).__name__} at line {node.lineno}"
+            if not isinstance(bound, ast.Constant):
+                return f"`{value.id}` at line {node.lineno}: not a literal"
+            problem = _code_problem(bound, function)
+            if problem:
+                return f"`{value.id}` at line {node.lineno}: {problem}"
+        return None
+    return f"not a literal, a conditional or a name: {ast.unparse(value)}"
+
+
+def _answer_sites():
+    """`(dict node, type, error value, code value or None, enclosing function)` for every
+    dict of web_server.py with a literal type other than `error` and an `error` that is not
+    the constant None."""
+    tree = ast.parse(SERVER.read_bytes())
+    parents = _parents(tree)
+    out = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Dict):
+            continue
+        keys = {k.value: v for k, v in zip(node.keys, node.values) if isinstance(k, ast.Constant)}
+        kind, error = keys.get("type"), keys.get("error")
+        if not (isinstance(kind, ast.Constant) and isinstance(kind.value, str)) or kind.value == "error":
+            continue
+        if error is None or (isinstance(error, ast.Constant) and error.value is None):
+            continue
+        out.append((node, kind.value, error, keys.get("code"), _enclosing_function(node, parents)))
+    return out
+
+
+def _literal_codes(value, function):
+    if isinstance(value, ast.Constant):
+        return {value.value} if isinstance(value.value, str) else set()
+    if isinstance(value, ast.IfExp):
+        return _literal_codes(value.body, function) | _literal_codes(value.orelse, function)
+    if isinstance(value, ast.Name):
+        return set().union(*(_literal_codes(bound, function)
+                             for _, bound in _name_bindings(function, value.id) if bound is not None))
+    return set()
+
+
+def _answer_codes_used():
+    used = set()
+    for _, _, _, code, function in _answer_sites():
+        if code is not None:
+            used |= _literal_codes(code, function)
+    return used
+
+
+def test_answer_frames_carry_a_registered_code():
+    """Every answer frame of the server that carries an `error` text carries a `code` a client
+    can decide by: a registered literal, None, a conditional of those, or a name bound only to
+    those. MUTATION: delete one site's `code` - red; write `"code": "faild"` - red; bind
+    `refusal_code` once to a computed string - red; a bare None beside a literal text - red."""
+    sites = _answer_sites()
+    assert len(sites) >= 114, f"the scan found too little: {len(sites)}"
+    problems = []
+    for node, kind, error, code, function in sites:
+        if code is None:
+            problems.append(f"web_server.py:{node.lineno} {kind}: no code beside its error")
+            continue
+        literal_text = isinstance(error, (ast.Constant, ast.JoinedStr))
+        problem = _code_problem(code, function, allow_none=not literal_text)
+        if problem:
+            problems.append(f"web_server.py:{node.lineno} {kind}: {problem}")
+    assert not problems, "\n".join(problems)
+
+
+def _codes_by_site():
+    out = {}
+    for _, kind, error, code, _ in _answer_sites():
+        out.setdefault((kind, ast.unparse(error)), []).append(ast.unparse(code) if code else None)
+    return out
+
+
+def test_answer_codes_by_site():
+    """The meaning of a code is pinned at named sites, so a code that is merely registered is
+    not enough. MUTATION: give the scan block of a skill `failed` - red; give the success path
+    of `model_download_done` a bare `"failed"` - red; answer an `already decided` handoff
+    `not_found` - red."""
+    sites = _codes_by_site()
+    expect = {
+        ("custom_tool_error", "'Admin permission required to create tools.'"): "'admin_required'",
+        ("trusted_source_updated", "'Category name already exists'"): "'conflict'",
+        ("trusted_source_updated", "'name and url required'"): "'invalid_command'",
+        ("stt_error", "'STT is disabled in settings'"): "'unavailable'",
+        ("stt_error", "str(busy)"): "'busy'",
+        ("skill_error", "_fmt_findings(_scan)"): "'blocked'",
+        ("skill_error", "str(_blk)"): "'blocked'",
+        ("voice_call_error", "'session_not_owned'"): "'access_denied'",
+        ("voice_call_error", "'no_call'"): "'not_found'",
+        ("voice_call_error", "'busy'"): "'busy'",
+        ("update_automation_result", "'Automation not found'"): "'not_found'",
+        ("create_automation_result", "'No account on this connection'"): "'access_denied'",
+        ("model_download_done", "'Admin permission required to download models.'"): "'admin_required'",
+        ("model_download_done", "err"): "None if success else 'failed'",
+        ("thinking_workspace_handoff_result", "refusal"): "refusal_code",
+    }
+    for site, code in expect.items():
+        assert site in sites, site
+        assert set(sites[site]) == {code}, (site, sites[site])
+    # The handoff's refusal and its code are bound together, each pair in both decisions.
+    tree = ast.parse(SERVER.read_bytes())
+    pairs = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Tuple):
+            names = [getattr(e, "id", None) for e in node.targets[0].elts]
+            if "refusal_code" in names and isinstance(node.value, ast.Tuple):
+                values = dict(zip(names, (getattr(v, "value", None) for v in node.value.elts)))
+                pairs.append((values["refusal"], values["refusal_code"]))
+    assert sorted(pairs) == sorted(2 * [
+        ("handoff not found", "not_found"), ("handoff already decided", "conflict"),
+        ("handoff is being decided", "busy"), ("handoff decision not saved", "failed")])
+    # How many sites carry which code: a moved site shows here first.
+    counts = {}
+    for _, _, _, code, _ in _answer_sites():
+        if isinstance(code, ast.Constant):
+            counts[code.value] = counts.get(code.value, 0) + 1
+    assert counts == {"admin_required": 18, "invalid_command": 23, "not_found": 5, "conflict": 4,
+                      "busy": 2, "unavailable": 4, "blocked": 2, "access_denied": 2,
+                      "failed": 51}, counts
 
 
 def test_the_messages_stayed_the_same():
@@ -307,9 +527,11 @@ def test_the_room_rate_refusal_keeps_its_shape():
     calls, _ = _error_sites()
     rate = [c for c in calls if c.args[0].value == "room_rate"]
     assert len(rate) == 1
-    assert [k.arg for k in rate[0].keywords] == ["client_id"]
-    frame = error_frame("room_rate", "Too many", client_id="abc")
-    assert frame == {"type": "error", "code": "room_rate", "message": "Too many", "client_id": "abc"}
+    assert sorted(k.arg for k in rate[0].keywords) == ["client_id", "command"]
+    frame = error_frame("room_rate", "Too many", command="room_say", client_id="abc")
+    assert frame == {"type": "error", "code": "room_rate", "message": "Too many",
+                     "command": "room_say", "client_id": "abc"}
+    assert list(frame) == ["type", "code", "message", "command", "client_id"]
 
 
 def test_error_frame_refuses_an_unknown_code():
@@ -318,6 +540,12 @@ def test_error_frame_refuses_an_unknown_code():
         "type": "error", "code": "access_denied", "message": "Access denied"}
     with pytest.raises(ValueError, match="access_denid"):
         error_frame("access_denid", "Access denied")
+    # The command a frame answers must be a type a client can send. MUTATION: drop the
+    # CLIENT_TYPES check - red.
+    assert error_frame("access_denied", "Access denied", command="load_session")["command"] == "load_session"
+    with pytest.raises(ValueError, match="no_such"):
+        error_frame("access_denied", "Access denied", command="no_such")
+    # The gate's answers echo nothing. MUTATION: give refusal_frame a command - red.
     for code in ("unknown_type", "bad_frame"):
         frame = ws_protocol.refusal_frame(code)
         assert set(frame) == {"type", "code", "message"} and frame["code"] == code
@@ -513,7 +741,7 @@ def test_flow_doc_names_every_registered_type():
 
 
 def test_flow_doc_states_version_and_codes():
-    """MUTATION: remove the `bad_frame` row - red."""
+    """MUTATION: remove the `bad_frame` row - red; remove the `blocked` row - red."""
     section = _flow_section("### Version, registry and errors")
     assert "`protocolVersion`" in section and f"version {ws_protocol.PROTOCOL_VERSION}" in section
     assert "vaf/harness/ws_protocol.py" in section and "web/lib/wsProtocol.ts" in section
@@ -527,6 +755,29 @@ def test_flow_doc_states_version_and_codes():
             "matched") in flat
     assert "shows its own localised text per `code`" in flat
     assert "the two type lists are generated but not yet consumed" in flat
+    # Answer frames and the command an error frame names. MUTATION: drop either bullet - red.
+    assert "**Answer frames.** An answer the server builds with an `error` text" in flat
+    assert "non-null exactly when `error` is" in flat
+    assert "`command` names the client type the frame answers" in flat
+
+
+def test_no_doc_claims_what_the_page_no_longer_does():
+    """The page handles `sidebar_documents_denied` and shows no contact-reply banner; the
+    registry no longer lists types sent by nothing. MUTATION: restore "The web UI does not
+    handle it." on the `sidebar_documents_denied` line - red; restore the banner clause in
+    FRONT_OFFICE.md - red; restore the registry's "sent by nothing" sentence - red."""
+    server = [item for item in _bullets(_flow_section("### Server → Client"))
+              if item.startswith("`sidebar_documents_denied`")]
+    assert len(server) == 1
+    assert "does not handle it" not in server[0]
+    assert "`main.sidebarDocumentsDenied`" in server[0]
+    front = " ".join((ROOT / "docs" / "agents" / "FRONT_OFFICE.md").read_text(encoding="utf-8").split())
+    assert "the Web UI's banner are still in place" not in front
+    assert "the Web UI's approval banner is gone" in front
+    assert "sent by nothing" not in " ".join(ws_protocol.__doc__.split())
+    flow = " ".join(FLOW.read_text(encoding="utf-8").split())
+    assert "The UI shows Approve/Reject" not in flow
+    assert "`history_update`, `contact_reply_pending`, `session_unread`" not in flow
 
 
 def test_flow_doc_says_what_holds_a_reload_and_who_deletes_a_room():

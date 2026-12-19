@@ -13,7 +13,11 @@ The table, in one place:
   ``coder_output``) and ``SERVER_OWN_TYPES`` (the frames the server builds itself: answers,
   lists, the voice and speech lanes, the greeting).
 * ``ERROR_CODES``: the ``code`` of every ``{"type": "error"}`` frame, beside its ``message``
-  text. A client decides by the code; the text is for a person and may be reworded.
+  text, and of every answer frame the server builds with an ``error`` text (``skill_error``,
+  ``stt_error``, ``create_automation_result`` and the like), beside that text. One table for
+  both: a code means the same in every frame. A client decides by the code; the text is for a
+  person and may be reworded. An error frame also names the client type it answers
+  (``command``), except the gate's two answers, which never echo what they refused.
 * ``PROTOCOL_VERSION``: sent in the first frame of every connection (``auth_state``,
   ``protocolVersion``). The version rule: it goes up only for a break, a type or a field a
   client reads removed or renamed, or a field whose meaning changed. A new type, a new
@@ -30,17 +34,21 @@ snapshot's extractor reads off the handler's if/elif chain; ``SERVER_TYPES`` hol
 the web UI's listeners handle that something sends, every frame literal of the two web modules
 and every literal frame type at a web sink call anywhere in vaf/, and every own type is a
 string constant somewhere in vaf/ (no dead entry); every error frame of web_server.py is built
-by ``error_frame`` with a literal registered code. The registry declares, the snapshot
+by ``error_frame`` with a literal registered code and names its ``command``; every answer
+frame of web_server.py with an ``error`` text carries a registered ``code``, non-null exactly
+when the text is. The registry declares, the snapshot
 measures, the test ties them. web/lib/wsProtocol.ts is generated from this module
 (``scripts/wire_contract.py --write``); the protocol doc is the "Message Types" section of
 docs/web-ui/WEBUI_WEBSOCKET_FLOW.md.
 
 Named boundaries: the payload fields of each type are not declared here (the doc describes
-them), except the step-list speaker words of ``new_log``; the ``error``/``reason`` texts
-inside the other answer frames (``skill_error``, ``stt_error`` and the like) carry no code
-yet; a type is registered once, not per direction of a reply. Three types the web UI
-handles are sent by nothing and are therefore not registered: ``api_models``,
-``contact_reply_pending`` and ``config`` (``get_config`` answers ``config_update``).
+them), except the step-list speaker words of ``new_log``; the frames whose ``reason`` is
+already a token (``learn_denied``, ``regenerate_refused``, ``sidebar_documents_denied``,
+``document_preview_busy``, ``tts_state``, and ``voice_turn_end``/``voice_call_started``,
+which refuse nothing) keep that token and carry no ``code``, because a second name for the
+same answer would add nothing a client can decide on; the ``error`` of a
+``mcp_server_test_result`` the server built from a connection test it carried out is that
+test's result, not a refusal; a type is registered once, not per direction of a reply.
 
 Harness, not framework: /ws is VAF's product wire. A stranger's own harness never speaks it;
 a stranger's own UI against VAF's server does, and reads this table through the doc and the
@@ -145,7 +153,8 @@ STEP_LIST_SOURCE_WORDS: Tuple[str, ...] = (
     "Agent", "Info", "Router", "Step", "System", "Whare Wananga",
 )
 
-# The `code` of an error frame, and what it means. A client decides by the code.
+# The `code` of an error frame and of an answer frame with an `error` text, and what it means.
+# A client decides by the code.
 ERROR_CODES: Dict[str, str] = {
     "access_denied": "the connection's account may not act on that chat, room or setting",
     "room_rate": "too many room lines, reactions and ballots in a minute; `client_id` names "
@@ -158,6 +167,16 @@ ERROR_CODES: Dict[str, str] = {
     "own_account": "an invitation names the inviting account itself",
     "unknown_type": "the frame's type is missing, not text, or not one this server knows",
     "bad_frame": "the frame is not a JSON object",
+    "admin_required": "the action needs an administrator account",
+    "invalid_command": "a field the command needs is missing or empty, or holds a value the "
+                       "command does not take",
+    "not_found": "what the command names does not exist, or no longer (expired included)",
+    "conflict": "the command collides with the current state (exists already, decided "
+                "already, too close to another automation)",
+    "busy": "the resource is busy; the same command may succeed later",
+    "unavailable": "the feature is off or not installed on this server, or no provider answered",
+    "blocked": "a security scan blocked it; `can_override` says whether an override is offered",
+    "failed": "the server tried and failed; the text says why",
 }
 
 # The fixed sentences of the gate's two answers. The received type is not echoed: the client
@@ -168,17 +187,27 @@ COMMAND_REFUSALS: Dict[str, str] = {
 }
 
 
-def error_frame(code: str, message: str, **extra: Any) -> Dict[str, Any]:
-    """The error frame: ``{"type": "error", "code": code, "message": message, **extra}``.
-    Refuses a code that is not registered, so a typo fails a test instead of reaching a
-    client that decides by the code."""
+def error_frame(code: str, message: str, *, command: Optional[str] = None,
+                **extra: Any) -> Dict[str, Any]:
+    """The error frame: ``{"type": "error", "code": code, "message": message, "command":
+    command, **extra}``, ``command`` only when given. Refuses a code that is not registered,
+    so a typo fails a test instead of reaching a client that decides by the code, and a
+    ``command`` that is not a registered client type: a client matches the frame to the
+    request it sent by that name, so it must be one a client can send."""
     if code not in ERROR_CODES:
         raise ValueError(f"unregistered /ws error code: {code!r}")
-    return {"type": "error", "code": code, "message": message, **extra}
+    frame: Dict[str, Any] = {"type": "error", "code": code, "message": message}
+    if command is not None:
+        if command not in CLIENT_TYPES:
+            raise ValueError(f"unregistered /ws client type as command: {command!r}")
+        frame["command"] = command
+    frame.update(extra)
+    return frame
 
 
 def refusal_frame(code: str) -> Dict[str, Any]:
-    """The answer to a frame the gate refused (``read_command``'s code)."""
+    """The answer to a frame the gate refused (``read_command``'s code). No ``command``: the
+    refused type is not echoed."""
     return error_frame(code, COMMAND_REFUSALS[code])
 
 

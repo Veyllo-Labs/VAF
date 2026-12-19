@@ -214,11 +214,6 @@
     "subAgentPaletteTitle": "하위 에이전트 바",
     "subAgentPaletteSubtitle": "클릭 한 번으로 부르고 싶은 전문 에이전트를 골라 주세요",
     "dockResizeHint": "끌어서 크기 조절, 두 번 클릭하면 원래대로",
-    "contactReplyTitle": "연락처로 보낼 답장 승인",
-    "contactReplyTo": "{name}에게 보낼 답장({channel})",
-    "contactReplyApprove": "승인",
-    "contactReplyReject": "거부",
-    "contactReplyPreview": "미리 보기",
     "voiceEnrollOfferTitle": "목소리를 등록해 둘까요?",
     "voiceEnrollOfferText": "아직 음성 프로필이 없어요. 등록해 두면 통화 중에 말하는 사람이 본인인지 구분할 수 있고, 작업도 본인만 맡길 수 있어요. 1분에서 2분 정도, 안내에 따라 통화하면 끝나요.",
     "voiceEnrollOfferSetup": "지금 설정",
@@ -483,6 +478,8 @@
     "docPreviewWaiting": "미리 보기 대기 중: {position}번째, 약 {seconds}초",
     "docPreviewWaitingNoEta": "미리 보기 대기 중: {position}번째",
     "docPreviewBusy": "지금은 미리 보기가 바빠서 {name} 문서를 간단한 레이아웃으로 보여 드려요.",
+    "protocolUpdateWaiting": "VAF의 새 버전이 준비됐어요. 작업 중인 내용이 전송되거나 저장되거나 끝나면 이 페이지를 다시 불러와요.",
+    "sidebarDocumentsDenied": "이 채팅의 파일을 읽을 수 없어서 문서를 이 채팅에 보관하지 못했어요.",
     "ttsBusy": "지금은 읽어 주기가 바빠요. 잠시 후 다시 시도해 주세요."
   },
   "nav": {

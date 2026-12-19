@@ -58,9 +58,11 @@ does not churn it:
   vaf/ equals. The test is deliberately form-agnostic (any constant, any module), so a sender
   that changes its call form or moves keeps the snapshot green. Its weakness, named: a generic
   name (`config`, `error`, `stats`) is equal to some unrelated constant, so losing its last
-  real sender is not caught here. `config` is that case today: the page handles it, nothing
-  sends it (`get_config` answers `config_update`), and it is missing from this list;
-  tests/test_ws_protocol.py, which reads the frames code actually builds, names it;
+  real sender is not caught here; tests/test_ws_protocol.py, which reads the frames code
+  actually builds, requires every handled type to be built by something or to be a port
+  event. The registry closes the other half: a handled type counts as sent only when it is
+  registered (below), so a generic name nothing ever sent can leave the page without a
+  false BREAKING:;
 - server_to_client.sent_without_a_handler: the `{"type": ...}` literals in the two web modules
   that no listener handles;
 - protocol_version, error_codes and server_to_client.registered: the registry's
@@ -73,7 +75,8 @@ does not churn it:
 
 The drift text starts with BREAKING: when something leaves the wire: an HTTP operation, a
 schema, a socket path, a dispatched client type, a type the server sent before and sends no
-more (handled_by_the_web_ui minus handled_without_a_sender, plus sent_without_a_handler), a
+more (handled_by_the_web_ui minus handled_without_a_sender, and of those only the registered
+ones once the snapshot carries the registry's types, plus sent_without_a_handler), a
 registered server type or an error code; and when the protocol version changes (it goes up only for a break). An added error
 code is listed. A
 type that is still sent and only moves between the lists (the UI starts or stops handling it)
@@ -163,7 +166,7 @@ WS_LEGEND = (
     "the web UI's listeners handle; handled_without_a_sender: of those, types nothing in vaf/ "
     "sends; sent_without_a_handler: frames the web modules send that no listener handles; "
     "server_to_client.registered: the registry's server types; error_codes: the codes of the "
-    "registry's error frames)")
+    "registry's error frames and answer frames)")
 
 
 class ExtractorError(RuntimeError):
@@ -624,10 +627,16 @@ def _path_level(spec: Dict[str, Any]) -> Dict[str, Any]:
 
 def _sent(lists: Dict[str, List[str]]) -> Set[str]:
     """The types the server sends at all: those the UI handles that something in vaf/ sends,
-    and those the web modules send that no listener handles."""
-    return ((set(lists.get("server_to_client.handled_by_the_web_ui", []))
-             - set(lists.get("server_to_client.handled_without_a_sender", [])))
-            | set(lists.get("server_to_client.sent_without_a_handler", [])))
+    and those the web modules send that no listener handles. When the snapshot carries the
+    registry's server types, a handled type counts only if it is registered: a generic name
+    that merely equals an unrelated constant (`config`) is in no list of senders, so the page
+    dropping its handler is no type leaving the wire. A registered type that loses its last
+    sender stays registered and moves to handled_without_a_sender, so that is still reported."""
+    handled = (set(lists.get("server_to_client.handled_by_the_web_ui", []))
+               - set(lists.get("server_to_client.handled_without_a_sender", [])))
+    if "server_to_client.registered" in lists:
+        handled &= set(lists["server_to_client.registered"])
+    return handled | set(lists.get("server_to_client.sent_without_a_handler", []))
 
 
 def _ws_lists(obj: Dict[str, Any]) -> Dict[str, List[str]]:

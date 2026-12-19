@@ -267,13 +267,21 @@ export type ServerFrameType = typeof SERVER_FRAME_TYPES[number];
 
 export const WS_ERROR_CODES = [
     'access_denied',
+    'admin_required',
     'app_not_paired',
     'bad_frame',
+    'blocked',
+    'busy',
+    'conflict',
+    'failed',
+    'invalid_command',
     'invitation_closed',
+    'not_found',
     'own_account',
     'room_failed',
     'room_rate',
     'room_refused',
+    'unavailable',
     'unknown_account',
     'unknown_type',
 ] as const;

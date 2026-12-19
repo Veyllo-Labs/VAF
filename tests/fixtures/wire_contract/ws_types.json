@@ -109,13 +109,21 @@
  ],
  "error_codes": [
   "access_denied",
+  "admin_required",
   "app_not_paired",
   "bad_frame",
+  "blocked",
+  "busy",
+  "conflict",
+  "failed",
+  "invalid_command",
   "invitation_closed",
+  "not_found",
   "own_account",
   "room_failed",
   "room_rate",
   "room_refused",
+  "unavailable",
   "unknown_account",
   "unknown_type"
  ],
@@ -125,7 +133,6 @@
   "handled_by_the_web_ui": [
    "agent_message_append",
    "agent_message_update",
-   "api_models",
    "api_models_list",
    "app_room_changed",
    "artifact_update",
@@ -146,11 +153,8 @@
    "chat_wait",
    "clear_last_assistant",
    "coder_state",
-   "config",
    "config_saved",
    "config_update",
-   "contact_reply_pending",
-   "contact_reply_result",
    "context_checkpoint",
    "context_status",
    "create_automation_note_result",
@@ -215,6 +219,7 @@
    "session_delete_result",
    "session_list",
    "session_unread",
+   "sidebar_documents_denied",
    "sidebar_documents_restored",
    "sidebar_documents_set",
    "skill_created",
@@ -260,10 +265,7 @@
    "workflow_updated",
    "workflows_list"
   ],
-  "handled_without_a_sender": [
-   "api_models",
-   "contact_reply_pending"
-  ],
+  "handled_without_a_sender": [],
   "registered": [
    "agent_message_append",
    "agent_message_update",
@@ -409,7 +411,7 @@
    "workflows_list"
   ],
   "sent_without_a_handler": [
-   "sidebar_documents_denied",
+   "contact_reply_result",
    "skill_source",
    "speaker_enroll_aborted",
    "state_full",

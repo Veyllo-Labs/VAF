@@ -214,11 +214,6 @@
     "subAgentPaletteTitle": "子智能体快捷栏",
     "subAgentPaletteSubtitle": "挑出你想一键就能用到的专用智能体",
     "dockResizeHint": "拖动调整大小，双击恢复默认",
-    "contactReplyTitle": "确认发给联系人的回复",
-    "contactReplyTo": "回复 {name}（{channel}）",
-    "contactReplyApprove": "通过",
-    "contactReplyReject": "拒绝",
-    "contactReplyPreview": "预览",
     "voiceEnrollOfferTitle": "顺手把你的声音录一下？",
     "voiceEnrollOfferText": "你还没有声纹档案。有了它，我在通话里就能分辨什么时候是你在说话，也只有你能派任务。大概 1-2 分钟，我会带着你走一遍。",
     "voiceEnrollOfferSetup": "现在就设置",
@@ -483,6 +478,8 @@
     "docPreviewWaiting": "正在等待预览：第 {position} 位，约 {seconds} 秒",
     "docPreviewWaitingNoEta": "正在等待预览：第 {position} 位",
     "docPreviewBusy": "预览当前繁忙，因此 {name} 以简化版式显示。",
+    "protocolUpdateWaiting": "VAF 的新版本已就绪。你正在处理的内容发送、保存或完成后，此页面将重新加载。",
+    "sidebarDocumentsDenied": "无法读取此聊天的文件，因此文档未能随此聊天保存。",
     "ttsBusy": "朗读当前繁忙，请稍后再试。"
   },
   "nav": {

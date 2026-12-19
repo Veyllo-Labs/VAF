@@ -189,7 +189,7 @@ Key rules:
 - WebSocket responses are tagged with `sessionId`.
 - Frontend ignores messages where `data.sessionId !== currentSessionId`, **except**
   events that intentionally target other sessions: `session_list`, `history_update`,
-  `contact_reply_pending`, `session_unread`, and `agent_message_append`. These pass the
+  `session_unread`, and `agent_message_append`. These pass the
   cross-session filter so the UI can refresh lists, show an unread badge, or surface a
   proactive message instead of silently dropping it. Also whitelisted are the
   **terminal/bookkeeping events** `message_complete`, `generation_stopped` and the
@@ -302,7 +302,7 @@ Key rules:
   was computed before the chat frame reached the queue); the send-time ref is zeroed
   on every session switch, so a stale flag can never survive a switch-back.
 - WebUI enqueue path rejects implicit fallback into messenger sessions (`telegram_*`, `discord_*`, `whatsapp_*`) when `sessionId` is missing, to prevent cross-channel routing.
-- **Server-side ownership gate:** The Veyllo App room's row id (`app:veyllo_app`) names no session and is refused for everyone, the admin included (`is_app_row_id`). Beyond frontend `sessionId` filtering, the backend enforces ownership before the first side effect of every session command - `chat` (before subscribing to the session stream), `load_session`, `delete_session`, `rename_session`, `hide_session`, `artifact_edit`, and `regenerate_last_reply` (which deletes stored messages, so it takes the strict form of the gate: a session that does not exist is refused rather than allowed through). The caller must own the session (`metadata.user_scope_id` matches) or be admin (connection role `admin` or local-admin scope); a session with no recorded scope is admin-only. An id that cannot name a session file (a path separator, `.` or `..`, a leading dot, a control character, a drive prefix, surrounding spaces; `check_session_id`) is refused for everyone, and for an id with no file yet a non-admin passes only with an id the server hands out (a minted `<colour><6 digits>` or their own default chat), so the first message cannot claim a channel chat's id or a variant of someone else's. On denial the server sends `{"type":"error","code":"access_denied","message":"Access denied"}` and continues the receive loop (it does not close the socket). The `session_list` agrees with the gate on no-scope sessions: it lists them for the machine owner's scope only (`SessionManager.list_ui`, `is_session_owner`), so no account is shown a chat the gate refuses it.
+- **Server-side ownership gate:** The Veyllo App room's row id (`app:veyllo_app`) names no session and is refused for everyone, the admin included (`is_app_row_id`). Beyond frontend `sessionId` filtering, the backend enforces ownership before the first side effect of every session command - `chat` (before subscribing to the session stream), `load_session`, `delete_session`, `rename_session`, `hide_session`, `artifact_edit`, and `regenerate_last_reply` (which deletes stored messages, so it takes the strict form of the gate: a session that does not exist is refused rather than allowed through). The caller must own the session (`metadata.user_scope_id` matches) or be admin (connection role `admin` or local-admin scope); a session with no recorded scope is admin-only. An id that cannot name a session file (a path separator, `.` or `..`, a leading dot, a control character, a drive prefix, surrounding spaces; `check_session_id`) is refused for everyone, and for an id with no file yet a non-admin passes only with an id the server hands out (a minted `<colour><6 digits>` or their own default chat), so the first message cannot claim a channel chat's id or a variant of someone else's. On denial the server sends `{"type":"error","code":"access_denied","message":"Access denied","command":"<the refused command>"}` and continues the receive loop (it does not close the socket). The `session_list` agrees with the gate on no-scope sessions: it lists them for the machine owner's scope only (`SessionManager.list_ui`, `is_session_owner`), so no account is shown a chat the gate refuses it.
 
 ## Message Types
 
@@ -350,7 +350,9 @@ name the snapshot's digest.
   already reloaded for) is reported once in the browser console and the page goes on. At
   version 1 nothing of this is visible. At a later bump, a tab with older code reloads once.
   The reload waits, and asks again every five seconds, while the page holds work it would
-  destroy (`protocolReloadHold` in `web/lib/socketAccount.ts`). Two kinds hold it:
+  destroy (`protocolReloadHold` in `web/lib/socketAccount.ts`); while it waits, a quiet line
+  above the message box (`main.protocolUpdateWaiting`) says a newer version is ready, shown
+  exactly as long as the retry timer runs. Two kinds hold it:
   - **What the person holds** waits with no time limit, because only the person ends it: text,
     an attached image or a marked range in the composer; a draft kept for another chat; a
     Document Editor or Code Viewer with unsaved changes; a live voice call; a dictation being
@@ -399,8 +401,12 @@ name the snapshot's digest.
   deep nesting) now gets this answer. The page's `error` branch also runs its reconnect fallback
   on any error frame, so a type the page sends must be registered first (the tests require
   every literal type the web UI sends to be).
-- **Error frames.** `{"type": "error", "code": "<code>", "message": "<text>"}`, built by
-  `error_frame` (which refuses an unregistered code); `room_rate` adds `client_id`. A client
+- **Error frames.** `{"type": "error", "code": "<code>", "message": "<text>", "command":
+  "<type>"}`, built by `error_frame` (which refuses an unregistered code, and a `command` that
+  is not a registered client type); `room_rate` adds `client_id`. `command` names the client
+  type the frame answers, so a client with several requests in flight knows which one was
+  refused; the gate's two answers (`unknown_type`, `bad_frame`) carry none, because they never
+  echo what they refused. A client
   decides by `code`: `message` is English, may be reworded in a later version, and is not
   meant to be matched, so a client shows its own localised text per `code` instead of it. The
   codes:
@@ -417,10 +423,28 @@ name the snapshot's digest.
 | `own_account` | an invitation names the inviting account itself |
 | `unknown_type` | the frame's type is missing, not text, or not one this server knows |
 | `bad_frame` | the frame is not a JSON object |
+| `admin_required` | the action needs an administrator account |
+| `invalid_command` | a field the command needs is missing or empty, or holds a value the command does not take |
+| `not_found` | what the command names does not exist, or no longer (expired included) |
+| `conflict` | the command collides with the current state (exists already, decided already, too close to another automation) |
+| `busy` | the resource is busy; the same command may succeed later |
+| `unavailable` | the feature is off or not installed on this server, or no provider answered |
+| `blocked` | a security scan blocked it; `can_override` says whether an override is offered |
+| `failed` | the server tried and failed; the text says why |
 
-- **Named boundary:** the `error`/`reason` texts inside the other answer frames (`skill_error`,
-  `custom_tool_error`, `stt_error`, `trusted_source_updated` and the like) carry no code yet,
-  and the payload fields of each type are described here, not declared in the registry.
+- **Answer frames.** An answer the server builds with an `error` text (`skill_error`,
+  `custom_tool_error`, `stt_error`, `trusted_source_updated`, the automation results and the
+  like) carries a `code` from the same table beside it, non-null exactly when `error` is (so a
+  `model_download_done` that succeeded has `"error": null, "code": null`). The same rule as for
+  error frames: decide by `code`, show your own words for it; `error` is the server's English.
+  Not part of this rule: `code` on `subagent_update`, which is the coder's file content, a field
+  of the port's event; the frames whose `reason` is already a token keep it and carry no `code`
+  (`learn_denied`, `regenerate_refused`, `sidebar_documents_denied`, `document_preview_busy`,
+  `tts_state` with `busy`, and `voice_turn_end` and `voice_call_started`, which refuse nothing);
+  and the `error` of a `mcp_server_test_result` built from a connection test the server carried
+  out, which is that test's result, not a refusal (the refusals of that command have a code).
+- **Named boundary:** the payload fields of each type are described here, not declared in the
+  registry.
 - **Adding a type.** Register it in `vaf/harness/ws_protocol.py` (`CLIENT_TYPES`, or
   `SERVER_OWN_TYPES` for a frame the server builds; an agent event is registered by being in
   `vaf.UI_EVENT_TYPES`, and one that is no frame is named in `NOT_ON_THE_WIRE`, today
@@ -443,8 +467,9 @@ name the snapshot's digest.
   sessionId }`, the decision one of `vaf.core.trust.Decision`. An answer belongs to ONE question:
   the server answers the chat's open confirmation only when `gate_id` is that question's id
   (`vaf.answer_confirmation`, the framework's store of open questions in
-  `vaf/core/confirmation_store.py`), after the same ownership gate as the session commands.
-  An answer without the id, or for a dialog that is no longer open (another tab answered, Stop,
+  `vaf/core/confirmation_store.py`), after the same ownership gate as the session commands;
+  an answer for a chat the account does not own changes nothing and is answered `error`
+  (`code: "access_denied"`, `command: "gate_response"`). An answer without the id, or for a dialog that is no longer open (another tab answered, Stop,
   a later question), changes nothing and is answered `gate_expired` (`{ gate_id, sessionId }`),
   so a stale "always" from an old tab can never approve a different command. The agent's store
   responder (`vaf.wait_for_confirmation`) opens the question before anyone is told, so an
@@ -471,7 +496,7 @@ name the snapshot's digest.
 - **Thinking workspace handoffs (per-user):** `get_thinking_workspace_handoffs` (no payload) to list pending handoffs for review. Actions: `approve_thinking_workspace_handoff` (`task_id`, `handoff_id`) and `reject_thinking_workspace_handoff` (`task_id`, `handoff_id`, `reason?`). All operations use the connection's `user_scope_id`. Both ids must be single names of at most 128 UTF-8 bytes; an id that is not (a path, a walk) or is longer than that answers exactly like a missing handoff (`ok: false`, `error: "handoff not found"`), and so does a filesystem error while the handoff is looked up. A handoff that was approved or rejected before is not applied again: it answers `ok: false`, `error: "handoff already decided"`. Decisions of one account run one at a time, also across connections and processes, each on the server's own handoff decision pool (two threads, not the event loop and not its default executor); a worker is held only for one attempt that does not wait for the decision lock (an approved automation update may wait for the automation store's lock: well under a millisecond for a task of a few KB, about 5 ms more per MB of task file, at most five seconds, then "not saved"), the wait itself happens on the event loop, and an account has at most one decision queued or running (a second one answers `error: "handoff is being decided"` at once), so a locked decision lock never holds up another account's decision or another socket's commands (decisions of more than two accounts at the same instant queue for the length of the decisions ahead of them: with the automation store's lock free that is milliseconds, with a very large automation store up to about a second each, never a wait for another decision's lock; while an account's automation store is held by another writer, a worker can be held for up to five seconds by that wait, and a decision queued behind it waits as long); a decision that waited more than five seconds for another one answers `error: "handoff is being decided"`. An invalid id answers "handoff not found" before any wait. A decision that could not be made or saved (the lock file, the handoff or the automation could not be written) answers `error: "handoff decision not saved"`; an approval that was already claimed is then finished by the next approve without creating its automation twice, or given up by a reject while its automation does not exist yet. A reject that finds the claimed approval already in effect finishes it instead and answers `ok: false`, `error: "handoff already approved"`, with the approval's `automation_action_result`, its `new_log` and its notification. Any other refused decision (`ok: false`) sends only this result frame: no `new_log` and no notification. An action with a field of the wrong type is approved with `automation_action_result: { ok: false, error: "invalid automation action" }`. Once a decision is saved, a failure in the bookkeeping after it (archive copy, task status, event, notification) is logged on the server and the reply still reports the decision (`ok: true`, with the approve's `automation_action_result`).
 - **Automation planner (per-user):** `get_automation_notes`, `get_automation_todos` (no payload). Create/update/delete: `create_automation_note` (`title?`, `content`), `create_automation_todo` (`text`, `due_at?`), `update_automation_todo` (`id`, `text?`, `done?`, `due_at?`), `delete_automation_note` (`id`), `delete_automation_todo` (`id`). Server uses `user_scope_id` from the connection (same as `get_automations`).
 - `get_notifications`: optional. Payload: `{ limit?: number }` (default 50). Server responds with `notifications_list` for the connection’s user.
-- `contact_reply_decision`: approve or reject a pending contact reply (Front Office). Payload: `{ replyId: string, decision: "approve" | "reject" }`. Server responds with `contact_reply_result` (`ok`, `decision`, `replyId`, optional `error`).
+- `contact_reply_decision`: approve or reject a pending contact reply (Front Office). Payload: `{ replyId: string, decision: "approve" | "reject" }`. Server responds with `contact_reply_result` (`ok`, `decision`, `replyId`, optional `error` with its `code`). VAF's web interface sends it no more: nothing sends `contact_reply_pending` (see [FRONT_OFFICE.md](../agents/FRONT_OFFICE.md)). The command and its answer stay on the wire until a protocol version removes them.
 - `speaker_confirm_reply`: answer to a speaker-confirmation card. Payload: `{ confirmId, answer: "yes" | "no", name? }` (name only meaningful with `"no"`: stores a named third-party voice profile). The scope is taken from the CONNECTION identity, never from the client. Server responds with `speaker_confirm_result` (`ok`, `outcome`, `ack`, `confirmId`, optional `error`).
 - **Speech:** `process_audio` (`{ audio: base64, format?: "wav" }`; the frontend records via MediaRecorder, converts to 16 kHz mono WAV client-side and sets `format: "wav"`; if conversion fails it sends the raw WebM/OGG recording without a `format` field). The backend transcribes via the configured STT lane (cloud provider, Docker Whisper, or local faster-whisper, the last in an executor thread), waiting in that lane's fair queue under the connection's scope ([SPEECH_FEATURES.md](SPEECH_FEATURES.md), "Waiting in line"). `speak` (`{ text }`) requests TTS synthesis, through the TTS queue the same way; `stop_speech` (no payload) stops playback state.
 
@@ -496,11 +521,13 @@ name the snapshot's digest.
 
 - **Interactive browser:** `browser_interactive_start` (`{ sessionId, session? }`)
   asks for the interactive lease on the sandbox browser (ownership-gated like every
-  session command; identity from the CONNECTION; a repeat from the same window refreshes
+  session command, a chat the account does not own answered `error` with `code:
+  "access_denied"`; identity from the CONNECTION; a repeat from the same window refreshes
   the lease). Persistence is decided SERVER-side - interactive use is always the
   persistent mode, and a client-sent save flag is deliberately not read.
   `browser_interactive_stop`
-  (`{ sessionId }`) releases it. The pixel stream itself never rides this socket: the
+  (`{ sessionId }`) releases it (a `sessionId` the account does not own is answered
+  `access_denied` and stops nothing). The pixel stream itself never rides this socket: the
   reply's `streamPath` names a ticketed proxy path (`/api/browser-vnc/t/<ticket>/...`)
   which the window's iframe loads SAME-ORIGIN (the ticket is the credential there:
   auth-middleware-exempt path, validated per request against the lease, the room-seat
@@ -656,8 +683,8 @@ name the snapshot's digest.
   `room_transcript`, where the chip appears under its message.
 - `stop_generation` (`{ sessionId?, scope? }`): the Stop button. Without `sessionId` the
   connection's current session is used, and with neither nothing happens and no frame is sent. A
-  session the caller does not own is dropped with a log line and no reply (`_ws_session_owner_ok`,
-  `allow_missing`). The call goes to `vaf.stop_session` (the generation, queued follow-ups, a
+  session the caller does not own stops nothing; it is logged and answered `error` (`code:
+  "access_denied"`, `command: "stop_generation"`; `_ws_session_owner_ok`, `allow_missing`). The call goes to `vaf.stop_session` (the generation, queued follow-ups, a
   waiting confirmation) and cancels the session's in-flight attachment indexing. A running
   sub-agent is stopped only with `scope: "all"`. Answered with `generation_stopped`
   (`{ sessionId, subagentsKept }`).
@@ -679,7 +706,11 @@ name the snapshot's digest.
   `no_persisted_file`, `already_learning`, `already_learned` with a `message`, `spawn_failed`).
 - `learn_document_cancel` (`{ sessionId?, taskId }`): touches the job's cancel flag file, which
   the job reads at its next batch boundary. It does this only when the caller owns the session
-  and `taskId` is an active task of that session. Never answered, not even on refusal.
+  and `taskId` is an active task of that session. Not answered on success (the job's
+  `learn_state` reports the stop). A refusal answers `error`: `invalid_command` without a
+  `taskId`; `access_denied` for a chat the caller does not own, and the same for a task that is
+  not one of that chat's, whether it belongs to another chat or does not exist, so the command
+  tells nothing about another account's task ids.
 - `save_config` (`{ config }`): the Settings save; it runs the same `Config` steps as
   `PATCH /api/config`. A body that is not an object, nests too deep or holds text UTF-8 cannot
   encode is answered `config_saved` with `status: "error"`. Route-owned keys are dropped for
@@ -945,7 +976,7 @@ name the snapshot's digest.
 - `editor_apply_edit`: sent when the agent calls `replace_editor_selection` or when `replace_editor_text` resolves an exact text match in the current editor document. Payload: `{ sessionId, selectionIndex, newText, start, end }`. The frontend replaces the character range `[start, end]` in the Document Editor with `newText` and removes that selection chip when `selectionIndex >= 0`. For native DOCX sessions, this is applied to the native document model; for legacy editor sessions it is applied to HTML/text content. Both tools publish it on the event port and the web listener sends it with `_push_session_update`. It is masked like every port event: a password typed in the chat that `newText` repeats lands in the editor as `[redacted]`. The tools answer that they SENT the edit, which a web interface with the chat open applies, and, when `newText` holds a credential of the chat, that the editor shows it masked.
 - `document_ready`: opens a newly created/generated file in the right panel. Payload: `{ sessionId, filePath, title, openMode }`, `openMode` `editor` or `viewer`. A tool announces it with `vaf.announce_document()` (`vaf/core/agent_events.py`), and VAF's web listener (`_deliver_agent_event` in `vaf/harness/web_interface.py`) sends it: in the server process via WebSocket, from a sub-agent or `vaf workflow` process via HTTP POST `/api/workflow/update`, where `openMode: "viewer"` goes to the Document Viewer (`_open_report_in_viewer`: sidebar and RAG index) and anything else to the session's sockets. The CLI lanes install that listener before their first tool (`vaf/cli/web_listener.py`). Routing in the frontend: document extensions (`.md`, `.mdx`, `.html`, `.htm`, `.docx`, `.pptx`, `.txt`, `.rtf`, `.xlsx`, `.xlsm`) open in the Document Editor through `openInEditor` (native DOCX editor path for `.docx`, the grid editor for a workbook); genuine code files open in the CodeViewer. The document-extension check runs BEFORE `isCodeFile()` - Markdown and HTML count as CodeViewer languages, so research/document reports would otherwise land in the code view. The handler reads the active session from `currentSessionIdRef` (not the closure variable, which is stale/null on the first connect).
 - **MCP servers:** `mcp_servers` (`servers: Array<{ name, command, transport, url, enabled, permission_level, env, token_set, auth, oauth_client_id, oauth_client_secret_set, accounts_signed_in, sign_in_required, connected, tool_count, error }>`, where `env` carries the variable names with empty values, `token_set` and `oauth_client_secret_set` say whether a secret is stored, `accounts_signed_in` counts the accounts signed in to a server with a sign-in per account and `sign_in_required` says its tools wait for the first one; no secret value is ever sent) in response to `get_mcp_servers`; `mcp_server_saved` / `mcp_server_deleted` (`name`) on success (the frontend re-fetches `get_mcp_servers` to refresh status); `mcp_server_error` (`error`) on failure; `mcp_server_test_result` (`connected`, `tool_count`, `tools`, `error`, `sign_in_required` - the server answered and asks every account to sign in; `page.tsx` rebuilds this object field by field and forwards it) in response to `test_mcp_server`.
-- **Speech:** `stt_result` (`{ text }`) and `stt_error` (`{ error }`; with `code: "busy"`, `reason` and `waited_ms` when the STT queue turned the dictation away, shown by `page.tsx` as a toast instead of an alert) answer `process_audio` (per-connection, exactly once and in order; the page matches each answer to the view the dictation was spoken in and sends a transcript on its own only into that same chat and room, see the web section of [SPEECH_FEATURES.md](SPEECH_FEATURES.md)). While the dictation waits for the recognizer, `stt_wait` (`{ position, eta_ms, waited_ms }`, `eta_ms` null until the queue can estimate, `position: 0` when its turn comes) reports its place; `page.tsx` forwards `position` and `eta_ms` into the mic button's waiting text. With speaker identification enabled, `stt_result` additionally carries `speaker_label` / `speaker_score` and the `text` is prefixed with the speaker label. `tts_audio` (`{ audio: base64, format: "wav" }`) answers `speak`, always WAV regardless of the configured voice provider. `tts_state` (`{ status: "loading" | "playing" | "stopped", text?, reason? }`) drives the loading/playing indicators; `reason: "busy"` on a stop means the TTS queue turned the read-aloud away (a toast); note that the host-speech playback callbacks currently broadcast `tts_state` to ALL connections (pre-existing; host speech itself is CLI-only since the host-audio gate).
+- **Speech:** `stt_result` (`{ text }`) and `stt_error` (`{ error, code }`: `invalid_command` without audio, `unavailable` when speech-to-text is off, not usable or no provider answered, `failed` when the transcription failed; `code: "busy"` with `reason` and `waited_ms` when the STT queue turned the dictation away, shown by `page.tsx` as a toast instead of an alert) answer `process_audio` (per-connection, exactly once and in order; the page matches each answer to the view the dictation was spoken in and sends a transcript on its own only into that same chat and room, see the web section of [SPEECH_FEATURES.md](SPEECH_FEATURES.md)). While the dictation waits for the recognizer, `stt_wait` (`{ position, eta_ms, waited_ms }`, `eta_ms` null until the queue can estimate, `position: 0` when its turn comes) reports its place; `page.tsx` forwards `position` and `eta_ms` into the mic button's waiting text. With speaker identification enabled, `stt_result` additionally carries `speaker_label` / `speaker_score` and the `text` is prefixed with the speaker label. `tts_audio` (`{ audio: base64, format: "wav" }`) answers `speak`, always WAV regardless of the configured voice provider. `tts_state` (`{ status: "loading" | "playing" | "stopped", text?, reason? }`) drives the loading/playing indicators; `reason: "busy"` on a stop means the TTS queue turned the read-aloud away (a toast); note that the host-speech playback callbacks currently broadcast `tts_state` to ALL connections (pre-existing; host speech itself is CLI-only since the host-audio gate).
 - `workflow_run_state`: `{ workflowId, sessionId, state }` where state is `running`,
   `paused`, `ended` or `unknown`. **`ended` is NEUTRAL**: it means nothing is running any
   more, NOT that the run succeeded or failed. The panel must never turn it into either -
@@ -1120,8 +1151,8 @@ name the snapshot's digest.
 - **Thinking workspace handoffs:** `thinking_workspace_handoffs_list` - response to `get_thinking_workspace_handoffs`. Payload: `{ handoffs: [] }` (pending items for current user). `thinking_workspace_handoff_result` - response to approve/reject actions. Payload: `{ ok, action: "approve" | "reject", task_id?, handoff_id?, automation_action_result?, error? }`. For approve, `automation_action_result` contains the optional bridge result (`{ ok, operation, task_id?, error? }`) when the handoff requested an automation create/update action.
 - **Automation planner responses:** `automation_notes_list` (`notes: []`), `automation_todos_list` (`todos: []`); `create_automation_note_result` (`ok`, `note?`), `create_automation_todo_result` (`ok`, `todo?`), `update_automation_todo_result` (`ok`, `todo?`), `delete_automation_note_result` (`ok`, `id?`), `delete_automation_todo_result` (`ok`, `id?`). The frontend updates lists optimistically using returned `note`/`todo`/`id` when present.
 - **Notifications:** `notification` - live push of a single notification (thinking run, automation result, workspace handoff decision, or channel reply). Payload: `{ notification: { id, kind, title, status, timestamp, summary?, sessionId?, channel?, task_name?, run_id?, action?, task_id?, handoff_id?, automation_action_result? } }`. For workspace handoff notifications, `action` is typically `approve`/`reject`, and `automation_action_result` may include `{ ok, operation, task_id?, error? }` when approval triggered automation create/update. Published as an account event on the port (`agent_events.announce_to_account`) and sent by the web listener to that account's connections only. `notifications_list` - response to `get_notifications`. Payload: `{ notifications: [] }`. Items are scoped to the user; the Notifications popup loads via `GET /api/notifications` or `get_notifications` and appends on `notification`.
-- `contact_reply_pending`: a reply to a contact (Front Office) is waiting for approval. Payload: `{ replyId, source ("telegram"|"whatsapp"), contactName, preview, sessionId }`. The UI shows Approve/Reject; the client sends `contact_reply_decision` with the same `replyId` and `decision: "approve"` or `"reject"`.
-- `contact_reply_result`: response to `contact_reply_decision`. Payload: `{ ok, decision?, replyId, error? }`. Used to remove the pending item from the UI or show an error.
+- `contact_reply_pending`: nothing in VAF sends it (`vaf/core/contact_reply_pending.store_pending` has no caller; messenger replies are sent directly, see [FRONT_OFFICE.md](../agents/FRONT_OFFICE.md)), so it is not registered, and the web interface no longer handles it.
+- `contact_reply_result`: response to `contact_reply_decision`. Payload: `{ ok, decision?, replyId, error?, code? }`, `code` beside every `error`. The web interface does not handle it; the branch stays on the wire until a protocol version removes it.
 - `speaker_confirm_pending`: a voice segment scored "unsure" and the owner should confirm (web fallback lane; the primary lane is the main messenger). Payload: `{ confirmId, question, audioPath, score }` - no `sessionId`, so it passes the session filter globally. Published as an account event on the port and sent per user by the web listener via `push_update_to_user` (never broadcast). The UI shows an audio player + yes/no buttons + an optional name field and replies with `speaker_confirm_reply`.
 - `speaker_confirm_result`: response to `speaker_confirm_reply`. Payload: `{ ok, outcome ("self"|"other"|"named"|"expired"), ack, confirmId, error? }`. Removes the card.
 
@@ -1192,7 +1223,8 @@ name the snapshot's digest.
   the Document Viewer's indexing banner and the learn button's ready state.
 - `sidebar_documents_denied` (`{ sessionId, reason: "not_owned_or_unreadable" }`): answers
   `set_sidebar_documents` on the asking socket when the ownership check fails (another
-  account's chat, or a session file that cannot be read). The web UI does not handle it.
+  account's chat, or a session file that cannot be read). The page shows a passing notice in
+  the neutral toast (`main.sidebarDocumentsDenied`) for the chat on screen.
 - `learn_started` (`{ sessionId, name, taskId }`) and `learn_denied` (`{ sessionId, name,
   reason, message? }`) answer `learn_document_start` on the asking socket; see that command
   above for the reasons. The page sets the document's learn button state and adds a system
@@ -1234,10 +1266,12 @@ name the snapshot's digest.
 - `state_full` (`{ data }`, `data` = `{ status, last_message, tasks, system_metrics }`): sent by
   `WebInterfaceManager.connect` right after `auth_state`. It carries no log lines and no chat
   content; the web UI does not handle it.
-- `error` (`{ code, message }`, plus `client_id` for `room_rate`): a refused command or a frame
-  the gate refused, to the asking socket only; the codes are in
-  [Version, registry and errors](#version-registry-and-errors). The page reads `room_rate` and
-  runs its reconnect fallback for a chat it asked for again; it shows no other error text.
+- `error` (`{ code, message, command }`, plus `client_id` for `room_rate`; no `command` on the
+  gate's two answers): a refused command or a frame the gate refused, to the asking socket only;
+  the codes are in [Version, registry and errors](#version-registry-and-errors). The page reads
+  `room_rate` and runs its reconnect fallback for a chat it asked for again; it shows no other
+  error text. Of the answer frames' codes, the page reads `busy` on `stt_error`, compared
+  through `WsErrorCode`.
 - `generation_stopped` (`{ sessionId, subagentsKept }`): answers `stop_generation` on the
   asking socket. The page ends the chat's loading state and its queue line.
 - `sidebar_documents_restored` (`{ contents, sessionId }`, each entry without its `data`):

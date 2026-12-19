@@ -214,11 +214,6 @@
     "subAgentPaletteTitle": "Sub-Agenten-Hotbar",
     "subAgentPaletteSubtitle": "Die Spezialisten, die du mit einem Klick erreichen willst",
     "dockResizeHint": "Ziehen zum Anpassen, Doppelklick setzt zurück",
-    "contactReplyTitle": "Antwort an Kontakt freigeben",
-    "contactReplyTo": "Antwort an {name} ({channel})",
-    "contactReplyApprove": "Freigeben",
-    "contactReplyReject": "Ablehnen",
-    "contactReplyPreview": "Vorschau",
     "voiceEnrollOfferTitle": "Kurz deine Stimme einrichten?",
     "voiceEnrollOfferText": "Du hast noch kein Stimmprofil. Mit Profil erkenne ich im Call, wann DU sprichst - und nur du kannst Aufgaben auslösen. Dauert 1-2 Minuten, ein geführter Call mit mir.",
     "voiceEnrollOfferSetup": "Jetzt einrichten",
@@ -483,6 +478,8 @@
     "docPreviewWaiting": "Warte auf die Vorschau: Platz {position}, etwa {seconds} s",
     "docPreviewWaitingNoEta": "Warte auf die Vorschau: Platz {position}",
     "docPreviewBusy": "Die Vorschau ist gerade ausgelastet, {name} wird deshalb einfacher dargestellt.",
+    "protocolUpdateWaiting": "Eine neuere Version von VAF ist bereit. Die Seite lädt neu, sobald gesendet, gespeichert oder fertig ist, woran du gerade arbeitest.",
+    "sidebarDocumentsDenied": "Die Dokumente konnten nicht mit diesem Chat gespeichert werden, weil sich seine Datei nicht lesen lässt.",
     "ttsBusy": "Das Vorlesen ist gerade ausgelastet. Versuch es bitte gleich noch einmal."
   },
   "nav": {

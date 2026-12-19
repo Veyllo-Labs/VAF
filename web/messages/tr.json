@@ -214,11 +214,6 @@
     "subAgentPaletteTitle": "Alt Ajan Hotbar'ı",
     "subAgentPaletteSubtitle": "Tek tıkla ulaşmak istediğin uzmanları seç",
     "dockResizeHint": "Boyutlandırmak için sürükle, sıfırlamak için çift tıkla",
-    "contactReplyTitle": "Kişiye gidecek yanıtı onayla",
-    "contactReplyTo": "{name} kişisine yanıt ({channel})",
-    "contactReplyApprove": "Onayla",
-    "contactReplyReject": "Reddet",
-    "contactReplyPreview": "Önizleme",
     "voiceEnrollOfferTitle": "Sesini kısaca tanıtalım mı?",
     "voiceEnrollOfferText": "Henüz bir ses profilin yok. Profille birlikte aramada SENİN ne zaman konuştuğunu ayırt edebilirim - ve görevleri yalnızca sen başlatabilirsin. 1-2 dakika sürer, benimle yönlendirilen bir arama.",
     "voiceEnrollOfferSetup": "Şimdi kur",
@@ -483,6 +478,8 @@
     "docPreviewWaiting": "Önizleme bekleniyor: {position}. sıra, yaklaşık {seconds} sn",
     "docPreviewWaitingNoEta": "Önizleme bekleniyor: {position}. sıra",
     "docPreviewBusy": "Önizleme şu anda meşgul, bu yüzden {name} daha sade bir düzende gösteriliyor.",
+    "protocolUpdateWaiting": "VAF'ın daha yeni bir sürümü hazır. Bu sayfa, üzerinde çalıştığın şey gönderildiğinde, kaydedildiğinde veya bittiğinde yeniden yüklenecek.",
+    "sidebarDocumentsDenied": "Bu sohbetin dosyası okunamadığı için belgeler bu sohbette saklanamadı.",
     "ttsBusy": "Sesli okuma şu anda meşgul. Lütfen birazdan tekrar dene."
   },
   "nav": {

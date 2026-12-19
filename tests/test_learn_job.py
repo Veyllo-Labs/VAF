@@ -452,7 +452,7 @@ def test_learn_ws_handler_gates_ownership_and_path():
     assert '"already_learned"' in block
 
     j = src.index('elif type == "learn_document_cancel"')
-    cancel_block = src[j:j + 1600]
+    cancel_block = src[j:j + 2600]
     assert "_ws_session_owner_ok(websocket, session_id)" in cancel_block
     assert "get_active_tasks(session_id=session_id)" in cancel_block, \
         "cancel no longer verifies the task belongs to the caller's session"

@@ -116,7 +116,9 @@ def test_the_snapshot_carries_the_registrys_version_and_codes(built):
     assert ws["protocol_version"] == 1
     assert ws["error_codes"] == sorted([
         "access_denied", "room_rate", "room_failed", "room_refused", "app_not_paired",
-        "invitation_closed", "unknown_account", "own_account", "unknown_type", "bad_frame"])
+        "invitation_closed", "unknown_account", "own_account", "unknown_type", "bad_frame",
+        "admin_required", "invalid_command", "not_found", "conflict", "busy", "unavailable",
+        "blocked", "failed"])
     # Every registered server type is recorded, so a removal needs a changelog line even for
     # a type no web listener handles. MUTATION: leave the registered list out - red.
     assert ws["server_to_client"]["registered"] == built[wire.REGISTRY]["server_types"]
@@ -524,19 +526,48 @@ def test_s2c_consumed(tmp_path):
         wire.extract_consumed(root)
 
 
-def test_a_lost_producer_is_reported(tmp_path):
+# The registry of the synthetic tree, for the cases that need the snapshot's `registered`.
+_REGISTRY = {"protocol_version": 1, "error_codes": ["access_denied"],
+             "server_types": ["auth_state", "denied_a", "message_complete", "ok_a", "tts_state",
+                              "voice_x"]}
+
+
+@pytest.mark.parametrize("registry", [None, _REGISTRY], ids=["unregistered", "registered"])
+def test_a_lost_producer_is_reported(tmp_path, registry):
     """Losing the last sender of a handled type is a break, though the type stays in
-    handled_by_the_web_ui. MUTATION: decide BREAKING only from list removals - red."""
+    handled_by_the_web_ui, with or without the registry's types in the snapshot.
+    MUTATION: decide BREAKING only from list removals - red; count as sent whatever is
+    registered, handled or not - the registered case goes red."""
     root = _tree(tmp_path)
-    before = wire.build_ws_types(root)
+    before = wire.build_ws_types(root, registry)
     _edit(root, "vaf/core/voice.py", '    emit("tts_state")\n', "")
-    after = wire.build_ws_types(root)
+    after = wire.build_ws_types(root, registry)
     # The docstring in web_interface.py names tts_state; prose is no sender.
     assert after["server_to_client"]["handled_without_a_sender"] == ["enrol_done", "tts_state"]
     text = wire.describe_drift("ws_types.json", before, after)
     assert text.startswith("BREAKING: "), text
     assert "no longer sent by the server: tts_state" in text
     assert wire.WS_LEGEND in text
+
+
+def test_a_handler_for_a_type_nothing_sent_can_go(tmp_path):
+    """The page handles a generic name that only equals an unrelated constant in vaf/ (so the
+    form-agnostic sender test counts it as sent) and the registry does not know it: nothing
+    ever sent it, so the page dropping that handler is listed, not BREAKING. MUTATION: count a
+    handled type as sent without asking the registry - red."""
+    root = _tree(tmp_path)
+    _edit(root, "web/app/page.tsx", "  else if (data.type === 'ok_a') {}\n",
+          "  else if (data.type === 'ok_a') {}\n  else if (data.type === 'settings') {}\n")
+    _edit(root, "vaf/core/voice.py", "def speak(emit):\n", 'SECTION = "settings"\n\n\ndef speak(emit):\n')
+    before = wire.build_ws_types(root, _REGISTRY)
+    assert "settings" in before["server_to_client"]["handled_by_the_web_ui"]
+    assert "settings" not in before["server_to_client"]["handled_without_a_sender"]
+    _edit(root, "web/app/page.tsx", "  else if (data.type === 'settings') {}\n", "")
+    after = wire.build_ws_types(root, _REGISTRY)
+    text = wire.describe_drift("ws_types.json", before, after)
+    assert not text.startswith("BREAKING"), text
+    assert "server_to_client.handled_by_the_web_ui: removed settings" in text
+    assert "no longer sent by the server" not in text
 
 
 def test_the_registry_is_no_sender(tmp_path):

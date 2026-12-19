@@ -783,7 +783,8 @@ def test_the_page_drops_stale_running_flags_and_reads_every_chats_workflow():
     cleanup = _between(src, "        return () => {\n            cancelled = true;\n            if (reconnectTimeout)",
                        "forgetSocketAnswers();")
     assert "protocolHoldSinceRef.current = null;" in cleanup
-    retry = _between(src, "protocolReloadWaitRef.current = setInterval(() => {", "}, PROTOCOL_RELOAD_RETRY_MS);")
+    retry = _between(src, "startProtocolReloadWait(() => {", "});")
+    assert "stopProtocolReloadWait();" in retry
     assert "protocolHoldSinceRef.current = null;" in retry
 
 
@@ -965,8 +966,7 @@ def test_the_page_checks_the_protocol_first_and_reloads_one_way():
         < ask.index("if (!markProtocolReload(storage, serverVersion, reloadedFor)) return 'refused';") \
         < ask.index("reloadPage(connectAccount(firstAccountRef.current, accountId) === 'same');")
     assert "if (outcome === 'reloaded') return;" in protocol
-    assert "protocolReloadWaitRef.current = setInterval(() => {" in protocol
-    assert "}, PROTOCOL_RELOAD_RETRY_MS);" in protocol
+    assert "startProtocolReloadWait(() => {" in protocol
     assert "sessionStorage.removeItem(PROTOCOL_RELOAD_KEY)" in protocol
     assert "warnProtocolOnce(data.protocolVersion, WS_PROTOCOL_VERSION);" in protocol
     # The account reload stays immediate, with its cleanup (the default).
@@ -998,18 +998,154 @@ def test_the_waiting_reload_ends_with_its_socket_or_a_server_that_asks_for_none(
     """The retry timer of a waiting protocol reload is cleared when the socket effect is torn
     down (unmount, logout, reconnect) and when a later socket's server asks for no reload
     (the same, an older or no version), not only for the same version.
-    MUTATION: drop the clear in the effect cleanup - red; clear only on `same` - red."""
+    MUTATION: drop the stop in the effect cleanup - red; stop only on `same` - red."""
     src = _page()
     onmsg = _between(src, "socket.onmessage = (event) => {", "socket.onclose")
     branch = _between(onmsg, "if (data?.type === 'auth_state') {", "handleFrame(data);")
     stop = _between(branch, "if (protocol !== 'reload' && protocolReloadWaitRef.current !== null) {",
                     "if (protocol === 'same') {")
-    assert "clearInterval(protocolReloadWaitRef.current);" in stop
-    assert "protocolReloadWaitRef.current = null;" in stop
+    assert "stopProtocolReloadWait();" in stop
     cleanup = _between(src, "        return () => {\n            cancelled = true;\n            if (reconnectTimeout)",
                        "forgetSocketAnswers();")
-    assert "if (protocolReloadWaitRef.current !== null) clearInterval(protocolReloadWaitRef.current);" in cleanup
-    assert "protocolReloadWaitRef.current = null;" in cleanup
+    assert "stopProtocolReloadWait();" in cleanup
+
+
+def test_the_reload_wait_line_shows_exactly_while_the_timer_runs():
+    """One function starts the retry timer and shows the quiet line, one stops the timer and
+    hides it; no other code touches either, so no path ends one without the other. The line is
+    the catalogue's `main.protocolUpdateWaiting` in a `role="status"` row in the quiet tone,
+    above the message box. MUTATION: clear the timer in the effect cleanup without the stop
+    function - red; set the state true without starting the timer - red; hide the line outside
+    the stop function - red; render it amber - red."""
+    src = _page()
+    start = _between(src, "const startProtocolReloadWait = (ask: () => void) => {", "\n        };")
+    stop = _between(src, "const stopProtocolReloadWait = () => {", "\n        };")
+    assert "protocolReloadWaitRef.current = setInterval(ask, PROTOCOL_RELOAD_RETRY_MS);" in start
+    assert "setProtocolUpdateWaiting(true);" in start
+    assert "if (protocolReloadWaitRef.current !== null) return;" in start
+    assert "clearInterval(protocolReloadWaitRef.current);" in stop
+    assert "protocolReloadWaitRef.current = null;" in stop
+    assert "setProtocolUpdateWaiting(false);" in stop
+    # Nowhere else: one assignment of the timer, one clear, one null, one setter each way.
+    assert src.count("protocolReloadWaitRef.current = setInterval(") == 1
+    assert src.count("clearInterval(protocolReloadWaitRef") == 1
+    assert src.count("protocolReloadWaitRef.current = ") == 2       # the start and the stop
+    assert src.count("setProtocolUpdateWaiting(true)") == 1
+    assert src.count("setProtocolUpdateWaiting(false)") == 1
+    assert src.count("setProtocolUpdateWaiting(") == 2
+    assert "const [protocolUpdateWaiting, setProtocolUpdateWaiting] = useState(false);" in src
+    line = _between(src, "{protocolUpdateWaiting && (", "</ComposerNotice>")
+    assert ('<ComposerNotice widthClass={chatWidthClass} tone="quiet" '
+            'marker="data-protocol-update-notice">') in line
+    assert "{tMain('protocolUpdateWaiting')}" in line
+    # In the composer's dock, after the two room notices.
+    dock = _between(src, "<div ref={dockRef}>", "{voteDockOpen && (")
+    assert dock.index("data-app-room-notice") < dock.index("data-room-rate-notice") \
+        < dock.index("data-protocol-update-notice")
+
+
+# ── the notice row above the message box ────────────────────────────────────────────────────
+
+NOTICE = ROOT / "web" / "components" / "chat" / "ComposerNotice.tsx"
+# The class strings of the two room notices as the page wrote them by hand before the row
+# became one component: the amber tone must stay exactly this.
+_AMBER = ("flex-1 min-w-0 text-xs px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 "
+          "text-amber-800 dark:border-[#564529] dark:bg-[#292114] dark:text-amber-300")
+
+
+def _render_notice(widthClass, tone, marker, text):
+    """The real ComposerNotice rendered to HTML by React's server renderer in node, with the
+    real `cn` from web/lib/utils.ts."""
+    if shutil.which("node") is None or not _TS.is_dir():
+        pytest.skip("node or web/node_modules/typescript is not installed")
+    script = (
+        "const ts = require(process.argv[1]);"
+        "const fs = require('fs');"
+        "const load = (file, req) => {"
+        " const js = ts.transpileModule(fs.readFileSync(file, 'utf8'), {compilerOptions: {"
+        "  module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019, jsx: ts.JsxEmit.ReactJSX}}).outputText;"
+        " const mod = {exports: {}}; new Function('module', 'exports', 'require', js)(mod, mod.exports, req);"
+        " return mod.exports; };"
+        "const utils = load(process.argv[3], require);"
+        "const notice = load(process.argv[2], (n) => n === '@/lib/utils' ? utils : require(n));"
+        "const React = require('react'); const server = require('react-dom/server');"
+        "const args = JSON.parse(process.argv[4]);"
+        "process.stdout.write(server.renderToStaticMarkup(React.createElement(notice.ComposerNotice,"
+        " {widthClass: args[0], tone: args[1], marker: args[2]}, args[3])));"
+    )
+    res = subprocess.run(["node", "-e", script, str(_TS), str(NOTICE), str(ROOT / "web" / "lib" / "utils.ts"),
+                          json.dumps([widthClass, tone, marker, text])],
+                         capture_output=True, text=True, cwd=str(ROOT / "web"))
+    assert res.returncode == 0, res.stderr
+    return res.stdout
+
+
+def test_the_notice_row_renders_the_room_notices_as_before():
+    """The row the page wrote twice by hand, now one component: the amber notices render the
+    same markup as before, and the quiet tone is the page's neutral grey. MUTATION: change one
+    amber class - red; drop `role="status"` - red; drop the spacer - red."""
+    html = _render_notice("max-w-4xl mx-auto", "amber", "data-room-rate-notice", "Too many")
+    assert html == (
+        '<div class="max-w-4xl mx-auto mb-2 flex items-center gap-2">'
+        '<div class="w-9 shrink-0" aria-hidden="true"></div>'
+        f'<div role="status" data-room-rate-notice="true" class="{_AMBER}">Too many</div></div>')
+    quiet = _render_notice("max-w-3xl mx-auto", "quiet", "data-protocol-update-notice", "Newer")
+    assert 'role="status" data-protocol-update-notice="true"' in quiet
+    assert "border-gray-200 bg-gray-50 text-gray-600" in quiet and "amber" not in quiet
+
+
+def test_the_page_writes_no_notice_row_by_hand():
+    """MUTATION: write the room-rate notice by hand again - red; pass the wrong marker - red."""
+    src = _page()
+    assert "import { ComposerNotice } from '@/components/chat/ComposerNotice';" in src
+    assert ('<ComposerNotice widthClass={chatWidthClass} tone="amber" marker="data-app-room-notice">'
+            in src)
+    assert ('<ComposerNotice widthClass={chatWidthClass} tone="amber" marker="data-room-rate-notice">'
+            in src)
+    for hand in ('role="status" data-app-room-notice', 'role="status" data-room-rate-notice',
+                 'role="status" data-protocol-update-notice', _AMBER):
+        assert hand not in src, hand
+    assert _AMBER.split("border ", 1)[1] in NOTICE.read_text(encoding="utf-8")
+
+
+# ── the handlers the page keeps and the ones it lost ───────────────────────────────────────
+
+_CATALOGUES = sorted((ROOT / "web" / "messages").glob("*.json"))
+
+
+def test_the_page_handles_no_type_nothing_sends():
+    """The contact-reply banner, its state and its frames, the `config` branch and the
+    `api_models` alias are gone; the catalogues lost the banner's five keys. MUTATION: restore
+    the `config` branch - red; leave `contactReplyTitle` in one catalogue - red."""
+    src = _page()
+    assert "data.type === 'api_models_list'" in src
+    for gone in ("'config'", "'api_models'", "contact_reply_pending", "contact_reply_result",
+                 "contact_reply_decision", "pendingContactReplies", "PendingContactReply",
+                 "contactReply"):
+        assert gone not in src, gone
+    assert len(_CATALOGUES) == 7
+    for path in _CATALOGUES:
+        main = json.loads(path.read_text(encoding="utf-8"))["main"]
+        assert not [k for k in main if k.startswith("contactReply")], path.name
+        for key in ("protocolUpdateWaiting", "sidebarDocumentsDenied"):
+            assert isinstance(main.get(key), str) and main[key].strip(), (path.name, key)
+            assert "\u2014" not in main[key], (path.name, key)
+
+
+def test_the_page_reads_answer_codes_through_the_registry_and_says_a_refused_document_list():
+    """`stt_error`'s code is compared through the generated `WsErrorCode`, so the build fails
+    when `busy` leaves the registry; `sidebar_documents_denied` shows the catalogue's sentence
+    in the neutral passing toast. MUTATION: compare `data.code === 'busy'` raw - red; drop the
+    `sidebar_documents_denied` branch - red; show it as an error toast - red."""
+    src = _page()
+    stt = _between(src, "else if (data.type === 'stt_error') {", "} else {")
+    assert "const sttCode = data.code as WsErrorCode | undefined;" in stt
+    assert "if (sttCode === 'busy') {" in stt
+    assert "data.code === 'busy'" not in src
+    denied = _between(src, "else if (data.type === 'sidebar_documents_denied') {", "\n                }")
+    assert ("setDownloadToast({ show: true, message: tMain('sidebarDocumentsDenied'), success: false, "
+            "notice: true });") in denied
+    assert "setTimeout(() => setDownloadToast(prev => ({ ...prev, show: false })), 4000);" in denied
 
 
 def test_the_page_decides_before_any_other_frame():

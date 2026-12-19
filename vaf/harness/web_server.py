@@ -5899,7 +5899,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         history = await asyncio.get_running_loop().run_in_executor(
                             _room_lane_pool(), _history)
                         if history is None:
-                            await websocket.send_json(error_frame("access_denied", "Access denied"))
+                            await websocket.send_json(error_frame("access_denied", "Access denied", command=type))
                             continue
                     except Exception as _hist_err:
                         log("API", f"room_task_history failed: {_hist_err}")
@@ -5930,7 +5930,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             _room_lane_pool(), _open_row)
                         if row is None:
                             log("API", f"Access denied: open_room for a room the user has not joined")
-                            await websocket.send_json(error_frame("access_denied", "Access denied"))
+                            await websocket.send_json(error_frame("access_denied", "Access denied", command=type))
                             continue
 
                         if row.get("invited"):
@@ -5944,7 +5944,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                                    user_scope_id=user_scope_id)
                     except Exception as e:
                         log("API", f"open_room failed: {e}", "ERROR")
-                        await websocket.send_json(error_frame("room_failed", "Room could not be opened"))
+                        await websocket.send_json(error_frame("room_failed", "Room could not be opened", command=type))
 
                 elif type == "open_app_room":
                     # The Veyllo App room (vaf/core/app_link/room.py): answered as a room view,
@@ -5955,7 +5955,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         from vaf.core.app_link import room as app_room
                         payload = await asyncio.to_thread(app_room.view, user_scope_id)
                         if not payload["room"]["appRoom"]["devices"]:
-                            await websocket.send_json(error_frame("app_not_paired", "No Veyllo App is paired"))
+                            await websocket.send_json(error_frame("app_not_paired", "No Veyllo App is paired", command=type))
                             continue
                         await websocket.send_json({"type": "room_transcript", **payload})
                         # Read up to the newest line of what was SENT, after it went out: a
@@ -5972,7 +5972,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     except Exception as e:
                         log("API", f"open_app_room failed: {e}", "ERROR")
                         await websocket.send_json(error_frame("room_failed",
-                                                             "The Veyllo App room could not be opened"))
+                                                             "The Veyllo App room could not be opened", command=type))
 
                 elif type == "room_typing":
                     # A keypress in the room's input box. Presence, not
@@ -6032,7 +6032,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             # (`appRoomRateLimited`); `message` for any other client;
                             # `client_id` names the write that was refused.
                             await websocket.send_json(error_frame("room_rate", ROOM_WRITES_REFUSED,
-                                                                 client_id=write_id))
+                                                                 client_id=write_id, command=type))
                             continue
 
                         # The store work runs on the room lane's threads (`_room_lane_pool`), not
@@ -6165,9 +6165,9 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             _room_lane_pool(), _act)
                         if refusal is not None:
                             if refusal is not_member:
-                                await websocket.send_json(error_frame("access_denied", "Access denied"))
+                                await websocket.send_json(error_frame("access_denied", "Access denied", command=type))
                             elif refusal:
-                                await websocket.send_json(error_frame("room_refused", refusal))
+                                await websocket.send_json(error_frame("room_refused", refusal, command=type))
                             continue
 
                         # Answer with the room as it now stands, so the view repaints
@@ -6195,10 +6195,10 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                     await _sidebar_sessions(user_scope_id)),
                             })
                     except RoomError as e:
-                        await websocket.send_json(error_frame("room_refused", str(e)))
+                        await websocket.send_json(error_frame("room_refused", str(e), command=type))
                     except Exception as e:
                         log("API", f"{type} failed: {e}", "ERROR")
-                        await websocket.send_json(error_frame("room_failed", "Room action failed"))
+                        await websocket.send_json(error_frame("room_failed", "Room action failed", command=type))
 
                 elif type in ("accept_room_invite", "decline_room_invite"):
                     # The invitee answering at the door. Membership is exactly what
@@ -6247,7 +6247,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             _room_lane_pool(), _answer)
                         if room is None:
                             await websocket.send_json(error_frame(
-                                "invitation_closed", "There is no open invitation for you here"))
+                                "invitation_closed", "There is no open invitation for you here", command=type))
                             continue
                         # The sidebar first: the row changes from a door into a room
                         # (or leaves the list), and the same person may have the app
@@ -6271,10 +6271,10 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         except Exception:
                             pass
                     except (TicketInvalid, RoomError) as e:
-                        await websocket.send_json(error_frame("room_refused", str(e)))
+                        await websocket.send_json(error_frame("room_refused", str(e), command=type))
                     except Exception as e:
                         log("API", f"{type} failed: {e}", "ERROR")
-                        await websocket.send_json(error_frame("room_failed", "Room action failed"))
+                        await websocket.send_json(error_frame("room_failed", "Room action failed", command=type))
 
                 elif type in ("invite_account", "revoke_room_invite", "room_invite_agent",
                               "room_invitation_text", "room_invite_candidates"):
@@ -6302,7 +6302,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         room, identity = await asyncio.get_running_loop().run_in_executor(
                             _room_lane_pool(), _enter)
                         if room is None or identity is None:
-                            await websocket.send_json(error_frame("access_denied", "Access denied"))
+                            await websocket.send_json(error_frame("access_denied", "Access denied", command=type))
                             continue
 
                         if type == "room_invite_candidates":
@@ -6333,10 +6333,10 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 None, scope_id_for_username, account)
                             if not scope:
                                 await websocket.send_json(error_frame(
-                                    "unknown_account", f"There is no account called '{account}'"))
+                                    "unknown_account", f"There is no account called '{account}'", command=type))
                                 continue
                             if str(scope) == str(user_scope_id):
-                                await websocket.send_json(error_frame("own_account", "That is your own account"))
+                                await websocket.send_json(error_frame("own_account", "That is your own account", command=type))
                                 continue
                             # The first invitation OPENS a one-account room to other
                             # accounts. The browser warned before the click (the
@@ -6398,14 +6398,14 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             record = next((r for r in listed if r["id"] == invitation_id), None)
                             if record is None:
                                 await websocket.send_json(error_frame(
-                                    "invitation_closed", "That invitation is not open any more"))
+                                    "invitation_closed", "That invitation is not open any more", command=type))
                                 continue
                             try:
                                 # Off the loop for the same reason as the minting above.
                                 text = await asyncio.get_running_loop().run_in_executor(
                                     _room_invite_pool(), invitation_text, room, record)
                             except ValueError as _text_err:
-                                await websocket.send_json(error_frame("room_refused", str(_text_err)))
+                                await websocket.send_json(error_frame("room_refused", str(_text_err), command=type))
                                 continue
                             await websocket.send_json({
                                 "type": "room_invitation",
@@ -6425,10 +6425,10 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             _room_lane_pool(), Room.open, wanted)
                         await _send_room_transcript(websocket, reopened, user_scope_id)
                     except RoomError as e:
-                        await websocket.send_json(error_frame("room_refused", str(e)))
+                        await websocket.send_json(error_frame("room_refused", str(e), command=type))
                     except Exception as e:
                         log("API", f"{type} failed: {e}", "ERROR")
-                        await websocket.send_json(error_frame("room_failed", "Room action failed"))
+                        await websocket.send_json(error_frame("room_failed", "Room action failed", command=type))
 
                 elif type == "load_session":
                     sid = cmd.get("id")
@@ -6438,7 +6438,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         allowed, loaded = _ws_session_owner_ok(websocket, sid)
                         if not allowed:
                             log("API", f"Access denied: load_session {sid} does not belong to user {user_scope_id}")
-                            await websocket.send_json(error_frame("access_denied", "Access denied"))
+                            await websocket.send_json(error_frame("access_denied", "Access denied", command=type))
                             continue
                         if loaded is None:
                             loaded = session_mgr.load(sid)
@@ -6553,7 +6553,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     allowed, loaded = _ws_session_owner_ok(websocket, sid)
                     if not allowed:
                         log("API", f"Access denied: delete_session {sid} not owned by {user_scope_id}")
-                        await websocket.send_json(error_frame("access_denied", "Access denied"))
+                        await websocket.send_json(error_frame("access_denied", "Access denied", command=type))
                         continue
                     # WHETHER TO ASK IS DECIDED HERE, not in the browser.
                     #
@@ -6617,7 +6617,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     allowed, loaded = _ws_session_owner_ok(websocket, sid)
                     if not allowed:
                         log("API", f"Access denied: hide_session {sid} not owned by {user_scope_id}")
-                        await websocket.send_json(error_frame("access_denied", "Access denied"))
+                        await websocket.send_json(error_frame("access_denied", "Access denied", command=type))
                         continue
                     # A thinking run leaves the list the same way a chat leaves the
                     # store, so it is asked about the same way. Hiding keeps the
@@ -6680,7 +6680,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         allowed, _ = _ws_session_owner_ok(websocket, sid)
                         if not allowed:
                             log("API", f"Access denied: rename_session {sid} not owned by {user_scope_id}")
-                            await websocket.send_json(error_frame("access_denied", "Access denied"))
+                            await websocket.send_json(error_frame("access_denied", "Access denied", command=type))
                             continue
                         session_mgr.rename(sid, new_name)
                         # Notify Main Loop to update in-memory object
@@ -6744,7 +6744,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         await websocket.send_json({
                             "type": "model_preview",
                             "repo_id": "",
-                            "error": "repo_id is required (e.g. Nanbeige/Nanbeige4.1-3B)"
+                            "error": "repo_id is required (e.g. Nanbeige/Nanbeige4.1-3B)",
+                            "code": "invalid_command"
                         })
                     else:
                         try:
@@ -6783,6 +6784,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                         "type": "model_preview",
                                         "repo_id": repo_id,
                                         "error": f"No GGUF files found in {repo_id}. This repo may be a base model (safetensors only). Try a GGUF repo instead, e.g. search on Hugging Face for \"<model name> GGUF\".",
+                                        "code": "not_found",
                                         "gguf_files": []
                                     })
                                 else:
@@ -6804,6 +6806,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 "type": "model_preview",
                                 "repo_id": repo_id,
                                 "error": describe_error(e),
+                                "code": "failed",
                                 "gguf_files": []
                             })
 
@@ -6818,6 +6821,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             "type": "model_download_done",
                             "success": False,
                             "error": "Admin permission required to download models.",
+                            "code": "admin_required",
                             "models": []
                         })
                     elif not repo_id:
@@ -6825,6 +6829,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             "type": "model_download_done",
                             "success": False,
                             "error": "repo_id is required (e.g. Nanbeige/Nanbeige4.1-3B)",
+                            "code": "invalid_command",
                             "models": []
                         })
                     elif not _inference_profile.local_inference_allowed():
@@ -6833,6 +6838,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             "type": "model_download_done",
                             "success": False,
                             "error": _inference_profile.refusal("downloading a local model"),
+                            "code": "unavailable",
                             "models": []
                         })
                     else:
@@ -6963,6 +6969,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                     "type": "model_download_done",
                                     "success": success,
                                     "error": err,
+                                    "code": None if success else "failed",
                                     "models": new_models
                                 })
                             except Exception:
@@ -7077,6 +7084,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             "type": "config_saved",
                             "status": "error",
                             "error": f"Settings not saved: {e}.",
+                            "code": "invalid_command",
                             "requires_refresh": False,
                         })
                         continue
@@ -7116,6 +7124,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 "type": "config_saved",
                                 "status": "error",
                                 "error": describe_error(e),
+                                "code": "failed",
                                 "requires_refresh": False,
                             })
                             continue
@@ -7178,7 +7187,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     allowed, _ = _ws_session_owner_ok(websocket, session_id, allow_missing=True)
                     if not allowed:
                         log("API", f"Access denied: artifact_edit {session_id} not owned by {user_scope_id}")
-                        await websocket.send_json(error_frame("access_denied", "Access denied"))
+                        await websocket.send_json(error_frame("access_denied", "Access denied", command=type))
                         continue
                     file = cmd.get("file", "")
                     code = cmd.get("code", "")
@@ -7208,13 +7217,13 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     reply_id = cmd.get("replyId")
                     decision = cmd.get("decision")
                     if not reply_id or decision not in ("approve", "reject"):
-                        await websocket.send_json({"type": "contact_reply_result", "ok": False, "error": "missing replyId or decision", "replyId": reply_id or ""})
+                        await websocket.send_json({"type": "contact_reply_result", "ok": False, "error": "missing replyId or decision", "code": "invalid_command", "replyId": reply_id or ""})
                     else:
                         try:
                             from vaf.core.contact_reply_pending import get_and_remove
                             payload = get_and_remove(reply_id)
                             if not payload:
-                                await websocket.send_json({"type": "contact_reply_result", "ok": False, "error": "expired", "replyId": reply_id})
+                                await websocket.send_json({"type": "contact_reply_result", "ok": False, "error": "expired", "code": "not_found", "replyId": reply_id})
                             elif decision == "approve":
                                 src = payload.get("source")
                                 text = payload.get("text") or "[No reply text]"
@@ -7232,12 +7241,12 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                     send_whatsapp_reply(payload.get("username") or "admin", str(payload["chat_id_or_jid"]), text)
                                     await websocket.send_json({"type": "contact_reply_result", "ok": True, "decision": "approve", "replyId": reply_id})
                                 else:
-                                    await websocket.send_json({"type": "contact_reply_result", "ok": False, "error": "unknown source", "replyId": reply_id})
+                                    await websocket.send_json({"type": "contact_reply_result", "ok": False, "error": "unknown source", "code": "failed", "replyId": reply_id})
                             else:
                                 await websocket.send_json({"type": "contact_reply_result", "ok": True, "decision": "reject", "replyId": reply_id})
                         except Exception as e:
                             log("WebServer", f"contact_reply_decision failed: {e}")
-                            await websocket.send_json({"type": "contact_reply_result", "ok": False, "error": describe_error(e)[:200], "replyId": reply_id})
+                            await websocket.send_json({"type": "contact_reply_result", "ok": False, "error": describe_error(e)[:200], "code": "failed", "replyId": reply_id})
 
                 elif type == "speaker_confirm_reply":
                     # Web-card answer to a speaker confirmation (yes / no /
@@ -7254,7 +7263,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         if _answer not in ("yes", "no"):
                             await websocket.send_json({
                                 "type": "speaker_confirm_result", "ok": False,
-                                "error": "bad answer", "confirmId": cmd.get("confirmId") or "",
+                                "error": "bad answer", "code": "invalid_command", "confirmId": cmd.get("confirmId") or "",
                             })
                         else:
                             loop = asyncio.get_running_loop()
@@ -7275,7 +7284,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         log("WebServer", f"speaker_confirm_reply failed: {e}")
                         await websocket.send_json({
                             "type": "speaker_confirm_result", "ok": False,
-                            "error": describe_error(e)[:200], "confirmId": cmd.get("confirmId") or "",
+                            "error": describe_error(e)[:200], "code": "failed", "confirmId": cmd.get("confirmId") or "",
                         })
 
                 elif type == "gate_response":
@@ -7291,6 +7300,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         _ok_gate, _ = _ws_session_owner_ok(websocket, _gate_session, allow_missing=True)
                         if not _ok_gate:
                             log("API", f"Access denied: gate_response {_gate_session} not owned by caller")
+                            await websocket.send_json(error_frame("access_denied", "Access denied", command=type))
                             continue
                         from vaf import answer_confirmation as _answer_confirmation
                         # An answer belongs to ONE question. Without the id of the dialog it
@@ -7367,7 +7377,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         _chat_allowed, _ = _ws_session_owner_ok(websocket, session_id, allow_missing=True)
                         if not _chat_allowed:
                             log("API", f"Access denied: chat into {session_id} not owned by {user_scope_id}")
-                            await websocket.send_json(error_frame("access_denied", "Access denied"))
+                            await websocket.send_json(error_frame("access_denied", "Access denied", command=type))
                             continue
 
                         # Ensure this connection is subscribed to the session we're queueing for,
@@ -7880,15 +7890,25 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     session_id = cmd.get("sessionId") or manager.get_session_for_connection(websocket)
                     task_id = str(cmd.get("taskId") or "").strip()
                     allowed, _ = _ws_session_owner_ok(websocket, session_id)
-                    if not allowed or not task_id:
+                    if not allowed:
+                        log("API", f"Access denied: learn_document_cancel {session_id} not owned by caller")
+                        await websocket.send_json(error_frame("access_denied", "Access denied", command=type))
+                        continue
+                    if not task_id:
+                        await websocket.send_json(error_frame("invalid_command", "A taskId is required",
+                                                              command=type))
                         continue
                     # The task must belong to THIS session (never cancel another
-                    # tenant's job by guessing ids).
+                    # tenant's job by guessing ids). A task of another chat and a task that
+                    # does not exist get the same answer, so the command tells nothing about
+                    # another account's task ids.
                     try:
                         from vaf.core.subagent_ipc import get_ipc as _get_ipc
                         _mine = any(getattr(t, "task_id", "") == task_id
                                     for t in _get_ipc().get_active_tasks(session_id=session_id))
                         if not _mine:
+                            log("API", f"Access denied: learn_document_cancel task not in {session_id}")
+                            await websocket.send_json(error_frame("access_denied", "Access denied", command=type))
                             continue
                         from vaf.tools.learn_job import cancel_flag_path
                         cancel_flag_path(task_id).touch()
@@ -8065,7 +8085,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             "type": "sidebar_documents_set",
                             "contents": contents,
                             "sessionId": session_id,
-                            "error": describe_error(e)
+                            "error": describe_error(e),
+                            "code": "failed"
                         })
 
                 elif type == "get_tools":
@@ -8154,6 +8175,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             "type": "tools_list",
                             "tools": [],
                             "error": describe_error(e),
+                            "code": "failed",
                         })
 
                 # ── Custom Tool Management (admin-only) ───────────────────────────
@@ -8173,6 +8195,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             await websocket.send_json({
                                 "type": "custom_tool_error",
                                 "error": "Admin permission required to create tools.",
+                                "code": "admin_required",
                             })
                         else:
                             _ct_name       = (data.get("name") or "").strip()
@@ -8215,6 +8238,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         await websocket.send_json({
                             "type": "custom_tool_error",
                             "error": describe_error(e),
+                            "code": "failed",
                         })
 
                 elif type == "update_custom_tool":
@@ -8230,6 +8254,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             await websocket.send_json({
                                 "type": "custom_tool_error",
                                 "error": "Admin permission required to edit tools.",
+                                "code": "admin_required",
                             })
                         else:
                             _ut_name     = (data.get("name") or "").strip()
@@ -8253,6 +8278,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         await websocket.send_json({
                             "type": "custom_tool_error",
                             "error": describe_error(e),
+                            "code": "failed",
                         })
 
                 elif type == "delete_custom_tool":
@@ -8268,6 +8294,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             await websocket.send_json({
                                 "type": "custom_tool_error",
                                 "error": "Admin permission required to delete tools.",
+                                "code": "admin_required",
                             })
                         else:
                             _dt_name = (data.get("name") or "").strip()
@@ -8288,6 +8315,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         await websocket.send_json({
                             "type": "custom_tool_error",
                             "error": describe_error(e),
+                            "code": "failed",
                         })
 
                 elif type == "get_mcp_servers":
@@ -8296,7 +8324,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         agent = manager.agent_instance if manager else None
                         await websocket.send_json({"type": "mcp_servers", "servers": _mcp_servers_payload(agent)})
                     except Exception as e:
-                        await websocket.send_json({"type": "mcp_server_error", "error": describe_error(e)})
+                        await websocket.send_json({"type": "mcp_server_error", "error": describe_error(e), "code": "failed"})
 
                 elif type in ("create_mcp_server", "update_mcp_server"):
                     # Add or edit an MCP server in mcp_servers.json, then hot-reload.
@@ -8311,7 +8339,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         _ms_role  = manager.get_connection_user_role(websocket) if manager else None
                         _ms_admin = is_admin_identity(_ms_role, _ms_scope)
                         if not _ms_admin:
-                            await websocket.send_json({"type": "mcp_server_error", "error": "Admin permission required to manage MCP servers."})
+                            await websocket.send_json({"type": "mcp_server_error", "error": "Admin permission required to manage MCP servers.", "code": "admin_required"})
                         else:
                             _ms_name = (data.get("name") or "").strip()
                             upsert_server(
@@ -8336,7 +8364,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             await websocket.send_json({"type": "mcp_server_saved", "name": _ms_name, "servers": _mcp_servers_payload(agent)})
                             await _broadcast_tools_update(manager)
                     except Exception as e:
-                        await websocket.send_json({"type": "mcp_server_error", "error": describe_error(e)})
+                        await websocket.send_json({"type": "mcp_server_error", "error": describe_error(e), "code": "failed"})
 
                 elif type == "delete_mcp_server":
                     # Remove an MCP server from mcp_servers.json, then hot-reload. Payload: { name }
@@ -8347,7 +8375,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         _md_role  = manager.get_connection_user_role(websocket) if manager else None
                         _md_admin = is_admin_identity(_md_role, _md_scope)
                         if not _md_admin:
-                            await websocket.send_json({"type": "mcp_server_error", "error": "Admin permission required to manage MCP servers."})
+                            await websocket.send_json({"type": "mcp_server_error", "error": "Admin permission required to manage MCP servers.", "code": "admin_required"})
                         else:
                             _md_name = (data.get("name") or "").strip()
                             remove_server(_md_name)       # and its secrets in the key ring
@@ -8358,7 +8386,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             await websocket.send_json({"type": "mcp_server_deleted", "name": _md_name, "servers": _mcp_servers_payload(agent)})
                             await _broadcast_tools_update(manager)
                     except Exception as e:
-                        await websocket.send_json({"type": "mcp_server_error", "error": describe_error(e)})
+                        await websocket.send_json({"type": "mcp_server_error", "error": describe_error(e), "code": "failed"})
 
                 elif type == "test_mcp_server":
                     # Probe a server config (without saving) so the admin can validate it in the
@@ -8374,7 +8402,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         _tm_role  = manager.get_connection_user_role(websocket) if manager else None
                         _tm_admin = is_admin_identity(_tm_role, _tm_scope)
                         if not _tm_admin:
-                            await websocket.send_json({"type": "mcp_server_test_result", "connected": False, "tool_count": 0, "tools": [], "error": "Admin permission required."})
+                            await websocket.send_json({"type": "mcp_server_test_result", "connected": False, "tool_count": 0, "tools": [], "error": "Admin permission required.", "code": "admin_required"})
                         else:
                             _tm_env = data.get("env") if isinstance(data.get("env"), dict) else {}
                             _tm_cfg = {
@@ -8393,7 +8421,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 token=data.get("token") or None, user_scope_id=_tm_scope)
                             await websocket.send_json({"type": "mcp_server_test_result", **_tm_res})
                     except Exception as e:
-                        await websocket.send_json({"type": "mcp_server_test_result", "connected": False, "tool_count": 0, "tools": [], "error": describe_error(e)})
+                        await websocket.send_json({"type": "mcp_server_test_result", "connected": False, "tool_count": 0, "tools": [], "error": describe_error(e), "code": "failed"})
 
                 elif type == "update_custom_tool_permissions":
                     # Change which users can see a custom tool.
@@ -8411,6 +8439,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             await websocket.send_json({
                                 "type": "custom_tool_error",
                                 "error": "Admin permission required to change tool permissions.",
+                                "code": "admin_required",
                             })
                         else:
                             _pp_name       = (data.get("name") or "").strip()
@@ -8429,6 +8458,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         await websocket.send_json({
                             "type": "custom_tool_error",
                             "error": describe_error(e),
+                            "code": "failed",
                         })
 
                 elif type == "get_custom_tool_source":
@@ -8445,6 +8475,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             await websocket.send_json({
                                 "type": "custom_tool_error",
                                 "error": "Admin permission required to view tool source.",
+                                "code": "admin_required",
                             })
                         else:
                             _gs_name   = (data.get("name") or "").strip()
@@ -8459,6 +8490,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         await websocket.send_json({
                             "type": "custom_tool_error",
                             "error": describe_error(e),
+                            "code": "failed",
                         })
                 
                 elif type == "get_custom_tool_users":
@@ -8473,6 +8505,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             await websocket.send_json({
                                 "type": "custom_tool_error",
                                 "error": "Admin permission required.",
+                                "code": "admin_required",
                             })
                         else:
                             # Reuse the existing /api/users logic by querying the DB directly
@@ -8505,6 +8538,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         await websocket.send_json({
                             "type": "custom_tool_error",
                             "error": describe_error(e),
+                            "code": "failed",
                         })
 
                 elif type == "get_workflows":
@@ -8520,7 +8554,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         await websocket.send_json({
                             "type": "workflows_list",
                             "workflows": [],
-                            "error": describe_error(e)
+                            "error": describe_error(e),
+                            "code": "failed"
                         })
 
                 elif type == "get_workflow_run_state":
@@ -8566,6 +8601,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         await websocket.send_json({
                             "type": "workflow_error",
                             "error": "Admin permission required to create workflows.",
+                            "code": "admin_required",
                         })
                     else:
                         try:
@@ -8613,7 +8649,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             await websocket.send_json({"type": "workflow_created", "workflow_id": _wf_id})
                             await websocket.send_json({"type": "workflows_list", "workflows": list_templates()})
                         except Exception as e:
-                            await websocket.send_json({"type": "workflow_error", "error": describe_error(e)})
+                            await websocket.send_json({"type": "workflow_error", "error": describe_error(e), "code": "failed"})
 
                 elif type == "update_workflow":
                     _wf_scope       = manager.get_connection_user(websocket)
@@ -8623,6 +8659,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         await websocket.send_json({
                             "type": "workflow_error",
                             "error": "Admin permission required to update workflows.",
+                            "code": "admin_required",
                         })
                     else:
                         try:
@@ -8668,7 +8705,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             await websocket.send_json({"type": "workflow_updated", "workflow_id": _wf_id})
                             await websocket.send_json({"type": "workflows_list", "workflows": list_templates()})
                         except Exception as e:
-                            await websocket.send_json({"type": "workflow_error", "error": describe_error(e)})
+                            await websocket.send_json({"type": "workflow_error", "error": describe_error(e), "code": "failed"})
 
                 elif type == "delete_workflow":
                     _wf_scope       = manager.get_connection_user(websocket)
@@ -8678,6 +8715,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         await websocket.send_json({
                             "type": "workflow_error",
                             "error": "Admin permission required to delete workflows.",
+                            "code": "admin_required",
                         })
                     else:
                         try:
@@ -8700,7 +8738,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             await websocket.send_json({"type": "workflow_deleted", "workflow_id": _wf_id})
                             await websocket.send_json({"type": "workflows_list", "workflows": list_templates()})
                         except Exception as e:
-                            await websocket.send_json({"type": "workflow_error", "error": describe_error(e)})
+                            await websocket.send_json({"type": "workflow_error", "error": describe_error(e), "code": "failed"})
 
                 # ─────────────────────────────────────────────────────────────
                 # SKILLS (Anthropic Agent Skills / SKILL.md). The second routing
@@ -8726,7 +8764,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 _s["can_manage"] = False
                         await websocket.send_json({"type": "skills_list", "skills": _skills})
                     except Exception as e:
-                        await websocket.send_json({"type": "skills_list", "skills": [], "error": describe_error(e)})
+                        await websocket.send_json({"type": "skills_list", "skills": [], "error": describe_error(e), "code": "failed"})
 
                 elif type == "get_skill_source":
                     # Return the raw SKILL.md text for the editor (admin-only).
@@ -8736,20 +8774,20 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         _ss_role  = manager.get_connection_user_role(websocket) if manager else None
                         _ss_is_admin = is_admin_identity(_ss_role, _ss_scope)
                         if not _ss_is_admin:
-                            await websocket.send_json({"type": "skill_error", "error": "Admin permission required to view skill source."})
+                            await websocket.send_json({"type": "skill_error", "error": "Admin permission required to view skill source.", "code": "admin_required"})
                         else:
                             _ss_id = (cmd.get("skill_id") or "").strip()
                             _ss_src = _skr.get_skill_md_source(_ss_id)
                             await websocket.send_json({"type": "skill_source", "skill_id": _ss_id, "source": _ss_src or ""})
                     except Exception as e:
-                        await websocket.send_json({"type": "skill_error", "error": describe_error(e)})
+                        await websocket.send_json({"type": "skill_error", "error": describe_error(e), "code": "failed"})
 
                 elif type in ("create_skill", "update_skill"):
                     _sk_scope = manager.get_connection_user(websocket)
                     _sk_role  = manager.get_connection_user_role(websocket)
                     _sk_is_admin = is_admin_identity(_sk_role, _sk_scope)
                     if not _sk_is_admin:
-                        await websocket.send_json({"type": "skill_error", "error": "Admin permission required to manage skills."})
+                        await websocket.send_json({"type": "skill_error", "error": "Admin permission required to manage skills.", "code": "admin_required"})
                     else:
                         try:
                             import yaml as _yaml_sk
@@ -8826,6 +8864,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 await websocket.send_json({
                                     "type": "skill_error",
                                     "error": _fmt_findings(_scan),
+                                    "code": "blocked",
                                     "scan": {"score": _scan["score"], "level": _scan["level"], "findings": _scan["findings"]},
                                     "can_override": True,
                                 })
@@ -8850,14 +8889,14 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 })
                                 await _broadcast_skills_update(manager)
                         except Exception as e:
-                            await websocket.send_json({"type": "skill_error", "error": describe_error(e)})
+                            await websocket.send_json({"type": "skill_error", "error": describe_error(e), "code": "failed"})
 
                 elif type == "delete_skill":
                     _sk_scope = manager.get_connection_user(websocket)
                     _sk_role  = manager.get_connection_user_role(websocket)
                     _sk_is_admin = is_admin_identity(_sk_role, _sk_scope)
                     if not _sk_is_admin:
-                        await websocket.send_json({"type": "skill_error", "error": "Admin permission required to delete skills."})
+                        await websocket.send_json({"type": "skill_error", "error": "Admin permission required to delete skills.", "code": "admin_required"})
                     else:
                         try:
                             from vaf.core import skills_registry as _skr
@@ -8868,7 +8907,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             await websocket.send_json({"type": "skill_deleted", "skill_id": _sk_id})
                             await _broadcast_skills_update(manager)
                         except Exception as e:
-                            await websocket.send_json({"type": "skill_error", "error": describe_error(e)})
+                            await websocket.send_json({"type": "skill_error", "error": describe_error(e), "code": "failed"})
 
                 elif type == "update_skill_permissions":
                     # Change which users can see a skill (mirror update_custom_tool_permissions).
@@ -8878,7 +8917,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         _sk_role  = manager.get_connection_user_role(websocket) if manager else None
                         _sk_is_admin = is_admin_identity(_sk_role, _sk_scope)
                         if not _sk_is_admin:
-                            await websocket.send_json({"type": "skill_error", "error": "Admin permission required to change skill permissions."})
+                            await websocket.send_json({"type": "skill_error", "error": "Admin permission required to change skill permissions.", "code": "admin_required"})
                         else:
                             _sk_id = (cmd.get("skill_id") or "").strip()
                             _shared = cmd.get("shared_with", ["*"])
@@ -8886,7 +8925,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             await websocket.send_json({"type": "skill_permissions_updated", "skill_id": _sk_id, "shared_with": _shared})
                             await _broadcast_skills_update(manager)
                     except Exception as e:
-                        await websocket.send_json({"type": "skill_error", "error": describe_error(e)})
+                        await websocket.send_json({"type": "skill_error", "error": describe_error(e), "code": "failed"})
 
                 elif type == "upload_skill":
                     # Import an uploaded skill .zip (folder bundle). Payload:
@@ -8895,7 +8934,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     _sk_role  = manager.get_connection_user_role(websocket)
                     _sk_is_admin = is_admin_identity(_sk_role, _sk_scope)
                     if not _sk_is_admin:
-                        await websocket.send_json({"type": "skill_error", "error": "Admin permission required to upload skills."})
+                        await websocket.send_json({"type": "skill_error", "error": "Admin permission required to upload skills.", "code": "admin_required"})
                     else:
                         _tmpzip = None
                         try:
@@ -8923,6 +8962,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 await websocket.send_json({
                                     "type": "skill_error",
                                     "error": str(_blk),
+                                    "code": "blocked",
                                     "scan": {"score": _blk.scan["score"], "level": _blk.scan["level"], "findings": _blk.scan["findings"]},
                                     "can_override": True,
                                 })
@@ -8931,7 +8971,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 await websocket.send_json({"type": "skill_created", "skill_id": _sid})
                                 await _broadcast_skills_update(manager)
                         except Exception as e:
-                            await websocket.send_json({"type": "skill_error", "error": describe_error(e)})
+                            await websocket.send_json({"type": "skill_error", "error": describe_error(e), "code": "failed"})
                         finally:
                             if _tmpzip:
                                 try:
@@ -8951,7 +8991,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         await websocket.send_json({
                             "type": "trusted_sources_list",
                             "categories": [],
-                            "error": describe_error(e)
+                            "error": describe_error(e),
+                            "code": "failed"
                         })
 
                 elif type == "add_trusted_source":
@@ -8961,7 +9002,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         name = (cmd.get("name") or "").strip()
                         url = (cmd.get("url") or "").strip()
                         if not name or not url:
-                            await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": "name and url required"})
+                            await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": "name and url required", "code": "invalid_command"})
                         else:
                             try:
                                 parsed = urlparse(url if "://" in url else "https://" + url)
@@ -8979,18 +9020,18 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             payload = _get_trusted_sources_for_ui()
                             await websocket.send_json({"type": "trusted_source_updated", "ok": True, "categories": payload.get("categories", [])})
                     except Exception as e:
-                        await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": describe_error(e)})
+                        await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": describe_error(e), "code": "failed"})
 
                 elif type == "create_trusted_category":
                     try:
                         name = (cmd.get("name") or "").strip()
                         if not name:
-                            await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": "Category name required"})
+                            await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": "Category name required", "code": "invalid_command"})
                         else:
                             payload = _get_trusted_sources_for_ui()
                             existing_names = { (c.get("name") or c.get("id") or "").strip() for c in payload.get("categories", []) }
                             if name in existing_names:
-                                await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": "Category name already exists"})
+                                await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": "Category name already exists", "code": "conflict"})
                             else:
                                 custom = Config.get("trusted_sources_custom") or {}
                                 custom[name] = []
@@ -9000,17 +9041,17 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 payload = _get_trusted_sources_for_ui()
                                 await websocket.send_json({"type": "trusted_source_updated", "ok": True, "categories": payload.get("categories", [])})
                     except Exception as e:
-                        await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": describe_error(e)})
+                        await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": describe_error(e), "code": "failed"})
 
                 elif type == "delete_trusted_category":
                     try:
                         category_id = (cmd.get("category_id") or cmd.get("categoryId") or "").strip()
                         if not category_id:
-                            await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": "category_id required"})
+                            await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": "category_id required", "code": "invalid_command"})
                         else:
                             custom = dict(Config.get("trusted_sources_custom") or {})
                             if category_id not in custom:
-                                await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": "Only custom categories can be deleted"})
+                                await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": "Only custom categories can be deleted", "code": "invalid_command"})
                             else:
                                 del custom[category_id]
                                 cfg = Config.load()
@@ -9019,14 +9060,14 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 payload = _get_trusted_sources_for_ui()
                                 await websocket.send_json({"type": "trusted_source_updated", "ok": True, "categories": payload.get("categories", [])})
                     except Exception as e:
-                        await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": describe_error(e)})
+                        await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": describe_error(e), "code": "failed"})
 
                 elif type == "remove_trusted_source":
                     try:
                         domain = (cmd.get("domain") or "").strip().lower()
                         is_custom = bool(cmd.get("is_custom"))
                         if not domain:
-                            await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": "domain required"})
+                            await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": "domain required", "code": "invalid_command"})
                         elif is_custom:
                             custom = Config.get("trusted_sources_custom") or {}
                             for cid in list(custom.keys()):
@@ -9044,7 +9085,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         payload = _get_trusted_sources_for_ui()
                         await websocket.send_json({"type": "trusted_source_updated", "ok": True, "categories": payload.get("categories", [])})
                     except Exception as e:
-                        await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": describe_error(e)})
+                        await websocket.send_json({"type": "trusted_source_updated", "ok": False, "error": describe_error(e), "code": "failed"})
 
                 # AUTOMATIONS. Every branch that reads or changes the task store asks
                 # `AutomationAccess`: the unscoped `AutomationManager()` holds every account's
@@ -9067,7 +9108,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         await websocket.send_json({
                             "type": "automations_list",
                             "automations": [],
-                            "error": describe_error(e)
+                            "error": describe_error(e),
+                            "code": "failed"
                         })
 
                 elif type == "create_automation":
@@ -9081,6 +9123,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 "type": "create_automation_result",
                                 "ok": False,
                                 "error": "No account on this connection",
+                                "code": "access_denied",
                             })
                             continue
                         mgr = AutomationManager(user_scope_id=user_scope_id)
@@ -9089,7 +9132,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             await websocket.send_json({
                                 "type": "create_automation_result",
                                 "ok": False,
-                                "error": "prompt is required"
+                                "error": "prompt is required",
+                                "code": "invalid_command"
                             })
                             continue
                         frequency = (cmd.get("frequency") or "daily").lower()
@@ -9130,7 +9174,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             await websocket.send_json({
                                 "type": "create_automation_result",
                                 "ok": False,
-                                "error": err_msg[:500]
+                                "error": err_msg[:500],
+                                "code": "conflict"
                             })
                             continue
                         mgr.create(task)
@@ -9143,7 +9188,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         await websocket.send_json({
                             "type": "create_automation_result",
                             "ok": False,
-                            "error": describe_error(e)
+                            "error": describe_error(e),
+                            "code": "failed"
                         })
 
                 elif type == "delete_automation":
@@ -9153,13 +9199,13 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         stored_role = manager.get_connection_user_role(websocket) if manager else None
                         task_id = (cmd.get("task_id") or cmd.get("id") or "").strip()
                         if not task_id:
-                            await websocket.send_json({"type": "delete_automation_result", "ok": False, "error": "task_id required"})
+                            await websocket.send_json({"type": "delete_automation_result", "ok": False, "error": "task_id required", "code": "invalid_command"})
                             continue
                         mgr, _task = AutomationAccess(user_scope_id, stored_role).get(task_id)
                         ok = bool(mgr is not None and mgr.delete(task_id, permanent=True))
                         await websocket.send_json({"type": "delete_automation_result", "ok": ok})
                     except Exception as e:
-                        await websocket.send_json({"type": "delete_automation_result", "ok": False, "error": describe_error(e)})
+                        await websocket.send_json({"type": "delete_automation_result", "ok": False, "error": describe_error(e), "code": "failed"})
 
                 elif type == "update_automation":
                     try:
@@ -9168,11 +9214,11 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         stored_role = manager.get_connection_user_role(websocket) if manager else None
                         task_id = (cmd.get("task_id") or cmd.get("id") or "").strip()
                         if not task_id:
-                            await websocket.send_json({"type": "update_automation_result", "ok": False, "error": "task_id required"})
+                            await websocket.send_json({"type": "update_automation_result", "ok": False, "error": "task_id required", "code": "invalid_command"})
                             continue
                         mgr, task = AutomationAccess(user_scope_id, stored_role).get(task_id)
                         if mgr is None or task is None:
-                            await websocket.send_json({"type": "update_automation_result", "ok": False, "error": "Automation not found"})
+                            await websocket.send_json({"type": "update_automation_result", "ok": False, "error": "Automation not found", "code": "not_found"})
                             continue
                         # day, weekday and enabled are coerced where every lane's update
                         # lands (AutomationManager.update, coerce_schedule_fields).
@@ -9189,7 +9235,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             if _trigger is not None:
                                 update_params.update(trigger=_trigger, frequency="on_event", time="")
                         if not update_params:
-                            await websocket.send_json({"type": "update_automation_result", "ok": False, "error": "No fields to update"})
+                            await websocket.send_json({"type": "update_automation_result", "ok": False, "error": "No fields to update", "code": "invalid_command"})
                             continue
                         if "time" in update_params:
                             new_time = update_params["time"]
@@ -9205,12 +9251,12 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 await websocket.send_json({
                                     "type": "update_automation_result",
                                     "ok": False,
-                                    "error": (err_msg[:500] if err_msg else "Time too close to another automation"),
+                                    "error": (err_msg[:500] if err_msg else "Time too close to another automation"), "code": "conflict",
                                 })
                                 continue
                         updated = mgr.update(task_id, **update_params)
                         if not updated:
-                            await websocket.send_json({"type": "update_automation_result", "ok": False, "error": "Update failed"})
+                            await websocket.send_json({"type": "update_automation_result", "ok": False, "error": "Update failed", "code": "failed"})
                             continue
                         await websocket.send_json({
                             "type": "update_automation_result",
@@ -9218,7 +9264,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             "automation": _automation_wire(updated),
                         })
                     except Exception as e:
-                        await websocket.send_json({"type": "update_automation_result", "ok": False, "error": describe_error(e)})
+                        await websocket.send_json({"type": "update_automation_result", "ok": False, "error": describe_error(e), "code": "failed"})
 
                 elif type == "get_automation_notes":
                     try:
@@ -9227,7 +9273,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         notes = list_notes(user_scope_id)
                         await websocket.send_json({"type": "automation_notes_list", "notes": notes})
                     except Exception as e:
-                        await websocket.send_json({"type": "automation_notes_list", "notes": [], "error": describe_error(e)})
+                        await websocket.send_json({"type": "automation_notes_list", "notes": [], "error": describe_error(e), "code": "failed"})
 
                 elif type == "get_automation_todos":
                     try:
@@ -9236,7 +9282,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         todos = list_todos(user_scope_id)
                         await websocket.send_json({"type": "automation_todos_list", "todos": todos})
                     except Exception as e:
-                        await websocket.send_json({"type": "automation_todos_list", "todos": [], "error": describe_error(e)})
+                        await websocket.send_json({"type": "automation_todos_list", "todos": [], "error": describe_error(e), "code": "failed"})
 
                 elif type == "get_thinking_workspace_handoffs":
                     try:
@@ -9246,7 +9292,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         handoffs = list_pending_handoffs(user_scope_id)
                         await websocket.send_json({"type": "thinking_workspace_handoffs_list", "handoffs": handoffs})
                     except Exception as e:
-                        await websocket.send_json({"type": "thinking_workspace_handoffs_list", "handoffs": [], "error": describe_error(e)})
+                        await websocket.send_json({"type": "thinking_workspace_handoffs_list", "handoffs": [], "error": describe_error(e), "code": "failed"})
 
                 elif type == "approve_thinking_workspace_handoff":
                     try:
@@ -9263,6 +9309,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 "ok": False,
                                 "action": "approve",
                                 "error": "task_id and handoff_id required",
+                                "code": "invalid_command",
                             })
                             continue
                         # Lookup and decision. A filesystem error here names the server's
@@ -9272,16 +9319,16 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         # decision runs on its own pool, one per account at a time, and a
                         # wait for another decision's lock happens on this loop between
                         # attempts (`_decide_handoff`), never holding a worker.
-                        refusal = "handoff not found"
+                        refusal, refusal_code = "handoff not found", "not_found"
                         try:
                             ok = await _decide_handoff(user_scope_id, approve_handoff,
                                                        user_scope_id, task_id, handoff_id)
                         except HandoffAlreadyDecided:
-                            ok, refusal = False, "handoff already decided"
+                            ok, refusal, refusal_code = False, "handoff already decided", "conflict"
                         except HandoffBusy:
-                            ok, refusal = False, "handoff is being decided"
+                            ok, refusal, refusal_code = False, "handoff is being decided", "busy"
                         except HandoffNotSaved:
-                            ok, refusal = False, "handoff decision not saved"
+                            ok, refusal, refusal_code = False, "handoff decision not saved", "failed"
                         except OSError:
                             ok = False
                         if not ok:
@@ -9295,6 +9342,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 "handoff_id": handoff_id,
                                 "automation_action_result": None,
                                 "error": refusal,
+                                "code": refusal_code,
                             })
                             continue
                         handoff = None
@@ -9320,6 +9368,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             "ok": False,
                             "action": "approve",
                             "error": describe_error(e),
+                            "code": "failed",
                         })
 
                 elif type == "reject_thinking_workspace_handoff":
@@ -9343,11 +9392,12 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 "ok": False,
                                 "action": "reject",
                                 "error": "task_id and handoff_id required",
+                                "code": "invalid_command",
                             })
                             continue
                         # Same phases as approve: only the lookup and decision may answer
                         # "not found"; the notification after a saved decision is best effort.
-                        refusal = "handoff not found"
+                        refusal, refusal_code = "handoff not found", "not_found"
                         try:
                             ok = await _decide_handoff(user_scope_id, reject_handoff,
                                                        user_scope_id, task_id, handoff_id,
@@ -9366,14 +9416,15 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 "handoff_id": handoff_id,
                                 "automation_action_result": approved.action_result,
                                 "error": "handoff already approved",
+                                "code": "conflict",
                             })
                             continue
                         except HandoffAlreadyDecided:
-                            ok, refusal = False, "handoff already decided"
+                            ok, refusal, refusal_code = False, "handoff already decided", "conflict"
                         except HandoffBusy:
-                            ok, refusal = False, "handoff is being decided"
+                            ok, refusal, refusal_code = False, "handoff is being decided", "busy"
                         except HandoffNotSaved:
-                            ok, refusal = False, "handoff decision not saved"
+                            ok, refusal, refusal_code = False, "handoff decision not saved", "failed"
                         except OSError:
                             ok = False
                         if not ok:
@@ -9384,6 +9435,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 "task_id": task_id,
                                 "handoff_id": handoff_id,
                                 "error": refusal,
+                                "code": refusal_code,
                             })
                             continue
                         try:
@@ -9430,6 +9482,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             "ok": False,
                             "action": "reject",
                             "error": describe_error(e),
+                            "code": "failed",
                         })
 
                 elif type == "get_notifications":
@@ -9440,7 +9493,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         notifications = get_notifications(user_scope_id, limit=limit)
                         await websocket.send_json({"type": "notifications_list", "notifications": notifications})
                     except Exception as e:
-                        await websocket.send_json({"type": "notifications_list", "notifications": [], "error": describe_error(e)})
+                        await websocket.send_json({"type": "notifications_list", "notifications": [], "error": describe_error(e), "code": "failed"})
 
                 elif type == "create_automation_note":
                     try:
@@ -9449,12 +9502,12 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         title = cmd.get("title")
                         content = (cmd.get("content") or "").strip()
                         if not content:
-                            await websocket.send_json({"type": "create_automation_note_result", "ok": False, "error": "content required"})
+                            await websocket.send_json({"type": "create_automation_note_result", "ok": False, "error": "content required", "code": "invalid_command"})
                             continue
                         note = add_note(user_scope_id, content, title=title)
                         await websocket.send_json({"type": "create_automation_note_result", "ok": True, "note": note})
                     except Exception as e:
-                        await websocket.send_json({"type": "create_automation_note_result", "ok": False, "error": describe_error(e)})
+                        await websocket.send_json({"type": "create_automation_note_result", "ok": False, "error": describe_error(e), "code": "failed"})
 
                 elif type == "create_automation_todo":
                     try:
@@ -9462,13 +9515,13 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         user_scope_id = manager.get_connection_user(websocket) if manager else None
                         text = (cmd.get("text") or "").strip()
                         if not text:
-                            await websocket.send_json({"type": "create_automation_todo_result", "ok": False, "error": "text required"})
+                            await websocket.send_json({"type": "create_automation_todo_result", "ok": False, "error": "text required", "code": "invalid_command"})
                             continue
                         due_at = cmd.get("due_at")
                         todo = add_todo(user_scope_id, text, due_at=due_at)
                         await websocket.send_json({"type": "create_automation_todo_result", "ok": True, "todo": todo})
                     except Exception as e:
-                        await websocket.send_json({"type": "create_automation_todo_result", "ok": False, "error": describe_error(e)})
+                        await websocket.send_json({"type": "create_automation_todo_result", "ok": False, "error": describe_error(e), "code": "failed"})
 
                 elif type == "update_automation_todo":
                     try:
@@ -9476,18 +9529,18 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         user_scope_id = manager.get_connection_user(websocket) if manager else None
                         todo_id = (cmd.get("id") or "").strip()
                         if not todo_id:
-                            await websocket.send_json({"type": "update_automation_todo_result", "ok": False, "error": "id required"})
+                            await websocket.send_json({"type": "update_automation_todo_result", "ok": False, "error": "id required", "code": "invalid_command"})
                             continue
                         text = cmd.get("text")
                         done = cmd.get("done")
                         due_at = cmd.get("due_at")
                         updated = update_todo(user_scope_id, todo_id, text=text, done=done, due_at=due_at)
                         if not updated:
-                            await websocket.send_json({"type": "update_automation_todo_result", "ok": False, "error": "Todo not found"})
+                            await websocket.send_json({"type": "update_automation_todo_result", "ok": False, "error": "Todo not found", "code": "not_found"})
                             continue
                         await websocket.send_json({"type": "update_automation_todo_result", "ok": True, "todo": updated})
                     except Exception as e:
-                        await websocket.send_json({"type": "update_automation_todo_result", "ok": False, "error": describe_error(e)})
+                        await websocket.send_json({"type": "update_automation_todo_result", "ok": False, "error": describe_error(e), "code": "failed"})
 
                 elif type == "delete_automation_note":
                     try:
@@ -9495,12 +9548,12 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         user_scope_id = manager.get_connection_user(websocket) if manager else None
                         note_id = (cmd.get("id") or "").strip()
                         if not note_id:
-                            await websocket.send_json({"type": "delete_automation_note_result", "ok": False, "error": "id required"})
+                            await websocket.send_json({"type": "delete_automation_note_result", "ok": False, "error": "id required", "code": "invalid_command"})
                             continue
                         ok = delete_note(user_scope_id, note_id)
                         await websocket.send_json({"type": "delete_automation_note_result", "ok": ok, "id": note_id if ok else None})
                     except Exception as e:
-                        await websocket.send_json({"type": "delete_automation_note_result", "ok": False, "error": describe_error(e)})
+                        await websocket.send_json({"type": "delete_automation_note_result", "ok": False, "error": describe_error(e), "code": "failed"})
 
                 elif type == "delete_automation_todo":
                     try:
@@ -9508,12 +9561,12 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         user_scope_id = manager.get_connection_user(websocket) if manager else None
                         todo_id = (cmd.get("id") or "").strip()
                         if not todo_id:
-                            await websocket.send_json({"type": "delete_automation_todo_result", "ok": False, "error": "id required"})
+                            await websocket.send_json({"type": "delete_automation_todo_result", "ok": False, "error": "id required", "code": "invalid_command"})
                             continue
                         ok = delete_todo(user_scope_id, todo_id)
                         await websocket.send_json({"type": "delete_automation_todo_result", "ok": ok, "id": todo_id if ok else None})
                     except Exception as e:
-                        await websocket.send_json({"type": "delete_automation_todo_result", "ok": False, "error": describe_error(e)})
+                        await websocket.send_json({"type": "delete_automation_todo_result", "ok": False, "error": describe_error(e), "code": "failed"})
 
                 elif type == "process_audio":
                     # Process audio for STT: Docker (HTTP) or local (faster-whisper)
@@ -9526,7 +9579,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         if not audio_b64:
                             await websocket.send_json({
                                 "type": "stt_error",
-                                "error": "No audio data provided"
+                                "error": "No audio data provided",
+                                "code": "invalid_command"
                             })
                             continue
 
@@ -9545,7 +9599,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         if not sm.is_stt_enabled():
                             await websocket.send_json({
                                 "type": "stt_error",
-                                "error": "STT is disabled in settings"
+                                "error": "STT is disabled in settings",
+                                "code": "unavailable"
                             })
                             continue
 
@@ -9592,7 +9647,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                     _stt_err = ("Speech-to-text gave no text: no provider answered and the "
                                                 "STT container did not either. `vaf repair` starts the "
                                                 "services this installation needs.")
-                                await websocket.send_json({"type": "stt_error", "error": _stt_err})
+                                await websocket.send_json({"type": "stt_error", "error": _stt_err, "code": "unavailable"})
                                 continue
                             text = stt_text
                         else:
@@ -9623,13 +9678,15 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                         "Settings > Voice, but it is not usable: "
                                         f"{import_error} Switch the engine to Docker "
                                         "in Settings to use the Whisper container instead."
-                                    )
+                                    ),
+                                    "code": "unavailable",
                                 })
                                 continue
                             except Exception as transcribe_error:
                                 await websocket.send_json({
                                     "type": "stt_error",
-                                    "error": f"Transcription failed: {describe_error(transcribe_error)}"
+                                    "error": f"Transcription failed: {describe_error(transcribe_error)}",
+                                    "code": "failed"
                                 })
                                 continue
 
@@ -9679,7 +9736,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     except Exception as e:
                         await websocket.send_json({
                             "type": "stt_error",
-                            "error": describe_error(e)
+                            "error": describe_error(e),
+                            "code": "failed"
                         })
                     finally:
                         if temp_path and os.path.exists(temp_path):
@@ -10087,7 +10145,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     elif type == "voice_call_turn":
                         _call = _VOICE_CALLS.get(_conn_key)
                         if _call is None:
-                            await websocket.send_json({"type": "voice_call_error", "error": "no_call"})
+                            await websocket.send_json({"type": "voice_call_error", "error": "no_call", "code": "not_found"})
                             continue
                         # OWNERSHIP. The call itself is keyed on the CONNECTION, so it cannot be
                         # hijacked - but a `sessionId` from the payload is used twice deep in this
@@ -10102,12 +10160,12 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                                              allow_missing=True)
                             if not _ok_vc:
                                 await websocket.send_json({"type": "voice_call_error",
-                                                           "error": "session_not_owned"})
+                                                           "error": "session_not_owned", "code": "access_denied"})
                                 continue
                         import base64 as _b64v
                         _audio_b64 = cmd.get("audio") or ""
                         if cmd.get("format") != "wav" or not _audio_b64:
-                            await websocket.send_json({"type": "voice_call_error", "error": "bad_format"})
+                            await websocket.send_json({"type": "voice_call_error", "error": "bad_format", "code": "invalid_command"})
                             continue
                         _wav = _b64v.b64decode(_audio_b64)
                         loop = asyncio.get_running_loop()
@@ -10165,7 +10223,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             except Exception:
                                 _busy_audio = None
                             await websocket.send_json({
-                                "type": "voice_call_error", "error": "busy",
+                                "type": "voice_call_error", "error": "busy", "code": "busy",
                                 # A turn is only ever refused at its STT step; an embedder's
                                 # recognizer may carry any resource name.
                                 "resource": "stt",
@@ -10177,7 +10235,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
 
                         if _outcome.error is not None:
                             await websocket.send_json({"type": "voice_call_error",
-                                                       "error": _outcome.error})
+                                                       "error": _outcome.error, "code": "failed"})
                             continue
 
                         if _outcome.kind == "silent":
@@ -10446,6 +10504,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         _ok_stop, _ = _ws_session_owner_ok(websocket, session_id, allow_missing=True)
                         if not _ok_stop:
                             log("API", f"Access denied: stop_generation {session_id} not owned by caller")
+                            await websocket.send_json(error_frame("access_denied", "Access denied", command=type))
                             continue
                     # Scope (chat-while-subagent-runs): a Stop press while a sub-agent is
                     # active stops ONLY the generation — cancelling a throwaway chat reply
@@ -10497,7 +10556,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     _ok_regen, _ = _ws_session_owner_ok(websocket, session_id)
                     if not _ok_regen:
                         log("API", f"Access denied: regenerate_last_reply {session_id} not owned by caller")
-                        await websocket.send_json(error_frame("access_denied", "Access denied"))
+                        await websocket.send_json(error_frame("access_denied", "Access denied", command=type))
                         continue
                     _tq_regen = TaskQueue()
                     # Never mid-run. The running turn holds an index into the live
@@ -10616,6 +10675,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     _ok_bi, _ = _ws_session_owner_ok(websocket, session_id, allow_missing=True)
                     if not _ok_bi:
                         log("API", f"Access denied: browser_interactive_start {session_id} not owned by caller")
+                        await websocket.send_json(error_frame("access_denied", "Access denied", command=type))
                         continue
                     _bi_scope = manager.get_connection_user(websocket)
                     _bi_role = manager.get_connection_user_role(websocket)
@@ -10673,6 +10733,7 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         _ok_bi, _ = _ws_session_owner_ok(websocket, session_id, allow_missing=True)
                         if not _ok_bi:
                             log("API", f"Access denied: browser_interactive_stop {session_id} not owned by caller")
+                            await websocket.send_json(error_frame("access_denied", "Access denied", command=type))
                             continue
                     _bi_scope = manager.get_connection_user(websocket)
                     from vaf.core.browser_interactive import get_manager_for_stop

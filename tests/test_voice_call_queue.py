@@ -183,7 +183,8 @@ def test_page_forwards_the_dictation_queue_fields():
     wait = src[src.index("data.type === 'stt_wait'"):][:900]
     assert "data.position" in wait and "data.eta_ms" in wait
     err = src[src.index("data.type === 'stt_error'"):][:900]
-    assert "data.code === 'busy'" in err
+    assert "const sttCode = data.code as WsErrorCode | undefined;" in err
+    assert "sttCode === 'busy'" in err
     tts = src[src.index("data.type === 'tts_state'"):][:6000]
     assert "data.reason === 'busy'" in tts
 

@@ -1493,7 +1493,7 @@ def test_busy_store_answers_without_a_path(store, monkeypatch):
     with _Held(store / TENANT_A):
         busy = _ws(monkeypatch, role="user", scope=TENANT_A, frames=[_upd(A_ID, name="x")])[0]
     assert busy == {"type": "update_automation_result", "ok": False,
-                    "error": "automation store is busy"}
+                    "error": "automation store is busy", "code": "failed"}
 
     real_cls = secure_store._get_filelock_cls()
 
@@ -1516,7 +1516,7 @@ def test_busy_store_answers_without_a_path(store, monkeypatch):
     monkeypatch.setattr(secure_store, "_get_filelock_cls", lambda: lock_for)
     unopenable = _ws(monkeypatch, role="user", scope=TENANT_A, frames=[_upd(A_ID, name="x")])[0]
     assert unopenable == {"type": "update_automation_result", "ok": False,
-                          "error": "automation store could not be locked"}
+                          "error": "automation store could not be locked", "code": "failed"}
     for reply in (busy, unopenable):
         assert str(store) not in json.dumps(reply) and "Errno" not in json.dumps(reply)
     assert (store / TENANT_A / f"{A_ID}.json").read_bytes() == before

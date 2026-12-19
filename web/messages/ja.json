@@ -214,11 +214,6 @@
     "subAgentPaletteTitle": "サブエージェントのホットバー",
     "subAgentPaletteSubtitle": "ワンクリックで呼び出したい専用エージェントを選んでください。",
     "dockResizeHint": "ドラッグでサイズ変更、ダブルクリックで元に戻ります",
-    "contactReplyTitle": "連絡先への返信を承認",
-    "contactReplyTo": "{name}への返信（{channel}）",
-    "contactReplyApprove": "承認",
-    "contactReplyReject": "却下",
-    "contactReplyPreview": "プレビュー",
     "voiceEnrollOfferTitle": "声を登録しておきませんか？",
     "voiceEnrollOfferText": "まだ声のプロフィールがありません。登録しておくと、通話中に話しているのが本人かどうかを聞き分けられるようになり、タスクを頼めるのも本人だけになります。所要時間は1分から2分、案内に沿って通話するだけです。",
     "voiceEnrollOfferSetup": "今すぐ設定",
@@ -483,6 +478,8 @@
     "docPreviewWaiting": "プレビューを待っています：{position}番目、約{seconds}秒",
     "docPreviewWaitingNoEta": "プレビューを待っています：{position}番目",
     "docPreviewBusy": "プレビューがいま混み合っているため、{name}をシンプルな表示で開いています。",
+    "protocolUpdateWaiting": "VAFの新しいバージョンの準備ができました。作業中の内容が送信、保存、または完了したら、このページを再読み込みします。",
+    "sidebarDocumentsDenied": "このチャットのファイルを読み込めないため、ドキュメントをこのチャットに保存できませんでした。",
     "ttsBusy": "読み上げがいま混み合っています。少ししてからもう一度お試しください。"
   },
   "nav": {

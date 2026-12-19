@@ -323,12 +323,14 @@ def test_a_room_refusal_says_whose_it_is(ws_world):
     before = _frames("room-b")
     with ws_world.connect(SCOPE_A) as socket:
         refused = _answer_within(socket, {"type": "room_say", "room_id": "room-b", "text": "hallo"})
-        assert refused == {"type": "error", "code": "access_denied", "message": "Access denied"}
+        assert refused == {"type": "error", "code": "access_denied", "message": "Access denied",
+                           "command": "room_say"}
         before_own = _frames("room-a")
         own = _answer_within(socket, {"type": "set_room_agent_mode", "room_id": "room-a",
                                "mode": "no_such_mode"})
         assert own == {"type": "error", "code": "room_refused",
-                       "message": "Unknown room mode 'no_such_mode'"}
+                       "message": "Unknown room mode 'no_such_mode'",
+                       "command": "set_room_agent_mode"}
         assert _frames("room-a") == before_own, "a refused mode request wrote into the room"
         # The socket goes on.
         assert _answer_within(socket, {"type": "room_say", "room_id": "room-a",
@@ -357,9 +359,9 @@ def test_the_sixty_first_write_in_a_minute_is_refused(ws_world):
             assert frame["ack"] == sent_id, "the answer does not name the write it answers"
         before = _frames("room-a")
 
-        def refusal(write_id):
+        def refusal(write_id, command="room_say"):
             return {"type": "error", "code": "room_rate", "message": ROOM_WRITES_REFUSED,
-                    "client_id": write_id}
+                    "command": command, "client_id": write_id}
 
         said, reacted_id, voted_id = (str(uuid.uuid4()) for _ in range(3))
         refused = _answer(socket, {"type": "room_say", "room_id": "room-a", "text": "zu viel",
@@ -368,10 +370,10 @@ def test_the_sixty_first_write_in_a_minute_is_refused(ws_world):
         target = Room.open("room-a").transcript()[-1]["id"]
         reacted = _answer(socket, {"type": "room_react", "room_id": "room-a",
                                    "reply_to": target, "emoji": "+1", "client_id": reacted_id})
-        assert reacted == refusal(reacted_id)
+        assert reacted == refusal(reacted_id, "room_react")
         voted = _answer(socket, {"type": "cast_room_vote", "room_id": "room-a",
                                  "vote_id": vote.id, "choice": "yes", "client_id": voted_id})
-        assert voted == refusal(voted_id), "a ballot is a write of the same window"
+        assert voted == refusal(voted_id, "cast_room_vote"), "a ballot is a write of the same window"
         # An id that is no UUID is not echoed: the frame names nothing then.
         odd = _answer(socket, {"type": "room_say", "room_id": "room-a", "text": "x",
                                "client_id": "<b>not an id</b>"})
@@ -509,8 +511,10 @@ def test_the_page_says_a_refused_room_write_and_keeps_its_text():
     assert "p.roomId !== rid" not in branch, "a refusal drops every line of the room again"
     notice = page.split("{roomView && !appRoomWords && roomRateNotice === roomView.room.roomId && (",
                         1)[1][:700]
-    assert 'role="status"' in notice and "{tMain('appRoomRateLimited')}" in notice
-    assert "border-amber-200 bg-amber-50 text-amber-800" in notice
+    # The row is the shared ComposerNotice (role="status", the amber tone), checked in
+    # test_live_view_web.py together with the other notices above the message box.
+    assert ('<ComposerNotice widthClass={chatWidthClass} tone="amber" marker="data-room-rate-notice">'
+            in notice and "{tMain('appRoomRateLimited')}" in notice)
     transcript = page.split("else if (data.type === 'room_transcript') {", 1)[1][:4000]
     assert "setPendingRoomSays(prev => liveWrites(afterAnswer(prev, ack), Date.now())" in transcript
     assert "afterAnswer(roomWritesInFlightRef.current, ack), Date.now());" in transcript

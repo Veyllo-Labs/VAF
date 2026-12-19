@@ -172,7 +172,8 @@ def _del(task_id):
 
 
 _LIST = ({"type": "get_automations"}, "automations_list")
-_NOT_FOUND = {"type": "update_automation_result", "ok": False, "error": "Automation not found"}
+_NOT_FOUND = {"type": "update_automation_result", "ok": False, "error": "Automation not found",
+              "code": "not_found"}
 _NOT_DELETED = {"type": "delete_automation_result", "ok": False}
 
 

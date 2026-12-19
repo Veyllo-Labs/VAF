@@ -54,6 +54,7 @@ import { asksOf, withoutOptions } from '@/components/chat/askContract';
 import { bodyAndSay, placeRoundUpdate, removeRoundBubble } from '@/components/chat/turnRounds';
 import { splitTurnFiles, stepShots, stepToolIds, type FileChip } from '@/components/chat/workingShots';
 import { ShotStrip } from '@/components/chat/ShotStrip';
+import { ComposerNotice } from '@/components/chat/ComposerNotice';
 import type { SettingsChatJump } from '@/components/SettingsModal';
 import CreateAutomationPopup, { type CreateAutomationPayload, type EditAutomationTask } from '@/components/CreateAutomationPopup';
 import NotificationsModal, { type NotificationItem } from '@/components/NotificationsModal';
@@ -3514,8 +3515,6 @@ function VAFDashboardContent() {
     }, [isAutomationPopupOpen, ws]);
     const [editingAutomationFromCalendar, setEditingAutomationFromCalendar] = useState<EditAutomationTask | null>(null);
     const [showChangingModelOverlay, setShowChangingModelOverlay] = useState(false);
-    type PendingContactReply = { replyId: string; source: string; contactName: string; preview: string; sessionId?: string };
-    const [pendingContactReplies, setPendingContactReplies] = useState<PendingContactReply[]>([]);
     // Bumped by `outbound_held` and by `inbox_changed`: what the agent prepared and nobody
     // has sent yet is fetched, never pushed, so the card and the store cannot drift.
     const [heldVersion, setHeldVersion] = useState(0);
@@ -4485,6 +4484,8 @@ function VAFDashboardContent() {
     // and since when running work has held it without a pause (protocolReloadHold).
     const protocolReloadWaitRef = useRef<ReturnType<typeof setInterval> | null>(null);
     const protocolHoldSinceRef = useRef<number | null>(null);
+    // True exactly while that timer runs: the quiet line above the message box.
+    const [protocolUpdateWaiting, setProtocolUpdateWaiting] = useState(false);
 
     // HTML Viewer state (native iframe preview for .html/.htm files)
     const [htmlViewerState, setHtmlViewerState] = useState<{ isOpen: boolean; filePath: string; title?: string; initialContent?: string }>({
@@ -5706,6 +5707,19 @@ function VAFDashboardContent() {
         if (authChecking || !isAuthenticated) return;
         let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
         let cancelled = false;
+        // The protocol reload's waiting timer and the line that says the page waits start and
+        // end together. Every path goes through these two, so the line never outlives the timer
+        // and the timer never runs unannounced.
+        const startProtocolReloadWait = (ask: () => void) => {
+            if (protocolReloadWaitRef.current !== null) return;
+            protocolReloadWaitRef.current = setInterval(ask, PROTOCOL_RELOAD_RETRY_MS);
+            setProtocolUpdateWaiting(true);
+        };
+        const stopProtocolReloadWait = () => {
+            if (protocolReloadWaitRef.current !== null) clearInterval(protocolReloadWaitRef.current);
+            protocolReloadWaitRef.current = null;
+            setProtocolUpdateWaiting(false);
+        };
         (async () => {
             let base: string;
             const port = window.location.port || '';
@@ -5791,7 +5805,6 @@ function VAFDashboardContent() {
                     const crossSessionAllowed = (
                         data.type === 'session_list' ||
                         data.type === 'history_update' ||
-                        data.type === 'contact_reply_pending' ||
                         data.type === 'session_unread' ||
                         data.type === 'agent_message_append' ||
                         data.type === 'message_complete' ||
@@ -6158,18 +6171,6 @@ function VAFDashboardContent() {
                             ...(s.output_tokens != null && { output_tokens: s.output_tokens }),
                         }));
                     }
-                }
-                else if (data.type === 'contact_reply_pending') {
-                    setPendingContactReplies(prev => [...prev, {
-                        replyId: data.replyId,
-                        source: data.source || 'whatsapp',
-                        contactName: data.contactName || '',
-                        preview: data.preview || '',
-                        sessionId: data.sessionId,
-                    }]);
-                }
-                else if (data.type === 'contact_reply_result' && data.replyId) {
-                    setPendingContactReplies(prev => prev.filter(p => p.replyId !== data.replyId));
                 }
                 else if (data.type === 'speaker_confirm_pending') {
                     // Every field forwarded explicitly (unforwarded = silently dropped)
@@ -7921,7 +7922,7 @@ function VAFDashboardContent() {
                         }
                     }
                 }
-                else if (data.type === 'api_models' || data.type === 'api_models_list') {
+                else if (data.type === 'api_models_list') {
                     setApiModels(prev => ({ ...prev, [data.provider]: data.models }));
                 }
                 else if (data.type === 'tools_list') {
@@ -8024,14 +8025,6 @@ function VAFDashboardContent() {
                 }
                 else if (data.type === 'speaker_profile') {
                     setSpeakerProfile(data.profile || null);
-                }
-                else if (data.type === 'config') {
-                    setConfig(data.config);
-                    setSttEnabled(data.config.stt_enabled === true);
-                    // Extract initial available models if present in config (legacy method)
-                    if (data.config.llm_available_models) {
-                        setAvailableModels(data.config.llm_available_models);
-                    }
                 }
                 else if (data.type === 'automations_list') {
                     setAutomations(data.automations || []);
@@ -8143,6 +8136,13 @@ function VAFDashboardContent() {
                         setTimeout(() => setDownloadToast(prev => ({ ...prev, show: false })), 4000);
                     }
                 }
+                else if (data.type === 'sidebar_documents_denied') {
+                    // The documents beside this chat were not kept: the chat belongs to another
+                    // account or its file cannot be read. The neutral passing toast, as above; a
+                    // frame of another chat never gets here (the session filter drops it).
+                    setDownloadToast({ show: true, message: tMain('sidebarDocumentsDenied'), success: false, notice: true });
+                    setTimeout(() => setDownloadToast(prev => ({ ...prev, show: false })), 4000);
+                }
                 else if (data.type === 'stt_wait') {
                     // The dictation waits for the speech recognizer: position 0 = it is its turn now.
                     const position = Number(data.position) || 0;
@@ -8184,7 +8184,9 @@ function VAFDashboardContent() {
                     setSttWait(null);
                     sttViewsRef.current.shift();
                     console.error('STT Error:', data.error);
-                    if (data.code === 'busy') {
+                    // Typed by the registry (web/lib/wsProtocol.ts), like the error frame's code.
+                    const sttCode = data.code as WsErrorCode | undefined;
+                    if (sttCode === 'busy') {
                         // The recognizer was busy for too long: a passing notice, not an error dialog.
                         setDownloadToast({ show: true, message: tMain('sttBusy'), success: false });
                         setTimeout(() => setDownloadToast(prev => ({ ...prev, show: false })), 4000);
@@ -8386,21 +8388,19 @@ function VAFDashboardContent() {
                     };
                     const outcome = reloadForServer();
                     if (outcome === 'reloaded') return;
-                    if (outcome === 'waits' && protocolReloadWaitRef.current === null) {
-                        protocolReloadWaitRef.current = setInterval(() => {
+                    if (outcome === 'waits') {
+                        startProtocolReloadWait(() => {
                             if (reloadingRef.current || reloadForServer() !== 'waits') {
-                                if (protocolReloadWaitRef.current !== null) clearInterval(protocolReloadWaitRef.current);
-                                protocolReloadWaitRef.current = null;
+                                stopProtocolReloadWait();
                                 protocolHoldSinceRef.current = null;
                             }
-                        }, PROTOCOL_RELOAD_RETRY_MS);
+                        });
                     }
                 }
                 if (protocol !== 'reload' && protocolReloadWaitRef.current !== null) {
                     // This server asks for no reload (the same, an older or no version): a
                     // waiting one from an earlier socket goes.
-                    clearInterval(protocolReloadWaitRef.current);
-                    protocolReloadWaitRef.current = null;
+                    stopProtocolReloadWait();
                 }
                 if (protocol === 'same') {
                     try { sessionStorage.removeItem(PROTOCOL_RELOAD_KEY); } catch { /* blocked */ }
@@ -8492,8 +8492,7 @@ function VAFDashboardContent() {
             // A protocol reload still waiting belongs to this socket; the next one decides anew,
             // and counts its running work from its own first ask (this socket's count would
             // let work that is new by then reload at once).
-            if (protocolReloadWaitRef.current !== null) clearInterval(protocolReloadWaitRef.current);
-            protocolReloadWaitRef.current = null;
+            stopProtocolReloadWait();
             protocolHoldSinceRef.current = null;
             if (memoryLearningTimeoutRef.current) clearTimeout(memoryLearningTimeoutRef.current);
             memoryLearningTimeoutRef.current = null;
@@ -10170,49 +10169,6 @@ function VAFDashboardContent() {
                     {currentChatTitle}
                 </span>
             </div>
-            {pendingContactReplies.length > 0 && (
-                <div className="shrink-0 bg-amber-50 border-b border-amber-200 px-4 py-3 flex items-center gap-4 flex-wrap">
-                    {pendingContactReplies.slice(0, 3).map((p) => {
-                        const channel = p.source === 'telegram' ? 'Telegram' : 'WhatsApp';
-                        return (
-                            <div key={p.replyId} className="flex items-center gap-3 bg-white rounded-lg border border-amber-200 p-3 shadow-sm min-w-0 max-w-2xl">
-                                <div className="min-w-0 flex-1">
-                                    <p className="text-sm font-medium text-amber-900">{tMain('contactReplyTitle')}</p>
-                                    <p className="text-xs text-amber-800 mt-0.5">
-                                        {tMain('contactReplyTo', { name: p.contactName || p.source, channel })}
-                                    </p>
-                                    <p className="text-xs text-gray-600 mt-1 truncate" title={p.preview}>{p.preview}</p>
-                                </div>
-                                <div className="flex gap-2 shrink-0">
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            setPendingContactReplies(prev => prev.filter(x => x.replyId !== p.replyId));
-                                            ws?.send(JSON.stringify({ type: 'contact_reply_decision', replyId: p.replyId, decision: 'approve' }));
-                                        }}
-                                        className="px-3 py-1.5 text-sm font-medium rounded-md bg-green-600 text-white hover:bg-green-700"
-                                    >
-                                        {tMain('contactReplyApprove')}
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            setPendingContactReplies(prev => prev.filter(x => x.replyId !== p.replyId));
-                                            ws?.send(JSON.stringify({ type: 'contact_reply_decision', replyId: p.replyId, decision: 'reject' }));
-                                        }}
-                                        className="px-3 py-1.5 text-sm font-medium rounded-md bg-gray-200 text-gray-800 hover:bg-gray-300"
-                                    >
-                                        {tMain('contactReplyReject')}
-                                    </button>
-                                </div>
-                            </div>
-                        );
-                    })}
-                    {pendingContactReplies.length > 3 && (
-                        <span className="text-sm text-amber-800">+{pendingContactReplies.length - 3} more</span>
-                    )}
-                </div>
-            )}
             {pendingSpeakerConfirms.length > 0 && (
                 /* Centered floating card (user decision: mid-chat, not a
                    top-left banner). pointer-events-none wrapper keeps the
@@ -11908,24 +11864,25 @@ function VAFDashboardContent() {
                                     before and after sending. Inside the dock, so the transcript's padding
                                     makes room for it and it never covers the last card. */}
                                 {appRoomWords && (appRoomError || roomView?.room.appRoom?.reason) && (
-                                    <div className={cn(chatWidthClass, "mb-2 flex items-center gap-2")}>
-                                        <div className="w-9 shrink-0" aria-hidden="true" />
-                                        <div role="status" data-app-room-notice
-                                            className="flex-1 min-w-0 text-xs px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 dark:border-[#564529] dark:bg-[#292114] dark:text-amber-300">
-                                            {appRoomRefusal(appRoomError || roomView?.room.appRoom?.reason || '')}
-                                        </div>
-                                    </div>
+                                    <ComposerNotice widthClass={chatWidthClass} tone="amber" marker="data-app-room-notice">
+                                        {appRoomRefusal(appRoomError || roomView?.room.appRoom?.reason || '')}
+                                    </ComposerNotice>
                                 )}
                                 {/* An agent room's write refused as too many in a minute (`room_rate`):
                                     the same words and the same place as the Veyllo App room's notice. */}
                                 {roomView && !appRoomWords && roomRateNotice === roomView.room.roomId && (
-                                    <div className={cn(chatWidthClass, "mb-2 flex items-center gap-2")}>
-                                        <div className="w-9 shrink-0" aria-hidden="true" />
-                                        <div role="status" data-room-rate-notice
-                                            className="flex-1 min-w-0 text-xs px-3 py-2 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 dark:border-[#564529] dark:bg-[#292114] dark:text-amber-300">
-                                            {tMain('appRoomRateLimited')}
-                                        </div>
-                                    </div>
+                                    <ComposerNotice widthClass={chatWidthClass} tone="amber" marker="data-room-rate-notice">
+                                        {tMain('appRoomRateLimited')}
+                                    </ComposerNotice>
+                                )}
+                                {/* A newer VAF asked this page to reload, and the reload waits for
+                                    what the person is typing, editing or waiting for. Quiet, not
+                                    amber: nothing is wrong. Shown exactly while the retry timer
+                                    runs (startProtocolReloadWait / stopProtocolReloadWait). */}
+                                {protocolUpdateWaiting && (
+                                    <ComposerNotice widthClass={chatWidthClass} tone="quiet" marker="data-protocol-update-notice">
+                                        {tMain('protocolUpdateWaiting')}
+                                    </ComposerNotice>
                                 )}
 
                                     {voteDockOpen && (

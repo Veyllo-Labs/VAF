@@ -112,6 +112,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   the configuration file the service shares; a setting the running service already loaded
   applies when the service restarts. The model and engine switches, voice input, the tool
   list and a few commands are not available in this mode yet and say so.
+- While the web interface waits to reload for a newer VAF because you are still typing,
+  editing or waiting for a reply, a quiet line above the message box says that a newer
+  version is ready.
 
 ### Changed
 
@@ -220,6 +223,14 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - An application built on VAF gets nothing of VAF on its stdout: building an agent no longer
   loads VAF's terminal printer, and the coder's progress arrives as `coder_output` events for
   your own UI (`vaf.UI_EVENT_TYPES`).
+- Every answer of VAF's web server that reports a failure (an admin-only action, a missing
+  field, something not found, a busy or switched-off service, a failed save) now carries a
+  stable `code` beside its text, from the one table of the WebSocket protocol, and every
+  `error` message names the command it answers (`command`). Five commands that another
+  account's chat used to refuse without a word (stop, a confirmation answer, starting and
+  stopping the interactive browser, cancelling a document's learning) now answer
+  `access_denied`. The web interface looks and behaves the same
+  (wire contract `4cf2cf1cd8c9`).
 
 ### Fixed
 
@@ -374,6 +385,8 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   `vaf.VoiceTurnEngine`) were shown as unknown.
 - The busy label of an open chat shows its real status, and the terminal spinner no
   longer resets a running chat to idle.
+- When the documents of a chat cannot be saved because its file cannot be read, the web
+  interface now says so instead of saying nothing.
 
 ### Security
 

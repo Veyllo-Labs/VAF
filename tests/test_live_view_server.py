@@ -306,7 +306,8 @@ def test_another_account_gets_neither_history_nor_replay(world, _fresh_queue):
         _send(ws, {"type": "load_session", "id": OLDER})
         _send(ws, {"type": "get_sessions"})
         frames = _until(ws, "session_list")
-        assert {"type": "error", "code": "access_denied", "message": "Access denied"} in frames
+        assert {"type": "error", "code": "access_denied", "message": "Access denied",
+                "command": "load_session"} in frames
         leaked = [f for f in frames if f.get("type") in ("history_update", "live_replay")
                   or f.get("sessionId") == OLDER]
         assert leaked == [], leaked
@@ -653,3 +654,122 @@ def test_a_malformed_or_unknown_frame_is_answered_and_the_socket_stays(world):
     assert [e["code"] for e in errors] == ["bad_frame"] * 3 + ["unknown_type"] * 3, errors
     assert all(set(e) == {"type", "code", "message"} for e in errors), errors
     assert "no_such_probe" not in json.dumps(errors)
+
+
+# ── a refused command of another account's chat is answered ────────────────────────────────
+
+ALICE_CHAT = "web-chat-0040"
+
+
+@pytest.fixture
+def recorders(world, monkeypatch, tmp_path):
+    """Every side effect the five commands can have, recorded instead of done: a stop, a gate
+    answer, a browser lease started or stopped, a cancel flag written. Alice owns one chat of
+    her own on disk, with one learning task; Bob's chat has another."""
+    import vaf
+    import vaf.core.browser_interactive as browser_interactive
+    import vaf.core.session as session_mod
+    import vaf.core.subagent_ipc as subagent_ipc
+    import vaf.tools.learn_job as learn_job
+
+    mine = world.session_mgr.new(name="Alices Chat", user_scope_id=ALICE)
+    mine.id = ALICE_CHAT
+    mine.messages = [session_mod.Message(role="user", content="hi")]
+    world.session_mgr.save(mine)
+    calls = {"stop": [], "answer": [], "lease": [], "cancel": []}
+
+    def _stop(session_id, include_subagents=False):
+        calls["stop"].append(session_id)
+        return {"dropped": 0, "killed": 0, "subagents_kept": 0}
+
+    def _answer(session_id, decision, gate_id=None):
+        calls["answer"].append((session_id, decision, gate_id))
+        return True
+
+    def _manager(*args, **kwargs):
+        calls["lease"].append(args)
+        raise AssertionError("a browser manager was asked for")
+
+    def _flag(task_id):
+        calls["cancel"].append(task_id)
+        return tmp_path / f"{task_id}.cancel"
+
+    class _Task:
+        def __init__(self, task_id):
+            self.task_id = task_id
+
+    class _Ipc:
+        def get_active_tasks(self, session_id=None):
+            return {OLDER: [_Task("learn-bob")], ALICE_CHAT: [_Task("learn-alice")]}.get(session_id, [])
+
+    monkeypatch.setattr(vaf, "stop_session", _stop, raising=False)
+    monkeypatch.setattr(vaf, "answer_confirmation", _answer, raising=False)
+    monkeypatch.setattr(browser_interactive, "get_manager_for_scope", _manager)
+    monkeypatch.setattr(browser_interactive, "get_manager_for_stop", _manager)
+    monkeypatch.setattr(learn_job, "cancel_flag_path", _flag)
+    monkeypatch.setattr(subagent_ipc, "get_ipc", lambda: _Ipc())
+    return calls
+
+
+def _answers_to(ws, frame):
+    """The error frames that answer `frame`: everything up to the session_list a following
+    get_sessions brings, so a command that answers nothing returns an empty list."""
+    _send(ws, frame)
+    _send(ws, {"type": "get_sessions"})
+    return [f for f in _until(ws, "session_list") if f.get("type") == "error"]
+
+
+def _denied(command):
+    return [{"type": "error", "code": "access_denied", "message": "Access denied",
+             "command": command}]
+
+
+@pytest.mark.parametrize("frame", [
+    {"type": "stop_generation", "sessionId": OLDER},
+    {"type": "gate_response", "decision": "allow_once", "gate_id": "g-1", "sessionId": OLDER},
+    {"type": "browser_interactive_start", "sessionId": OLDER},
+    {"type": "browser_interactive_stop", "sessionId": OLDER},
+    {"type": "learn_document_cancel", "sessionId": OLDER, "taskId": "learn-bob"},
+], ids=lambda f: f["type"])
+def test_a_command_for_another_accounts_chat_is_refused_out_loud(world, recorders, frame):
+    """Alice names Bob's chat: exactly one access_denied that names her command, and nothing of
+    Bob's chat changes (no stop, no gate answered, no browser lease, no cancel flag).
+    MUTATION: drop one of the five new sends - red (no frame); send it before the ownership
+    check - red (the own-chat controls below get one too)."""
+    with _connect(world, ALICE, "alice") as ws:
+        _until(ws, "live_replay")
+        assert _answers_to(ws, frame) == _denied(frame["type"])
+    assert recorders == {"stop": [], "answer": [], "lease": [], "cancel": []}
+
+
+def test_her_own_chat_is_stopped_and_answered_without_an_error(world, recorders):
+    """The controls: the same commands for her own chat do what they do and send no error.
+    MUTATION: send the refusal before the ownership check - red."""
+    with _connect(world, ALICE, "alice") as ws:
+        _until(ws, "live_replay")
+        assert _answers_to(ws, {"type": "stop_generation", "sessionId": ALICE_CHAT}) == []
+        assert _answers_to(ws, {"type": "gate_response", "decision": "allow_once",
+                                "gate_id": "g-1", "sessionId": ALICE_CHAT}) == []
+        assert _answers_to(ws, {"type": "learn_document_cancel", "sessionId": ALICE_CHAT,
+                                "taskId": "learn-alice"}) == []
+    assert recorders["stop"] == [ALICE_CHAT]
+    assert recorders["answer"] == [(ALICE_CHAT, "allow_once", "g-1")]
+    assert recorders["cancel"] == ["learn-alice"]
+
+
+def test_learn_cancel_says_what_was_wrong_and_tells_nothing_about_other_tasks(world, recorders):
+    """Without a taskId: invalid_command. A task of another chat, and one that does not exist,
+    named for her own chat: the same access_denied, so the answer tells her nothing about Bob's
+    task ids. MUTATION: answer a missing task `not_found` - red; leave out the taskId check -
+    red."""
+    with _connect(world, ALICE, "alice") as ws:
+        _until(ws, "live_replay")
+        assert _answers_to(ws, {"type": "learn_document_cancel", "sessionId": ALICE_CHAT}) == [
+            {"type": "error", "code": "invalid_command", "message": "A taskId is required",
+             "command": "learn_document_cancel"}]
+        foreign = _answers_to(ws, {"type": "learn_document_cancel", "sessionId": ALICE_CHAT,
+                                   "taskId": "learn-bob"})
+        missing = _answers_to(ws, {"type": "learn_document_cancel", "sessionId": ALICE_CHAT,
+                                   "taskId": "learn-nobody"})
+        assert foreign == missing == _denied("learn_document_cancel")
+    assert recorders["cancel"] == []

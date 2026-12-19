@@ -214,11 +214,6 @@
     "subAgentPaletteTitle": "Sub-Agent Hotbar",
     "subAgentPaletteSubtitle": "Pick the specialists you want one click away",
     "dockResizeHint": "Drag to resize, double-click to reset",
-    "contactReplyTitle": "Approve contact reply",
-    "contactReplyTo": "Reply to {name} ({channel})",
-    "contactReplyApprove": "Approve",
-    "contactReplyReject": "Reject",
-    "contactReplyPreview": "Preview",
     "voiceEnrollOfferTitle": "Set up your voice real quick?",
     "voiceEnrollOfferText": "You have no voice profile yet. With one, I can tell when YOU are speaking on a call - and only you can trigger tasks. Takes 1-2 minutes, a guided call with me.",
     "voiceEnrollOfferSetup": "Set up now",
@@ -483,6 +478,8 @@
     "docPreviewWaiting": "Waiting for the preview: place {position}, about {seconds} s",
     "docPreviewWaitingNoEta": "Waiting for the preview: place {position}",
     "docPreviewBusy": "The preview is busy right now, so {name} is shown in a simpler layout.",
+    "protocolUpdateWaiting": "A newer version of VAF is ready. This page reloads once what you are working on is sent, saved or finished.",
+    "sidebarDocumentsDenied": "The documents could not be kept with this chat because its file cannot be read.",
     "ttsBusy": "Read-aloud is busy right now. Please try again in a moment."
   },
   "nav": {

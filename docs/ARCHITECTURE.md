@@ -202,7 +202,8 @@ The authoritative list is `vaf.__all__` plus that page; this one is a summary.
   `tests/test_facade_import_ratchet.py` fails when it reaches a public name through its
   internal module.
 - everything under `vaf.harness.*`, VAF's product layer (the web server, the web interface,
-  the live chat record, the frontend process, the desktop window and the display check):
+  the live chat record, the serving of the web interface's files, the desktop window and the
+  display check):
   the engine never imports it, and an application of your own builds its own instead.
 - private methods and attributes (leading underscore)
 

@@ -103,8 +103,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   (`http://127.0.0.1:8001`, or `http://127.0.0.1:8005` for the desktop window while HTTPS is
   on). The separate Node.js web server and port 3000 are gone, which saves about 230 MB of
   memory; VAF builds the interface once at its first start after an install or an update and
-  shows its loading screen meanwhile. Your theme and language choice in the desktop window is
-  asked once more, because the page moved to a new address.
+  shows its loading screen meanwhile. Your theme and language in the desktop window fall back
+  to the defaults once, because the page moved to a new address; set them again in Settings.
+  Switching Local Network on or off moves the window between two addresses, so this happens
+  once for each.
 - Breaking: `GET /` no longer answers `{"status": "VAF Backend Online"}`; it is the web
   interface. A page on port 3000 is no longer trusted with your session by default; a
   developer running the interface's development server names its origin in

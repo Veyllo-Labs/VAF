@@ -1329,9 +1329,9 @@ def _print_narration(event) -> None:
     writes to the service log. Silent where the terminal is not free: in a workflow or sub-agent
     terminal (read per line: the Rich console lock can be held there by a background thread,
     and the web interface shows those lines), while a full-screen app owns the screen
-    (``UI.set_app_mode``; the app is a listener of its own), while VAF's coder draws its
-    live panel, and while a panel of ``vaf.cli.agent_panels`` draws (it shows the line in its
-    own log). Every other event type is not this listener's."""
+    (``UI.set_app_mode``; the app is a listener of its own), and while a panel of
+    ``vaf.cli.agent_panels`` draws (the coder's or the research agent's; the research panel
+    shows the line in its own log). Every other event type is not this listener's."""
     if getattr(event, "type", None) != "new_log":
         return
     entry = (getattr(event, "data", None) or {}).get("entry")
@@ -1344,22 +1344,15 @@ def _print_narration(event) -> None:
 
 def _terminal_free() -> bool:
     """Whether a narration-look line may be printed now: not in a workflow or sub-agent
-    terminal (read per line), not while a full-screen app owns the screen, not while VAF's
-    coder draws its live panel, and not while a research panel of ``vaf.cli.agent_panels``
-    draws: that panel shows the line in its log, and a second copy printed above it would
-    be the line twice."""
+    terminal (read per line), not while a full-screen app owns the screen, and not while a
+    panel of ``vaf.cli.agent_panels`` draws (the coder's or the research agent's): a line
+    printed above a live panel breaks its frame, and the research panel shows the line in its
+    log, where a second copy above it would be the line twice."""
     if (os.environ.get("VAF_IN_WORKFLOW_TERMINAL") == "1"
             or os.environ.get("VAF_IN_SUBAGENT_TERMINAL") == "1"):
         return False
     if UI._app_mode:
         return False
-    try:
-        if "vaf.tools.coder" in sys.modules:
-            from vaf.tools.coder import CodingAgentTool
-            if getattr(CodingAgentTool, "_active_instance", None) is not None:
-                return False
-    except Exception:
-        pass
     try:
         # Looked up, not imported: the panels import this module, and a process that never
         # loaded them has no panel open.
@@ -1396,7 +1389,7 @@ def _print_line(source: str, text, level) -> None:
 
 
 # Once per process, at import: every VAF lane passes `vaf.main.main()`, which imports this
-# module, and an agent's tools import it through the coder's panel.
+# module; the engine never does.
 from vaf import add_event_listener as _add_event_listener  # noqa: E402
 
 _add_event_listener(_print_narration)

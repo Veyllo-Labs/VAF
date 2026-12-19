@@ -951,9 +951,9 @@ Four things to know, stated plainly:
   through the HTTP routes under `/api`, which are recorded and checked by the tests (every
   change is listed in the changelog) but not versioned yet: a route can change in a release
   of its own (named boundary). A browser UI served from another origin is not supported: the
-  backend admits no foreign origin with the sign-in cookie. And VAF's terminal printer is a
-  listener in your process too: it prints VAF's narration on your stdout (the named boundary
-  at the end of the events section).
+  backend admits no foreign origin with the sign-in cookie. VAF's terminal printer is a
+  listener only where VAF's own lanes load it: an agent you build loads no `vaf.cli`, so
+  nothing of VAF prints on your stdout (the end of the events section).
 
 ---
 
@@ -2086,24 +2086,15 @@ What to expect:
 - **Inline execution works.** In a headless library there is no terminal to
   spawn and no web server to stream to, so a sub-agent call runs INLINE, in the
   same process, and returns its result to your `run()` turn. This is the
-  supported library path and needs nothing extra - as long as nothing else is
-  drawing on the terminal. The coder's result names the project folder and its files
-  with VAF's terminal link; before you show the answer anywhere but a terminal, see
-  `vaf.own_links_as_labels` in "Showing text on a terminal".
-- **If YOUR application owns the terminal, an inline coder will draw over
-  it.** The coder animates a progress panel on stdout while it works: it
-  builds its own console with `force_terminal=True`, so the output arrives
-  even when stdout is not a tty. The research agent and the librarian paint
-  nothing themselves; VAF's terminal paints their panels as a listener of
-  their live views (`research_state`, `librarian_state` below), and only on a
-  terminal that is its own. In a headless service that is
-  invisible and harmless. In a full-screen terminal application it shreds the
-  display. VAF's own terminal app solves this with an internal switch
-  (`vaf.cli.tui.UI.set_app_mode`) that makes those panels no-ops; it is not
-  public because VAF's app is its only caller so far, and a name whose shape is
-  still open is worse than none. If you hit this - if you are building a
-  terminal front end on VAF and need sub-agents to render quietly - that is the
-  report that would move the line.
+  supported library path and needs nothing extra. The coder's result names the project
+  folder and its files with VAF's terminal link; before you show the answer anywhere but a
+  terminal, see `vaf.own_links_as_labels` in "Showing text on a terminal". A workflow run
+  inline mirrors what its steps print into its output lines; the coder's lines are among them
+  only where VAF's CLI listener runs, and an application hears them as `coder_output`.
+- **Nothing of VAF draws on your terminal.** The coder publishes what it shows as
+  `coder_output` events (below), the research agent and the librarian as their live views
+  (`research_state`, `librarian_state`); VAF's terminal paints their panels as a listener
+  of those, and only on a terminal that is its own. Your UI can paint them the same way.
 - **The product's async/windowed modes do not apply.** In the desktop/server
   product a sub-agent can open its own terminal window or a child process that
   streams back to the web server; those paths need that infrastructure (a
@@ -3342,7 +3333,8 @@ which the sink never receives. Their types are one set you can import and switch
 | `model_state` | `loaded`, `persistent`, `provider` | VAF's chat runner loaded the local model for a turn; no chat and no account: the machine's state |
 | `model_download_progress` | `repo_id`, `progress_pct`, `bytes_done`, `bytes_total`, `speed_str` | VAF's download of a local model (a GGUF, or a model for its vLLM engine) is running: twice a second while bytes arrive. No chat and no account: the machine's, like `model_state` |
 | `model_download_done` | `success`, and `models` (the GGUF files now in the models folder) after a GGUF download | that download ended, also when it failed or was cancelled; no chat and no account. After the download's last progress event: when a listener still holds that one, the end follows on a thread of its own once it is delivered, or after 60 seconds at most, so a listener that never returns cannot hold the end back (then that progress event reaches the listeners behind it after the end) |
-| `turn_left_queue` | `turnId` | VAF's chat runner is done with a turn of the chat of `session_id`, on every way it leaves the queue (its end, a refusal, a failed load, a stop). Its stamp names that chat and the turn (`turn_id`), never an account or a room. The one event here that is no web socket frame: VAF's web interface clears that turn from the chat's live record and sends nothing |
+| `turn_left_queue` | `turnId` | VAF's chat runner is done with a turn of the chat of `session_id`, on every way it leaves the queue (its end, a refusal, a failed load, a stop). Its stamp names that chat and the turn (`turn_id`), never an account or a room. No web socket frame: VAF's web interface clears that turn from the chat's live record and sends nothing |
+| `coder_output` | `runId` (one per run) and `kind` with its fields: `start` (`task`), `line` (`line`: what the coder says, without its reasoning), `action` (`action`), `loop` (`loop`), `task` (`task`), `file` (`name`, `status`, `size`), `file_status` (`name`, and `status` and `size` when they changed), `preview` (`file`, `language`, `code`, `firstLine`: the last 25 lines of the code being written, at most 6000 characters, and the number of the first of them), `tasks` (`tasks`: the plan as rows of `title` and `status`, `running` for the task being worked on; sent whenever the rows changed), `response` (a model response starts), `stream_end`, `partial` (`text`: the line the model is typing) and `end` | what the coding agent shows while it runs, one event per step, with or without a chat; `start` comes first and `end` last, on every way the run ends. VAF's terminal paints its panel from it. No web socket frame: VAF's web interface sends nothing for it (its Sub-Agent window shows `coder_state`) |
 | `status_update` | `status` | VAF's terminal: `thinking` when a turn of the chat of `session_id` starts, `idle` when it ends or fails. VAF's web interface sends none without a chat |
 | `workflow_start` | `workflowId`, `name`, `steps`: a list of `id`, `name`, `type`, `status` | a workflow run opens the Workflow Runtime panel of the chat of `session_id`, as does the preview of a workflow just saved; published by VAF's `execute_workflow` and `create_agent_workflow` tools and by `vaf workflow run` |
 | `workflow_update` | `stepId`, `status` (`running` \| `success` \| `failed` \| `skipped`), `progress` (0 to 100) | a step of that run changed |
@@ -3532,12 +3524,11 @@ facade has no call to deliver a result yourself. VAF's narration is on this stre
 (`new_log`); the facade has no call to publish a line of your own, and a tool you write
 says what it does with `BaseTool.log`. Only the terminal's session list still travels on
 VAF's own web interface (`vaf.harness.web_interface`), which is not part of the facade.
-Named boundary: VAF's terminal printer is a listener too, registered when `vaf.cli.tui` is
-imported, and building an agent still imports it through VAF's coder panel, so your
-process prints VAF's narration on its stdout until that panel becomes a listener of its
-own. VAF's own terminal panels of the research agent and the librarian already are
-listeners of these views (`vaf/cli/agent_panels.py`), which is how your UI can draw them
-too. `on_token` is the model's text as it is
+VAF's terminal printer is a listener too, registered when `vaf.cli.tui` is imported, which
+only VAF's own lanes do: building an agent imports no `vaf.cli` (a test pins it), so nothing
+of VAF prints on your stdout. VAF's terminal panels of the coder, the research agent and the
+librarian are listeners of these events (`vaf/cli/agent_panels.py`), which is how your UI
+can draw them too. `on_token` is the model's text as it is
 generated, so a value the model repeats arrives there as written: the masking above is a
 property of the event port, and a value cut across two deltas cannot be hidden without
 holding text back.

@@ -8,10 +8,12 @@ The `vaf.cli` module implements the user-facing terminal interface, including th
 - **ui.py**: A thin backward-compatibility shim that re-exports the UI components from `tui.py`.
 - **themes.py**: Definition of the color themes (Dracula, Nord, etc.).
 - **autosuggest.py**: Logic for smart inline completions.
-- **agent_panels.py**: The research agent's panel and the librarian's header, painted as a
-  listener of their live views (`research_state`, `librarian_state`) and the narration; the
-  agents themselves paint nothing. Registered by `vaf.main.main()`, opened explicitly by
-  `vaf subagent run` for its window.
+- **agent_panels.py**: The coder's panel, the research agent's panel and the librarian's
+  header, painted as a listener of their events (`coder_output`, `research_state`,
+  `librarian_state`) and the narration; the agents themselves paint nothing. It also prints
+  the coder's lines where no panel fits (a workflow terminal, a piped child). Registered by
+  `vaf.main.main()`; the research and librarian windows of `vaf subagent run` are opened
+  explicitly, the coder's panel by its run's `start` event.
 - **reexec.py**: The process re-exec behind `restart` in both terminal lanes. It starts again
   exactly the command the interpreter was started with (`sys.orig_argv` behind this
   interpreter), so `python -m vaf.main`, the console script, a script file and interpreter

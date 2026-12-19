@@ -401,7 +401,8 @@ name the snapshot's digest.
   and the payload fields of each type are described here, not declared in the registry.
 - **Adding a type.** Register it in `vaf/harness/ws_protocol.py` (`CLIENT_TYPES`, or
   `SERVER_OWN_TYPES` for a frame the server builds; an agent event is registered by being in
-  `vaf.UI_EVENT_TYPES`), give it a line below, run `scripts/wire_contract.py --write` (the
+  `vaf.UI_EVENT_TYPES`, and one that is no frame is named in `NOT_ON_THE_WIRE`, today
+  `turn_left_queue` and the coder's terminal display `coder_output`), give it a line below, run `scripts/wire_contract.py --write` (the
   fixtures and the TypeScript) and add the `CHANGELOG.md` line with the printed digest.
 
 ### Client → Server

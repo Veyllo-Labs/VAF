@@ -102,14 +102,18 @@ second turn implementation:
   event line in the transcript. With app mode on (`UI.set_app_mode`) the
   terminal printer (`vaf.cli.tui._print_narration`) prints nothing, while every
   other listener, the web interface included, still gets the line.
-- **The research panel and the librarian header** are a second CLI listener
-  (`vaf/cli/agent_panels.py`), painted from the agents' live views
-  (`research_state`, `librarian_state`) and the narration, in a plain terminal
-  and a sub-agent window. They stay off in app mode, and the printer is silent
-  while a panel draws, so a line shows once, in the panel's log. The classic
-  lane (`vaf run --classic`) binds no chat, so it publishes no
-  live view: its own runs show plain step lines, and a research window it
-  spawns shows the panel's header and log without the section, stage and loop.
+- **The coder's panel, the research panel and the librarian header** are a
+  second CLI listener (`vaf/cli/agent_panels.py`), painted from the agents'
+  events (`coder_output`, `research_state`, `librarian_state`) and the
+  narration, in a plain terminal and a sub-agent window. They stay off in app
+  mode, and the printer is silent while a panel draws, so a line shows once, in
+  the research panel's log. In app mode the bridge shows the coder's lines and
+  its finished files as `Coder` event notes instead. The coder publishes its
+  events with or without a chat, so the classic lane (`vaf run --classic`)
+  shows its whole panel. The research agent's live view needs a chat, and the
+  classic lane binds none: its own research runs show plain step lines, and a
+  research window it spawns shows the panel's header and log without the
+  section, stage and loop.
 - **The confirmation gate**: an agent bound to a chat puts a question that
   needs a person on the framework's store of open questions
   (`vaf.wait_for_confirmation`) and waits up to 300 s. The app shows its gate

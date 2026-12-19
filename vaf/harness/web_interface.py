@@ -1284,8 +1284,8 @@ def _deliver_agent_event(event) -> None:
     raises."""
     event_type = getattr(event, "type", None)
     # The framework's vocabulary, every type `publish` carries for a UI (`vaf.UI_EVENT_TYPES`):
-    # this listener maps all of them and nothing else. `turn_left_queue` is among them and
-    # sends no frame (it clears the chat's live record).
+    # this listener maps all of them and nothing else. `turn_left_queue` and `coder_output` are
+    # among them and send no frame (the first clears the chat's live record).
     if not isinstance(event_type, str) or event_type not in UI_EVENT_TYPES:
         return
     token = _LISTENER_ROUTE.set((getattr(event, "room_id", None) or None,

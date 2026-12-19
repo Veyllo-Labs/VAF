@@ -268,8 +268,8 @@ runner's control agent reaches the web interface by a hook the web server passes
 `vaf.api`, `vaf.tray` or `vaf.main` either: the same test reads every module under `vaf/` outside the
 product (`vaf/harness`, `vaf/api`, `vaf/cli`, `vaf/tray.py`, `vaf/main.py`), the layers the
 engine imports such as `vaf/network` included, and holds that count at zero. The engine's
-imports of `vaf.cli` are counted by the same test and only go down: 5 remain, all of them the
-coder's terminal panel.
+imports of `vaf.cli` are counted by the same test, and now zero: the last 5 were the coder's
+terminal panel, which VAF's CLI paints from the coder's `coder_output` events.
 
 ---
 

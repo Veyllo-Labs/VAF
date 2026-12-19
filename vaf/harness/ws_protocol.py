@@ -9,8 +9,9 @@ The table, in one place:
 * ``CLIENT_TYPES``: what ``websocket_endpoint`` in vaf/harness/web_server.py dispatches on.
 * ``SERVER_TYPES``: what the server and VAF's modules send to a browser, made of the port's
   vocabulary (``vaf.UI_EVENT_TYPES`` minus ``NOT_ON_THE_WIRE``, the agent events the web
-  listener turns into frames) and ``SERVER_OWN_TYPES`` (the frames the server builds itself:
-  answers, lists, the voice and speech lanes, the greeting).
+  listener turns into frames; the two port-only members are ``turn_left_queue`` and
+  ``coder_output``) and ``SERVER_OWN_TYPES`` (the frames the server builds itself: answers,
+  lists, the voice and speech lanes, the greeting).
 * ``ERROR_CODES``: the ``code`` of every ``{"type": "error"}`` frame, beside its ``message``
   text. A client decides by the code; the text is for a person and may be reworded.
 * ``PROTOCOL_VERSION``: sent in the first frame of every connection (``auth_state``,
@@ -85,9 +86,10 @@ CLIENT_TYPES = frozenset({
     "voice_call_speak", "voice_call_start", "voice_call_turn",
 })
 
-# The port's one member that is no frame: the web listener clears the chat's live record on it
-# and sends nothing.
-NOT_ON_THE_WIRE = frozenset({"turn_left_queue"})
+# The port's members that are no frame: on `turn_left_queue` the web listener clears the chat's
+# live record, and `coder_output` is the coder's display for a terminal (the browser's Sub-Agent
+# window has `coder_state`). For neither is anything sent.
+NOT_ON_THE_WIRE = frozenset({"turn_left_queue", "coder_output"})
 PORT_FRAME_TYPES = UI_EVENT_TYPES - NOT_ON_THE_WIRE
 
 # The frames the server and VAF's modules build themselves, outside the port's vocabulary.

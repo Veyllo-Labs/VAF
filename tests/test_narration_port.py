@@ -282,15 +282,74 @@ def test_app_mode_prints_nothing(printer, monkeypatch):
     assert printer.file.getvalue() == ""
 
 
+class _QuietLive:
+    def start(self):
+        pass
+
+    def stop(self):
+        pass
+
+
 def test_an_active_coder_panel_silences_the_printer(printer, monkeypatch):
-    """MUTATION: drop the coder check in `_print_narration` - red."""
-    fake = SimpleNamespace(CodingAgentTool=SimpleNamespace(_active_instance=object()))
-    monkeypatch.setitem(sys.modules, "vaf.tools.coder", fake)
-    narrate("Router", "CODER_PROBE")
-    assert printer.file.getvalue() == ""
-    fake.CodingAgentTool._active_instance = None
+    """A line printed above the coder's live panel breaks its frame. MUTATION: drop the
+    `panel_open()` check in `vaf.cli.tui._terminal_free` - red."""
+    from vaf.cli import agent_panels
+    from vaf.cli import tui as tui_mod
+
+    monkeypatch.setattr(agent_panels, "_open", None)
+    monkeypatch.setattr(tui_mod.UI, "live", staticmethod(lambda r=None, **k: _QuietLive()))
+    panel = agent_panels.open_coder_panel({"kind": "start", "runId": "r1", "task": "t"})
+    try:
+        narrate("Router", "CODER_PROBE")
+        assert printer.file.getvalue() == ""
+    finally:
+        agent_panels.close_panel(panel)
     narrate("Router", "CODER_DONE_PROBE")
     assert "CODER_DONE_PROBE" in printer.file.getvalue()
+
+
+def test_the_terminal_lanes_do_not_reach_into_the_coder():
+    """The printer and the terminal's reply stream ask `vaf.cli.agent_panels` whether a panel
+    draws, never the coder. MUTATION: put the `CodingAgentTool._active_instance` check back
+    into tui.py - red."""
+    for rel in ("vaf/cli/tui.py", "vaf/cli/cmd/run.py"):
+        assert "CodingAgentTool" not in (ROOT / rel).read_text(encoding="utf-8"), rel
+
+
+def test_the_reply_stream_stays_off_a_drawing_panel(monkeypatch):
+    """The terminal's reply stream prints nothing while a panel of `vaf.cli.agent_panels`
+    draws, and prints the reply once none does; the browser's copy goes out either way.
+    MUTATION: drop the `panel_open()` check in `_process_agent_message`'s callback - red."""
+    from test_tui_agent_bridge import FakeAgent
+
+    import vaf.cli.cmd.run as run_mod
+    import vaf.core.session as session_mod
+    import vaf.core.speech as speech_mod
+    from vaf.cli import agent_panels
+
+    monkeypatch.setattr(speech_mod, "get_speech_manager",
+                        lambda: SimpleNamespace(stop=lambda: None))
+    monkeypatch.setattr(run_mod, "_check_subagent_results", lambda tui, agent: [])
+    monkeypatch.setattr(run_mod, "get_web_interface", lambda: SimpleNamespace(
+        push_update_to_user=lambda *a, **k: None))
+    monkeypatch.setattr(session_mod, "SessionManager", lambda *a, **k: SimpleNamespace(
+        save=lambda *a, **k: None, list=lambda *a, **k: [], list_ui=lambda **k: []))
+    mirrored = []
+    monkeypatch.setattr(agent_events, "_listeners", (
+        lambda e: mirrored.append(e.data) if e.type == "agent_message_update" else None,))
+    for drawing in (True, False):
+        monkeypatch.setattr(agent_panels, "panel_open", lambda: drawing)
+        printed = []
+        tui = SimpleNamespace(console=SimpleNamespace(print=lambda *a, **k: printed.append(a)),
+                              spinner=lambda *a, **k: nullcontext(), newline=lambda: None,
+                              error=lambda m: None, primary="cyan")
+        session = SimpleNamespace(id=CHAT_A, metadata={}, messages=[],
+                                  add_message=lambda *a, **k: None)
+        mirrored.clear()
+        run_mod._process_agent_message(FakeAgent("PANEL_REPLY_PROBE"), "hi", tui, session)
+        shown = "".join(str(a[0]) for a in printed if a)
+        assert ("PANEL_REPLY_PROBE" in shown) is (not drawing), (drawing, printed)
+        assert mirrored and mirrored[-1]["content"] == "PANEL_REPLY_PROBE"
 
 
 def test_other_event_types_print_nothing(printer):

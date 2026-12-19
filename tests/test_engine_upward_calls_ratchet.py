@@ -77,9 +77,11 @@ window through ``autoclose.finish_terminal``, moved to ``vaf/cli/cmd/automation.
 
 The research agent's panel and the librarian's header becoming listeners of their live views
 (``vaf/cli/agent_panels.py``; the two agents paint nothing and narrate through
-``vaf.core.narration``) took the engine's imports of ``vaf.cli`` from 11 to 5. The 5 that
-remain are the coder's terminal panel and its app-mode reads (``AnimatedHeader``,
-``_StaticHeader``, ``UI.live``, ``UI.app_mode_active``), all in ``tools/coder.py``. The two
+``vaf.core.narration``) took the engine's imports of ``vaf.cli`` from 11 to 5. The coder's
+panel becoming a listener of its ``coder_output`` events (``vaf/cli/agent_panels.py``; the
+coder paints nothing) took them from 5 to 0: the 5 were that panel and its app-mode reads
+(``AnimatedHeader``, ``_StaticHeader``, ``UI.live``, ``UI.app_mode_active``), all in
+``tools/coder.py``. Since then the engine's import of ``vaf.cli`` is a hard zero. The two
 engine modules that still host a typer group are named in
 ``_ENGINE_TYPER_IMPORTS``: ``core/session.py`` (``vaf session``) and ``core/snapshot.py``
 (``vaf snapshot``).
@@ -133,9 +135,7 @@ _WEB_IMPORTERS = frozenset({
     "vaf/cli/web_listener.py",
     "vaf/tray.py",
 })
-_ENGINE_CLI_IMPORTS = {
-    "vaf/tools/coder.py": 5,
-}
+_ENGINE_CLI_IMPORTS = {}
 # Engine modules hosting a typer command group (module docstring, measurement 2).
 _ENGINE_TYPER_IMPORTS = {
     "vaf/core/session.py": 1,
@@ -399,6 +399,7 @@ def test_no_new_upward_call():
     """MUTATION: add one get_web_interface().log(...) call in any engine file - red; put
     `from vaf.cli.ui import UI` back into `Agent._route_tools` - red; put
     `from vaf.cli.tui import _StaticHeader` back into `LibrarianTool._execute_with_llm` - red;
+    put `from vaf.cli.tui import UI as _UI` back into `CoderOutput.open` - red;
     add `import typer` to vaf/core/automation.py - red."""
     calls, importers = scan_web_calls()
     wrong = _verdict(calls, _WEB_CALLS, "call(s) into the web modules")
@@ -648,7 +649,7 @@ def test_the_baselines_only_shrink():
 def test_the_totals_are_the_ones_the_docstring_names_or_lower():
     """The frozen baselines add up to at most the post-move measurement."""
     assert sum(_WEB_CALLS.values()) <= 15 and len(_WEB_IMPORTERS) <= 9
-    assert sum(_ENGINE_CLI_IMPORTS.values()) <= 5
+    assert sum(_ENGINE_CLI_IMPORTS.values()) == 0
     assert sum(_ENGINE_TYPER_IMPORTS.values()) <= 2
 
 

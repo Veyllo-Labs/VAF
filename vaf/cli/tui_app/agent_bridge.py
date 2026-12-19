@@ -539,10 +539,19 @@ class AgentBridge:
 
     def on_console_event(self, event) -> None:
         """A listener of the event port (`vaf.add_event_listener`, added by `run_tui`): the
-        Router/Context/Memory narration, one `new_log` line as an event note. Every other
-        event type is not this one's; never raises."""
+        Router/Context/Memory narration, one `new_log` line as an event note, and the coder's
+        `coder_output`, whose lines and finished files are `Coder` notes (the coder's panel
+        does not draw under the app). Every other event type is not this one's; never
+        raises."""
         try:
-            if getattr(event, "type", None) != "new_log":
+            kind = getattr(event, "type", None)
+            if kind == "coder_output":
+                from vaf.cli.agent_panels import coder_line
+                text = coder_line(event.data)
+                if text:
+                    self.events.event_note("Coder", text, "dim")
+                return
+            if kind != "new_log":
                 return
             entry = event.data.get("entry")
             if not isinstance(entry, dict):

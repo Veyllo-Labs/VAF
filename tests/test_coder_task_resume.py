@@ -441,7 +441,12 @@ def _drive_run_to_the_folder(monkeypatch):
 
     monkeypatch.setattr(coder.requests, "get", _get)
     monkeypatch.setattr(coder.requests, "post", _get)
-    monkeypatch.setattr(CodingAgentTool, "_active_instance", None)
+    # What the run shows, heard as the only listener of the port.
+    from vaf.core import agent_events
+    shown = []
+    monkeypatch.setattr(agent_events, "_listeners", (
+        lambda e: shown.append(e.data["kind"]) if e.type == "coder_output" else None,))
+    return shown
 
 
 def test_a_refused_resume_leaves_the_folder_as_it_was(tmp_path, monkeypatch):
@@ -450,7 +455,7 @@ def test_a_refused_resume_leaves_the_folder_as_it_was(tmp_path, monkeypatch):
     Before, the repository and an empty plan with the continuation text as its request were
     written, and the second identical call continued that empty plan.
     MUTATION: drop the stored-plan read from the early check - red."""
-    _drive_run_to_the_folder(monkeypatch)
+    shown = _drive_run_to_the_folder(monkeypatch)
     no_plan = tmp_path / "no_plan"
     no_plan.mkdir()
     (no_plan / "notes.txt").write_text("mine")
@@ -460,13 +465,14 @@ def test_a_refused_resume_leaves_the_folder_as_it_was(tmp_path, monkeypatch):
     for folder in (no_plan, finished):
         before = _listing(folder)
         for _ in range(2):
-            monkeypatch.setattr(CodingAgentTool, "_active_instance", None)
+            shown.clear()
             out = CodingAgentTool().run(task="Continue the open tasks of the stored plan.",
                                         project_path=str(folder), resume=True)
             assert out.startswith("Error: nothing to resume in "), out
             assert _listing(folder) == before, folder.name
-            # The early return closes the panel (the run's wrapper does, on every exit).
-            assert CodingAgentTool._active_instance is None
+            # The early return ends what the run shows (the run's wrapper does, on every
+            # exit).
+            assert shown[0] == "start" and shown[-1] == "end", shown
     assert not (no_plan / ".git").exists() and not (no_plan / ".vaf").exists()
 
 

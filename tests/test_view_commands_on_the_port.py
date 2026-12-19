@@ -717,6 +717,21 @@ def test_the_spawn_feed_reaches_a_chat(web, world, monkeypatch, agent_type):
     assert all(None not in f.values() for f in got)
 
 
+def test_the_spawn_feed_sends_each_line_as_written(web, world, monkeypatch):
+    """No engine module paints a panel, so a child's stdout is lines: a line that starts like
+    a box border or a side line, or reads like a scroll indicator, is a line the child said.
+    The feed scraped such lines out of the coder's drawn panel before, and a burst of lines
+    that scrolled out of its box within one frame was never shown.
+    MUTATION: restore `_box_border_re` and its skip - red."""
+    monkeypatch.delenv("VAF_IN_SUBAGENT_TERMINAL", raising=False)
+    lines = ("│ boxed │\n", "╭── top\n", "... (3 lines above)\n", "plain\n")
+    assert _spawn(monkeypatch, {"VAF_SESSION_ID": CHAT_A, "VAF_TASK_ID": "t-1",
+                                "VAF_AGENT_TYPE": "coding_agent"}, lines=lines)
+    got = [json.loads(x) for x in _take(web)["a"]]
+    assert [f["line"] for f in got if f["type"] == "subagent_output_stream"] == [
+        "│ boxed │", "╭── top", "... (3 lines above)", "plain"]
+
+
 def test_the_spawn_feed_reaches_a_room_without_a_chat(web, world, monkeypatch):
     """A room turn with no chat spawns a sub-agent: its output lines and its last status line,
     published from the stream thread long after the spawning call returned, reach the room's

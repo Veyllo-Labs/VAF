@@ -56,7 +56,7 @@ def _callee(node) -> str:
 
 # ── the framework's vocabulary ──────────────────────────────────────────────
 
-THE_FORTY_NINE = frozenset({
+THE_VOCABULARY = frozenset({
     "tool_update", "context_status", "context_checkpoint", "real_context_payload",
     "cross_chat_hints", "file_created", "document_ready", "inbox_changed", "rooms_changed",
     "calendar_changed", "app_room_changed", "notification", "speaker_confirm_pending",
@@ -68,16 +68,17 @@ THE_FORTY_NINE = frozenset({
     "status_update", "workflow_start", "workflow_update", "workflow_output_stream",
     "workflow_done", "workflow_created", "workflows_list", "sidebar_documents_set",
     "editor_apply_edit", "cursor_animation", "subagent_output_stream", "model_download_progress",
-    "model_download_done", "turn_left_queue"})
+    "model_download_done", "turn_left_queue", "coder_output"})
 
 
 def test_ui_event_types_on_the_facade():
-    """The facade serves the core's set itself, the 49 names pinned literally, both routing
+    """The facade serves the core's set itself, the 50 names pinned literally, both routing
     classes inside it. MUTATION: drop one name from the core set - red; build the facade name
     as a copy (`frozenset(agent_events.UI_EVENT_TYPES)`) - red."""
     assert vaf.UI_EVENT_TYPES is agent_events.UI_EVENT_TYPES
     assert isinstance(vaf.UI_EVENT_TYPES, frozenset)
-    assert vaf.UI_EVENT_TYPES == THE_FORTY_NINE
+    assert vaf.UI_EVENT_TYPES == THE_VOCABULARY
+    assert len(THE_VOCABULARY) == 50
     assert VAF_LIVE_VIEW_TYPES | agent_events.CHANGE_SIGNALS <= vaf.UI_EVENT_TYPES
     assert "UI_EVENT_TYPES" in vaf.__all__
     # The architecture's facade list names it too. MUTATION: drop it from ARCHITECTURE.md.
@@ -242,10 +243,10 @@ def test_own_and_port_types_are_disjoint():
     """A port event is the framework's: the registry derives it, never declares it again.
     MUTATION: add "tool_update" to SERVER_OWN_TYPES - red."""
     assert not SERVER_OWN_TYPES & vaf.UI_EVENT_TYPES, sorted(SERVER_OWN_TYPES & vaf.UI_EVENT_TYPES)
-    assert NOT_ON_THE_WIRE == frozenset({"turn_left_queue"})
+    assert NOT_ON_THE_WIRE == frozenset({"turn_left_queue", "coder_output"})
     assert PORT_FRAME_TYPES == vaf.UI_EVENT_TYPES - NOT_ON_THE_WIRE
     assert SERVER_TYPES == PORT_FRAME_TYPES | SERVER_OWN_TYPES
-    assert "turn_left_queue" not in SERVER_TYPES
+    assert "turn_left_queue" not in SERVER_TYPES and "coder_output" not in SERVER_TYPES
     assert ws_protocol.PROTOCOL_VERSION == 1
 
 

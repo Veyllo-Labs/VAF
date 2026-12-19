@@ -14,11 +14,13 @@ its guard passed and the screen was overwritten anyway.
 `UI.live()` is the one answer, and this file keeps it the only one. The grep
 guard is deliberate (Rule 2 prefers an executable guard over a prose rule):
 `research_agent` imported `Live` function-locally, so an import-based check
-would not have caught it. The research agent and the librarian paint nothing
-any more: VAF's terminal draws their panel and header as a listener of their
-live views (`vaf/cli/agent_panels.py`), and asks `terminal_is_ours()` before
-it does (tests/test_agent_panels.py; tests/test_research_live_view.py keeps
-both agents free of panel code).
+would not have caught it. The coder, the research agent and the librarian
+paint nothing any more: VAF's terminal draws their panels and header as a
+listener of their events (`vaf/cli/agent_panels.py`), and asks
+`terminal_is_ours()` before it does; where no panel fits (a workflow terminal,
+a piped child) it prints the coder's lines, and under a full-screen app the
+app shows them (tests/test_agent_panels.py; tests/test_coder_panel_seam.py and
+tests/test_research_live_view.py keep the agents free of panel code).
 
 A Rich `console.status(...)` spinner is a `Live` too, and it painted past
 `UI.live()`'s answer because the first guard looks for `Live(` only. The
@@ -168,77 +170,3 @@ def test_the_workflow_env_var_is_not_reused_as_the_app_switch():
     assert "VAF_IN_WORKFLOW_TERMINAL" not in source
     source = inspect.getsource(tui_mod.UI.app_mode_active)
     assert "environ" not in source
-
-
-@pytest.mark.parametrize("mode", [True, False])
-def test_coder_narration_goes_to_the_transcript_in_app_mode(mode, capsys, monkeypatch):
-    """In app mode the coder's simple-mode lines must reach the app's listener of the event
-    port (narration, `new_log`), not stdout under the alternate screen."""
-    from vaf.cli.tui import UI, _print_narration
-    from vaf.core import agent_events
-    from vaf.tools.coder import CoderTUI
-
-    seen = []
-    monkeypatch.setattr(agent_events, "_listeners", (
-        _print_narration,
-        lambda e: seen.append((e.data["entry"]["source"], e.data["entry"]["message"]))))
-    monkeypatch.setattr(UI, "_app_mode", mode)
-    monkeypatch.delenv("VAF_IN_WORKFLOW_TERMINAL", raising=False)
-    monkeypatch.delenv("VAF_IN_SUBAGENT_TERMINAL", raising=False)
-    tui = CoderTUI.__new__(CoderTUI)
-    tui._say("wrote three files")
-    printed = capsys.readouterr().out
-    if mode:
-        assert seen == [("Coder", "wrote three files")]
-        assert "wrote three files" not in printed
-    else:
-        assert "[Coder] wrote three files" in printed
-
-
-# ── the decision that produces TOTAL SILENCE when it gets it wrong ──────────────────
-
-@pytest.mark.parametrize("app_mode,in_workflow,expected", [
-    (False, False, False),   # a normal terminal: full panel
-    (False, True,  True),    # workflow terminal: lines, so the workflow keeps its output
-    (True,  False, True),    # a full-screen app owns the screen: lines, into the transcript
-    (True,  True,  True),
-])
-def test_coder_goes_quiet_whenever_the_screen_is_not_its_own(monkeypatch, app_mode,
-                                                             in_workflow, expected):
-    """Without this, `simple_mode` stays False under a full-screen app: the
-    narration is buffered into a panel that renders into a no-op Live, so the
-    user sees NO sign the coder is working."""
-    from vaf.cli.tui import UI
-    from vaf.tools.coder import CodingAgentTool
-
-    monkeypatch.setenv("VAF_IN_WORKFLOW_TERMINAL", "1" if in_workflow else "")
-    before = UI._app_mode
-    try:
-        UI.set_app_mode(app_mode)
-        assert CodingAgentTool.quiet_output_mode() is expected
-    finally:
-        UI._app_mode = before
-
-
-def _code_lines(func):
-    """Source of a function with comment-only lines removed.
-
-    Scanning source is a last resort - it is used here because both decisions
-    sit inside very large `run()` methods that cannot be invoked in a test.
-    Comments are stripped deliberately: an earlier guard in this repo matched
-    its own explanatory comment and passed while the code was wrong.
-    """
-    import inspect
-    return "\n".join(line for line in inspect.getsource(func).splitlines()
-                     if not line.strip().startswith("#"))
-
-
-def test_the_coder_run_actually_asks_for_quiet_mode():
-    """The helper being right is worth nothing if `run()` hardcodes the flag -
-    this is the wiring half, and it is the half that broke before."""
-    from vaf.tools.coder import CodingAgentTool
-
-    body = _code_lines(CodingAgentTool.run)
-    assert "quiet_output_mode()" in body, (
-        "run() no longer consults the quiet-mode decision")
-    assert "simple_mode=False" not in body.replace(" ", "")

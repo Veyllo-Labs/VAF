@@ -1,13 +1,14 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""VAF's terminal panels of the research agent and the librarian, painted from their live views.
+"""VAF's terminal panels of the coder, the research agent and the librarian, painted from their
+events.
 
-The two agents paint nothing themselves. They publish what a screen needs on the event port
+The three agents paint nothing themselves. They publish what a screen needs on the event port
 (``vaf.core.agent_events``), and this module is a listener of it, registered once when it is
 imported (``vaf.main.main()`` imports it at the one entry every lane passes, next to the
-narration printer of ``vaf.cli.tui``). It reads the wire as it is, the frames VAF's web
-interface sends to a chat's browsers:
+narration printer of ``vaf.cli.tui``). It reads the events as they are; the research agent's
+and the librarian's are the frames VAF's web interface sends to a chat's browsers:
 
 * ``research_state`` (``topic``, ``stage``, ``sections`` of ``title``, ``status``, ``words``,
   ``targetWords``, and ``loop``) opens the research panel on its first non-final frame and
@@ -44,9 +45,28 @@ Named boundaries, so nobody looks for them elsewhere:
   a lost frame cannot keep the narration printer silent for the rest of the process. A
   window's panel closes with its window.
 
-The coder still paints its own panel (``vaf.tools.coder.CoderTUI``).
+The coder publishes ``coder_output`` (``vaf.tools.coder.CoderOutput``: ``runId`` and ``kind``,
+one event per step of its run, with or without a chat), and this module shows it in one of
+these lanes, decided per event in this order:
+
+* while a full-screen app owns the screen: nothing (the app's bridge shows the lines,
+  ``vaf/cli/tui_app/agent_bridge.py``);
+* in a workflow terminal (``VAF_IN_WORKFLOW_TERMINAL``): the coder's lines printed as
+  ``[Coder] <line>`` and ``[Coder] Written: <file> (<size> bytes)``, so the workflow keeps its
+  own output;
+* in a piped child (``VAF_SPAWN_MODE=piped``, set only in that child's environment): the same
+  lines without the prefix, which the parent sends to the web UI's Sub-Agent output;
+* on a terminal of its own (``terminal_is_ours``): the run's ``start`` opens the coder's panel,
+  closing any panel still open, its later events fill it and its ``end`` closes it;
+* anywhere else (the server, the tray, ``vaf prompt``, redirected output): nothing.
+
+Every printed line goes out without its escape sequences (``terminal_text``): it is model
+text, and a page or a mail the model read can steer it. A panel takes only the events of the
+run that opened it (``runId``): a second run's ``start`` replaces it, and the first one's
+events are then ignored.
 """
 import os
+import re
 import sys
 import threading
 import time
@@ -55,10 +75,13 @@ from datetime import datetime
 
 from rich.console import Group
 from rich.panel import Panel
+from rich.syntax import Syntax
+from rich.table import Table
 from rich.text import Text
 
-from vaf import add_event_listener
+from vaf import add_event_listener, terminal_text
 from vaf.cli.tui import UI, _StaticHeader, narration_capped
+from vaf.core.terminal_text import TerminalConsole, escape_markup
 
 LOG_LINES = 14
 # The most section entries a frame is read for: the research agent plans 6 to 8, and the
@@ -243,6 +266,526 @@ class ResearchPanel:
         return self.render()
 
 
+# What a coder panel keeps of its events: the most files and plan rows, and the characters of
+# a preview's code (the coder sends at most that many). The bounds keep a frame's work linear
+# in something small, whatever reaches the listener.
+CODER_ROWS_KEPT = 200
+CODER_CODE_CHARS = 6000
+# The code preview's language when the coder says only "code", by the file's extension.
+_PREVIEW_LANGUAGES = {".py": "python", ".js": "javascript", ".ts": "javascript",
+                      ".html": "html", ".css": "css", ".json": "json", ".md": "markdown",
+                      ".sh": "bash", ".bash": "bash"}
+
+
+def _text(value) -> str:
+    """A string from an event, newlines kept, cut like the printer cuts; "" for anything that
+    is not a string."""
+    if not isinstance(value, str):
+        return ""
+    return narration_capped(value)
+
+
+class CoderPanel:
+    """The coder's panel, built from the ``coder_output`` events of one run (``run_id``).
+    Rich renders it through ``__rich__`` at every refresh of its ``Live``."""
+
+    # Number of lines to show in the live stream (scrolling view)
+    STREAM_LINES = 10
+
+    def __init__(self, run_id, task="", *, console=None):
+        self.run_id = run_id
+        self.console = console
+        self._lock = threading.RLock()
+        self._header = _StaticHeader("Collaboration Mode Active", "Main Agt", "Coder")
+        self.task = _text(task)
+        self.files: dict = {}           # name -> {"status", "size"}, oldest first
+        self.tasks: list = []           # (title, status)
+        self.current_action = "Initializing..."
+        self.loop_count = 0
+        self.last_status_update_time = time.time()
+        self.stream_buffer: list = []
+        self.stream_active = False
+        self.current_line_buffer = ""
+        # The code being written: {filename, content, language, first_line, timestamp}
+        self.active_code_preview = None
+
+    def _touch(self):
+        self.last_status_update_time = time.time()
+
+    def _keep_rows(self, rows: dict) -> None:
+        while len(rows) > CODER_ROWS_KEPT:
+            del rows[next(iter(rows))]
+
+    def apply(self, data) -> None:
+        """Take one ``coder_output`` event. A malformed field reads as empty, never raises."""
+        if not isinstance(data, dict):
+            return
+        kind = data.get("kind")
+        try:
+            with self._lock:
+                if kind == "line":
+                    self._append_line(_text(data.get("line")))
+                elif kind == "action":
+                    self._touch()
+                    self.current_action = _line(data.get("action"))
+                elif kind == "loop":
+                    self._touch()
+                    self.loop_count = _count(data.get("loop"))
+                elif kind == "file":
+                    name = _line(data.get("name"))
+                    if name:
+                        self._touch()
+                        self.files.pop(name, None)
+                        self.files[name] = {"status": _line(data.get("status")) or "creating",
+                                            "size": _count(data.get("size"))}
+                        self._keep_rows(self.files)
+                elif kind == "file_status":
+                    name = _line(data.get("name"))
+                    if name:
+                        self._touch()
+                        if name not in self.files:
+                            self.files[name] = {"status": "unknown", "size": 0}
+                            self._keep_rows(self.files)
+                        status = _line(data.get("status"))
+                        if status:
+                            self.files[name]["status"] = status
+                        if data.get("size") is not None:
+                            self.files[name]["size"] = _count(data.get("size"))
+                elif kind == "preview":
+                    self._set_preview(data)
+                elif kind == "stream_end":
+                    self._touch()
+                    self.stream_active = False
+                elif kind == "response":
+                    self._begin_response()
+                elif kind == "partial":
+                    self.current_line_buffer = _text(data.get("text"))
+                elif kind == "task":
+                    self.task = _text(data.get("task"))
+                elif kind == "tasks":
+                    raw = data.get("tasks")
+                    rows = []
+                    if isinstance(raw, list):
+                        for entry in raw[:CODER_ROWS_KEPT]:
+                            if isinstance(entry, dict):
+                                rows.append((_line(entry.get("title")),
+                                             _line(entry.get("status"))))
+                    self.tasks = rows
+        except Exception:
+            pass
+
+    def _append_line(self, chunk: str) -> None:
+        """Each line is a new entry; the newest 20 are kept, without trailing empty ones."""
+        self.stream_buffer.append(chunk)
+        if len(self.stream_buffer) > self.STREAM_LINES * 2:
+            self.stream_buffer = self.stream_buffer[-self.STREAM_LINES * 2:]
+        while len(self.stream_buffer) > 1 and not self.stream_buffer[-1].strip():
+            self.stream_buffer.pop()
+
+    def _begin_response(self) -> None:
+        """A model response starts: the stream is live, and a timestamp line separates it from
+        the previous one. A separator that nothing followed is replaced rather than stacked."""
+        self._touch()
+        self.stream_active = True
+        # A partial line a dropped stream left behind would show until the retry's
+        # first visible text, which a reasoning model can take long to send.
+        self.current_line_buffer = ""
+        self.active_code_preview = None
+        separator = f"[NOTE] Response at {time.strftime('%H:%M:%S')}"
+        if self.stream_buffer and str(self.stream_buffer[-1]).startswith("[NOTE] Response at "):
+            self.stream_buffer[-1] = separator
+        else:
+            self.stream_buffer.append(separator)
+            if len(self.stream_buffer) > self.STREAM_LINES * 2:
+                self.stream_buffer = self.stream_buffer[-self.STREAM_LINES * 2:]
+
+    def _set_preview(self, data) -> None:
+        self._touch()
+        filename = _line(data.get("file"))
+        code = data.get("code")
+        code = code[-CODER_CODE_CHARS:] if isinstance(code, str) else ""
+        language = _line(data.get("language"))[:40] or "text"
+        if language == "code":
+            language = _PREVIEW_LANGUAGES.get(os.path.splitext(filename)[1].lower(), language)
+        self.active_code_preview = {
+            "filename": filename,
+            "content": code,
+            "language": language,
+            "first_line": max(1, _count(data.get("firstLine"))),
+            "timestamp": time.time(),
+        }
+
+    def __rich__(self):
+        """What Rich's refresh thread paints each frame. A frame that fails to render is
+        replaced by one line: an exception here would end the refresh thread, and the
+        panel would stay frozen for the rest of the run."""
+        try:
+            return self.render()
+        except Exception as exc:
+            return Text(f"Coder panel could not be drawn ({type(exc).__name__})", style="dim")
+
+    def render(self) -> Group:
+        """Render the panel as one group: the code preview, the header, the task and its
+        status line, the files, the plan and the coder's last lines."""
+        with self._lock:
+            update_time_str = time.strftime("%H:%M:%S",
+                                            time.localtime(self.last_status_update_time))
+            time_str = f"Last Update: {update_time_str}"
+
+            # Get terminal width - platform-independent
+            try:
+                TERM_WIDTH = self.console.width if self.console is not None else 120
+                # Use full width minus small margins for borders
+                WIDTH = TERM_WIDTH - 2  # Minimal margin for borders
+                if WIDTH < 60:
+                    WIDTH = 60
+                # Max width for readability (platform-independent)
+                if WIDTH > 120:
+                    WIDTH = 120
+            except (AttributeError, OSError):
+                # Fallback for all platforms if console.width fails
+                TERM_WIDTH = 120
+                WIDTH = 118
+
+            # ═══════════════════════════════════════════════════════════════
+            # AUTO-DETECT CODE IN STREAM (Robust)
+            # ═══════════════════════════════════════════════════════════════
+
+            # Reconstruct full stream text from buffer to check for code blocks
+            full_text = "\n".join(self.stream_buffer)
+
+            # Find the last unclosed code block
+            # We look for the last ``` that doesn't have a closing ``` after it
+            matches = list(re.finditer(r'```(\w*)', full_text))
+
+            if matches and len(matches) % 2 == 1:
+                # We are inside a code block!
+                last_match = matches[-1]
+                start_idx = last_match.end()
+                language = last_match.group(1) or "text"
+
+                code_content = full_text[start_idx:].strip()
+
+                # Only show if substantial content
+                if len(code_content) > 20:
+                    self.active_code_preview = {
+                        "filename": "Generating...",
+                        "content": code_content,  # Will auto-scroll if > 25 lines
+                        "language": language,
+                        "first_line": 1,
+                        "timestamp": time.time()  # Always fresh
+                    }
+            elif self.stream_active and len(full_text) > 50:
+                # Heuristic fallback: Check for code patterns without markdown
+                lines = full_text.split('\n')
+                # Look at last few lines
+                recent_lines = lines[-10:]
+                code_score = 0
+                detected_lang = "text"
+
+                for line in recent_lines:
+                    l = line.strip()
+                    if l.startswith(("import ", "def ", "class ", "from ", "return ", "print(", "async ")):
+                        code_score += 1
+                        detected_lang = "python"
+                    elif l.startswith(("<html", "<!DOCTYPE", "<body", "<div", "<script", "<head", "<style")):
+                        code_score += 1
+                        detected_lang = "html"
+                    elif "function" in l or "const " in l or "let " in l or "var " in l or "=>" in l:
+                        code_score += 1
+                        detected_lang = "javascript"
+
+                if code_score >= 2:
+                    # Heuristic match! Show as code preview
+                    # Show recent part (auto-scroll to end)
+                    recent_text = full_text[-2000:]  # Capture more context for scrolling
+                    self.active_code_preview = {
+                        "filename": "Generating (detected)...",
+                        "content": recent_text,
+                        "language": detected_lang,
+                        "first_line": 1,
+                        "timestamp": time.time()
+                    }
+
+            # ═══════════════════════════════════════════════════════════════
+            # CODE PREVIEW - Show what's being written/read (Topmost)
+            # ═══════════════════════════════════════════════════════════════
+
+            preview_panel = None
+            if self.active_code_preview:
+                # Expire preview after 10 seconds to keep UI clean
+                if time.time() - self.active_code_preview["timestamp"] > 10:
+                    self.active_code_preview = None
+                else:
+                    content = self.active_code_preview["content"]
+                    lines = content.split('\n')
+
+                    # AUTO-SCROLL: Show last 25 lines for live generation view
+                    # This keeps the view focused on what's currently being generated
+                    MAX_VISIBLE_LINES = 25
+
+                    # The number of the first line shown: the coder sends the last lines of
+                    # the code with the number of the first of them.
+                    first = self.active_code_preview["first_line"]
+                    if len(lines) > MAX_VISIBLE_LINES:
+                        first += len(lines) - MAX_VISIBLE_LINES
+                        lines = lines[-MAX_VISIBLE_LINES:]
+                    if first > 1:
+                        # The scroll line takes the number before the first line shown, so
+                        # every code line keeps its own.
+                        start_line = first - 1
+                        display_content = f"... ({first - 1} lines above)\n" + '\n'.join(lines)
+                    else:
+                        start_line = 1
+                        display_content = '\n'.join(lines)
+
+                    syntax = Syntax(
+                        display_content,
+                        self.active_code_preview["language"],
+                        theme="monokai",
+                        line_numbers=True,
+                        start_line=start_line,
+                        word_wrap=True
+                    )
+
+                    # Show auto-scroll indicator in title if content is scrolled
+                    # A Panel title is parsed by Text.from_markup, outside the console, so a
+                    # file name such as "[id].tsx" is escaped here or loses its brackets.
+                    title_text = f"📝 Editing: {escape_markup(self.active_code_preview['filename'])}"
+                    if first > 1:
+                        # Add scroll indicator to show we're auto-scrolling
+                        title_text += f" [dim](showing last {MAX_VISIBLE_LINES} lines)[/dim]"
+
+                    preview_panel = Panel(
+                        syntax,
+                        title=f"[bold yellow]{title_text}[/bold yellow]",
+                        border_style="yellow",
+                        padding=(1, 2),
+                        width=WIDTH
+                    )
+
+            # ═══════════════════════════════════════════════════════════════
+            # HEADER
+            # ═══════════════════════════════════════════════════════════════
+
+            header = self._header.__rich__()
+
+            # ═══════════════════════════════════════════════════════════════
+            # STATUS LINE (fixed - no markup in strings)
+            # ═══════════════════════════════════════════════════════════════
+
+            indicator = "*" if self.stream_active else "o"
+            indicator_style = "green" if self.stream_active else "yellow"
+
+            # Clean current_action from any markup
+            clean_action = self.current_action.replace("[yellow]", "").replace("[/yellow]", "")
+            clean_action = clean_action.replace("[green]", "").replace("[/green]", "")
+            clean_action = clean_action.replace("[white]", "").replace("[/white]", "")
+            clean_action = clean_action.replace("[dim]", "").replace("[/dim]", "")
+
+            status = Text()
+            status.append(time_str, style="dim")
+            status.append("  │  ", style="dim")
+            status.append(f"Loop: {self.loop_count}", style="dim")
+            status.append("  │  ", style="dim")
+            status.append(indicator, style=indicator_style)
+            status.append(f" {clean_action}", style="white")
+
+            # ═══════════════════════════════════════════════════════════════
+            # FILES TABLE
+            # ═══════════════════════════════════════════════════════════════
+
+            files_table = Table(show_header=False, box=None, padding=(0, 1), width=WIDTH-2)
+            files_table.add_column("", width=2, no_wrap=True)  # Icon column - Emoji + space
+            files_table.add_column("File", style="cyan", width=25, no_wrap=True)
+            files_table.add_column("Size", justify="right", style="dim", width=12, no_wrap=True)
+            files_table.add_column("Status", width=10, no_wrap=True)
+
+            icons = {"creating": "[", "writing": "|", "done": "]", "error": "X"}
+
+            for fname, info in self.files.items():
+                icon = icons.get(info["status"], "•")
+                size_str = f"{info['size']:,}B" if info["size"] else "-"
+                # Add space after icon for compact spacing
+                files_table.add_row(f"{icon} ", Text(fname[:24]), size_str, Text(info["status"]))
+
+            if not self.files:
+                files_table.add_row("", "[dim]Waiting for files...[/dim]", "", "")
+
+            # ═══════════════════════════════════════════════════════════════
+            # TODO LIST - Show progress above output
+            # ═══════════════════════════════════════════════════════════════
+
+            if self.tasks:
+                # Create TODO display with spinner for current task
+                todo_lines = []
+                completed_count = len([t for t in self.tasks if t[1] == "completed"])
+                total_count = len(self.tasks)
+
+                # Spinner animation (rotating characters)
+                spinner_chars = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+                spinner_idx = int(time.time() * 12) % len(spinner_chars)
+                spinner = spinner_chars[spinner_idx]
+
+                for title, row_status in self.tasks:
+                    if row_status == "completed":
+                        icon = "*"
+                        style = "green"
+                    elif row_status == "running":
+                        icon = spinner  # Animated spinner for current task
+                        style = "yellow"
+                    else:
+                        icon = "o"
+                        style = "dim"
+
+                    # Truncate long task names
+                    task_text = title
+                    if len(task_text) > 50:
+                        task_text = task_text[:47] + "..."
+
+                    todo_lines.append((icon, task_text, style))
+
+                # Create TODO text
+                todo_text = Text()
+                todo_text.append(f"Tasks: {completed_count}/{total_count} ", style="cyan")
+                if todo_lines:
+                    todo_text.append("\n")
+                for i, (icon, task_text, style) in enumerate(todo_lines):
+                    todo_text.append(f"{icon} {task_text}", style=style)
+                    if i < len(todo_lines) - 1:
+                        todo_text.append("\n")
+
+                todo_section = Panel(
+                    todo_text,
+                    title="[bold cyan]TODO Progress[/bold cyan]",
+                    border_style="cyan",
+                    padding=(0, 1),
+                    width=WIDTH
+                )
+            else:
+                # Show planning status if no TODOs set yet
+                planning_text = Text()
+                planning_text.append("Planning tasks...", style="dim yellow")
+                todo_section = Panel(
+                    planning_text,
+                    title="[bold cyan]TODO Progress[/bold cyan]",
+                    border_style="cyan",
+                    padding=(0, 1),
+                    width=WIDTH
+                )
+
+            # ═══════════════════════════════════════════════════════════════
+            # OUTPUT STREAM - Scrolling view (newest at bottom)
+            # ═══════════════════════════════════════════════════════════════
+
+            # Use full width for output (minus padding for borders)
+            max_line_len = WIDTH - 6  # Account for panel borders and padding
+
+            # Join all buffer content and wrap into display lines
+            all_text = ""
+            for line in self.stream_buffer:
+                # Clean markup
+                clean = line.replace("[white]", "").replace("[/white]", "")
+                clean = clean.replace("[dim]", "").replace("[/dim]", "")
+                clean = clean.replace("[yellow]", "").replace("[/yellow]", "")
+                clean = clean.replace("[green]", "").replace("[/green]", "")
+                all_text += clean + "\n"
+
+            # Add current incomplete line if stream is active (for live typing effect)
+            # This shows text as it's being typed, even before a newline
+            if self.stream_active:
+                if self.current_line_buffer:
+                    # Clean markup from incomplete line
+                    clean_incomplete = self.current_line_buffer.replace("[white]", "").replace("[/white]", "")
+                    clean_incomplete = clean_incomplete.replace("[dim]", "").replace("[/dim]", "")
+                    clean_incomplete = clean_incomplete.replace("[yellow]", "").replace("[/yellow]", "")
+                    clean_incomplete = clean_incomplete.replace("[green]", "").replace("[/green]", "")
+                    # Add incomplete line (even if it's just whitespace, to show typing)
+                    all_text += clean_incomplete + "\n"
+
+            # CRITICAL: Show separator or stream status even if buffer seems empty
+            # This ensures user sees that something is happening. Plain words: the lines
+            # below are text, never markup.
+            if not all_text.strip():
+                if self.stream_active:
+                    all_text = "Waiting for model response...\n"
+                else:
+                    all_text = "Ready\n"
+
+            # Wrap into fixed-width lines (like terminal)
+            wrapped_lines = []
+            for line in all_text.split("\n"):
+                if not line:
+                    wrapped_lines.append("")
+                elif len(line) <= max_line_len:
+                    wrapped_lines.append(line)
+                else:
+                    # Wrap long line into multiple lines
+                    for i in range(0, len(line), max_line_len):
+                        wrapped_lines.append(line[i:i+max_line_len])
+
+            # Take LAST lines (scroll view - newest at bottom)
+            display_lines = wrapped_lines[-self.STREAM_LINES:]
+
+            # Build output text with colors
+            output_text = Text()
+            # Filter out empty lines at the end
+            filtered_lines = []
+            for line in display_lines:
+                # Skip empty lines at the end
+                if not line.strip() and not filtered_lines:
+                    continue
+                filtered_lines.append(line)
+
+            # Remove trailing empty lines
+            while filtered_lines and not filtered_lines[-1].strip():
+                filtered_lines.pop()
+
+            for i, line in enumerate(filtered_lines):
+                # Determine style
+                if "<think>" in line or "</think>" in line:
+                    style = "dim"
+                elif "[OK]" in line or "done" in line.lower() or "✅" in line:
+                    style = "green"
+                elif "[ERROR]" in line or "[X]" in line or "error" in line.lower() or "❌" in line:
+                    style = "red"
+                elif "[TOOL]" in line or "Calling" in line or "🔧" in line:
+                    style = "yellow"
+                elif line.strip().startswith("<") or line.strip().startswith("{"):
+                    style = "dim cyan"
+                else:
+                    style = "white"
+
+                output_text.append(line, style=style)
+                if i < len(filtered_lines) - 1:
+                    output_text.append("\n")
+
+            # ═══════════════════════════════════════════════════════════════
+            # COMPOSE PANEL
+            # ═══════════════════════════════════════════════════════════════
+
+            main_content_items = [
+                Text(""),  # Spacer after header
+                # Show full task without truncation - wrap if needed
+                Text(f"Task: {self.task}", style="bold"),
+                status,
+                Text("─" * (WIDTH-2), style="dim cyan"),  # Full width separator
+                files_table,
+                Text("─" * (WIDTH-2), style="dim cyan"),  # Separator
+                todo_section,
+                Text("─" * (WIDTH-2), style="dim cyan"),  # Full width separator
+                Panel(output_text, title="[bold cyan]Coding Agent[/bold cyan]",
+                      border_style="dim cyan", width=WIDTH, padding=(0, 1)),  # Full width
+            ]
+
+            group_items = []
+            if preview_panel:
+                group_items.append(preview_panel)
+            group_items.append(header)
+            group_items.append(Group(*main_content_items))
+            return Group(*group_items)
+
+
 # The one open panel of this process, (panel, live, seconds of silence after which it ends or
 # None), and whether a window printed the librarian header that its run's `scanning` frame
 # would print again. Written under the lock; `panel_open` reads the reference without it.
@@ -264,9 +807,9 @@ def _stale_after():
 
 
 def panel_open() -> bool:
-    """Whether a research panel draws on this terminal now. A panel opened by a frame that
-    heard nothing for longer than the research tool's budget is closed here (module
-    docstring)."""
+    """Whether a panel of this module (the coder's or the research agent's) draws on this
+    terminal now. A research panel opened by a frame that heard nothing for longer than the
+    research tool's budget is closed here (module docstring)."""
     current = _open
     if current is None:
         return False
@@ -309,6 +852,81 @@ def close_panel(panel=None) -> None:
             current[1].stop()
         except Exception:
             pass
+
+
+def open_coder_panel(data) -> CoderPanel:
+    """Open the coder's panel for the run whose ``start`` event ``data`` is, closing any panel
+    still open (an earlier run's, or a research panel). It draws on a console of its own: a
+    second ``Live`` on ``UI.console`` would raise Rich's ``LiveError`` while another one runs
+    there. Rich's own refresh thread renders it, twelve times a second; the run's ``end``
+    closes it."""
+    global _open
+    close_panel()
+    console = TerminalConsole(force_terminal=True)
+    panel = CoderPanel(data.get("runId"), data.get("task"), console=console)
+    live = UI.live(panel, console=console, refresh_per_second=12, transient=False)
+    live.start()
+    with _lock:
+        previous, _open = _open, (panel, live, None)
+    if previous is not None:
+        # Another thread opened a panel meanwhile: the newest start wins.
+        try:
+            previous[1].stop()
+        except Exception:
+            pass
+    return panel
+
+
+def coder_line(data) -> str:
+    """The line a ``coder_output`` event says where no panel shows it: a ``line``'s text, and
+    ``Written: <name> (<size> bytes)`` for a file the coder finished; "" for every other
+    event."""
+    if not isinstance(data, dict):
+        return ""
+    kind = data.get("kind")
+    if kind == "line":
+        text = data.get("line")
+        return text.strip() if isinstance(text, str) else ""
+    if kind == "file_status" and data.get("status") == "done":
+        size = data.get("size")
+        size_str = (f" ({size:,} bytes)"
+                    if isinstance(size, int) and not isinstance(size, bool) and size else "")
+        return f"Written: {data.get('name')}{size_str}".strip()
+    return ""
+
+
+def _flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes")
+
+
+def _on_coder_output(data) -> None:
+    """One ``coder_output`` event in its lane (module docstring). Never raises."""
+    if UI.app_mode_active():
+        return
+    if _flag("VAF_IN_WORKFLOW_TERMINAL"):
+        prefix = "[Coder] "
+    elif os.environ.get("VAF_SPAWN_MODE", "").strip().lower() == "piped":
+        prefix = ""
+    else:
+        prefix = None
+    if prefix is not None:
+        text = coder_line(data)
+        if text:
+            print(prefix + terminal_text(text), flush=True)
+        return
+    kind = data.get("kind")
+    if kind == "start":
+        if terminal_is_ours():
+            open_coder_panel(data)
+        return
+    current = _open
+    if (current is None or not isinstance(current[0], CoderPanel)
+            or current[0].run_id != data.get("runId")):
+        return
+    if kind == "end":
+        close_panel(current[0])
+    else:
+        current[0].apply(data)
 
 
 @contextmanager
@@ -358,9 +976,12 @@ def _on_event(event) -> None:
         kind = getattr(event, "type", None)
         data = getattr(event, "data", None)
         data = data if isinstance(data, dict) else {}
-        if kind == "new_log":
+        if kind == "coder_output":
+            _on_coder_output(data)
+        elif kind == "new_log":
             current = _open
-            if current is not None and panel_open():
+            if (current is not None and isinstance(current[0], ResearchPanel)
+                    and panel_open()):
                 current[0].add_line(data.get("entry"))
         elif kind == "research_state":
             stage = data.get("stage")
@@ -369,7 +990,7 @@ def _on_event(event) -> None:
             if current is None:
                 if not final and terminal_is_ours():
                     open_research_panel(data, by_frame=True)
-            else:
+            elif isinstance(current[0], ResearchPanel):
                 current[0].apply_state(data)
                 if final:
                     close_panel(current[0])

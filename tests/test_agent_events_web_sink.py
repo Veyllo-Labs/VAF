@@ -179,9 +179,9 @@ def test_the_sink_maps_exactly_the_framework_vocabulary(monkeypatch):
         "inbox_changed", "rooms_changed", "calendar_changed", "app_room_changed",
         "notification", "speaker_confirm_pending", "rag_results", "memory_learning",
         "session_unread", "outbound_held", "subagent_output", "new_log",
-        "model_download_progress", "model_download_done", "turn_left_queue"}) | (
-            VAF_LIVE_VIEW_TYPES | turn | views)
-    assert len(vaf.UI_EVENT_TYPES) == 49
+        "model_download_progress", "model_download_done", "turn_left_queue",
+        "coder_output"}) | (VAF_LIVE_VIEW_TYPES | turn | views)
+    assert len(vaf.UI_EVENT_TYPES) == 50
     assert web_interface.UI_EVENT_TYPES is vaf.UI_EVENT_TYPES
     # No module-level set or list of event names in the listener beyond its routing classes,
     # the largest of which names ten: a second copy of the vocabulary (the 22 literal names
@@ -285,6 +285,32 @@ def test_a_turn_leaving_the_queue_clears_the_record_and_sends_nothing(web, monke
     agent_events.publish_declared("turn_left_queue", {"turnId": "t1"}, session_id=None)
     assert left == [(CHAT_A, "t9"), (CHAT_B, None)]
     assert _take(web) == {name: [] for name in web.socks}
+
+
+def test_the_coders_output_sends_nothing(web):
+    """`coder_output` is the coder's display for a terminal: no socket of any chat receives
+    anything, in the server, with or without a chat (the browser's Sub-Agent window has
+    `coder_state`). MUTATION: drop `coder_output` from NOT_ON_THE_WIRE - red
+    (tests/test_ws_protocol.py)."""
+    for data in ({"kind": "start", "runId": "r1", "task": "t"},
+                 {"kind": "line", "runId": "r1", "line": "said"}, {"kind": "end", "runId": "r1"}):
+        agent_events.publish_declared("coder_output", dict(data), session_id=CHAT_A)
+        agent_events.publish_declared("coder_output", dict(data), session_id=None)
+        agent_events.publish(_agent(), "coder_output", dict(data))
+    assert _take(web) == {name: [] for name in web.socks}
+
+
+@pytest.mark.parametrize("loop", [True, False])
+def test_the_coders_output_is_neither_pushed_nor_posted(monkeypatch, loop):
+    """Nothing is pushed in the server, nothing posted from a sub-agent child. MUTATION: let
+    the listener deliver `coder_output` as a live view - red."""
+    calls = _recorder(monkeypatch, loop=loop)
+    for data in ({"kind": "start", "runId": "r1", "task": "t"},
+                 {"kind": "line", "runId": "r1", "line": "said"}):
+        web_interface._deliver_agent_event(_event("coder_output", dict(data)))
+        web_interface._deliver_agent_event(_event("coder_output", dict(data), session_id=None,
+                                                  user_scope_id=None, room_id=ROOM_PROVEN))
+    assert calls == []
 
 
 # ── files and documents ─────────────────────────────────────────────────────────

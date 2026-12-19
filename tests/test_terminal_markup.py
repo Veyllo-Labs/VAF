@@ -1370,21 +1370,7 @@ def _render_emoji_on(text: str) -> str:
 
 # ── the tools' live views ────────────────────────────────────────────────────────────
 
-def test_the_coder_panel_shows_a_bracketed_file_name():
-    """A Next.js route file. The preview title is parsed by `Text.from_markup`, outside the
-    console. MUTATION: drop the escape in the title - red; the files table's name cell back
-    to a markup string - red."""
-    from vaf.tools.coder import CoderTUI
-
-    console = _console()
-    coder = CoderTUI(console, "build", animate=False)
-    coder.set_code_preview("app/[id].tsx", "export default 1\n", "code")
-    coder.add_file("[slug].tsx", 10)
-    console.print(coder.render())
-    plain = _plain(_out(console))
-    assert "Editing: app/[id].tsx" in plain
-    assert "[slug].tsx" in plain
-
+# The coder's panel and its bracketed file names: tests/test_agent_panels.py.
 
 # ── the full-screen app's toasts ─────────────────────────────────────────────────────
 

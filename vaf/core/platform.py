@@ -6,7 +6,6 @@ VAF Platform - Cross-platform utilities
 Handles OS-specific differences for Windows, macOS, and Linux
 """
 import os
-import re
 import sys
 import platform
 import shutil
@@ -830,13 +829,9 @@ class Platform:
 
                         threading.Thread(target=_pipe_drain, daemon=True).start()
 
-                        # Pre-compile patterns once per stream
-                        # Rich TUI box borders  (╭─, ╰─, ├─, │ alone, etc.)
-                        _box_border_re = re.compile(r'^[╭╰├└┤╞╡╔╗╚╝║╠╣╦╩╬─═╪╫]+')
-                        # Rich TUI panel side lines:  │   42  content   │
-                        _box_panel_re = re.compile(r'^[│]\s*\d*\s*(.*?)\s*[│]?\s*$')
-                        # "... (N lines above)" scroll indicator (not useful in browser)
-                        _scroll_ind_re = re.compile(r'^\.\.\.\s*\(\d+ lines above\)\s*$')
+                        # The child's stdout is lines: no engine module paints a panel, and
+                        # VAF's CLI prints the coder's lines plain in a piped child
+                        # (vaf/cli/agent_panels.py). Each line goes to the browser as written.
                         # Rate cap + bounded dedup live in the ONE shared ticker
                         # (vaf/core/web_ticker.py). This lane used to push one frame per line
                         # with no cap at all, into the very same 400-line panel ring that the
@@ -865,20 +860,7 @@ class Platform:
 
                             # Always keep the raw line for output_lines (used for error context)
                             output_lines.append(clean)
-
-                            # --- Filter / extract for browser display ---
-                            # Skip box border lines (╭───, ╰───, ├───, etc.)
-                            if _box_border_re.match(clean):
-                                continue
-                            # Extract inner text from TUI panel side lines (│ N content │)
-                            m = _box_panel_re.match(clean)
-                            send_line = m.group(1) if m else clean
-                            if not send_line:
-                                continue
-                            # Skip scroll position indicators ("... (42 lines above)")
-                            if _scroll_ind_re.match(send_line):
-                                continue
-                            _ticker.feed(send_line + "\n")
+                            _ticker.feed(clean + "\n")
 
                         _ticker.close()
 

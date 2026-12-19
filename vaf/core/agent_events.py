@@ -91,14 +91,24 @@ Two vocabularies, one delivery:
   outside one stamped from the thread's turn declarations, so only the process's listeners
   hear it there. VAF's terminal printer, its terminal app and its web interface are its
   listeners.
+* The same ``publish_declared`` carries what VAF's coding agent shows while it runs, with or
+  without a chat: ``coder_output`` (``runId``, one per run, and ``kind`` with its fields:
+  ``start`` (``task``), ``line`` (``line``), ``action`` (``action``), ``loop`` (``loop``),
+  ``task`` (``task``), ``file`` (``name``, ``status``, ``size``), ``file_status`` (``name``,
+  and ``status`` and ``size`` when given), ``preview`` (``file``, ``language``, ``code``,
+  ``firstLine``: at most the last 25 lines and 6000 characters), ``tasks`` (``tasks``: rows of
+  ``title`` and ``status``), ``response``, ``stream_end``, ``partial`` (``text``) and ``end``;
+  ``vaf.tools.coder.CoderOutput``). VAF's terminal paints the coder's panel from it (and prints
+  its lines where no panel fits); VAF's web interface sends nothing for it.
 
 The vocabulary rule: an event's type and its ``data`` keys ARE the web socket's message type
 and payload fields, minus what the web interface adds for routing (``sessionId``, ``roomId``,
 on ``tool_update`` its ``timestamp`` and ``turnId``, and on ``agent_message_update``,
 ``agent_message_append`` and ``message_complete`` the ``turnId`` of the publishing thread,
 which is the stamp's). One vocabulary, so a registry of the wire can be derived from this one
-without a rename table, and VAF's is (``vaf/harness/ws_protocol.py``). One exception:
-``turn_left_queue`` is no wire frame at all; the web interface acts on it and sends nothing.
+without a rename table, and VAF's is (``vaf/harness/ws_protocol.py``). Two exceptions:
+``turn_left_queue`` and ``coder_output`` are no wire frames at all; the web interface acts on
+the first and sends nothing for either.
 ``UI_EVENT_TYPES`` (on the facade as ``vaf.UI_EVENT_TYPES``) is that vocabulary as one set.
 
 Delivery, in this order and synchronously on the publishing thread (the turn's thread, or a
@@ -218,9 +228,10 @@ CHANGE_SIGNALS = frozenset({"inbox_changed", "rooms_changed", "calendar_changed"
 
 # Every type ``publish`` carries for a UI, as the sections above name them: what a listener's
 # switch has to know, so a stranger's UI does not copy the list out of the prose. The sink's
-# vocabulary (``emit``) is not in it. ``turn_left_queue`` is the one member that is no wire
-# frame (the web interface acts on it and sends nothing). Not a closed gate: ``publish`` stays
-# open, and an application's own ``StatePublisher`` type outside this set is legal.
+# vocabulary (``emit``) is not in it. ``turn_left_queue`` and ``coder_output`` are the members
+# that are no wire frame (the web interface sends nothing for them). Not a closed gate:
+# ``publish`` stays open, and an application's own ``StatePublisher`` type outside this set is
+# legal.
 # Named boundary: the two routing classes inside it, ``progress.VAF_LIVE_VIEW_TYPES`` and
 # ``CHANGE_SIGNALS``, stay internal. They are how VAF's own listener routes (one product
 # importer, the web interface, for the first; none for the second); the whole set is what a
@@ -246,6 +257,8 @@ UI_EVENT_TYPES = frozenset({
     "model_download_progress", "model_download_done",
     # The runner is done with a chat turn: no frame.
     "turn_left_queue",
+    # The coder's display, for a terminal: no frame.
+    "coder_output",
 }) | VAF_LIVE_VIEW_TYPES | CHANGE_SIGNALS
 
 # The agent whose tool call this context is running, with what it was serving when the call

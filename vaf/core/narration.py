@@ -39,10 +39,10 @@ Named boundaries, so nobody looks for them elsewhere:
   reaches only the process's listeners, never an agent's own (``CoreAgent.add_event_listener``).
   Running a whole turn as the agent's work would change the attribution of every agentless
   event of that turn, which needs its own measurement.
-* An application's process still prints narration on its stdout: building an agent imports
-  VAF's coder panel, which imports ``vaf.cli.tui`` and with it the printer. The research
-  agent and the librarian import none of it (their terminal panels are listeners,
-  ``vaf.cli.agent_panels``).
+* An application's process prints no narration on its stdout: the printer
+  (``vaf.cli.tui``) is registered only where VAF's own lanes import it, and building an agent
+  imports no ``vaf.cli``. VAF's terminal panels of the coder, the research agent and the
+  librarian are listeners too (``vaf.cli.agent_panels``).
 
 Stdlib-only at import: the port and the thread's declarations are imported when a line is
 published.

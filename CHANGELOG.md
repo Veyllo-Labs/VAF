@@ -196,6 +196,13 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   spellings; it asks you first and changes nothing without your yes (new `memory_tidy`
   tool). Both can be switched off in `config.json` with `thinking_inbox_enabled` and
   `thinking_memory_tidy_enabled`.
+- The web UI's Sub-Agent output of a coder running in the background shows the coder's own
+  lines, each once, instead of text taken from its drawn panel: no header art, status lines
+  or box borders, and a burst of lines is no longer hidden. A coder started by VAF's server
+  or tray no longer writes its panel into the service log.
+- An application built on VAF gets nothing of VAF on its stdout: building an agent no longer
+  loads VAF's terminal printer, and the coder's progress arrives as `coder_output` events for
+  your own UI (`vaf.UI_EVENT_TYPES`).
 
 ### Fixed
 

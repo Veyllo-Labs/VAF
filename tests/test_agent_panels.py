@@ -1,10 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""VAF's terminal panels of the research agent and the librarian are listeners of the live views.
+"""VAF's terminal panels of the coder, the research agent and the librarian are listeners of
+their events.
 
-`vaf/cli/agent_panels.py` paints the research panel from `research_state` frames and `new_log`
-lines, and the librarian's header from `librarian_state`; the two agents paint nothing and
+`vaf/cli/agent_panels.py` paints the coder's panel from `coder_output` events (or prints its
+lines where no panel fits), the research panel from `research_state` frames and `new_log`
+lines, and the librarian's header from `librarian_state`; the three agents paint nothing and
 import nothing of `vaf.cli`. Each test names the mutation that turns it red. The render is
 asserted as text on a console that keeps what it was given; the fuzz feeds the panel wire data
 of every shape and checks its invariants.
@@ -18,10 +20,11 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from vaf.core.terminal_text import TerminalConsole
+from vaf.core.terminal_text import TerminalConsole, terminal_text
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -594,3 +597,450 @@ def test_the_subagent_window_wraps_the_run_in_its_panel(agent_type, window):
     inside = [n for w in withs for stmt in w.body for n in ast.walk(stmt) if is_tool_run(n)]
     everywhere = [n for stmt in body for n in ast.walk(stmt) if is_tool_run(n)]
     assert inside and len(inside) == len(everywhere)
+
+
+# ── the coder's panel ─────────────────────────────────────────────────────────────────────
+
+_RUN = "run00001"
+
+
+def _coder(kind, **fields):
+    return {"kind": kind, "runId": _RUN, **fields}
+
+
+def _coder_panel_with_a_run():
+    from vaf.cli.agent_panels import CoderPanel
+
+    panel = CoderPanel(_RUN, "Build the [demo] site")
+    for event in (
+        _coder("loop", loop=3),
+        _coder("action", action="Writing [files]"),
+        _coder("file", name="[slug].tsx", status="creating", size=10),
+        _coder("file", name="main.py", status="creating", size=0),
+        _coder("file_status", name="main.py", status="done", size=1234),
+        _coder("tasks", tasks=[{"title": "Plan it", "status": "completed"},
+                               {"title": "Write it", "status": "running"},
+                               {"title": "Test it", "status": "pending"}]),
+        _coder("line", line="said one"),
+        _coder("response"),
+        _coder("line", line="said [two]"),
+        _coder("partial", text="typing now"),
+        _coder("preview", file="app/[id].tsx", language="code", firstLine=976,
+               code="\n".join(f"code line {i}" for i in range(976, 1001))),
+    ):
+        panel.apply(event)
+    return panel
+
+
+def test_the_coder_panel_shows_its_run():
+    """Every part of the panel, from events alone.
+    MUTATION: number the preview from 1 - red. MUTATION: show `o` for a running row - red."""
+    panel = _coder_panel_with_a_run()
+    console = _console()
+    console.print(panel)
+    plain = _plain(console)
+    assert "Collaboration Mode Active" in plain and "Coder" in plain
+    assert "Task: Build the [demo] site" in plain
+    assert "Loop: 3" in plain and "Writing [files]" in plain
+    assert "1,234B" in plain and "done" in plain
+    assert "Tasks: 1/3" in plain and "* Plan it" in plain and "o Test it" in plain
+    assert "o Write it" not in plain and "* Write it" not in plain
+    assert "Coding Agent" in plain and "said [two]" in plain and "typing now" in plain
+    assert "[NOTE] Response at " in plain
+    numbered = {int(m.group(1)): m.group(2) for m in
+                re.finditer(r"^\W*(\d+) (code line \d+|\.\.\. \(\d+ lines above\))", plain,
+                            re.MULTILINE)}
+    assert numbered[976] == "code line 976" and numbered[1000] == "code line 1000"
+    assert numbered[975] == "... (975 lines above)"
+
+
+def test_the_coder_panel_shows_a_bracketed_file_name():
+    """A Next.js route file. The preview title is parsed by `Text.from_markup`, outside the
+    console. MUTATION: drop the escape in the title - red; the files table's name cell back
+    to a markup string - red."""
+    panel = _coder_panel_with_a_run()
+    console = _console()
+    console.print(panel)
+    plain = _plain(console)
+    assert "Editing: app/[id].tsx" in plain
+    assert "[slug].tsx" in plain
+
+
+def test_the_plan_waits_for_its_first_rows():
+    from vaf.cli.agent_panels import CoderPanel
+
+    panel = CoderPanel(_RUN, "t")
+    console = _console()
+    console.print(panel)
+    plain = _plain(console)
+    assert "Planning tasks..." in plain and "Waiting for files..." in plain
+    assert "Ready" in plain and "[dim]" not in plain
+
+
+def test_responses_in_a_row_leave_one_separator_and_no_stale_partial_line():
+    """A separator nothing followed is replaced, not stacked; a partial line a dropped stream
+    left behind is gone when the retry starts.
+    MUTATION: always append the separator - red. MUTATION: drop the partial-line reset of a
+    `response` - red."""
+    from vaf.cli.agent_panels import CoderPanel
+
+    panel = CoderPanel(_RUN, "t")
+    panel.apply(_coder("line", line="before"))
+    panel.apply(_coder("response"))
+    panel.apply(_coder("partial", text="Be"))       # the stream drops here and is retried
+    panel.apply(_coder("stream_end"))
+    panel.apply(_coder("response"))
+    notes = [line for line in panel.stream_buffer if line.startswith("[NOTE] Response at ")]
+    assert len(notes) == 1 and panel.stream_buffer[-1] == notes[0], panel.stream_buffer
+    assert panel.current_line_buffer == ""
+
+
+def test_a_file_status_keeps_what_it_does_not_name():
+    from vaf.cli.agent_panels import CoderPanel
+
+    panel = CoderPanel(_RUN, "t")
+    panel.apply(_coder("file", name="a.py", status="writing", size=0))
+    panel.apply(_coder("file_status", name="a.py", status="done", size=10))
+    panel.apply(_coder("file_status", name="a.py"))
+    panel.apply(_coder("file_status", name="b.py", status="error"))
+    assert panel.files == {"a.py": {"status": "done", "size": 10},
+                           "b.py": {"status": "error", "size": 0}}
+
+
+def _painting_console(monkeypatch):
+    """`open_coder_panel`'s own console, on a buffer: a real Live paints into it."""
+    from vaf.cli import agent_panels
+    from vaf.cli.tui import UI
+
+    console = TerminalConsole(file=io.StringIO(), force_terminal=True, width=120,
+                              legacy_windows=False)
+    monkeypatch.setattr(agent_panels, "TerminalConsole", lambda **k: console)
+    monkeypatch.setattr(agent_panels, "_open", None)
+    monkeypatch.setattr(UI, "_app_mode", False)
+    return console
+
+
+def test_rich_paints_the_coder_panel_without_being_asked(monkeypatch):
+    """A line and an action that reach the panel after it opened are on the terminal through
+    Rich's own refresh thread, with no other call. Read before the close, whose last refresh
+    would paint them anyway.
+    MUTATION: hand `UI.live` a rendered frame instead of the panel itself - red."""
+    from timing import wait_until
+
+    from vaf.cli import agent_panels
+
+    console = _painting_console(monkeypatch)
+    panel = agent_panels.open_coder_panel(_coder("start", task="t"))
+    try:
+        panel.apply(_coder("line", line="line-after-open"))
+        panel.apply(_coder("action", action="Action-X"))
+        painted = wait_until(lambda: "line-after-open" in console.file.getvalue()
+                             and "Action-X" in console.file.getvalue(), timeout=5)
+    finally:
+        agent_panels.close_panel(panel)
+    assert painted, console.file.getvalue()[-2000:]
+
+
+def test_a_coder_frame_that_fails_to_render_does_not_stop_the_painting(monkeypatch):
+    """Rich's refresh thread ends on an exception from the renderable, and the panel would
+    stay frozen for the rest of the run; a failing frame is one line instead.
+    MUTATION: return self.render() without the try in `CoderPanel.__rich__` - red."""
+    from timing import wait_until
+
+    from vaf.cli import agent_panels
+
+    console = _painting_console(monkeypatch)
+    real, failed = agent_panels.CoderPanel.render, []
+
+    def flaky(self):
+        if not failed:
+            failed.append(1)
+            raise ValueError("a bad record")
+        return real(self)
+
+    monkeypatch.setattr(agent_panels.CoderPanel, "render", flaky)
+    assert "could not be drawn" in str(agent_panels.CoderPanel(_RUN).__rich__())
+    failed.clear()
+    panel = agent_panels.open_coder_panel(_coder("start", task="t"))
+    try:
+        assert wait_until(lambda: failed, timeout=5), "no frame was rendered"
+        panel.apply(_coder("line", line="drawn-after-a-failed-frame"))
+        drawn = wait_until(lambda: "drawn-after-a-failed-frame" in console.file.getvalue(),
+                           timeout=5)
+    finally:
+        agent_panels.close_panel(panel)
+    assert drawn
+
+
+# ── the coder's lanes ─────────────────────────────────────────────────────────────────────
+
+_OSC52 = "\x1b]52;c;ZXZpbA==\x07"
+
+
+@pytest.fixture
+def coder_lanes(monkeypatch):
+    """The panels' listener alone on the port, a recording `UI.live`, the screen free, no lane
+    marker set and a terminal that is ours until a test says otherwise."""
+    from vaf.cli import agent_panels
+    from vaf.cli.tui import UI
+    from vaf.core import agent_events
+
+    log = []
+    for var in ("VAF_IN_WORKFLOW_TERMINAL", "VAF_SPAWN_MODE", "VAF_NONINTERACTIVE"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(agent_panels, "_open", None)
+    monkeypatch.setattr(UI, "_app_mode", False)
+    monkeypatch.setattr(UI, "live", staticmethod(lambda r=None, **k: _RecLive(log, r)))
+    monkeypatch.setattr(agent_events, "_listeners", (agent_panels._on_event,))
+    ours = {"answer": True}
+    monkeypatch.setattr(agent_panels, "terminal_is_ours", lambda **k: ours["answer"])
+    return SimpleNamespace(panels=agent_panels, log=log, ours=ours)
+
+
+def _publish_run(run_id=_RUN):
+    from vaf.core import agent_events
+
+    for data in ({"kind": "start", "task": "t"}, {"kind": "line", "line": f"said {_OSC52}x"},
+                 {"kind": "action", "action": "a"},
+                 {"kind": "file_status", "name": "f", "status": "done", "size": 1234},
+                 {"kind": "file_status", "name": "g", "status": "writing"},
+                 {"kind": "line", "line": "   "}, {"kind": "end"}):
+        agent_events.publish_declared("coder_output", {"runId": run_id, **data})
+
+
+@pytest.mark.parametrize("lane,printed", [
+    ("app", ""),
+    ("workflow", "[Coder] said x\n[Coder] Written: f (1,234 bytes)\n"),
+    ("piped", "said x\nWritten: f (1,234 bytes)\n"),
+    ("elsewhere", ""),
+    ("noninteractive only", ""),
+])
+def test_each_lane_shows_the_coder_its_way(coder_lanes, monkeypatch, capsys, lane, printed):
+    """Where no panel fits, the coder's lines and finished files are printed, without their
+    escape sequences; where nobody looks, nothing is.
+    MUTATION: key the piped lane on `VAF_NONINTERACTIVE` - red. MUTATION: drop the app-mode
+    clause of `_on_coder_output` - red. MUTATION: print without `terminal_text` - red."""
+    from vaf.cli.tui import UI
+
+    if lane == "app":
+        monkeypatch.setattr(UI, "_app_mode", True)
+    elif lane == "workflow":
+        monkeypatch.setenv("VAF_IN_WORKFLOW_TERMINAL", "1")
+    elif lane == "piped":
+        monkeypatch.setenv("VAF_SPAWN_MODE", "piped")
+        monkeypatch.setenv("VAF_NONINTERACTIVE", "1")
+    elif lane == "elsewhere":
+        coder_lanes.ours["answer"] = False
+    else:
+        monkeypatch.setenv("VAF_NONINTERACTIVE", "1")
+        coder_lanes.ours["answer"] = False
+    _publish_run()
+    assert capsys.readouterr().out == printed
+    assert coder_lanes.log == [] and coder_lanes.panels._open is None
+
+
+def test_a_terminal_of_its_own_shows_one_panel_per_run(coder_lanes, capsys):
+    """The run's start opens the panel, closing an open research panel; another run's events
+    change nothing; the run's end closes it.
+    MUTATION: drop the `runId` check - red."""
+    from vaf.core import agent_events
+
+    panels = coder_lanes.panels
+    research = panels.open_research_panel()
+    agent_events.publish_declared("coder_output", _coder("start", task="Build"))
+    assert coder_lanes.log == ["start", "stop", "start"]
+    panel = panels._open[0]
+    assert isinstance(panel, panels.CoderPanel) and panel is not research
+    assert panels.panel_open()
+    agent_events.publish_declared("coder_output", _coder("line", line="mine"))
+    agent_events.publish_declared("coder_output", {"kind": "line", "line": "theirs",
+                                                   "runId": "other"})
+    agent_events.publish_declared("coder_output", {"kind": "end", "runId": "other"})
+    assert panel.stream_buffer == ["mine"] and panels._open[0] is panel
+    # A research frame neither fills nor closes the coder's panel.
+    agent_events.publish_declared("research_state", _frame(stage="Completed"))
+    assert panels._open[0] is panel
+    agent_events.publish_declared("coder_output", _coder("end"))
+    assert coder_lanes.log[-1] == "stop" and panels._open is None
+    assert capsys.readouterr().out == ""
+
+
+def test_a_second_run_replaces_the_first_ones_panel(coder_lanes):
+    from vaf.core import agent_events
+
+    panels = coder_lanes.panels
+    agent_events.publish_declared("coder_output", _coder("start", task="first"))
+    first = panels._open[0]
+    agent_events.publish_declared("coder_output", {"kind": "start", "task": "second",
+                                                   "runId": "run00002"})
+    second = panels._open[0]
+    assert second is not first and second.run_id == "run00002"
+    agent_events.publish_declared("coder_output", _coder("end"))       # the first one's end
+    assert panels._open[0] is second
+    assert coder_lanes.log == ["start", "stop", "start"]
+
+
+def test_no_panel_when_the_terminal_is_not_ours_for_the_coder(coder_lanes):
+    from vaf.core import agent_events
+
+    coder_lanes.ours["answer"] = False
+    agent_events.publish_declared("coder_output", _coder("start", task="t"))
+    agent_events.publish_declared("coder_output", _coder("line", line="x"))
+    assert coder_lanes.log == [] and coder_lanes.panels._open is None
+
+
+def test_the_coder_listener_never_raises_on_odd_events(coder_lanes):
+    from vaf.core import agent_events
+
+    panels = coder_lanes.panels
+    agent_events.publish_declared("coder_output", _coder("start", task=None))
+    for data in ({}, {"kind": None}, {"kind": "file", "runId": _RUN, "name": ["x"]},
+                 {"kind": "tasks", "runId": _RUN, "tasks": "rows"},
+                 {"kind": "preview", "runId": _RUN, "code": 5, "firstLine": "x"}):
+        agent_events.publish_declared("coder_output", data)
+    panels._on_event(SimpleNamespace(type="coder_output", data=None))
+    assert isinstance(panels._open[0], panels.CoderPanel)
+
+
+# ── the coder's fuzz ──────────────────────────────────────────────────────────────────────
+
+_CODER_KINDS = ("start", "line", "action", "loop", "task", "file", "file_status", "preview",
+                "tasks", "response", "stream_end", "partial", "end")
+
+
+def _rand_coder_text(rng):
+    alphabet = ("ab [/]x\n\r\t\x1b\x00\x07\x9b\x9d]8;;é€" + "[bold]" + "```" + "def "
+                + "\x1b]52;c;ZQ==\x07" + "\x1b[2J" + "\x1bP1$r\x1b\\" + "<think>")
+    top = rng.choice([0, 1, 60, 4000, 60_000])
+    # A text past the printer's cap in one draw of five, so the cut is met often.
+    size = rng.randint(4001, top) if top == 60_000 else rng.randint(0, top)
+    return "".join(rng.choices(alphabet, k=size))
+
+
+def _rand_coder_value(rng):
+    if rng.random() < 0.7:
+        return _rand_coder_text(rng)
+    return rng.choice([None, 12, ["s"], {"x": 1}])
+
+
+def _rand_coder_number(rng):
+    return rng.choice([lambda: rng.randint(-10, 10**12), lambda: rng.random() * 1e6,
+                       lambda: str(rng.randint(0, 99)), lambda: None])()
+
+
+def _rand_coder_event(rng):
+    # Mostly a kind the panel knows, so each of its branches meets odd fields often.
+    kind = (rng.choice(_CODER_KINDS) if rng.random() < 0.85
+            else rng.choice([_rand_coder_text(rng)[:8], 7, None]))
+    event = {"kind": kind, "runId": rng.choice([_RUN, "other", None])}
+    for key in ("line", "text", "action", "task", "name", "file", "status", "language"):
+        if rng.random() < 0.5:
+            event[key] = _rand_coder_value(rng)
+    for key in ("size", "loop", "firstLine"):
+        if rng.random() < 0.5:
+            event[key] = _rand_coder_number(rng)
+    if rng.random() < 0.5:
+        event["code"] = rng.choice(["".join(rng.choices("ab\n{}()", k=rng.randint(0, 20_000))),
+                                    None, 3])
+    if rng.random() < 0.5:
+        shape = rng.random()
+        if shape < 0.7:
+            event["tasks"] = [{"title": _rand_coder_value(rng),
+                               "status": rng.choice(["completed", "running", "pending", None,
+                                                     5])}
+                              if rng.random() < 0.9 else rng.choice(["row", None])
+                              for _ in range(rng.randint(0, 300))]
+        else:
+            event["tasks"] = rng.choice([{"a": 1}, "tasks", None])
+    return event
+
+
+def _coder_fuzz(draws: int, seed: int = 658) -> int:
+    """Apply random events to one panel and render it; return 0 (each invariant asserted)."""
+    from rich.console import Console
+
+    from vaf.cli.agent_panels import CODER_CODE_CHARS, CODER_ROWS_KEPT, CoderPanel
+    from vaf.cli.tui import NARRATION_PRINT_CAP
+
+    rng = random.Random(seed)
+    sink = Console(file=io.StringIO(), width=120, force_terminal=True, color_system=None,
+                   legacy_windows=False)
+    panel = CoderPanel(_RUN, "t", console=sink)
+    suffix = len(f" ({60_000} more characters)")
+    for _ in range(draws):
+        panel.apply(_rand_coder_event(rng))
+        if rng.random() < 0.02:
+            panel.apply(rng.choice([None, "event", 3]))
+        assert len(panel.stream_buffer) <= 2 * panel.STREAM_LINES
+        assert all(len(line) <= NARRATION_PRINT_CAP + suffix for line in panel.stream_buffer)
+        assert len(panel.current_line_buffer) <= NARRATION_PRINT_CAP + suffix
+        assert len(panel.files) <= CODER_ROWS_KEPT and len(panel.tasks) <= CODER_ROWS_KEPT
+        preview = panel.active_code_preview
+        assert preview is None or preview["filename"].startswith("Generating") or (
+            len(preview["content"]) <= CODER_CODE_CHARS)
+        sink.file = io.StringIO()
+        sink.print(panel)
+        assert "could not be drawn" not in sink.file.getvalue()
+    return 0
+
+
+def test_the_coder_panel_survives_any_event():
+    """300 seeded draws (`random.Random(658)`); `VAF_FUZZ_DRAWS` raises the count outside the
+    suite. Invariants: no exception, the render completes (no fallback line), at most 20
+    stream lines each cut, at most 200 files and plan rows, at most 6000 characters of a
+    preview's code.
+    MUTATION: drop the `[:CODER_ROWS_KEPT]` bound on the plan rows - red. MUTATION: drop the
+    cut of a line (`_text` returns the value) - red."""
+    assert _coder_fuzz(int(os.environ.get("VAF_FUZZ_DRAWS", "300"))) == 0
+
+
+def _old_say(prefix: str, text) -> str:
+    """The reference: what the coder's own `_say` printed for one line, with a prefix."""
+    text = str(text).strip()
+    if not text:
+        return ""
+    return f"{prefix}{terminal_text(text)}\n"
+
+
+def _lane_fuzz(draws: int, seed: int = 658) -> int:
+    """Print random lines through both print lanes; compare with the old `_say`."""
+    import contextlib
+
+    from vaf.cli import agent_panels
+
+    rng = random.Random(seed)
+    for _ in range(draws):
+        text = _rand_coder_text(rng)
+        for env, prefix in ((("VAF_IN_WORKFLOW_TERMINAL", "1"), "[Coder] "),
+                            (("VAF_SPAWN_MODE", "piped"), "")):
+            buffer = io.StringIO()
+            old = os.environ.get(env[0])
+            os.environ[env[0]] = env[1]
+            try:
+                with contextlib.redirect_stdout(buffer):
+                    agent_panels._on_coder_output({"kind": "line", "line": text,
+                                                   "runId": _RUN})
+            finally:
+                if old is None:
+                    os.environ.pop(env[0], None)
+                else:
+                    os.environ[env[0]] = old
+            out = buffer.getvalue()
+            assert not any(c in out for c in ("\x1b", "\x07", "\x9b", "\x9d")), repr(out[:200])
+            assert out == _old_say(prefix, text), (repr(out[:200]), repr(text[:200]))
+    return 0
+
+
+def test_the_print_lanes_print_what_the_coder_printed(monkeypatch):
+    """300 seeded draws (`random.Random(658)`); `VAF_FUZZ_DRAWS` raises the count outside the
+    suite. Oracle: no escape or bell character reaches the output, and each line is exactly
+    what the coder's own `_say` printed (`terminal_text` of the stripped line, with the
+    lane's prefix).
+    MUTATION: print without `terminal_text` - red. MUTATION: drop the strip in `coder_line` -
+    red."""
+    from vaf.cli.tui import UI
+
+    for var in ("VAF_IN_WORKFLOW_TERMINAL", "VAF_SPAWN_MODE"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(UI, "_app_mode", False)
+    assert _lane_fuzz(int(os.environ.get("VAF_FUZZ_DRAWS", "300"))) == 0

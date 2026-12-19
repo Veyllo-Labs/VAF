@@ -1,39 +1,38 @@
 # SPDX-FileCopyrightText: 2026 Veyllo GmbH
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Additional permissions and terms under AGPL Section 7: see LICENSING.md
-"""The coder's run talks to its terminal panel through one narrow seam.
+"""The coder's run talks to what it shows through one narrow seam, and the seam only publishes.
 
-The run used to paint the panel by hand: 61 `live.update(tui.render())` calls, an
-animation thread, a flag the thread polled, 15 sleeps that waited for a paint, and 15
-blocks that took the panel's lock to edit its buffer directly. `Live.update(x)` replaces
-the renderable with `x`, so each call froze a snapshot that only the thread kept moving,
-while Rich's own refresh thread can render the panel itself (`__rich__`) and needs none of
-it. The direct edits showed every reply two or three times and the model's reasoning with
-it, and a run that raised never closed its panel, which kept VAF's narration silent for the
-rest of the process.
+The run used to paint its panel by hand: 61 `live.update(tui.render())` calls, an animation
+thread, a flag the thread polled, 15 sleeps that waited for a paint, and 15 blocks that took
+the panel's lock to edit its buffer directly. The direct edits showed every reply two or
+three times and the model's reasoning with it, and a run that raised never closed its panel,
+which kept VAF's narration silent for the rest of the process. The panel then painted itself
+from Rich's refresh thread, but it still lived in the engine: five imports of `vaf.cli`, a
+console of its own and a frame painted into a piped child's stdout and the service log.
 
-Now `CoderTUI.open()` hands the panel itself to `UI.live`, the run uses only the seam
-methods pinned below, and the run's wrapper `_ends_with_the_run` closes the panel on every
-exit. The offline rig drives the real run() through two streamed responses with no model,
-no server and no display.
+Now the run uses only the seam methods pinned below, on `CoderOutput`, which paints nothing
+and publishes one `coder_output` event per call. VAF's CLI paints the panel from those events
+(`vaf/cli/agent_panels.py`, tests/test_agent_panels.py), and the run's wrapper
+`_ends_with_the_run` publishes the run's end on every exit. The offline rig drives the real
+run() through two streamed responses with no model, no server and no display.
 """
 import ast
 import inspect
 import json
 import os
+import subprocess
+import sys
 import textwrap
-from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fake_clock import only_on_thread
-from timing import wait_until
 
 import vaf.cli.tui as tui_mod
 import vaf.tools.coder as coder
-from vaf.core.terminal_text import TerminalConsole
-from vaf.tools.coder import CoderTUI, CodingAgentTool
+from vaf.core import agent_events
+from vaf.tools.coder import CoderOutput, CodingAgentTool
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -58,14 +57,41 @@ def _parents(tree):
     return parents
 
 
+def _scratch_env(tmp_path) -> dict:
+    """The whole environment (Windows needs it), with a scratch home and no local model."""
+    env = dict(os.environ)
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    env.update(HOME=str(home), USERPROFILE=str(home), XDG_DATA_HOME=str(tmp_path / "data"),
+               XDG_CONFIG_HOME=str(tmp_path / "config"), XDG_CACHE_HOME=str(tmp_path / "cache"),
+               LOCALAPPDATA=str(tmp_path / "data"), APPDATA=str(tmp_path / "config"),
+               VAF_NO_LOCAL_INFERENCE="1",
+               PYTHON_KEYRING_BACKEND="keyring.backends.fail.Keyring")
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (str(REPO), env.get("PYTHONPATH", "")) if p)
+    return env
+
+
+@pytest.fixture
+def heard(monkeypatch):
+    """Every `coder_output` event's data, in order, heard as the only listener of the port."""
+    events = []
+
+    def listener(event):
+        if event.type == "coder_output":
+            events.append(event.data)
+
+    monkeypatch.setattr(agent_events, "_listeners", (listener,))
+    return events
+
+
 # ── 1. The seam ───────────────────────────────────────────────────────────────────────────
 
 def test_the_run_uses_only_the_panel_seam():
     """Every attribute the run reads on `tui` is a seam method, and the name is otherwise
-    used only to build the panel, hand it to the wrapper, read the current action for the
+    used only to build the publisher, hand it to the wrapper, read the current action for the
     web state and pass it to the document phase.
     MUTATION: put back one `live.update(tui.render())` - red. MUTATION: put back one
-    `with tui._lock:` block - red. MUTATION: put back `tui._needs_update = True` - red."""
+    `with tui._lock:` block - red. MUTATION: read `tui.stream_buffer` in run - red."""
     run = _run_node()
     parents = _parents(run)
     attrs, bare = set(), []
@@ -80,7 +106,7 @@ def test_the_run_uses_only_the_panel_seam():
     assert attrs <= SEAM, sorted(attrs - SEAM)
     assert sorted(b.split("(")[0] for b in bare) == sorted([
         "getattr", "self._panel = tui", "self._run_document_phase",
-        "tui = CoderTUI",
+        "tui = CoderOutput",
     ]), bare
     assert any(b.startswith("getattr(tui, 'current_action', '')") for b in bare), bare
     names = {n.id for n in ast.walk(run) if isinstance(n, ast.Name)}
@@ -106,111 +132,175 @@ def test_the_answer_is_built_without_the_panel():
             node.lineno, ast.unparse(node))
 
 
-# ── 2-4. open() and close() ───────────────────────────────────────────────────────────────
+# ── 2. The engine paints nothing ──────────────────────────────────────────────────────────
 
-class _RecordingLive:
-    def __init__(self, renderable, log, **kwargs):
-        self.renderable, self.kwargs, self.started, self.stops = renderable, kwargs, 0, 0
-        log.append(self)
-
-    def start(self, *a, **k):
-        self.started += 1
-
-    def stop(self, *a, **k):
-        self.stops += 1
-
-    def update(self, *a, **k):              # only the code before the seam called these
-        pass
-
-    def refresh(self, *a, **k):
-        pass
+_PAINTER_NAMES = ("CoderTUI", "UI.live", "app_mode_active", "quiet_output_mode",
+                  "_active_instance", "_instance_lock", "AnimatedHeader", "_StaticHeader",
+                  "simple_mode", "_say")
 
 
-@pytest.fixture
-def lives(monkeypatch):
-    log = []
-    monkeypatch.setattr(tui_mod.UI, "live",
-                        staticmethod(lambda r=None, **kw: _RecordingLive(r, log, **kw)))
-    monkeypatch.setattr(CodingAgentTool, "_active_instance", None)
-    return log
+def test_the_coder_holds_no_painter():
+    """coder.py names none of the old panel's parts, imports nothing of rich, and
+    `CoderOutput` prints nothing and builds no renderable.
+    MUTATION: add `def _say(self, text): print(text)` back to `CoderOutput` - red.
+    MUTATION: put `from rich.text import Text` back at coder.py's top - red."""
+    source = (REPO / "vaf" / "tools" / "coder.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    code = ast.unparse(tree)      # without comments, so a sentence about the past is allowed
+    assert [name for name in _PAINTER_NAMES if name in code] == []
+    rich = [ast.unparse(n) for n in ast.walk(tree)
+            if isinstance(n, (ast.Import, ast.ImportFrom))
+            and any(part == "rich" for part in ((n.module or "") if isinstance(n, ast.ImportFrom)
+                                                else n.names[0].name).split(".")[:1])]
+    assert rich == []
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "CoderOutput")
+    called = {ast.unparse(n.func) for n in ast.walk(cls) if isinstance(n, ast.Call)}
+    assert not called & {"print", "Panel", "Table", "Text", "Group", "Syntax", "Live",
+                         "sys.stdout.write"}, called
 
 
-def _panel(simple=False):
-    console = TerminalConsole(force_terminal=True, file=StringIO(), width=100)
-    return CoderTUI(console, "probe", None, animate=False, simple_mode=simple)
+def test_building_an_agent_loads_no_cli_module(tmp_path):
+    """A fresh interpreter importing every `vaf.tools` module and `vaf.core.agent` loads no
+    `vaf.cli*` module: the coder carried VAF's narration printer into an application's
+    process before.
+    MUTATION: put `from vaf.cli.tui import AnimatedHeader` back at coder.py's top - red."""
+    code = textwrap.dedent("""
+        import importlib, pkgutil, sys
+        import vaf.tools
+        for info in pkgutil.iter_modules(vaf.tools.__path__):
+            try:
+                importlib.import_module("vaf.tools." + info.name)
+            except Exception as exc:
+                print("skipped", info.name, type(exc).__name__, file=sys.stderr)
+        import vaf.core.agent
+        assert "vaf.tools.coder" in sys.modules
+        print(sorted(m for m in sys.modules if m == "vaf.cli" or m.startswith("vaf.cli.")))
+    """)
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         env=_scratch_env(tmp_path), timeout=240, cwd=str(tmp_path))
+    assert out.returncode == 0, out.stderr[-4000:]
+    assert out.stdout.strip().splitlines()[-1] == "[]", out.stdout[-2000:]
 
 
-def test_rich_paints_the_panel_without_being_asked(monkeypatch):
-    """A line appended and an action set after open() reach the terminal through Rich's own
-    refresh thread, with no other call. Read before close(), whose last refresh would paint
-    them anyway (measured here: well under 0.5 s at 12 frames a second; the bound is wider
-    for a loaded runner).
-    MUTATION: open() passes self.render() instead of self - red (the frozen snapshot never
-    shows them)."""
-    monkeypatch.setattr(tui_mod.UI, "_app_mode", False)
-    monkeypatch.setattr(CodingAgentTool, "_active_instance", None)
-    panel = _panel()
-    panel.open()
-    try:
-        panel.append_stream("line-after-open")
-        panel.set_action("Action-X")
-        painted = wait_until(lambda: "line-after-open" in panel.console.file.getvalue()
-                             and "Action-X" in panel.console.file.getvalue(), timeout=5)
-    finally:
-        panel.close()
-    assert painted, panel.console.file.getvalue()
+# ── 3. The publisher ──────────────────────────────────────────────────────────────────────
+
+class _Plan:
+    """A task manager with a plan the test edits."""
+
+    def __init__(self):
+        self.todos, self.current_task_idx = [], 0
 
 
-def test_the_live_is_handed_the_panel_itself(lives):
-    """MUTATION: open() passes self.render() - red."""
-    panel = _panel()
-    panel.open()
-    assert len(lives) == 1 and lives[0].renderable is panel and lives[0].started == 1
-    assert lives[0].kwargs.get("refresh_per_second") == 12
-    panel.close()
+def test_each_seam_call_publishes_its_event(heard):
+    """One event per call, the table of `CoderOutput`, all with the run's one `runId`.
+    MUTATION: publish `tasks` on every call - red. MUTATION: drop the `_opened` check in
+    close() - red (two `end`). MUTATION: drop the once-per-name check of note_writing - red."""
+    plan = _Plan()
+    out = CoderOutput("Build it", plan)
+    out.open()
+    out.append_stream("<think>x</think> said")
+    out.set_action("Reading")
+    out.increment_loop()
+    out.add_file("a.py", 3)
+    out.update_file("a.py", status="done", size=12)
+    out.update_file("b.py")
+    out.note_writing("c.py")
+    out.note_writing("c.py")
+    out.note_writing("a.py")
+    plan.todos = [{"task": "One", "status": "completed"}, {"task": "Two", "status": "pending"},
+                  {"task": "Three", "status": "pending"}]
+    plan.current_task_idx = 1
+    out.set_code_preview("m.py", "x = 1", "python")
+    out.end_stream()
+    out.begin_response()
+    out.set_partial_line("typ")
+    out.set_task("Build it better")
+    out.close()
+    out.close()
+    run_ids = {e["runId"] for e in heard}
+    assert len(run_ids) == 1 and len(next(iter(run_ids))) == 8
+    stripped = [{k: v for k, v in e.items() if k != "runId"} for e in heard]
+    assert stripped == [
+        {"kind": "start", "task": "Build it"},
+        {"kind": "line", "line": "x said"},
+        {"kind": "action", "action": "Reading"},
+        {"kind": "loop", "loop": 1},
+        {"kind": "file", "name": "a.py", "status": "creating", "size": 3},
+        {"kind": "file_status", "name": "a.py", "status": "done", "size": 12},
+        {"kind": "file_status", "name": "b.py"},
+        {"kind": "file", "name": "c.py", "status": "writing", "size": 0},
+        {"kind": "tasks", "tasks": [{"title": "One", "status": "completed"},
+                                    {"title": "Two", "status": "running"},
+                                    {"title": "Three", "status": "pending"}]},
+        {"kind": "preview", "file": "m.py", "language": "python", "code": "x = 1",
+         "firstLine": 1},
+        {"kind": "stream_end"},
+        {"kind": "response"},
+        {"kind": "partial", "text": "typ"},
+        {"kind": "task", "task": "Build it better"},
+        {"kind": "end"},
+    ]
+    assert out.current_action == "Reading" and out.loop_count == 1
 
 
-def test_simple_mode_starts_no_live(lives):
-    """Simple mode narrates plain lines; a panel would land in a workflow terminal's output.
-    MUTATION: drop the simple_mode check in open() - red."""
-    panel = _panel(simple=True)
-    panel.open()
-    assert lives == []
-    assert CodingAgentTool._active_instance is panel
-    panel.close()
-    assert CodingAgentTool._active_instance is None
+def test_two_publishers_have_two_run_ids(heard):
+    CoderOutput("a").open()
+    CoderOutput("b").open()
+    assert len({e["runId"] for e in heard}) == 2
 
 
-def test_one_panel_per_process_without_waiting(lives, monkeypatch):
-    """A second panel closes the first at once; close() is idempotent and leaves another
-    panel's claim alone.
-    MUTATION: put back `time.sleep(0.5)` before the previous panel is replaced - red.
-    MUTATION: clear _active_instance in close() without the identity check - red."""
-    def _no_wait(*_a, **_k):
-        raise AssertionError("time.sleep while switching panels")
-
-    # The switch runs on the caller's thread; only_on_thread keeps the raising fake off
-    # every other thread, since coder.time is the shared time module.
-    monkeypatch.setattr(coder.time, "sleep", only_on_thread(_no_wait))
-    first, second = _panel(), _panel()
-    first.open()
-    second.open()
-    assert lives[0].stops == 1 and lives[1].stops == 0
-    assert CodingAgentTool._active_instance is second
-    first.close()                       # a foreign close: the first is no longer active
-    assert CodingAgentTool._active_instance is second and lives[1].stops == 0
-    second.close()
-    second.close()
-    assert CodingAgentTool._active_instance is None
-    assert lives[0].stops == 1 and lives[1].stops == 1
+def test_a_preview_carries_the_last_lines_and_their_number(heard):
+    """A 1,000-line file: the last 25 lines and the number of the first of them; a long line
+    keeps the event within 6000 characters and moves the number with the cut.
+    MUTATION: send the whole content - red."""
+    out = CoderOutput("t")
+    out.set_code_preview("big.py", "\n".join(f"line {i}" for i in range(1, 1001)))
+    (event,) = heard
+    assert event["firstLine"] == 976
+    assert event["code"].split("\n") == [f"line {i}" for i in range(976, 1001)]
+    heard.clear()
+    long = "\n".join(["short"] * 20 + ["x" * 7000] + ["end"])
+    out.set_code_preview("long.py", long)
+    (event,) = heard
+    assert len(event["code"]) == 6000 and event["code"].endswith("x\nend")
+    assert event["firstLine"] == 21                 # the cut line is the first one shown
+    assert coder._preview_tail("") == (1, "")
 
 
-# ── 5. The wrapper closes the panel ───────────────────────────────────────────────────────
+def test_the_plan_rows_go_out_once_per_change(heard):
+    """MUTATION: publish `tasks` on every call - red."""
+    plan = _Plan()
+    out = CoderOutput("t", plan)
+    out.set_action("a")
+    plan.todos = [{"task": "One", "status": "pending"}]
+    out.set_action("b")
+    out.set_action("c")
+    out.set_partial_line("p")
+    plan.todos = [{"task": "One", "status": "completed"}]
+    out.set_partial_line("q")                # the partial line never carries the plan
+    out.set_action("d")
+    kinds = [e["kind"] for e in heard]
+    assert kinds == ["action", "tasks", "action", "action", "partial", "partial", "tasks",
+                     "action"], kinds
+    assert coder._task_rows(None) == []
 
-def test_the_wrapper_closes_the_panel_on_every_exit(lives):
-    """A run that opened a panel and raised, or returned early, leaves it closed and the
-    process's narration free; a run that opened none closes nothing (an earlier run's panel
-    on the same instance included).
+
+def test_a_listener_that_raises_costs_the_run_nothing(monkeypatch):
+    def broken(_event):
+        raise RuntimeError("a listener broke")
+
+    monkeypatch.setattr(agent_events, "_listeners", (broken,))
+    out = CoderOutput("t", _Plan())
+    out.open()
+    out.append_stream("x")
+    out.close()
+
+
+# ── 4. The wrapper ends the run ───────────────────────────────────────────────────────────
+
+def test_the_wrapper_ends_the_run_on_every_exit(heard):
+    """A run that opened its output and raised, or returned early, publishes its end; a run
+    that opened none ends nothing (an earlier run's output on the same instance included).
     MUTATION: drop the panel half of _ends_with_the_run - red."""
     class _Run:
         def __init__(self, how):
@@ -220,7 +310,7 @@ def test_the_wrapper_closes_the_panel_on_every_exit(lives):
         def run(self, **kwargs):
             if self.how == "none":
                 return "nothing opened"
-            self._panel = _panel()
+            self._panel = CoderOutput("x")
             self._panel.open()
             if self.how == "raise":
                 raise RuntimeError("the provider kept failing")
@@ -228,18 +318,19 @@ def test_the_wrapper_closes_the_panel_on_every_exit(lives):
 
     with pytest.raises(RuntimeError):
         _Run("raise").run(task="x")
-    assert lives[-1].stops == 1 and CodingAgentTool._active_instance is None
+    assert [e["kind"] for e in heard] == ["start", "end"]
 
+    heard.clear()
     assert _Run("early").run(task="x") == "early"
-    assert lives[-1].stops == 1 and CodingAgentTool._active_instance is None
+    assert [e["kind"] for e in heard] == ["start", "end"]
 
+    heard.clear()
     holder = _Run("none")
-    leftover = _panel()
+    leftover = CoderOutput("left")
     leftover.open()
     holder._panel = leftover
     assert holder.run(task="x") == "nothing opened"
-    assert lives[-1].stops == 0 and CodingAgentTool._active_instance is leftover
-    leftover.close()
+    assert [e["kind"] for e in heard] == ["start"]
 
 
 def test_the_coders_run_is_wrapped():
@@ -248,22 +339,10 @@ def test_the_coders_run_is_wrapped():
     assert CodingAgentTool.run.__code__ is wrapper_code
 
 
-# ── 6. The offline rig ────────────────────────────────────────────────────────────────────
+# ── 5. The offline rig ────────────────────────────────────────────────────────────────────
 
 class _Stop(BaseException):
     """The rig's end: raised by the third request, through every `except Exception`."""
-
-
-class _RecordingLines(list):
-    """The panel's line buffer, recording every line that enters it, however it enters."""
-
-    def __init__(self, items, log):
-        super().__init__(items)
-        self._log = log
-
-    def append(self, item):
-        self._log.append(item)
-        super().append(item)
 
 
 def _sse(*chunks):
@@ -307,8 +386,21 @@ _ANSWER_BEFORE_THE_SEAM = [{
 }]
 
 
+class _LineView:
+    """The `line` events of a run's events, read when iterated."""
+
+    def __init__(self, events):
+        self._events = events
+
+    def __iter__(self):
+        return iter([e["line"] for e in self._events if e.get("kind") == "line"])
+
+    def __repr__(self):
+        return repr(list(self))
+
+
 @pytest.fixture
-def rig(monkeypatch, tmp_path, lives):
+def rig(monkeypatch, tmp_path):
     """A child-mode run() on the local provider with every request stubbed: the health and
     model answers, two scripted streams, and a third request that records what it would send
     and stops the run. Any other URL, and a model server start, fail the test."""
@@ -320,25 +412,23 @@ def rig(monkeypatch, tmp_path, lives):
     monkeypatch.setenv("VAF_NO_LOCAL_INFERENCE", "1")
     monkeypatch.setattr(tui_mod.UI, "_app_mode", False)
 
-    rec = SimpleNamespace(lines=[], requests=[], panels=[], lives=lives, streams=_STREAMS)
+    rec = SimpleNamespace(events=[], requests=[], streams=_STREAMS)
     # The run's debug log goes to the test's folder, not the checkout's logs/debug.
     import vaf.core.subagent_debug as subagent_debug
     monkeypatch.setattr(subagent_debug, "get_debug_root_dir", lambda: tmp_path / "debug")
 
-    class _Panel(CoderTUI):
-        def __init__(self, *a, **k):
-            super().__init__(*a, **k)
-            rec.panels.append(self)
+    # What the run shows, heard as VAF's CLI hears it: a recorder and the panels' listener,
+    # which prints the lines of a workflow terminal and opens no panel on a terminal that is
+    # not its own (a test's).
+    from vaf.cli import agent_panels
 
-        @property
-        def stream_buffer(self):
-            return self.__dict__["_lines"]
+    def _record(event):
+        if event.type == "coder_output":
+            rec.events.append(event.data)
 
-        @stream_buffer.setter
-        def stream_buffer(self, value):
-            self.__dict__["_lines"] = _RecordingLines(value, rec.lines)
-
-    monkeypatch.setattr(coder, "CoderTUI", _Panel)
+    monkeypatch.setattr(agent_events, "_listeners", (_record, agent_panels._on_event))
+    monkeypatch.setattr(agent_panels, "_open", None)
+    rec.lines = _LineView(rec.events)
 
     def _get(url, *a, **k):
         if url == "http://127.0.0.1:8080/health":
@@ -393,23 +483,29 @@ def test_each_reply_is_shown_once_without_reasoning_and_the_answer_is_unchanged(
     """MUTATION: restore the block that re-added all of collected_content after the stream -
     red (each line twice, and the reasoning). MUTATION: restore the flush of the panel's
     partial line into the answer, with the partial line left set - red (the answer). MUTATION:
-    drop `current_line = ""` at [DONE] - red (the last line twice)."""
+    drop `current_line = ""` at [DONE] - red (the last line twice). MUTATION: drop the panel
+    half of `_ends_with_the_run` - red (no `end`)."""
     with pytest.raises(_Stop):
         rig.run(task="Add a greeting to main.py", project_path=str(rig.project))
     assert len(rig.requests) == 3, "the rig did not reach the third request"
     for word in ("Alpha", "Beta", "Gamma", "Delta"):
         assert sum(str(line).count(word) for line in rig.lines) == 1, (word, rig.lines)
-    assert not any("secret-thought" in str(line) or "hidden-plan" in str(line)
-                   or "<think>" in str(line) for line in rig.lines), rig.lines
+    # No event carries the reasoning, the partial lines and the previews included.
+    every = json.dumps(rig.events)
+    assert "secret-thought" not in every and "hidden-plan" not in every
+    assert not any("<think>" in str(line) for line in rig.lines), rig.lines
     # The streamed calls were announced while streaming, once each, and get no second line
     # at the stream's end.
     assert sum("[TOOL] Calling read_file" in str(line) for line in rig.lines) == 1
     assert sum("[TOOL] Calling set_todos" in str(line) for line in rig.lines) == 1
     assert not any("[TOOL] read_file(" in str(line) or "[TOOL] set_todos(" in str(line)
                    for line in rig.lines), rig.lines
-    # The run raised, and its panel is closed all the same.
-    assert len(rig.panels) == 1 and rig.lives and rig.lives[0].stops == 1
-    assert CodingAgentTool._active_instance is None
+    # One run: it started first, and it ended last although it raised.
+    assert rig.events[0]["kind"] == "start" and rig.events[-1]["kind"] == "end"
+    assert [e["kind"] for e in rig.events].count("start") == 1
+    assert len({e["runId"] for e in rig.events}) == 1
+    assert {"line", "action", "loop", "response", "partial", "tasks"} <= {
+        e["kind"] for e in rig.events}
     sent = [m for m in rig.requests[2]["messages"] if m.get("role") == "assistant"]
     assert sent == _ANSWER_BEFORE_THE_SEAM
 
@@ -460,35 +556,23 @@ def _raw_escapes(text: str) -> list:
     return [s for s in ("\x1b]52", "\x1b]0;", "\x07", "\x1b[2J") if s in text]
 
 
-def test_simple_mode_prints_model_text_without_its_escape_sequences(monkeypatch, capsys):
-    """Simple mode starts no Live, so no console cleans `_say`'s print: a reply line or a
-    file name the model chose would set the window title, write the clipboard or clear the
-    screen. MUTATION: print `text` without terminal_text in `_say` - red."""
-    monkeypatch.setattr(tui_mod.UI, "_app_mode", False)
-    panel = _panel(simple=True)
-    panel.append_stream(f"model line {_EVIL} done")
-    panel.update_file("\x1b]0;evil-name\x07.py", status="done", size=3)
-    out = capsys.readouterr().out
-    assert _raw_escapes(out) == [], repr(out)
-    # Each sequence goes whole, its payload included; the text around it stays.
-    assert "[Coder] model line" in out and "done\n" in out and "[Coder] Written: .py" in out
-
-
 @pytest.mark.parametrize("case", [
     "reply",
     pytest.param("folder", marks=pytest.mark.skipif(
         os.name == "nt", reason="Windows allows no control character in a file name")),
 ])
-def test_a_simple_mode_run_prints_no_escape_sequence(rig, monkeypatch, tmp_path, capfd, case):
-    """Every line a workflow terminal gets from a whole run leaves without escape sequences;
-    with no Live in simple mode nothing else cleans them. Read at the file descriptors, so a
-    print of any module in this process counts.
+def test_a_workflow_terminal_run_prints_no_escape_sequence(rig, monkeypatch, tmp_path, capfd,
+                                                           case):
+    """Every line a workflow terminal gets from a whole run leaves without escape sequences:
+    there is no panel, whose console would clean them, only printed lines (VAF's CLI prints
+    the coder's, `vaf.cli.agent_panels`). Read at the file descriptors, so a print of any
+    module in this process counts.
     `reply`: reply lines and a file's content in a tool result.
     `folder`: a project folder whose name carries a title sequence and whose `.vaf` is a link
     (a cloned repository can carry one): the plan store refuses to write through it, and its
     error lines and the coder's in-memory warning name the folder.
-    MUTATION: print `text` without terminal_text in `_say` - red (reply). MUTATION: print the
-    path raw in PersistenceManager.save_state - red (folder). MUTATION: print base_dir raw in
+    MUTATION: print the line without terminal_text in `agent_panels._on_coder_output` - red
+    (reply). MUTATION: print the path raw in PersistenceManager.save_state - red (folder). MUTATION: print base_dir raw in
     the TaskManager warning - red (folder)."""
     monkeypatch.setenv("VAF_IN_WORKFLOW_TERMINAL", "1")
     task = dict(rig.task)
@@ -516,7 +600,8 @@ def test_a_simple_mode_run_prints_no_escape_sequence(rig, monkeypatch, tmp_path,
         assert "[TaskManager] WARNING: PersistenceManager.save_state() failed for " in (
             captured.out), captured.out
         assert "projx" in captured.out and "folder-title" not in captured.out
-    assert rig.lives == []                                     # no Live in simple mode
+    from vaf.cli import agent_panels
+    assert agent_panels._open is None                          # no panel in a workflow
     assert _raw_escapes(captured.out) == [] and _raw_escapes(captured.err) == [], (
         _raw_escapes(captured.out), _raw_escapes(captured.err))
 
@@ -524,8 +609,8 @@ def test_a_simple_mode_run_prints_no_escape_sequence(rig, monkeypatch, tmp_path,
 def test_the_plan_store_prints_its_errors_without_escape_sequences(tmp_path, monkeypatch,
                                                                   capsys):
     """The plan store's two error lines name the project's file and the error, and both can
-    carry outside text (a folder name, a parser's message); with no Live in simple mode
-    nothing else cleans them.
+    carry outside text (a folder name, a parser's message); in a workflow terminal there is
+    no panel's console to clean them.
     MUTATION: print the error raw in load_state - red. MUTATION: print the path raw in
     save_state - red."""
     from vaf.core.persistence import PersistenceManager, ProjectState
@@ -548,63 +633,7 @@ def test_the_plan_store_prints_its_errors_without_escape_sequences(tmp_path, mon
     assert _raw_escapes(out) == [], repr(out)
 
 
-# ── The seam methods on their own ─────────────────────────────────────────────────────────
-
-def test_note_writing_lists_a_file_once_and_keeps_its_status():
-    """MUTATION: drop the `not in self.files` check - red (a done file is reset to writing)."""
-    panel = _panel()
-    panel.note_writing("a.py")
-    panel.update_file("a.py", status="done", size=10)
-    panel.note_writing("a.py")
-    assert panel.files["a.py"]["status"] == "done" and panel.files["a.py"]["size"] == 10
-
-
-def test_responses_in_a_row_leave_one_separator_and_no_stale_partial_line():
-    """A separator nothing followed is replaced, not stacked; a partial line a dropped stream
-    left behind is gone when the retry starts.
-    MUTATION: always append the separator - red. MUTATION: drop the partial-line reset in
-    begin_response - red."""
-    panel = _panel()
-    panel.append_stream("before")
-    panel.begin_response()
-    panel.set_partial_line("Be")             # the stream drops here and is retried
-    panel.end_stream()
-    panel.begin_response()
-    notes = [line for line in panel.stream_buffer if line.startswith("[NOTE] Response at ")]
-    assert len(notes) == 1 and panel.stream_buffer[-1] == notes[0], panel.stream_buffer
-    assert panel.current_line_buffer == ""
-
-
-def test_a_frame_that_fails_to_render_does_not_stop_the_painting(monkeypatch):
-    """Rich's refresh thread ends on an exception from the renderable, and the panel would
-    stay frozen for the rest of the run; a failing frame is one line instead.
-    MUTATION: return self.render() without the try in __rich__ - red."""
-    monkeypatch.setattr(tui_mod.UI, "_app_mode", False)
-    monkeypatch.setattr(CodingAgentTool, "_active_instance", None)
-    panel = _panel()
-    real, failed = panel.render, []
-
-    def flaky():
-        if not failed:
-            failed.append(1)
-            raise ValueError("a bad record")
-        return real()
-
-    monkeypatch.setattr(panel, "render", flaky)
-    assert "could not be drawn" in str(panel.__rich__())
-    failed.clear()
-    panel.open()
-    try:
-        assert wait_until(lambda: failed, timeout=5), "no frame was rendered"
-        panel.append_stream("drawn-after-a-failed-frame")
-        drawn = wait_until(
-            lambda: "drawn-after-a-failed-frame" in panel.console.file.getvalue(), timeout=5)
-    finally:
-        panel.close()
-    assert drawn
-
-
-# ── 7. No display sleeps ─────────────────────────────────────────────────────────────────
+# ── 6. No display sleeps ─────────────────────────────────────────────────────────────────
 
 def test_the_run_waits_only_for_the_provider():
     """The waits left are the pause before retrying after a context compression, the

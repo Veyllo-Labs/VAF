@@ -2625,8 +2625,10 @@ def _reply_web_copy(text: str) -> str:
 
 def _process_agent_message(agent, user_input: str, tui, session):
     """Process a message through the agent."""
+    from vaf.cli import agent_panels
+
     response_parts = []
-    
+
     # Get session ID for scoped web interface updates
     session_id = session.id if session else None
     
@@ -2634,12 +2636,6 @@ def _process_agent_message(agent, user_input: str, tui, session):
     # listener). The person's input is not narrated: the browser shows it as their message,
     # and a narration line would carry a credential the turn has not held for masking yet.
     agent_events.publish(agent, "status_update", {"status": "thinking"}, session_id=session_id)
-    
-    # Delayed import to avoid circular dependencies
-    try:
-        from vaf.tools.coder import CodingAgentTool
-    except ImportError as e:
-        CodingAgentTool = None
     
     # State for styling <think> blocks
     think_state = {"active": False}
@@ -2698,9 +2694,9 @@ def _process_agent_message(agent, user_input: str, tui, session):
                                      session_id=session_id)
                 web_copy["shown"] = keep
         
-        # CRITICAL: Suppress Main Agent output if Coder TUI is active!
-        # This prevents "leaking stdout" that breaks the TUI layout
-        if CodingAgentTool and CodingAgentTool._active_instance is not None:
+        # A panel of VAF's terminal draws (the coder's, the research agent's): stay off its
+        # screen, whose frame a line printed above it breaks.
+        if agent_panels.panel_open():
             return
             
         remaining_text = text

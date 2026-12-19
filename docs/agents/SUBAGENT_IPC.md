@@ -73,6 +73,13 @@ step. The research agent publishes its progress. Each is a `subagent_update`; th
 like every live view. No sub-agent lane posts to the server by hand
 (`tests/test_agent_events.py::test_only_the_listener_posts_to_the_server`).
 
+**A piped coder child prints lines, not a panel.** The coder paints nothing: it publishes
+`coder_output` events, and VAF's CLI listener (`vaf/cli/agent_panels.py`) prints the coder's
+lines plain in a piped child (`VAF_SPAWN_MODE=piped`), one per line, with `Written: <file>
+(<size> bytes)` for a finished file. The parent sends each line to the chat's Sub-Agent output
+as written, through the shared `WebTicker` (at most 15 lines per quarter second, the rest
+counted as `[... N lines skipped]`).
+
 **Leak protection for `VAF_IN_SUBAGENT_TERMINAL`:** the flag lives in the long-lived main
 process while a legacy in-process workflow step runs, and `coding_agent`/co. check it to decide
 "run inline" vs "spawn the async child". A step that raised used to skip the restore and leak

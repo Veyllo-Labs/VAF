@@ -1056,8 +1056,10 @@ class AgentWorkflowBuilderTool(BaseTool):
         _orig_stdout = sys.stdout
         # Capture ONLY stdout into the workflow terminal. That is where the intended workflow
         # output lives: the engine's Rich `UI.event(...)` step markers (the Console has no
-        # explicit file → it writes to the current sys.stdout), and VAF_IN_WORKFLOW_TERMINAL's
-        # simple_mode "[Coder] …" lines for any in-process step. The heavy agent steps
+        # explicit file → it writes to the current sys.stdout), and the "[Coder] …" lines VAF's
+        # CLI listener prints under VAF_IN_WORKFLOW_TERMINAL for any in-process step (an
+        # application's own process, without that listener, hears them as `coder_output`
+        # events instead). The heavy agent steps
         # (coding/research/document/librarian/browser) run as child PROCESSES — their output is
         # drained separately and pushed as `subagent_output_stream`, not through here. We do NOT
         # redirect sys.stderr: Python logging / library chatter defaults to stderr and would

@@ -411,6 +411,27 @@ def test_console_sink_events_become_event_notes(quiet_run_module):
     assert notes == [("event_note", ("Router", "3 tools selected", "warning"))]
 
 
+def test_the_coders_lines_become_coder_notes(quiet_run_module):
+    """Under the app the coder's panel does not draw: its lines and its finished files are
+    `Coder` notes, and its other events are none. MUTATION: ignore `coder_output` in
+    `on_console_event` - red."""
+    events = Recorder()
+    bridge = _make_bridge(FakeAgent(), events)
+    for data in ({"kind": "start", "runId": "r1", "task": "t"},
+                 {"kind": "line", "runId": "r1", "line": "  wrote three files  "},
+                 {"kind": "partial", "runId": "r1", "text": "typing"},
+                 {"kind": "line", "runId": "r1", "line": "   "},
+                 {"kind": "file_status", "runId": "r1", "name": "a.py", "status": "done",
+                  "size": 1234},
+                 {"kind": "file_status", "runId": "r1", "name": "b.py", "status": "error"},
+                 {"kind": "end", "runId": "r1"}):
+        bridge.on_console_event(_port_event("coder_output", data))
+    bridge.on_console_event(_port_event("coder_output", None))
+    notes = [c for c in events.calls if c[0] == "event_note"]
+    assert notes == [("event_note", ("Coder", "wrote three files", "dim")),
+                     ("event_note", ("Coder", "Written: a.py (1,234 bytes)", "dim"))]
+
+
 def test_the_app_listens_on_the_port_and_leaves_it(monkeypatch):
     """`run_tui` adds the bridge's narration listener to the event port before the app runs
     and removes it on the way out, with app mode around the run. MUTATION: drop the

@@ -239,9 +239,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   was working, or right after the answer finished) no longer stops your next message at once.
   This holds for the Stop button in the web interface, cancelling in the Veyllo App, and
   `vaf.stop_session` in your own program. A stop during the agent's correction of a reply that
-  claimed a helper was running now ends with the usual stop notice. With more than one worker
-  answering in parallel, a worker that starts up no longer releases a chat another worker is
-  answering, so a Stop pressed there is no longer lost.
+  claimed a helper was running now ends with the usual stop notice. With more than one worker,
+  a later worker that starts up no longer releases a chat another worker is answering, so that
+  chat's Stop and its one-at-a-time order hold.
 - The Whare Wananga lines (a failed tool call re-fed with what was learned about it, a tool
   whose definition changed, a lesson learned from a runtime error) now show in the web chat's
   live step line while the turn runs, as they already did in the terminal. The lesson line goes

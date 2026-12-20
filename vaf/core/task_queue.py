@@ -447,6 +447,8 @@ class TaskQueue:
         """
         Reset runtime-only queue state (in-flight locks and active task pointers).
         Useful after worker crashes/restarts where stale in-flight locks can block dequeue.
+        Only before any worker takes a task: it frees every chat in flight, also one a live
+        worker still runs, and the stop requests of those chats end with it.
         """
         with self._cv:
             self.active_task = None

@@ -2005,8 +2005,15 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
         tq = _TurnEndingQueue(TaskQueue())
         _lifecycle("TaskQueue OK, resetting runtime state")
         # Self-heal: after worker restarts, clear stale in-flight runtime locks so
-        # queued tasks cannot remain blocked behind orphaned session locks.
-        tq.reset_runtime_state(include_queued=False)
+        # queued tasks cannot remain blocked behind orphaned session locks. Worker 1 only:
+        # it starts before any loop takes a task, while workers 2..N start after it, once
+        # their agents are built, when worker 1 may already run a turn; their reset freed
+        # that chat (a second turn of it could start) and took its armed stop away. A dead
+        # worker's task needs no reset: get() reaps it (`_cleanup_stale_inflight_locked`).
+        # Named boundary: worker 1 restarted while workers 2..N still run
+        # (web_server._ensure_headless_agent_runner) resets their chats too.
+        if worker_id == 1:
+            tq.reset_runtime_state(include_queued=False)
         _lifecycle("TaskQueue runtime state reset OK")
         # CRITICAL: Connect SessionManager to agent's registry for full state persistence
         _lifecycle("Creating SessionManager")

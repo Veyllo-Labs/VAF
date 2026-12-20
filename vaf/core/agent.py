@@ -1817,9 +1817,12 @@ def _turn_running_self(method):
     The chat is the one the loop-top stop check reads, taken at entry and released at exit.
     A decorator, so the method keeps its name, signature and source.
 
-    Named boundary: a turn that switches its chat mid-turn stays registered under the chat
-    it started on. A queue that cannot be reached (or a stand-in without the method) runs the
-    turn undeclared, as before."""
+    Named boundaries: a turn that switches its chat mid-turn stays registered under the chat
+    it started on. A queue that cannot be built, or a stand-in without ``turn_running``, runs
+    the turn undeclared: Stop is then a no-op for that turn (``stop_chat`` finds nothing
+    running and arms nothing), so the turn is not stopped. Deliberate, because a turn must
+    not fail on the queue's bookkeeping; the real queue cannot fail to build (its
+    construction catches a config read that fails), so only test stand-ins take this path."""
     @functools.wraps(method)
     def run(self, *args, **kwargs):
         sid = getattr(self, "current_session_id", None) or getattr(self, "_session_id", None)

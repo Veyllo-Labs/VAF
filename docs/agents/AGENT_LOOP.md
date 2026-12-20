@@ -669,10 +669,11 @@ do not check a stop (both measured, separate fixes). Guard:
 The flag these checks read is armed only while the chat runs: `chat_step` declares its turn
 with `TaskQueue.turn_running` (as do the facade's `run()` and a task a worker took), and a
 stop nobody consumed ends when the chat goes idle, so a Stop pressed after the answer never
-stops the next turn (`tests/test_stop_flag_lifetime.py`). The queue runner's correction pass
-(the re-ask after an answer that claimed a sub-agent runs) handles a stop in its stream itself:
-it ends with `*[Generation stopped]*` after what it streamed, and the main answer is still
-delivered.
+stops the next turn (`tests/test_stop_flag_lifetime.py`). A stop that arrives as the turn ends
+(after its last check) may find nothing left to stop; it dies with the turn and the next turn
+is unaffected. The queue runner's correction pass (the re-ask after an answer that claimed a
+sub-agent runs) handles a stop in its stream itself: it ends with `*[Generation stopped]*`
+after what it streamed, and the main answer is still delivered.
 The emergency loop breaker (ten tool calls in under five seconds) commits a note that names
 no internals. The empty retry's hard limit streams "Model Not Responding" and returns it
 uncommitted; an API provider that keeps answering empty never reaches it (measured: it ends

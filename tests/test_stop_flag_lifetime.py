@@ -57,11 +57,20 @@ STOP_NOTICE = "*[Generation stopped]*"
 
 @pytest.fixture
 def tq(monkeypatch):
-    """A fresh queue singleton of this test's own; the process's own comes back afterwards."""
+    """A fresh queue singleton of this test's own; the process's own comes back afterwards.
+    The thread's chat declarations come back too: building an engine on a stored chat
+    (`new_session`, `load_session_context`) declares that chat on this thread for good, and a
+    later test in the same process would read it as its own."""
+    import vaf.core.subagent_ipc as ipc
+    monkeypatch.delenv("VAF_SESSION_ID", raising=False)
+    tokens = [(var, var.set(ipc._UNSET)) for var in
+              (ipc._session_ctx, ipc._turn_ctx, ipc._room_ctx, ipc._conversation_ctx)]
     monkeypatch.setattr(TaskQueue, "_instance", None)
     monkeypatch.setattr(Platform, "stop_webui_subagent_processes",
                         staticmethod(lambda *a, **k: 0))
-    return TaskQueue()
+    yield TaskQueue()
+    for var, token in reversed(tokens):
+        var.reset(token)
 
 
 def _add(queue, text, session_id=OWNER_SESSION, identity=OWNER):
@@ -235,6 +244,25 @@ def test_a_stop_armed_during_a_failed_load_does_not_reach_the_next_message(world
     assert not tq.should_stop(OWNER_SESSION)
 
 
+def test_a_later_workers_start_leaves_a_running_turn_alone(world, monkeypatch, tq):
+    """With parallel workers, worker 1 spawns workers 2..N, which build their agents and only
+    then enter the loop, while worker 1 may already run a turn. Each extra worker's start
+    reset the queue's runtime state: the running chat was freed (a second turn of it could
+    start) and its armed stop was taken away. MUTATION: reset in every worker again."""
+    agent = world.make()
+    tq.add(OWNER_SESSION, "Erste Frage")
+    running = tq.get(timeout=0, worker_id="worker-1")
+    assert running is not None
+    assert tq.stop_chat(OWNER_SESSION) == (0, True)
+    # Worker 2 finds nothing it may take (the chat is worker 1's): idle once nothing waits.
+    _run_loop(monkeypatch, agent, [], None, _Provider("Gern."), queue=tq,
+              idle=lambda: tq.get_queue_size() == 0, worker_id=2, total_workers=2)
+    assert not tq.try_claim_session(OWNER_SESSION), "worker 2's start freed the running chat"
+    assert tq.should_stop(OWNER_SESSION), "worker 2's start took the running turn's stop"
+    tq.task_done(task=running, worker_id="worker-1")
+    assert not tq.should_stop(OWNER_SESSION)
+
+
 def test_a_stop_in_the_correction_pass_ends_with_the_notice(world, monkeypatch, tq):
     """AC 6: the first answer claims a helper runs although none does, so the runner asks
     again; a stop during that correction ends it with the stop notice, the main answer is
@@ -314,6 +342,29 @@ def test_a_stop_pressed_while_run_is_going_still_stops(workdir, tq):
     assert answer and answer != LONG and LONG.startswith(answer)
     assert STOP_MARKER in "".join(chunks)
     assert not tq.should_stop(chat)
+
+
+def test_a_stop_reaches_a_bare_chat_step(workdir, tq):
+    """An embedder driving the engine itself (`vaf.CoreAgent.chat_step`, no facade run()):
+    chat_step declares its own turn, so a Stop mid-reply ends it at the next chunk, and a
+    Stop after it returned leaves the next chat_step alone. MUTATION: drop
+    `@_turn_running_self` from chat_step - red."""
+    chat = vaf.Agent(backend=SB([])).new_session()
+    core = vaf.CoreAgent(register_signals=False, backend=SB([LONG, "Second answer."]))
+    core.load_session_context(chat)
+    chunks = []
+
+    def _on_chunk(delta):
+        chunks.append(delta)
+        if len(chunks) == 1:
+            vaf.stop_session(chat)
+    answer = core.chat_step("tell me", stream_callback=_on_chunk)
+    assert answer and answer != LONG and LONG.startswith(answer)
+    assert STOP_MARKER in "".join(c for c in chunks if isinstance(c, str))
+    assert not tq.should_stop(chat)
+    vaf.stop_session(chat)
+    assert core.chat_step("again", stream_callback=lambda d: None) == "Second answer."
+    core.shutdown()
 
 
 def test_a_stop_while_the_first_run_builds_the_engine_is_kept(workdir, tq, monkeypatch):

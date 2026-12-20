@@ -420,13 +420,14 @@ class _Web:
         return record
 
 
-def _run_loop(monkeypatch, agent, tasks, on_empty, provider, web=None, queue=None, **runner):
+def _run_loop(monkeypatch, agent, tasks, on_empty, provider, web=None, queue=None, idle=None,
+              **runner):
     """The real `run_headless_agent`, worker 1 unless `runner` names another (`worker_id`,
     `total_workers`, `on_ready`), until two idle passes are over. `web` records
     what reaches the web interface through its listener of the event port (the turn's frames
     and the drain's, and the turn leaving the queue). `queue` runs the loop over that queue
     (a real `TaskQueue`, its tasks added beforehand) instead of `tasks` and `on_empty`; it is
-    idle when nothing is queued and nothing is in flight."""
+    idle when nothing is queued and nothing is in flight, or when `idle()` says so."""
     import time as _time
 
     import vaf.core.headless_runner as hr
@@ -450,6 +451,8 @@ def _run_loop(monkeypatch, agent, tasks, on_empty, provider, web=None, queue=Non
     queue = queue if real else _Queue(tasks, on_empty)
 
     def _idle():
+        if idle is not None:
+            return idle()
         if real:
             return queue.get_queue_size() == 0 and not queue.is_busy()
         return not queue.tasks and queue.on_empty is None

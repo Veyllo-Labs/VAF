@@ -11,6 +11,7 @@ keys and never raises, and a stop pressed after the reply leaves the next reply 
 the standing grants: given per account, listed back, taken back. Error strings are pinned by
 prefix only.
 """
+import threading
 from pathlib import Path
 
 import pytest
@@ -81,13 +82,27 @@ def test_stop_session_answers_with_its_documented_keys():
 
 def test_a_stop_after_the_reply_does_not_stop_the_next_one(tmp_path, monkeypatch):
     # A Stop that lands once the reply is over (a button still clickable for a moment) finds
-    # nothing running, and the chat's next run() answers normally.
+    # nothing running, and the chat's next run() answers normally. The agent lives on a
+    # worker thread, as a UI runs it: the chat it is built on is declared on that thread
+    # and ends with it, so no later test of this process inherits it.
     monkeypatch.chdir(tmp_path)
-    agent = vaf.Agent(backend=vaf.ScriptedBackend(["First answer.", "Second answer."]))
-    chat = agent.new_session()
-    assert agent.run("one") == "First answer."
-    assert vaf.stop_session(chat, include_subagents=False)["dropped"] == 0
-    assert agent.run("two") == "Second answer."
+    seen = {}
+
+    def _ui_worker():
+        try:
+            agent = vaf.Agent(backend=vaf.ScriptedBackend(["First answer.", "Second answer."]))
+            chat = agent.new_session()
+            seen["first"] = agent.run("one")
+            seen["dropped"] = vaf.stop_session(chat, include_subagents=False)["dropped"]
+            seen["second"] = agent.run("two")
+        except BaseException as error:      # raised on the test's thread below
+            seen["error"] = error
+    worker = threading.Thread(target=_ui_worker)
+    worker.start()
+    worker.join(timeout=60)
+    if "error" in seen:
+        raise seen["error"]
+    assert seen == {"first": "First answer.", "dropped": 0, "second": "Second answer."}
 
 
 def test_standing_grants_are_per_account_and_can_be_taken_back(tmp_path, monkeypatch):

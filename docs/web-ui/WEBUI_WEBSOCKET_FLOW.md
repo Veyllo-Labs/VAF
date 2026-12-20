@@ -335,27 +335,27 @@ name the snapshot's digest.
   `scripts/wire_contract.py --write` and never edited by hand: `WS_PROTOCOL_VERSION`,
   `CLIENT_FRAME_TYPES`, `SERVER_FRAME_TYPES` and `WS_ERROR_CODES`, each list with its union type
   (`ClientFrameType`, `ServerFrameType`, `WsErrorCode`), and `STEP_LIST_SOURCE_WORDS`, the
-  speakers of a `new_log` line the chat's live step line shows, in the registry's order. It
-  also carries the declared payload fields of the six live views the page rebuilds field by
-  field (`LIVE_VIEW_FIELDS`, with `LiveViewType`, `LiveViewField` and `DeclaredView`), from
+  speakers of a `new_log` line the chat's live step line shows, in the registry's order. It also
+  carries the declared payload fields of the six live views the page rebuilds field by field
+  (`LIVE_VIEW_FIELDS`, with `LiveViewType`, `LiveViewField` and `DeclaredView`), from
   `PAYLOAD_FIELDS`, which is the framework's `VAF_LIVE_VIEW_FIELDS` in `vaf/core/progress.py`.
   The five view types of the Sub-Agent window (`web/components/SubAgentWindow.tsx`) and the
   page's learn state are written as `DeclaredView<'<type>', {...}>`, so a field declared there
   that the page does not forward, makes optional or does not know fails `npm run build`, and
   `tests/test_live_view_wire_types.py` fails without a build (the producers' payloads and the
-  page branch's reads are pinned to the same list). The page reads `WS_PROTOCOL_VERSION` and compares error codes through `WsErrorCode`; it reads the
-  step-list words through `web/lib/stepLine.ts` (`isStepListSource` for the `new_log` handler's
-  step check, `stepLineParts` for the speaker label and the text of the live step line), so
-  no speaker list is typed in the page. The words are no type and no field, so they are not
-  part of the snapshot's digest; the generated file is still compared byte for byte. Of the
-  rest, the two type lists are generated but not yet consumed (sends and handlers typed by them
-  are a later step). The page compares the server's
-  version with its own in the `auth_state` branch, before the account check
-  (`protocolVerdict` in `web/lib/socketAccount.ts`): a server NEWER than the page reloads the
-  page once per server version (sessionStorage `vaf_ws_protocol_reload` lists every version the
-  tab already reloaded for, and there is no reload without it), which fetches the matching
-  bundle; any other difference (an older server, a server that names no version, a version
-  already reloaded for) is reported once in the browser console and the page goes on. At
+  page branch's reads are pinned to the same list). The page reads `WS_PROTOCOL_VERSION` and
+  compares error codes through `WsErrorCode`; it reads the step-list words through
+  `web/lib/stepLine.ts` (`isStepListSource` for the `new_log` handler's step check,
+  `stepLineParts` for the speaker label and the text of the live step line), so no speaker list
+  is typed in the page. The words are no type and no field, so they are not part of the
+  snapshot's digest; the generated file is still compared byte for byte. Of the rest, the two
+  type lists are generated but not yet consumed (sends and handlers typed by them are a later
+  step). The page compares the server's version with its own in the `auth_state` branch, before
+  the account check (`protocolVerdict` in `web/lib/socketAccount.ts`): a server NEWER than the
+  page reloads the page once per server version (sessionStorage `vaf_ws_protocol_reload` lists
+  every version the tab already reloaded for, and there is no reload without it), which fetches
+  the matching bundle; any other difference (an older server, a server that names no version, a
+  version already reloaded for) is reported once in the browser console and the page goes on. At
   version 1 nothing of this is visible. At a later bump, a tab with older code reloads once.
   The reload waits, and asks again every five seconds, while the page holds work it would
   destroy (`protocolReloadHold` in `web/lib/socketAccount.ts`); while it waits, a quiet line

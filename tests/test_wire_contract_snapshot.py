@@ -816,6 +816,18 @@ def test_a_removed_payload_field_is_breaking():
     assert "payload_fields.<type>" in wire.WS_LEGEND and "payload_fields" in wire.NOTE
 
 
+@pytest.mark.parametrize("kind", ["1a", "_state", "9"])
+def test_the_typescript_refuses_a_kind_it_cannot_carry_as_a_key(kind):
+    """A live view type is written into LIVE_VIEW_FIELDS as a bare object key, so it starts
+    with a letter; `1a` would be a syntax error in the generated file. MUTATION: drop the kind
+    check - red."""
+    registry = {"protocol_version": 1, "client_types": ["chat"], "server_types": ["error"],
+                "error_codes": [], "step_list_source_words": ["System"],
+                "payload_fields": {kind: ["loop"]}}
+    with pytest.raises(wire.ExtractorError, match="as an object key"):
+        wire.render_ts(registry)
+
+
 @pytest.mark.parametrize("field", ["a-b", "1x", "x'y", "", "Gr\u00fc\u00dfe", 7])
 def test_the_typescript_refuses_a_field_it_cannot_carry(field):
     """A payload field is written into a TypeScript string and a mapped type as is: an ASCII

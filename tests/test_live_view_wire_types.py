@@ -249,75 +249,204 @@ def _assigned_dict(func: ast.AST, target: str, anchor: str) -> ast.Dict:
     return found[0]
 
 
-def _subscript_keys(func: ast.AST, base: str, *, stores_only: bool) -> set:
-    """The literal keys of `<base>["k"]` in `func` (stored ones only, or every one)."""
-    keys = set()
-    for node in ast.walk(func):
-        if (isinstance(node, ast.Subscript) and ast.unparse(node.value) == base
-                and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str)
-                and (not stores_only or isinstance(node.ctx, ast.Store))):
-            keys.add(node.slice.value)
+# The methods that change a dict in place. A payload is built by its literal; any of these on
+# the anchored variable would add or drop a key the literal does not show.
+_MUTATORS = frozenset({"update", "setdefault", "pop", "popitem", "clear", "__setitem__",
+                       "__delitem__", "__ior__"})
+
+
+def _writes(scope: ast.AST, var: str, anchor: str):
+    """Every write to `var` (a name or `self.<attr>`) in `scope`: how often it is bound, the
+    literal keys stored later (`var["k"] = ...`, `.update({...})`, `.setdefault("k", ...)`),
+    and the writes whose key cannot be read (a computed key, a non-literal update, a pop,
+    a del, an augmented assignment). Reads are not writes."""
+    binds, later, unreadable = 0, set(), []
+    for node in ast.walk(scope):
+        targets = []
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+            targets = [node.target]
+            if isinstance(node, ast.AugAssign) and ast.unparse(node.target) == var:
+                unreadable.append(f"line {node.lineno}: {ast.unparse(node)}")
+                continue
+        elif isinstance(node, ast.Delete):
+            for tgt in node.targets:
+                if isinstance(tgt, ast.Subscript) and ast.unparse(tgt.value) == var:
+                    unreadable.append(f"line {node.lineno}: {ast.unparse(node)}")
+        for tgt in targets:
+            for sub in ast.walk(tgt):
+                if isinstance(sub, (ast.Name, ast.Attribute)) and ast.unparse(sub) == var \
+                        and sub is tgt:
+                    binds += 1
+                elif (isinstance(sub, ast.Subscript) and ast.unparse(sub.value) == var
+                      and isinstance(sub.ctx, ast.Store)):
+                    if isinstance(sub.slice, ast.Constant) and isinstance(sub.slice.value, str):
+                        later.add(sub.slice.value)
+                    else:
+                        unreadable.append(f"line {node.lineno}: {ast.unparse(node)}")
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in _MUTATORS and ast.unparse(node.func.value) == var):
+            first = node.args[0] if node.args else None
+            if node.func.attr == "update" and isinstance(first, ast.Dict) and not node.keywords:
+                later |= _keys(first, anchor)
+            elif (node.func.attr == "setdefault" and isinstance(first, ast.Constant)
+                  and isinstance(first.value, str)):
+                later.add(first.value)
+            else:
+                unreadable.append(f"line {node.lineno}: {ast.unparse(node)}")
+    assert not unreadable, f"{anchor}: writes to {var} whose keys cannot be read: {unreadable}"
+    return binds, later
+
+
+def _built_once(scope: ast.AST, var: str, anchor: str) -> None:
+    """`var` is bound once and never written again: the literal is the whole payload."""
+    binds, later = _writes(scope, var, anchor)
+    assert binds == 1, f"{anchor}: {var} is bound {binds} times, expected once"
+    assert not later, f"{anchor}: keys written into {var} after it was built: {sorted(later)}"
+
+
+def _publish_firsts(tree: ast.AST, receiver: str) -> list:
+    """The first argument of every `<receiver>.publish(...)` in the module."""
+    return [node.args[0] if node.args else None for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "publish" and ast.unparse(node.func.value) == receiver]
+
+
+def _publisher_of(tree: ast.AST, kind: str, anchor: str) -> str:
+    """The one variable `StatePublisher("<kind>", ...)` is bound to in the module: a second
+    publisher of the same view would publish what no anchor reads."""
+    found = [ast.unparse(node.targets[0]) for node in ast.walk(tree)
+             if isinstance(node, ast.Assign) and len(node.targets) == 1
+             and isinstance(node.value, ast.Call)
+             and ast.unparse(node.value.func).endswith("StatePublisher")
+             and node.value.args and isinstance(node.value.args[0], ast.Constant)
+             and node.value.args[0].value == kind]
+    assert len(found) == 1, f"anchor lost: {anchor} ({len(found)} StatePublisher({kind!r}))"
+    return found[0]
+
+
+def _every_publish_sends(tree: ast.AST, receiver: str, payload: str, anchor: str) -> None:
+    """Every publish on `receiver` sends the anchored payload expression, and one does."""
+    firsts = _publish_firsts(tree, receiver)
+    assert firsts, f"anchor lost: {anchor} (no {receiver}.publish)"
+    other = [ast.unparse(arg) if arg is not None else "<nothing>" for arg in firsts
+             if arg is None or ast.unparse(arg) != payload]
+    assert not other, (f"{anchor}: {receiver}.publish sends {other}, not the anchored {payload}; "
+                       "a payload the guard does not read can carry any key")
+
+
+def _payload_keys(rel: str, kind: str, func_name: str) -> set:
+    """The `payload = {...}` anchors (coder, research): the literal is built once, never
+    written again, and is what every publish of the view's publisher sends."""
+    anchor = f"{rel} {func_name} payload"
+    tree = _tree_of(rel)
+    func = _function(tree, func_name, anchor)
+    keys = _keys(_assigned_dict(func, "payload", anchor), anchor)
+    _built_once(func, "payload", anchor)
+    _every_publish_sends(tree, _publisher_of(tree, kind, anchor), "payload", anchor)
     return keys
 
 
 def _coder_keys() -> set:
-    anchor = "vaf/tools/coder.py _emit_coder_state payload"
-    func = _function(_tree_of("vaf/tools/coder.py"), "_emit_coder_state", anchor)
-    return _keys(_assigned_dict(func, "payload", anchor), anchor)
+    return _payload_keys("vaf/tools/coder.py", "coder_state", "_emit_coder_state")
 
 
 def _research_keys() -> set:
-    anchor = "vaf/tools/research_agent.py _emit_research_state payload"
-    func = _function(_tree_of("vaf/tools/research_agent.py"), "_emit_research_state", anchor)
-    return _keys(_assigned_dict(func, "payload", anchor), anchor)
+    return _payload_keys("vaf/tools/research_agent.py", "research_state", "_emit_research_state")
 
 
 def _document_keys() -> set:
     anchor = "vaf/tools/document_agent.py self._doc_state = {...}"
     tree = _tree_of("vaf/tools/document_agent.py")
     keys = _keys(_assigned_dict(tree, "self._doc_state", anchor), anchor)
-    # Every later write, `self._doc_state["k"] = ...` or `.update({...})`, must stay inside
-    # the declared set too: the publisher sends the whole dict.
-    later = _subscript_keys(tree, "self._doc_state", stores_only=False)
-    for node in ast.walk(tree):
-        if (isinstance(node, ast.Call) and ast.unparse(node.func) == "self._doc_state.update"
-                and node.args and isinstance(node.args[0], ast.Dict)):
-            later |= _keys(node.args[0], anchor)
+    # The state is built once and then updated in place across the run, so a later write is
+    # allowed, but only with a literal key the literal already holds: the publisher sends
+    # the whole dict.
+    binds, later = _writes(tree, "self._doc_state", anchor)
+    assert binds == 1, f"{anchor}: self._doc_state is bound {binds} times, expected once"
     extra = later - keys
     assert not extra, f"{anchor}: keys written later that the literal does not hold: {extra}"
+    # The publish copies the state through two local aliases; both stay unwritten.
+    emit_anchor = "vaf/tools/document_agent.py _emit_doc_state"
+    emit = _function(tree, "_emit_doc_state", emit_anchor)
+    assert _publisher_of(tree, "document_state", anchor) == "self._doc_pub"
+    for alias, source in (("state", 'getattr(self, "_doc_state", None)'),
+                          ("pub", 'getattr(self, "_doc_pub", None)')):
+        bound = [node for node in ast.walk(emit) if isinstance(node, ast.Assign)
+                 and [ast.unparse(t) for t in node.targets] == [alias]]
+        assert len(bound) == 1 and ast.unparse(bound[0].value) == source.replace('"', "'"), (
+            f"anchor lost: {emit_anchor} ({alias} = {source})")
+        _built_once(emit, alias, emit_anchor)
+    _every_publish_sends(tree, "pub", "dict(state)", emit_anchor)
+    assert not _publish_firsts(tree, "self._doc_pub"), (
+        f"{anchor}: a publish on self._doc_pub that bypasses _emit_doc_state")
     return keys
+
+
+def _own_returns(func: ast.AST) -> list:
+    """The return statements of `func` itself, not of the helpers defined inside it."""
+    found, stack = [], list(ast.iter_child_nodes(func))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            continue
+        if isinstance(node, ast.Return):
+            found.append(node)
+        stack.extend(ast.iter_child_nodes(node))
+    return found
 
 
 def _librarian_keys() -> set:
     anchor = "vaf/tools/librarian.py _build_librarian_state return {...}"
     tree = _tree_of("vaf/tools/librarian.py")
     func = _function(tree, "_build_librarian_state", anchor)
-    returned = [node.value for node in ast.walk(func)
-                if isinstance(node, ast.Return) and isinstance(node.value, ast.Dict)]
+    returned = [node.value for node in _own_returns(func) if isinstance(node.value, ast.Dict)]
     assert len(returned) == 1, f"anchor lost: {anchor} ({len(returned)} returned dicts)"
+    others = [node.lineno for node in _own_returns(func) if not isinstance(node.value, ast.Dict)]
+    assert not others, f"{anchor}: a return that is not the literal at lines {others}"
     emit_anchor = "vaf/tools/librarian.py _emit_librarian_state state[...]"
     emit = _function(tree, "_emit_librarian_state", emit_anchor)
-    stamped = _subscript_keys(emit, "state", stores_only=True)
-    assert stamped, f"anchor lost: {emit_anchor}"
+    binds, stamped = _writes(emit, "state", emit_anchor)
+    assert binds == 1 and stamped, f"anchor lost: {emit_anchor}"
+    _every_publish_sends(tree, _publisher_of(tree, "librarian_state", anchor), "state",
+                         emit_anchor)
     return _keys(returned[0], anchor) | stamped
 
 
 def _browser_keys() -> set:
     anchor = "vaf/tools/browser_agent.py _build_browser_state return {...}"
-    func = _function(_tree_of("vaf/tools/browser_agent.py"), "_build_browser_state", anchor)
-    returned = [node.value for node in ast.walk(func)
-                if isinstance(node, ast.Return) and isinstance(node.value, ast.Dict)]
+    tree = _tree_of("vaf/tools/browser_agent.py")
+    func = _function(tree, "_build_browser_state", anchor)
+    returned = [node.value for node in _own_returns(func) if isinstance(node.value, ast.Dict)]
     assert len(returned) == 1, f"anchor lost: {anchor} ({len(returned)} returned dicts)"
+    others = [node.lineno for node in _own_returns(func) if not isinstance(node.value, ast.Dict)]
+    assert not others, f"{anchor}: a return that is not the literal at lines {others}"
+    # Every browser_state the module publishes is that function's result, passed straight on.
+    sent = [node.args[2] if len(node.args) > 2 else None for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] == "publish"
+            and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant)
+            and node.args[1].value == "browser_state"]
+    assert sent, f"anchor lost: {anchor} (no publish of browser_state)"
+    other = [ast.unparse(arg) if arg is not None else "<nothing>" for arg in sent
+             if not (isinstance(arg, ast.Call)
+                     and ast.unparse(arg.func).split(".")[-1] == "_build_browser_state")]
+    assert not other, f"{anchor}: browser_state published from {other}, not the anchored builder"
     return _keys(returned[0], anchor)
 
 
 def _learn_keys() -> set:
     anchor = "vaf/tools/learn_job.py run_learn_job publisher.publish({...})"
-    func = _function(_tree_of("vaf/tools/learn_job.py"), "run_learn_job", anchor)
-    frames = [_keys(node.args[0], anchor) for node in ast.walk(func)
-              if isinstance(node, ast.Call) and ast.unparse(node.func) == "publisher.publish"
-              and node.args and isinstance(node.args[0], ast.Dict)]
-    assert frames, f"anchor lost: {anchor}"
+    tree = _tree_of("vaf/tools/learn_job.py")
+    _function(tree, "run_learn_job", anchor)
+    receiver = _publisher_of(tree, "learn_state", anchor)
+    firsts = _publish_firsts(tree, receiver)
+    assert firsts, f"anchor lost: {anchor}"
+    # Each frame is a literal at the call: a variable there could carry any key.
+    other = [ast.unparse(arg) if arg is not None else "<nothing>" for arg in firsts
+             if not isinstance(arg, ast.Dict)]
+    assert not other, f"{anchor}: {receiver}.publish sends {other}, not a literal frame"
+    frames = [_keys(arg, anchor) for arg in firsts]
     union = set().union(*frames)
     declared = set(VAF_LIVE_VIEW_FIELDS["learn_state"])
     for frame in frames:
@@ -343,9 +472,12 @@ def test_every_declared_view_has_a_producer_anchor() -> None:
 
 @pytest.mark.parametrize("kind", sorted(_DECLARED))
 def test_every_producer_builds_exactly_the_declared_fields(kind: str) -> None:
-    """The keys the producer literally builds are the declared set, no more, no fewer.
-    MUTATIONS: add "elapsed": 0 to coder.py's payload - red; delete "loop" from
-    research_agent.py's payload - red; rename _build_browser_state - red, "anchor lost"."""
+    """The keys the producer literally builds are the declared set, no more, no fewer; the
+    literal is the whole payload (no later store, update or setdefault on it), and every
+    publish of the view sends it. MUTATIONS: add "elapsed": 0 to coder.py's payload - red;
+    `payload["elapsed"] = 1` after it - red; delete "loop" from research_agent.py's payload -
+    red; rename _build_browser_state - red, "anchor lost"; `publisher.publish(_x)` in
+    learn_job.py - red; a second `_coder_pub.publish({...})` - red."""
     built = _PRODUCERS[kind][1]()
     declared = set(VAF_LIVE_VIEW_FIELDS[kind])
     assert built == declared, (
@@ -378,15 +510,64 @@ def _page_branch(src: str, kind: str) -> str:
     return src[start:end if end != -1 else len(src)]
 
 
+def _strip_comments(src: str) -> str:
+    """TypeScript text without its `//` and `/* */` comments: a field named in a comment is
+    no read. Strings and template literals are kept as they are, so a `//` inside one (a
+    URL) is not taken for a comment. Named boundary: a regular expression literal that holds
+    `//` or `/*` is not recognised; the branches scanned here hold none."""
+    out, i, n, quote = [], 0, len(src), None
+    while i < n:
+        ch = src[i]
+        if quote:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(src[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+        elif ch in "'\"`":
+            quote = ch
+            out.append(ch)
+            i += 1
+        elif src.startswith("//", i):
+            end = src.find("\n", i)
+            i = n if end == -1 else end
+        elif src.startswith("/*", i):
+            end = src.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+            out.append(" ")
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+# `data.x`, `data?.x`, `data['x']` and `data?.['x']`: every spelling of one field read.
+_READ = re.compile(r"(?<![\w$.])data\s*(?:\?\.\s*|\.\s*)([A-Za-z_$][\w$]*)"
+                   r"|(?<![\w$.])data\s*(?:\?\.)?\[\s*(['\"`])([A-Za-z_$][\w$]*)\2\s*\]")
+# A read whose field cannot be named: a computed index, a spread, a destructuring.
+_UNREADABLE = re.compile(r"(?<![\w$.])data\s*(?:\?\.)?\[(?!\s*['\"`][A-Za-z_$][\w$]*['\"`]\s*\])"
+                         r"|\.\.\.\s*data\b|\}\s*=\s*data\b")
+
+
 def _page_reads(kind: str) -> set:
-    return set(re.findall(r"\bdata\.([A-Za-z_$][\w$]*)",
-                          _page_branch(PAGE.read_text(encoding="utf-8"), kind)))
+    branch = _strip_comments(_page_branch(PAGE.read_text(encoding="utf-8"), kind))
+    return {match.group(1) or match.group(3) for match in _READ.finditer(branch)}
+
+
+def _page_unreadable(kind: str) -> list:
+    branch = _strip_comments(_page_branch(PAGE.read_text(encoding="utf-8"), kind))
+    return [match.group(0) for match in _UNREADABLE.finditer(branch)]
 
 
 @pytest.mark.parametrize("kind", sorted(_DECLARED))
 def test_the_page_forwards_every_declared_field(kind: str) -> None:
-    """MUTATIONS: delete the `phases:` line of the coder_state branch - red; add "elapsed" to
-    the declaration and to coder.py's payload but not to the page - red."""
+    """A field named only in a comment is no read. MUTATIONS: delete the `phases:` line of the
+    coder_state branch - red; keep it as `phases: prev.coder?.phases ?? [], // data.phases`
+    - red; add "elapsed" to the declaration and to coder.py's payload but not to the page -
+    red."""
     missing = set(VAF_LIVE_VIEW_FIELDS[kind]) - _page_reads(kind)
     assert not missing, (
         f"web/app/page.tsx's {kind} branch does not read {sorted(missing)}: the field-by-field "
@@ -395,7 +576,12 @@ def test_the_page_forwards_every_declared_field(kind: str) -> None:
 
 @pytest.mark.parametrize("kind", sorted(_DECLARED))
 def test_the_page_reads_only_declared_fields(kind: str) -> None:
-    """MUTATION: add data.elapsedMs to the research_state branch - red."""
+    """MUTATIONS: add data.elapsedMs, data?.elapsedMs or data['elapsedMs'] to the
+    research_state branch - red; read data[key] there - red."""
+    unreadable = _page_unreadable(kind)
+    assert not unreadable, (
+        f"web/app/page.tsx's {kind} branch reads the frame in a way whose field cannot be "
+        f"named ({unreadable}); read each field by name")
     stray = _page_reads(kind) - set(VAF_LIVE_VIEW_FIELDS[kind]) - _PAGE_EXTRAS
     assert not stray, (
         f"web/app/page.tsx's {kind} branch reads {sorted(stray)}, which the producer never "

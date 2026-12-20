@@ -447,6 +447,10 @@ def render_ts(registry: Dict[str, Any]) -> bytes:
         if not re.fullmatch(r"[a-z_0-9]+", name):
             raise ExtractorError(f"the registry holds a name TypeScript cannot carry as is: {name!r}")
     for kind, fields in payload_fields.items():
+        # A kind is written as a bare object key: it must not start with a digit.
+        if not re.fullmatch(r"[a-z][a-z_0-9]*", kind):
+            raise ExtractorError(f"the registry holds a live view type TypeScript cannot carry "
+                                 f"as an object key: {kind!r}")
         for field in fields:
             # A field is written into a TypeScript string and a mapped type as is.
             if not isinstance(field, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", field):

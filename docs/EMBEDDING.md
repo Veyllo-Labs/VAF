@@ -3394,28 +3394,29 @@ which the sink never receives. Their types are one set you can import and switch
 
 The type and field names are the web socket's own (VAF's `/ws` protocol, its version and
 its error codes: [WEBUI_WEBSOCKET_FLOW.md](web-ui/WEBUI_WEBSOCKET_FLOW.md#message-types)):
-VAF's web interface adds routing
-(`sessionId`, `roomId`, on `tool_update` a `timestamp` and a `turnId`, and on
-`agent_message_update`, `agent_message_append` and `message_complete` the `turnId` of the
-event's stamp) and nothing else, so the frame your browser would get is these fields under this type. The ten live views
+VAF's web interface adds routing (`sessionId`, `roomId`, on `tool_update` a `timestamp`
+and a `turnId`, and on `agent_message_update`, `agent_message_append` and
+`message_complete` the `turnId` of the event's stamp) and nothing else, so the frame your
+browser would get is these fields under this type. The ten live views
 (`vaf.core.progress.VAF_LIVE_VIEW_TYPES`) are VAF's own agents' windows. For six of them
 (`coder_state`, `research_state`, `document_state`, `librarian_state`, `browser_state`,
 `learn_state`) the top-level fields in the table are declared
 (`vaf.core.progress.VAF_LIVE_VIEW_FIELDS`, an internal module like the type set) and
 versioned with the `/ws` protocol: a field removed or renamed is a break. What sits inside
 those fields is described in
-[WEBUI_WEBSOCKET_FLOW.md](web-ui/WEBUI_WEBSOCKET_FLOW.md#server--client) and may change with
-the view; the other four views' `data` is whatever that view shows. The session view commands (the ten
-rows from `workflow_start` on) are masked like every event, in the process that publishes
-them: a password the person typed in the chat arrives as `[redacted]` in a workflow line, in
-an attachment's extracted text (`content`) and in an edit's `newText`. An attachment's `data`,
-the file's bytes in base64 from which a PDF, an Office file or a workbook is drawn, is not
-masked, and the attachment list stored in the session keeps the text as written. A process of
-its own, such as `vaf workflow run` or a sub-agent child, holds none of the values typed in the
-chat (the end of "A chat's credentials are hidden in every event" below), so the
-frames it publishes show them. A VAF sub-agent runs in a process of
-its own and publishes its views there, so your listener hears the views of the agents that
-run in your process; a sub-agent child's views go to the VAF server on the same machine.
+[WEBUI_WEBSOCKET_FLOW.md](web-ui/WEBUI_WEBSOCKET_FLOW.md#server--client) and may change
+with the view; the other four views' `data` is whatever that view shows. The session view
+commands (the ten rows from `workflow_start` on) are masked like every event, in the
+process that publishes them: a password the person typed in the chat arrives as
+`[redacted]` in a workflow line, in an attachment's extracted text (`content`) and in an
+edit's `newText`. An attachment's `data`, the file's bytes in base64 from which a PDF, an
+Office file or a workbook is drawn, is not masked, and the attachment list stored in the
+session keeps the text as written. A process of its own, such as `vaf workflow run` or a
+sub-agent child, holds none of the values typed in the chat (the end of "A chat's
+credentials are hidden in every event" below), so the frames it publishes show them. A VAF
+sub-agent runs in a process of its own and publishes its views there, so your listener
+hears the views of the agents that run in your process; a sub-agent child's views go to
+the VAF server on the same machine.
 
 **Route by the stamp, never to everyone.** A process listener hears every account's
 agents. Send an event to the people of its `session_id` (the gauge, the cards) or its

@@ -235,6 +235,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- Pressing Stop when no answer was running in that chat, or only while messages were still
+  waiting, no longer stops your next message at once. This holds for the Stop button in the
+  web interface, cancelling in the Veyllo App, and `vaf.stop_session` in your own program. A
+  stop during the agent's correction of a reply that claimed a helper was running now ends
+  with the usual stop notice.
 - The Whare Wananga lines (a failed tool call re-fed with what was learned about it, a tool
   whose definition changed, a lesson learned from a runtime error) now show in the web chat's
   live step line while the turn runs, as they already did in the terminal. The lesson line goes

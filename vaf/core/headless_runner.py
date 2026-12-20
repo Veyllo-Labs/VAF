@@ -2295,10 +2295,6 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                         # turn on that chat, and LOAD_SESSION loads the chat it names itself.
                         answer_failed_load(task, e, contact=(
                             _binding.front_office_contact if _binding is not None else None))
-                        # A stop requested for this turn ends with it. task_done keeps stop
-                        # requests, and only the turn's own check further down consumes one;
-                        # left standing, it would stop the session's next turn instead.
-                        tq.clear_stop(task.session_id)
                         try:
                             tq.task_done(task=task)
                         except Exception:
@@ -3466,6 +3462,27 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                                           session_id=task.session_id)
                                       agent_events.publish(agent, "message_complete", {
                                           "content": _corr_final}, session_id=task.session_id)
+                        except _StopGenerationRequested:
+                            # A stop during the correction ends the correction with the stop
+                            # notice, after what it streamed. It is not raised on to the
+                            # turn's stop handler: the main answer is already shown, and its
+                            # delivery to a messenger, the draft editor and the compaction
+                            # below still run.
+                            try:
+                                tq.clear_stop(task.session_id)
+                            except Exception:
+                                pass
+                            try:
+                                _corr_partial = "".join(_corr_parts).strip()
+                                _corr_stopped = ((_corr_partial + "\n\n*[Generation stopped]*")
+                                                 if _corr_partial else "*[Generation stopped]*")
+                                agent_events.publish(agent, "agent_message_update", {
+                                    "role": "assistant", "content": _corr_stopped},
+                                    session_id=task.session_id)
+                                agent_events.publish(agent, "message_complete", {
+                                    "content": _corr_stopped}, session_id=task.session_id)
+                            except Exception:
+                                pass
                         except Exception as _hg_err:
                             print(f"[Headless] Hallucination guard error: {_hg_err}")
                     # ── End hallucination guard ───────────────────────────────────────
@@ -4284,6 +4301,11 @@ def run_headless_agent(worker_id: int = 1, total_workers: int = 1, *,
                                         f"Sub-Agent '{result_task.agent_type}' TIMEOUT."
                                     )
 
+                            # Deliberate, although the queue disarms an idle chat's stop
+                            # by itself: while this pass holds the chat's claim the chat
+                            # counts as running, so a stop pressed now is armed, and it would
+                            # stop the summary turn below, which is how the results are
+                            # delivered at all.
                             if cancelled_sessions:
                                 try:
                                     for sid in cancelled_sessions:

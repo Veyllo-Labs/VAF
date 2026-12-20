@@ -439,8 +439,8 @@ def test_the_runner_runs_no_turn_on_a_chat_that_did_not_load():
     assert "answer_failed_load(task, e, contact=" in branch
     after = branch.split("answer_failed_load(task, e, contact=", 1)[1]
     assert "continue" in after
-    # task_done keeps stop requests; one meant for this turn would stop the next one.
-    assert after.index("tq.clear_stop(task.session_id)") < after.index("continue")
+    # A stop meant for this turn ends with its task_done (the queue disarms an idle chat):
+    # tests/test_stop_flag_lifetime.py runs the real loop over a failed load.
 
 
 def test_a_sub_agent_result_that_cannot_be_summarized_tells_only_its_own_chat(monkeypatch):

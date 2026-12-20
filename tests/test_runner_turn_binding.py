@@ -420,11 +420,13 @@ class _Web:
         return record
 
 
-def _run_loop(monkeypatch, agent, tasks, on_empty, provider, web=None, **runner):
+def _run_loop(monkeypatch, agent, tasks, on_empty, provider, web=None, queue=None, **runner):
     """The real `run_headless_agent`, worker 1 unless `runner` names another (`worker_id`,
     `total_workers`, `on_ready`), until two idle passes are over. `web` records
     what reaches the web interface through its listener of the event port (the turn's frames
-    and the drain's, and the turn leaving the queue)."""
+    and the drain's, and the turn leaving the queue). `queue` runs the loop over that queue
+    (a real `TaskQueue`, its tasks added beforehand) instead of `tasks` and `on_empty`; it is
+    idle when nothing is queued and nothing is in flight."""
     import time as _time
 
     import vaf.core.headless_runner as hr
@@ -444,13 +446,19 @@ def _run_loop(monkeypatch, agent, tasks, on_empty, provider, web=None, **runner)
     monkeypatch.setattr(ipc_mod, "_ipc_instance", None)
     monkeypatch.setattr(agent, "collect_room_wake", lambda **k: None)
     _use(agent, provider)
-    queue = _Queue(tasks, on_empty)
+    real = queue is not None
+    queue = queue if real else _Queue(tasks, on_empty)
+
+    def _idle():
+        if real:
+            return queue.get_queue_size() == 0 and not queue.is_busy()
+        return not queue.tasks and queue.on_empty is None
 
     def _sleep(seconds):
         if seconds >= 1:                     # the loop's error path
             state["error"] = True
             raise _LoopStop()
-        if not queue.tasks and queue.on_empty is None:
+        if _idle():
             state["idle"] += 1
             if state["idle"] >= 2:
                 raise _LoopStop()

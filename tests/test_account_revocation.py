@@ -666,11 +666,18 @@ def test_the_grants_list_never_shows_another_accounts_grants():
 def test_a_chat_known_only_from_a_background_command_keeps_its_next_turn(monkeypatch):
     """Narrowing an account's tools stops its work. A chat with no turn running or queued,
     found only through a background command, kept the stop flag, and the runner swallowed
-    that chat's next message. MUTATION: leave the flag set."""
+    that chat's next message. The chat with a turn in flight is found by the queue itself and
+    stopped. MUTATION: arm the flag in `TaskQueue.stop_chat` whether or not the chat runs."""
     from vaf.core import processes
+    from vaf.core.platform import Platform
     from vaf.core.task_queue import TaskQueue
+    monkeypatch.setattr(TaskQueue, "_instance", None)
+    monkeypatch.setattr(Platform, "stop_webui_subagent_processes",
+                        staticmethod(lambda *a, **k: 0))
     tq = TaskQueue()
-    monkeypatch.setattr(TaskQueue, "sessions_for_scope", lambda self, key: {"web_chat-run"})
+    tq.add("web_chat-run", "a turn", metadata={"user_scope_id": SCOPE})
+    running = tq.get(timeout=0, worker_id="t")
+    assert running is not None and running.session_id == "web_chat-run"
     monkeypatch.setattr(processes, "list_for_scope",
                         lambda key: [SimpleNamespace(session_id="web_chat-idle")])
     monkeypatch.setattr(processes, "stop", lambda record: "stopped")
@@ -679,8 +686,8 @@ def test_a_chat_known_only_from_a_background_command_keeps_its_next_turn(monkeyp
         assert summary == {"sessions": 2, "processes": 1}
         assert tq.should_stop("web_chat-run") and not tq.should_stop("web_chat-idle")
     finally:
-        tq.clear_stop("web_chat-run")
-        tq.clear_stop("web_chat-idle")
+        tq.task_done(task=running, worker_id="t")
+    assert not tq.should_stop("web_chat-run")
 
 
 def test_the_machine_owner_stands_under_any_of_its_names(monkeypatch):

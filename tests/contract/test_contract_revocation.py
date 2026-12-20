@@ -7,8 +7,9 @@ away: `vaf.revoke_account`" and "Headless safety: tool confirmation").
 What an embedder's admin panel is built on: a revoked account runs nothing through
 `ToolCaller`, whatever role its caller carries; restoring lifts that; stopping an account's
 work does NOT revoke it; listeners hear the scope; `stop_session` answers with its documented
-keys and never raises. And the standing grants: given per account, listed back, taken back.
-Error strings are pinned by prefix only.
+keys and never raises, and a stop pressed after the reply leaves the next reply alone. And
+the standing grants: given per account, listed back, taken back. Error strings are pinned by
+prefix only.
 """
 from pathlib import Path
 
@@ -76,6 +77,17 @@ def test_stop_session_answers_with_its_documented_keys():
     assert {"dropped", "killed", "subagents_kept", "gate_cancelled"} <= set(result)
     assert vaf.stop_session("") == {"dropped": 0, "killed": 0, "subagents_kept": False,
                                     "gate_cancelled": False}
+
+
+def test_a_stop_after_the_reply_does_not_stop_the_next_one(tmp_path, monkeypatch):
+    # A Stop that lands once the reply is over (a button still clickable for a moment) finds
+    # nothing running, and the chat's next run() answers normally.
+    monkeypatch.chdir(tmp_path)
+    agent = vaf.Agent(backend=vaf.ScriptedBackend(["First answer.", "Second answer."]))
+    chat = agent.new_session()
+    assert agent.run("one") == "First answer."
+    assert vaf.stop_session(chat, include_subagents=False)["dropped"] == 0
+    assert agent.run("two") == "Second answer."
 
 
 def test_standing_grants_are_per_account_and_can_be_taken_back(tmp_path, monkeypatch):

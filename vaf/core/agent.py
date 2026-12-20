@@ -1810,6 +1810,33 @@ def _producing_self(method):
     return run
 
 
+def _turn_running_self(method):
+    """Run ``method`` as a running turn of the agent's chat (``TaskQueue.turn_running``), so
+    a Stop pressed meanwhile arms the chat's stop flag and the turn's own checks see it, and
+    a stop the turn never consumed ends with it instead of stopping the chat's next turn.
+    The chat is the one the loop-top stop check reads, taken at entry and released at exit.
+    A decorator, so the method keeps its name, signature and source.
+
+    Named boundary: a turn that switches its chat mid-turn stays registered under the chat
+    it started on. A queue that cannot be reached (or a stand-in without the method) runs the
+    turn undeclared, as before."""
+    @functools.wraps(method)
+    def run(self, *args, **kwargs):
+        sid = getattr(self, "current_session_id", None) or getattr(self, "_session_id", None)
+        turn = None
+        try:
+            from vaf.core.task_queue import TaskQueue
+            turn = TaskQueue().turn_running(sid)
+        except Exception:
+            turn = None
+        if not (hasattr(turn, "__enter__") and hasattr(turn, "__exit__")):
+            import contextlib
+            turn = contextlib.nullcontext()
+        with turn:
+            return method(self, *args, **kwargs)
+    return run
+
+
 class Agent:
     """The VAF engine: one instance = one conversation over one LLM backend.
 
@@ -10810,6 +10837,7 @@ class Agent:
             return None
         return get_last_interaction(getattr(self, "_current_user_scope_id", None))
 
+    @_turn_running_self
     def chat_step(
         self,
         user_input: str,

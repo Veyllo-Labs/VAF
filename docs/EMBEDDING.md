@@ -952,7 +952,9 @@ Four things to know, stated plainly:
   publishes none of them ("What does not arrive yet" in the events section).
 - **Stop needs a stored chat.** `vaf.stop_session(id)` ends the reply of the agent that is on
   that chat at its next chunk. An agent on no chat (never given `session=`, never moved with
-  `Agent.new_session` or `Agent.load_session_context`) has nothing to stop by id.
+  `Agent.new_session` or `Agent.load_session_context`) has nothing to stop by id. A stop
+  while nothing of the chat runs only drops its queued turns: the next `run()` starts
+  normally. Before, it stopped the next `run()` at once.
 - **A browser UI over VAF's own web server is the other lane.** VAF's web server serves the
   web interface itself, from a folder of built files, and `vaf server ui set <folder>` makes
   it serve a folder you built yourself instead: on VAF's own address, behind VAF's sign-in
@@ -3839,7 +3841,10 @@ vaf.stop_session(session_id)    # your Stop button for one chat
   `load_session_context`; an agent on no chat has nothing to stop by id), drops the chat's
   queued follow-ups, answers a waiting confirmation "cancel" and -
   unless you pass `include_subagents=False` while sub-agents run - ends the sub-agent
-  processes and reports their tasks cancelled. Returns what it did; never raises.
+  processes and reports their tasks cancelled. Returns what it did; never raises. A stop
+  while nothing of the chat runs (a `run()`, or a turn a worker took from the queue) only
+  drops its queued turns: the next `run()` starts normally. Before, it stopped the next
+  `run()` at once.
 - `stop_account_work(scope)` runs that for every chat the account has queued or running,
   ends its background host commands too (Stop deliberately spares those), and calls each
   listener registered with `add_revocation_listener(fn)` as `fn(scope)` - VAF's web server

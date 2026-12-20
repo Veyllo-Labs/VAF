@@ -15,7 +15,10 @@ WHAT IT DOES.
 - `stop_session(session_id)` is the Stop button as a function: the generation stops at the
   next check, queued follow-ups are dropped, a waiting confirmation dialog is answered
   "cancel", and - unless `include_subagents=False` - the session's sub-agent processes are
-  ended and their tasks reported as cancelled. The WebSocket Stop handler calls it.
+  ended and their tasks reported as cancelled. The WebSocket Stop handler calls it. A stop
+  finds the chat's running turn (taken from the queue or running in this process) and arms
+  the flag for it; with nothing running it only drops the queued turns, so the next turn
+  starts normally (`TaskQueue.stop_chat`).
 - `stop_account_work(user_scope_id)` does that for every session the account has queued or
   running, stops the account's background commands (`vaf.core.processes`) - which Stop
   deliberately spares and a revocation does not - and tells the registered listeners (the
@@ -111,16 +114,16 @@ def remove_revocation_listener(listener: Callable[[str], None]) -> None:
 def stop_session(session_id: str, *, include_subagents: bool = True,
                  reason: str = "[USER_CANCELLED] Stopped/Cancelled by user via stop button.") -> Dict:
     """Stop one chat: generation, queued follow-ups, a waiting confirmation and - unless
-    told otherwise - its sub-agents. Returns what it did. Never raises."""
+    told otherwise - its sub-agents. Returns what it did. Never raises. The generation is
+    stopped only when a turn of the chat runs; with none running, the next turn starts
+    normally."""
     sid = str(session_id or "").strip()
     result = {"dropped": 0, "killed": 0, "subagents_kept": False, "gate_cancelled": False}
     if not sid:
         return result
     try:
         from vaf.core.task_queue import TaskQueue
-        tq = TaskQueue()
-        tq.request_stop(sid)
-        result["dropped"] = tq.drop_queued_tasks_for_session(sid)
+        result["dropped"], _armed = TaskQueue().stop_chat(sid)
     except Exception:
         pass
     try:
@@ -168,10 +171,6 @@ def stop_account_work(user_scope_id) -> Dict:
         sessions |= TaskQueue().sessions_for_scope(key)
     except Exception:
         pass
-    # A chat known only from a background command has no turn running or queued, so the stop
-    # flag stop_session leaves would wait for that chat's NEXT turn and swallow it - for an
-    # account whose tools were only narrowed, that is the person's next message.
-    queued = set(sessions)
     try:
         from vaf.core import processes
         for record in processes.list_for_scope(key):
@@ -186,12 +185,6 @@ def stop_account_work(user_scope_id) -> Dict:
         pass
     for sid in sorted(sessions):
         stop_session(sid, include_subagents=True, reason=reason)
-        if sid not in queued:
-            try:
-                from vaf.core.task_queue import TaskQueue
-                TaskQueue().clear_stop(sid)
-            except Exception:
-                pass
     summary["sessions"] = len(sessions)
     with _lock:
         listeners = list(_listeners)

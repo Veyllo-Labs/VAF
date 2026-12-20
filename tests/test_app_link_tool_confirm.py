@@ -566,17 +566,21 @@ def test_app_cancel_stops_the_turn_and_runs_nothing(world, monkeypatch):
     reply = bridge.turn_started(meta)
     client.pump()
     client.frames.clear()
-    call = _Call(agent, "host_bash", {"command": "uname -a"}, device_id=row["device_id"],
-                 reply_id=reply)
-    card = _card_out()
-    assert card.ask_id == reply
-    client.send({"t": "cancel", "id": reply})
-    outcome = call.result()
-    assert runs == [] and not outcome.dispatched
-    assert outcome.result == _sentence("host_bash", confirmations.GATE_STOPPED)
-    client.pump()
-    assert not client.of("done"), "the running reply was cut by the card's cancel"
-    assert TaskQueue().should_stop(world.chat)
+    # The call runs as a turn of the chat, as chat_step declares it: a stop is armed only
+    # for a chat that runs, and it ends when the turn does.
+    with TaskQueue().turn_running(world.chat):
+        call = _Call(agent, "host_bash", {"command": "uname -a"}, device_id=row["device_id"],
+                     reply_id=reply)
+        card = _card_out()
+        assert card.ask_id == reply
+        client.send({"t": "cancel", "id": reply})
+        outcome = call.result()
+        assert runs == [] and not outcome.dispatched
+        assert outcome.result == _sentence("host_bash", confirmations.GATE_STOPPED)
+        client.pump()
+        assert not client.of("done"), "the running reply was cut by the card's cancel"
+        assert TaskQueue().should_stop(world.chat)
+    assert not TaskQueue().should_stop(world.chat)
 
 
 # ── every gate of a person's app turn goes to the device (AC 8, AC 9) ─────────────────────

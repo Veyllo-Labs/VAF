@@ -99,7 +99,8 @@ def test_the_runner_answers_a_failed_turn_through_the_one_helper():
     `err_text = f"Sorry, something went wrong: {err_msg}"` block back in the handler - red."""
     src = (ROOT / "vaf" / "core" / "headless_runner.py").read_text(encoding="utf-8")
     assert src.count("Sorry, something went wrong") == 1
-    handler = src.split("except _StopGenerationRequested:", 1)[1].split("finally:", 1)[0]
+    # The turn's own stop handler is the last one: the correction pass handles its stop earlier.
+    handler = src.rsplit("except _StopGenerationRequested:", 1)[1].split("finally:", 1)[0]
     assert ('_send_turn_error_reply(\n                        task, e, '
             'contact=getattr(agent, "_front_office_contact", None))') in handler
     for send in ("send_telegram_reply(", "send_discord_reply(", "send_whatsapp_reply("):

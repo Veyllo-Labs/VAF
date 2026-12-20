@@ -588,8 +588,13 @@ class Agent:
         # Entered BEFORE the engine is touched: the first run builds it, and the build's
         # session load declares the chat on this thread for good; inside the scope that
         # declaration ends with the turn too, so the host's own value comes back.
+        # The turn runs from here, engine build included: a Stop pressed while the first run
+        # still builds the engine (system prompt, local model) arms the flag and stops the
+        # turn at its first check. The engine's chat_step declares its own turn as well; the
+        # count nests, and the last exit takes away a stop that nobody consumed.
         from vaf.core.subagent_ipc import session_context, set_current_session_id
-        with session_context(self._session_id):
+        from vaf.core.task_queue import TaskQueue
+        with TaskQueue().turn_running(self._session_id), session_context(self._session_id):
             core = self.core
             # Re-assert identity every turn: session loads rebind identity from
             # session metadata unconditionally, so a bound scope must be

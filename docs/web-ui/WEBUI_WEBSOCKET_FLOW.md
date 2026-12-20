@@ -700,7 +700,8 @@ name the snapshot's digest.
   connection's current session is used, and with neither nothing happens and no frame is sent. A
   session the caller does not own stops nothing; it is logged and answered `error` (`code:
   "access_denied"`, `command: "stop_generation"`; `_ws_session_owner_ok`, `allow_missing`). The call goes to `vaf.stop_session` (the generation, queued follow-ups, a
-  waiting confirmation) and cancels the session's in-flight attachment indexing. A running
+  waiting confirmation) and cancels the session's in-flight attachment indexing. A stop while
+  nothing of the chat runs drops its queued messages and leaves the next one alone. A running
   sub-agent is stopped only with `scope: "all"`. Answered with `generation_stopped`
   (`{ sessionId, subagentsKept }`).
 - `artifact_edit` (`{ sessionId?, file, code, source? }`): the artifact panel saving an edit

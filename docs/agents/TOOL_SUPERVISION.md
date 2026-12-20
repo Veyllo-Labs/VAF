@@ -219,9 +219,16 @@ The Stop button is one framework function, `vaf.core.revocation.stop_session(ses
 (the WebSocket handler in `vaf/harness/web_server.py` calls it; it is on the facade as
 `vaf.stop_session`):
 
-1. `TaskQueue.request_stop(session_id)` - sets a stop flag that the in-process bounded waits and the
-   engine's subprocess wait both poll, so in-flight work aborts within roughly the poll interval.
-2. `TaskQueue.drop_queued_tasks_for_session` - queued (not yet running) follow-ups are dropped.
+1. `TaskQueue.stop_chat(session_id)` - drops the queued (not yet running) follow-ups and, in the
+   same lock hold, sets a stop flag that the in-process bounded waits and the engine's subprocess
+   wait both poll, so in-flight work aborts within roughly the poll interval. The flag is set only
+   while the chat runs (a task a worker took, a drain claim, or a `chat_step`/`run()` declared
+   with `TaskQueue.turn_running`) and is taken away when the chat goes idle (`task_done`, the
+   release of a claim, the end of the turn): a stop that found nothing running does not stop the
+   chat's next turn. The one hold means a stop and a worker's `get` never miss each other: the
+   task is either still queued (dropped) or already taken (flagged).
+2. A turn a worker took but has not started yet sees the flag at the runner's start check and does
+   not run.
 3. A confirmation dialog the session is waiting on is answered "cancel"
    (`vaf.core.confirmation_store.cancel_gate`). The wait itself runs in half-second slices and checks
    the stop flag and a revoked account too, so it never holds a stopped turn for its five
@@ -338,8 +345,8 @@ Requests are processed by worker threads pulling from a single shared `TaskQueue
   lock holds in **both** policies, so `weighted_fair` only adds lane fairness across task classes (recommended
   alongside `parallel_main_workers > 1`).
 
-Stop requests are per-session (`request_stop` / `should_stop` / `clear_stop`), so stopping one
-session never affects another.
+Stop requests are per-session (`stop_chat` / `should_stop` / `clear_stop`), so stopping one
+session never affects another, and they live only while that session runs.
 
 Known limitations with more than one worker (only worker #1 owns the web-interface registration):
 editing a **custom tool** in Settings hot-reloads worker #1 only - workers 2..N keep the old tool

@@ -640,7 +640,8 @@ def test_a_stop_reaches_only_the_stream_of_its_own_chat():
     assert _stop_stream_for(mine, SESSION) is mine
     assert _stop_stream_for(lambda t: None, SESSION) is None and _stop_stream_for(None, SESSION) is None
     loop = inspect.getsource(__import__("vaf.core.headless_runner", fromlist=["x"]).run_headless_agent)
-    handler = loop.split("except _StopGenerationRequested:", 1)[1].split("except Exception as e:", 1)[0]
+    # The turn's own handler is the last one: the correction pass handles its stop earlier.
+    handler = loop.rsplit("except _StopGenerationRequested:", 1)[1].split("except Exception as e:", 1)[0]
     assert '_stop_stream_for(locals().get("webui_stream_callback"),' in handler
     assert "isinstance(_stopped_stream, _ChatTurnStream)" not in handler
 

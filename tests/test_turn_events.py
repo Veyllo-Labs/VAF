@@ -475,13 +475,14 @@ def test_the_runner_publishes_these_shapes():
     site is red here. The round stream's data is built in `_ChatTurnStream._send` (the one
     non-literal). The drain's fifteen: four window lines, four output blocks, the summary
     stream, its final message and fallback (two each) and the failure notice (two). The
-    queue's `turn_left_queue` is covered in tests/test_live_view_server.py."""
+    queue's `turn_left_queue` is covered in tests/test_live_view_server.py, the correction
+    pass's stop notice (an update and a final message) in tests/test_stop_flag_lifetime.py."""
     shapes = Counter((t, keys) for t, keys, _ in _runner_publishes())
     assert shapes == Counter({
-        ("agent_message_update", ("role", "content")): 12,
+        ("agent_message_update", ("role", "content")): 13,
         ("agent_message_update", None): 1,
         ("agent_message_append", ("role", "content", "kind")): 1,
-        ("message_complete", ("content",)): 10,
+        ("message_complete", ("content",)): 11,
         ("clear_last_assistant", ("round",)): 2,
         ("stats", ("stats",)): 4,
         ("model_state", ("loaded", "persistent", "provider")): 1,
@@ -500,7 +501,7 @@ def test_every_runner_publish_names_its_chat():
     turns. MUTATION: remove `session_id=` from one publish, or `user_scope_id=None` from a
     chatless one or from the turn's end - red."""
     sites = _runner_publishes()
-    assert len(sites) == 40
+    assert len(sites) == 42
     chatless, chat_without_account = [], []
     for event_type, _keys, call in sites:
         kwargs = {k.arg: k.value for k in call.keywords}

@@ -222,9 +222,12 @@ the answer and returns it:
   `[SYSTEM_LOG_ONLY]` counts as a failed turn. VAF's own readers and hosts do exactly this.
 
 A running turn is stopped with `vaf.stop_session(session_id)` (underneath,
-`TaskQueue().request_stop`). The engine checks at the loop top, between stream chunks, before
+`TaskQueue().stop_chat`). The engine checks at the loop top, between stream chunks, before
 each tool (the calls inside a `multi_tool_use.parallel` wrapper included) and after a tool
-round; a stop in the stream runs none of that round's tool calls.
+round; a stop in the stream runs none of that round's tool calls. The flag is armed only
+while the chat's turn runs (a task a worker took from the queue, or a `chat_step` or `run()`
+in progress: `chat_step` declares itself with `TaskQueue.turn_running`), and it ends when the
+chat goes idle, so a stop that found nothing running does not stop the next turn.
 
 ## complete
 

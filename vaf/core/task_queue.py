@@ -19,6 +19,11 @@ The order, in this precedence:
 - **One turn per chat at a time.** A task whose session is in flight is skipped and keeps its
   place; the next eligible one is taken.
 
+The queue also holds each chat's stop flag. ``stop_chat`` (the Stop button, through
+``vaf.core.revocation.stop_session``) drops the chat's queued turns and arms the flag only
+while something of the chat runs; the flag ends when the chat goes idle, so a stop that found
+nothing running never reaches the chat's next turn.
+
 A turn queued with ``on_wait`` hears its place (:class:`vaf.core.fair_queue.WaitInfo`,
 resource ``chat``) whenever it changes, and position 0 when a worker takes it after a wait.
 The place is the place in line: it ignores whether the turn's own chat is still busy, so a
@@ -40,6 +45,7 @@ turn per round per band); channel turns get the fair order but no waiting messag
 be an extra outbound message on someone's messenger); thinking and automation runs, the
 voice call reply, sub-agents and the coder do not wait here (see ``fair_queue``).
 """
+import contextlib
 import itertools
 import math
 import threading
@@ -111,6 +117,16 @@ class _Watch:
 
 
 class TaskQueue:
+    """The process's one task queue (a singleton), and the owner of the per-chat stop flag.
+
+    A chat's stop request lives only while that chat runs: a task a worker took
+    (``get``) or a drain claim (``try_claim_session``), or a turn running in this process
+    (``turn_running``, entered by ``Agent.chat_step`` and the facade's ``run()``). The Stop
+    button arms it through ``stop_chat``, which also drops the chat's queued turns in the
+    same lock hold, and every transition that leaves the chat idle disarms it. A stop with
+    nothing of the chat running therefore stops nothing later: before, the flag waited for
+    the chat's next turn and stopped that one at once."""
+
     TASK_CLASS_INTERACTIVE = "interactive"
     TASK_CLASS_AUTOMATION = "automation"
     TASK_CLASS_BACKGROUND = "background"
@@ -136,6 +152,9 @@ class TaskQueue:
                     cls._instance.active_task = None
                     cls._instance._stop_requests = set()  # Session IDs that requested stop
                     cls._instance._session_inflight = set()
+                    # session -> how many turns of it run in this process outside a worker's
+                    # task (turn_running): a stop is armed for them too.
+                    cls._instance._turns = {}
                     cls._instance._inflight_by_worker = {}
                     cls._instance._inflight_since = {}
                     cls._instance._class_weights = {
@@ -175,7 +194,9 @@ class TaskQueue:
         return cls._instance
 
     def request_stop(self, session_id: str):
-        """Request generation stop for a specific session."""
+        """Arm the stop flag of a session, unconditionally: the low-level arm. It does not ask
+        whether the chat runs, so a flag armed for an idle chat waits for that chat's next
+        turn. The Stop button goes through ``stop_chat``, which arms only a running chat."""
         with self._cv:
             self._stop_requests.add(session_id)
 
@@ -187,6 +208,61 @@ class TaskQueue:
     def clear_stop(self, session_id: str):
         """Clear the stop request for a session (called after stopping)."""
         with self._cv:
+            self._stop_requests.discard(session_id)
+
+    def stop_chat(self, session_id: str) -> Tuple[int, bool]:
+        """The Stop button on the queue: drop the chat's queued turns and arm its stop flag
+        if something of it runs, both in ONE lock hold. Returns ``(dropped, armed)``.
+
+        One hold is what makes a stop and a worker's ``get`` exclusive: ``get`` pops a task,
+        marks its chat in flight and unqueues it in one hold too, so a stop finds that task
+        either still queued (dropped, it never runs) or taken (in flight, armed, the turn's
+        first check stops it). With nothing running the flag stays down, so the chat's next
+        turn starts normally."""
+        sid = str(session_id or "")
+        if not sid:
+            return 0, False
+        with self._cv:
+            removed, deliveries = self._drop_queued_locked(sid, None)
+            armed = self._running_locked(sid)
+            if armed:
+                self._stop_requests.add(sid)
+        self._deliver(deliveries)
+        return removed, armed
+
+    @contextlib.contextmanager
+    def turn_running(self, session_id: Optional[str]):
+        """Declare a turn of this chat running in this process for the ``with`` body, so a
+        Stop meanwhile arms the flag (``stop_chat``). Counted, so turns nest (the facade's
+        ``run()`` around ``chat_step``, the runner's correction pass inside a task); the last
+        exit of an otherwise idle chat takes a stop request that nobody consumed away. An
+        empty id declares nothing."""
+        sid = str(session_id or "")
+        if not sid:
+            yield
+            return
+        with self._cv:
+            self._turns[sid] = self._turns.get(sid, 0) + 1
+        try:
+            yield
+        finally:
+            with self._cv:
+                left = self._turns.get(sid, 0) - 1
+                if left > 0:
+                    self._turns[sid] = left
+                else:
+                    self._turns.pop(sid, None)
+                self._disarm_if_idle_locked(sid)
+
+    def _running_locked(self, session_id) -> bool:
+        """Whether something of this chat runs: a worker's task or a drain claim
+        (``_session_inflight``) or a turn declared with ``turn_running``. Caller holds _cv."""
+        return session_id in self._session_inflight or self._turns.get(session_id, 0) > 0
+
+    def _disarm_if_idle_locked(self, session_id) -> None:
+        """Take the chat's stop request away unless something of it still runs: called after
+        every transition that can leave a chat idle, in the same hold. Caller holds _cv."""
+        if session_id in self._stop_requests and not self._running_locked(session_id):
             self._stop_requests.discard(session_id)
 
     def set_workers(self, workers: int) -> None:
@@ -205,8 +281,17 @@ class TaskQueue:
         sid = str(session_id or "")
         if not sid:
             return 0
-        removed = 0
-        deliveries: List[Tuple[_Watch, int, WaitInfo]] = []
+        with self._cv:
+            removed, deliveries = self._drop_queued_locked(sid, where)
+        self._deliver(deliveries)
+        return removed
+
+    def _drop_queued_locked(self, sid: str, where: Optional[Callable[[AgentTask], bool]]
+                            ) -> Tuple[int, List[Tuple[_Watch, int, WaitInfo]]]:
+        """The body of ``drop_queued_tasks_for_session`` under a hold the caller already has:
+        the number removed and the place reports to deliver once the lock is released."""
+        if not self._queued_by_session.get(sid):
+            return 0, []
 
         def _drop(task: AgentTask) -> bool:
             if str(task.session_id) != sid:
@@ -218,34 +303,31 @@ class TaskQueue:
             except Exception:
                 return False
 
-        with self._cv:
-            if not self._queued_by_session.get(sid):
-                return 0
-            taken: List[AgentTask] = []
-            for band in list(self._orders):
-                order = self._orders[band]
-                taken += order.remove_where(_drop)
-                if not order:
-                    del self._orders[band]
-            removed = len(taken)
-            gone = {id(t) for t in taken}
-            kept = deque(t for t in self._queued_by_session.get(sid, ()) if id(t) not in gone)
-            if kept:
-                self._queued_by_session[sid] = kept
-            else:
-                self._queued_by_session.pop(sid, None)
-            # The dropped turns will never run: their watchers leave without a word.
-            watchers = deque(w for w in self._watch.get(sid, ()) if id(w.task) not in gone)
-            if watchers:
-                self._watch[sid] = watchers
-            else:
-                self._watch.pop(sid, None)
-                self._shown.discard(sid)
-            if removed:
-                deliveries = self._recompute_locked(touched=(sid,) if watchers else ())
-                self._cv.notify_all()
-        self._deliver(deliveries)
-        return removed
+        deliveries: List[Tuple[_Watch, int, WaitInfo]] = []
+        taken: List[AgentTask] = []
+        for band in list(self._orders):
+            order = self._orders[band]
+            taken += order.remove_where(_drop)
+            if not order:
+                del self._orders[band]
+        removed = len(taken)
+        gone = {id(t) for t in taken}
+        kept = deque(t for t in self._queued_by_session.get(sid, ()) if id(t) not in gone)
+        if kept:
+            self._queued_by_session[sid] = kept
+        else:
+            self._queued_by_session.pop(sid, None)
+        # The dropped turns will never run: their watchers leave without a word.
+        watchers = deque(w for w in self._watch.get(sid, ()) if id(w.task) not in gone)
+        if watchers:
+            self._watch[sid] = watchers
+        else:
+            self._watch.pop(sid, None)
+            self._shown.discard(sid)
+        if removed:
+            deliveries = self._recompute_locked(touched=(sid,) if watchers else ())
+            self._cv.notify_all()
+        return removed, deliveries
 
     def add(
         self,
@@ -326,9 +408,13 @@ class TaskQueue:
             # self-heals. Without this, one missed task_done() parks every later
             # task for that session forever (_pop_next_task_locked skips in-flight
             # sessions), and the caller then dereferences the None it gets back.
-            previous = self._inflight_by_worker.get(worker_key)
+            # Released once: kept on record, the worker's next get() would release that
+            # chat again, by then perhaps another worker's task or the drain's claim.
+            previous = self._inflight_by_worker.pop(worker_key, None)
+            self._inflight_since.pop(worker_key, None)
             if previous is not None:
                 self._session_inflight.discard(previous.session_id)
+                self._disarm_if_idle_locked(previous.session_id)
                 if self.active_task is previous:
                     self.active_task = None
             self._end_service_locked(worker_key)
@@ -364,7 +450,10 @@ class TaskQueue:
         """
         with self._cv:
             self.active_task = None
+            released = list(self._session_inflight)
             self._session_inflight.clear()
+            for sid in released:
+                self._disarm_if_idle_locked(sid)
             self._inflight_by_worker.clear()
             self._inflight_since.clear()
             self._service_start.clear()
@@ -402,6 +491,7 @@ class TaskQueue:
             return
         with self._cv:
             self._session_inflight.discard(session_id)
+            self._disarm_if_idle_locked(session_id)
             self._cv.notify_all()
 
     def stalled_tasks(self, threshold_s: float) -> "List[Dict[str, Any]]":
@@ -433,12 +523,15 @@ class TaskQueue:
         return out
 
     def task_done(self, task: Optional[AgentTask] = None, worker_id: Optional[str] = None):
-        """Mark a task as done and release session in-flight lock."""
+        """Mark a task as done and release session in-flight lock. A stop request of the
+        task's chat that nobody consumed ends here too, unless the chat still runs: left
+        standing, it would stop the chat's next turn."""
         worker_key = worker_id or str(threading.get_ident())
         with self._cv:
             resolved = task or self._inflight_by_worker.get(worker_key)
             if resolved is not None:
                 self._session_inflight.discard(resolved.session_id)
+                self._disarm_if_idle_locked(resolved.session_id)
             self._inflight_by_worker.pop(worker_key, None)
             self._inflight_since.pop(worker_key, None)
             self._end_service_locked(worker_key)
@@ -890,6 +983,7 @@ class TaskQueue:
             self._service_start.pop(key, None)
             if task is not None:
                 self._session_inflight.discard(task.session_id)
+                self._disarm_if_idle_locked(task.session_id)
         if self.active_task is not None and self.active_task.session_id not in self._session_inflight:
             self.active_task = next(iter(self._inflight_by_worker.values()), None)
         self._cv.notify_all()

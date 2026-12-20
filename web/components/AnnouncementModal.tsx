@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { useTranslations } from 'next-intl';
 import type { ChangelogEntry, ChangeKind } from '@/lib/changelog';
 import { useThemeStore } from '@/lib/themeStore';
@@ -83,6 +84,8 @@ export default function AnnouncementModal({
 
   // Pick the palette for the active theme (hook must run before the early return).
   const C = useThemeStore((s) => s.theme) === 'dark' ? C_DARK : C_LIGHT;
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(dialogRef, isOpen);
 
   if (!isOpen) return null;
 
@@ -92,10 +95,13 @@ export default function AnnouncementModal({
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
+      tabIndex={-1}
       onClick={waiting ? undefined : onClose}
       style={{
+        outline: 'none',
         position: 'fixed', inset: 0, zIndex: 1000, display: 'flex',
         alignItems: 'center', justifyContent: 'center', padding: 22,
         background: C.scrim, backdropFilter: 'blur(4px)',

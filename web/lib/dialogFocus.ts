@@ -1,0 +1,231 @@
+// SPDX-FileCopyrightText: 2026 Veyllo GmbH
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Additional permissions and terms under AGPL Section 7: see LICENSING.md
+
+/**
+ * Keyboard focus for modal dialogs: moved in when a dialog opens, held inside while it is
+ * open, given back when it closes. `aria-modal="true"` promises exactly that to assistive
+ * technology, so an overlay claims the attribute only together with a registration here.
+ *
+ * DOM only, no React, so a browser test can load this file alone; the React side is
+ * web/hooks/useDialogFocus.ts.
+ *
+ * Who owns the keyboard. The registered, connected container that contains no other
+ * registered container; among several such, the one registered last. DOM nesting decides,
+ * not mount order: React runs a child's effect before its parent's, so a parent that mounts
+ * with a nested dialog already open registers after it, and "last registered" alone would
+ * hand the keyboard to the outer one. Settings and the editors and wizards it opens nest in
+ * the DOM, so containment needs no explicit level (unlike web/hooks/useEscapeLayer.ts).
+ *
+ * Another dialog. An element whose closest `[role="dialog"]` or `[role="alertdialog"]` is
+ * neither the owner, nor inside it, nor around it. Focus there is never pulled back and Tab
+ * there is never wrapped: that keeps two holders from fighting over one press and leaves a
+ * dialog that registers nothing usable.
+ *
+ * Tab whose default another handler already prevented is not touched: the spreadsheet grid
+ * and the code editor move their own selection or insert a tab with it.
+ *
+ * Opting out is not registering. With no dialog registered the document carries neither
+ * listener, the same rule as the Escape registry.
+ */
+
+export type FocusTarget = HTMLElement | null | undefined | (() => HTMLElement | null | undefined);
+
+export type DialogFocusOptions = {
+    /** Where focus goes when the dialog opens and nothing inside it holds focus yet. Default:
+     *  the container itself, which therefore carries `tabIndex={-1}`. */
+    initialFocus?: FocusTarget;
+    /** Where focus goes when the dialog closes, when the element focused before it opened has
+     *  left the DOM (a toggle button rendered anew, for instance). */
+    returnFocus?: FocusTarget;
+};
+
+type Entry = {
+    el: HTMLElement;
+    seq: number;
+    /** The last element focused inside, where focus comes back to from outside. */
+    last: HTMLElement | null;
+    /** The element focused before the dialog opened. */
+    opener: HTMLElement | null;
+    options: DialogFocusOptions;
+};
+
+export const FOCUSABLE_SELECTOR = [
+    'a[href]',
+    'area[href]',
+    'button',
+    'input:not([type="hidden"])',
+    'select',
+    'textarea',
+    'iframe',
+    '[contenteditable]:not([contenteditable="false"])',
+    '[tabindex]',
+].join(', ');
+
+const DIALOG_ROLE_SELECTOR = '[role="dialog"], [role="alertdialog"]';
+
+const entries: Entry[] = [];
+let seq = 0;
+let bound = false;
+
+function resolve(target: FocusTarget): HTMLElement | null {
+    const el = typeof target === 'function' ? target() : target;
+    return el ?? null;
+}
+
+function focusQuietly(el: HTMLElement) {
+    el.focus({ preventScroll: true });
+}
+
+/** The elements Tab reaches inside a container, in document order: not disabled, not
+ *  `tabindex="-1"`, rendered. */
+export function focusableIn(container: HTMLElement): HTMLElement[] {
+    return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(el =>
+        !el.matches(':disabled')
+        && el.getAttribute('tabindex') !== '-1'
+        && el.getClientRects().length > 0);
+}
+
+function owner(): Entry | null {
+    let best: Entry | null = null;
+    for (const entry of entries) {
+        if (!entry.el.isConnected) continue;
+        const holdsAnother = entries.some(other => other !== entry && other.el !== entry.el
+            && other.el.isConnected && entry.el.contains(other.el));
+        if (holdsAnother) continue;
+        if (!best || entry.seq > best.seq) best = entry;
+    }
+    return best;
+}
+
+function inAnotherDialog(node: Element, own: HTMLElement): boolean {
+    const dialog = node.closest(DIALOG_ROLE_SELECTOR);
+    if (!dialog) return false;
+    return !(dialog === own || own.contains(dialog) || dialog.contains(own));
+}
+
+function asElement(node: EventTarget | Element | null | undefined): Element | null {
+    return node && typeof (node as Element).closest === 'function' ? node as Element : null;
+}
+
+function onKeyDown(e: KeyboardEvent) {
+    if (e.key !== 'Tab' || e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented) return;
+    const own = owner();
+    if (!own) return;
+    const active = asElement(document.activeElement);
+    const inside = !!active && own.el.contains(active);
+    if (!inside && active && active !== document.body && inAnotherDialog(active, own.el)) return;
+    const items = focusableIn(own.el);
+    if (!inside) {
+        e.preventDefault();
+        if (items.length === 0) focusQuietly(own.el);
+        else focusQuietly(e.shiftKey ? items[items.length - 1] : items[0]);
+        return;
+    }
+    if (items.length === 0) {
+        e.preventDefault();
+        focusQuietly(own.el);
+        return;
+    }
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (active === own.el) {
+        // The container itself: Tab reaches its first element by itself, Shift+Tab would leave.
+        if (e.shiftKey) {
+            e.preventDefault();
+            focusQuietly(last);
+        }
+        return;
+    }
+    const index = items.indexOf(active as HTMLElement);
+    if (index >= 0) {
+        if (e.shiftKey && index === 0) {
+            e.preventDefault();
+            focusQuietly(last);
+        } else if (!e.shiftKey && index === items.length - 1) {
+            e.preventDefault();
+            focusQuietly(first);
+        }
+        return;
+    }
+    // Focus on something Tab does not reach (a `tabindex="-1"` element): the browser moves to
+    // the next reachable one in document order, which leaves the dialog past either end.
+    const follows = (el: HTMLElement) =>
+        !!(active!.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+    if (!e.shiftKey && !items.some(follows)) {
+        e.preventDefault();
+        focusQuietly(first);
+    } else if (e.shiftKey && items.every(follows)) {
+        e.preventDefault();
+        focusQuietly(last);
+    }
+}
+
+function onFocusIn(e: FocusEvent) {
+    const own = owner();
+    if (!own) return;
+    const target = asElement(e.target);
+    if (!target) return;
+    if (own.el.contains(target)) {
+        own.last = target as HTMLElement;
+        return;
+    }
+    if (inAnotherDialog(target, own.el)) return;
+    const back = own.last && own.last.isConnected && own.el.contains(own.last) ? own.last : own.el;
+    focusQuietly(back);
+}
+
+function bind() {
+    if (bound || typeof document === 'undefined') return;
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('focusin', onFocusIn);
+    bound = true;
+}
+
+function unbindIfIdle() {
+    if (!bound || entries.length > 0 || typeof document === 'undefined') return;
+    document.removeEventListener('keydown', onKeyDown);
+    document.removeEventListener('focusin', onFocusIn);
+    bound = false;
+}
+
+/** Hold focus in `container` until the returned function is called. */
+export function registerDialog(container: HTMLElement, options: DialogFocusOptions = {}): () => void {
+    const before = asElement(document.activeElement) as HTMLElement | null;
+    const entry: Entry = {
+        el: container,
+        seq: ++seq,
+        last: null,
+        opener: before && before !== document.body ? before : null,
+        options,
+    };
+    entries.push(entry);
+    bind();
+    const active = asElement(document.activeElement);
+    // Move in only when this dialog owns the keyboard and nothing inside already holds focus
+    // (an `autoFocus` field or the component's own focus effect wins).
+    if (owner() === entry && !(active && container.contains(active))) {
+        const initial = resolve(options.initialFocus);
+        focusQuietly(initial && initial.isConnected && container.contains(initial) ? initial : container);
+    }
+    let done = false;
+    return () => {
+        if (done) return;
+        done = true;
+        const i = entries.indexOf(entry);
+        if (i >= 0) entries.splice(i, 1);
+        unbindIfIdle();
+        const now = asElement(document.activeElement);
+        const lost = !now || now === document.body || !now.isConnected || container.contains(now);
+        // Focus the person put somewhere else outside stays where it is.
+        if (!lost) return;
+        const back = resolve(options.returnFocus);
+        if (back && back.isConnected) focusQuietly(back);
+        else if (entry.opener && entry.opener.isConnected) focusQuietly(entry.opener);
+        else {
+            // Nothing to give it back to: hand it to the dialog that holds the keyboard now.
+            const next = owner();
+            if (next) focusQuietly(next.last && next.last.isConnected ? next.last : next.el);
+        }
+    };
+}

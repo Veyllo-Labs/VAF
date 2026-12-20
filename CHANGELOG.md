@@ -118,6 +118,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Changed
 
+- When the server refuses a change in the tool, skill, workflow or MCP editors, the trusted
+  sources, a model download, an automation or speech input, the reason is said in the
+  interface language, with the server's detail where it adds something. The skill editor
+  offers the security override only when the security scan blocked the skill.
 - The web UI's live windows for the coding, research, document, librarian and browser agents,
   and the document learning banner, now take their field lists from one declaration in the
   framework. The /ws snapshot and the generated `web/lib/wsProtocol.ts` carry those fields, and
@@ -245,6 +249,15 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   with a very long email address, is now created on its first message instead of failing
   with "File name too long", and archiving or deleting such a chat no longer reports an error
   after it has already been done.
+- Settings, the setup windows, the tool, skill, workflow and MCP editors, the automation form
+  and the confirmation and picker dialogs now keep keyboard focus inside while they are open,
+  move it in when they open and give it back when they close; screen readers treat them as
+  modal dialogs again.
+- The titles of the Telegram, Discord, Cloud and Calendar setup and of the custom tool, skill
+  and workflow editors appear in the interface language.
+- The artifact editor says Not saved when an edit could not be saved instead of staying on
+  Editing or Saving, and its status words are translated. A save that fails on the server is
+  now answered instead of ignored.
 - `vaf run --web` no longer replaces a chat it cannot read with an empty one when a message
   from the browser arrives for it; it shows an error and leaves the chat as it is.
 - A research report opened in the Document Viewer no longer overwrites a chat that cannot be

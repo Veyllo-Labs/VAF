@@ -855,23 +855,30 @@ def test_a_dictation_holds_from_its_recording_to_its_send_on_every_path():
 
 
 def test_an_artifact_save_goes_to_the_chat_it_was_made_in():
-    """`artifactSaveTarget`: a pending save goes to the chat its edit was made in, in both
-    directions: with that chat still open (and its window may say "Saving") and after a switch
-    to another chat (which never gets that code, and shows nothing). An edit made with no chat
-    open has nowhere to go. MUTATION: send to the open chat - red; show "Saving" in another
-    chat - red."""
+    """`artifactSaveTarget`, the whole table (pending none / no chat / chat A, open chat none /
+    A / B, socket open / closed: 18 cases). A pending save goes to the chat its edit was made
+    in, also after a switch, and is sent only when it names a chat and the socket is open; its
+    word is "saving" then and "not_saved" otherwise, and it goes into the window exactly when
+    the open chat is the edit's chat. Nothing waiting: null. MUTATION: send to the open chat -
+    red; "saving" for a closed socket - red; send without a chat - red; the word into another
+    chat's window - red."""
     out = _run(LIVE, """(() => {
-        const edit = {chatId: 'A', file: 'app.py', code: 'print(1)'};
-        return {
-            same: m.artifactSaveTarget(edit, 'A'),
-            switched: m.artifactSaveTarget(edit, 'B'),
-            noChat: m.artifactSaveTarget({...edit, chatId: null}, 'B'),
-            none: m.artifactSaveTarget(null, 'A'),
-        };
+        const rows = [];
+        for (const pending of [null, {chatId: null, file: 'a.py', code: 'x'}, {chatId: 'A', file: 'a.py', code: 'x'}])
+            for (const open of [null, 'A', 'B'])
+                for (const sock of [true, false])
+                    rows.push([pending && pending.chatId, pending !== null, open, sock,
+                               m.artifactSaveTarget(pending, open, sock)]);
+        return rows;
     })()""")
-    assert out["same"] == {"sessionId": "A", "showSaving": True}
-    assert out["switched"] == {"sessionId": "A", "showSaving": False}
-    assert (out["noChat"], out["none"]) == (None, None)
+    assert len(out) == 18
+    for chat, waiting, open_chat, sock, got in out:
+        if not waiting:
+            assert got is None, (chat, open_chat, sock, got)
+            continue
+        send = chat is not None and sock
+        assert got == {"sessionId": chat, "send": send, "state": "saving" if send else "not_saved",
+                       "inOpenChat": open_chat == chat}, (chat, open_chat, sock, got)
 
 
 def test_an_artifact_edit_splits_its_save_from_its_shield():
@@ -892,9 +899,11 @@ def test_an_artifact_edit_splits_its_save_from_its_shield():
     assert "\n        artifactDirtyRef.current = false;\n" in switch
     assert "artifactPendingSaveRef" not in switch and "artifactSendTimeoutRef" not in switch
     send = _between(src, "const sendArtifactSave = () => {", "\n    };")
-    assert "const target = artifactSaveTarget(pending, currentSessionIdRef.current);" in send
+    assert ("const target = artifactSaveTarget(pending, currentSessionIdRef.current,\n"
+            "            !!sock && sock.readyState === WebSocket.OPEN);") in send
     assert send.index("artifactPendingSaveRef.current = null;") < send.index("sock.send(")
-    assert send.index("if (target.showSaving) setSubAgentState(") < send.index("sock.send(")
+    assert send.index("markArtifactSave(target);") < send.index("if (!target.send || !sock) return;") \
+        < send.index("sock.send(")
     assert "sock.send(JSON.stringify({ type: 'artifact_edit', sessionId: target.sessionId," in send
     assert src.count("type: 'artifact_edit'") == 1
     change = _between(src, "const handleArtifactChange = (nextValue: string) => {", "\n    };")
@@ -907,31 +916,66 @@ def test_an_artifact_edit_splits_its_save_from_its_shield():
                  "if (artifactSendTimeoutRef.current) clearTimeout(artifactSendTimeoutRef.current);",
                  "artifactPendingSaveRef.current = null;"):
         assert step in forget, step
+    # The dropped save goes through the same target with the socket gone: its chat says so.
+    assert forget.index("const droppedSave = artifactSaveTarget(artifactPendingSaveRef.current, "
+                        "currentSessionIdRef.current, false);") \
+        < forget.index("artifactPendingSaveRef.current = null;") \
+        < forget.index("if (droppedSave) markArtifactSave(droppedSave);")
     shield = src[src.index("const artifactDirtyRef = useRef(false);") - 500:src.index("const artifactDirtyRef = useRef(false);")]
     assert "It is the open\n    // chat's alone, so a chat switch ends it" in shield
+
+
+def test_the_artifact_word_follows_the_save():
+    """The artifact editor's word is a token in the page's state and a catalogue word on the
+    screen. A save's word goes into the window when its chat is open and into that chat's kept
+    view otherwise (`markArtifactSave`); an `error` frame answering `artifact_edit` turns the
+    open chat's "saving" into "not_saved" and touches no other word. MUTATION: leave the kept
+    view untouched for a left chat - red; mark "not_saved" on any error frame - red; an
+    English status literal back in page.tsx - red; the window shown the token - red."""
+    src = _page()
+    mark = _between(src, "const markArtifactSave = (target: ArtifactSaveOutcome) => {", "\n    };")
+    assert "if (target.inOpenChat) {\n            setSubAgentState(prev => ({ ...prev, artifactStatus: target.state }));" in mark
+    assert "} else if (target.sessionId && sessionSubAgentStates.current[target.sessionId]) {" in mark
+    assert "sessionSubAgentStates.current[target.sessionId] = { ...kept, artifactStatus: target.state };" in mark
+    branch = _between(src, "else if (data.type === 'error') {", "if (code === 'room_rate') {")
+    assert "if ((data.command as ClientFrameType | undefined) === 'artifact_edit') {" in branch
+    assert ("setSubAgentState(prev => prev.artifactStatus === 'saving'\n"
+            "                            ? { ...prev, artifactStatus: 'not_saved' } : prev);") in branch
+    assert "artifactStatus: ArtifactSaveState;" in src
+    assert not re.search(r"artifactStatus: ['\"][A-Z]", src)
+    word = _between(src, "const artifactStatusWord = (state: ArtifactSaveState): string => {", "\n    };")
+    assert re.findall(r"case '([a-z_]+)': return t[A-Za-z]+\('[A-Za-z]+'\);", word) == [
+        "idle", "saving", "synced", "editing", "saved", "not_saved"]
+    assert "artifactStatus={artifactStatusWord(subAgentState.artifactStatus)}" in src
+    for loc in ("de", "en", "ja", "ko", "th", "tr", "zh"):
+        main = json.loads((ROOT / "web" / "messages" / f"{loc}.json").read_text(encoding="utf-8"))["main"]
+        for key in ("artifactSynced", "artifactEditing", "artifactSaved", "artifactNotSaved", "modelDownloaded"):
+            assert main.get(key), (loc, key)
 
 
 def test_the_forms_a_person_types_into_say_they_are_dialogs():
     """Settings, the setup wizards, the editors and the automation form carry `role="dialog"`,
     so an open one holds a protocol reload, and each is named by its own visible title
-    (`aria-labelledby` pointing at the title's id, found exactly once in the file). None claims
-    `aria-modal`: that promises a contained focus no shared primitive provides yet. A held draft
-    being edited marks itself `data-unsaved`. MUTATION: drop the role from SettingsModal - red;
-    drop a title's id - red; put `aria-modal` back on one root - red; drop the marker from
-    HeldSendCard - red."""
+    (`aria-labelledby` pointing at the title's id, found exactly once in the file). Each claims
+    `aria-modal="true"` once, beside the title, because useDialogFocus holds focus inside
+    (tests/test_dialog_focus_web.py pins the hook). A held draft being edited marks itself
+    `data-unsaved`. MUTATION: drop the role from SettingsModal - red; drop a title's id - red;
+    drop `aria-modal` from one root - red; drop the marker from HeldSendCard - red."""
     for rel in _DIALOG_ROOTS:
         src = (ROOT / "web" / rel).read_text(encoding="utf-8")
         assert 'role="dialog"' in src, rel
-        assert 'aria-modal' not in src, rel
-        named = re.findall(r'role="dialog"\s+aria-labelledby="([a-z-]+)"', src)
+        named = re.findall(r'role="dialog"\s+aria-labelledby="([a-z-]+)"\s+aria-modal="true"', src)
         assert len(named) == 1, rel
+        assert src.count('aria-modal') == 1, rel
         assert src.count(f'id="{named[0]}"') == 1, rel
         assert re.search(r'<h[23] id="%s"' % re.escape(named[0]), src), rel
     shell = (ROOT / "web" / _SHELL).read_text(encoding="utf-8")
     assert 'role="dialog" aria-modal="true" aria-label={title}' in shell
     socket = SOCKET.read_text(encoding="utf-8")
     note = _between(socket, "// `role=\"dialog\"` alone is enough here.", "const DIALOG_SELECTOR")
-    assert "these overlays neither\n// move nor trap focus" in note
+    assert "because web/hooks/useDialogFocus.ts moves focus into each of them and holds it there" \
+        in " ".join(line.lstrip("/ ") for line in note.splitlines())
+    assert "neither\n// move nor trap focus" not in note
     card = (ROOT / "web" / "components" / "outbox" / "HeldSendCard.tsx").read_text(encoding="utf-8")
     assert "data-unsaved={dirty ? 'true' : undefined}" in card
 
@@ -946,7 +990,7 @@ def test_the_page_checks_the_protocol_first_and_reloads_one_way():
     decide the account first - red; reload for the protocol without writing the mark - red;
     reload without asking for unsaved work - red; keep the screen for another account - red."""
     src = _page()
-    assert "import { WS_PROTOCOL_VERSION, type WsErrorCode } from '@/lib/wsProtocol';" in src
+    assert "import { WS_PROTOCOL_VERSION, type ClientFrameType, type WsErrorCode } from '@/lib/wsProtocol';" in src
     onmsg = _between(src, "socket.onmessage = (event) => {", "socket.onclose")
     branch = _between(onmsg, "if (data?.type === 'auth_state') {", "handleFrame(data);")
     assert branch.index("protocolVerdict(data.protocolVersion, WS_PROTOCOL_VERSION, reloadedFor)") \
@@ -1261,3 +1305,19 @@ def test_a_finished_workflow_closes_only_its_own_chats_panel():
     assert close(running, "A", "A") is False
     replay = _between(_page(), "if (data.type === 'live_replay') {", "if (data.type === 'new_log')")
     assert "if (closesOwnWorkflow(plan, useWorkflowStore.getState().workflow?.sessionId, data.sessionId)) {" in replay
+
+
+def test_the_docs_name_the_artifact_answer():
+    """The protocol doc says a failed artifact save is answered (not "only logged") and what the
+    editor's word does; the UI doc has the dialog focus section and the refusal wording.
+    MUTATION: restore the old "only logged" sentence - red."""
+    flow = " ".join((ROOT / "docs" / "web-ui" / "WEBUI_WEBSOCKET_FLOW.md").read_text(encoding="utf-8").split())
+    line = _between(flow, "- `artifact_edit` (`{ sessionId?, file, code, source? }`)", "- `get_autosuggest`")
+    assert '"code":"failed","message":"The artifact could not be saved","command":"artifact_edit"}' in line
+    assert "only logged: no reply" not in line and "save is only logged" not in line
+    assert "`refusalText` in `web/lib/wsRefusal.ts`" in flow
+    assert "\"Not saved\" for a save that could not leave" in flow
+    ui = (ROOT / "docs" / "web-ui" / "WEB_UI.md").read_text(encoding="utf-8")
+    section = _between(ui, "### Dialog focus", "### Confirm Dialog")
+    assert "`useDialogFocus(ref, active, { initialFocus?, returnFocus? })`" in section
+    assert "**Refusals from the server**" in ui and "**Artifact editor word**" in ui

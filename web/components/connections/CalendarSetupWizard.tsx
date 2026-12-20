@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { X, Calendar, Loader2, CheckCircle2, ExternalLink } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import { cn } from '@/lib/utils';
@@ -103,13 +104,16 @@ export default function CalendarSetupWizard({ isOpen, onClose, onComplete, initi
         onClose();
     };
 
+    const dialogRef = useRef<HTMLDivElement>(null);
+    useDialogFocus(dialogRef, isOpen);
+
     if (!isOpen) return null;
 
     const showGoogle = initialProvider !== 'outlook_calendar';
     const showMicrosoft = initialProvider !== 'google_calendar';
 
     return (
-        <div role="dialog" aria-labelledby="calendar-setup-title" className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 max-md:p-0">
+        <div ref={dialogRef} role="dialog" aria-labelledby="calendar-setup-title" aria-modal="true" tabIndex={-1} className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 max-md:p-0 focus:outline-none">
             <div className="bg-white rounded-2xl border border-gray-200 shadow-xl max-w-md w-full max-h-[90vh] overflow-y-auto max-md:max-w-none max-md:mx-0 max-md:h-[100dvh] max-md:max-h-none max-md:rounded-none max-md:border-0 max-md:flex max-md:flex-col">
                 <div className="p-6 max-md:min-h-0 max-md:flex-1 max-md:overflow-y-auto max-md:p-4">
                     <div className="flex items-center justify-between mb-4">
@@ -118,7 +122,7 @@ export default function CalendarSetupWizard({ isOpen, onClose, onComplete, initi
                                 <Calendar className="w-5 h-5" />
                             </div>
                             <div>
-                                <h2 id="calendar-setup-title" className="text-lg font-semibold text-gray-900">Connect Calendar</h2>
+                                <h2 id="calendar-setup-title" className="text-lg font-semibold text-gray-900">{t('setupTitle')}</h2>
                                 <p className="text-xs text-gray-500">Scheduling & event management</p>
                             </div>
                         </div>

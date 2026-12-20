@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
+import { useTranslations } from 'next-intl';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { X, Trash2, AlertCircle, Loader2, Sparkles, Upload } from 'lucide-react';
 
 import UserVisibilityPicker from './UserVisibilityPicker';
@@ -56,6 +58,8 @@ export interface SkillsEditorProps {
   onClose: () => void;
   isSaving?: boolean;
   backendError?: string | null;
+  /** The refusal came from the security scan (code `blocked`): only then is the override offered. */
+  scanBlocked?: boolean;
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -104,8 +108,12 @@ export default function SkillsEditor({
   onClose,
   isSaving = false,
   backendError = null,
+  scanBlocked = false,
 }: SkillsEditorProps) {
   const isEdit = skillId !== null;
+  const tSkills = useTranslations('modals.skills');
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(dialogRef, true);
 
   const [name, setName] = useState(initialData?.name ?? '');
   const [sId, setSId] = useState(isEdit ? skillId : nameToId(initialData?.name ?? ''));
@@ -160,7 +168,7 @@ export default function SkillsEditor({
 
   // ─── render ─────────────────────────────────────────────────────────────────
   return (
-    <div role="dialog" aria-labelledby="skills-editor-title" className="fixed inset-0 z-[80] flex items-center justify-center p-4 max-md:p-0">
+    <div ref={dialogRef} role="dialog" aria-labelledby="skills-editor-title" aria-modal="true" tabIndex={-1} className="fixed inset-0 z-[80] flex items-center justify-center p-4 max-md:p-0 focus:outline-none">
       <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
 
       <div
@@ -174,7 +182,7 @@ export default function SkillsEditor({
               <Sparkles size={16} />
             </div>
             <h2 id="skills-editor-title" className="text-lg font-semibold text-gray-800">
-              {isEdit ? `Edit "${name || skillId}"` : 'Create Skill'}
+              {isEdit ? tSkills('editorEditTitle', { name: name || skillId || '' }) : tSkills('editorCreateTitle')}
             </h2>
           </div>
           <button onClick={onClose} className="p-2 text-gray-400 hover:text-gray-600 rounded-full hover:bg-gray-100 transition-colors">
@@ -285,8 +293,8 @@ export default function SkillsEditor({
             </div>
           )}
 
-          {/* Security-scan override (appears once a scan has blocked the skill) */}
-          {backendError && (
+          {/* Security-scan override: only for a refusal the scan made, never for any error */}
+          {backendError && scanBlocked && (
             <div className="flex flex-col gap-2 p-3 bg-amber-50 border border-amber-200 rounded-lg">
               <label className="flex items-center gap-2 text-xs text-amber-800 cursor-pointer">
                 <input type="checkbox" checked={override} onChange={e => setOverride(e.target.checked)} />

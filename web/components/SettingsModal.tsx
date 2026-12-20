@@ -4,6 +4,7 @@
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 
 import React, { useState, useEffect, useCallback, lazy, Suspense, useMemo, useRef } from 'react';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { useTranslations } from 'next-intl';
 import { motion, AnimatePresence } from 'framer-motion';
 // PERFORMANCE: Lazy load ReactFlow - it's heavy and only needed for specific modals
@@ -186,6 +187,8 @@ export interface SettingsModalProps {
     isSkillSaving?: boolean;
     /** Last error from the backend for a skill operation */
     skillBackendError?: string | null;
+    /** The last skill refusal was the security scan's (`blocked`): the editor offers the override. */
+    skillScanBlocked?: boolean;
     /** Configured MCP servers + live connection status (admin only) */
     mcpServers?: McpServerInfo[];
     /** Re-fetch the MCP server list (sent when the MCP modal opens) */
@@ -535,7 +538,7 @@ function AccessPresetSection({
     );
 }
 
-export default function SettingsModal({ isOpen, onClose, config, onSave, availableModels, apiModels, onFetchApiModels, onRefreshLocalModels, onRequestModelPreview, onConfirmModelDownload, onCloseModelPreview, modelPreviewData, downloadModelStatus, onCancelModelDownload, tools = [], onRefreshTools, onCreateCustomTool, onUpdateCustomTool, onDeleteCustomTool, customToolUsers = [], onGetCustomToolUsers, isCustomToolSaving = false, customToolBackendError = null, workflows = [], onCreateWorkflow, onUpdateWorkflow, onDeleteWorkflow, isWorkflowSaving = false, workflowBackendError = null, skills = [], onCreateSkill, onUpdateSkill, onDeleteSkill, onUploadSkill, isSkillSaving = false, skillBackendError = null, skillSavedTick = 0, mcpServers = [], onRefreshMcpServers, onSaveMcpServer, onDeleteMcpServer, isMcpSaving = false, mcpBackendError = null, onTestMcpServer, mcpTestResult = null, isMcpTesting = false, trustedSources = { categories: [] }, onAddTrustedSource, onRemoveTrustedSource, onDeleteTrustedCategory, onRequestTrustedSources, onCreateTrustedCategory, trustedSourcesError, automations = [], currentUser, onLogout, apiBase, initialTab: initialTabProp, initialChatJump = null, onChatJumpConsumed, onOpenInbox, onRefreshConfig, connectionLabel = 'Connected', isConnected = true, showIdleState = false, onReconnect, onCreateAutomationSubmit, onAutomationCreated, onDeleteAutomation, deletingAutomationId = null, onDeleteAutomationAnimationEnd, automationNotes = [], automationTodos = [], onSendPlannerMessage, userTimeFormat, onOpenAutomationCalendar, calendarVersion = 0, speakerProfile = null, onStartVoiceEnrollment, onDeleteSpeakerProfile, onRefreshSpeakerProfile }: SettingsModalProps) {
+export default function SettingsModal({ isOpen, onClose, config, onSave, availableModels, apiModels, onFetchApiModels, onRefreshLocalModels, onRequestModelPreview, onConfirmModelDownload, onCloseModelPreview, modelPreviewData, downloadModelStatus, onCancelModelDownload, tools = [], onRefreshTools, onCreateCustomTool, onUpdateCustomTool, onDeleteCustomTool, customToolUsers = [], onGetCustomToolUsers, isCustomToolSaving = false, customToolBackendError = null, workflows = [], onCreateWorkflow, onUpdateWorkflow, onDeleteWorkflow, isWorkflowSaving = false, workflowBackendError = null, skills = [], onCreateSkill, onUpdateSkill, onDeleteSkill, onUploadSkill, isSkillSaving = false, skillBackendError = null, skillScanBlocked = false, skillSavedTick = 0, mcpServers = [], onRefreshMcpServers, onSaveMcpServer, onDeleteMcpServer, isMcpSaving = false, mcpBackendError = null, onTestMcpServer, mcpTestResult = null, isMcpTesting = false, trustedSources = { categories: [] }, onAddTrustedSource, onRemoveTrustedSource, onDeleteTrustedCategory, onRequestTrustedSources, onCreateTrustedCategory, trustedSourcesError, automations = [], currentUser, onLogout, apiBase, initialTab: initialTabProp, initialChatJump = null, onChatJumpConsumed, onOpenInbox, onRefreshConfig, connectionLabel = 'Connected', isConnected = true, showIdleState = false, onReconnect, onCreateAutomationSubmit, onAutomationCreated, onDeleteAutomation, deletingAutomationId = null, onDeleteAutomationAnimationEnd, automationNotes = [], automationTodos = [], onSendPlannerMessage, userTimeFormat, onOpenAutomationCalendar, calendarVersion = 0, speakerProfile = null, onStartVoiceEnrollment, onDeleteSpeakerProfile, onRefreshSpeakerProfile }: SettingsModalProps) {
     const t = useTranslations();
     const tTabs = useTranslations('settings.tabs');
     const tGrants = useTranslations('grants');
@@ -2493,6 +2496,9 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [isWorkflowSaving, vizNeedsRefresh, workflowBackendError]);
 
+    const dialogRef = useRef<HTMLDivElement>(null);
+    useDialogFocus(dialogRef, isOpen);
+
     if (!isOpen) return null;
 
     const handleChange = (key: string, value: any) => {
@@ -3553,7 +3559,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
     };
 
     return (
-        <div role="dialog" aria-labelledby="settings-dialog-title" className="fixed inset-0 z-50 flex items-center justify-center p-4 max-md:p-0">
+        <div ref={dialogRef} role="dialog" aria-labelledby="settings-dialog-title" aria-modal="true" tabIndex={-1} className="fixed inset-0 z-50 flex items-center justify-center p-4 max-md:p-0 focus:outline-none">
             {/* Backdrop */}
             <div
                 className="absolute inset-0 bg-black/20 backdrop-blur-sm transition-opacity"
@@ -6787,6 +6793,7 @@ export default function SettingsModal({ isOpen, onClose, config, onSave, availab
                     users={customToolUsers}
                     isSaving={isSkillSaving}
                     backendError={skillBackendError}
+                    scanBlocked={skillScanBlocked}
                     onClose={() => setSkillsEditor(null)}
                     onSave={(data) => {
                         // Do NOT close here: a high-risk scan block returns skill_error and

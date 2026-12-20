@@ -868,10 +868,14 @@ def test_viewer_static_rules():
     assert "aria-label={t('addToChatTitle')}" in src
     assert "cellReferenceText(window_.name, selectedRef, selectedCell, name)" in src
     assert "<span>{t('loadingPage')}</span>" in src
-    # Full screen is a modal: focus moves in, Tab stays in, and comes back on leaving.
-    assert 'role="dialog"' in src and 'aria-modal="true"' in src and "onKeyDown={onFullscreenKeyDown}" in src
-    assert "if (expanded) fullscreenRef.current?.focus();" in src
-    assert "else if (wasExpanded.current) toggleRef.current?.focus();" in src
+    # Full screen is a modal: focus moves in, Tab stays in, and comes back on leaving, through
+    # the shared primitive (web/lib/dialogFocus.ts, whose focusable list also reaches the two
+    # textareas); the toggle is a new node after leaving, hence `returnFocus`.
+    # MUTATION: drop `returnFocus` - red; a hand-written Tab handler back - red.
+    assert 'role="dialog"' in src and 'aria-modal="true"' in src
+    assert "useDialogFocus(fullscreenRef, expanded, { returnFocus: toggleRef });" in src
+    assert "onFullscreenKeyDown" not in src and "wasExpanded" not in src
+    assert "key !== 'Tab'" not in src and "key === 'Tab'" not in src
     # A failed switch or page keeps the page and offers Retry.
     assert "{failure && !loading && (" in src and "setAttempt(n => n + 1)" in src
     assert "{(window_?.truncated || notes.length > 0 || calc.length > 0 || failure || loading) && (" in src

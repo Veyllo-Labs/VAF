@@ -117,16 +117,38 @@ export function entryActivity(serverActive: boolean, kept: { isGenerating?: bool
 /** An artifact edit waiting for its save: the chat it was made in, and what it saves. */
 export type PendingArtifactSave = { chatId: string | null; file: string; code: string };
 
+/** The word the artifact editor shows: the page passes its catalogue word to the window. */
+export type ArtifactSaveState = 'idle' | 'synced' | 'editing' | 'saving' | 'saved' | 'not_saved';
+
+export type ArtifactSaveOutcome = {
+    /** The chat the edit was made in; null when it was made with no chat open. */
+    sessionId: string | null;
+    /** Send `artifact_edit` now: the edit names a chat and the socket is open. */
+    send: boolean;
+    /** "Saving" while the sent save waits for its echo; "Not saved" when it cannot be sent. */
+    state: 'saving' | 'not_saved';
+    /** The open chat is the edit's chat: the word goes into the window, else into that chat's
+     *  kept view. */
+    inOpenChat: boolean;
+};
+
 /**
- * Where a pending artifact save goes. It goes to the chat the edit was made in, never to the
- * chat open when the save leaves: a switch in between would write this code into that other
- * chat. The server accepts `artifact_edit` for any chat the connection owns. `showSaving`: the
- * open chat is that chat, so its window may say "Saving". Null when the edit belongs to no chat.
+ * Where a pending artifact save goes, and what its chat says about it. It goes to the chat the
+ * edit was made in, never to the chat open when the save leaves: a switch in between would
+ * write this code into that other chat. The server accepts `artifact_edit` for any chat the
+ * connection owns. A save that cannot leave (no chat, no open socket) is dropped and its chat
+ * says "Not saved"; the edit stays in the editor. Null when nothing waits.
  */
-export function artifactSaveTarget(pending: PendingArtifactSave | null, openChat: string | null):
-    { sessionId: string; showSaving: boolean } | null {
-    if (!pending || !pending.chatId) return null;
-    return { sessionId: pending.chatId, showSaving: openChat === pending.chatId };
+export function artifactSaveTarget(pending: PendingArtifactSave | null, openChat: string | null,
+                                   socketOpen: boolean): ArtifactSaveOutcome | null {
+    if (!pending) return null;
+    const send = !!pending.chatId && socketOpen;
+    return {
+        sessionId: pending.chatId,
+        send,
+        state: send ? 'saving' : 'not_saved',
+        inOpenChat: openChat === pending.chatId,
+    };
 }
 
 /**

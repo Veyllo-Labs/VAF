@@ -480,7 +480,12 @@
     "docPreviewBusy": "プレビューがいま混み合っているため、{name}をシンプルな表示で開いています。",
     "protocolUpdateWaiting": "VAFの新しいバージョンの準備ができました。作業中の内容が送信、保存、または完了したら、このページを再読み込みします。",
     "sidebarDocumentsDenied": "このチャットのファイルを読み込めないため、ドキュメントをこのチャットに保存できませんでした。必要に応じて新しいチャットを開始してください。",
-    "ttsBusy": "読み上げがいま混み合っています。少ししてからもう一度お試しください。"
+    "ttsBusy": "読み上げがいま混み合っています。少ししてからもう一度お試しください。",
+    "artifactSynced": "同期済み",
+    "artifactEditing": "編集中",
+    "artifactSaved": "保存済み",
+    "artifactNotSaved": "未保存",
+    "modelDownloaded": "モデルをダウンロードしました。"
   },
   "nav": {
     "settings": "設定",
@@ -2368,6 +2373,42 @@
       "back": "戻る",
       "next": "次へ"
     },
+    "telegramWizard": {
+      "stepIntroTitle": "Telegramボットの設定",
+      "stepIntroSubtitle": "VAFをTelegramに接続",
+      "stepCreateTitle": "ボットを作成",
+      "stepCreateSubtitle": "ボットのトークンを取得",
+      "stepTokenTitle": "トークンを入力",
+      "stepTokenSubtitle": "ボットのトークンを貼り付け",
+      "stepVerifyTitle": "ボットを確認",
+      "stepVerifySubtitle": "ボットが動くか確認",
+      "stepWhitelistTitle": "許可リスト",
+      "stepWhitelistSubtitle": "自分のTelegramを追加",
+      "stepCompleteTitle": "完了",
+      "stepCompleteSubtitle": "設定が完了しました！"
+    },
+    "discordWizard": {
+      "stepIntroTitle": "Discordボットの設定",
+      "stepIntroSubtitle": "VAFをDiscordに接続",
+      "stepCreateTitle": "ボットを作成",
+      "stepCreateSubtitle": "ボットのトークンを取得",
+      "stepInviteTitle": "ボットを招待",
+      "stepInviteSubtitle": "ボットをサーバーに追加（必須）",
+      "stepTokenTitle": "トークンを入力",
+      "stepTokenSubtitle": "ボットのトークンを貼り付け",
+      "stepVerifyTitle": "管理者を確認",
+      "stepVerifySubtitle": "本人確認",
+      "stepCompleteTitle": "完了",
+      "stepCompleteSubtitle": "設定が完了しました！"
+    },
+    "cloudWizard": {
+      "stepIntroTitle": "クラウドストレージ",
+      "stepIntroSubtitle": "ファイルをクラウドと同期",
+      "stepConnectTitle": "接続",
+      "stepConnectSubtitle": "サインインするか認証情報を入力",
+      "stepCompleteTitle": "完了",
+      "stepCompleteSubtitle": "アカウントを管理"
+    },
     "calendar": {
       "calendarUsesEmailAccount": "カレンダーはメールアカウント（Gmail、Outlook）を使います。「メール」で連携すると使えるようになります。",
       "calendarConnectedViaGmail": "Gmailで連携済み",
@@ -2414,7 +2455,8 @@
       "refreshEvents": "予定を更新",
       "noTitle": "（無題）",
       "internalEvent": "VAF",
-      "openVafCalendar": "カレンダーを開く"
+      "openVafCalendar": "カレンダーを開く",
+      "setupTitle": "カレンダーを接続"
     }
   },
   "githubDashboard": {
@@ -2567,7 +2609,9 @@
       "bundleOpen": "開く",
       "bundleClose": "閉じる",
       "bundleMore": "他{count}個",
-      "customBundle": "独自の{name}"
+      "customBundle": "独自の{name}",
+      "editorCreateTitle": "カスタムツールを作成",
+      "editorEditTitle": "ツールを編集: {name}"
     },
     "mcp": {
       "title": "MCPサーバー",
@@ -2644,7 +2688,9 @@
       "empty": "まだワークフローはありません",
       "emptyHint": "まずはワークフローを作成してください。",
       "flowVisualization": "操作できるフロー図",
-      "stepDefinition": "ステップの定義"
+      "stepDefinition": "ステップの定義",
+      "editorCreateTitle": "ワークフローを作成",
+      "editorEditTitle": "「{name}」を編集"
     },
     "skills": {
       "title": "スキル",
@@ -2658,7 +2704,9 @@
       "noneFoundHint": "検索語を変えてみてください。",
       "riskHigh": "リスク",
       "riskMedium": "注意",
-      "riskTitle": "セキュリティスキャン: リスクレベル「{level}」（スコア{score}/100）"
+      "riskTitle": "セキュリティスキャン: リスクレベル「{level}」（スコア{score}/100）",
+      "editorCreateTitle": "スキルを作成",
+      "editorEditTitle": "「{name}」を編集"
     },
     "trustedSources": {
       "title": "信頼できる情報源",
@@ -3763,5 +3811,17 @@
     "refused_number_too_large": "{cell}：数値がExcelで保存できる範囲を超えています。小さい数値を入力してください。",
     "refused_merged_cell": "{cell}は結合されたセルの中にあります。結合範囲の左上のセルに入力してください。",
     "refused_other": "{cell}：この変更は保存できません。セルの内容を確認してください。"
+  },
+  "wsRefusal": {
+    "access_denied": "このアカウントではこの操作はできません。",
+    "admin_required": "この操作は管理者だけが行えます。",
+    "invalid_command": "必要な項目がないか、無効です。",
+    "not_found": "存在しないか、すでにありません。",
+    "conflict": "既にあるものと重なっています。",
+    "busy": "現在混み合っています。少し待ってからもう一度試してください。",
+    "unavailable": "このサーバーでは利用できません。",
+    "blocked": "セキュリティチェックでブロックされました。",
+    "failed": "うまくいきませんでした。",
+    "withDetail": "{lead}サーバーからのメッセージ: {detail}"
   }
 }

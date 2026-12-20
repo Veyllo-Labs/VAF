@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { useTranslations } from 'next-intl';
 import {
     X, ChevronRight, ChevronLeft, Loader2, AlertCircle,
@@ -250,10 +251,13 @@ export default function GitHubSetupWizard({ isOpen, onClose, onComplete, current
     const stepTitles = [t('stepIntroTitle'), t('stepConnectTitle')] as const;
     const stepSubtitles = [t('stepIntroSubtitle'), t('stepConnectSubtitle')] as const;
 
+    const dialogRef = useRef<HTMLDivElement>(null);
+    useDialogFocus(dialogRef, isOpen);
+
     if (!isOpen) return null;
 
     return (
-        <div role="dialog" aria-labelledby="github-setup-title" className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 backdrop-blur-sm max-md:p-0">
+        <div ref={dialogRef} role="dialog" aria-labelledby="github-setup-title" aria-modal="true" tabIndex={-1} className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 backdrop-blur-sm max-md:p-0 focus:outline-none">
             <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl mx-4 overflow-hidden border border-gray-200 max-md:max-w-none max-md:mx-0 max-md:h-[100dvh] max-md:rounded-none max-md:border-0 max-md:flex max-md:flex-col">
                 <div className="flex items-center justify-between p-6 border-b border-gray-200 bg-gray-50 max-md:p-4 max-md:shrink-0">
                     <div className="flex items-center gap-3">

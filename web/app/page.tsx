@@ -20,6 +20,7 @@ import type { LucideIcon } from 'lucide-react';
 import { cn, getApiBase, getWsBase } from '@/lib/utils';
 import Skeleton, { SkeletonBar, SkeletonRows } from '@/components/ui/Skeleton';
 import { useEscapeLayer } from '@/hooks/useEscapeLayer';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { copyText } from '@/lib/clipboard';
 import { downloadText } from '@/lib/download';
@@ -28,10 +29,11 @@ import { EMPTY_FILE_INFO, type EditorFileInfo } from '@/lib/editorFile';
 import type { SheetDraft } from '@/lib/workbookEdit';
 import { cacheChat, purgeLegacySessionCache } from '@/lib/sessionCache';
 import { artifactUnconfirmed, connectAccount, documentWork, markMissingBaselineReload, markProtocolReload, MISSING_BASELINE_RELOAD_KEY, PROTOCOL_RELOAD_KEY, PROTOCOL_RELOAD_RETRY_MS, protocolReloadHold, protocolVerdict, reloadedVersions, warnProtocolOnce, type UnsavedWork } from '@/lib/socketAccount';
-import { WS_PROTOCOL_VERSION, type WsErrorCode } from '@/lib/wsProtocol';
+import { WS_PROTOCOL_VERSION, type ClientFrameType, type WsErrorCode } from '@/lib/wsProtocol';
+import { refusalText } from '@/lib/wsRefusal';
 import type { DeclaredView } from '@/lib/wsProtocol';
 import { isStepListSource, stepLineParts } from '@/lib/stepLine';
-import { historyMessage, entryActivity, dropUnlisted, artifactSaveTarget, keepCachedOrphan, ComposerDrafts, LiveHistoryHold, planReplay, closesOwnWorkflow, dictationLanding, sameView, type OpenView, type PendingArtifactSave } from '@/components/chat/liveView';
+import { historyMessage, entryActivity, dropUnlisted, artifactSaveTarget, keepCachedOrphan, ComposerDrafts, LiveHistoryHold, planReplay, closesOwnWorkflow, dictationLanding, sameView, type ArtifactSaveOutcome, type ArtifactSaveState, type OpenView, type PendingArtifactSave } from '@/components/chat/liveView';
 import { anchoredScrollTop, anchorKey, pickAnchor, resolveAnchor, type ChatAnchor, type ChatAnchorRow } from '@/components/chat/chatAnchor';
 import SettingsModal, { type SettingsModalProps } from '@/components/SettingsModal';
 import { AgentAvatar, SPECIALIST_SKIN, SUBAGENT_ACCENT, type AvatarMode, type SubAgentKind } from '@/components/AgentAvatar';
@@ -2794,6 +2796,8 @@ function VAFDashboardContent() {
     const tLocalEngine = useTranslations('localEngine');
     const tNav = useTranslations('nav');
     const tCommon = useTranslations('common');
+    // A refusal over /ws is said by its code (web/lib/wsRefusal.ts).
+    const tRefusal = useTranslations('wsRefusal');
     const [authChecking, setAuthChecking] = useState(true);
     const [isAuthenticated, setIsAuthenticated] = useState(false);
     const [currentUser, setCurrentUser] = useState<any>(null);
@@ -3552,6 +3556,8 @@ function VAFDashboardContent() {
     const [skills, setSkills] = useState<Array<{ id: string; name: string; title?: string; description: string; valid?: boolean; error?: string | null; shared_with?: string[]; created_by?: string; can_manage?: boolean; source?: string; scan?: { score?: number; level?: string; count?: number } | null }>>([]);
     const [isSkillSaving, setIsSkillSaving]             = useState(false);
     const [skillBackendError, setSkillBackendError]     = useState<string | null>(null);
+    // Only a refusal coded `blocked` (the security scan) offers the editor's override.
+    const [skillScanBlocked, setSkillScanBlocked]       = useState(false);
     const [skillSavedTick, setSkillSavedTick]           = useState(0);
     const [trustedSources, setTrustedSources] = useState<{ categories: Array<{ id: string; name: string; description: string; sources: Array<{ name: string; url: string; domains: string[]; trust_score: number; is_custom: boolean }> }> }>({ categories: [] });
     const [trustedSourcesError, setTrustedSourcesError] = useState<string | null>(null);
@@ -4204,7 +4210,7 @@ function VAFDashboardContent() {
         codeContent: string;
         artifactFile: string;
         artifactCode: string;
-        artifactStatus: string;
+        artifactStatus: ArtifactSaveState;
         consoleLines: string[];
         steps: any[];
         browserFrame: string;
@@ -4241,7 +4247,7 @@ function VAFDashboardContent() {
         codeContent: "",
         artifactFile: "",
         artifactCode: "",
-        artifactStatus: "Idle",
+        artifactStatus: 'idle',
         consoleLines: [],
         steps: [],
         browserFrame: "",
@@ -4981,11 +4987,14 @@ function VAFDashboardContent() {
         sessionLoadingStates.current = {};
         // An artifact edit is confirmed by its echo on this socket or never, so its shield of
         // the editor ends here. A save still in its debounce is dropped: it was meant for this
-        // socket, and the edit stays in the editor; its hold of a reload ends with it.
+        // socket, and the edit stays in the editor; its hold of a reload ends with it, and its
+        // chat says "Not saved" (the same target as a send, with the socket gone).
         artifactDirtyRef.current = false;
         if (artifactSendTimeoutRef.current) clearTimeout(artifactSendTimeoutRef.current);
         artifactSendTimeoutRef.current = null;
+        const droppedSave = artifactSaveTarget(artifactPendingSaveRef.current, currentSessionIdRef.current, false);
         artifactPendingSaveRef.current = null;
+        if (droppedSave) markArtifactSave(droppedSave);
     };
 
     const scrollRef = useRef<HTMLDivElement>(null);
@@ -5102,6 +5111,17 @@ function VAFDashboardContent() {
     // protocol reload until it is sent (to that chat, also after a switch) or dropped.
     const artifactPendingSaveRef = useRef<PendingArtifactSave | null>(null);
     const artifactSendTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+    // What a save's chat says about it: the window when that chat is open, else the chat's
+    // kept view, so a return shows "Saving" until the load's artifact_update says "Saved"
+    // instead of a stale "Editing".
+    const markArtifactSave = (target: ArtifactSaveOutcome) => {
+        if (target.inOpenChat) {
+            setSubAgentState(prev => ({ ...prev, artifactStatus: target.state }));
+        } else if (target.sessionId && sessionSubAgentStates.current[target.sessionId]) {
+            const kept = sessionSubAgentStates.current[target.sessionId];
+            sessionSubAgentStates.current[target.sessionId] = { ...kept, artifactStatus: target.state };
+        }
+    };
     const subAgentStepsRef = useRef<Array<{ id: string; status: string; title?: string; description?: string }>>([]);
     const lastSubAgentStatusRef = useRef<string>('');
     const subAgentLogSetRef = useRef<Set<string>>(new Set());
@@ -7099,7 +7119,7 @@ function VAFDashboardContent() {
                         steps: newSteps,
                         artifactFile: artifactDirtyRef.current ? prev.artifactFile : (data.file || prev.artifactFile),
                         artifactCode: artifactDirtyRef.current ? prev.artifactCode : (data.code || prev.artifactCode),
-                        artifactStatus: artifactDirtyRef.current ? prev.artifactStatus : (data.code || data.file ? 'Synced' : prev.artifactStatus)
+                        artifactStatus: artifactDirtyRef.current ? prev.artifactStatus : (data.code || data.file ? 'synced' : prev.artifactStatus)
                     };
                     });
                 }
@@ -7368,7 +7388,7 @@ function VAFDashboardContent() {
                                 return {
                                     ...prev,
                                     artifactFile: incomingFile,
-                                    artifactStatus: 'Saved'
+                                    artifactStatus: 'saved'
                                 };
                             }
                             return prev;
@@ -7377,7 +7397,7 @@ function VAFDashboardContent() {
                             ...prev,
                             artifactFile: incomingFile,
                             artifactCode: incomingCode,
-                            artifactStatus: 'Saved'
+                            artifactStatus: 'saved'
                         };
                     });
                 }
@@ -7743,6 +7763,12 @@ function VAFDashboardContent() {
                     // Typed by the registry (web/lib/wsProtocol.ts): a code that leaves it fails
                     // the build here instead of never matching.
                     const code = data.code as WsErrorCode | undefined;
+                    // A refused or failed artifact save: the open chat's "Saving" becomes "Not
+                    // saved". The frame names no chat, so a chat that is not saving is left alone.
+                    if ((data.command as ClientFrameType | undefined) === 'artifact_edit') {
+                        setSubAgentState(prev => prev.artifactStatus === 'saving'
+                            ? { ...prev, artifactStatus: 'not_saved' } : prev);
+                    }
                     if (code === 'room_rate') {
                         // Only in the room it was written in: a refusal that arrives after a
                         // switch drops the pending copy and puts nothing into the other room's
@@ -7801,14 +7827,15 @@ function VAFDashboardContent() {
                     setAvailableModels(data.models || []);
                 }
                 else if (data.type === 'model_preview') {
+                    const previewError = data.error ? refusalText(tRefusal, data.code, data.error) : undefined;
                     if (data.error && !data.gguf_files?.length) {
-                        setModelPreviewData({ repo_id: data.repo_id || '', gguf_files: [], error: data.error });
+                        setModelPreviewData({ repo_id: data.repo_id || '', gguf_files: [], error: previewError });
                     } else {
                         setModelPreviewData({
                             repo_id: data.repo_id || '',
                             card_content: data.card_content,
                             gguf_files: data.gguf_files || [],
-                            error: data.error
+                            error: previewError
                         });
                     }
                 }
@@ -7828,8 +7855,9 @@ function VAFDashboardContent() {
                     // A vLLM model's closing frame carries no model list (it is no GGUF): the
                     // list on the page stays as it was instead of being emptied.
                     if (Array.isArray(data.models)) setAvailableModels(data.models);
-                    setDownloadModelStatus(data.success ? { status: 'done' } : { status: 'error', message: data.error || 'Download failed' });
-                    setDownloadToast({ show: true, message: data.success ? 'Model downloaded.' : (data.error || 'Download failed'), success: data.success });
+                    const downloadRefusal = data.success ? '' : refusalText(tRefusal, data.code, data.error);
+                    setDownloadModelStatus(data.success ? { status: 'done' } : { status: 'error', message: downloadRefusal });
+                    setDownloadToast({ show: true, message: data.success ? tMain('modelDownloaded') : downloadRefusal, success: data.success });
                     setTimeout(() => setDownloadToast(prev => ({ ...prev, show: false })), 4000);
                     if (data.success) setTimeout(() => setDownloadModelStatus({ status: 'idle' }), 3000);
                     if (!data.success) setTimeout(() => setDownloadModelStatus({ status: 'idle' }), 5000);
@@ -7875,7 +7903,7 @@ function VAFDashboardContent() {
                 else if (data.type === 'custom_tool_error') {
                     // Backend rejected the operation (e.g. no BaseTool subclass found, invalid name)
                     setIsCustomToolSaving(false);
-                    setCustomToolBackendError(data.error || 'Unknown error');
+                    setCustomToolBackendError(refusalText(tRefusal, data.code, data.error));
                 }
                 else if (data.type === 'mcp_servers') {
                     // Configured MCP servers + live connection status
@@ -7899,11 +7927,11 @@ function VAFDashboardContent() {
                 }
                 else if (data.type === 'mcp_server_error') {
                     setIsMcpSaving(false);
-                    setMcpBackendError(data.error || 'Unknown error');
+                    setMcpBackendError(refusalText(tRefusal, data.code, data.error));
                 }
                 else if (data.type === 'mcp_server_test_result') {
                     setIsMcpTesting(false);
-                    setMcpTestResult({ connected: !!data.connected, tool_count: data.tool_count || 0, tools: data.tools || [], error: data.error ?? null, sign_in_required: !!data.sign_in_required });
+                    setMcpTestResult({ connected: !!data.connected, tool_count: data.tool_count || 0, tools: data.tools || [], error: data.error ? refusalText(tRefusal, data.code, data.error) : null, sign_in_required: !!data.sign_in_required });
                 }
                 else if (data.type === 'custom_tool_users') {
                     // List of non-admin users for the share picker
@@ -7930,7 +7958,7 @@ function VAFDashboardContent() {
                 }
                 else if (data.type === 'workflow_error') {
                     setIsWorkflowSaving(false);
-                    setWorkflowBackendError(data.error || 'Unknown error');
+                    setWorkflowBackendError(refusalText(tRefusal, data.code, data.error));
                 }
                 else if (data.type === 'skills_list') {
                     setSkills(data.skills || []);
@@ -7938,15 +7966,18 @@ function VAFDashboardContent() {
                 else if (data.type === 'skill_created' || data.type === 'skill_updated' || data.type === 'skill_deleted') {
                     setIsSkillSaving(false);
                     setSkillBackendError(null);
+                    setSkillScanBlocked(false);
                     setSkillSavedTick(t => t + 1);  // closes the editor; skills_list broadcast refreshes the grid
                 }
                 else if (data.type === 'skill_permissions_updated') {
                     setIsSkillSaving(false);
                     setSkillBackendError(null);
+                    setSkillScanBlocked(false);
                 }
                 else if (data.type === 'skill_error') {
                     setIsSkillSaving(false);
-                    setSkillBackendError(data.error || 'Unknown error');
+                    setSkillBackendError(refusalText(tRefusal, data.code, data.error));
+                    setSkillScanBlocked((data.code as WsErrorCode | undefined) === 'blocked');
                 }
                 else if (data.type === 'trusted_sources_list') {
                     setTrustedSources({ categories: data.categories || [] });
@@ -7957,7 +7988,7 @@ function VAFDashboardContent() {
                         setTrustedSources({ categories: data.categories || [] });
                         setTrustedSourcesError(null);
                     } else {
-                        setTrustedSourcesError(data.error || 'Error');
+                        setTrustedSourcesError(refusalText(tRefusal, data.code, data.error));
                     }
                 }
                 else if (data.type === 'speaker_profile') {
@@ -7969,12 +8000,12 @@ function VAFDashboardContent() {
                 else if (data.type === 'create_automation_result') {
                     const resolve = pendingCreateAutomationResolveRef.current;
                     pendingCreateAutomationResolveRef.current = null;
-                    resolve?.({ ok: data.ok === true, error: data.error });
+                    resolve?.({ ok: data.ok === true, error: data.ok === true ? undefined : refusalText(tRefusal, data.code, data.error) });
                 }
                 else if (data.type === 'update_automation_result') {
                     const resolve = pendingUpdateAutomationResolveRef.current;
                     pendingUpdateAutomationResolveRef.current = null;
-                    resolve?.({ ok: data.ok === true, error: data.error });
+                    resolve?.({ ok: data.ok === true, error: data.ok === true ? undefined : refusalText(tRefusal, data.code, data.error) });
                     if (data.ok === true) wsSocketRef.current?.send(JSON.stringify({ type: 'get_automations' }));
                 }
                 else if (data.type === 'delete_automation_result') {
@@ -8134,7 +8165,7 @@ function VAFDashboardContent() {
                         setDownloadToast({ show: true, message: tMain('sttBusy'), success: false });
                         setTimeout(() => setDownloadToast(prev => ({ ...prev, show: false })), 4000);
                     } else {
-                        alert(`Voice Error: ${data.error}`);
+                        alert(refusalText(tRefusal, sttCode, data.error));
                     }
                     setIsProcessingAudio(false);
                 }
@@ -9714,18 +9745,32 @@ function VAFDashboardContent() {
     }, [inboxVersion, isConnected]);
     const showIdleState = isConnected && isLocalProvider && modelLoaded === false;
     const connectionLabel = isConnected ? (showIdleState ? tStatus('idle') : tStatus('connected')) : tStatus('disconnected');
+    // The artifact editor's word in the interface language; SubAgentWindow shows it as given.
+    const artifactStatusWord = (state: ArtifactSaveState): string => {
+        switch (state) {
+            case 'idle': return tStatus('idle');
+            case 'saving': return tCommon('saving');
+            case 'synced': return tMain('artifactSynced');
+            case 'editing': return tMain('artifactEditing');
+            case 'saved': return tMain('artifactSaved');
+            case 'not_saved': return tMain('artifactNotSaved');
+        }
+    };
 
     // Send the pending artifact save now, to the chat its edit was made in (artifactSaveTarget),
-    // and end its debounce. Without an open socket it is dropped; the edit stays in the editor.
+    // and end its debounce. Without an open socket or a chat it is dropped and its chat says
+    // "Not saved"; the edit stays in the editor.
     const sendArtifactSave = () => {
         if (artifactSendTimeoutRef.current) clearTimeout(artifactSendTimeoutRef.current);
         artifactSendTimeoutRef.current = null;
         const pending = artifactPendingSaveRef.current;
         artifactPendingSaveRef.current = null;
-        const target = artifactSaveTarget(pending, currentSessionIdRef.current);
         const sock = wsSocketRef.current;
-        if (!pending || !target || !sock || sock.readyState !== WebSocket.OPEN) return;
-        if (target.showSaving) setSubAgentState(prev => ({ ...prev, artifactStatus: 'Saving' }));
+        const target = artifactSaveTarget(pending, currentSessionIdRef.current,
+            !!sock && sock.readyState === WebSocket.OPEN);
+        if (!pending || !target) return;
+        markArtifactSave(target);
+        if (!target.send || !sock) return;
         sock.send(JSON.stringify({ type: 'artifact_edit', sessionId: target.sessionId,
             file: pending.file, code: pending.code, source: 'web' }));
     };
@@ -9745,7 +9790,7 @@ function VAFDashboardContent() {
             ...prev,
             artifactCode: nextValue,
             artifactFile: nextFile,
-            artifactStatus: 'Editing'
+            artifactStatus: 'editing'
         }));
 
         if (artifactSendTimeoutRef.current) {
@@ -9923,6 +9968,9 @@ function VAFDashboardContent() {
     useEscapeLayer({ active: subAgentPaletteOpen, level: 85, onEscape: () => setSubAgentPaletteOpen(false) });
     // The card covers the palette, so it answers Escape first (one level up).
     useEscapeLayer({ active: subAgentPaletteOpen && subAgentHelpOpen, level: 86, onEscape: closeSubAgentHelp });
+    // The palette claims aria-modal, so it holds the keyboard while it is open.
+    const subAgentPaletteRef = useRef<HTMLDivElement>(null);
+    useDialogFocus(subAgentPaletteRef, subAgentPaletteOpen);
     const sendBrowserInteractive = useCallback((msg: Record<string, unknown>): boolean => {
         if (ws?.readyState === WebSocket.OPEN && currentSessionId) {
             ws.send(JSON.stringify({ ...msg, sessionId: currentSessionId }));
@@ -12806,7 +12854,7 @@ function VAFDashboardContent() {
                                     codeContent={subAgentState.codeContent}
                                     artifactFile={subAgentState.artifactFile || subAgentState.currentFile}
                                     artifactCode={subAgentState.artifactCode || subAgentState.codeContent}
-                                    artifactStatus={subAgentState.artifactStatus}
+                                    artifactStatus={artifactStatusWord(subAgentState.artifactStatus)}
                                     onArtifactChange={handleArtifactChange}
                                     consoleLines={subAgentState.consoleLines}
                                     steps={subAgentState.steps}
@@ -13696,11 +13744,13 @@ function VAFDashboardContent() {
                 up in turn (opacity only, so it costs no repaint work). */}
             {subAgentPaletteOpen && (
                 <div
-                    className="fixed inset-0 z-[85] flex items-center justify-center p-4 max-md:p-0"
+                    ref={subAgentPaletteRef}
+                    className="fixed inset-0 z-[85] flex items-center justify-center p-4 max-md:p-0 focus:outline-none"
                     onClick={() => setSubAgentPaletteOpen(false)}
                     role="dialog"
                     aria-modal="true"
                     aria-label={tMain('subAgentPaletteAria')}
+                    tabIndex={-1}
                 >
                     <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" />
                     <div
@@ -14126,6 +14176,7 @@ function VAFDashboardContent() {
                 }}
                 isSkillSaving={isSkillSaving}
                 skillBackendError={skillBackendError}
+                skillScanBlocked={skillScanBlocked}
                 skillSavedTick={skillSavedTick}
                 mcpServers={mcpServers}
                 onRefreshMcpServers={() => ws?.send(JSON.stringify({ type: 'get_mcp_servers' }))}

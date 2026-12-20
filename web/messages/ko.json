@@ -480,7 +480,12 @@
     "docPreviewBusy": "지금은 미리 보기가 바빠서 {name} 문서를 간단한 레이아웃으로 보여 드려요.",
     "protocolUpdateWaiting": "VAF의 새 버전이 준비됐어요. 작업 중인 내용이 전송되거나 저장되거나 끝나면 이 페이지를 다시 불러와요.",
     "sidebarDocumentsDenied": "이 채팅의 파일을 읽을 수 없어서 문서를 이 채팅에 보관하지 못했어요. 필요하면 새 채팅을 시작해 주세요.",
-    "ttsBusy": "지금은 읽어 주기가 바빠요. 잠시 후 다시 시도해 주세요."
+    "ttsBusy": "지금은 읽어 주기가 바빠요. 잠시 후 다시 시도해 주세요.",
+    "artifactSynced": "동기화됨",
+    "artifactEditing": "편집 중",
+    "artifactSaved": "저장됨",
+    "artifactNotSaved": "저장 안 됨",
+    "modelDownloaded": "모델을 내려받았어요."
   },
   "nav": {
     "settings": "설정",
@@ -2368,6 +2373,42 @@
       "back": "뒤로",
       "next": "다음"
     },
+    "telegramWizard": {
+      "stepIntroTitle": "Telegram 봇 설정",
+      "stepIntroSubtitle": "VAF를 Telegram에 연결",
+      "stepCreateTitle": "봇 만들기",
+      "stepCreateSubtitle": "봇 토큰 받기",
+      "stepTokenTitle": "토큰 입력",
+      "stepTokenSubtitle": "봇 토큰 붙여넣기",
+      "stepVerifyTitle": "봇 확인",
+      "stepVerifySubtitle": "봇이 작동하는지 확인",
+      "stepWhitelistTitle": "허용 목록",
+      "stepWhitelistSubtitle": "내 Telegram 추가",
+      "stepCompleteTitle": "완료",
+      "stepCompleteSubtitle": "설정을 마쳤어요!"
+    },
+    "discordWizard": {
+      "stepIntroTitle": "Discord 봇 설정",
+      "stepIntroSubtitle": "VAF를 Discord에 연결",
+      "stepCreateTitle": "봇 만들기",
+      "stepCreateSubtitle": "봇 토큰 받기",
+      "stepInviteTitle": "봇 초대",
+      "stepInviteSubtitle": "서버에 봇 추가(필수)",
+      "stepTokenTitle": "토큰 입력",
+      "stepTokenSubtitle": "봇 토큰 붙여넣기",
+      "stepVerifyTitle": "관리자 확인",
+      "stepVerifySubtitle": "본인 확인",
+      "stepCompleteTitle": "완료",
+      "stepCompleteSubtitle": "설정을 마쳤어요!"
+    },
+    "cloudWizard": {
+      "stepIntroTitle": "클라우드 저장소",
+      "stepIntroSubtitle": "클라우드와 파일 동기화",
+      "stepConnectTitle": "연결",
+      "stepConnectSubtitle": "로그인하거나 자격 증명 입력",
+      "stepCompleteTitle": "완료",
+      "stepCompleteSubtitle": "계정 관리"
+    },
     "calendar": {
       "calendarUsesEmailAccount": "캘린더는 메일 계정(Gmail, Outlook)을 써요. 메일에서 연결하면 캘린더를 쓸 수 있어요.",
       "calendarConnectedViaGmail": "Gmail로 연결됨",
@@ -2414,7 +2455,8 @@
       "refreshEvents": "일정 새로 고침",
       "noTitle": "(제목 없음)",
       "internalEvent": "VAF",
-      "openVafCalendar": "캘린더 열기"
+      "openVafCalendar": "캘린더 열기",
+      "setupTitle": "캘린더 연결"
     }
   },
   "githubDashboard": {
@@ -2567,7 +2609,9 @@
       "bundleOpen": "열기",
       "bundleClose": "접기",
       "bundleMore": "외 {count}개",
-      "customBundle": "내가 만든 {name}"
+      "customBundle": "내가 만든 {name}",
+      "editorCreateTitle": "사용자 지정 도구 만들기",
+      "editorEditTitle": "도구 편집: {name}"
     },
     "mcp": {
       "title": "MCP 서버",
@@ -2644,7 +2688,9 @@
       "empty": "아직 워크플로가 없어요",
       "emptyHint": "먼저 워크플로를 만들어 보세요.",
       "flowVisualization": "움직여 볼 수 있는 흐름도",
-      "stepDefinition": "단계 정의"
+      "stepDefinition": "단계 정의",
+      "editorCreateTitle": "워크플로 만들기",
+      "editorEditTitle": "‘{name}’ 편집"
     },
     "skills": {
       "title": "스킬",
@@ -2658,7 +2704,9 @@
       "noneFoundHint": "검색어를 바꿔서 찾아 보세요.",
       "riskHigh": "위험",
       "riskMedium": "주의",
-      "riskTitle": "보안 검사: 위험 수준 ‘{level}’(점수 {score}/100)"
+      "riskTitle": "보안 검사: 위험 수준 ‘{level}’(점수 {score}/100)",
+      "editorCreateTitle": "스킬 만들기",
+      "editorEditTitle": "‘{name}’ 편집"
     },
     "trustedSources": {
       "title": "신뢰할 수 있는 출처",
@@ -3763,5 +3811,17 @@
     "refused_number_too_large": "{cell}: 숫자가 Excel이 저장할 수 있는 범위보다 커요. 더 작은 숫자를 입력해 주세요.",
     "refused_merged_cell": "{cell} 셀은 병합된 셀 안에 있어요. 병합 범위의 왼쪽 위 셀에 입력해 주세요.",
     "refused_other": "{cell}: 이 변경 사항은 저장할 수 없어요. 셀의 내용을 확인해 주세요."
+  },
+  "wsRefusal": {
+    "access_denied": "이 계정으로는 할 수 없어요.",
+    "admin_required": "관리자만 할 수 있어요.",
+    "invalid_command": "필요한 값이 없거나 올바르지 않아요.",
+    "not_found": "없거나 더 이상 존재하지 않아요.",
+    "conflict": "이미 있는 항목과 충돌해요.",
+    "busy": "지금은 바빠요. 잠시 후 다시 시도해 주세요.",
+    "unavailable": "이 서버에서는 사용할 수 없어요.",
+    "blocked": "보안 검사에서 차단했어요.",
+    "failed": "잘 안 됐어요.",
+    "withDetail": "{lead} 서버 메시지: {detail}"
   }
 }

@@ -29,8 +29,9 @@
 
 'use client';
 
-import React, { useEffect, useRef } from 'react';
+import React, { useRef } from 'react';
 import { useEscapeLayer } from '@/hooks/useEscapeLayer';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 
 export interface ConfirmDialogProps {
     open: boolean;
@@ -54,6 +55,7 @@ export default function ConfirmDialog({
     zIndexClass = 'z-[80]', escapeLevel = 80, destructive = false,
 }: ConfirmDialogProps) {
     const cancelRef = useRef<HTMLButtonElement>(null);
+    const dialogRef = useRef<HTMLDivElement>(null);
     // The handler is read through a ref so the listener below can depend on
     // `open` alone. Callers pass an inline arrow for onCancel, so its identity
     // changes on every parent render - and the parent here re-renders on a
@@ -63,11 +65,10 @@ export default function ConfirmDialog({
     const latestCancel = useRef(onCancel);
     latestCancel.current = onCancel;
 
-    // Focus the SAFE answer, once per opening: Enter on a dialog nobody has
-    // touched must not be the expensive answer.
-    useEffect(() => {
-        if (open) cancelRef.current?.focus();
-    }, [open]);
+    // Focus moves to the SAFE answer, once per opening: Enter on a dialog nobody
+    // has touched must not be the expensive answer. Tab stays inside while it is
+    // open, and closing gives focus back to what opened it.
+    useDialogFocus(dialogRef, open, { initialFocus: cancelRef });
 
     // Escape is a layer in the shared registry, above the modal that opened this
     // dialog, so one press answers the question and the modal underneath cannot
@@ -83,11 +84,13 @@ export default function ConfirmDialog({
             onClick={onCancel}>
             <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" />
             <div
+                ref={dialogRef}
                 role="dialog"
                 aria-modal="true"
                 aria-label={title}
+                tabIndex={-1}
                 onClick={(e) => e.stopPropagation()}
-                className="relative bg-white dark:bg-[#181818] rounded-2xl shadow-2xl w-full max-w-md border border-gray-200 dark:border-[#2a2a2a] p-6 animate-in fade-in zoom-in-95 duration-150"
+                className="relative bg-white dark:bg-[#181818] rounded-2xl shadow-2xl w-full max-w-md border border-gray-200 dark:border-[#2a2a2a] p-6 animate-in fade-in zoom-in-95 duration-150 focus:outline-none"
             >
                 <h3 className="text-base font-semibold text-gray-900 mb-3">{title}</h3>
                 <div className="text-sm text-gray-600 space-y-3 mb-6 leading-relaxed">

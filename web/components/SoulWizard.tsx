@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import {
     Wand2, Shield, Zap, MessageSquare, Anchor,
     ChevronRight, Check, X, Info, AlertTriangle, Sparkles, History
@@ -143,10 +144,13 @@ ${selections.continuity}`;
         }
     };
 
+    const dialogRef = useRef<HTMLDivElement>(null);
+    useDialogFocus(dialogRef, isOpen);
+
     if (!isOpen) return null;
 
     return (
-        <div role="dialog" aria-labelledby="soul-wizard-title" className="fixed inset-0 z-[100] flex items-center justify-center p-4 max-md:p-0">
+        <div ref={dialogRef} role="dialog" aria-labelledby="soul-wizard-title" aria-modal="true" tabIndex={-1} className="fixed inset-0 z-[100] flex items-center justify-center p-4 max-md:p-0 focus:outline-none">
             <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose} />
             <div className="relative bg-white w-full max-w-2xl rounded-2xl shadow-2xl flex flex-col overflow-hidden animate-in fade-in zoom-in-95 duration-200 border border-gray-200 max-md:max-w-none max-md:h-[100dvh] max-md:rounded-none max-md:border-0">
 

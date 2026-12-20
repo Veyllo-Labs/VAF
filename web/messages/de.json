@@ -480,7 +480,12 @@
     "docPreviewBusy": "Die Vorschau ist gerade ausgelastet, {name} wird deshalb einfacher dargestellt.",
     "protocolUpdateWaiting": "Eine neuere Version von VAF steht bereit. Die Seite lädt neu, sobald du abgeschickt, gespeichert oder abgeschlossen hast, woran du gerade arbeitest.",
     "sidebarDocumentsDenied": "Die Dokumente konnten nicht mit diesem Chat gespeichert werden, weil die Datei dieses Chats nicht gelesen werden kann. Starte bei Bedarf einen neuen Chat.",
-    "ttsBusy": "Das Vorlesen ist gerade ausgelastet. Versuch es bitte gleich noch einmal."
+    "ttsBusy": "Das Vorlesen ist gerade ausgelastet. Versuch es bitte gleich noch einmal.",
+    "artifactSynced": "Synchronisiert",
+    "artifactEditing": "Wird bearbeitet",
+    "artifactSaved": "Gespeichert",
+    "artifactNotSaved": "Nicht gespeichert",
+    "modelDownloaded": "Modell heruntergeladen."
   },
   "nav": {
     "settings": "Einstellungen",
@@ -2368,6 +2373,42 @@
       "back": "Zurück",
       "next": "Weiter"
     },
+    "telegramWizard": {
+      "stepIntroTitle": "Telegram-Bot einrichten",
+      "stepIntroSubtitle": "VAF mit Telegram verbinden",
+      "stepCreateTitle": "Bot erstellen",
+      "stepCreateSubtitle": "Bot-Token holen",
+      "stepTokenTitle": "Token eingeben",
+      "stepTokenSubtitle": "Bot-Token einfügen",
+      "stepVerifyTitle": "Bot prüfen",
+      "stepVerifySubtitle": "Prüfen, ob der Bot funktioniert",
+      "stepWhitelistTitle": "Freigabeliste",
+      "stepWhitelistSubtitle": "Dein Telegram-Konto eintragen",
+      "stepCompleteTitle": "Fertig",
+      "stepCompleteSubtitle": "Einrichtung abgeschlossen!"
+    },
+    "discordWizard": {
+      "stepIntroTitle": "Discord-Bot einrichten",
+      "stepIntroSubtitle": "VAF mit Discord verbinden",
+      "stepCreateTitle": "Bot erstellen",
+      "stepCreateSubtitle": "Bot-Token holen",
+      "stepInviteTitle": "Bot einladen",
+      "stepInviteSubtitle": "Bot zu deinem Server hinzufügen (erforderlich)",
+      "stepTokenTitle": "Token eingeben",
+      "stepTokenSubtitle": "Bot-Token einfügen",
+      "stepVerifyTitle": "Admin bestätigen",
+      "stepVerifySubtitle": "Deine Identität bestätigen",
+      "stepCompleteTitle": "Fertig",
+      "stepCompleteSubtitle": "Einrichtung abgeschlossen!"
+    },
+    "cloudWizard": {
+      "stepIntroTitle": "Cloud-Speicher",
+      "stepIntroSubtitle": "Dateien mit deiner Cloud abgleichen",
+      "stepConnectTitle": "Verbinden",
+      "stepConnectSubtitle": "Anmelden oder Zugangsdaten eingeben",
+      "stepCompleteTitle": "Fertig",
+      "stepCompleteSubtitle": "Deine Konten verwalten"
+    },
     "calendar": {
       "calendarUsesEmailAccount": "Kalender nutzt dein E-Mail-Konto (Gmail/Outlook). Verbinde unter E-Mail, dann ist der Kalender verfügbar.",
       "calendarConnectedViaGmail": "Verbunden über Gmail",
@@ -2414,7 +2455,8 @@
       "refreshEvents": "Termine aktualisieren",
       "noTitle": "(Ohne Titel)",
       "internalEvent": "VAF",
-      "openVafCalendar": "Kalender öffnen"
+      "openVafCalendar": "Kalender öffnen",
+      "setupTitle": "Kalender verbinden"
     }
   },
   "githubDashboard": {
@@ -2567,7 +2609,9 @@
       "bundleOpen": "Öffnen",
       "bundleClose": "Schließen",
       "bundleMore": "und {count} weitere",
-      "customBundle": "Eigene {name}"
+      "customBundle": "Eigene {name}",
+      "editorCreateTitle": "Eigenes Tool erstellen",
+      "editorEditTitle": "Tool bearbeiten: {name}"
     },
     "mcp": {
       "title": "MCP-Server",
@@ -2644,7 +2688,9 @@
       "empty": "Noch keine Workflows",
       "emptyHint": "Erstelle einen Workflow, um zu beginnen.",
       "flowVisualization": "Interaktive Fluss-Visualisierung",
-      "stepDefinition": "Schritt-Definition"
+      "stepDefinition": "Schritt-Definition",
+      "editorCreateTitle": "Workflow erstellen",
+      "editorEditTitle": "„{name}“ bearbeiten"
     },
     "skills": {
       "title": "Skills",
@@ -2658,7 +2704,9 @@
       "noneFoundHint": "Versuche, deine Suchbegriffe anzupassen.",
       "riskHigh": "Risiko",
       "riskMedium": "Achtung",
-      "riskTitle": "Sicherheits-Scan: {level} Risiko (Score {score}/100)"
+      "riskTitle": "Sicherheits-Scan: {level} Risiko (Score {score}/100)",
+      "editorCreateTitle": "Skill erstellen",
+      "editorEditTitle": "„{name}“ bearbeiten"
     },
     "trustedSources": {
       "title": "Vertrauenswürdige Quellen",
@@ -3763,5 +3811,17 @@
     "refused_number_too_large": "{cell}: Die Zahl ist größer, als Excel speichern kann. Gib eine kleinere Zahl ein.",
     "refused_merged_cell": "{cell} liegt in verbundenen Zellen. Schreibe in die obere linke Zelle des Verbunds.",
     "refused_other": "{cell}: Diese Änderung lässt sich nicht speichern. Prüfe den Inhalt der Zelle."
+  },
+  "wsRefusal": {
+    "access_denied": "Dein Konto darf das nicht.",
+    "admin_required": "Das darf nur ein Administrator.",
+    "invalid_command": "Eine nötige Angabe fehlt oder ist ungültig.",
+    "not_found": "Das gibt es nicht oder nicht mehr.",
+    "conflict": "Das kollidiert mit etwas, das es schon gibt.",
+    "busy": "Gerade ausgelastet. Versuch es gleich noch einmal.",
+    "unavailable": "Das ist auf diesem Server nicht verfügbar.",
+    "blocked": "Die Sicherheitsprüfung hat das blockiert.",
+    "failed": "Das hat nicht geklappt.",
+    "withDetail": "{lead} Der Server meldet: {detail}"
   }
 }

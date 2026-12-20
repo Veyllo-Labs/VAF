@@ -38,6 +38,7 @@ import { Check, ChevronLeft, ChevronRight, Download, FileSpreadsheet, Loader2, M
 import { cn, getApiBase } from '@/lib/utils';
 import { latestGate } from '@/lib/latestOnly';
 import { useEscapeLayer } from '@/hooks/useEscapeLayer';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { useEditShortcuts } from '@/hooks/useEditShortcuts';
 import {
     type CellInput,
@@ -423,11 +424,9 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
     const carries = useRef(new Map<number, FrozenCarry | null>());
     const gridRef = useRef<HTMLDivElement>(null);
     const gridId = useId();
-    // Full screen is a modal: focus moves into it, Tab stays inside, and leaving it (button
-    // or Escape) gives focus back to the button that opened it.
+    // Full screen is a modal (useDialogFocus below).
     const fullscreenRef = useRef<HTMLDivElement>(null);
     const toggleRef = useRef<HTMLButtonElement>(null);
-    const wasExpanded = useRef(false);
     // Only a keyboard move scrolls the grid to the selection: the first cell selected on open
     // (a merged title can be wider than a phone) must not move the sheet sideways.
     const scrollToSelection = useRef(false);
@@ -510,28 +509,10 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
 
     const exitFullscreen = useCallback(() => setExpanded(false), []);
     useEscapeLayer({ active: expanded, level: 60, onEscape: exitFullscreen });
-    useEffect(() => {
-        if (expanded) fullscreenRef.current?.focus();
-        else if (wasExpanded.current) toggleRef.current?.focus();
-        wasExpanded.current = expanded;
-    }, [expanded]);
-    const onFullscreenKeyDown = (e: React.KeyboardEvent) => {
-        // Tab inside the grid moves the selection (the editor's Tab), not the focus.
-        if (e.key !== 'Tab' || !fullscreenRef.current || e.defaultPrevented) return;
-        const focusable = Array.from(fullscreenRef.current.querySelectorAll<HTMLElement>(
-            'button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'));
-        if (focusable.length === 0) return;
-        const first = focusable[0];
-        const last = focusable[focusable.length - 1];
-        const active = document.activeElement;
-        if (e.shiftKey && (active === first || active === fullscreenRef.current)) {
-            e.preventDefault();
-            last.focus();
-        } else if (!e.shiftKey && active === last) {
-            e.preventDefault();
-            first.focus();
-        }
-    };
+    // Focus moves in, Tab stays inside (the grid's own Tab, which moves the selection, is left
+    // alone) and leaving gives focus to the toggle button: a new node once the full screen is
+    // gone, so the button that opened it cannot be the target.
+    useDialogFocus(fullscreenRef, expanded, { returnFocus: toggleRef });
 
     const window_ = model?.sheet ?? null;
     const currentSheet = window_ ? window_.index : (sheet ?? model?.active_sheet ?? 0);
@@ -1277,7 +1258,6 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
                         aria-modal="true"
                         aria-label={name}
                         tabIndex={-1}
-                        onKeyDown={onFullscreenKeyDown}
                         className="fixed inset-0 z-[60] flex flex-col bg-white focus:outline-none"
                     >
                         {header}

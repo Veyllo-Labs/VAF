@@ -29,6 +29,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useEscapeLayer } from '@/hooks/useEscapeLayer';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 
 export interface PickerItem {
     value: string;
@@ -105,6 +106,8 @@ export default function PickerDialog({
     const latestClose = useRef(onClose);
     latestClose.current = onClose;
     useEscapeLayer({ active: open, level: escapeLevel, onEscape: () => latestClose.current() });
+    const dialogRef = useRef<HTMLDivElement>(null);
+    useDialogFocus(dialogRef, open, { initialFocus: inputRef });
 
     if (!open) return null;
 
@@ -130,12 +133,14 @@ export default function PickerDialog({
         <div className={`fixed inset-0 ${zIndexClass} flex items-center justify-center p-4`} onClick={onClose}>
             <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" />
             <div
+                ref={dialogRef}
                 role="dialog"
                 aria-modal="true"
                 aria-label={title}
+                tabIndex={-1}
                 onClick={(e) => e.stopPropagation()}
                 onKeyDown={onKeyDown}
-                className="relative bg-white dark:bg-[#181818] rounded-2xl shadow-2xl w-full max-w-sm border border-gray-200 dark:border-[#2a2a2a] overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+                className="relative bg-white dark:bg-[#181818] rounded-2xl shadow-2xl w-full max-w-sm border border-gray-200 dark:border-[#2a2a2a] overflow-hidden animate-in fade-in zoom-in-95 duration-150 focus:outline-none"
             >
                 <div className="p-3 pb-2">
                     <input

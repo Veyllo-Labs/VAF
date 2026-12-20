@@ -4,6 +4,8 @@
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 
 import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
+import { useTranslations } from 'next-intl';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { X, Plus, Trash2, AlertCircle, Loader2, GitBranch, Upload, Download, ChevronDown } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -94,6 +96,9 @@ export default function WorkflowCreator({
   backendError = null,
 }: WorkflowCreatorProps) {
   const isEdit = workflowId !== null;
+  const tWorkflows = useTranslations('modals.workflows');
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(dialogRef, true);
 
   // ── form state ──────────────────────────────────────────────────────────────
   const [name, setName]               = useState(initialData?.name ?? '');
@@ -267,7 +272,7 @@ export default function WorkflowCreator({
 
   // ─── render ─────────────────────────────────────────────────────────────────
   return (
-    <div role="dialog" aria-labelledby="workflow-creator-title" className="fixed inset-0 z-[80] flex items-center justify-center p-4 max-md:p-0">
+    <div ref={dialogRef} role="dialog" aria-labelledby="workflow-creator-title" aria-modal="true" tabIndex={-1} className="fixed inset-0 z-[80] flex items-center justify-center p-4 max-md:p-0 focus:outline-none">
       <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
 
       <div
@@ -281,7 +286,7 @@ export default function WorkflowCreator({
               <GitBranch size={16} />
             </div>
             <h2 id="workflow-creator-title" className="text-lg font-semibold text-gray-800">
-              {isEdit ? `Edit "${initialData?.name || workflowId}"` : 'Create Workflow'}
+              {isEdit ? tWorkflows('editorEditTitle', { name: initialData?.name || workflowId || '' }) : tWorkflows('editorCreateTitle')}
             </h2>
           </div>
           <div className="flex items-center gap-1">

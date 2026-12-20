@@ -480,7 +480,12 @@
     "docPreviewBusy": "ตอนนี้ระบบแสดงตัวอย่างไม่ว่าง จึงแสดง {name} ในรูปแบบที่เรียบง่ายกว่า",
     "protocolUpdateWaiting": "VAF เวอร์ชันใหม่พร้อมแล้ว หน้านี้จะโหลดใหม่เมื่อสิ่งที่คุณกำลังทำอยู่ถูกส่ง บันทึก หรือเสร็จสิ้นแล้ว",
     "sidebarDocumentsDenied": "ไม่สามารถเก็บเอกสารไว้กับแชทนี้ได้ เนื่องจากอ่านไฟล์ของแชทนี้ไม่ได้ หากต้องการ ให้เริ่มแชทใหม่",
-    "ttsBusy": "ตอนนี้ระบบอ่านออกเสียงไม่ว่าง โปรดลองใหม่อีกครั้งในอีกสักครู่"
+    "ttsBusy": "ตอนนี้ระบบอ่านออกเสียงไม่ว่าง โปรดลองใหม่อีกครั้งในอีกสักครู่",
+    "artifactSynced": "ซิงค์แล้ว",
+    "artifactEditing": "กำลังแก้ไข",
+    "artifactSaved": "บันทึกแล้ว",
+    "artifactNotSaved": "ยังไม่ได้บันทึก",
+    "modelDownloaded": "ดาวน์โหลดโมเดลแล้ว"
   },
   "nav": {
     "settings": "การตั้งค่า",
@@ -2368,6 +2373,42 @@
       "back": "ย้อนกลับ",
       "next": "ถัดไป"
     },
+    "telegramWizard": {
+      "stepIntroTitle": "ตั้งค่าบอท Telegram",
+      "stepIntroSubtitle": "เชื่อมต่อ VAF กับ Telegram",
+      "stepCreateTitle": "สร้างบอท",
+      "stepCreateSubtitle": "รับโทเค็นของบอท",
+      "stepTokenTitle": "ใส่โทเค็น",
+      "stepTokenSubtitle": "วางโทเค็นของบอท",
+      "stepVerifyTitle": "ตรวจสอบบอท",
+      "stepVerifySubtitle": "ยืนยันว่าบอททำงานได้",
+      "stepWhitelistTitle": "รายชื่อที่อนุญาต",
+      "stepWhitelistSubtitle": "เพิ่ม Telegram ของคุณ",
+      "stepCompleteTitle": "เสร็จสิ้น",
+      "stepCompleteSubtitle": "ตั้งค่าเสร็จแล้ว"
+    },
+    "discordWizard": {
+      "stepIntroTitle": "ตั้งค่าบอท Discord",
+      "stepIntroSubtitle": "เชื่อมต่อ VAF กับ Discord",
+      "stepCreateTitle": "สร้างบอท",
+      "stepCreateSubtitle": "รับโทเค็นของบอท",
+      "stepInviteTitle": "เชิญบอท",
+      "stepInviteSubtitle": "เพิ่มบอทลงในเซิร์ฟเวอร์ของคุณ (จำเป็น)",
+      "stepTokenTitle": "ใส่โทเค็น",
+      "stepTokenSubtitle": "วางโทเค็นของบอท",
+      "stepVerifyTitle": "ยืนยันผู้ดูแลระบบ",
+      "stepVerifySubtitle": "ยืนยันตัวตนของคุณ",
+      "stepCompleteTitle": "เสร็จสิ้น",
+      "stepCompleteSubtitle": "ตั้งค่าเสร็จแล้ว"
+    },
+    "cloudWizard": {
+      "stepIntroTitle": "พื้นที่เก็บข้อมูลบนคลาวด์",
+      "stepIntroSubtitle": "ซิงค์ไฟล์กับคลาวด์ของคุณ",
+      "stepConnectTitle": "เชื่อมต่อ",
+      "stepConnectSubtitle": "ลงชื่อเข้าใช้หรือใส่ข้อมูลเข้าสู่ระบบ",
+      "stepCompleteTitle": "เสร็จสิ้น",
+      "stepCompleteSubtitle": "จัดการบัญชีของคุณ"
+    },
     "calendar": {
       "calendarUsesEmailAccount": "ปฏิทินใช้บัญชีอีเมลของคุณ (Gmail หรือ Outlook) เชื่อมต่อในหน้าอีเมลแล้วจะใช้ปฏิทินได้",
       "calendarConnectedViaGmail": "เชื่อมต่อผ่าน Gmail แล้ว",
@@ -2414,7 +2455,8 @@
       "refreshEvents": "รีเฟรชนัดหมาย",
       "noTitle": "(ไม่มีชื่อ)",
       "internalEvent": "VAF",
-      "openVafCalendar": "เปิดปฏิทิน"
+      "openVafCalendar": "เปิดปฏิทิน",
+      "setupTitle": "เชื่อมต่อปฏิทิน"
     }
   },
   "githubDashboard": {
@@ -2567,7 +2609,9 @@
       "bundleOpen": "เปิด",
       "bundleClose": "ปิด",
       "bundleMore": "และอีก {count} รายการ",
-      "customBundle": "{name} ของคุณเอง"
+      "customBundle": "{name} ของคุณเอง",
+      "editorCreateTitle": "สร้างเครื่องมือแบบกำหนดเอง",
+      "editorEditTitle": "แก้ไขเครื่องมือ: {name}"
     },
     "mcp": {
       "title": "เซิร์ฟเวอร์ MCP",
@@ -2644,7 +2688,9 @@
       "empty": "ยังไม่มีเวิร์กโฟลว์",
       "emptyHint": "สร้างเวิร์กโฟลว์เพื่อเริ่มต้น",
       "flowVisualization": "แผนผังการทำงานแบบโต้ตอบได้",
-      "stepDefinition": "นิยามของขั้นตอน"
+      "stepDefinition": "นิยามของขั้นตอน",
+      "editorCreateTitle": "สร้างเวิร์กโฟลว์",
+      "editorEditTitle": "แก้ไข “{name}”"
     },
     "skills": {
       "title": "ทักษะ",
@@ -2658,7 +2704,9 @@
       "noneFoundHint": "ลองเปลี่ยนคำค้นหา",
       "riskHigh": "เสี่ยง",
       "riskMedium": "ระวัง",
-      "riskTitle": "การตรวจความปลอดภัย: ความเสี่ยง {level} (คะแนน {score}/100)"
+      "riskTitle": "การตรวจความปลอดภัย: ความเสี่ยง {level} (คะแนน {score}/100)",
+      "editorCreateTitle": "สร้างทักษะ",
+      "editorEditTitle": "แก้ไข “{name}”"
     },
     "trustedSources": {
       "title": "แหล่งข้อมูลที่เชื่อถือได้",
@@ -3763,5 +3811,17 @@
     "refused_number_too_large": "{cell}: ตัวเลขใหญ่เกินกว่าที่ Excel บันทึกได้ โปรดพิมพ์ตัวเลขที่เล็กลง",
     "refused_merged_cell": "{cell} อยู่ในเซลล์ที่ผสานไว้ โปรดพิมพ์ลงในเซลล์บนซ้ายของช่วงที่ผสาน",
     "refused_other": "{cell}: บันทึกการเปลี่ยนแปลงนี้ไม่ได้ โปรดตรวจเนื้อหาของเซลล์"
+  },
+  "wsRefusal": {
+    "access_denied": "บัญชีของคุณทำสิ่งนี้ไม่ได้",
+    "admin_required": "เฉพาะผู้ดูแลระบบเท่านั้นที่ทำสิ่งนี้ได้",
+    "invalid_command": "ข้อมูลที่จำเป็นขาดหายไปหรือไม่ถูกต้อง",
+    "not_found": "ไม่มีสิ่งนี้ หรือไม่มีแล้ว",
+    "conflict": "สิ่งนี้ซ้ำกับสิ่งที่มีอยู่แล้ว",
+    "busy": "ระบบไม่ว่างในขณะนี้ โปรดลองอีกครั้งในอีกสักครู่",
+    "unavailable": "ใช้งานบนเซิร์ฟเวอร์นี้ไม่ได้",
+    "blocked": "การตรวจสอบความปลอดภัยบล็อกสิ่งนี้",
+    "failed": "ไม่สำเร็จ",
+    "withDetail": "{lead} เซิร์ฟเวอร์แจ้งว่า: {detail}"
   }
 }

@@ -702,7 +702,7 @@ _HARDCODED_COPY_DEBT = {
     "web/components/SettingsModal.tsx": 29,
     "web/components/SubAgentWindow.tsx": 47,
     "web/components/TrainingDashboard.tsx": 6,
-    "web/components/connections/CalendarSetupWizard.tsx": 5,
+    "web/components/connections/CalendarSetupWizard.tsx": 4,
     "web/components/connections/CloudDashboard.tsx": 15,
     "web/components/connections/CloudSetupWizard.tsx": 26,
     "web/components/connections/ConnectionsPanel.tsx": 3,
@@ -789,7 +789,7 @@ _TEMPLATE_HOLE = re.compile(r"\$\{[^{}]*\}")
 _SENTENCE_LITERAL = re.compile(r"(['\"`])([^'\"`\n]*[a-z]{2}[^'\"`\n]*\s[^'\"`\n]*)\1")
 
 _HARDCODED_ERROR_DEBT = {
-    "web/app/page.tsx": 4,
+    "web/app/page.tsx": 0,
     "web/components/DocumentEditor.tsx": 3,
     "web/components/DocumentViewer.tsx": 2,
     "web/components/NativeDocxEditor.tsx": 4,

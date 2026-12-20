@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { useTranslations } from 'next-intl';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import {
     X, ChevronRight, ChevronLeft, Check, Copy, ExternalLink,
     MessageCircle, Shield, Loader2, AlertCircle, CheckCircle2, UserPlus
@@ -29,16 +31,26 @@ export interface TelegramConfig {
     whitelist?: Array<{ telegram_user_id: string; telegram_username?: string; user_scope_id?: string; vaf_username?: string }>;
 }
 
+// The header's words per step come from the catalogue (settings.telegramWizard).
 const STEPS = [
-    { id: 'intro', title: 'Telegram Bot Setup', subtitle: 'Connect VAF to Telegram' },
-    { id: 'create', title: 'Create Bot', subtitle: 'Get your bot token' },
-    { id: 'token', title: 'Enter Token', subtitle: 'Paste your bot token' },
-    { id: 'verify', title: 'Verify Bot', subtitle: 'Confirm the bot works' },
-    { id: 'whitelist', title: 'Whitelist', subtitle: 'Add your Telegram' },
-    { id: 'complete', title: 'Complete', subtitle: 'Setup finished!' },
-];
+    { id: 'intro' },
+    { id: 'create' },
+    { id: 'token' },
+    { id: 'verify' },
+    { id: 'whitelist' },
+    { id: 'complete' },
+] as const;
 
 export default function TelegramSetupWizard({ isOpen, onClose, onComplete, existingConfig }: TelegramSetupWizardProps) {
+    const t = useTranslations('settings.telegramWizard');
+    const stepWords: Record<typeof STEPS[number]['id'], readonly [string, string]> = {
+        intro: [t('stepIntroTitle'), t('stepIntroSubtitle')],
+        create: [t('stepCreateTitle'), t('stepCreateSubtitle')],
+        token: [t('stepTokenTitle'), t('stepTokenSubtitle')],
+        verify: [t('stepVerifyTitle'), t('stepVerifySubtitle')],
+        whitelist: [t('stepWhitelistTitle'), t('stepWhitelistSubtitle')],
+        complete: [t('stepCompleteTitle'), t('stepCompleteSubtitle')],
+    };
     const [currentStep, setCurrentStep] = useState(0);
     // The stored token never comes back to the browser (vaf/core/channel_secrets.py): the
     // field starts empty, and a bot that is already verified says so instead.
@@ -196,10 +208,13 @@ export default function TelegramSetupWizard({ isOpen, onClose, onComplete, exist
         if (currentStep > 0) setCurrentStep(currentStep - 1);
     };
 
+    const dialogRef = useRef<HTMLDivElement>(null);
+    useDialogFocus(dialogRef, isOpen);
+
     if (!isOpen) return null;
 
     return (
-        <div role="dialog" aria-labelledby="telegram-setup-title" className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 backdrop-blur-sm max-md:p-0">
+        <div ref={dialogRef} role="dialog" aria-labelledby="telegram-setup-title" aria-modal="true" tabIndex={-1} className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 backdrop-blur-sm max-md:p-0 focus:outline-none">
             <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl mx-4 overflow-hidden border border-gray-200 max-md:max-w-none max-md:mx-0 max-md:h-[100dvh] max-md:rounded-none max-md:border-0 max-md:flex max-md:flex-col">
                 <div className="flex items-center justify-between p-6 border-b border-gray-200 bg-gray-50 max-md:p-4 max-md:shrink-0">
                     <div className="flex items-center gap-3">
@@ -207,8 +222,8 @@ export default function TelegramSetupWizard({ isOpen, onClose, onComplete, exist
                             <MessageCircle className="w-5 h-5 text-white" />
                         </div>
                         <div>
-                            <h2 id="telegram-setup-title" className="text-xl font-bold text-gray-900">{STEPS[currentStep].title}</h2>
-                            <p className="text-sm text-gray-500">{STEPS[currentStep].subtitle}</p>
+                            <h2 id="telegram-setup-title" className="text-xl font-bold text-gray-900">{stepWords[STEPS[currentStep].id][0]}</h2>
+                            <p className="text-sm text-gray-500">{stepWords[STEPS[currentStep].id][1]}</p>
                         </div>
                     </div>
                     <button onClick={onClose} className="p-2 hover:bg-gray-200 rounded-lg transition-colors">

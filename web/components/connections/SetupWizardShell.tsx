@@ -10,7 +10,7 @@
 // The class strings are the Discord, Telegram, Cloud and GitHub windows' own, copied verbatim
 // so a test can hold them against DiscordSetupWizard.tsx: those four still carry the frame by
 // hand, and this is the one place they can move to. Three things are added over those copies:
-// the dialog semantics (role, aria-modal, Escape and a click beside the panel all close); a
+// the dialog semantics (role, aria-modal with the focus held inside, Escape and a click beside the panel all close); a
 // height cap with a scrolling body on a desktop, since a step taller than the screen would
 // otherwise push the footer out of the panel (the cap is the screen less 1rem above and below,
 // not 90vh: on a 793 px window 90vh left 40 px unused while the QR step's body scrolled); and a
@@ -24,10 +24,11 @@
 // steps; the windows that still draw their own frame use it too, and the first-run wizard on
 // the login page builds its labelled row from the same StepCircle and StepConnector.
 
-import React from 'react';
+import React, { useRef } from 'react';
 import { useTranslations } from 'next-intl';
 import { Check, ChevronLeft, ChevronRight, Loader2, X } from 'lucide-react';
 import { useEscapeLayer } from '@/hooks/useEscapeLayer';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { cn } from '@/lib/utils';
 
 export interface SetupWizardShellProps {
@@ -54,11 +55,13 @@ export interface SetupWizardShellProps {
 export default function SetupWizardShell({ title, subtitle, icon, steps, current, onClose, onBack, action, children }: SetupWizardShellProps) {
     const tCommon = useTranslations('common');
     useEscapeLayer({ active: true, level: 60, onEscape: onClose });
+    const dialogRef = useRef<HTMLDivElement>(null);
+    useDialogFocus(dialogRef, true);
 
     return (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 backdrop-blur-sm max-md:p-0" onClick={onClose}>
-            <div role="dialog" aria-modal="true" aria-label={title} onClick={e => e.stopPropagation()}
-                className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl mx-4 overflow-hidden border border-gray-200 max-md:max-w-none max-md:mx-0 max-md:h-[100dvh] max-md:rounded-none max-md:border-0 max-md:flex max-md:flex-col max-h-[calc(100dvh-2rem)] flex flex-col max-md:max-h-none">
+            <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} onClick={e => e.stopPropagation()}
+                className="focus:outline-none bg-white rounded-2xl shadow-2xl w-full max-w-2xl mx-4 overflow-hidden border border-gray-200 max-md:max-w-none max-md:mx-0 max-md:h-[100dvh] max-md:rounded-none max-md:border-0 max-md:flex max-md:flex-col max-h-[calc(100dvh-2rem)] flex flex-col max-md:max-h-none">
                 <div className="flex items-center justify-between p-6 border-b border-gray-200 bg-gray-50 max-md:p-4 max-md:shrink-0 shrink-0 gap-3">
                     <div className="flex items-center gap-3 min-w-0">
                         <div className="w-10 h-10 rounded-xl bg-gray-900 dark:bg-[#2e2e2e] flex items-center justify-center shrink-0">

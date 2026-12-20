@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { X, Zap, Trash2 } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 
@@ -169,10 +170,13 @@ export default function CreateAutomationPopup({
         }
     };
 
+    const dialogRef = useRef<HTMLDivElement>(null);
+    useDialogFocus(dialogRef, isOpen);
+
     if (!isOpen) return null;
 
     return (
-        <div role="dialog" aria-labelledby="create-automation-title" className="fixed inset-0 z-[70] flex items-center justify-center p-4 max-md:p-0" onClick={onClose}>
+        <div ref={dialogRef} role="dialog" aria-labelledby="create-automation-title" aria-modal="true" tabIndex={-1} className="fixed inset-0 z-[70] flex items-center justify-center p-4 max-md:p-0 focus:outline-none" onClick={onClose}>
             <div className="absolute inset-0 bg-black/50" />
             <div
                 className="relative bg-white rounded-2xl shadow-2xl w-full max-w-2xl mx-4 overflow-hidden border border-gray-200 animate-in fade-in zoom-in-95 duration-200 max-md:max-w-none max-md:mx-0 max-md:h-[100dvh] max-md:rounded-none max-md:border-0 max-md:flex max-md:flex-col"

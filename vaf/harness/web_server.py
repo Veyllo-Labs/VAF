@@ -7253,15 +7253,24 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             "source": source
                         })
                         session_mgr.save(loaded, sync_state=False)
-                        await manager.broadcast_to_session(session_id, {
-                            "type": "artifact_update",
-                            "file": file,
-                            "code": code,
-                            "updatedAt": updated_at,
-                            "source": source
-                        })
                     except Exception as e:
+                        # Answered, not only logged: the page says "Saving" until a save is
+                        # echoed or refused, so an unanswered failure would keep it there.
                         log("WebServer", f"Artifact update failed: {e}")
+                        await websocket.send_json(error_frame("failed", "The artifact could not be saved", command=type))
+                    else:
+                        # The save happened; a failed echo is only logged (the next load
+                        # sends the stored artifact).
+                        try:
+                            await manager.broadcast_to_session(session_id, {
+                                "type": "artifact_update",
+                                "file": file,
+                                "code": code,
+                                "updatedAt": updated_at,
+                                "source": source
+                            })
+                        except Exception as e:
+                            log("WebServer", f"Artifact broadcast failed: {e}")
 
                 elif type == "contact_reply_decision":
                     reply_id = cmd.get("replyId")

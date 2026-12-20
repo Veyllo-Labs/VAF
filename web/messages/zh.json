@@ -480,7 +480,12 @@
     "docPreviewBusy": "预览当前繁忙，因此 {name} 以简化版式显示。",
     "protocolUpdateWaiting": "VAF 的新版本已就绪。你正在处理的内容发送、保存或完成后，此页面将重新加载。",
     "sidebarDocumentsDenied": "无法读取此聊天的文件，因此文档未能随此聊天保存。如有需要，请开始新的聊天。",
-    "ttsBusy": "朗读当前繁忙，请稍后再试。"
+    "ttsBusy": "朗读当前繁忙，请稍后再试。",
+    "artifactSynced": "已同步",
+    "artifactEditing": "编辑中",
+    "artifactSaved": "已保存",
+    "artifactNotSaved": "未保存",
+    "modelDownloaded": "模型已下载。"
   },
   "nav": {
     "settings": "设置",
@@ -2368,6 +2373,42 @@
       "back": "上一步",
       "next": "下一步"
     },
+    "telegramWizard": {
+      "stepIntroTitle": "设置 Telegram 机器人",
+      "stepIntroSubtitle": "将 VAF 连接到 Telegram",
+      "stepCreateTitle": "创建机器人",
+      "stepCreateSubtitle": "获取机器人令牌",
+      "stepTokenTitle": "输入令牌",
+      "stepTokenSubtitle": "粘贴机器人令牌",
+      "stepVerifyTitle": "验证机器人",
+      "stepVerifySubtitle": "确认机器人可以正常工作",
+      "stepWhitelistTitle": "白名单",
+      "stepWhitelistSubtitle": "添加你的 Telegram",
+      "stepCompleteTitle": "完成",
+      "stepCompleteSubtitle": "设置完成！"
+    },
+    "discordWizard": {
+      "stepIntroTitle": "设置 Discord 机器人",
+      "stepIntroSubtitle": "将 VAF 连接到 Discord",
+      "stepCreateTitle": "创建机器人",
+      "stepCreateSubtitle": "获取机器人令牌",
+      "stepInviteTitle": "邀请机器人",
+      "stepInviteSubtitle": "将机器人添加到你的服务器（必需）",
+      "stepTokenTitle": "输入令牌",
+      "stepTokenSubtitle": "粘贴机器人令牌",
+      "stepVerifyTitle": "验证管理员",
+      "stepVerifySubtitle": "确认你的身份",
+      "stepCompleteTitle": "完成",
+      "stepCompleteSubtitle": "设置完成！"
+    },
+    "cloudWizard": {
+      "stepIntroTitle": "云存储",
+      "stepIntroSubtitle": "与你的云同步文件",
+      "stepConnectTitle": "连接",
+      "stepConnectSubtitle": "登录或输入凭据",
+      "stepCompleteTitle": "完成",
+      "stepCompleteSubtitle": "管理你的账户"
+    },
     "calendar": {
       "calendarUsesEmailAccount": "日历使用你的邮箱账户（Gmail/Outlook）。请先在“邮件”中连接，之后即可使用日历。",
       "calendarConnectedViaGmail": "已通过 Gmail 连接",
@@ -2414,7 +2455,8 @@
       "refreshEvents": "刷新日程",
       "noTitle": "（无标题）",
       "internalEvent": "VAF",
-      "openVafCalendar": "打开日历"
+      "openVafCalendar": "打开日历",
+      "setupTitle": "连接日历"
     }
   },
   "githubDashboard": {
@@ -2567,7 +2609,9 @@
       "bundleOpen": "展开",
       "bundleClose": "收起",
       "bundleMore": "还有 {count} 个",
-      "customBundle": "自定义 {name}"
+      "customBundle": "自定义 {name}",
+      "editorCreateTitle": "创建自定义工具",
+      "editorEditTitle": "编辑工具：{name}"
     },
     "mcp": {
       "title": "MCP 服务器",
@@ -2644,7 +2688,9 @@
       "empty": "还没有工作流",
       "emptyHint": "先创建一个工作流吧。",
       "flowVisualization": "可交互的流程图",
-      "stepDefinition": "步骤定义"
+      "stepDefinition": "步骤定义",
+      "editorCreateTitle": "创建工作流",
+      "editorEditTitle": "编辑“{name}”"
     },
     "skills": {
       "title": "技能",
@@ -2658,7 +2704,9 @@
       "noneFoundHint": "换个搜索词试试。",
       "riskHigh": "风险",
       "riskMedium": "注意",
-      "riskTitle": "安全扫描：风险等级 {level}（分数 {score}/100）"
+      "riskTitle": "安全扫描：风险等级 {level}（分数 {score}/100）",
+      "editorCreateTitle": "创建技能",
+      "editorEditTitle": "编辑“{name}”"
     },
     "trustedSources": {
       "title": "可信来源",
@@ -3763,5 +3811,17 @@
     "refused_number_too_large": "{cell}：数字超出了 Excel 能保存的范围。请输入更小的数字。",
     "refused_merged_cell": "{cell} 位于合并单元格内。请在合并区域的左上角单元格中输入。",
     "refused_other": "{cell}：此更改无法保存。请检查单元格的内容。"
+  },
+  "wsRefusal": {
+    "access_denied": "你的账户无权执行此操作。",
+    "admin_required": "只有管理员可以执行此操作。",
+    "invalid_command": "缺少必填信息，或信息无效。",
+    "not_found": "该项不存在或已不复存在。",
+    "conflict": "与已有内容冲突。",
+    "busy": "当前繁忙，请稍后再试。",
+    "unavailable": "此服务器上不可用。",
+    "blocked": "已被安全检查拦截。",
+    "failed": "操作未成功。",
+    "withDetail": "{lead}服务器消息：{detail}"
   }
 }

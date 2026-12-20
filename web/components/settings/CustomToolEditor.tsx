@@ -27,6 +27,7 @@
 
 import dynamic from 'next/dynamic';
 import React, { useEffect, useRef, useState } from 'react';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import { useTranslations } from 'next-intl';
 import { useEditShortcuts } from '@/hooks/useEditShortcuts';
 import { AlertCircle, ChevronDown, ChevronUp, Loader2, Redo2, Save, Trash2, Undo2, Users, X } from 'lucide-react';
@@ -173,6 +174,7 @@ export default function CustomToolEditor({
   // What Monaco's own history can still take back; refreshed on every content change.
   const [history, setHistory] = useState({ canUndo: false, canRedo: false });
   const tc = useTranslations('common');
+  const tTools = useTranslations('modals.tools');
   const shortcuts = useEditShortcuts(tc('ctrlKey'));
   // Undo / Redo trigger Monaco's own commands, so a click does exactly what Ctrl+Z and
   // Ctrl+Y do inside the editor; focus goes back so the next keystroke lands in the code.
@@ -187,6 +189,8 @@ export default function CustomToolEditor({
   useEffect(() => {
     if (!isEditMode) nameInputRef.current?.focus();
   }, [isEditMode]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(dialogRef, true);
 
   // ── Sharing helpers ──────────────────────────────────────────────────────
   // ── Derived validation ───────────────────────────────────────────────────
@@ -205,9 +209,12 @@ export default function CustomToolEditor({
   // ── UI ───────────────────────────────────────────────────────────────────
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-labelledby="custom-tool-editor-title"
-      className="fixed inset-0 z-[80] flex items-center justify-center p-4 max-md:p-0"
+      aria-modal="true"
+      tabIndex={-1}
+      className="fixed inset-0 z-[80] flex items-center justify-center p-4 max-md:p-0 focus:outline-none"
       onClick={onClose}
     >
       {/* Backdrop */}
@@ -221,7 +228,7 @@ export default function CustomToolEditor({
         {/* ── Header ─────────────────────────────────────────────────────── */}
         <div className="h-16 border-b border-white/10 flex items-center justify-between px-6 shrink-0">
           <h2 id="custom-tool-editor-title" className="text-lg font-bold text-white">
-            {isEditMode ? `Edit Tool: ${toolName}` : 'Create Custom Tool'}
+            {isEditMode ? tTools('editorEditTitle', { name: toolName ?? '' }) : tTools('editorCreateTitle')}
           </h2>
           <button
             onClick={onClose}

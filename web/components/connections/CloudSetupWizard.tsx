@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { useTranslations } from 'next-intl';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import {
     X, ChevronRight, ChevronLeft, Cloud, Loader2, AlertCircle,
     ExternalLink, CheckCircle2, Shield, FolderSync, HardDrive,
@@ -24,11 +26,12 @@ interface CloudSetupWizardProps {
     currentUser?: { role?: string };
 }
 
+// The header's words per step come from the catalogue (settings.cloudWizard).
 const STEPS = [
-    { id: 'intro', title: 'Cloud Storage', subtitle: 'Sync files with your cloud' },
-    { id: 'connect', title: 'Connect', subtitle: 'Sign in or enter credentials' },
-    { id: 'complete', title: 'Complete', subtitle: 'Manage your accounts' },
-];
+    { id: 'intro' },
+    { id: 'connect' },
+    { id: 'complete' },
+] as const;
 
 interface ProviderOption {
     id: string;
@@ -56,6 +59,12 @@ interface CloudAccount {
 }
 
 export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialProvider, currentUser }: CloudSetupWizardProps) {
+    const t = useTranslations('settings.cloudWizard');
+    const stepWords: Record<typeof STEPS[number]['id'], readonly [string, string]> = {
+        intro: [t('stepIntroTitle'), t('stepIntroSubtitle')],
+        connect: [t('stepConnectTitle'), t('stepConnectSubtitle')],
+        complete: [t('stepCompleteTitle'), t('stepCompleteSubtitle')],
+    };
     const [currentStep, setCurrentStep] = useState(0);
     const [provider, setProvider] = useState<string>('');
     const [authUrl, setAuthUrl] = useState('');
@@ -348,6 +357,9 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
         return new Date(ts * 1000).toLocaleDateString();
     };
 
+    const dialogRef = useRef<HTMLDivElement>(null);
+    useDialogFocus(dialogRef, isOpen);
+
     if (!isOpen) return null;
 
     const providerOpt = PROVIDER_OPTIONS.find(p => p.id === provider);
@@ -357,7 +369,7 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
         loading;
 
     return (
-        <div role="dialog" aria-labelledby="cloud-setup-title" className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 backdrop-blur-sm max-md:p-0">
+        <div ref={dialogRef} role="dialog" aria-labelledby="cloud-setup-title" aria-modal="true" tabIndex={-1} className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 backdrop-blur-sm max-md:p-0 focus:outline-none">
             <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl mx-4 overflow-hidden border border-gray-200 max-md:max-w-none max-md:mx-0 max-md:h-[100dvh] max-md:rounded-none max-md:border-0 max-md:flex max-md:flex-col">
                 {/* Header */}
                 <div className="flex items-center justify-between p-6 border-b border-gray-200 bg-gray-50 max-md:p-4 max-md:shrink-0">
@@ -366,8 +378,8 @@ export default function CloudSetupWizard({ isOpen, onClose, onComplete, initialP
                             <Cloud className="w-5 h-5 text-white" />
                         </div>
                         <div>
-                            <h2 id="cloud-setup-title" className="text-xl font-bold text-gray-900">{STEPS[currentStep].title}</h2>
-                            <p className="text-sm text-gray-500">{STEPS[currentStep].subtitle}</p>
+                            <h2 id="cloud-setup-title" className="text-xl font-bold text-gray-900">{stepWords[STEPS[currentStep].id][0]}</h2>
+                            <p className="text-sm text-gray-500">{stepWords[STEPS[currentStep].id][1]}</p>
                         </div>
                     </div>
                     <button onClick={onClose} className="p-2 hover:bg-gray-200 rounded-lg transition-colors">

@@ -384,7 +384,8 @@ name the snapshot's digest.
 
   The per-chat reply flags and the unconfirmed artifact edit belong to their socket: a closed
   socket drops them (a chat opened later asks the server whether it runs; an artifact save still
-  in its debounce is dropped too, and the edit stays in the editor), and a chat that left
+  in its debounce is dropped too, the edit stays in the editor and its chat says "Not saved"),
+  and a chat that left
   `session_list` drops its flag. An artifact edit has two parts. Its save belongs to the chat it
   was made in: after a chat switch it keeps holding the reload until its debounce fires, and is
   then sent to that chat (the server accepts it for any chat the connection owns), never to the
@@ -392,7 +393,13 @@ name the snapshot's digest.
   shield, which keeps the server's `artifact_update` and `agent_message_update` from replacing
   the person's newer text in the editor, belongs to the open chat alone: a chat switch ends it,
   so the next chat's updates reach its window, and that shield ends with the socket too, so
-  after a reconnect the editor shows the server's code again. Markup a model wrote cannot pose
+  after a reconnect the editor shows the server's code again. The editor's word follows the save
+  (`artifactSaveTarget` in `web/components/chat/liveView.ts`): "Saving…" while a sent save
+  waits, "Saved" on its echo or on the stored artifact a load sends, "Not saved" for a save that
+  could not leave (no open socket, no chat, the socket closing during its debounce) and for an
+  `error` frame with `command: "artifact_edit"` while the open chat says "Saving…" (that frame
+  names no chat, so it changes no other word); a save sent for a chat left meanwhile writes
+  "Saving…" into that chat's kept view, so a return never shows a stale "Editing". Markup a model wrote cannot pose
   as any of this: the sanitizer of model HTML in the page's own document (`UNTRUSTED_FRAGMENT`
   in `web/lib/sanitize.ts`) removes `role`, `aria-modal`, `<dialog>` and every `data-*`
   attribute. Typed text in a field that is neither focused nor inside a dialog, and work no
@@ -465,6 +472,12 @@ name the snapshot's digest.
   `tts_state` with `busy`, and `voice_turn_end` and `voice_call_started`, which refuse nothing);
   and the `error` of a `mcp_server_test_result` built from a connection test the server carried
   out, which is that test's result, not a refusal (the refusals of that command have a code).
+  VAF's own page decides this way (`refusalText` in `web/lib/wsRefusal.ts`): it shows the
+  code's sentence from its `wsRefusal` catalogue in the interface language, adds `error` as the
+  detail only for `invalid_command`, `not_found`, `conflict`, `unavailable`, `blocked` and
+  `failed` (for `access_denied`, `admin_required` and `busy` the text repeats the code), and
+  shows `error` as sent for a code it does not know or none. The skill editor's security
+  override is offered for `code: "blocked"` alone.
 - **Named boundary:** the payload fields are declared in the registry only for the six live
   views the page rebuilds field by field (`coder_state`, `research_state`, `document_state`,
   `librarian_state`, `browser_state`, `learn_state`; `PAYLOAD_FIELDS` = `VAF_LIVE_VIEW_FIELDS`)
@@ -661,11 +674,10 @@ name the snapshot's digest.
   and membership check as `room_say`. `delete_room` closes the room first and then deletes
   it, the room deciding who may (its host only; anyone else is refused with `room_refused`);
   the answer is the `session_list` pushed to every connection of the account, not a
-  transcript. `set_room_agent_mode` sets the mode of
-  the caller's OWN agent in that room (one of the room's modes; the handle is derived from the
-  caller's account, so another account's agent is unreachable) and answers with a fresh
-  `room_transcript`; an unknown mode or an agent that is not in the room is refused with
-  `room_refused`.
+  transcript. `set_room_agent_mode` sets the mode of the caller's OWN agent in that room (one
+  of the room's modes; the handle is derived from the caller's account, so another account's
+  agent is unreachable) and answers with a fresh `room_transcript`; an unknown mode or an
+  agent that is not in the room is refused with `room_refused`.
 - `room_task_history` (`{ room_id }`): the room's whole task record, answered with
   `room_task_history` (`{ roomId, tasks }`, up to 400, each `{ id, title, status,
   assignee, requester, result, reports, started, ts }`). Deliberately NOT part of
@@ -720,8 +732,10 @@ name the snapshot's digest.
   (debounced 500 ms in `page.tsx`). Ownership-gated like the session commands (`allow_missing`);
   a refusal answers `error` (`code: "access_denied"`). Stores `{ file, code, updatedAt, source }`
   (`source` defaults to `"web"`) in `runtime_state["artifact"]` and sends `artifact_update` to
-  every connection on that session (`broadcast_to_session`). A failed load or save is only
-  logged: no reply.
+  every connection on that session (`broadcast_to_session`). A failed load or save (a chat with
+  no file included) answers `{"type":"error","code":"failed","message":"The artifact could not
+  be saved","command":"artifact_edit"}` and sends no `artifact_update`; a failed echo after a
+  save that happened is only logged.
 - `get_autosuggest` (`{ text }`): the inline completion of the chat input, suggested only from
   what this account has typed (`autosuggest_for`). Answered with `autosuggest_result`
   (`{ suggestion }`). An empty `text`, or a connection without an account, gets no reply.

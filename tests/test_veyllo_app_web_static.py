@@ -526,8 +526,9 @@ _DISCORD_FRAME = {
 def test_the_shell_is_the_discord_frame():
     """The shared setup frame carries the Discord window's classes verbatim, plus the dialog
     semantics: role, aria-modal, its title as the name, a named X, and Escape and a click
-    beside the panel closing like the X. MUTATIONS: the shell header to `p-5`; drop
-    aria-modal - red."""
+    beside the panel closing like the X, and the focus held inside while it is open (the
+    shared hook, so the aria-modal claim is true). MUTATIONS: the shell header to `p-5`; drop
+    aria-modal - red; drop the hook - red."""
     shell, discord = _src(SHELL), _src(DISCORD)
     for part, classes in _DISCORD_FRAME.items():
         assert classes in discord, f"{part}: the Discord window changed; move the shell with it"
@@ -539,6 +540,8 @@ def test_the_shell_is_the_discord_frame():
     overlay = _between(shell, f'<div className="{_DISCORD_FRAME["overlay"]}"', ">")
     assert "onClick={onClose}" in overlay
     assert "useEscapeLayer({ active: true, level: 60, onEscape: onClose });" in shell
+    assert "useDialogFocus(dialogRef, true);" in shell
+    assert '<div ref={dialogRef} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}' in shell
     # A step taller than the screen scrolls inside the panel on a desktop too.
     panel = _between(shell, _DISCORD_FRAME["panel"], '">')
     assert "max-h-[calc(100dvh-2rem)]" in panel and "flex flex-col" in panel and "max-md:max-h-none" in panel

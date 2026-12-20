@@ -480,7 +480,12 @@
     "docPreviewBusy": "The preview is busy right now, so {name} is shown in a simpler layout.",
     "protocolUpdateWaiting": "A newer version of VAF is ready. This page reloads once what you are working on is sent, saved or finished.",
     "sidebarDocumentsDenied": "The documents could not be saved with this chat because the chat's file cannot be read. Start a new chat if needed.",
-    "ttsBusy": "Read-aloud is busy right now. Please try again in a moment."
+    "ttsBusy": "Read-aloud is busy right now. Please try again in a moment.",
+    "artifactSynced": "Synced",
+    "artifactEditing": "Editing",
+    "artifactSaved": "Saved",
+    "artifactNotSaved": "Not saved",
+    "modelDownloaded": "Model downloaded."
   },
   "nav": {
     "settings": "Settings",
@@ -2368,6 +2373,42 @@
       "back": "Back",
       "next": "Next"
     },
+    "telegramWizard": {
+      "stepIntroTitle": "Telegram Bot Setup",
+      "stepIntroSubtitle": "Connect VAF to Telegram",
+      "stepCreateTitle": "Create Bot",
+      "stepCreateSubtitle": "Get your bot token",
+      "stepTokenTitle": "Enter Token",
+      "stepTokenSubtitle": "Paste your bot token",
+      "stepVerifyTitle": "Verify Bot",
+      "stepVerifySubtitle": "Confirm the bot works",
+      "stepWhitelistTitle": "Whitelist",
+      "stepWhitelistSubtitle": "Add your Telegram",
+      "stepCompleteTitle": "Complete",
+      "stepCompleteSubtitle": "Setup finished!"
+    },
+    "discordWizard": {
+      "stepIntroTitle": "Discord Bot Setup",
+      "stepIntroSubtitle": "Connect VAF to Discord",
+      "stepCreateTitle": "Create Bot",
+      "stepCreateSubtitle": "Get your bot token",
+      "stepInviteTitle": "Invite Bot",
+      "stepInviteSubtitle": "Add bot to your server (required)",
+      "stepTokenTitle": "Enter Token",
+      "stepTokenSubtitle": "Paste your bot token",
+      "stepVerifyTitle": "Verify Admin",
+      "stepVerifySubtitle": "Confirm your identity",
+      "stepCompleteTitle": "Complete",
+      "stepCompleteSubtitle": "Setup finished!"
+    },
+    "cloudWizard": {
+      "stepIntroTitle": "Cloud Storage",
+      "stepIntroSubtitle": "Sync files with your cloud",
+      "stepConnectTitle": "Connect",
+      "stepConnectSubtitle": "Sign in or enter credentials",
+      "stepCompleteTitle": "Complete",
+      "stepCompleteSubtitle": "Manage your accounts"
+    },
     "calendar": {
       "calendarUsesEmailAccount": "Calendar uses your email account (Gmail/Outlook). Connect under Email, then calendar is available.",
       "calendarConnectedViaGmail": "Connected via Gmail",
@@ -2414,7 +2455,8 @@
       "refreshEvents": "Refresh events",
       "noTitle": "(No title)",
       "internalEvent": "VAF",
-      "openVafCalendar": "Open calendar"
+      "openVafCalendar": "Open calendar",
+      "setupTitle": "Connect Calendar"
     }
   },
   "githubDashboard": {
@@ -2567,7 +2609,9 @@
       "bundleOpen": "Open",
       "bundleClose": "Close",
       "bundleMore": "and {count} more",
-      "customBundle": "Custom {name}"
+      "customBundle": "Custom {name}",
+      "editorCreateTitle": "Create Custom Tool",
+      "editorEditTitle": "Edit Tool: {name}"
     },
     "mcp": {
       "title": "MCP Servers",
@@ -2644,7 +2688,9 @@
       "empty": "No workflows yet",
       "emptyHint": "Create a workflow to get started.",
       "flowVisualization": "Interactive Flow Visualization",
-      "stepDefinition": "Step Definition"
+      "stepDefinition": "Step Definition",
+      "editorCreateTitle": "Create Workflow",
+      "editorEditTitle": "Edit “{name}”"
     },
     "skills": {
       "title": "Skills",
@@ -2658,7 +2704,9 @@
       "noneFoundHint": "Try adjusting your search terms.",
       "riskHigh": "Risk",
       "riskMedium": "Caution",
-      "riskTitle": "Security scan: {level} risk (score {score}/100)"
+      "riskTitle": "Security scan: {level} risk (score {score}/100)",
+      "editorCreateTitle": "Create Skill",
+      "editorEditTitle": "Edit “{name}”"
     },
     "trustedSources": {
       "title": "Trusted Sources",
@@ -3763,5 +3811,17 @@
     "refused_number_too_large": "{cell}: the number is larger than Excel can store. Type a smaller number.",
     "refused_merged_cell": "{cell} lies inside merged cells. Type into the top-left cell of the merge.",
     "refused_other": "{cell}: this change cannot be saved. Check what the cell holds."
+  },
+  "wsRefusal": {
+    "access_denied": "Your account may not do this.",
+    "admin_required": "Only an administrator can do this.",
+    "invalid_command": "Something required is missing or not valid.",
+    "not_found": "This does not exist, or no longer.",
+    "conflict": "This collides with something that already exists.",
+    "busy": "Busy right now. Try again in a moment.",
+    "unavailable": "This is not available on this server.",
+    "blocked": "The security check blocked this.",
+    "failed": "That did not work.",
+    "withDetail": "{lead} The server says: {detail}"
   }
 }

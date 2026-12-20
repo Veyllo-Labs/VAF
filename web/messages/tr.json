@@ -480,7 +480,12 @@
     "docPreviewBusy": "Önizleme şu anda meşgul, bu yüzden {name} daha sade bir düzende gösteriliyor.",
     "protocolUpdateWaiting": "VAF'ın daha yeni bir sürümü hazır. Bu sayfa, üzerinde çalıştığın şey gönderildiğinde, kaydedildiğinde veya bittiğinde yeniden yüklenecek.",
     "sidebarDocumentsDenied": "Bu sohbetin dosyası okunamadığı için belgeler bu sohbette saklanamadı. Gerekirse yeni bir sohbet başlat.",
-    "ttsBusy": "Sesli okuma şu anda meşgul. Lütfen birazdan tekrar dene."
+    "ttsBusy": "Sesli okuma şu anda meşgul. Lütfen birazdan tekrar dene.",
+    "artifactSynced": "Eşitlendi",
+    "artifactEditing": "Düzenleniyor",
+    "artifactSaved": "Kaydedildi",
+    "artifactNotSaved": "Kaydedilmedi",
+    "modelDownloaded": "Model indirildi."
   },
   "nav": {
     "settings": "Ayarlar",
@@ -2368,6 +2373,42 @@
       "back": "Geri",
       "next": "Devam"
     },
+    "telegramWizard": {
+      "stepIntroTitle": "Telegram Botu Kurulumu",
+      "stepIntroSubtitle": "VAF'yi Telegram'a bağla",
+      "stepCreateTitle": "Bot oluştur",
+      "stepCreateSubtitle": "Bot token'ını al",
+      "stepTokenTitle": "Token gir",
+      "stepTokenSubtitle": "Bot token'ını yapıştır",
+      "stepVerifyTitle": "Botu doğrula",
+      "stepVerifySubtitle": "Botun çalıştığını doğrula",
+      "stepWhitelistTitle": "İzin listesi",
+      "stepWhitelistSubtitle": "Telegram hesabını ekle",
+      "stepCompleteTitle": "Tamamlandı",
+      "stepCompleteSubtitle": "Kurulum tamamlandı!"
+    },
+    "discordWizard": {
+      "stepIntroTitle": "Discord Botu Kurulumu",
+      "stepIntroSubtitle": "VAF'yi Discord'a bağla",
+      "stepCreateTitle": "Bot oluştur",
+      "stepCreateSubtitle": "Bot token'ını al",
+      "stepInviteTitle": "Botu davet et",
+      "stepInviteSubtitle": "Botu sunucuna ekle (zorunlu)",
+      "stepTokenTitle": "Token gir",
+      "stepTokenSubtitle": "Bot token'ını yapıştır",
+      "stepVerifyTitle": "Yöneticiyi doğrula",
+      "stepVerifySubtitle": "Kimliğini doğrula",
+      "stepCompleteTitle": "Tamamlandı",
+      "stepCompleteSubtitle": "Kurulum tamamlandı!"
+    },
+    "cloudWizard": {
+      "stepIntroTitle": "Bulut depolama",
+      "stepIntroSubtitle": "Dosyaları bulutunla eşitle",
+      "stepConnectTitle": "Bağlan",
+      "stepConnectSubtitle": "Oturum aç veya kimlik bilgilerini gir",
+      "stepCompleteTitle": "Tamamlandı",
+      "stepCompleteSubtitle": "Hesaplarını yönet"
+    },
     "calendar": {
       "calendarUsesEmailAccount": "Takvim, e-posta hesabını kullanır (Gmail/Outlook). E-posta altında bağlan, sonra takvim kullanılabilir olur.",
       "calendarConnectedViaGmail": "Gmail üzerinden bağlı",
@@ -2414,7 +2455,8 @@
       "refreshEvents": "Etkinlikleri yenile",
       "noTitle": "(Başlıksız)",
       "internalEvent": "VAF",
-      "openVafCalendar": "Takvimi aç"
+      "openVafCalendar": "Takvimi aç",
+      "setupTitle": "Takvimi bağla"
     }
   },
   "githubDashboard": {
@@ -2567,7 +2609,9 @@
       "bundleOpen": "Aç",
       "bundleClose": "Kapat",
       "bundleMore": "ve {count} tane daha",
-      "customBundle": "Özel {name}"
+      "customBundle": "Özel {name}",
+      "editorCreateTitle": "Özel araç oluştur",
+      "editorEditTitle": "Aracı düzenle: {name}"
     },
     "mcp": {
       "title": "MCP sunucuları",
@@ -2644,7 +2688,9 @@
       "empty": "Henüz iş akışı yok",
       "emptyHint": "Başlamak için bir iş akışı oluştur.",
       "flowVisualization": "Etkileşimli akış görselleştirmesi",
-      "stepDefinition": "Adım tanımı"
+      "stepDefinition": "Adım tanımı",
+      "editorCreateTitle": "İş akışı oluştur",
+      "editorEditTitle": "Düzenle: “{name}”"
     },
     "skills": {
       "title": "Beceriler",
@@ -2658,7 +2704,9 @@
       "noneFoundHint": "Arama sözcüklerini değiştirmeyi dene.",
       "riskHigh": "Risk",
       "riskMedium": "Dikkat",
-      "riskTitle": "Güvenlik taraması: {level} risk (puan {score}/100)"
+      "riskTitle": "Güvenlik taraması: {level} risk (puan {score}/100)",
+      "editorCreateTitle": "Beceri oluştur",
+      "editorEditTitle": "Düzenle: “{name}”"
     },
     "trustedSources": {
       "title": "Güvenilir kaynaklar",
@@ -3763,5 +3811,17 @@
     "refused_number_too_large": "{cell}: sayı Excel'in saklayabileceğinden büyük. Daha küçük bir sayı yaz.",
     "refused_merged_cell": "{cell} birleştirilmiş hücrelerin içinde. Birleştirmenin sol üst hücresine yaz.",
     "refused_other": "{cell}: bu değişiklik kaydedilemiyor. Hücrenin içeriğini denetle."
+  },
+  "wsRefusal": {
+    "access_denied": "Hesabın bunu yapamaz.",
+    "admin_required": "Bunu yalnızca bir yönetici yapabilir.",
+    "invalid_command": "Gerekli bir bilgi eksik veya geçersiz.",
+    "not_found": "Bu mevcut değil ya da artık yok.",
+    "conflict": "Bu, zaten var olan bir şeyle çakışıyor.",
+    "busy": "Şu an meşgul. Birazdan tekrar dene.",
+    "unavailable": "Bu, bu sunucuda kullanılamıyor.",
+    "blocked": "Güvenlik denetimi bunu engelledi.",
+    "failed": "Bu işe yaramadı.",
+    "withDetail": "{lead} Sunucunun mesajı: {detail}"
   }
 }

@@ -164,11 +164,10 @@ type DocumentLike = {
     activeElement: ElementLike | null;
 };
 
-// `role="dialog"` alone is enough here. The overlays that only carry it (Settings, the setup
-// wizards, the editors, the automation form) deliberately do NOT claim `aria-modal="true"`: it
-// tells assistive technology that focus is held inside the dialog, and these overlays neither
-// move nor trap focus, nor does web/ have a shared focus-trap primitive yet. Add the attribute
-// together with that focus management, not before.
+// `role="dialog"` alone is enough here. The overlays (Settings, the setup wizards, the editors,
+// the automation form, the confirmation and picker dialogs) also claim `aria-modal="true"`,
+// because web/hooks/useDialogFocus.ts moves focus into each of them and holds it there; an
+// overlay claims the attribute only together with that hook.
 const DIALOG_SELECTOR = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]';
 // Input types a person types text into; a checkbox or a button holds nothing to lose.
 const TEXT_INPUT_TYPES = new Set(['', 'text', 'search', 'email', 'url', 'tel', 'password', 'number']);

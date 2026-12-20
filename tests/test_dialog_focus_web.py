@@ -1,0 +1,438 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""Keyboard focus in the web UI's dialogs (web/lib/dialogFocus.ts, web/hooks/useDialogFocus.ts).
+
+`aria-modal="true"` tells assistive technology that focus is held inside a dialog, so an
+overlay claims it only together with the shared primitive: focus moves in on open, Tab and
+Shift+Tab stay inside, focus moved outside comes back, and closing gives it back. Two rules
+keep it from fighting: DOM nesting decides which registered dialog owns the keyboard, and a
+dialog it does not own (registered or not) is never pulled from or wrapped.
+
+The primitive runs in headless Chromium with real key presses (the app's TypeScript
+transpiles it; skipped without node, Playwright or a browser). Where each overlay uses it,
+and the dialog titles that name them, are pinned at the source and run everywhere.
+"""
+import json
+import os
+import random
+import re
+from pathlib import Path
+
+import pytest
+
+from test_live_view_web import _between, _launch_chromium, _transpiled
+
+ROOT = Path(__file__).resolve().parents[1]
+WEB = ROOT / "web"
+LIB = WEB / "lib" / "dialogFocus.ts"
+HOOK = WEB / "hooks" / "useDialogFocus.ts"
+LOCALES = ("de", "en", "ja", "ko", "th", "tr", "zh")
+
+# The overlays that carry `role="dialog"` and are named by their title (Settings, the editors,
+# the wizards, the automation form), and the ones that already claimed `aria-modal`.
+_THIRTEEN = ("components/SettingsModal.tsx", "components/CreateAutomationPopup.tsx",
+             "components/SoulWizard.tsx", "components/settings/McpServerEditor.tsx",
+             "components/settings/CustomToolEditor.tsx", "components/settings/SkillsEditor.tsx",
+             "components/settings/WorkflowCreator.tsx",
+             "components/connections/CalendarSetupWizard.tsx",
+             "components/connections/GitHubSetupWizard.tsx",
+             "components/connections/DiscordSetupWizard.tsx",
+             "components/connections/TelegramSetupWizard.tsx",
+             "components/connections/CloudSetupWizard.tsx",
+             "components/connections/WhatsAppSetupWizard.tsx")
+_ALREADY_MODAL = ("components/ui/ConfirmDialog.tsx", "components/ui/PickerDialog.tsx",
+                  "components/connections/SetupWizardShell.tsx", "components/AnnouncementModal.tsx",
+                  "app/page.tsx", "components/SpreadsheetViewer.tsx")
+
+
+# ── the primitive in a real browser ────────────────────────────────────────────────────────
+
+_LOAD = """([js, wrap]) => {
+    if (wrap) {
+        window.__listeners = {keydown: 0, focusin: 0};
+        const add = document.addEventListener.bind(document);
+        const remove = document.removeEventListener.bind(document);
+        document.addEventListener = (type, fn, opts) => {
+            if (type in window.__listeners) window.__listeners[type] += 1;
+            return add(type, fn, opts);
+        };
+        document.removeEventListener = (type, fn, opts) => {
+            if (type in window.__listeners) window.__listeners[type] -= 1;
+            return remove(type, fn, opts);
+        };
+    }
+    const mod = {exports: {}};
+    new Function('module', 'exports', 'require', js)(mod, mod.exports, () => ({}));
+    window.df = mod.exports;
+    window.$ = (id) => document.getElementById(id);
+    window.at = () => (document.activeElement && document.activeElement.id) || document.activeElement.tagName;
+}"""
+
+
+@pytest.fixture(scope="module")
+def browser_page():
+    js = _transpiled(LIB)
+    sync_api = pytest.importorskip("playwright.sync_api")
+    with sync_api.sync_playwright() as pw:
+        browser = _launch_chromium(pw)
+        try:
+            page = browser.new_page()
+
+            def fresh(html, wrap=False):
+                page.goto("about:blank")
+                page.set_content("<!doctype html><html><body>" + html + "</body></html>")
+                page.evaluate(_LOAD, [js, wrap])
+                return page
+            yield fresh
+        finally:
+            browser.close()
+
+
+def _do(page, code):
+    """Run statements in the page. Wrapped in a function on purpose: Playwright calls a
+    script's completion value when it is a function, which would unregister a dialog the
+    moment `window.off = df.registerDialog(...)` stored it."""
+    page.evaluate("() => { " + code + " }")
+
+
+def _keys(page, *presses):
+    """Press each key and return where focus is after each."""
+    out = []
+    for key in presses:
+        page.keyboard.press(key)
+        out.append(page.evaluate("at()"))
+    return out
+
+
+_ONE = ("<button id='opener'>o</button>"
+        "<div id='d' role='dialog' tabindex='-1'><button id='a'>a</button><input id='b'>"
+        "<textarea id='c'></textarea></div><button id='after'>z</button>")
+
+
+def test_dialog_focus_in_a_real_browser(browser_page):
+    """Every clause, with real key presses: focus moves in (to the container, or to
+    `initialFocus`, never away from a field already focused inside); Tab and Shift+Tab wrap
+    and never leave (a textarea included); focus moved outside comes back to where it was
+    inside; Tab a handler already took is left alone; an unregistered other dialog is neither
+    pulled from nor wrapped; nested dialogs give the keyboard to the inner one whatever the
+    registration order; closing gives focus back to the opener, or to `returnFocus` when the
+    opener left the DOM, and takes nothing that is somewhere else.
+    MUTATIONS: drop the wrap at the last element - red; owner by registration order only - red;
+    drop the "another dialog" exception - red; skip the `defaultPrevented` check - red;
+    restore to the opener only - red; restore unconditionally - red."""
+    page = browser_page(_ONE)
+    _do(page, "$('opener').focus(); window.off = df.registerDialog($('d'));")
+    assert page.evaluate("at()") == "d"
+    assert _keys(page, "Tab", "Tab", "Tab", "Tab") == ["a", "b", "c", "a"]
+    assert _keys(page, "Shift+Tab", "Shift+Tab") == ["c", "b"]
+    _do(page, "$('d').focus()")
+    assert _keys(page, "Shift+Tab") == ["c"]
+    _do(page, "$('b').focus(); $('after').focus()")
+    assert page.evaluate("at()") == "b", "focus moved outside comes back to where it was"
+    _do(page, "off()")
+    assert page.evaluate("at()") == "opener", "closing gives focus back to what opened the dialog"
+
+    # Moving in respects a field already focused, and `initialFocus`.
+    page = browser_page(_ONE)
+    _do(page, "$('b').focus(); window.off = df.registerDialog($('d'), {initialFocus: $('c')})")
+    assert page.evaluate("at()") == "b"
+    _do(page, "off(); $('opener').focus(); window.off = df.registerDialog($('d'), {initialFocus: () => $('c')})")
+    assert page.evaluate("at()") == "c"
+    _do(page, "off()")
+
+    # A handler that takes Tab itself (the grid, the code editor) keeps it.
+    page = browser_page("<div id='d' role='dialog' tabindex='-1'><button id='a'>a</button>"
+                        "<div id='grid' tabindex='0'>g</div></div><button id='after'>z</button>")
+    _do(page, "$('grid').addEventListener('keydown', e => { if (e.key === 'Tab') e.preventDefault(); });"
+                  "window.off = df.registerDialog($('d')); $('grid').focus();")
+    assert _keys(page, "Tab", "Tab") == ["grid", "grid"]
+    _do(page, "off()")
+
+    # Another dialog: never pulled from, never wrapped; and closing takes nothing from it.
+    page = browser_page("<button id='opener'>o</button>"
+                        "<div id='d' role='dialog' tabindex='-1'><button id='a'>a</button></div>"
+                        "<div id='o' role='dialog'><button id='o1'>1</button><button id='o2'>2</button></div>"
+                        "<button id='out'>z</button>")
+    _do(page, "$('opener').focus(); window.off = df.registerDialog($('d')); $('o1').focus()")
+    assert page.evaluate("at()") == "o1"
+    assert _keys(page, "Tab") == ["o2"]
+    _do(page, "$('out').focus()")
+    assert page.evaluate("at()") == "d"
+    _do(page, "$('o1').focus(); off()")
+    assert page.evaluate("at()") == "o1"
+
+    # Nested: the inner one owns the keyboard, also when the outer one registers last.
+    page = browser_page("<div id='outer' role='dialog' tabindex='-1'><button id='x1'>x</button>"
+                        "<div id='inner' role='dialog' tabindex='-1'><button id='i1'>1</button>"
+                        "<button id='i2'>2</button></div><button id='x2'>y</button></div>"
+                        "<button id='out'>z</button>")
+    _do(page, "window.offInner = df.registerDialog($('inner')); window.offOuter = df.registerDialog($('outer'));")
+    assert page.evaluate("at()") == "inner"
+    assert _keys(page, "Tab", "Tab", "Tab") == ["i1", "i2", "i1"]
+    assert _keys(page, "Shift+Tab") == ["i2"]
+    _do(page, "$('x1').focus()")
+    assert page.evaluate("at()") == "i2", "the outer dialog is not another dialog for the inner one"
+    _do(page, "offInner()")
+    # The outer one owns the keyboard now: focus was inside the inner one and nothing opened
+    # it, so it goes to the outer container, and Tab runs through the outer one.
+    assert _keys(page, "Tab", "Tab", "Tab", "Tab", "Tab") == ["x1", "i1", "i2", "x2", "x1"]
+    _do(page, "offOuter()")
+
+    # The opener left the DOM: `returnFocus` takes it.
+    page = browser_page(_ONE + "<span id='slot'></span>")
+    _do(page, "$('opener').focus(); window.off = df.registerDialog($('d'), {returnFocus: () => $('toggle')});"
+                  "$('opener').remove(); const t = document.createElement('button'); t.id = 'toggle';"
+                  "t.textContent = 't'; $('slot').appendChild(t); $('d').remove(); off();")
+    assert page.evaluate("at()") == "toggle"
+
+    # Nothing to reach inside: focus stays on the container.
+    page = browser_page("<button id='opener'>o</button><div id='d' role='dialog' tabindex='-1'>text</div>")
+    _do(page, "$('opener').focus(); window.off = df.registerDialog($('d'))")
+    assert _keys(page, "Tab", "Shift+Tab") == ["d", "d"]
+    _do(page, "off()")
+
+
+def test_listeners_exist_only_while_a_dialog_is_registered(browser_page):
+    """With no dialog registered the document carries neither listener; two dialogs share
+    one of each. MUTATION: never unbind - red."""
+    page = browser_page(_ONE, wrap=True)
+    counts = page.evaluate("""() => {
+        const seen = [JSON.stringify(window.__listeners)];
+        const one = df.registerDialog($('d'));
+        seen.push(JSON.stringify(window.__listeners));
+        const two = df.registerDialog($('a'));
+        seen.push(JSON.stringify(window.__listeners));
+        one();
+        seen.push(JSON.stringify(window.__listeners));
+        two();
+        two();
+        seen.push(JSON.stringify(window.__listeners));
+        return seen.map(s => JSON.parse(s));
+    }""")
+    none, once = {"keydown": 0, "focusin": 0}, {"keydown": 1, "focusin": 1}
+    assert counts == [none, once, once, once, none]
+
+
+# The fuzz builds random pages of up to four dialogs (nested and side by side, registered or
+# not, registered in random order) with up to five buttons each, and checks after every step
+# that focus is inside the owner, or inside another dialog it was allowed to be in.
+_FUZZ_JS = """([spec]) => {
+    document.body.innerHTML = '';
+    const lead = document.createElement('button'); lead.id = 'lead'; lead.textContent = 'l';
+    document.body.appendChild(lead);
+    const els = [];
+    spec.dialogs.forEach((d, i) => {
+        const el = document.createElement('div');
+        el.id = 'd' + i; el.setAttribute('role', 'dialog'); el.tabIndex = -1;
+        for (let k = 0; k < d.buttons; k++) {
+            const b = document.createElement('button'); b.id = `d${i}b${k}`; b.textContent = 'b';
+            el.appendChild(b);
+        }
+        const parent = d.parent === null ? document.body : els[d.parent];
+        // Nested ones may come before their parent's buttons; the page keeps a button first
+        // and last, so Tab never leaves the document from another dialog.
+        if (d.first && d.parent !== null && parent.firstChild) parent.insertBefore(el, parent.firstChild);
+        else parent.appendChild(el);
+        if (d.parent === null) {
+            const gap = document.createElement('button'); gap.id = 'gap' + i; gap.textContent = 'g';
+            document.body.appendChild(gap);
+        }
+        els.push(el);
+    });
+    const tail = document.createElement('button'); tail.id = 'tail'; tail.textContent = 't';
+    document.body.appendChild(tail);
+    window.__order = spec.order;
+    window.__offs = spec.order.map(i => df.registerDialog(els[i]));
+    window.__targets = Array.from(document.querySelectorAll('button')).map(b => b.id);
+    return window.__targets;
+}"""
+
+_CLASSIFY_JS = """() => {
+    const regs = window.__order.map(i => document.getElementById('d' + i));
+    let owner = null, best = -1;
+    regs.forEach((el, n) => {
+        if (regs.some(o => o !== el && el.contains(o))) return;
+        if (n > best) { best = n; owner = el; }
+    });
+    const a = document.activeElement;
+    if (owner && a && owner.contains(a)) return 'owner';
+    const d = a && a.closest ? a.closest('[role="dialog"]') : null;
+    if (d && owner && !(d === owner || owner.contains(d) || d.contains(owner))) return 'other';
+    return 'outside:' + ((a && a.id) || (a && a.tagName));
+}"""
+
+
+def _fuzz(page, seed, trees, steps):
+    rng = random.Random(seed)
+    mismatches = []
+    for tree in range(trees):
+        dialogs = []
+        for i in range(rng.randint(1, 4)):
+            parent = None if i == 0 or rng.random() < 0.5 else rng.randrange(i)
+            dialogs.append({"parent": parent, "buttons": rng.randint(0, 5), "first": rng.random() < 0.3,
+                            "registered": rng.random() < 0.7})
+        if not any(d["registered"] for d in dialogs):
+            dialogs[rng.randrange(len(dialogs))]["registered"] = True
+        order = [i for i, d in enumerate(dialogs) if d["registered"]]
+        rng.shuffle(order)
+        targets = page.evaluate(_FUZZ_JS, [{"dialogs": dialogs, "order": order}])
+        where = page.evaluate(_CLASSIFY_JS)
+        if where != "owner":
+            mismatches.append((tree, -1, "open", where, dialogs, order))
+        for step in range(steps):
+            kind = rng.choice(["Tab", "Shift+Tab", "focus"])
+            target = rng.choice(targets) if kind == "focus" else None
+            before = where
+            if target is None:
+                page.keyboard.press(kind)
+            else:
+                page.evaluate("id => document.getElementById(id).focus()", target)
+            where = page.evaluate(_CLASSIFY_JS)
+            allowed = where == "owner" or (where == "other" and (before == "other" or target is not None))
+            if not allowed:
+                mismatches.append((tree, step, kind, target, before, where, dialogs, order))
+        page.evaluate("window.__offs.forEach(off => off())")
+    return mismatches
+
+
+def test_the_focus_owner_holds_under_fuzz(browser_page):
+    """Seeded: 40 random pages, 20 steps each (Tab, Shift+Tab, a programmatic focus anywhere).
+    The larger run (VAF_DIALOG_FOCUS_FUZZ_TREES) is made outside the suite."""
+    page = browser_page("")
+    trees = int(os.environ.get("VAF_DIALOG_FOCUS_FUZZ_TREES", "40"))
+    assert _fuzz(page, 679, trees, 20) == []
+
+
+# ── where it is used ───────────────────────────────────────────────────────────────────────
+
+def _opening_tag(src, index):
+    """The JSX opening tag around `index`: from the `<` before it to its closing `>`, braces
+    and strings skipped (an attribute may hold `=>`)."""
+    start = src.rindex("<", 0, index)
+    depth, quote, i = 0, None, start + 1
+    while i < len(src):
+        ch = src[i]
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "\"'`":
+            quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        elif ch == ">" and depth == 0:
+            return src[start:i + 1]
+        i += 1
+    raise AssertionError("unterminated tag")
+
+
+def test_every_dialog_holds_its_focus():
+    """The thirteen overlays and the six that claimed `aria-modal` already: each `role="dialog"`
+    element carries `aria-modal="true"`, `tabIndex={-1}` and the ref it hands to
+    `useDialogFocus`. Anywhere in web/, a file that claims `aria-modal="true"` calls the hook;
+    none of the thirteen binds an Escape layer (Escape stayed as it was).
+    MUTATIONS: remove `aria-modal` from one root - red; remove the hook call from one wizard -
+    red; a new component claiming aria-modal without the hook - red."""
+    for rel in _THIRTEEN + _ALREADY_MODAL:
+        src = (WEB / rel).read_text(encoding="utf-8")
+        assert "import { useDialogFocus } from '@/hooks/useDialogFocus';" in src, rel
+        sites = [m.start() for m in re.finditer(r'role="dialog"', src)]
+        assert len(sites) == 1, rel
+        tag = _opening_tag(src, sites[0])
+        assert 'aria-modal="true"' in tag and "tabIndex={-1}" in tag, (rel, tag)
+        ref = re.search(r"\bref=\{(\w+)\}", tag)
+        assert ref, (rel, tag)
+        assert re.search(r"useDialogFocus\(%s, " % ref.group(1), src), (rel, ref.group(1))
+    for rel in _THIRTEEN:
+        assert "useEscapeLayer" not in (WEB / rel).read_text(encoding="utf-8"), rel
+    claims = []
+    for path in sorted(list(WEB.glob("components/**/*.tsx")) + list(WEB.glob("app/**/*.tsx"))):
+        src = path.read_text(encoding="utf-8")
+        if 'aria-modal="true"' in src and "useDialogFocus(" not in src:
+            claims.append(path.relative_to(WEB).as_posix())
+    assert claims == [], claims
+
+
+def test_the_hook_follows_the_element_and_releases_it():
+    """`useDialogFocus` registers the element while active, checks after every render whether
+    the element changed, reads its options through a ref, and releases on unmount. The comment
+    in socketAccount.ts says the overlays claim aria-modal because of it."""
+    hook = HOOK.read_text(encoding="utf-8")
+    assert hook.startswith("// SPDX-FileCopyrightText: ")
+    assert "import { registerDialog } from '@/lib/dialogFocus';" in hook
+    body = _between(hook, "export function useDialogFocus(", "\n}\n")
+    assert "const el = active ? ref.current : null;" in body
+    assert "if (held.current?.el === el) return;" in body
+    assert "held.current?.release();" in body and "release: registerDialog(el, {" in body
+    assert "useEffect(() => () => {\n        held.current?.release();" in body
+    lib = LIB.read_text(encoding="utf-8")
+    assert "import " not in lib, "the primitive is DOM only, so a browser test can load it alone"
+
+
+# ── the titles that name the dialogs ───────────────────────────────────────────────────────
+
+_TITLE_KEYS = {
+    "settings.telegramWizard": [f"step{s}{p}" for s in ("Intro", "Create", "Token", "Verify", "Whitelist", "Complete")
+                                for p in ("Title", "Subtitle")],
+    "settings.discordWizard": [f"step{s}{p}" for s in ("Intro", "Create", "Invite", "Token", "Verify", "Complete")
+                               for p in ("Title", "Subtitle")],
+    "settings.cloudWizard": [f"step{s}{p}" for s in ("Intro", "Connect", "Complete") for p in ("Title", "Subtitle")],
+    "settings.calendar": ["setupTitle"],
+    "modals.tools": ["editorCreateTitle", "editorEditTitle"],
+    "modals.skills": ["editorCreateTitle", "editorEditTitle"],
+    "modals.workflows": ["editorCreateTitle", "editorEditTitle"],
+}
+
+# The title element of each of the seven, and what it renders now.
+_TITLES = {
+    "components/connections/TelegramSetupWizard.tsx": ('<h2 id="telegram-setup-title"', "{stepWords[STEPS[currentStep].id][0]}"),
+    "components/connections/DiscordSetupWizard.tsx": ('<h2 id="discord-setup-title"', "{stepWords[STEPS[currentStep].id][0]}"),
+    "components/connections/CloudSetupWizard.tsx": ('<h2 id="cloud-setup-title"', "{stepWords[STEPS[currentStep].id][0]}"),
+    "components/connections/CalendarSetupWizard.tsx": ('<h2 id="calendar-setup-title"', "{t('setupTitle')}"),
+    "components/settings/CustomToolEditor.tsx": ('id="custom-tool-editor-title"',
+                                                 "tTools('editorEditTitle', { name: toolName ?? '' }) : tTools('editorCreateTitle')"),
+    "components/settings/SkillsEditor.tsx": ('<h2 id="skills-editor-title"',
+                                             "tSkills('editorEditTitle', { name: name || skillId || '' }) : tSkills('editorCreateTitle')"),
+    "components/settings/WorkflowCreator.tsx": ('<h2 id="workflow-creator-title"',
+                                                "tWorkflows('editorEditTitle', { name: initialData?.name || workflowId || '' }) : tWorkflows('editorCreateTitle')"),
+}
+
+
+def _dig(tree, dotted):
+    for part in dotted.split("."):
+        tree = tree[part]
+    return tree
+
+
+def test_dialog_titles_come_from_the_catalogue():
+    """The seven titles that were English (three wizards' step titles and subtitles, the
+    calendar setup, the tool, skill and workflow editors) come from catalogue keys present in
+    all seven languages with the same placeholders, and none of the English literals is left
+    in a title. MUTATIONS: put 'Create Skill' back in the title - red; drop
+    `settings.cloudWizard.stepConnectTitle` from th.json - red."""
+    for rel, (start, renders) in _TITLES.items():
+        src = (WEB / rel).read_text(encoding="utf-8")
+        title = _between(src, start, "</h")
+        assert renders in title, (rel, title)
+    for rel in list(_TITLES)[:3]:
+        steps = _between((WEB / rel).read_text(encoding="utf-8"), "const STEPS = [", "] as const;")
+        assert "title" not in steps and "subtitle" not in steps, rel
+    for rel, literal in (("components/connections/CalendarSetupWizard.tsx", "Connect Calendar"),
+                         ("components/settings/CustomToolEditor.tsx", "Create Custom Tool"),
+                         ("components/settings/CustomToolEditor.tsx", "Edit Tool:"),
+                         ("components/connections/TelegramSetupWizard.tsx", "Telegram Bot Setup"),
+                         ("components/connections/DiscordSetupWizard.tsx", "Discord Bot Setup"),
+                         ("components/connections/CloudSetupWizard.tsx", "Sync files with your cloud")):
+        assert literal not in (WEB / rel).read_text(encoding="utf-8"), (rel, literal)
+    catalogues = {loc: json.loads((WEB / "messages" / f"{loc}.json").read_text(encoding="utf-8"))
+                  for loc in LOCALES}
+    for namespace, keys in _TITLE_KEYS.items():
+        for key in keys:
+            words = {loc: _dig(cat, namespace).get(key) for loc, cat in catalogues.items()}
+            assert all(isinstance(w, str) and w.strip() for w in words.values()), (namespace, key, words)
+            holes = {loc: sorted(re.findall(r"\{(\w+)\}", w)) for loc, w in words.items()}
+            assert len({tuple(h) for h in holes.values()}) == 1, (namespace, key, holes)
+    for namespace in ("modals.tools", "modals.skills", "modals.workflows"):
+        assert "{name}" in _dig(catalogues["en"], namespace)["editorEditTitle"]

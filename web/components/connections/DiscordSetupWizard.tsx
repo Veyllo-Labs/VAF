@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Additional permissions and terms under AGPL Section 7: see LICENSING.md
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { useTranslations } from 'next-intl';
+import { useDialogFocus } from '@/hooks/useDialogFocus';
 import {
     X, ChevronRight, ChevronLeft, Check, Copy, ExternalLink,
     MessageCircle, Shield, Loader2, AlertCircle, CheckCircle2
@@ -29,16 +31,26 @@ export interface DiscordConfig {
 
 const api = (path: string) => path.startsWith('/') ? path : `/${path}`;
 
+// The header's words per step come from the catalogue (settings.discordWizard).
 const STEPS = [
-    { id: 'intro', title: 'Discord Bot Setup', subtitle: 'Connect VAF to Discord' },
-    { id: 'create', title: 'Create Bot', subtitle: 'Get your bot token' },
-    { id: 'invite', title: 'Invite Bot', subtitle: 'Add bot to your server (required)' },
-    { id: 'token', title: 'Enter Token', subtitle: 'Paste your bot token' },
-    { id: 'verify', title: 'Verify Admin', subtitle: 'Confirm your identity' },
-    { id: 'complete', title: 'Complete', subtitle: 'Setup finished!' },
-];
+    { id: 'intro' },
+    { id: 'create' },
+    { id: 'invite' },
+    { id: 'token' },
+    { id: 'verify' },
+    { id: 'complete' },
+] as const;
 
 export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existingConfig }: DiscordSetupWizardProps) {
+    const t = useTranslations('settings.discordWizard');
+    const stepWords: Record<typeof STEPS[number]['id'], readonly [string, string]> = {
+        intro: [t('stepIntroTitle'), t('stepIntroSubtitle')],
+        create: [t('stepCreateTitle'), t('stepCreateSubtitle')],
+        invite: [t('stepInviteTitle'), t('stepInviteSubtitle')],
+        token: [t('stepTokenTitle'), t('stepTokenSubtitle')],
+        verify: [t('stepVerifyTitle'), t('stepVerifySubtitle')],
+        complete: [t('stepCompleteTitle'), t('stepCompleteSubtitle')],
+    };
     const [currentStep, setCurrentStep] = useState(0);
     // The stored token never comes back to the browser (vaf/core/channel_secrets.py): the
     // field starts empty, and a bot that is already verified says so instead.
@@ -164,10 +176,13 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
         }
     };
 
+    const dialogRef = useRef<HTMLDivElement>(null);
+    useDialogFocus(dialogRef, isOpen);
+
     if (!isOpen) return null;
 
     return (
-        <div role="dialog" aria-labelledby="discord-setup-title" className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 backdrop-blur-sm max-md:p-0">
+        <div ref={dialogRef} role="dialog" aria-labelledby="discord-setup-title" aria-modal="true" tabIndex={-1} className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 backdrop-blur-sm max-md:p-0 focus:outline-none">
             <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl mx-4 overflow-hidden border border-gray-200 max-md:max-w-none max-md:mx-0 max-md:h-[100dvh] max-md:rounded-none max-md:border-0 max-md:flex max-md:flex-col">
                 {/* Header */}
                 <div className="flex items-center justify-between p-6 border-b border-gray-200 bg-gray-50 max-md:p-4 max-md:shrink-0">
@@ -176,8 +191,8 @@ export default function DiscordSetupWizard({ isOpen, onClose, onComplete, existi
                             <MessageCircle className="w-5 h-5 text-white" />
                         </div>
                         <div>
-                            <h2 id="discord-setup-title" className="text-xl font-bold text-gray-900">{STEPS[currentStep].title}</h2>
-                            <p className="text-sm text-gray-500">{STEPS[currentStep].subtitle}</p>
+                            <h2 id="discord-setup-title" className="text-xl font-bold text-gray-900">{stepWords[STEPS[currentStep].id][0]}</h2>
+                            <p className="text-sm text-gray-500">{stepWords[STEPS[currentStep].id][1]}</p>
                         </div>
                     </div>
                     <button onClick={onClose} className="p-2 hover:bg-gray-200 rounded-lg transition-colors">

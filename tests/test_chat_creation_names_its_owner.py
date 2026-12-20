@@ -433,6 +433,17 @@ def test_the_report_viewer_still_stores_into_an_existing_chat(store, report):
 # ── T6: the guard ─────────────────────────────────────────────────────────────────────────
 
 SESSION_MODULE = "vaf.core.session"
+SESSION_FILE = "vaf/core/session.py"
+
+# What the scan sees: `Session(...)` and `Session.from_dict(...)` (outside the store's own
+# reader in vaf/core/session.py) by any name the module binds to the class - an import, an
+# alias, the module imported whole or dotted, a relative import, a plain `X = Session` - and a
+# star import of the module, which is refused because it binds names the scan cannot follow.
+# NAMED BOUNDARY: a construction reached dynamically (`getattr(module, "Session")`,
+# `importlib.import_module`), a chat copied with `dataclasses.replace` or `copy`, and a name
+# re-bound through a function return are not seen. None of them occurs in vaf/ today, and each
+# is a deliberate detour a review reads as one, where the forms above are the ones a
+# hand-written fallback takes by habit.
 
 # Sites that may construct a `Session` directly, with the number of constructions each holds.
 # A site is (file, function), or (file, "function:type=<command>") for one branch of the web
@@ -495,7 +506,16 @@ def _session_names(rel: str, tree: ast.Module):
             for alias in node.names:
                 if alias.name == SESSION_MODULE:
                     modules.add(alias.asname or SESSION_MODULE)
-    return classes, modules
+    # A name bound from the class (`S2 = Session`, `S2 = m.Session`) is the class too, also
+    # through a chain of such bindings.
+    while True:
+        targets = classes | {f"{m}.Session" for m in modules}
+        bound = {t.id for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                 and _dotted(node.value) in targets
+                 for t in node.targets if isinstance(t, ast.Name)} - classes
+        if not bound:
+            return classes, modules
+        classes |= bound
 
 
 def _dotted(node) -> str:
@@ -569,7 +589,11 @@ def _constructions(scanned):
         if not targets:
             continue
         for call, site in calls:
-            if _dotted(call.func) in targets:
+            func = call.func
+            built = _dotted(func) in targets or (
+                rel != SESSION_FILE and isinstance(func, ast.Attribute)
+                and func.attr == "from_dict" and _dotted(func.value) in targets)
+            if built:
                 found.setdefault((rel, site), []).append(call.lineno)
     return found
 
@@ -580,7 +604,8 @@ def _passes(call, keyword) -> bool:
 
 def test_no_chat_is_constructed_outside_the_primitives(scanned):
     """(a) A chat built by hand is a chat whose owner nobody had to think about.
-    MUTATION: add `Session(id="x")` to vaf/tools/send_telegram.py - red."""
+    MUTATIONS: add `Session(id="x")` to vaf/tools/send_telegram.py - red; add
+    `Session.from_dict({"id": "x"})` there - red; add `S2 = Session` then `S2(id="x")` - red."""
     found = _constructions(scanned)
     bad = []
     for site, lines in sorted(found.items()):
@@ -632,9 +657,20 @@ def test_every_creating_background_append_names_the_owner(scanned):
                      "user_scope_id=<the owner>: " + "; ".join(bad))
 
 
+def test_no_star_import_of_the_session_module(scanned):
+    """(f) `from vaf.core.session import *` binds `Session` under no name the scan reads.
+    MUTATION: add `from vaf.core.session import *` to a vaf/ module - red."""
+    bad = [f"{rel}:{node.lineno}" for rel, tree, _ in scanned for node in ast.walk(tree)
+           if isinstance(node, ast.ImportFrom) and _absolute(rel, node) == SESSION_MODULE
+           and any(alias.name == "*" for alias in node.names)]
+    assert not bad, f"import the names you need from {SESSION_MODULE}, not *: " + "; ".join(bad)
+
+
 def test_no_new_chat_is_renamed_to_another_id(scanned):
     """(d) `s = mgr.new(...); s.id = other` was the hand copy of load_or_new that dropped the
-    owner. MUTATION: write `s = mgr.new(user_scope_id=None); s.id = "x"` in a vaf/ module - red."""
+    owner; `s = mgr.load(x); s.id = other` copies a chat under another id with its old owner.
+    MUTATIONS: write `s = mgr.new(user_scope_id=None); s.id = "x"` in a vaf/ module - red;
+    write `s = mgr.load("a"); s.id = "x"` - red."""
     bad = set()
     for rel, tree, _ in scanned:
         scopes = [tree] + [n for n in ast.walk(tree)
@@ -644,7 +680,7 @@ def test_no_new_chat_is_renamed_to_another_id(scanned):
             for node in ast.walk(scope):
                 if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
                         and isinstance(node.value.func, ast.Attribute)
-                        and node.value.func.attr in ("new", "load_or_new")
+                        and node.value.func.attr in ("new", "load_or_new", "load")
                         and _root(node.value.func.value) not in NOT_SESSION_NEW):
                     made |= {t.id for t in node.targets if isinstance(t, ast.Name)}
             for node in ast.walk(scope):

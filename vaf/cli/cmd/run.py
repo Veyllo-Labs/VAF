@@ -1254,8 +1254,10 @@ def _queued_chat(session_mgr, task, tui):
     try:
         return _open_chat(session_mgr, task.session_id, _queue_task_scope(task))
     except Exception as exc:
-        tui.error(f"This chat cannot be opened ({task.session_id}): {type(exc).__name__}: {exc}. "
-                  "The message from the browser is not run and nothing is saved into it.")
+        # One sentence: the reason is the exception's own text, which often ends in a period.
+        reason = str(exc).strip().rstrip(".")
+        tui.error(f"The message from the browser is not run, its chat cannot be opened "
+                  f"({task.session_id}, {type(exc).__name__}: {reason}).")
         return None
 
 

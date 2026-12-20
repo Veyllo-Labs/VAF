@@ -242,9 +242,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 ### Fixed
 
 - `vaf run --web` no longer replaces a chat it cannot read with an empty one when a message
-  from the browser arrives for it; it shows an error and leaves the chat as it is. A research
-  report shown next to a chat that cannot be read no longer overwrites that chat either, and a
-  report for a chat deleted in the meantime is shown without bringing the chat back.
+  from the browser arrives for it; it shows an error and leaves the chat as it is.
+- A research report opened in the Document Viewer no longer overwrites a chat that cannot be
+  read, and a report for a chat deleted in the meantime is shown without bringing the chat back.
 - Pressing Stop when nothing was being answered in that chat (for example while only a helper
   was working, or right after the answer finished) no longer stops your next message at once.
   This holds for the Stop button in the web interface, cancelling in the Veyllo App, and

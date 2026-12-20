@@ -894,6 +894,21 @@ def test_a_task_into_an_unreadable_chat_leaves_it_alone(modern_lane, wake):
     assert not TaskQueue().is_busy_for_session(sid)
 
 
+def test_the_unreadable_chat_error_is_one_sentence():
+    """The reason is the exception's text, which often ends in a period (the at-rest
+    decryption error does). MUTATION: drop the rstrip - red (a double period)."""
+    class _Store:
+        def load_or_new(self, session_id, *, user_scope_id):
+            raise ValueError("Encrypted file could not be decrypted. Restore the keyring.")
+    rec = {"errors": []}
+    task = types.SimpleNamespace(session_id="red654321", metadata={})
+    assert run_mod._queued_chat(_Store(), task, _FakeTUI(rec | {"console": None})) is None
+    [line] = rec["errors"]
+    assert line == ("The message from the browser is not run, its chat cannot be opened "
+                    "(red654321, ValueError: Encrypted file could not be decrypted. Restore "
+                    "the keyring)."), line
+
+
 def test_a_session_command_counts_as_nobodys_turn_in_the_queue(monkeypatch):
     """Scoped or not, a system command is housekeeping for the queue's fairness and for the
     revocation's stop: counted as the account's, revoking it would stop the shared command

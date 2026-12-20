@@ -300,8 +300,11 @@ file is missing and raises for one it cannot read):
 the web's first message into a fresh chat that carries side context, the
 document tools, the messenger send tools, the router's outbound-first channel
 chats, the runner's task chats and the prompt lane's task chats.
-`tests/test_chat_creation_names_its_owner.py` refuses a site in `vaf/` that
-constructs a chat without naming one. The web's report preview creates no chat
+`tests/test_chat_creation_names_its_owner.py` scans `vaf/` and refuses a site
+that builds a chat by name (`Session(...)`, or `Session.from_dict(...)` outside
+the store) instead of going through those two, a `new` or `load_or_new` without
+`user_scope_id`, and a new or loaded chat given another id; a construction
+reached through `getattr` or `importlib` is its named boundary. The web's report preview creates no chat
 at all: a report for a chat without a file is shown live and not stored, and a
 chat it cannot read is left as it is. The full-screen app stamps its owner when
 it creates a chat; the web's chats that start without side context get theirs

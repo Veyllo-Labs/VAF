@@ -995,8 +995,11 @@ class SessionManager:
         already (`Agent._new_stored_session`); the lanes that open a chat by id are VAF's
         own (the web handler, its document tools, the messenger send tools, the terminal's
         prompt lane), and no embedder lane has needed one.
-        `tests/test_chat_creation_names_its_owner.py` refuses a chat construction anywhere
-        in `vaf/` that bypasses this or `new`."""
+        `tests/test_chat_creation_names_its_owner.py` scans `vaf/` and refuses a
+        `Session(...)` or `Session.from_dict(...)` written outside this module's primitives
+        (an allowlisted site aside), a `new` or `load_or_new` without `user_scope_id`, and a
+        new or loaded chat given another id; a construction reached through `getattr` or
+        `importlib` is outside what it sees (its named boundary)."""
         try:
             return self.load(session_id, restore_state=restore_state, repoint=repoint)
         except FileNotFoundError:
@@ -1652,7 +1655,8 @@ class SessionManager:
         creates no chat at all (`_open_report_in_viewer`). So a claim takes the
         machine owner's chats and no other account's.
         `tests/test_chat_creation_names_its_owner.py` refuses a new site in `vaf/`
-        that constructs a chat without naming its owner. The full-screen app
+        that builds a chat by name (`Session(...)`, `Session.from_dict(...)`) or
+        calls `new` or `load_or_new` without naming the owner. The full-screen app
         stamps its owner when it creates a chat; the web's chats that start
         without side context get theirs from the runner, which writes one only
         into a chat that has none. The terminal app's boot and the web start call

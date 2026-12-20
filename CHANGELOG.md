@@ -249,7 +249,9 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   comes with VAF's web interface instead of being fetched from a public CDN each time it opens,
   so it works on VPN-only and offline installations. The first open in a browser downloads a few
   MB from your VAF server and says "Loading…" meanwhile; later opens load from the browser's
-  cache. If that download breaks off, the editor's place says so and asks for a reload.
+  cache. If that download breaks off, the editor's place says so and asks for a reload; if only
+  the extra part for JavaScript and TypeScript breaks off, the editor still works without their
+  error marks until the page is reloaded.
 - A chat with a very long id (248 to 250 bytes), typically the mail chat of a correspondent
   with a very long email address, is now created on its first message instead of failing
   with "File name too long", and archiving or deleting such a chat no longer reports an error

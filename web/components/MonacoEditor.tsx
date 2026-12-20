@@ -23,8 +23,8 @@ function EditorLoading() {
 
 // Shown in place of the editor when its chunks could not be downloaded (the link to VAF dropped
 // during the first open). Without it the failed import reaches no error boundary and Next
-// replaces the whole page with its own error screen. The loader keeps this answer for the life
-// of the page, so the way back is a reload.
+// replaces the whole page with its own error screen. Next's dynamic import (React.lazy) keeps
+// that answer for the life of the page, so the way back is a reload.
 function EditorUnavailable() {
   const tc = useTranslations('common');
   return (

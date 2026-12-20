@@ -154,6 +154,7 @@ def test_the_editor_says_it_is_loading_and_when_it_could_not_load():
     loading = _function_body(wrapper, "EditorLoading")
     assert "useTranslations('common')" in loading and "tc('loading')" in loading
     assert "h-full w-full" in loading
+    assert 'role="status"' in loading, "a screen reader announces the loading line politely"
 
     assert re.fullmatch(
         r"\.catch\(\(error: unknown\) => \{\s*console\.error\([^;]*\);\s*"
@@ -162,6 +163,7 @@ def test_the_editor_says_it_is_loading_and_when_it_could_not_load():
     unavailable = _function_body(wrapper, "EditorUnavailable")
     assert "useTranslations('common')" in unavailable and "tc('editorLoadFailed')" in unavailable
     assert "h-full w-full" in unavailable
+    assert 'role="alert"' in unavailable, "a screen reader announces the failure at once"
 
     for catalogue in sorted((WEB / "messages").glob("*.json")):
         common = json.loads(catalogue.read_bytes().decode("utf-8"))["common"]

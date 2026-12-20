@@ -994,15 +994,29 @@ def test_mime_table_ignores_mimetypes(client, monkeypatch):
 def test_the_code_editors_icon_font_is_served_as_a_font(client, bundle):
     """The code editor's icons come from one TrueType font in the export
     (`_next/static/media/codicon.*.ttf`), the only `.ttf` the web build writes. Without its row
-    it went out as application/octet-stream. MUTATION: drop the `.ttf` row - red."""
+    it went out as application/octet-stream. TrueType is stored uncompressed (the real file
+    gzips from 140,956 to 69,044 bytes), so it goes out gzipped; woff and woff2 are compressed
+    already and go out as they are. MUTATIONS: drop the `.ttf` row; swap the woff and woff2
+    types; take `.ttf` out of the compressed types; put `.woff2` into them - red."""
+    assert ui_bundle.CONTENT_TYPES[".ttf"] == "font/ttf"
+    assert ui_bundle.CONTENT_TYPES[".woff"] == "font/woff"
+    assert ui_bundle.CONTENT_TYPES[".woff2"] == "font/woff2"
+
     media = bundle / "_next" / "static" / "media"
     media.mkdir(parents=True, exist_ok=True)
-    (media / "codicon.ab12cd34.ttf").write_bytes(b"\x00\x01\x00\x00" + b"\x00" * 60)
-    answer = client.get("/_next/static/media/codicon.ab12cd34.ttf")
+    font = b"\x00\x01\x00\x00" + b"glyf" * 2000
+    (media / "codicon.ab12cd34.ttf").write_bytes(font)
+    answer = client.get("/_next/static/media/codicon.ab12cd34.ttf", headers={"Accept-Encoding": "gzip"})
     assert answer.status_code == 200
     assert answer.headers["content-type"] == "font/ttf"
-    assert {ui_bundle.CONTENT_TYPES[s] for s in (".ttf", ".woff", ".woff2")} == {
-        "font/ttf", "font/woff", "font/woff2"}
+    assert answer.headers["content-encoding"] == "gzip"
+    assert answer.headers["vary"] == "Accept-Encoding"
+    assert answer.content == font     # the client decoded it
+
+    (media / "icons.ab12cd34.woff2").write_bytes(b"wOF2" + b"\x00" * 2000)
+    woff2 = client.get("/_next/static/media/icons.ab12cd34.woff2", headers={"Accept-Encoding": "gzip"})
+    assert woff2.headers["content-type"] == "font/woff2"
+    assert "content-encoding" not in woff2.headers
 
 
 # ── criterion 8: compression and caching ──────────────────────────────────────────

@@ -130,8 +130,10 @@ CONTENT_TYPES = {
     ".wasm": "application/wasm",
 }
 DEFAULT_CONTENT_TYPE = "application/octet-stream"
+# TrueType is stored uncompressed (the code editor's icon font: 140,956 bytes, 69,044 gzipped,
+# measured); woff and woff2 are compressed formats already and gain nothing.
 _COMPRESSIBLE = frozenset({".html", ".js", ".mjs", ".css", ".txt", ".json", ".map",
-                           ".webmanifest", ".svg", ".wasm"})
+                           ".webmanifest", ".svg", ".wasm", ".ttf"})
 
 # The compressed assets kept in memory, at most this many bytes in all (oldest dropped first).
 GZIP_CACHE_MAX_BYTES = 64 * 1024 * 1024

@@ -579,6 +579,36 @@ def test_a_stored_chat_at_the_length_limit_archives_and_deletes(channel_store, d
     assert sorted(p.name for p in sm.storage_dir.iterdir()) == ["archive"]
 
 
+def test_delete_archive_and_delete_archived_act_on_both_files_of_a_chat(channel_store,
+                                                                         documents):
+    """A chat can sit in "<id>.json" and the legacy "<id>.json.gz" at once. The callers that
+    act on a chat's files take every one: a copy left behind would bring the chat back
+    through `load`, which falls back to the gz file."""
+    sm, sid = channel_store, "red654321"
+
+    def both(store_dir):
+        chat = Session(id=sid, name="two files")
+        chat.metadata["user_scope_id"] = OWNER
+        sm.save(chat)
+        sm.save(chat, compress=True)
+        pair = [store_dir / f"{sid}.json", store_dir / f"{sid}.json.gz"]
+        assert existing_session_files(store_dir, sid) == pair
+        return pair
+
+    both(sm.storage_dir)
+    assert sm.delete(sid) is True
+    assert existing_session_files(sm.storage_dir, sid) == []
+
+    both(sm.storage_dir)
+    assert sm.archive(sid, user_scope_id=OWNER) is True
+    assert existing_session_files(sm.storage_dir, sid) == []
+    archive = sm.archive_dir(OWNER)
+    assert existing_session_files(archive, sid) == [archive / f"{sid}.json",
+                                                    archive / f"{sid}.json.gz"]
+    assert sm.delete_archived(sid, user_scope_id=OWNER) is True
+    assert existing_session_files(archive, sid) == []
+
+
 @_POSIX_ONLY
 def test_a_queued_task_opens_a_missing_chat_at_the_length_limit(channel_store):
     """The terminal's task lane creates the chat and then checks whether it is on disk; that
@@ -688,6 +718,16 @@ def test_only_a_name_too_long_counts_as_missing(tmp_path, monkeypatch, which):
         sm.load(sid)
     assert refused.value.errno == errno.ENAMETOOLONG
 
+    # A name exactly as long as the limit fits, so the errno cannot be about it.
+    exact = len((f"{sid}.json", f"{sid}.json.gz")[which])
+    monkeypatch.setattr(session_mod, "_max_name_length", lambda directory: exact)
+    with pytest.raises(OSError) as refused:
+        sm.load(sid)
+    assert refused.value.errno == errno.ENAMETOOLONG
+    monkeypatch.setattr(session_mod, "_max_name_length", lambda directory: exact - 1)
+    with pytest.raises(FileNotFoundError):
+        sm.load(sid)
+
     # The real limit: the name fits, so the errno is about the path, not the file.
     monkeypatch.undo()
     for err in (errno.ENAMETOOLONG, errno.EACCES):
@@ -776,7 +816,13 @@ def test_a_plain_chat_opens_when_its_legacy_name_cannot_be_checked(channel_store
 
 # Every probe of the two files of one id goes through `existing_session_files`. Two checks:
 # the pair is spelled in one place, and no function that builds the pair with
-# `session_file_paths` stats what it got, in whatever shape (inline, a loop, a variable).
+# `session_file_paths` (under its own name or an import alias) stats what it got, inline,
+# in a loop or through a variable: the idiom that carried the defect into nine readers.
+# Named boundary: it catches that idiom, not every possible probe. It does not see code
+# outside a function (module level, a module-level lambda), a function that returns the
+# pair to a caller that stats it, a probe by reading or opening (`read_bytes` inside
+# `try/except FileNotFoundError`), `os.access`, or a call reached through
+# `getattr(p, "exists")()`. The behaviour tests above pin every converted reader.
 _PAIR_SPELLED = re.compile(r"\}\.json\.gz|\(\s*['\"]\.json['\"]\s*,\s*['\"]\.json\.gz['\"]\s*\)"
                            r"|\(\s*['\"]\.json\.gz['\"]\s*,\s*['\"]\.json['\"]\s*\)")
 _STAT_CALLS = {"exists", "is_file", "isfile", "stat", "lstat", "lexists"}
@@ -798,20 +844,30 @@ _PROBE_ALLOWED = {
 }
 
 
-def _calls(node, name):
+def _builds_pair(node, names):
     return any(isinstance(n, ast.Call) and (
-        getattr(n.func, "id", None) == name or getattr(n.func, "attr", None) == name)
+        getattr(n.func, "id", None) in names or getattr(n.func, "attr", None) in names)
         for n in ast.walk(node))
+
+
+def _stats(node):
+    """A stat call on anything but a ``.parent``: the directory a candidate sits in is
+    not one of the pair."""
+    return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+               and n.func.attr in _STAT_CALLS
+               and not (isinstance(n.func.value, ast.Attribute) and n.func.value.attr == "parent")
+               for n in ast.walk(node))
 
 
 def _hand_probes(source):
     """Names of the functions in ``source`` that call `session_file_paths` and stat."""
-    out = []
-    for fn in ast.walk(ast.parse(source)):
-        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and _calls(
-                fn, "session_file_paths") and any(_calls(fn, c) for c in _STAT_CALLS):
-            out.append(fn.name)
-    return out
+    tree = ast.parse(source)
+    names = {"session_file_paths"} | {
+        alias.asname for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+        for alias in node.names if alias.name == "session_file_paths" and alias.asname}
+    return [fn.name for fn in ast.walk(tree)
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and _builds_pair(fn, names) and _stats(fn)]
 
 
 def _session_pair_offences():
@@ -846,10 +902,15 @@ def test_the_pair_guard_sees_each_hand_written_form():
         "variable": "def f(self, sid):\n    paths = session_file_paths(self.storage_dir, sid)\n"
                     "    for p in paths:\n        if p.is_file():\n            return p\n",
         "stat": "def f(d, sid):\n    return [p.stat() for p in vaf.core.session.session_file_paths(d, sid)]\n",
+        "alias": "def f(d, sid):\n    from vaf.core.session import session_file_paths as sfp\n"
+                 "    return any(p.exists() for p in sfp(d, sid))\n",
     }
     for form, source in probes.items():
         assert _hand_probes(source) == ["f"], form
     assert _hand_probes("def f(d, sid):\n    return existing_session_files(d, sid)\n") == []
+    # The candidates' directory is not a candidate.
+    assert _hand_probes("def f(d, sid):\n    a, b = session_file_paths(d, sid)\n"
+                        "    return a.parent.exists()\n") == []
     for (rel, text) in _PAIR_ALLOWED:
         assert text in (_REPO / rel).read_bytes().decode("utf-8"), f"stale entry: {rel}: {text}"
     for (rel, name) in _PROBE_ALLOWED:

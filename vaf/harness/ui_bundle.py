@@ -48,8 +48,9 @@ What every page gets:
 - ``Cache-Control: no-store``. Assets under ``/_next/static`` of VAF's own export are named by
   their content and cached for a year; everything else is revalidated (``no-cache`` with an
   ETag per folder, file version and encoding).
-- gzip when the browser accepts it, for text types; a bounded in-process cache keeps the
-  compressed assets (:data:`GZIP_CACHE_MAX_BYTES`).
+- gzip when the browser accepts it, for the text and uncompressed binary types in
+  `_COMPRESSIBLE`; a bounded in-process cache keeps the compressed assets
+  (:data:`GZIP_CACHE_MAX_BYTES`).
 The page security headers (no Permissions-Policy, which would switch off the microphone the
 web interface's voice input needs) are set by ``_SecurityHeadersMiddleware`` in
 vaf/harness/web_server.py from :data:`PAGE_SECURITY_HEADERS`.

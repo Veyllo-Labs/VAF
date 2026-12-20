@@ -1282,13 +1282,14 @@ name the snapshot's digest.
   through for a file that cannot be read, gets the same frame before any document is
   converted: the chat is opened with `load_or_new`, which creates a missing chat for the
   connection's account and raises for one it cannot read. The chat is opened again for the
-  save, after the conversion, and its owner is checked on the chat as loaded, so a file that
-  became unreadable meanwhile, or a free id another account took meanwhile, gets the same
-  frame, and the uploads this attempt saved in the chat's attachments folder are removed.
-  Either way nothing is stored or indexed, and the chat's file stays as it was. The page ends that chat's indexing
-  banner (attaching set it before the send, and a refused list is never indexed, so no
-  indexing event follows), also for a chat switched away from, and shows a passing notice in
-  the neutral toast (`main.sidebarDocumentsDenied`) for the chat on screen.
+  save, after the conversion, and its owner is checked on the chat as loaded, so a file
+  that became unreadable meanwhile, or, for an account, a free id another account took
+  meanwhile, gets the same frame, and the uploads this attempt saved in the chat's
+  attachments folder are removed. Either way nothing is stored or indexed, and the chat's
+  file stays as it was. The page ends that chat's indexing banner (attaching set it before
+  the send, and a refused list is never indexed, so no indexing event follows), also for a
+  chat switched away from, and shows a passing notice in the neutral toast
+  (`main.sidebarDocumentsDenied`) for the chat on screen.
 - `learn_started` (`{ sessionId, name, taskId }`) and `learn_denied` (`{ sessionId, name,
   reason, message? }`) answer `learn_document_start` on the asking socket; see that command
   above for the reasons. The page sets the document's learn button state and adds a system

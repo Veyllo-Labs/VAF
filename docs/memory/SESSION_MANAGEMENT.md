@@ -305,13 +305,14 @@ chats, the runner's task chats and the prompt lane's task chats.
 that builds a chat by name (`Session(...)`, or `Session.from_dict(...)` outside
 the store) instead of going through those two, a `new` or `load_or_new` without
 `user_scope_id`, and a new or loaded chat given another id; a construction
-reached through `getattr` or `importlib` is its named boundary. The web's report preview creates no chat
-at all: a report for a chat without a file is shown live and not stored, and a
-chat it cannot read is left as it is. The document panel refuses a chat it
-cannot read (`sidebar_documents_denied`) before it converts anything and writes
-nothing, for the admin too, whom the ownership gate lets through; it opens the
-chat again for the save and refuses it then too if it became unreadable or
-another account took the id while the documents were converted. The full-screen app stamps its owner when
+reached through `getattr` or `importlib` is its named boundary. The web's
+report preview creates no chat at all: a report for a chat without a file is
+shown live and not stored, and a chat it cannot read is left as it is. The
+document panel refuses a chat it cannot read (`sidebar_documents_denied`)
+before it converts anything and writes nothing, for the admin too, whom the
+ownership gate lets through; it opens the chat again for the save and refuses
+it then too if it became unreadable or another account took the id while the
+documents were converted. The full-screen app stamps its owner when
 it creates a chat; the web's chats that start without side context get theirs
 from the runner, which writes one only into a chat that has none. So a claim
 takes the machine owner's chats and no other account's. What the claim still

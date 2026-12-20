@@ -649,6 +649,90 @@ def test_the_document_panel_stores_into_an_existing_chat(panel):
     assert sid in panel.indexed
 
 
+def test_a_chat_written_during_the_conversion_is_saved_from_its_current_state(panel):
+    """The chat is opened again for the save because the conversion can wait in the preview
+    queue while the chat is written (a turn's answer lands meanwhile).
+    MUTATION: save into the chat from the look before the conversion - red (the message
+    written meanwhile is lost)."""
+    sid = "red654321"
+    _stored_chat(panel.store, sid, ALICE)
+
+    def _answer_lands():
+        chat = panel.store.load(sid, restore_state=False, repoint=False)
+        chat.add_message("assistant", "written meanwhile")
+        panel.store.save(chat, sync_state=False)
+    panel.during[sid] = _answer_lands
+    with _connect(ALICE, "alice") as ws:
+        _drain(ws)
+        frames = _attach(ws, sid)
+    assert [m.get("type") for m in frames] == ["sidebar_documents_set"], frames
+    stored = panel.store.load(sid, restore_state=False, repoint=False)
+    assert [m.content for m in stored.messages] == ["keep me", "written meanwhile"]
+    assert _sidebar_names(panel.store, sid) == ["notes.txt"]
+
+
+@pytest.fixture
+def real_upload(web, monkeypatch, tmp_path):
+    """The web fixture with the real converter and the real attachments folder; only the
+    documents root and the librarian's read are stubbed. `real_upload.during` runs inside
+    the read, while the documents are converted."""
+    import vaf.core.config as config_mod
+    import vaf.memory.attachment_rag as attachment_rag
+    from vaf.core.platform import Platform
+    real_get = config_mod.Config.get.__func__
+
+    def _get(cls, key, default=None):
+        if key == "attachment_rag_enabled":
+            return True
+        return real_get(cls, key, default)
+    monkeypatch.setattr(config_mod.Config, "get", classmethod(_get))
+    documents = tmp_path / "Documents"
+    documents.mkdir()
+    monkeypatch.setattr(Platform, "documents_dir", staticmethod(lambda: documents))
+    during = []
+
+    def _read(self, path, enable_chunking=True, **kwargs):
+        for hook in during:
+            hook()
+        return "the document as text"
+    monkeypatch.setattr("vaf.tools.librarian.LibrarianTool._read_file", _read)
+
+    async def _quiet(*args, **kwargs):
+        return None
+    indexed = []
+    monkeypatch.setattr(web.server, "_notify_attachment_index", _quiet)
+    monkeypatch.setattr(attachment_rag, "clear_session_attachments_async", _quiet)
+    monkeypatch.setattr(web.server, "_spawn_attachment_index",
+                        lambda manager, sid, scope, contents: indexed.append(sid))
+    web.during, web.indexed = during, indexed
+    return web
+
+
+def test_a_refused_upload_is_removed_and_older_files_stay(real_upload):
+    """Through the real converter: the attempt's upload lands in the chat's real
+    attachments folder, the free id is taken by another account during the conversion, and
+    only that upload goes. A file the folder held before the attempt stays.
+    MUTATION: empty the whole folder in `_discard_sidebar_uploads` - red (the older file is
+    gone); skip the removal - red (the upload is left)."""
+    from vaf.core.session import get_session_attachments_dir
+    folder = get_session_attachments_dir(FRESH, ALICE, create=True)
+    older = folder / "1700000000_ab12cd34_older.txt"
+    older.write_bytes(b"from before")
+    bob = {}
+
+    def _bob_takes_the_id():
+        bob["raw"] = _stored_chat(real_upload.store, FRESH, BOB, message="Bob's first line")
+    real_upload.during.append(_bob_takes_the_id)
+    with _connect(ALICE, "alice") as ws:
+        _drain(ws)
+        frames = _attach(ws, FRESH, "second.txt")
+    _assert_refused(frames, FRESH)
+    assert _file(real_upload.store, FRESH).read_bytes() == bob["raw"], "Bob's chat was written"
+    assert sorted(p.name for p in folder.iterdir()) == [older.name], "the upload was left"
+    assert older.read_bytes() == b"from before"
+    assert FRESH not in real_upload.indexed
+
+
 # ── T6: the guard ─────────────────────────────────────────────────────────────────────────
 
 SESSION_MODULE = "vaf.core.session"

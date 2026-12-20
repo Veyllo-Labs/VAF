@@ -229,6 +229,44 @@ def test_focus_moved_in_before_registering_still_finds_the_opener(browser_page):
     _do(page, "offOuter()")
 
 
+_NEST = ("const add = (parent, id, html) => { const d = document.createElement('div'); d.id = id;"
+         " d.setAttribute('role', 'dialog'); d.tabIndex = -1; d.innerHTML = html; parent.appendChild(d); return d; };")
+
+
+def test_three_dialogs_that_focus_before_registering_give_focus_back_in_turn(browser_page):
+    """Settings opens an editor, the editor opens a confirmation, each focusing its first field
+    before it registers: the field each one found focused is its own place, so closing the
+    innermost gives focus back to the middle one's field, not to its container. MUTATION: do
+    not seed the new dialog's place with the field already focused inside it - red; seed it
+    also with focus inside a nested dialog registered first - red (the nested case of
+    test_dialog_focus_in_a_real_browser)."""
+    page = browser_page("<div id='a' role='dialog' tabindex='-1'><button id='openB'>b</button></div>")
+    _do(page, _NEST + "window.offA = df.registerDialog($('a')); $('openB').focus();"
+                      "const b = add($('a'), 'b', \"<input id='bf'><button id='openC'>c</button>\");"
+                      "$('bf').focus(); window.offB = df.registerDialog(b);"
+                      "const c = add(b, 'c', \"<input id='cf'>\"); $('cf').focus(); window.offC = df.registerDialog(c);")
+    assert page.evaluate("at()") == "cf"
+    _do(page, "$('c').remove(); offC();")
+    assert page.evaluate("at()") == "bf"
+    _do(page, "$('b').remove(); offB();")
+    assert page.evaluate("at()") == "openB"
+    _do(page, "offA()")
+
+
+def test_an_opener_that_left_the_page_is_passed_over(browser_page):
+    """The newest element the outer dialog saw focused left the page before the editor
+    registered (a button rendered anew): the opener is the newest one still in the page.
+    MUTATION: drop the `isConnected` filter of the trail lookup - red."""
+    page = browser_page("<div id='a' role='dialog' tabindex='-1'><button id='x'>x</button>"
+                        "<button id='open'>new</button><div id='slot'></div></div>")
+    _do(page, _NEST + "window.offA = df.registerDialog($('a')); $('x').focus(); $('open').focus();"
+                      "$('open').remove(); const ed = add($('slot'), 'editor', \"<input id='name'>\");"
+                      "$('name').focus(); window.offEd = df.registerDialog(ed);")
+    _do(page, "$('editor').remove(); offEd();")
+    assert page.evaluate("at()") == "x"
+    _do(page, "offA()")
+
+
 def test_listeners_exist_only_while_a_dialog_is_registered(browser_page):
     """With no dialog registered the document carries neither listener; two dialogs share
     one of each. MUTATION: never unbind - red."""
@@ -391,19 +429,79 @@ def test_every_dialog_holds_its_focus():
     assert claims == [], claims
 
 
+def _block_end(src, open_index):
+    """The index just past the `}` that closes the `{` at `open_index`. Strings, template
+    literals and comments are skipped, so a brace inside them does not count; a quote with no
+    partner on its line is JSX text (an apostrophe), not a string."""
+    depth, i = 0, open_index
+    while i < len(src):
+        ch = src[i]
+        if src.startswith("//", i):
+            i = src.find("\n", i)
+        elif src.startswith("/*", i):
+            i = src.index("*/", i) + 1
+        elif ch in "'\"":
+            j, line_end = i + 1, src.find("\n", i)
+            while j < line_end and src[j] != ch:
+                j += 2 if src[j] == "\\" else 1
+            if j < line_end:
+                i = j
+        elif ch == "`":
+            j = i + 1
+            while src[j] != "`":
+                j += 2 if src[j] == "\\" else 1
+            i = j
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    raise AssertionError("unbalanced block")
+
+
+_EFFECT = re.compile(r"\buse(?:Layout)?Effect\(\s*\(\)\s*=>\s*\{")
+_FUNCTION = re.compile(r"\b(?:const|let)\s+(\w+)\s*=\s*(?:useCallback\(\s*)?(?:async\s*)?\([^()]*\)\s*=>\s*"
+                       r"|\bfunction\s+(\w+)\s*\([^()]*\)\s*")
+
+
+def _focus_helpers(src):
+    """Functions of the file whose body focuses something: an arrow with a block or an
+    expression body, or a function declaration."""
+    names = set()
+    for m in _FUNCTION.finditer(src):
+        name, at = m.group(1) or m.group(2), m.end()
+        if src.startswith("{", at):
+            body = src[at:_block_end(src, at)]
+        else:
+            body = src[at:src.find("\n", at)]
+        if ".focus(" in body:
+            names.add(name)
+    return names
+
+
 def test_every_dialog_registers_before_it_focuses():
-    """A component's effects run in order, so the hook stands above any effect of the same
-    component that focuses something: registered first, the dialog sees what opened it. (A
-    dialog nested in a registered one copes with the other order too, see the browser case.)
-    MUTATION: put the custom tool editor's name-field effect above the hook again - red."""
-    effect = re.compile(r"useEffect\(\(\) => \{(?:(?!\n    \}|\n  \}).)*?\.focus\(", re.S)
+    """A component's effects run in order, so the hook stands above any effect or layout effect
+    of the same component that focuses something, directly anywhere in its body or through a
+    function of the same file that does: registered first, the dialog sees what opened it.
+    (A dialog nested in a registered one copes with the other order too, see the browser case.)
+    Named boundary: a focus reached through a function imported from another file, or through
+    a child component's own effect, is not followed. MUTATIONS, each in the custom tool editor
+    above its hook: the name-field effect - red; the same with the focus inside a nested
+    block - red; as a useLayoutEffect - red; through a local helper - red."""
     # page.tsx is left out: its hook serves the sub-agent palette, which focuses nothing of its
     # own, while the page's other effects belong to other features.
     for rel in _THIRTEEN + tuple(r for r in _ALREADY_MODAL if r != "app/page.tsx"):
         src = (WEB / rel).read_text(encoding="utf-8")
         hook = src.index("useDialogFocus(")
-        early = [m.start() for m in effect.finditer(src) if m.start() < hook]
-        assert early == [], (rel, [src[i:i + 80] for i in early])
+        helpers = _focus_helpers(src)
+        early = []
+        for m in _EFFECT.finditer(src, 0, hook):
+            body = src[m.end() - 1:_block_end(src, m.end() - 1)]
+            if ".focus(" in body or any(re.search(r"\b%s\(" % re.escape(h), body) for h in helpers):
+                early.append(src[m.start():m.start() + 90])
+        assert early == [], (rel, early)
 
 
 def test_the_hook_follows_the_element_and_releases_it():

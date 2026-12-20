@@ -226,6 +226,16 @@ export function registerDialog(container: HTMLElement, options: DialogFocusOptio
         opener,
         options,
     };
+    const inNested = (el: HTMLElement) => entries.some(other => other.el !== container
+        && container.contains(other.el) && other.el.contains(el));
+    if (before && before !== document.body && container.contains(before) && !inNested(before)) {
+        // The field it focused before registering is its own place: no focusin reports it now,
+        // and a dialog opened from here finds its opener in this trail. Focus inside a dialog
+        // nested in this one and registered first (a parent's effect runs after its child's)
+        // belongs to that dialog, not here.
+        entry.last = before;
+        entry.trail.push(before);
+    }
     entries.push(entry);
     bind();
     const active = asElement(document.activeElement);

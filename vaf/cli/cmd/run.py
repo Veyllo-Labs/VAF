@@ -1106,7 +1106,8 @@ def prompt_once(prompt: str, output_format: str = "text", session: str = None,
             payload = {"ok": True, "output": result_text or ""}
             print(terminal_json(payload))
             if save_session:
-                s = mgr.new(model=agent.config.get("model", ""), project_path=os.getcwd())
+                s = mgr.new(model=agent.config.get("model", ""), project_path=os.getcwd(),
+                            user_scope_id=None)
                 s.add_message("user", prompt)
                 # The stored text is the turn's return value: its control head comes off and
                 # only the failed-turn mark applies.
@@ -1119,7 +1120,9 @@ def prompt_once(prompt: str, output_format: str = "text", session: str = None,
         _cleanup_before_exit()
 
     if save_session:
-        s = mgr.new(model=agent.config.get("model", ""), project_path=os.getcwd())
+        # The machine owner's chat, as everything this command runs is the machine owner's.
+        s = mgr.new(model=agent.config.get("model", ""), project_path=os.getcwd(),
+                    user_scope_id=None)
         s.add_message("user", prompt)
         copy, meta = returned_turn_copy(result_text, agent.last_turn)
         s.add_message("assistant", copy, metadata=meta)
@@ -1221,6 +1224,41 @@ def _terminal_echo(text) -> str:
     return escape(terminal_text(text or ""))
 
 
+def _queue_task_scope(task):
+    """The account a queued task's chat is created for: the task's scope, None when it has
+    none. `_declined_queue_task` lets only the local admin's own tasks through, so this is
+    the owner the queue runner's `new_session_for_task` writes for the same task; naming it
+    keeps the chat right if that rule is ever widened, where None would hand another
+    account's chat to the machine owner."""
+    metadata = getattr(task, "metadata", None) or {}
+    if not isinstance(metadata, dict):
+        return None
+    return str(metadata.get("user_scope_id") or "").strip() or None
+
+
+def _open_chat(session_mgr, chat_id, user_scope_id):
+    """The stored chat `chat_id`, or a new one under that id owned by `user_scope_id`, saved
+    at once so the chat exists before its turn. Only a missing file creates
+    (`SessionManager.load_or_new`); any other load failure raises and nothing is written, so
+    a chat that cannot be read is never replaced by an empty one."""
+    from vaf.core.session import session_file_paths
+    session = session_mgr.load_or_new(chat_id, user_scope_id=user_scope_id)
+    if not any(path.exists() for path in session_file_paths(session_mgr.storage_dir, session.id)):
+        session_mgr.save(session)
+    return session
+
+
+def _queued_chat(session_mgr, task, tui):
+    """`_open_chat` for a queued browser task, or None with the reason shown when its chat
+    cannot be opened: the task is then not run, and the chat is left as it is."""
+    try:
+        return _open_chat(session_mgr, task.session_id, _queue_task_scope(task))
+    except Exception as exc:
+        tui.error(f"This chat cannot be opened ({task.session_id}): {type(exc).__name__}: {exc}. "
+                  "The message from the browser is not run and nothing is saved into it.")
+        return None
+
+
 def _terminal_chat(agent, session_mgr, chat_id):
     """The terminal's own chat for a typed turn: its session, the one the turn is saved into,
     with the agent bound to that same chat.
@@ -1230,12 +1268,7 @@ def _terminal_chat(agent, session_mgr, chat_id):
     opened, or the one `session <id>` switched to. A chat whose file is gone is created again
     under its id. Any other load failure raises: the turn is then not run, rather than saved
     into another chat or run on a history that is not this chat's."""
-    try:
-        session = session_mgr.load(chat_id)
-    except FileNotFoundError:
-        session = session_mgr.new()
-        session.id = chat_id
-        session_mgr.save(session)
+    session = _open_chat(session_mgr, chat_id, None)
     agent.load_session_context(session.id)
     return session
 
@@ -1316,10 +1349,11 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
         except FileNotFoundError:
             tui.error(f"Session not found: {session_id}")
             tui.info("Starting new session...")
-            current_session = session_mgr.new()
+            current_session = session_mgr.new(user_scope_id=None)
             session_mgr.save(current_session) # Initial save
     else:
-        current_session = session_mgr.new()
+        # The terminal's own chat: the machine owner's, which a chat without an owner is.
+        current_session = session_mgr.new(user_scope_id=None)
         session_mgr.save(current_session) # Initial save so it shows in Web UI
     
     # No tray auto-start here, deliberately. This lane hosts the web UI
@@ -1756,7 +1790,9 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                                 cmd_type = cmd_parts[1].strip()
                                 
                                 if cmd_type == "NEW_SESSION":
-                                    current_session = session_mgr.new()
+                                    # The owner's own command (_declined_queue_task): the
+                                    # machine owner's chat, as the terminal's own are.
+                                    current_session = session_mgr.new(user_scope_id=None)
                                     session_mgr.save(current_session) # Save immediately so ID is valid
                                     # Loaded, never init_chat: the agent must claim the chat whose history it
                                     # holds. A load of the chat it already claims returns early, so a claim
@@ -1828,14 +1864,15 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                         
                         agent.load_session_context(task.session_id)
 
-                        # Sync current_session with task session
-                        try:
-                            current_session = session_mgr.load(task.session_id)
-                        except:
-                            # Create session if not found (fallback)
-                            current_session = session_mgr.new()
-                            current_session.id = task.session_id
-                            session_mgr.save(current_session)
+                        # Sync current_session with task session: a missing chat is created
+                        # owned by the task's account; one that cannot be read is left as it
+                        # is, and the task is released without a turn.
+                        _task_chat = _queued_chat(session_mgr, task, tui)
+                        if _task_chat is None:
+                            tq.task_done(task=task)
+                            is_web_input = False
+                            continue
+                        current_session = _task_chat
 
                         # Normal Chat Input
                         user_input = raw_input
@@ -1904,7 +1941,7 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                                         cmd_type = cmd_parts[1].strip()
                                         
                                         if cmd_type == "NEW_SESSION":
-                                            current_session = session_mgr.new()
+                                            current_session = session_mgr.new(user_scope_id=None)
                                             session_mgr.save(current_session)
                                             # Loaded, never init_chat, as in the poll above.
                                             agent.load_session_context(current_session.id)
@@ -1966,14 +2003,14 @@ def _run_modern(message: str, verbose: bool, theme: str, session_id: str = None,
                                 
                                 agent.load_session_context(task.session_id)
 
-                                # Sync current_session with task session
-                                try:
-                                    current_session = session_mgr.load(task.session_id)
-                                except:
-                                    # Create session if not found (fallback)
-                                    current_session = session_mgr.new()
-                                    current_session.id = task.session_id
-                                    session_mgr.save(current_session)
+                                # Sync current_session with task session, as in the poll above.
+                                _task_chat = _queued_chat(session_mgr, task, tui)
+                                if _task_chat is None:
+                                    tq.task_done(task=task)
+                                    is_web_input = False
+                                    wake_word_detected_flag.clear()
+                                    continue
+                                current_session = _task_chat
 
                                 user_input = raw_input
                                 tui.console.print(f"\n[bold green]Web UI Input:[/bold green] {_terminal_echo(user_input)}")

@@ -39,27 +39,16 @@ def test_send_telegram_uses_direct_fallback_without_bridge_callback(monkeypatch)
         sanitize_outgoing_message=lambda text: text,
     )
 
-    class FakeSession:
-        def __init__(self, id, name):
-            self.id = id
-            self.name = name
-            self.messages = []
-
-        def add_message(self, role, content):
-            self.messages.append((role, content))
+    appended = []
 
     class FakeSessionManager:
-        def load(self, session_id, restore_state=False):
-            raise FileNotFoundError
-
-        def save(self, session, sync_state=False):
-            return None
+        def append_background_message(self, session_id, content, **kwargs):
+            appended.append((session_id, content, kwargs))
 
     _install_fake_module(
         monkeypatch,
         "vaf.core.session",
         SessionManager=FakeSessionManager,
-        Session=FakeSession,
     )
     _install_fake_module(
         monkeypatch,
@@ -81,6 +70,10 @@ def test_send_telegram_uses_direct_fallback_without_bridge_callback(monkeypatch)
         "voice_lang": None,
         "file_path": None,
     }
+    # The sent message goes into the chat, which an outbound-first send creates owned by the
+    # tool's account. MUTATION: pass user_scope_id=None in the tool's append - red.
+    assert appended == [("telegram_12345", "Hallo aus der Automation",
+                         {"create": True, "name": "Telegram 12345", "user_scope_id": "scope-1"})]
 
 
 def test_send_telegram_message_posts_to_bot_api(monkeypatch):

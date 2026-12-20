@@ -58,6 +58,9 @@ class _Sessions:
     def load(self, session_id):
         return self.session
 
+    def load_or_new(self, session_id, *, user_scope_id, name=None):
+        return self.session
+
     def save(self, session, sync_state=False):
         self.session = session
 

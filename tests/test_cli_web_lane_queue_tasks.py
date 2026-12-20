@@ -843,6 +843,57 @@ def test_a_task_whose_session_setup_fails_is_released_once(modern_lane, wake, wh
     assert tq._inflight_by_worker == {}
 
 
+@pytest.mark.parametrize("wake", [False, True])
+def test_the_owners_task_into_a_missing_chat_creates_it_owned_by_the_task(modern_lane, wake):
+    """The chat a browser task names has no file: it is created under its id with the task's
+    owner, which is what the queue runner writes for the same task, rather than with no owner
+    because the decline rule 400 lines away happens to let only the owner through.
+    MUTATION: drop user_scope_id=<the task's scope> (None) - red."""
+    from vaf.core.session import SessionManager
+    sid = "green123456"
+    _arrive(modern_lane, wake, "web", "Hallo", contact=False, sid=sid, scope=_owner_scope())
+    rec = modern_lane.run()
+    assert rec["chat_steps"] == ["Hallo"]
+    stored = SessionManager().load(sid, restore_state=False, repoint=False)
+    assert stored.metadata.get("user_scope_id") == _owner_scope()
+
+
+@pytest.mark.parametrize("wake", [False, True])
+def test_a_task_into_an_unreadable_chat_leaves_it_alone(modern_lane, wake):
+    """A chat that exists and cannot be read (one damaged byte) is not replaced by an empty
+    one: the task is released once without a turn, one error names the chat, and the console
+    stays in its prompt mode. MEASURED BEFORE THE FIX: a bare `except:` created a new chat
+    under the id and saved it over the file, 0 messages and no owner.
+    MUTATION: put back the bare `except:` with `new()` - red."""
+    from vaf.core.session import SessionManager, session_file_paths
+    sid = "red654321"
+    mgr = SessionManager()
+    s = mgr.new(name="Damaged", user_scope_id=_owner_scope())
+    s.id = sid
+    s.add_message("user", "a line that must survive")
+    mgr.save(s, sync_state=False)
+    [path] = [p for p in session_file_paths(mgr.storage_dir, sid) if p.exists()]
+    raw = bytearray(path.read_bytes())
+    raw[len(raw) // 2] ^= 0xFF
+    path.write_bytes(bytes(raw))
+    released = []
+    real_done = TaskQueue.task_done
+
+    def _done(self, task=None, worker_id=None):
+        released.append(getattr(task, "session_id", None))
+        return real_done(self, task=task, worker_id=worker_id)
+    modern_lane.monkeypatch.setattr(TaskQueue, "task_done", _done)
+    _arrive(modern_lane, wake, "web", "Hallo", contact=False, sid=sid, scope=_owner_scope())
+    rec = modern_lane.run(console_breaks=True)
+    assert path.read_bytes() == bytes(raw), "the unreadable chat was overwritten"
+    assert rec["chat_steps"] == []
+    assert released == [sid], f"released {released}, expected exactly once"
+    assert len(rec["errors"]) == 1 and sid in rec["errors"][0], rec["errors"]
+    assert not [w for w in rec["warnings"] if "standard input" in w], rec["warnings"]
+    assert rec["prompts"] == (2 if wake else 1), "the loop did not come back to the prompt"
+    assert not TaskQueue().is_busy_for_session(sid)
+
+
 def test_a_session_command_counts_as_nobodys_turn_in_the_queue(monkeypatch):
     """Scoped or not, a system command is housekeeping for the queue's fairness and for the
     revocation's stop: counted as the account's, revoking it would stop the shared command

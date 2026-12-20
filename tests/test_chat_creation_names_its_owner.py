@@ -1,0 +1,666 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""Every lane that creates a chat file names its owner.
+
+A chat file with no `metadata.user_scope_id` is the machine owner's (`is_session_owner`): the
+open gate refuses it to every other account, and the boot claim (`claim_unscoped`) stamps the
+admin scope on it for good. So a lane that creates a chat FOR an account and drops the owner
+it knows locks that account out of its own chat: at once (while its first turn waits in the
+queue) and permanently after a restart, because the runner never relabels an owned chat.
+MEASURED BEFORE THE FIX: the web's first message into a fresh chat with side context (seven
+branches), `send_telegram`'s outbound-first chat, `document_viewer` and `cloud_storage
+show_in_viewer` into a chat with no file, and the report viewer all wrote such files; the
+report viewer and `vaf run`'s prompt-lane fallback also replaced a chat that could not be read
+with an empty one.
+
+`SessionManager.load_or_new(session_id, *, user_scope_id)` is the one way to open a chat that
+may have no file yet, with the owner a required keyword. The guard at the end refuses a new
+chat construction anywhere in `vaf/` that bypasses it or `new`.
+"""
+from __future__ import annotations
+
+import ast
+import asyncio
+import contextlib
+import inspect
+import json
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from vaf.core.task_queue import TaskQueue
+
+REPO = Path(__file__).resolve().parents[1]
+ADMIN = "12345678-1234-5678-1234-567812345678"     # synthetic machine owner
+ALICE = "ab12cd34-0000-4000-8000-000000000001"     # synthetic account
+BOB = "ab12cd34-0000-4000-8000-000000000002"       # synthetic account
+FRESH = "green123456"                              # a minted id with no file yet
+
+
+@pytest.fixture
+def store(tmp_path, monkeypatch):
+    """A scratch session store, with the machine owner's scope pinned."""
+    import vaf.core.config as config_mod
+    import vaf.core.session as session_mod
+    sessions_dir = tmp_path / "sessions"
+    sessions_dir.mkdir()
+    monkeypatch.setattr(session_mod, "default_sessions_dir", lambda: sessions_dir)
+    monkeypatch.setattr(config_mod, "get_local_admin_scope_id", lambda: ADMIN)
+    # The attachment index is another store; these tests are about the chat file.
+    import vaf.memory.attachment_rag as attachment_rag
+
+    async def _index_async(**kwargs):
+        return None
+    monkeypatch.setattr(attachment_rag, "index_session_attachments_sync", lambda **k: None)
+    monkeypatch.setattr(attachment_rag, "index_session_attachments_async", _index_async)
+    return session_mod.SessionManager(storage_dir=str(sessions_dir))
+
+
+def _file(mgr, sid) -> Path:
+    from vaf.core.session import session_file_paths
+    for path in session_file_paths(mgr.storage_dir, sid):
+        if path.exists():
+            return path
+    raise AssertionError(f"no file for {sid}")
+
+
+def _has_file(mgr, sid) -> bool:
+    from vaf.core.session import session_file_paths
+    return any(p.exists() for p in session_file_paths(mgr.storage_dir, sid))
+
+
+def _owner(mgr, sid):
+    return (mgr.load(sid, restore_state=False, repoint=False).metadata or {}).get("user_scope_id")
+
+
+def _unreadable(mgr, sid, owner=BOB) -> bytes:
+    """A stored chat with one message and one damaged byte: it exists and cannot be read
+    (encrypted, the tag no longer matches; plaintext, the byte is no valid UTF-8)."""
+    s = mgr.new(name="Damaged", user_scope_id=owner)
+    s.id = sid
+    s.add_message("user", "a line that must survive")
+    mgr.save(s, sync_state=False)
+    path = _file(mgr, sid)
+    raw = bytearray(path.read_bytes())
+    raw[len(raw) // 2] ^= 0xFF
+    path.write_bytes(bytes(raw))
+    with pytest.raises(Exception) as err:
+        mgr.load(sid, restore_state=False, repoint=False)
+    assert not isinstance(err.value, FileNotFoundError)
+    return bytes(raw)
+
+
+def _assert_owned_by(mgr, sid, scope):
+    """The chat is the account's, the account's gate admits it, and a claim takes nothing."""
+    from vaf.core.session import session_access_allowed
+    assert _owner(mgr, sid) == scope, "the chat was created without its owner"
+    allowed, _ = session_access_allowed(mgr, sid, user_scope_id=scope, is_admin=False)
+    assert allowed, "the account is refused its own new chat"
+    assert mgr.claim_unscoped(ADMIN) == 0, "a claim at boot took the account's chat"
+    assert _owner(mgr, sid) == scope
+
+
+# ── T1: the primitive ────────────────────────────────────────────────────────────────────
+
+def test_a_missing_chat_is_created_with_the_owner_and_not_saved(store):
+    """MUTATION: drop the stamp in load_or_new - red."""
+    s = store.load_or_new(FRESH, user_scope_id=ALICE, repoint=False)
+    assert s.id == FRESH and s.metadata["user_scope_id"] == ALICE
+    assert not _has_file(store, FRESH), "load_or_new saved; the caller saves"
+    assert store.current is None, "repoint=False moved the current session"
+    s = store.load_or_new(FRESH, user_scope_id=ALICE, name="Named")
+    assert store.current is s and s.name == "Named"
+    store.save(s, sync_state=False)
+    assert _owner(store, FRESH) == ALICE
+
+
+@pytest.mark.parametrize("scope", [None, "", "  "])
+def test_no_scope_records_no_owner(store, scope):
+    s = store.load_or_new(FRESH, user_scope_id=scope)
+    assert "user_scope_id" not in s.metadata
+
+
+def test_an_existing_chat_keeps_its_owner_and_its_bytes(store):
+    s = store.new(name="Bobs", user_scope_id=BOB)
+    s.id = "red654321"
+    s.add_message("user", "hello")
+    store.save(s, sync_state=False)
+    before = _file(store, "red654321").read_bytes()
+    got = store.load_or_new("red654321", user_scope_id=ALICE)
+    assert got.metadata["user_scope_id"] == BOB
+    assert [m.content for m in got.messages] == ["hello"]
+    assert _file(store, "red654321").read_bytes() == before
+
+
+def test_an_unreadable_chat_raises_and_is_left_alone(store):
+    """MUTATION: catch Exception instead of FileNotFoundError in load_or_new - red."""
+    raw = _unreadable(store, "red654321")
+    with pytest.raises(Exception) as err:
+        store.load_or_new("red654321", user_scope_id=ALICE)
+    assert not isinstance(err.value, FileNotFoundError)
+    assert _file(store, "red654321").read_bytes() == raw
+
+
+def test_an_id_that_names_no_file_is_refused(store):
+    from vaf.core.session import InvalidSessionId
+    with pytest.raises(InvalidSessionId):
+        store.load_or_new("../escape", user_scope_id=ALICE)
+
+
+def test_the_owner_is_a_required_keyword():
+    """MUTATION: give user_scope_id a default of None - red."""
+    from vaf.core.session import SessionManager
+    param = inspect.signature(SessionManager.load_or_new).parameters["user_scope_id"]
+    assert param.kind is inspect.Parameter.KEYWORD_ONLY
+    assert param.default is inspect.Parameter.empty
+
+
+def test_append_background_message_creates_through_the_primitive(store):
+    saved = store.append_background_message("telegram_777", "hi", create=True,
+                                            name="Telegram 777", user_scope_id=ALICE)
+    assert saved is not None and _owner(store, "telegram_777") == ALICE
+    assert store.append_background_message("telegram_778", "hi") is None
+    assert not _has_file(store, "telegram_778")
+
+
+# ── T2: the web's first message into a fresh chat, through the real /ws handler ─────────
+
+@pytest.fixture
+def web(store, monkeypatch):
+    import vaf.auth.crypto as crypto
+    import vaf.auth.permissions as permissions
+    import vaf.core.task_queue as tq_mod
+    import vaf.harness.web_server as server
+
+    monkeypatch.setattr(server, "session_mgr", store)
+
+    async def _unknown(scope):
+        return ("unknown", "")
+    monkeypatch.setattr(permissions, "account_standing_async", _unknown)
+    monkeypatch.setattr(crypto, "get_jwt_secret", lambda: "s" * 32)
+    monkeypatch.setattr(tq_mod, "enqueue_system_command", lambda command, **k: None)
+    monkeypatch.setattr(TaskQueue, "_instance", None)
+    tq = TaskQueue()
+    tq._legacy_mode = True
+    yield SimpleNamespace(server=server, store=store, tq=tq)
+    TaskQueue._instance = None
+
+
+@contextlib.contextmanager
+def _connect(scope, name):
+    import jwt
+    from starlette.testclient import TestClient
+    from server_app import shared_app
+    token = jwt.encode({"sub": name, "user_scope_id": scope, "username": name, "role": "user"},
+                       "s" * 32, algorithm="HS256")
+    with TestClient(shared_app(), client=("127.0.0.1", 40002)).websocket_connect(
+            f"/ws?token={token}") as ws:
+        yield ws
+
+
+def _drain(ws, kind="history_update", timeout=10.0):
+    """Read until the auto-load's frame, so the chat frame is handled after the connect."""
+    seen = []
+
+    def read():
+        try:
+            while True:
+                msg = ws.receive_json()
+                seen.append(msg)
+                if msg.get("type") == kind:
+                    return
+        except Exception:
+            return
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(timeout)
+    assert seen and seen[-1].get("type") == kind, [m.get("type") for m in seen]
+
+
+def _browser(monkeypatch):
+    import vaf.core.browser_interactive as bi
+    lease = SimpleNamespace(snapshot_context=lambda sid: {"url": "https://example.org/",
+                                                          "selection": "picked"})
+    monkeypatch.setattr(bi, "manager_for_session", lambda sid: lease)
+
+
+def _vision(monkeypatch):
+    import vaf.core.vision_infer as vi
+    monkeypatch.setattr(vi, "vision_infer", lambda images, prompt: "a red square")
+
+
+def _sidebar(monkeypatch):
+    import vaf.harness.web_server as server
+
+    async def _contents(docs, **kwargs):
+        return [{"name": "notes.txt", "content": "notes as text", "data": "aGk="}]
+    monkeypatch.setattr(server, "process_files_to_sidebar_list", _contents)
+
+
+# (label, chat frame fields, patch, the runtime_state key it writes)
+_SIDE_CONTEXT = [
+    ("editor document", {"editorDocument": {"name": "Draft", "content": "Once upon a time"}},
+     None, "editor_document"),
+    ("code viewer", {"codeViewerFile": {"name": "a.py", "content": "print(1)"}},
+     None, "code_viewer_file"),
+    ("browser context", {}, _browser, "browser_context"),
+    ("image viewer", {"imageViewerContext": {"description": "a cat on a mat"}},
+     None, "image_viewer_context"),
+    ("marked region", {"markedRegion": {"name": "a.png", "annotated": "data:image/png;base64,aGk="}},
+     _vision, "marked_region_answer"),
+    ("editor selections", {"editorSelections": [{"start": 0, "end": 4, "text": "Once"}]},
+     None, "editor_selections"),
+    ("sidebar documents", {"sidebarDocuments": [{"name": "notes.txt", "data": "aGk=",
+                                                 "mimeType": "text/plain"}]},
+     _sidebar, "sidebar_documents"),
+]
+
+
+@pytest.mark.parametrize("label,fields,patch,key", _SIDE_CONTEXT, ids=[c[0] for c in _SIDE_CONTEXT])
+def test_a_first_message_with_side_context_creates_the_accounts_chat(web, monkeypatch, label,
+                                                                     fields, patch, key):
+    """The account sends its first message into a fresh minted id with side context; the
+    turn stays queued, so the window in which the account was refused is open.
+    MUTATION: build that branch's chat with `Session(id=session_id, ...)` and no owner - that
+    parameter red (and the guard below)."""
+    if patch:
+        patch(monkeypatch)
+    with _connect(ALICE, "alice") as ws:
+        _drain(ws)
+        ws.send_text(json.dumps({"type": "chat", "content": "what do you see", "sessionId": FRESH,
+                                 **fields}))
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not web.tq.is_busy_for_session(FRESH):
+            time.sleep(0.02)
+        assert web.tq.is_busy_for_session(FRESH), "the turn was not queued"
+    stored = web.store.load(FRESH, restore_state=False, repoint=False)
+    assert key in (stored.runtime_state or {}), f"the {label} was not stored"
+    _assert_owned_by(web.store, FRESH, ALICE)
+
+
+# ── T3: the tools ─────────────────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def quiet_channel(monkeypatch):
+    """No channel store, notification or outbound network for the send tools."""
+    import vaf.core.channel_message_store as cms
+    import vaf.core.user_notifications as un
+    monkeypatch.setattr(cms, "append_message", lambda *a, **k: None)
+    monkeypatch.setattr(un, "append_notification", lambda *a, **k: None)
+
+
+def _telegram(monkeypatch, scope):
+    import vaf.core.messaging_connections as mc
+    import vaf.core.telegram_reply as tr
+    import vaf.core.telegram_send as ts
+    from vaf.tools.send_telegram import SendTelegramTool
+    monkeypatch.setattr(mc, "get_telegram_chat_id", lambda s, u: "777")
+    monkeypatch.setattr(tr, "has_telegram_reply_callback", lambda: False)
+    monkeypatch.setattr(ts, "send_telegram_message", lambda *a, **k: (True, ""))
+    out = SendTelegramTool().run(message="Your report is ready", user_scope_id=scope,
+                                 username="alice")
+    assert out == "Message sent to the user via Telegram.", out
+    return "telegram_777"
+
+
+def _discord(monkeypatch, scope):
+    import vaf.core.discord_send as ds
+    import vaf.core.messaging_connections as mc
+    import vaf.tools.send_discord as sd
+    monkeypatch.setattr(mc, "get_discord_user_id", lambda s, u: "888")
+    monkeypatch.setattr(sd, "channel_secret", lambda name: "token")
+    monkeypatch.setattr(ds, "send_discord_dm", lambda *a, **k: True)
+    out = sd.SendDiscordTool().run(message="Your report is ready", user_scope_id=scope,
+                                   username="alice")
+    assert "sent" in out.lower(), out
+    return "discord_888"
+
+
+@pytest.mark.parametrize("send", [_telegram, _discord], ids=["telegram", "discord"])
+def test_an_outbound_first_messenger_chat_belongs_to_the_tools_account(store, quiet_channel,
+                                                                       monkeypatch, send):
+    """MUTATION: pass user_scope_id=None in the tool's append - red."""
+    sid = send(monkeypatch, ALICE)
+    assert [m.content for m in store.load(sid).messages] == ["Your report is ready"]
+    _assert_owned_by(store, sid, ALICE)
+
+
+@pytest.mark.parametrize("send", [_telegram, _discord], ids=["telegram", "discord"])
+def test_the_machine_owners_messenger_chat_records_no_owner(store, quiet_channel, monkeypatch,
+                                                            send):
+    sid = send(monkeypatch, None)
+    assert _owner(store, sid) is None
+
+
+def _current_chat(monkeypatch, sid=FRESH):
+    import vaf.core.subagent_ipc as ipc
+    monkeypatch.setattr(ipc, "get_current_session_id", lambda *a, **k: sid)
+    monkeypatch.setattr("vaf.tools.librarian.LibrarianTool._read_file",
+                        lambda self, path, **k: "the document as text")
+
+
+def test_document_viewer_creates_the_chat_for_its_account(store, monkeypatch, tmp_path):
+    """MUTATION: pass user_scope_id=None to load_or_new in document_viewer - red."""
+    from vaf.tools.document_viewer import DocumentViewerTool
+    _current_chat(monkeypatch)
+    doc = tmp_path / "notes.txt"
+    doc.write_bytes(b"hello")
+    out = DocumentViewerTool()._open_in_viewer(doc, user_scope_id=ALICE)
+    assert "Error" not in out, out
+    stored = store.load(FRESH, restore_state=False, repoint=False)
+    assert [d["name"] for d in stored.runtime_state["sidebar_documents"]] == ["notes.txt"]
+    _assert_owned_by(store, FRESH, ALICE)
+
+
+def test_cloud_show_in_viewer_creates_the_chat_for_its_account(store, monkeypatch):
+    """MUTATION: pass user_scope_id=None to load_or_new in cloud_storage - red."""
+    import vaf.tools.cloud_storage as cloud
+
+    class _Provider:
+        def authenticate(self):
+            return True
+
+        def get_file_metadata(self, file_id):
+            return SimpleNamespace(name="plan.pdf", is_folder=False, mime_type="application/pdf")
+
+        def download_file(self, file_id, path):
+            Path(path).write_bytes(b"%PDF-1.4")
+
+    _current_chat(monkeypatch)
+    monkeypatch.setattr(cloud, "create_cloud_provider", lambda *a, **k: _Provider())
+    out = cloud._action_show_in_viewer("alice", "acc-1", "nextcloud", "f-1", user_scope_id=ALICE)
+    assert "has been opened" in out, out
+    stored = store.load(FRESH, restore_state=False, repoint=False)
+    assert [d["name"] for d in stored.runtime_state["sidebar_documents"]] == ["plan.pdf"]
+    _assert_owned_by(store, FRESH, ALICE)
+
+
+# ── T4: the report viewer creates no chat and leaves an unreadable one alone ─────────────
+
+@pytest.fixture
+def report(store, monkeypatch, tmp_path):
+    import vaf.harness.web_server as server
+    monkeypatch.setattr(server, "session_mgr", store)
+    sent = []
+
+    async def _contents(docs, **kwargs):
+        return [{"name": "report.md", "content": "the report", "data": "aGk="}]
+
+    async def _to_session(session_id, message):
+        sent.append((session_id, dict(message)))
+    monkeypatch.setattr(server, "process_files_to_sidebar_list", _contents)
+    monkeypatch.setattr(server.manager, "broadcast_to_session", _to_session)
+    monkeypatch.setattr(server, "_spawn_attachment_index", lambda *a, **k: None)
+
+    async def _quiet(*args, **kwargs):
+        return None
+    monkeypatch.setattr(server, "_notify_attachment_index", _quiet)
+    path = tmp_path / "report.md"
+    path.write_bytes(b"# Report")
+    return SimpleNamespace(server=server, sent=sent, path=str(path))
+
+
+def test_the_report_viewer_shows_a_report_for_a_missing_chat_without_creating_it(store, report):
+    """MUTATION: create the chat with load_or_new(..., user_scope_id=None) - red."""
+    asyncio.run(report.server._open_report_in_viewer(FRESH, report.path, "report.md"))
+    assert not _has_file(store, FRESH), "the report viewer created a chat it cannot attribute"
+    shown = [m for sid, m in report.sent if m.get("type") == "sidebar_documents_set"]
+    assert len(shown) == 1 and all(sid == FRESH for sid, _ in report.sent)
+    assert [d["name"] for d in shown[0]["contents"]] == ["report.md"]
+
+
+def test_the_report_viewer_leaves_an_unreadable_chat_alone(store, report):
+    """MUTATION: catch Exception and build a session - red."""
+    raw = _unreadable(store, "red654321")
+    asyncio.run(report.server._open_report_in_viewer("red654321", report.path, "report.md"))
+    assert _file(store, "red654321").read_bytes() == raw
+
+
+def test_the_report_viewer_still_stores_into_an_existing_chat(store, report):
+    s = store.new(name="Report chat", user_scope_id=ALICE)
+    s.id = "yellow012345"
+    store.save(s, sync_state=False)
+    asyncio.run(report.server._open_report_in_viewer("yellow012345", report.path, "report.md"))
+    stored = store.load("yellow012345", restore_state=False, repoint=False)
+    assert [d["name"] for d in stored.runtime_state["sidebar_documents"]] == ["report.md"]
+    assert _owner(store, "yellow012345") == ALICE
+
+
+# ── T6: the guard ─────────────────────────────────────────────────────────────────────────
+
+SESSION_MODULE = "vaf.core.session"
+
+# Sites that may construct a `Session` directly, with the number of constructions each holds.
+# A site is (file, function), or (file, "function:type=<command>") for one branch of the web
+# socket's command dispatch, which is one function for every command.
+ALLOWED_CONSTRUCTIONS = {
+    ("vaf/core/session.py", "new"): (1, "the primitive: a new chat with a minted id"),
+    ("vaf/core/session.py", "load_or_new"): (1, "the primitive: a chat under a given id"),
+    ("vaf/core/headless_runner.py", "new_session_for_task"):
+        (1, "stamps the task's owner, username and messenger id from the task"),
+    ("vaf/harness/web_server.py", "websocket_endpoint:type=set_sidebar_documents"):
+        (1, "an unreadable chat: stamps the caller's scope; the named gap in its comment"),
+}
+
+# Receivers whose `.new(...)` makes no chat.
+NOT_SESSION_NEW = {
+    "hmac": "hmac.new, a message authentication code",
+    "hashlib": "hashlib.new, a digest",
+    "Image": "Image.new, a Pillow image (the tray icon)",
+    "Frame": "Frame.new, an A2A room frame",
+}
+
+
+def _vaf_files():
+    for path in sorted((REPO / "vaf").rglob("*.py")):
+        if "__pycache__" not in path.parts:
+            yield path.relative_to(REPO).as_posix(), path
+
+
+def _module_of(rel: str) -> str:
+    parts = rel[:-3].split("/")
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    return ".".join(parts)
+
+
+def _absolute(rel: str, node: ast.ImportFrom) -> str:
+    if not node.level:
+        return node.module or ""
+    package = _module_of(rel).split(".")
+    if not rel.endswith("__init__.py"):
+        package = package[:-1]
+    base = package[:len(package) - (node.level - 1)]
+    return ".".join(base + ([node.module] if node.module else []))
+
+
+def _session_names(rel: str, tree: ast.Module):
+    """(names bound to the Session class, names bound to the vaf.core.session module)."""
+    classes, modules = set(), set()
+    if _module_of(rel) == SESSION_MODULE:
+        classes.add("Session")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            source = _absolute(rel, node)
+            for alias in node.names:
+                if source == SESSION_MODULE and alias.name == "Session":
+                    classes.add(alias.asname or alias.name)
+                if source == "vaf.core" and alias.name == "session":
+                    modules.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == SESSION_MODULE:
+                    modules.add(alias.asname or SESSION_MODULE)
+    return classes, modules
+
+
+def _dotted(node) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        inner = _dotted(node.value)
+        return f"{inner}.{node.attr}" if inner else ""
+    return ""
+
+
+def _root(node):
+    while isinstance(node, (ast.Attribute, ast.Call, ast.Subscript)):
+        node = node.func if isinstance(node, ast.Call) else node.value
+    return node.id if isinstance(node, ast.Name) else None
+
+
+def _command_branch(test) -> str | None:
+    """`type == "<command>"`, the web socket's dispatch test."""
+    if (isinstance(test, ast.Compare) and isinstance(test.left, ast.Name) and test.left.id == "type"
+            and len(test.ops) == 1 and isinstance(test.ops[0], ast.Eq)
+            and isinstance(test.comparators[0], ast.Constant)
+            and isinstance(test.comparators[0].value, str)):
+        return test.comparators[0].value
+    return None
+
+
+def _calls_with_site(tree):
+    """Every call, with the site it sits in: the innermost function, and the command branch
+    of that function when it sits in the body of one."""
+    out = []
+
+    def visit(node, func, branch):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            func, branch = node.name, None
+        if isinstance(node, ast.Call):
+            out.append((node, f"{func}:type={branch}" if branch else func))
+        if isinstance(node, ast.If):
+            visit(node.test, func, branch)
+            command = _command_branch(node.test)
+            for child in node.body:
+                visit(child, func, command or branch)
+            for child in node.orelse:
+                visit(child, func, branch)
+            return
+        for child in ast.iter_child_nodes(node):
+            visit(child, func, branch)
+
+    visit(tree, "<module>", None)
+    return out
+
+
+def _scan():
+    parsed = []
+    for rel, path in _vaf_files():
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+        parsed.append((rel, tree, _calls_with_site(tree)))
+    return parsed
+
+
+@pytest.fixture(scope="module")
+def scanned():
+    return _scan()
+
+
+def _constructions(scanned):
+    found = {}
+    for rel, tree, calls in scanned:
+        classes, modules = _session_names(rel, tree)
+        targets = classes | {f"{m}.Session" for m in modules}
+        if not targets:
+            continue
+        for call, site in calls:
+            if _dotted(call.func) in targets:
+                found.setdefault((rel, site), []).append(call.lineno)
+    return found
+
+
+def _passes(call, keyword) -> bool:
+    return any(k.arg == keyword for k in call.keywords)
+
+
+def test_no_chat_is_constructed_outside_the_primitives(scanned):
+    """(a) A chat built by hand is a chat whose owner nobody had to think about.
+    MUTATION: add `Session(id="x")` to vaf/tools/send_telegram.py - red."""
+    found = _constructions(scanned)
+    bad = []
+    for site, lines in sorted(found.items()):
+        allowed = ALLOWED_CONSTRUCTIONS.get(site)
+        if allowed is None or len(lines) != allowed[0]:
+            bad.append(f"{site[0]}:{','.join(map(str, lines))} ({site[1]})")
+    assert not bad, ("a chat is constructed by hand; open it with SessionManager.load_or_new("
+                     "session_id, user_scope_id=<the owner>) or new(user_scope_id=...): "
+                     + "; ".join(bad))
+
+
+def test_every_new_and_load_or_new_names_the_owner(scanned):
+    """(b) `new(...)` and `load_or_new(...)` with the owner stated, None for the machine owner.
+    MUTATION: drop user_scope_id= from web_server.py's new_session branch - red."""
+    bad = []
+    seen_roots = set()
+    for rel, _, calls in scanned:
+        for call, site in calls:
+            func = call.func
+            if not isinstance(func, ast.Attribute) or func.attr not in ("new", "load_or_new"):
+                continue
+            root = _root(func.value)
+            if func.attr == "new" and root in NOT_SESSION_NEW:
+                seen_roots.add(root)
+                continue
+            if not _passes(call, "user_scope_id"):
+                bad.append(f"{rel}:{call.lineno} ({site})")
+    assert not bad, ("a chat is created without naming its owner; pass user_scope_id=<the "
+                     "owner> (None only for the machine owner's own lanes), or add a receiver "
+                     "that makes no chat to NOT_SESSION_NEW with its reason: " + "; ".join(bad))
+    assert seen_roots == set(NOT_SESSION_NEW), (
+        f"NOT_SESSION_NEW names receivers no longer used: {set(NOT_SESSION_NEW) - seen_roots}")
+
+
+def test_every_creating_background_append_names_the_owner(scanned):
+    """(c) MUTATION: drop user_scope_id= from _record_outbound's append - red."""
+    bad = []
+    for rel, _, calls in scanned:
+        for call, site in calls:
+            func = call.func
+            if not (isinstance(func, ast.Attribute) and func.attr == "append_background_message"):
+                continue
+            create = next((k.value for k in call.keywords if k.arg == "create"), None)
+            if create is None or (isinstance(create, ast.Constant) and not create.value):
+                continue
+            if not _passes(call, "user_scope_id"):
+                bad.append(f"{rel}:{call.lineno} ({site})")
+    assert not bad, ("append_background_message(create=True) creates the chat; pass "
+                     "user_scope_id=<the owner>: " + "; ".join(bad))
+
+
+def test_no_new_chat_is_renamed_to_another_id(scanned):
+    """(d) `s = mgr.new(...); s.id = other` was the hand copy of load_or_new that dropped the
+    owner. MUTATION: write `s = mgr.new(user_scope_id=None); s.id = "x"` in a vaf/ module - red."""
+    bad = set()
+    for rel, tree, _ in scanned:
+        scopes = [tree] + [n for n in ast.walk(tree)
+                           if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        for scope in scopes:
+            made = set()
+            for node in ast.walk(scope):
+                if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
+                        and isinstance(node.value.func, ast.Attribute)
+                        and node.value.func.attr in ("new", "load_or_new")
+                        and _root(node.value.func.value) not in NOT_SESSION_NEW):
+                    made |= {t.id for t in node.targets if isinstance(t, ast.Name)}
+            for node in ast.walk(scope):
+                if isinstance(node, ast.Assign):
+                    for t in node.targets:
+                        if (isinstance(t, ast.Attribute) and t.attr == "id"
+                                and isinstance(t.value, ast.Name) and t.value.id in made):
+                            bad.add(f"{rel}:{node.lineno}")
+    assert not bad, ("a new chat is given another id; open that id with "
+                     "SessionManager.load_or_new(session_id, user_scope_id=...): "
+                     + "; ".join(sorted(bad)))
+
+
+def test_the_allowlist_has_no_stale_entry(scanned):
+    """(e) An entry whose site holds no construction any more is removed, not kept as a
+    licence for the next one."""
+    found = _constructions(scanned)
+    stale = [site for site in ALLOWED_CONSTRUCTIONS if site not in found]
+    assert not stale, f"ALLOWED_CONSTRUCTIONS names sites without a construction: {stale}"

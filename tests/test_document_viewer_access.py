@@ -53,7 +53,7 @@ def _open(path, session, **kwargs):
     with patch("vaf.core.subagent_ipc.get_current_session_id", return_value="probe-session"), \
          patch("vaf.core.session.SessionManager") as mgr, \
          patch("vaf.harness.web_interface.get_web_interface"):
-        mgr.return_value.load.return_value = session
+        mgr.return_value.load_or_new.return_value = session
         result = DocumentViewerTool().run(path=str(path), **kwargs)
 
     docs = [d for d in (session.runtime_state.get("sidebar_documents") or [])

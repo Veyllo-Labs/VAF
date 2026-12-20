@@ -125,6 +125,7 @@ def _push_session_update(self, session_id: str, data: dict):
 - **An empty chat, defined once.** `is_untouched(session)` in `vaf/core/session.py` answers "did anybody put anything in here": no message with role `user` or `assistant`, no stored `sidebar_documents`, no file in the chat's workspace folder. System and tool rows are scaffolding and do not count, which is what makes an abandoned chat collectable at all. Every surface that can remove a chat asks THIS: the husk sweep (`SessionManager.cleanup_empty`), the terminal app on leaving and on quitting, and the Web UI's delete and hide commands, which use it to decide whether they may skip the confirmation dialog. There used to be four separate versions of the question and they disagreed - most consequentially the browser's, which read a cached message count that nothing refreshes after a turn and so deleted a full conversation without asking. An assistant message counts on its own because automation results and proactive questions are delivered into chats nobody has answered yet; the older rule read those as husks and collected them.
 - **Session-command ownership:** A single shared gate verifies ownership before the first side effect of every Web UI session command - chat (before subscribing), load, delete, rename, hide, and artifact edit. The session's `metadata.user_scope_id` must match the current user, or the connection must be admin (connection role `admin` or local-admin scope). A session with no recorded scope is treated as admin-only, and the session list agrees: it lists them for the machine owner only. On denial the server replies `Access denied` and keeps the connection open.
 - **Default session:** When no session is selected, the fallback session ID is per-user (`web-default-<scope>`, `default_session_id`), not a single global `web-default`.
+- **A first message with side context:** the first message into a fresh chat that carries side context (an editor document, a code viewer file, the browser context, the image viewer, a marked region, editor selections, sidebar documents) writes the chat file before its turn runs, and writes it with the connection's owner (`SessionManager.load_or_new`), so the account is not refused its own new chat while the turn waits in the queue, and a claim at boot does not take it.
 - **New ids:** a non-admin can start a chat only under an id the server hands out (a minted `<colour><6 digits>` or their own default chat); any other id with no file yet is refused, so nobody claims a channel chat's id, another account's default chat or a variant of an existing id before its first message. An id that is not one plain file name is refused for everyone. Details in [USER_ISOLATION.md](../security/USER_ISOLATION.md).
 - **Reading session CONTENT uses the strict rule, not the list rule.** `SessionManager.iter_owned_sessions()` / `list_owned()` require the caller's scope and the session's scope to both be non-empty and equal, so a no-scope session belongs to nobody and an admin is not widened. `SessionManager.search()` runs on that walker and takes a mandatory `user_scope_id`; it previously globbed the whole store unscoped, and its only caller is `vaf session search`, which now passes the machine owner's scope. Cross Chat Hint uses the same walker. Details in [USER_ISOLATION.md](../security/USER_ISOLATION.md).
 - **What counts as a still-existing chat:** the file is present in the sessions directory (deletion is an `unlink` of `<id>.json`/`.json.gz`; there is no paused state). There IS an archived state, and it is a MOVE rather than a flag: `SessionManager.archive` relocates the file to `<sessions>/archive/<scope>/`, so an archived chat leaves every listing that globs the sessions directory while staying a fully readable session - which is what lets the memory lane retrieve from it (`iter_owned_sessions` reads the caller's own archive alongside the live chats). `list_archived` is the listing for it, and it re-checks the owner recorded inside each file, so isolation does not rest on the directory alone. `delete_archived` ends it for good and repeats that check before the unlink rather than trusting the path - a deleter that skipped it could remove what the listing refuses to show, `metadata.hidden_from_list` is not set, and - for surfaces that show chats - it is neither a channel session nor a thinking run (`list_ui`). Cross Chat Hint keeps channel sessions as sources but drops those whose endpoint belongs to a known contact.
@@ -285,20 +286,27 @@ stamps them with the machine owner's scope; both the terminal app's boot and
 the web server's startup run it once, idempotently. The chat lists no longer
 need it to stay correct: `list_conversations` gives an unscoped chat to the
 machine owner only (`is_session_owner`), and the gate admits no non-admin
-account to it. Unscoped chats are not only from before scoping. Among the lanes
-that still save them (a list of examples, not a complete one): `vaf run`'s
-prompt lane (`tui_mode` "modern", or `--web`), `vaf prompt --save-session`,
-`vaf chat`, a facade `vaf.Agent` built without `user_scope`, an outbound
-Telegram message into a chat that has no file yet, the document tools when they
-open a document into a chat that has no file yet, the result chat of an
-automation task without an account, `append_background_message` with
-`create=True` and no scope, the web's report preview when the chat cannot be
-loaded, and the web's first message into a fresh chat that carries side context
-(an editor document, a code viewer file, the browser context, the image viewer
-context, a marked region, editor selections, sidebar documents), which writes
-the file before the headless runner records the owner. The full-screen app
-stamps its owner when it creates a chat; the web's chats get theirs from the
-runner, which writes one only into a chat that has none. What the claim still
+account to it. Unscoped chats are not only from before scoping. The lanes that
+still save them on purpose all act for the machine owner: `vaf run`'s prompt
+lane (`tui_mode` "modern", or `--web`: its boot chat, a NEW_SESSION from the
+browser and the terminal's own chat), `vaf prompt --save-session`, `vaf chat`,
+a facade `vaf.Agent` built without `user_scope`, the result chat of an
+automation task without an account, and `append_background_message` with
+`create=True` and no scope. A lane that writes a chat for an account creates it
+through `SessionManager.load_or_new(session_id, user_scope_id=...)` or
+`new(user_scope_id=...)` with that owner named (`load_or_new` takes the owner
+as a required keyword, loads an existing chat as it is, creates only when the
+file is missing and raises for one it cannot read):
+the web's first message into a fresh chat that carries side context, the
+document tools, the messenger send tools, the router's outbound-first channel
+chats, the runner's task chats and the prompt lane's task chats.
+`tests/test_chat_creation_names_its_owner.py` refuses a site in `vaf/` that
+constructs a chat without naming one. The web's report preview creates no chat
+at all: a report for a chat without a file is shown live and not stored, and a
+chat it cannot read is left as it is. The full-screen app stamps its owner when
+it creates a chat; the web's chats that start without side context get theirs
+from the runner, which writes one only into a chat that has none. So a claim
+takes the machine owner's chats and no other account's. What the claim still
 changes is the data: the strict readers (`iter_owned_sessions`, `list_owned`,
 the Cross Chat Hint) see a chat only once it carries an owner, and plain
 `list()`, which keeps its lenient rule for its other callers, stops showing it
@@ -306,17 +314,7 @@ to every account. Named boundary: before the first admin account exists, the
 machine owner's scope is the placeholder `LEGACY_LOCAL_ADMIN_SCOPE_ID`; a chat
 claimed then keeps it after the first admin is created, since nothing re-owns
 it, and leaves the owner's list. An unscoped chat does not, because the owner
-rule reads the admin scope when it is asked. Known gap, not closed by the
-claim: it takes every unscoped chat for the machine owner, which is right only
-for the machine owner's chats. A chat another account is about to own (any lane
-above that writes a chat file for an account without stamping it, for example
-an outbound-first Telegram chat, which waits for its first inbound message, or
-the web's side-context first message before the runner has written the owner;
-also a prompt-lane fallback that can recreate another account's missing task
-chat with no owner) gets the admin scope if a claim runs in that window, and
-since the runner never relabels an owned chat, that account is refused its own
-chat from then on. The fix belongs in those lanes, which know the owner and
-must write it.
+rule reads the admin scope when it is asked.
 
 ## Session Storage Format
 

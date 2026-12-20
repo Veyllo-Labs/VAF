@@ -683,7 +683,10 @@ def _action_show_in_viewer(username: str, account_id: str, provider: str, file_i
 
         try:
             session_mgr = SessionManager()
-            session = session_mgr.load(session_id)
+            # A chat with no file yet is created owned by the tool's account (see
+            # document_viewer), never as the machine owner's.
+            session = session_mgr.load_or_new(session_id, user_scope_id=user_scope_id,
+                                              name=f"Session {session_id}")
             if not getattr(session, "runtime_state", None):
                 session.runtime_state = {}
             sidebar = session.runtime_state.get("sidebar_documents") or []
@@ -692,11 +695,6 @@ def _action_show_in_viewer(username: str, account_id: str, provider: str, file_i
             sidebar.append(new_doc)
             session.runtime_state["sidebar_documents"] = sidebar
             session_mgr.save(session, sync_state=False)
-        except FileNotFoundError:
-            from vaf.core.session import Session
-            new_sess = Session(id=session_id, name=f"Session {session_id}", runtime_state={"sidebar_documents": [new_doc]})
-            SessionManager().save(new_sess, sync_state=False)
-            sidebar = [new_doc]
         except Exception as e:
             return f"Error: Could not save to session: {e}"
 

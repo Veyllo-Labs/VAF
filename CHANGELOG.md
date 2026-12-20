@@ -241,6 +241,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
+- `vaf run --web` no longer replaces a chat it cannot read with an empty one when a message
+  from the browser arrives for it; it shows an error and leaves the chat as it is. A research
+  report shown next to a chat that cannot be read no longer overwrites that chat either, and a
+  report for a chat deleted in the meantime is shown without bringing the chat back.
 - Pressing Stop when nothing was being answered in that chat (for example while only a helper
   was working, or right after the answer finished) no longer stops your next message at once.
   This holds for the Stop button in the web interface, cancelling in the Veyllo App, and
@@ -405,6 +409,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Security
 
+- A signed-in account that sent its first message into a new chat with a document, a
+  selection, the browser or an image open, opened a document into a new chat, or got a first
+  Telegram message from the agent, could be locked out of that chat: while the message waited,
+  and for good if VAF restarted meanwhile. Such chats now belong to that account from the start.
 - Status lines in the web chat (router, context, the runner's steps) now reach only the
   chat and account they belong to. A newly opened connection receives no past status
   lines, and a credential typed into a message is hidden in them.

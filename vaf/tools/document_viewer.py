@@ -166,7 +166,10 @@ Pass the full file path. The document appears in the right-hand Document Viewer 
 
         try:
             session_mgr = SessionManager()
-            session = session_mgr.load(session_id)
+            # On a chat's first turn the file does not exist yet: it is created here, owned
+            # by the account the tool runs for, or the account is refused its own new chat.
+            session = session_mgr.load_or_new(session_id, user_scope_id=user_scope_id,
+                                              name=f"Session {session_id}")
             if not getattr(session, "runtime_state", None):
                 session.runtime_state = {}
             sidebar = session.runtime_state.get("sidebar_documents") or []
@@ -175,16 +178,6 @@ Pass the full file path. The document appears in the right-hand Document Viewer 
             sidebar.append(new_doc)
             session.runtime_state["sidebar_documents"] = sidebar
             session_mgr.save(session, sync_state=False)
-        except FileNotFoundError:
-            from vaf.core.session import Session
-            new_sess = Session(
-                id=session_id,
-                name=f"Session {session_id}",
-                runtime_state={"sidebar_documents": [new_doc]},
-            )
-            session_mgr = SessionManager()
-            session_mgr.save(new_sess, sync_state=False)
-            sidebar = [new_doc]
         except Exception as e:
             return f"Error: Could not save to session: {e}"
 

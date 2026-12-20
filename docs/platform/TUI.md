@@ -272,6 +272,9 @@ from the browser on the browser's chat. A chat whose file is gone is created aga
 id. A chat that cannot be read is not replaced: the terminal says so, runs no message, saves
 nothing into it (`quit` and Ctrl+C leave the file as it is, `/export` has nothing to export),
 and still runs every command, so `/session <id>` switches away and `quit` ends the session.
+A queued message from the browser (`vaf run --web`) runs on its own chat the same way:
+a chat whose file is gone is created under its id with the task's owner, and one that
+cannot be read is left as it is, the terminal says so and the message is not run.
 
 ## Attached to the VAF service
 

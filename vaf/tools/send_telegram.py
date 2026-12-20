@@ -149,20 +149,16 @@ class SendTelegramTool(BaseTool):
                 return f"Failed to send Telegram message: {e}"
 
         # Append the sent message to the Telegram session so when the user replies (e.g. "Danke!"),
-        # the agent has context (the proactive message and links) in that session.
+        # the agent has context (the proactive message and links) in that session. An
+        # outbound-first chat is created owned by this tool's account, as the router's
+        # `_record_outbound` does: a chat without an owner is the machine owner's, and a
+        # claim at boot would make it so for good.
         try:
-            from vaf.core.session import SessionManager, Session
-            session_id = f"telegram_{chat_id}"
-            sm = SessionManager()
-            try:
-                session = sm.load(session_id, restore_state=False)
-            except FileNotFoundError:
-                session = Session(
-                    id=session_id,
-                    name=f"Telegram {chat_id}",
-                )
-            session.add_message(role="assistant", content=text_to_send)
-            sm.save(session, sync_state=False)
+            from vaf.core.session import SessionManager
+            SessionManager().append_background_message(
+                f"telegram_{chat_id}", text_to_send, create=True,
+                name=f"Telegram {chat_id}", user_scope_id=user_scope_id,
+            )
         except Exception:
             pass  # Do not fail the tool if session append fails
 

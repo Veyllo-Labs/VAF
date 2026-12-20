@@ -866,9 +866,10 @@ def chat_command(
             tui.info(f"Loaded session: {current_session.name}")
         except FileNotFoundError:
             tui.warning(f"Session not found: {session}")
-            current_session = manager.new(model=model or "")
+            current_session = manager.new(model=model or "", user_scope_id=None)
     else:
-        current_session = manager.new(model=model or "")
+        # `vaf chat` runs for the machine owner: its chats carry no owner, which is that.
+        current_session = manager.new(model=model or "", user_scope_id=None)
     
     # Welcome
     tui.clear()

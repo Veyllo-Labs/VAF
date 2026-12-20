@@ -2825,10 +2825,16 @@ async def _open_report_in_viewer(session_id: str, file_path: str, title: Optiona
     """Open a freshly-created report (e.g. from research_agent) in the Document Viewer (sidebar) rather
     than the editor: render + RAG-index it like an attachment and broadcast sidebar_documents_set so the
     read-only viewer shows it. Mirrors the set_sidebar_documents WS handler. Existing sidebar attachments
-    are preserved (merge + de-dup by name); falls back silently if anything fails."""
+    are preserved (merge + de-dup by name); falls back silently if anything fails.
+
+    It never creates the chat. The request names no account (the poster is a loopback
+    sub-agent, see `receive_workflow_update`), so an owner written here would be a guess, and
+    the chat it names is the spawning turn's, which exists unless it was deleted meanwhile; a
+    chat built here would bring a deleted one back as the machine owner's. A missing chat
+    gets the live broadcast only, nothing is stored. A chat that cannot be read is left as it
+    is: the failure ends here in the outer handler, before anything is written."""
     try:
         from pathlib import Path as _Path
-        from vaf.core.session import Session as _Session
         import base64 as _b64, mimetypes as _mt
         p = _Path(file_path)
         if not p.exists():
@@ -2857,18 +2863,21 @@ async def _open_report_in_viewer(session_id: str, file_path: str, title: Optiona
             return
         try:
             loaded = session_mgr.load(session_id)
-        except Exception:
-            loaded = _Session(id=session_id, name=f"Session {session_id}")
-        if not getattr(loaded, "runtime_state", None):
-            loaded.runtime_state = {}
-        existing = [d for d in (loaded.runtime_state.get("sidebar_documents") or []) if d.get("name") != name]
-        # Persist a SLIM copy (drop the big base64 'data') to keep the session JSON small, but BROADCAST the
-        # full contents WITH 'data' (the Gotenberg-rendered PDF). Without 'data' the viewer falls back to the
-        # raw extracted text; with it, the docx renders natively as A4 pages -- exactly like a manual attach.
-        slim_new = [{k: v for k, v in c.items() if k != "data"} for c in contents]
-        loaded.runtime_state["sidebar_documents"] = existing + slim_new
-        session_mgr.save(loaded, sync_state=False)
-        if bool(Config.get("attachment_rag_enabled", False)):
+        except FileNotFoundError:
+            loaded = None
+            log("WebServer", f"report viewer: chat {session_id} has no file; the report is shown, not stored")
+        existing = []
+        if loaded is not None:
+            if not getattr(loaded, "runtime_state", None):
+                loaded.runtime_state = {}
+            existing = [d for d in (loaded.runtime_state.get("sidebar_documents") or []) if d.get("name") != name]
+            # Persist a SLIM copy (drop the big base64 'data') to keep the session JSON small, but BROADCAST the
+            # full contents WITH 'data' (the Gotenberg-rendered PDF). Without 'data' the viewer falls back to the
+            # raw extracted text; with it, the docx renders natively as A4 pages -- exactly like a manual attach.
+            slim_new = [{k: v for k, v in c.items() if k != "data"} for c in contents]
+            loaded.runtime_state["sidebar_documents"] = existing + slim_new
+            session_mgr.save(loaded, sync_state=False)
+        if loaded is not None and bool(Config.get("attachment_rag_enabled", False)):
             try:
                 await _notify_attachment_index(manager, session_id, "attachment_indexing", count=len(contents))
                 # The owner as the session records it now, after the wait; the first
@@ -5852,11 +5861,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
             # Subscribe this connection to the session for scoped updates
             manager.subscribe_to_session(websocket, sid)
 
-            try:
-                loaded = session_mgr.load(sid)
-            except FileNotFoundError:
-                # Should not happen for newly created session, but safety first
-                loaded = Session(id=sid, name="New Chat")
+            # A chat gone since the list was read is shown empty and not saved here.
+            loaded = session_mgr.load_or_new(sid, user_scope_id=user_scope_id, name="New Chat")
 
             # `autoLoad`: the server picked this chat. A browser that already shows another
             # one (a reconnect) asks for its own chat again instead of being moved here.
@@ -7436,20 +7442,15 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                             if ed_content:
                                 block = f"--- CURRENT DOCUMENT (Editor): {name} ---\n{ed_content}\n----------------\n\n"
                                 content = (block + content) if content else block
-                            try:
-                                loaded = session_mgr.load(session_id)
-                            except FileNotFoundError:
-                                loaded = Session(
-                                    id=session_id,
-                                    name=f"Session {session_id}",
-                                    runtime_state={"editor_document": editor_doc},
-                                )
-                                session_mgr.save(loaded, sync_state=False)
-                            else:
-                                if not getattr(loaded, "runtime_state", None):
-                                    loaded.runtime_state = {}
-                                loaded.runtime_state["editor_document"] = editor_doc
-                                session_mgr.save(loaded, sync_state=False)
+                            # A first message into a fresh chat creates it here, before the runner has
+                            # seen the turn: it is the connection's chat from the start, or the account
+                            # is refused it while the turn waits and a claim at boot takes it for good.
+                            loaded = session_mgr.load_or_new(session_id, user_scope_id=user_scope_id,
+                                                             name=f"Session {session_id}")
+                            if not getattr(loaded, "runtime_state", None):
+                                loaded.runtime_state = {}
+                            loaded.runtime_state["editor_document"] = editor_doc
+                            session_mgr.save(loaded, sync_state=False)
                         else:
                             try:
                                 loaded = session_mgr.load(session_id)
@@ -7463,11 +7464,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         # Do NOT prepend to content — that would store the full file in message history.
                         code_viewer_file = cmd.get("codeViewerFile")
                         if code_viewer_file and isinstance(code_viewer_file, dict) and code_viewer_file.get("content"):
-                            try:
-                                loaded = session_mgr.load(session_id)
-                            except FileNotFoundError:
-                                loaded = Session(id=session_id, name=f"Session {session_id}", runtime_state={})
-                                session_mgr.save(loaded, sync_state=False)
+                            loaded = session_mgr.load_or_new(session_id, user_scope_id=user_scope_id,
+                                                             name=f"Session {session_id}")
                             if not getattr(loaded, "runtime_state", None):
                                 loaded.runtime_state = {}
                             loaded.runtime_state["code_viewer_file"] = code_viewer_file
@@ -7542,10 +7540,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 _snap = await asyncio.get_running_loop().run_in_executor(
                                     None, lambda: _bi.snapshot_context(str(session_id)))
                                 if _snap and _snap.get("url"):
-                                    try:
-                                        loaded = session_mgr.load(session_id)
-                                    except FileNotFoundError:
-                                        loaded = Session(id=session_id, name=f"Session {session_id}", runtime_state={})
+                                    loaded = session_mgr.load_or_new(session_id, user_scope_id=user_scope_id,
+                                                                     name=f"Session {session_id}")
                                     if not getattr(loaded, "runtime_state", None):
                                         loaded.runtime_state = {}
                                     loaded.runtime_state["browser_context"] = {
@@ -7574,11 +7570,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         # open), exactly like code_viewer_file.
                         image_viewer_ctx = cmd.get("imageViewerContext")
                         if image_viewer_ctx and isinstance(image_viewer_ctx, dict) and image_viewer_ctx.get("description"):
-                            try:
-                                loaded = session_mgr.load(session_id)
-                            except FileNotFoundError:
-                                loaded = Session(id=session_id, name=f"Session {session_id}", runtime_state={})
-                                session_mgr.save(loaded, sync_state=False)
+                            loaded = session_mgr.load_or_new(session_id, user_scope_id=user_scope_id,
+                                                             name=f"Session {session_id}")
                             if not getattr(loaded, "runtime_state", None):
                                 loaded.runtime_state = {}
                             loaded.runtime_state["image_viewer_context"] = image_viewer_ctx
@@ -7620,12 +7613,10 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                     f"Answer specifically about what is INSIDE the marked region:\n{_q}"
                                 )
                                 _ans = await _asyncio.to_thread(_vinfer, _mr_imgs, _prompt)
-                                try:
-                                    loaded = session_mgr.load(session_id)
-                                except FileNotFoundError:
-                                    # First message into a fresh session — create it so the
-                                    # (already-paid) vision answer isn't silently dropped.
-                                    loaded = Session(id=session_id, name=f"Session {session_id}", runtime_state={})
+                                # A first message into a fresh chat: created here, owned by the connection,
+                                # so the (already-paid) vision answer is not silently dropped.
+                                loaded = session_mgr.load_or_new(session_id, user_scope_id=user_scope_id,
+                                                                 name=f"Session {session_id}")
                                 if not getattr(loaded, "runtime_state", None):
                                     loaded.runtime_state = {}
                                 if _ans:
@@ -7655,20 +7646,12 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         # Editor selections: store for replace_editor_selection tool (start/end per index)
                         editor_selections = cmd.get("editorSelections")
                         if isinstance(editor_selections, list) and editor_selections:
-                            try:
-                                loaded = session_mgr.load(session_id)
-                            except FileNotFoundError:
-                                loaded = Session(
-                                    id=session_id,
-                                    name=f"Session {session_id}",
-                                    runtime_state={"editor_selections": editor_selections},
-                                )
-                                session_mgr.save(loaded, sync_state=False)
-                            else:
-                                if not getattr(loaded, "runtime_state", None):
-                                    loaded.runtime_state = {}
-                                loaded.runtime_state["editor_selections"] = editor_selections
-                                session_mgr.save(loaded, sync_state=False)
+                            loaded = session_mgr.load_or_new(session_id, user_scope_id=user_scope_id,
+                                                             name=f"Session {session_id}")
+                            if not getattr(loaded, "runtime_state", None):
+                                loaded.runtime_state = {}
+                            loaded.runtime_state["editor_selections"] = editor_selections
+                            session_mgr.save(loaded, sync_state=False)
                         else:
                             try:
                                 loaded = session_mgr.load(session_id)
@@ -7693,20 +7676,12 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                     manager.record_live(session_id, {"type": "sidebar_documents_set"})
                                     if contents:
                                         _slim = [{k: v for k, v in doc.items() if k != "data"} for doc in contents]
-                                        try:
-                                            loaded = session_mgr.load(session_id)
-                                        except FileNotFoundError:
-                                            loaded = Session(
-                                                id=session_id,
-                                                name=f"Session {session_id}",
-                                                runtime_state={"sidebar_documents": _slim},
-                                            )
-                                            session_mgr.save(loaded, sync_state=False)
-                                        else:
-                                            if not getattr(loaded, "runtime_state", None):
-                                                loaded.runtime_state = {}
-                                            loaded.runtime_state["sidebar_documents"] = _slim
-                                            session_mgr.save(loaded, sync_state=False)
+                                        loaded = session_mgr.load_or_new(session_id, user_scope_id=user_scope_id,
+                                                                         name=f"Session {session_id}")
+                                        if not getattr(loaded, "runtime_state", None):
+                                            loaded.runtime_state = {}
+                                        loaded.runtime_state["sidebar_documents"] = _slim
+                                        session_mgr.save(loaded, sync_state=False)
                                         log("WebServer", f"Injected {len(contents)} sidebar doc(s) for session {session_id} before chat")
                                         if bool(Config.get("attachment_rag_enabled", False)):
                                             try:
@@ -8054,11 +8029,12 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 #   id can be claimed in advance. Not a read leak - the file was
                                 #   already unreadable.
                                 # UNTESTED today, deliberately recorded as such.
-                                # Belongs with _open_report_in_viewer, which is the same family:
-                                # what is the authority when the usual one is absent - there
-                                # because no authenticated user exists (tokenless loopback IPC),
-                                # here because the session cannot be loaded. Solved apart they
-                                # become two special rules; measured together, probably one.
+                                # Same family as _open_report_in_viewer: what is the authority
+                                # when the usual one is absent - there because no authenticated
+                                # user exists (tokenless loopback IPC), here because the session
+                                # cannot be loaded. The report viewer answers it by creating no
+                                # chat and leaving an unreadable one alone; this branch does not
+                                # yet.
                                 loaded = Session(id=session_id, name=f"Session {session_id}")
                                 loaded.metadata["user_scope_id"] = str(user_scope_id or "")
                             if not getattr(loaded, "runtime_state", None):

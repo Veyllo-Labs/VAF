@@ -903,8 +903,9 @@ def is_session_owner(metadata: Optional[Dict[str, Any]], user_scope_id: Optional
     (`vaf.Agent(session=...)`, `Agent.load_session_context`).
 
     An account of None or blank is the local admin; a session whose owner is missing or blank
-    is the local admin's: one from before accounts existed, and one saved by a lane that
-    records no owner (`SessionManager.claim_unscoped` names them). So such a chat is the
+    is the local admin's: one from before accounts existed, and one saved by a lane of the
+    machine owner's that records no owner (`SessionManager.claim_unscoped` names them; a lane
+    that creates a chat for an account names it, `SessionManager.load_or_new`). So such a chat is the
     admin's and nobody else's, and a listing that hands out ids cannot hand another account
     a chat it could then claim. Scopes are compared as text, never parsed
     (`SessionManager.iter_owned_sessions`). The caller's account is stripped (the lanes that
@@ -960,6 +961,54 @@ class SessionManager:
         self._current = session
         return session
 
+    def load_or_new(
+        self,
+        session_id: str,
+        *,
+        user_scope_id: Optional[Any],
+        name: Optional[str] = None,
+        restore_state: bool = True,
+        repoint: bool = True,
+    ) -> Session:
+        """The stored chat `session_id`, or a new one under that id owned by `user_scope_id`.
+
+        The way a lane opens a chat that may have no file yet (the first message into a
+        fresh chat, a tool that writes the chat's side panel, an outbound-first messenger
+        chat). A chat with no recorded owner is the machine owner's (`is_session_owner`),
+        so a lane that creates one for an account and drops the owner it knows hands that
+        chat to the machine owner, and the next `claim_unscoped` makes it permanent. That
+        is why `user_scope_id` is keyword-only with no default: every caller states the
+        owner, None (or blank) for the machine owner. A blank scope records no owner; any
+        other value is stored as `str(user_scope_id)`, unstripped, as `new` and
+        `append_background_message` store it, because the ownership gate
+        (`session_access_allowed`) compares it exactly.
+
+        Only a missing file creates. Any other load failure (a damaged file, a key that no
+        longer opens it) raises, so a chat that exists but cannot be read is never replaced
+        by an empty one. An existing chat is returned as stored: its owner is never added
+        or changed here. An id that cannot name a session file raises `InvalidSessionId`.
+        A new chat is NOT saved: the caller changes it and saves it. It becomes `_current`
+        only with `repoint`, as `load` does; `restore_state` is passed on to `load`.
+
+        NAMED BOUNDARY: engine-internal, not on the facade. Embedders create chats through
+        `vaf.Agent.save_session` / `new_session`, which stamp the agent's `user_scope`
+        already (`Agent._new_stored_session`); the lanes that open a chat by id are VAF's
+        own (the web handler, its document tools, the messenger send tools, the terminal's
+        prompt lane), and no embedder lane has needed one.
+        `tests/test_chat_creation_names_its_owner.py` refuses a chat construction anywhere
+        in `vaf/` that bypasses this or `new`."""
+        try:
+            return self.load(session_id, restore_state=restore_state, repoint=repoint)
+        except FileNotFoundError:
+            pass
+        session = Session(id=check_session_id(session_id),
+                          name=name or f"Session {datetime.now().strftime('%Y-%m-%d %H:%M')}")
+        if str(user_scope_id or "").strip():
+            session.metadata["user_scope_id"] = str(user_scope_id)
+        if repoint:
+            self._current = session
+        return session
+
     def append_background_message(
         self,
         session_id: str,
@@ -1006,14 +1055,14 @@ class SessionManager:
         # not feared. The lock is per session: a global one would serialise every
         # background lane in the process behind whichever chat is slowest to write.
         with _append_lock(sid):
-            try:
-                session = self.load(sid, restore_state=False, repoint=False)
-            except FileNotFoundError:
-                if not create:
+            if create:
+                session = self.load_or_new(sid, user_scope_id=user_scope_id, name=name or sid,
+                                           restore_state=False, repoint=False)
+            else:
+                try:
+                    session = self.load(sid, restore_state=False, repoint=False)
+                except FileNotFoundError:
                     return None
-                session = Session(id=sid, name=name or sid)
-                if user_scope_id:
-                    session.metadata["user_scope_id"] = str(user_scope_id)
             if only_if is not None and not only_if(session):
                 return None
             session.add_message(role=role, content=content, kind=kind,
@@ -1289,197 +1338,6 @@ class SessionManager:
             return True
         except FileNotFoundError:
             return False
-
-    def save_thinking_run(
-        self,
-        user_scope_id: Optional[str],
-        run_id: str,
-        started_at: str,
-        ended_at: str,
-        messages_list: List[Dict[str, Any]],
-    ) -> str:
-        """
-        Save a thinking-mode run as a session so it appears in the Web UI chat list.
-        user_scope_id: scope key (string); started_at/ended_at: ISO datetime strings.
-        messages_list: list of {"role", "content", "tool_calls": [names]} (e.g. from run log).
-        Returns the session id (e.g. thinking_<scope>_<run_id>).
-        """
-        scope_key = str(user_scope_id).strip() if user_scope_id else "default"
-        safe_key = "".join(c if c.isalnum() or c in "-_" else "_" for c in scope_key)[:32]
-        sid = f"thinking_{safe_key}_{run_id}"
-        name = f"Thinking mode {started_at[:16].replace('T', ' ')}"
-        messages = []
-        for m in messages_list or []:
-            role = m.get("role") or "assistant"
-            content = m.get("content") or ""
-            tools = m.get("tool_calls")
-            if role == "assistant" and tools:
-                # Assistant message without "[Tools: ...]" suffix
-                messages.append(Message(role="assistant", content=(content or "").strip() or "(no content)", timestamp=started_at))
-                # One tool message per tool so UI shows real tool names (not "Unknown Tool")
-                for i, tool_name in enumerate(tools):
-                    messages.append(Message(
-                        role="tool",
-                        content="(completed)",
-                        timestamp=started_at,
-                        metadata={"toolName": str(tool_name), "toolId": f"thinking-{run_id}-{i}", "toolStatus": "completed"},
-                    ))
-            else:
-                content_plain = (content or "").strip()
-                if tools:
-                    content_plain += "\n\n[Tools: " + ", ".join(str(t) for t in tools) + "]"
-                messages.append(Message(role=role, content=content_plain or "(no content)", timestamp=started_at))
-        session = Session(
-            id=sid,
-            name=name,
-            created_at=started_at,
-            updated_at=ended_at,
-            model="",
-            project_path="",
-            messages=messages,
-            metadata={"source": "thinking", "user_scope_id": user_scope_id},
-        )
-        self.save(session, sync_state=False)
-        return sid
-
-    def append_to_thinking_session(
-        self,
-        user_scope_id: Optional[str],
-        run_id: str,
-        started_at: str,
-        ended_at: str,
-        messages_list: List[Dict[str, Any]],
-    ) -> str:
-        """
-        Append a thinking-mode run to the daily session (one session per user per day).
-        If no session exists for today, creates one. Otherwise appends a separator + new messages.
-        Returns the session id.
-        """
-        scope_key = str(user_scope_id).strip() if user_scope_id else "default"
-        safe_key = "".join(c if c.isalnum() or c in "-_" else "_" for c in scope_key)[:32]
-        today = datetime.now().strftime("%Y%m%d")
-        sid = f"thinking_{safe_key}_{today}"
-
-        # Build messages for this run
-        new_messages = []
-        for m in messages_list or []:
-            role = m.get("role") or "assistant"
-            content = m.get("content") or ""
-            tools = m.get("tool_calls")
-            if role == "assistant" and tools:
-                new_messages.append(Message(role="assistant", content=(content or "").strip() or "(no content)", timestamp=started_at))
-                for i, tool_name in enumerate(tools):
-                    new_messages.append(Message(
-                        role="tool",
-                        content="(completed)",
-                        timestamp=started_at,
-                        metadata={"toolName": str(tool_name), "toolId": f"thinking-{run_id}-{i}", "toolStatus": "completed"},
-                    ))
-            else:
-                content_plain = (content or "").strip()
-                if tools:
-                    content_plain += "\n\n[Tools: " + ", ".join(str(t) for t in tools) + "]"
-                new_messages.append(Message(role=role, content=content_plain or "(no content)", timestamp=started_at))
-
-        # Try to load existing daily session
-        existing = None
-        try:
-            existing = self.load(sid)
-        except (FileNotFoundError, Exception):
-            existing = None
-
-        if existing and existing.messages:
-            # Append separator + new run messages
-            separator = Message(
-                role="system",
-                content=f"--- Thinking run {run_id} ({started_at[:16].replace('T', ' ')}) ---",
-                timestamp=started_at,
-            )
-            existing.messages.append(separator)
-            existing.messages.extend(new_messages)
-            existing.updated_at = ended_at
-            existing.name = f"Thinking mode {today[:4]}-{today[4:6]}-{today[6:8]}"
-            self.save(existing, sync_state=False)
-        else:
-            # Create new daily session
-            name = f"Thinking mode {today[:4]}-{today[4:6]}-{today[6:8]}"
-            session = Session(
-                id=sid,
-                name=name,
-                created_at=started_at,
-                updated_at=ended_at,
-                model="",
-                project_path="",
-                messages=new_messages,
-                metadata={"source": "thinking", "user_scope_id": user_scope_id},
-            )
-            self.save(session, sync_state=False)
-
-        return sid
-
-    def append_thinking_run_to_session(
-        self,
-        session_id: str,
-        run_id: str,
-        started_at: str,
-        ended_at: str,
-        messages_list: List[Dict[str, Any]],
-    ) -> None:
-        """
-        Append a thinking-mode run to an existing session (e.g. web-default).
-        Use this so thinking output appears in the same chat as the user's web session.
-        Creates the session if it does not exist.
-        """
-        # Build messages for this run (same format as append_to_thinking_session)
-        new_messages = []
-        for m in messages_list or []:
-            role = m.get("role") or "assistant"
-            content = m.get("content") or ""
-            tools = m.get("tool_calls")
-            if role == "assistant" and tools:
-                new_messages.append(Message(role="assistant", content=(content or "").strip() or "(no content)", timestamp=started_at))
-                for i, tool_name in enumerate(tools):
-                    new_messages.append(Message(
-                        role="tool",
-                        content="(completed)",
-                        timestamp=started_at,
-                        metadata={"toolName": str(tool_name), "toolId": f"thinking-{run_id}-{i}", "toolStatus": "completed"},
-                    ))
-            else:
-                content_plain = (content or "").strip()
-                if tools:
-                    content_plain += "\n\n[Tools: " + ", ".join(str(t) for t in tools) + "]"
-                new_messages.append(Message(role=role, content=content_plain or "(no content)", timestamp=started_at))
-
-        existing = None
-        try:
-            existing = self.load(session_id)
-        except (FileNotFoundError, Exception):
-            existing = None
-
-        if existing and existing.messages is not None:
-            separator = Message(
-                role="system",
-                content=f"--- Thinking run {run_id} ({started_at[:16].replace('T', ' ')}) ---",
-                timestamp=started_at,
-            )
-            existing.messages.append(separator)
-            existing.messages.extend(new_messages)
-            existing.updated_at = ended_at
-            self.save(existing, sync_state=False)
-        else:
-            name = f"Chat {session_id}" if not existing else existing.name
-            session = Session(
-                id=session_id,
-                name=name,
-                created_at=started_at,
-                updated_at=ended_at,
-                model=existing.model if existing else "",
-                project_path=existing.project_path if existing else "",
-                messages=new_messages,
-                metadata=dict(existing.metadata) if existing and existing.metadata else {},
-            )
-            self.save(session, sync_state=False)
 
     def archive_dir(self, user_scope_id: str = None) -> Path:
         """Where one account's archived chats live: ``<sessions>/archive/<scope>``.
@@ -1778,39 +1636,27 @@ class SessionManager:
         it to every account. The sidebar did show these chats to every
         account while `list_ui` was built on that raw rule; it no longer is.
 
-        They are not only from before scope stamping. Among the lanes that
-        still save them (a list of examples, not a complete one): `vaf run`'s
-        prompt lane (`tui_mode` "modern", or `--web`),
-        `vaf prompt --save-session`, `vaf chat`, a `vaf.Agent` built without
-        `user_scope`, an outbound Telegram message into a chat that has no
-        file yet (`vaf/tools/send_telegram.py`), the document tools when they
-        open a document into a chat that has no file yet
-        (`vaf/tools/document_viewer.py`, `vaf/tools/cloud_storage.py`), the
-        result chat of an automation task without an account
-        (`vaf/core/automation.py`), `append_background_message` with
-        `create=True` and no scope, the web's report preview when the chat
-        cannot be loaded (`_open_report_in_viewer`), and the web's first
-        message into a fresh chat that carries side context (an editor
-        document, a code viewer file, the browser context, the image viewer
-        context, a marked region, editor selections, sidebar documents), which
-        writes the file before the headless runner records the owner. The
-        full-screen app stamps its owner when it creates a chat; the web's
-        chats get theirs from the runner, which writes one only into a chat
-        that has none. The terminal app's boot and the web start call this, so
-        such a chat stays without an owner until the next one.
-
-        Known gap, not closed here: the claim takes every chat without an
-        owner for the machine owner, which is right only for the machine
-        owner's chats. A chat another account is about to own (any lane above
-        that writes a chat file for an account without stamping it, for
-        example an outbound-first Telegram chat, which waits for its first
-        inbound message, or the web's side-context first message before the
-        runner has written the owner; also a prompt-lane fallback that can
-        recreate another account's missing task chat with no owner) gets the
-        admin scope if a claim runs in that window, and since the runner never
-        relabels an owned chat, that account is refused its own chat from then
-        on. The fix belongs in those lanes, which know the owner and must
-        write it.
+        They are not only from before scope stamping. The lanes that still save
+        them on purpose all act for the machine owner: `vaf run`'s prompt lane
+        (`tui_mode` "modern", or `--web`: its boot chat, a NEW_SESSION from the
+        browser and the terminal's own chat), `vaf prompt --save-session`,
+        `vaf chat`, a `vaf.Agent` built without `user_scope`, the result chat of
+        an automation task without an account (`vaf/core/automation.py`) and
+        `append_background_message` with `create=True` and no scope. Every lane
+        that writes a chat for an account names that account when it creates the
+        file (`load_or_new`, `new`): the web's first message into a fresh chat
+        that carries side context, the document tools (`document_viewer`,
+        `cloud_storage` `show_in_viewer`), the messenger send tools, the router's
+        outbound-first channel chats, the runner's task chats and the prompt
+        lane's task chats, which carry the task's owner. The web's report preview
+        creates no chat at all (`_open_report_in_viewer`). So a claim takes the
+        machine owner's chats and no other account's.
+        `tests/test_chat_creation_names_its_owner.py` refuses a new site in `vaf/`
+        that constructs a chat without naming its owner. The full-screen app
+        stamps its owner when it creates a chat; the web's chats that start
+        without side context get theirs from the runner, which writes one only
+        into a chat that has none. The terminal app's boot and the web start call
+        this, so such a chat stays without an owner until the next one.
 
         NAMED BOUNDARY: before the first admin account exists, the machine
         owner's scope is the placeholder `LEGACY_LOCAL_ADMIN_SCOPE_ID`. A chat

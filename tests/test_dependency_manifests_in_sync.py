@@ -425,14 +425,23 @@ def test_next_is_at_or_past_the_november_advisory_floor():
 _CROSS_SPAWN_FLOOR = (7, 1, 0)
 
 
+def _copies_of(packages: dict, name: str) -> dict:
+    """Install path -> entry of every copy of ``name`` in a lock's ``packages`` map, nested
+    copies under another package included; a package whose name only ends in ``name`` is
+    not a copy."""
+    return {
+        path: entry for path, entry in packages.items()
+        if path == f"node_modules/{name}" or path.endswith(f"/node_modules/{name}")
+    }
+
+
 def _copies_below_floor(packages: dict, name: str, floor: tuple) -> dict:
     """Install path -> version of every copy of ``name`` in a lock's ``packages`` map that
-    sits below ``floor``, nested copies under another package included."""
+    sits below ``floor``."""
     return {
         path: entry.get("version", "")
-        for path, entry in packages.items()
-        if (path == f"node_modules/{name}" or path.endswith(f"/node_modules/{name}"))
-        and _npm_version(entry.get("version", "")) < floor
+        for path, entry in _copies_of(packages, name).items()
+        if _npm_version(entry.get("version", "")) < floor
     }
 
 
@@ -464,7 +473,7 @@ def test_cross_spawn_is_at_or_past_the_windows_batch_advisory_floor():
 def test_cross_spawn_floor_sees_a_nested_copy():
     """A second cross-spawn nested under one package (npm does that when two ranges
     disagree) is the copy a top-level-only check misses.
-    MUTATION: drop the endswith branch in _cross_spawn_below_floor - red."""
+    MUTATION: drop the endswith branch in _copies_of - red."""
     packages = {
         "node_modules/cross-spawn": {"version": "7.1.2"},
         "node_modules/eslint/node_modules/cross-spawn": {"version": "7.0.6"},
@@ -485,8 +494,16 @@ def test_dompurify_is_at_or_past_the_december_advisory_floor():
     copy back unseen. The ``$dompurify`` override is what forces monaco-editor's exact
     ``3.4.8`` requirement (and the ranges of html2pdf.js and jspdf) onto that one root copy;
     without it npm nests a 3.4.8 beside it. Every copy in the lock is checked.
+    Named boundaries, two copies no lock entry or override reaches, so this floor holds for
+    the copy VAF's own sanitizer (web/lib/sanitize.ts) calls, not for every DOMPurify the
+    built app carries: monaco-editor vendors a DOMPurify 3.4.8 inside its bundle, and its
+    one caller (domSanitize.js) never sets SAFE_FOR_TEMPLATES; html2pdf.js ships a webpack
+    bundle with its own DOMPurify 3.3.1, which sanitizes only an HTML string handed to
+    ``.from()`` (its worker parses that string itself). The PDF export hands ``.from()`` an
+    element whose content sanitizeDocumentCopy already cleaned, never a string, and
+    tests/test_web_untrusted_html_frames.py pins that call.
     MUTATION: the package.json range back to ^3.4.17; the lock's dompurify back to 3.4.17;
-    the override deleted - red. The endswith branch of _copies_below_floor dropped - red in
+    the override deleted - red. The endswith branch of _copies_of dropped - red in
     test_the_floor_sees_a_nested_dompurify_copy."""
     declared = _package_json_ranges("web/package.json")["dompurify"]
     assert _npm_range_floor(declared) >= _DOMPURIFY_FLOOR, (
@@ -503,7 +520,7 @@ def test_dompurify_is_at_or_past_the_december_advisory_floor():
 def test_the_floor_sees_a_nested_dompurify_copy():
     """A copy nested under one package (monaco-editor's exact pin, if the override ever
     goes) is the one a top-level-only check misses; a package whose name only ends in
-    dompurify is not a copy. MUTATION: drop the endswith branch in _copies_below_floor - red."""
+    dompurify is not a copy. MUTATION: drop the endswith branch in _copies_of - red."""
     packages = {
         "node_modules/dompurify": {"version": "3.5.1"},
         "node_modules/monaco-editor/node_modules/dompurify": {"version": "3.4.8"},
@@ -537,9 +554,7 @@ def test_whatsapp_bridge_ws_and_protobufjs_are_at_or_past_the_advisory_floor():
     _lock_packages pointed at the web lock, where ws is absent - red."""
     packages = _lock_packages(_BRIDGE_LOCK)
     for name, floor in _BRIDGE_FLOORS.items():
-        copies = [path for path in packages
-                  if path == f"node_modules/{name}" or path.endswith(f"/node_modules/{name}")]
-        assert copies, f"{_BRIDGE_LOCK} holds no {name}"
+        assert _copies_of(packages, name), f"{_BRIDGE_LOCK} holds no {name}"
         stale = _copies_below_floor(packages, name, floor)
         assert not stale, (
             f"{_BRIDGE_LOCK} holds {name} below {'.'.join(map(str, floor))}: {stale}")

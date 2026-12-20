@@ -188,6 +188,34 @@ def test_editor_content_is_never_parsed_into_the_apps_document():
     assert "wrapper.style.contain = 'layout paint'" in editor
 
 
+_HTML2PDF_IMPORT = re.compile(r"""(?:import\(\s*|from\s+)["']html2pdf\.js["']""")
+
+
+def test_the_pdf_export_hands_html2pdf_an_element_never_a_string():
+    """html2pdf.js ships a webpack bundle with its own DOMPurify (3.3.1), which no lock entry
+    and no override reaches, and that copy runs only on an HTML string: ``.from(string)``
+    parses it itself, and so does the shorthand ``html2pdf(src)``, which calls ``.from(src)``.
+    An element is taken as it is. The one caller, the PDF export, hands it the offscreen
+    wrapper whose content ``sanitizeDocumentCopy`` cleaned with the app's own DOMPurify.
+    Pinned: html2pdf.js is imported in that one file only and bound as ``html2pdf``; every
+    call is ``html2pdf()`` with no argument; its chain calls ``.from(wrapper)`` with no type
+    argument; and ``wrapper`` is a created element, never assigned again.
+    MUTATION: ``.from(wrapper.innerHTML)`` or ``.from(wrapper, 'string')`` - red;
+    ``html2pdf(wrapper.innerHTML)`` - red; html2pdf.js imported in a second file - red."""
+    importers = sorted(_rel(path) for path, src in _web_sources() if _HTML2PDF_IMPORT.search(src))
+    assert importers == ["web/components/DocumentEditor.tsx"], importers
+    editor = (REPO / "web/components/DocumentEditor.tsx").read_text(encoding="utf-8")
+    assert re.findall(r"const (\w+) = \(await import\('html2pdf\.js'\)\)\.default;", editor) == ["html2pdf"]
+    calls = [m.start() for m in re.finditer(r"\bhtml2pdf\(", editor)]
+    assert calls, "the PDF export no longer calls html2pdf"
+    for start in calls:
+        chain = editor[start:editor.find(";", start)]
+        assert chain.startswith("html2pdf()"), chain
+        assert re.findall(r"\.from\(([^)]*)\)", chain) == ["wrapper"], chain
+    assert "const wrapper = document.createElement('div');" in editor
+    assert len(re.findall(r"\bwrapper\s*=(?!=)", editor)) == 1, "wrapper is assigned again"
+
+
 def test_a_document_copy_keeps_its_formatting_but_not_the_apps_hooks():
     """The PDF export needs the editor's inline style (alignment, highlights) and images, so it
     cannot use the fragment policy; id and class would reach the app's CSS and globals."""

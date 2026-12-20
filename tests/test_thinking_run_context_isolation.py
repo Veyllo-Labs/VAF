@@ -558,13 +558,19 @@ def test_the_tool_router_keeps_the_run_context(iso, monkeypatch, tmp_path):
     """MUTATION: submit `_collect_router_chunks` to a bare `ThreadPoolExecutor` again."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
+    from vaf import ScriptedBackend
+    seen = []
+
+    def probe(request):
+        # Read inside the model call, on whatever worker the router runs it.
+        seen.append((in_thinking_run(), cost.current_lane()))
+        return "list_tools"
+
     a = agent_mod.Agent(register_signals=False, run_kind="chat",
-                        config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
+                        backend=ScriptedBackend(probe, aside=probe))
     a.current_session_id = "green123456"
-    backend = _ProbeBackend()
-    a.api_backend.chat_completion = backend.chat_completion
     _in_run(lambda: a._route_tools("Was steht heute an?"))
-    assert backend.seen and backend.seen[0][:2] == (True, "thinking")
+    assert seen and seen[0] == (True, "thinking")
 
 
 def _probe():

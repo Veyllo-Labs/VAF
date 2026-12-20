@@ -23,6 +23,7 @@ import json
 
 import pytest
 
+from vaf import ScriptedBackend
 from vaf.core.platform import Platform
 
 
@@ -32,7 +33,7 @@ def agent(monkeypatch, tmp_path):
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
     from vaf.core.agent import Agent
     a = Agent(register_signals=False, run_kind="chat",
-              config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
+              backend=ScriptedBackend(lambda request: "Fertig.", aside="Fertig."))
     a.current_session_id = "green123456"
     return a
 
@@ -41,11 +42,6 @@ def _turn(agent, monkeypatch, *, vision: bool):
     import vaf.core.vision_infer as vi
     monkeypatch.setattr(vi, "vision_available", lambda: vision)
     monkeypatch.setattr(agent, "_route_tools", lambda text: ["web_search"])
-
-    def model(messages=None, **kw):
-        yield "Fertig."
-
-    agent.api_backend.chat_completion = model
     agent.chat_step(user_input="Bau die Seite und prüf sie", stream_callback=lambda t: None)
     return list(agent._active_tools or [])
 

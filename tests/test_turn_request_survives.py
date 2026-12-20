@@ -18,11 +18,11 @@ MUTATION: write the intent after the prompt build again and the first test goes 
 non-person turn write it and the second goes red; drop the anchor from ContextManager.compress
 and the compression and long-turn tests go red.
 """
-import json
 import re
 
 import pytest
 
+from vaf import ScriptedBackend
 from vaf.core.context import CONTEXT_RESTORED_PREFIX, ContextManager, turn_anchor_index
 from vaf.core.platform import Platform
 from vaf.core.session import turn_context_messages_since_last_user
@@ -38,8 +38,9 @@ def make_agent(monkeypatch, tmp_path):
 
     def _make(**overrides):
         from vaf.core.agent import Agent
-        cfg = {"provider": "openai", "api_key_openai": "sk-test", **overrides}
-        a = Agent(register_signals=False, run_kind="chat", config_overrides=cfg)
+        # A scripted model: each round asks the turn's `_Model` (set by `_turn`).
+        a = Agent(register_signals=False, run_kind="chat", config_overrides=overrides or None,
+                  backend=ScriptedBackend(lambda request: a.model(request), aside="ok"))
         a.current_session_id = SESSION
         a._current_chat_source = "web"
         a.init_chat()
@@ -49,25 +50,18 @@ def make_agent(monkeypatch, tmp_path):
 
 
 class _Model:
-    """The main call answers `steps` tool rounds, then a final answer; side calls say ok."""
+    """Each round of the turn answers one of `steps` tool rounds, then a final answer; the
+    asides say ok. `seen` holds each round's messages."""
 
     def __init__(self, steps=0, tool="list_files"):
         self.steps, self.tool, self.main, self.seen = steps, tool, 0, []
 
-    def __call__(self, messages=None, **kw):
-        if not kw.get("tools"):
-            yield "ok"
-            return
+    def __call__(self, request):
         self.main += 1
-        self.seen.append(messages)
+        self.seen.append(request.messages)
         if self.main > self.steps:
-            yield "Fertig."
-            return
-        yield "Ich schaue nach."
-        yield json.dumps({"tool_calls": [{"index": 0, "id": f"c{self.main}", "type": "function",
-                                          "function": {"name": self.tool,
-                                                       "arguments": json.dumps({"n": self.main})}}]})
-        yield json.dumps({"finish_reason": "tool_calls"})
+            return "Fertig."
+        return ScriptedBackend.tool_call(self.tool, {"n": self.main}, text="Ich schaue nach.")
 
 
 def _intent_block(messages):
@@ -77,7 +71,7 @@ def _intent_block(messages):
 
 
 def _turn(agent, text, model, **kw):
-    agent.api_backend.chat_completion = model
+    agent.model = model
     agent.chat_step(user_input=text, stream_callback=lambda t: None, **kw)
     return model
 

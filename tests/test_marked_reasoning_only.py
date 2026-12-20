@@ -62,7 +62,6 @@ MUTATIONS, each turns the named test red:
      test_no_phrase_list_in_the_cleaners.
 """
 import ast
-import copy
 import inspect
 import json
 import random
@@ -374,14 +373,24 @@ def test_no_phrase_list_in_the_cleaners(func):
 
 @pytest.fixture
 def api_agent(monkeypatch, tmp_path):
-    """The real Agent on the API lane, the provider faked: one streamed round per turn."""
+    """The real Agent on a scripted model: one streamed round per turn, every round's chunks
+    joined into its text."""
     from vaf.core.platform import Platform
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
     for var in ("VAF_IN_SUBAGENT_TERMINAL", "VAF_THINKING_MODE", "VAF_IN_AUTOMATION"):
         monkeypatch.delenv(var, raising=False)
-    a = Agent(register_signals=False, run_kind="chat",
-              config_overrides={"provider": "deepseek", "api_key_deepseek": "sk-test"})
+    from vaf import ScriptedBackend
+    script = {"rounds": []}
+
+    def step(request):
+        if len([r for r in backend.requests if r.streamed]) > 6:
+            raise AssertionError("runaway turn: more than six requests")
+        rounds = script["rounds"]
+        return "".join(rounds.pop(0) if len(rounds) > 1 else rounds[0])
+
+    backend = ScriptedBackend(step, aside="ok")
+    a = Agent(register_signals=False, run_kind="chat", backend=backend)
     monkeypatch.setattr(a, "_try_workflow", lambda *x, **k: None)
     monkeypatch.setattr(a, "_route_tools", lambda text: [TASK])
     monkeypatch.setattr(a, "get_token_usage", lambda **k: (1000, 128000))
@@ -392,25 +401,12 @@ def api_agent(monkeypatch, tmp_path):
     a._bind_session_persistence("green123456")
 
     def run(chunks):
-        requests = []
-
-        def provider(messages=None, **kw):
-            if not kw.get("tools"):
-                yield "ok"  # a side request (title, intent), not the turn's main request
-                return
-            requests.append(copy.deepcopy(messages))
-            if len(requests) > 6:
-                raise AssertionError("runaway turn: more than six requests")
-            if chunks and isinstance(chunks[0], list):
-                yield from chunks[min(len(requests), len(chunks)) - 1]
-            else:
-                yield from chunks
-        a.api_backend.chat_completion = provider
+        script["rounds"] = list(chunks) if chunks and isinstance(chunks[0], list) else [chunks]
         streamed = []
         returned = a.chat_step(user_input="Kannst du das erledigen?",
                                raw_user_input="Kannst du das erledigen?",
                                stream_callback=streamed.append)
-        a.main_requests = len(requests)
+        a.main_requests = len([r for r in backend.requests if r.streamed])
         return "".join(c for c in streamed if isinstance(c, str)), returned
 
     a.run = run
@@ -447,6 +443,9 @@ def _local_agent(monkeypatch, tmp_path, engine):
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
     for var in ("VAF_IN_SUBAGENT_TERMINAL", "VAF_THINKING_MODE", "VAF_IN_AUTOMATION"):
         monkeypatch.delenv(var, raising=False)
+    # This module also builds on a scripted model, so tests/conftest.py refuses local inference
+    # for it; this agent is on the local server lane on purpose, its HTTP replaced by `_Stream`.
+    monkeypatch.delenv("VAF_NO_LOCAL_INFERENCE", raising=False)
     a = Agent(register_signals=False, run_kind="chat", config_overrides={"provider": "local"})
     a.current_session_id = "green123456"
     a.api_backend = None

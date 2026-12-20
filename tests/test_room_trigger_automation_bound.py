@@ -11,8 +11,8 @@ guest's words. The run is now bound with `bind_turn` as a room turn of its own
 asked of the room (`Room.wake_authority`), the room's shared folder, and its turn ended on
 every exit.
 
-The run is the real `AutomationManager.run_task` with the real agent; only the provider and
-the model start are faked.
+The run is the real `AutomationManager.run_task` with the real agent; only the model is
+scripted and the model start faked.
 
 MUTATIONS, each turns the named tests red:
 - keep `init_chat` + `bind_identity` and skip `bind_turn` -> every test here (no marker);
@@ -29,21 +29,10 @@ import pytest
 
 from test_room_turn_prompt import PROFILE, profiled  # noqa: F401 - fixtures
 from test_runner_turn_binding import OWNER_SCOPE, world  # noqa: F401 - world is a fixture
+from vaf import ScriptedBackend
 from vaf.core.a2a.room import Room, derive_peer_id, participant_key
 
 PREFIX = "[ROOM: NOT YOURS TO SHARE]"
-
-
-class _Provider:
-    def __init__(self):
-        self.main = []
-
-    def __call__(self, messages=None, **kw):
-        if kw.get("tools"):
-            self.main.append(list(messages or []))
-            yield "Done."
-            return
-        yield "no"
 
 
 @pytest.fixture
@@ -65,9 +54,7 @@ def run(world, monkeypatch):
     class _Probe(Real):
         def __init__(self, *a, **k):
             super().__init__(register_signals=False, run_kind="automation",
-                             config_overrides={"provider": "deepseek",
-                                               "api_key_deepseek": "sk-test"})
-            self._fake_llm = _Provider()
+                             backend=ScriptedBackend(lambda request: "Done.", aside="no"))
             seen["agent"] = self
             monkeypatch.setattr(self, "_try_workflow", lambda *args, **kw: None)
 
@@ -93,9 +80,9 @@ def run(world, monkeypatch):
                 "read_mail", {"account_id": "dana@example.com", "message_id": "m-1"})
             seen["room_send"] = self.execute_tool(
                 "room_send", {"room_id": seen["room_id"], "text": "hello"})
-            self.api_backend.chat_completion = self._fake_llm
             out = super().chat_step(prompt, stream_callback=stream_callback, **kw)
-            seen["system"] = str(self._fake_llm.main[0][0].get("content") or "")
+            first_round = [r for r in self.api_backend.requests if r.streamed][0]
+            seen["system"] = str(first_round.messages[0].get("content") or "")
             return out
 
         def shutdown(self):

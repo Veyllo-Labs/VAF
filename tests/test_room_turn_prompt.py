@@ -35,7 +35,7 @@ import re
 import pytest
 
 from test_runner_turn_binding import (  # noqa: F401 - world is a fixture
-    OWNER, OWNER_SCOPE, OWNER_SESSION, ROOT, _queue_turn, _task, world)
+    OWNER, OWNER_SCOPE, OWNER_SESSION, ROOT, _queue_turn, _task, _use, world)
 from vaf.core.a2a.room import Room, participant_key
 from vaf.core.identity_binding import Identity
 from vaf.core.turn_binding import bind_turn, end_turn
@@ -49,18 +49,20 @@ KEPT = ("name: Dana Example", "preferred_language: de", "main_messenger: telegra
 
 
 class _Provider:
-    """Records the messages of every request; the main call is the one with tools."""
+    """The model of the turns it is set for (`_use`): records the messages of every request;
+    the main call is a streamed round, which answers `answer`, an aside answers "no"."""
 
     def __init__(self, answer="Blau."):
         self.answer, self.requests, self.main = answer, [], []
 
-    def __call__(self, messages=None, **kw):
-        self.requests.append(json.dumps(messages or [], ensure_ascii=False, default=str))
-        if kw.get("tools"):
-            self.main.append(list(messages or []))
-            yield self.answer
-            return
-        yield "no"
+    def round(self, request):
+        self.requests.append(json.dumps(request.messages, ensure_ascii=False, default=str))
+        self.main.append(list(request.messages))
+        return self.answer
+
+    def aside(self, request):
+        self.requests.append(json.dumps(request.messages, ensure_ascii=False, default=str))
+        return "no"
 
     def system(self) -> str:
         assert self.main, "the turn made no main call"
@@ -98,7 +100,7 @@ def _room_turn(agent, provider, memory_context=None):
     assert wake is not None, "nothing woke the owner's agent"
     bind_turn(agent, _room_turn_binding(wake, Identity(scope=OWNER_SCOPE, username="ownerq7")))
     try:
-        agent.api_backend.chat_completion = provider
+        _use(agent, provider)
         agent.chat_step(user_input=wake["prompt"], skip_input=False, disable_workflows=True,
                         disable_tools=False, memory_context=memory_context)
     finally:

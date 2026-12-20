@@ -111,15 +111,14 @@ def router_agent(monkeypatch, tmp_path):
     from vaf.core.platform import Platform
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
+    from vaf import ScriptedBackend
     from vaf.core.agent import Agent
-    a = Agent(register_signals=False, run_kind="chat",
-              config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
 
-    def no_router(*args, **kwargs):
+    def no_router(request):
         raise RuntimeError("router unavailable")
 
-    a.api_backend.chat_completion = no_router
-    return a
+    return Agent(register_signals=False, run_kind="chat",
+                 backend=ScriptedBackend(no_router, aside=no_router))
 
 
 @pytest.mark.parametrize("words, hinted", [

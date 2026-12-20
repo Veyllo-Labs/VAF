@@ -564,19 +564,16 @@ def test_the_runner_streams_an_app_turn_to_its_reply(runner_world, monkeypatch):
     turn opened; the reply ends through the delivery as before. MUTATION: build the turn's
     stream without its agent (its rounds then carry no account), or open no reply for the
     turn - red."""
+    import vaf
     from vaf.core.agent import Agent
     from vaf.core.task_queue import AgentTask
     agent = Agent(register_signals=False, run_kind="chat",
-                  config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
+                  backend=vaf.ScriptedBackend(lambda request: "Morgen ist frei.",
+                                              aside="Morgen ist frei."))
     monkeypatch.setattr(agent, "_try_workflow", lambda *a, **k: None)
     monkeypatch.setattr(agent, "_detect_ungrounded_result_claim", lambda text, res: (False, None))
     monkeypatch.setattr(agent, "collect_room_wake", lambda **k: None)
     agent.init_chat()
-
-    def provider(messages=None, **kw):
-        yield "Morgen ist frei."
-
-    agent.api_backend.chat_completion = provider
     streamed, finished = [], []
     monkeypatch.setattr(bridge, "stream_round",
                         lambda rid, text, n, scope="": streamed.append((rid, text, n, scope)))

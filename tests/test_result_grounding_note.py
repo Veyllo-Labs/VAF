@@ -20,6 +20,7 @@ import pytest
 
 from pathlib import Path
 
+from vaf import ScriptedBackend
 from vaf.core.agent import _GROUNDING_NOTE, _grounding_note
 from vaf.core.config import Config
 from vaf.core.platform import Platform
@@ -33,22 +34,20 @@ def agent(monkeypatch, tmp_path):
     from vaf.core.agent import Agent
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
+    main_calls = []
+
+    def reply(request):
+        main_calls.append(1)
+        return REPLIES[min(len(main_calls), len(REPLIES)) - 1]
+
     a = Agent(register_signals=False, run_kind="chat",
-              config_overrides={"provider": "deepseek", "api_key_deepseek": "sk-test"})
+              backend=ScriptedBackend(reply, aside="ok"))
+    a.main_calls = main_calls
     a.current_session_id = "green123456"
     monkeypatch.setattr(a, "_try_workflow", lambda *args, **kw: None)
     monkeypatch.setattr(a, "_detect_ungrounded_result_claim",
                         lambda text, results: (True, "Pakete sind installiert"))
     monkeypatch.setattr(a, "_guard_keeps_answer", lambda text: True)
-    a.main_calls = []
-
-    def provider(messages=None, **kw):
-        if not kw.get("tools"):
-            yield "ok"
-            return
-        a.main_calls.append(1)
-        yield REPLIES[min(len(a.main_calls), len(REPLIES)) - 1]
-    a.api_backend.chat_completion = provider
     return a
 
 

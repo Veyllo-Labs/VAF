@@ -13,10 +13,9 @@ MUTATION: delete the turn-end block after the round's deferred messages in `chat
 the first test goes red (a second model call happens and its text is the answer); drop the
 `_note_decided_drafts()` call and the third goes red.
 """
-import json
-
 import pytest
 
+from vaf import ScriptedBackend
 from vaf.core import channel_message_store as store
 from vaf.core import outbound_hold
 from vaf.core.platform import Platform
@@ -40,8 +39,11 @@ def agent(monkeypatch, tmp_path):
     _get = Config.get
     monkeypatch.setattr(Config, "get", classmethod(
         lambda cls, key, default=None: False if key == "plan_gate_enabled" else _get(key, default)))
+    # The model: whichever `_Model` the test hands the agent (`_use`) answers its rounds.
+    box = {}
     a = Agent(register_signals=False,
-              config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
+              backend=ScriptedBackend(lambda request: box["model"].round(request), aside="ok"))
+    a._model_box = box
     a.current_session_id = SESSION
     a._current_chat_source = "web"
     a._current_username = USER
@@ -50,33 +52,30 @@ def agent(monkeypatch, tmp_path):
 
 
 class _Model:
-    """The provider: the main call (the one that carries tools) answers from `script`, one
-    entry per round; every side call (router, validation) gets a short plain answer."""
+    """The model: each round of the turn answers from `script`, one entry per round; every
+    side call (router, validation) gets the backend's short plain aside."""
 
     def __init__(self, *script):
         self.script = list(script)
         self.main_calls = 0
 
-    def __call__(self, messages=None, **kw):
-        if not kw.get("tools"):
-            yield "ok"
-            return
+    def round(self, request):
         self.main_calls += 1
         step = self.script.pop(0) if self.script else "Fertig."
         if isinstance(step, str):
-            yield step
-            return
+            return step
         name, args = step
-        yield "Einen Moment."
-        yield json.dumps({"tool_calls": [{"index": 0, "id": f"c{self.main_calls}", "type": "function",
-                                          "function": {"name": name, "arguments": json.dumps(args)}}]})
-        yield json.dumps({"finish_reason": "tool_calls"})
+        return ScriptedBackend.tool_call(name, args, text="Einen Moment.")
+
+
+def _use(agent, model):
+    agent._model_box["model"] = model
+    return model
 
 
 def _draft_turn(agent):
-    model = _Model(("send_whatsapp", {"to_phone": "+491700000000", "message": "Hallo Anna"}),
-                   "Der Entwurf liegt bereit.")
-    agent.api_backend.chat_completion = model
+    model = _use(agent, _Model(("send_whatsapp", {"to_phone": "+491700000000", "message": "Hallo Anna"}),
+                               "Der Entwurf liegt bereit."))
     out = agent.chat_step(user_input="Schreib Anna auf WhatsApp hallo", stream_callback=lambda t: None)
     return model, out
 
@@ -94,8 +93,7 @@ def test_a_round_that_parks_a_draft_ends_the_turn(agent):
 
 
 def test_a_round_without_a_draft_goes_on(agent):
-    model = _Model(("send_whatsapp", {"message": "an mich selbst"}), "Erledigt.")
-    agent.api_backend.chat_completion = model
+    model = _use(agent, _Model(("send_whatsapp", {"message": "an mich selbst"}), "Erledigt."))
     agent.tools["send_whatsapp"].run = lambda **kw: "Message sent via WhatsApp."
     out = agent.chat_step(user_input="Schick mir eine Notiz", stream_callback=lambda t: None)
     # What the answer finally reads is the answer guards' business; here it is only that the
@@ -114,12 +112,11 @@ def test_the_next_turn_hears_what_became_of_the_draft(agent):
     seen = []
 
     class _Seeing(_Model):
-        def __call__(self, messages=None, **kw):
-            if kw.get("tools"):
-                seen.append(list(messages or []))
-            return super().__call__(messages=messages, **kw)
+        def round(self, request):
+            seen.append(list(request.messages))
+            return super().round(request)
 
-    agent.api_backend.chat_completion = _Seeing("Alles klar.")
+    _use(agent, _Seeing("Alles klar."))
     agent.chat_step(user_input="Lass es doch", stream_callback=lambda t: None)
     user_at = max(i for i, m in enumerate(agent.history) if m.get("role") == "user")
     note = agent.history[user_at - 1]
@@ -136,7 +133,7 @@ def test_the_next_turn_hears_what_became_of_the_draft(agent):
     note_i = max(i for i, m in enumerate(sent) if f"Draft {ref} was DISCARDED" in str(m.get("content")))
     assert note_i == user_i - 1, (note_i, user_i)
 
-    agent.api_backend.chat_completion = _Model("Gern.")
+    _use(agent, _Model("Gern."))
     agent.chat_step(user_input="Danke", stream_callback=lambda t: None)
     notes = [m for m in agent.history if m.get("role") == "system"
              and str(m.get("content")).startswith("[Context: what became") and f"Draft {ref} was" in str(m.get("content"))]
@@ -153,7 +150,7 @@ def test_a_wake_turn_reports_its_own_draft(agent):
                                    tools={"send_whatsapp": agent.tools["send_whatsapp"]}, wake=False)
     assert res["ok"] is True
     row = outbound_hold.chat_drafts(USER, SCOPE, SESSION)[0]
-    agent.api_backend.chat_completion = _Model("Ist raus.")
+    _use(agent, _Model("Ist raus."))
     agent.chat_step(user_input=outbound_hold.wake_text(row), stream_callback=lambda t: None)
     assert not any(m.get("role") == "system" and str(m.get("content")).startswith("[Context: what became")
                    for m in agent.history)

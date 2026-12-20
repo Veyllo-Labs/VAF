@@ -30,8 +30,9 @@ import pytest
 
 from fake_clock import only_on_thread
 from test_dispatch_event_baseline import _fake, _tool
-from test_front_office_tool_set import (SCOPE, _make_agent, _Provider, _seed_know_how,
-                                        _tool_results, _wait_for_relearn, ww_store)  # noqa: F401
+from test_front_office_tool_set import (SCOPE, _install, _make_agent, _Provider,  # noqa: F401
+                                        _seed_know_how, _tool_results, _wait_for_relearn,
+                                        ww_store)
 from vaf.core.agent import Agent
 
 
@@ -128,7 +129,7 @@ def _stage(agent, monkeypatch, stage):
 def user_agent(monkeypatch, tmp_path, ww_store):  # noqa: F811
     """The Front Office test harness with a NON-admin account on the web, no allowed set: nothing but
     the stage under test refuses the call (the control below proves it)."""
-    agent = _make_agent(monkeypatch, tmp_path, "deepseek")
+    agent = _make_agent(monkeypatch, tmp_path)
     agent._current_user_role = "user"
     agent._current_chat_source = "web"
     return agent
@@ -147,8 +148,7 @@ def ww_log(monkeypatch):
 
 
 def _run(agent, ctx, *script):
-    provider = _Provider(agent, *script)
-    agent.api_backend.chat_completion = provider
+    provider = _install(agent, _Provider(agent, *script))
     with ctx:
         agent.chat_step(user_input="Wer steht in meinem Adressbuch?",
                         raw_user_input="Wer steht in meinem Adressbuch?",

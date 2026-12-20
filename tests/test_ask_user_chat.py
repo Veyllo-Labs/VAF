@@ -18,11 +18,12 @@ and the embedder test go red (a second model call answers the question); drop th
 visible closing in `chat_step` and the stream assertion goes red; register ask_user without the
 chat kind and the registration test goes red.
 """
-import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from vaf import ScriptedBackend
 from vaf.core.platform import Platform
 from vaf.tools.ask_user import ASKED_PREFIX, AskUserTool, chat_closing, options_block, question_of
 from vaf.tools.base import BaseTool
@@ -30,50 +31,48 @@ from vaf.tools.base import BaseTool
 SESSION = "green123456"
 
 
+class _Script:
+    """The model: each streamed round answers from the loaded script, one entry per round;
+    every side request (router, validation) gets a short plain answer (`aside`)."""
+
+    def __init__(self):
+        self.steps = []
+
+    def load(self, *script):
+        self.steps = list(script)
+
+    def __call__(self, request):
+        step = self.steps.pop(0) if self.steps else "Fertig."
+        if isinstance(step, str):
+            return step
+        name, args = step
+        # Text first, as a real stream has it: a tool-only stream takes the loop's non-stream
+        # fallback, which would spend a second main call before the tool call is read.
+        return ScriptedBackend.tool_call(name, args, text="Einen Moment.")
+
+
 @pytest.fixture
 def agent(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
     from vaf.core.agent import Agent
+    script = _Script()
     a = Agent(register_signals=False, run_kind="chat",
-              config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
+              backend=ScriptedBackend(script, aside="ok"))
     a.current_session_id = SESSION
     a._current_chat_source = "web"
+    a.test_script = script
     return a
 
 
-class _Model:
-    """The provider: the main call (the one that carries tools) answers from `script`, one entry
-    per round; every side call (router, validation) gets a short plain answer."""
-
-    def __init__(self, *script):
-        self.script = list(script)
-        self.main_calls = 0
-
-    def __call__(self, messages=None, **kw):
-        if not kw.get("tools"):
-            yield "ok"
-            return
-        self.main_calls += 1
-        step = self.script.pop(0) if self.script else "Fertig."
-        if isinstance(step, str):
-            yield step
-            return
-        name, args = step
-        # Text first, as a real stream has it: a tool-only stream takes the loop's non-stream
-        # fallback, which would spend a second main call before the tool call is read.
-        yield "Einen Moment."
-        yield json.dumps({"tool_calls": [{"index": 0, "id": f"c{self.main_calls}", "type": "function",
-                                          "function": {"name": name, "arguments": json.dumps(args)}}]})
-        yield json.dumps({"finish_reason": "tool_calls"})
-
-
 def _turn(agent, *script):
-    model = _Model(*script)
-    agent.api_backend.chat_completion = model
+    """One chat turn on ``script``; ``main_calls`` counts the turn's streamed rounds."""
+    agent.test_script.load(*script)
+    before = len(agent.api_backend.requests)
     streamed = []
     out = agent.chat_step(user_input="Bau mir das Plugin", stream_callback=streamed.append)
-    return model, out, "".join(str(s) for s in streamed)
+    rounds = [r for r in agent.api_backend.requests[before:] if r.streamed]
+    return SimpleNamespace(main_calls=len(rounds)), out, "".join(str(s) for s in streamed)
 
 
 QUESTION = "Welche Variante soll ich bauen?"

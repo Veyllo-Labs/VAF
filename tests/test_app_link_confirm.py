@@ -471,26 +471,18 @@ def e2e(app_link_home, monkeypatch, tmp_path):
         var.reset(token)
 
 
-class _Model:
-    def __init__(self, *script):
-        self.script = list(script)
-        self.seen = []
+def _scripted(*script):
+    """One round per step: ``(name, args)`` calls that tool after "Einen Moment.", a string
+    answers; past the script every round answers "Fertig.". Asides get "ok"."""
+    steps = list(script)
 
-    def __call__(self, messages=None, **kw):
-        if not kw.get("tools"):
-            yield "ok"
-            return
-        self.seen.append([dict(m) for m in (messages or [])])
-        step = self.script.pop(0) if self.script else "Fertig."
+    def reply(request):
+        step = steps.pop(0) if steps else "Fertig."
         if isinstance(step, str):
-            yield step
-            return
+            return step
         name, args = step
-        yield "Einen Moment."
-        yield json.dumps({"tool_calls": [{"index": 0, "id": f"c{len(self.seen)}",
-                                          "type": "function",
-                                          "function": {"name": name, "arguments": json.dumps(args)}}]})
-        yield json.dumps({"finish_reason": "tool_calls"})
+        return vaf.ScriptedBackend.tool_call(name, args, text="Einen Moment.")
+    return vaf.ScriptedBackend(reply, aside="ok")
 
 
 def test_ok_runs_the_action_once(e2e, monkeypatch):
@@ -498,8 +490,9 @@ def test_ok_runs_the_action_once(e2e, monkeypatch):
     from vaf.core.session import SessionManager
     w = _two_devices()
     client, row, other = w.client, w.row, w.other_client
-    agent = Agent(register_signals=False, run_kind="chat",
-                  config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
+    args = {"name": "Wasser", "schedule": "0 8 * * *"}
+    backend = _scripted(("create_automation", args), "Die Automation Wasser ist angelegt.")
+    agent = Agent(register_signals=False, run_kind="chat", backend=backend)
     monkeypatch.setattr(agent, "_try_workflow", lambda *a, **k: None)
     monkeypatch.setattr(agent, "collect_room_wake", lambda **k: None)
     reports = []
@@ -524,9 +517,6 @@ def test_ok_runs_the_action_once(e2e, monkeypatch):
             return "Automation 'Wasser' created (id 7)."
 
     agent.tools["create_automation"] = Starter()
-    args = {"name": "Wasser", "schedule": "0 8 * * *"}
-    model = _Model(("create_automation", args), "Die Automation Wasser ist angelegt.")
-    agent.api_backend.chat_completion = model
 
     client.send(_ask(row, text="Leg eine Automation an, die mich um 8 an Wasser erinnert."))
     ask_task = _task_of(A1)
@@ -562,7 +552,8 @@ def test_ok_runs_the_action_once(e2e, monkeypatch):
     assert A1 not in bridge._asks.get(row["device_id"], {})
     # The confirm turn read VAF's report, unfenced, and stored it as a wake, not as the app
     # agent's words; the judge had it as evidence.
-    report_inputs = [m for m in model.seen[-1] if m.get("role") == "user"
+    last_round = [r for r in backend.requests if r.streamed][-1]
+    report_inputs = [m for m in last_round.messages if m.get("role") == "user"
                      and str(m.get("content")).find(confirmations.CONFIRM_WAKE_PREFIX) >= 0]
     assert report_inputs and agent_origin.APP_AGENT_TAG not in report_inputs[-1]["content"]
     assert "Automation 'Wasser' created (id 7)." in report_inputs[-1]["content"]

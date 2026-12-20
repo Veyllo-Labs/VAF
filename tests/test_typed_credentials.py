@@ -625,15 +625,12 @@ FROZEN_WORDS = ("passwort", "password", "kennwort", "zugangsdaten", "credential"
 def router_agent(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
+    from vaf import ScriptedBackend
     from vaf.core.agent import Agent
+    # The router's own answer names another tool: the credential words must win over it.
     a = Agent(register_signals=False, run_kind="chat",
-              config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
+              backend=ScriptedBackend(lambda request: "ssh", aside="ssh"))
     a.current_session_id = "green123456"
-
-    def backend(messages=None, **kw):
-        yield "ssh"
-
-    a.api_backend.chat_completion = backend
     return a
 
 

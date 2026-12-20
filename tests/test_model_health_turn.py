@@ -4,7 +4,8 @@
 """The model-health score in a real `chat_step`: one re-run, a forced call, an honest note.
 
 On the real `Agent` with only the provider faked (the API lane's `chat_completion`, or the
-local server's HTTP post), a turn whose model announces work and calls nothing is re-run once:
+local server's HTTP post; a turn whose lane does not matter runs on a `vaf.ScriptedBackend`),
+a turn whose model announces work and calls nothing is re-run once:
 the reply stays where the person read it, the history gets that reply and a note naming the
 person's words and the task tools, and the next request forces a call of exactly those tools
 where the lane can. At high after the re-run the reply gets the note in the chat's language.
@@ -32,6 +33,7 @@ import pytest
 import requests
 
 import vaf
+from vaf import ScriptedBackend
 import vaf.core.agent as agent_mod
 from vaf.core import model_health as mh
 from vaf.core.platform import Platform
@@ -104,7 +106,15 @@ def make(monkeypatch, tmp_path):
     monkeypatch.delenv("VAF_IN_AUTOMATION", raising=False)
     from vaf.core.agent import Agent
 
-    def _make(provider="openai"):
+    def _make(provider="openai", *, backend=None):
+        if backend is not None:
+            return _setup(Agent(register_signals=False, run_kind="chat", backend=backend),
+                          monkeypatch)
+        if provider in ("library", "server"):
+            # This module also builds on a scripted model, so tests/conftest.py refuses local
+            # inference for it; these two lanes are the local ones on purpose, their model
+            # replaced below (`agent.llm`, `requests.post`).
+            monkeypatch.delenv("VAF_NO_LOCAL_INFERENCE", raising=False)
         a = Agent(register_signals=False, run_kind="chat",
                   config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
         if provider == "library":
@@ -682,12 +692,12 @@ def test_a_delegation_resets_the_ledger(make, monkeypatch, tmp_path):
     ipc = subagent_ipc.SubAgentIPC()
     monkeypatch.setattr(subagent_ipc, "get_ipc", lambda: ipc)
     monkeypatch.setattr(Platform, "open_new_terminal", staticmethod(lambda *a, **k: True))
-    agent = make("openai")
+    agent = make(backend=ScriptedBackend([ScriptedBackend.tool_call("delegate_work", {},
+                                                                    text="Einen Moment.")],
+                                         aside="ok"))
     agent.tools["delegate_work"] = _Spawner()
     monkeypatch.setattr(agent, "_route_tools", lambda text: ["delegate_work"])
     _ledger(agent, 5.0)
-    model = _Model(("delegate_work",))
-    agent.api_backend.chat_completion = model
     with session_context(SESSION):
         out = agent.chat_step(user_input=ASK, raw_user_input=ASK, stream_callback=_Buffer())
     assert str(out).startswith("[ASYNC_ACK]"), out

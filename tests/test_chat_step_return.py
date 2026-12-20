@@ -12,7 +12,7 @@ And a round that streamed nothing but tool-call frames paid for a second, non-st
 request: the fallback for an empty stream ran before the streamed calls were collected, and
 its JSON frames reached the person as text (5 of 282 rounds in a real backend log).
 
-The REAL `chat_step` with only `api_backend.chat_completion` faked.
+The REAL `chat_step` on a `vaf.ScriptedBackend`.
 
 MUTATIONS, each turns the named test red:
 - restore `if not clean_content:` after the loop (returns "...")
@@ -21,13 +21,12 @@ MUTATIONS, each turns the named test red:
   -> test_a_tool_only_round_makes_no_second_request;
 - delete the kept-answers return after the loop -> test_the_return_is_the_kept_answers.
 """
-import copy
 import inspect
-import json
 
 import pytest
 
 import vaf
+from vaf import ScriptedBackend as SB
 from vaf.core.platform import Platform
 from vaf.core.session import TurnStatus
 
@@ -53,24 +52,27 @@ class _Install(vaf.BaseTool):
         return "10/10 installed"
 
 
-def _tool_call(n):
-    return json.dumps({"tool_calls": [{"index": 0, "id": f"c{n}", "type": "function",
-                                       "function": {"name": TASK, "arguments": "{}"}}]})
-
-
 @pytest.fixture
 def agent(monkeypatch, tmp_path):
-    """The real Agent on the API lane. `run(script)` drives one turn: each streamed main
-    request takes the next step, a text, a list of chunks, or TOOL (announce, then call the
-    tool). A non-streamed request answers with the round's tool call, as the real provider
-    does, without taking a step."""
+    """The real Agent on a scripted model. `run(script)` drives one turn: each streamed round
+    takes the next step, a text, a scripted step, or TOOL (announce, then call the tool). A
+    request that is not streamed takes no step. `agent.requests` holds the turn's main
+    requests (those offering tools) with their `stream` flag."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
     for var in ("VAF_IN_SUBAGENT_TERMINAL", "VAF_THINKING_MODE", "VAF_IN_AUTOMATION"):
         monkeypatch.delenv(var, raising=False)
     from vaf.core.agent import Agent
-    a = Agent(register_signals=False, run_kind="chat",
-              config_overrides={"provider": "deepseek", "api_key_deepseek": "sk-test"})
+
+    def next_step(request):
+        a.rounds += 1
+        if a.rounds > 6:
+            raise AssertionError("runaway turn: more than six main requests")
+        step = a.script.pop(0) if a.script else "Fertig."
+        return SB.tool_call(TASK, {}, text="Einen Moment. ") if step == "TOOL" else step
+
+    backend = SB(next_step, aside="ok")
+    a = Agent(register_signals=False, run_kind="chat", backend=backend)
     monkeypatch.setattr(a, "_try_workflow", lambda *x, **k: None)
     monkeypatch.setattr(a, "_route_tools", lambda text: [TASK])
     monkeypatch.setattr(a, "get_token_usage", lambda **k: (1000, 128000))
@@ -80,30 +82,14 @@ def agent(monkeypatch, tmp_path):
     a.current_session_id = SESSION
     a._bind_session_persistence(SESSION)
     a.requests = []
+    a.rounds = 0
 
     def run(script):
-        script = list(script)
-
-        def provider(messages=None, **kw):
-            if not kw.get("tools"):
-                yield "ok"
-                return
-            a.requests.append({"messages": copy.deepcopy(messages), "stream": kw.get("stream")})
-            if len(a.requests) > 6:
-                raise AssertionError("runaway turn: more than six main requests")
-            if kw.get("stream") is False:
-                yield _tool_call(len(a.requests))
-                return
-            step = script.pop(0) if script else "Fertig."
-            if step == "TOOL":
-                yield "Einen Moment. "
-                yield _tool_call(len(a.requests))
-                yield json.dumps({"finish_reason": "tool_calls"})
-                return
-            yield from ([step] if isinstance(step, str) else step)
-        a.api_backend.chat_completion = provider
+        a.script = list(script)
         streamed = []
         returned = a.chat_step(user_input=ASK, raw_user_input=ASK, stream_callback=streamed.append)
+        a.requests = [{"messages": r.messages, "stream": r.streamed}
+                      for r in backend.requests if r.tools]
         return "".join(streamed), returned
 
     a.run = run
@@ -144,8 +130,7 @@ def test_a_two_character_answer_is_an_answer(agent):
 
 
 def test_a_tool_only_round_makes_no_second_request(agent):
-    streamed, returned = agent.run([[_tool_call(1), json.dumps({"finish_reason": "tool_calls"})],
-                                    "Fertig."])
+    streamed, returned = agent.run([SB.tool_call(TASK, {}), "Fertig."])
     assert [r["stream"] for r in agent.requests] == [True, True]
     assert '{"tool_calls"' not in streamed
     assert len(agent.tools[TASK].calls) == 1

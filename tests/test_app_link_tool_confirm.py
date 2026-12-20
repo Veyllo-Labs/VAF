@@ -736,26 +736,18 @@ def test_agent_ask_old_app_refused(world, monkeypatch, caps):
             tool="host_bash")
 
 
-class _Model:
-    def __init__(self, *script):
-        self.script = list(script)
-        self.seen = []
+def _scripted(*script):
+    """One round per step: ``(name, args)`` calls that tool after "Einen Moment.", a string
+    answers; past the script every round answers "Fertig.". Asides get "ok"."""
+    steps = list(script)
 
-    def __call__(self, messages=None, **kw):
-        if not kw.get("tools"):
-            yield "ok"
-            return
-        self.seen.append([dict(m) for m in (messages or [])])
-        step = self.script.pop(0) if self.script else "Fertig."
+    def reply(request):
+        step = steps.pop(0) if steps else "Fertig."
         if isinstance(step, str):
-            yield step
-            return
+            return step
         name, args = step
-        yield "Einen Moment."
-        yield json.dumps({"tool_calls": [{"index": 0, "id": f"c{len(self.seen)}",
-                                          "type": "function",
-                                          "function": {"name": name, "arguments": json.dumps(args)}}]})
-        yield json.dumps({"finish_reason": "tool_calls"})
+        return vaf.ScriptedBackend.tool_call(name, args, text="Einen Moment.")
+    return vaf.ScriptedBackend(reply, aside="ok")
 
 
 @pytest.fixture
@@ -768,10 +760,9 @@ def e2e(world, monkeypatch, tmp_path):
     yield world
 
 
-def _runner_agent(monkeypatch):
+def _runner_agent(monkeypatch, *script):
     from vaf.core.agent import Agent
-    agent = Agent(register_signals=False, run_kind="chat",
-                  config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
+    agent = Agent(register_signals=False, run_kind="chat", backend=_scripted(*script))
     monkeypatch.setattr(agent, "_try_workflow", lambda *a, **k: None)
     monkeypatch.setattr(agent, "collect_room_wake", lambda **k: None)
     monkeypatch.setattr(agent, "_detect_ungrounded_result_claim", lambda text, res: (False, None))
@@ -788,12 +779,10 @@ def _runner_agent(monkeypatch):
 def test_agent_ask_card_yes_runs_once(e2e, monkeypatch, text):
     """Through the real runner: the request parks, the card shows the call, nothing in the
     request's text confirms it, and only the tap runs it, once, in the confirm wake turn."""
-    agent = _runner_agent(monkeypatch)
+    args = {"command": "uname -a"}
+    agent = _runner_agent(monkeypatch, ("host_bash", args), "Der Rechner läuft mit Linux 6.1.")
     _allow(monkeypatch, "host_bash")
     runs = _host_bash(agent, monkeypatch, "Linux host 6.1")
-    args = {"command": "uname -a"}
-    model = _Model(("host_bash", args), "Der Rechner läuft mit Linux 6.1.")
-    agent.api_backend.chat_completion = model
     client, row = _device()
     client.send(_ask(row, text=text))
     ask_task = _task_of(A1)
@@ -822,11 +811,9 @@ def test_person_turn_through_the_runner(e2e, monkeypatch):
     """A message from the app through the real runner: the turn's device and its reply id
     are bound, the card goes to that device with the reply's id, and the Yes runs the call
     inside the same turn, whose `done` carries the answer."""
-    agent = _runner_agent(monkeypatch)
+    agent = _runner_agent(monkeypatch, ("host_bash", {"command": "uname -a"}), "Linux 6.1 läuft.")
     _allow(monkeypatch, "host_bash")
     runs = _host_bash(agent, monkeypatch, "Linux host 6.1")
-    model = _Model(("host_bash", {"command": "uname -a"}), "Linux 6.1 läuft.")
-    agent.api_backend.chat_completion = model
     client, row = _device()
     mid = str(uuid.uuid4())
     client.send({"t": "msg", "id": mid, "chat": e2e.chat, "text": "Was läuft auf meinem Rechner?"})
@@ -1304,8 +1291,7 @@ def test_the_runner_unbinds_the_turn_device_before_the_turn_ends(e2e, monkeypatc
     `end_turn` and whatever it may raise. MUTATION: drop the unbind, or put it after
     `end_turn` - red."""
     import vaf.core.headless_runner as hr
-    agent = _runner_agent(monkeypatch)
-    agent.api_backend.chat_completion = _Model("Hallo.")
+    agent = _runner_agent(monkeypatch, "Hallo.")
     seen = []
     real_end = hr.end_turn
     monkeypatch.setattr(hr, "end_turn", lambda a: seen.append(

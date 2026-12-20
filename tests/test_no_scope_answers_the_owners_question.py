@@ -68,8 +68,13 @@ def stores(monkeypatch, tmp_path):
 def make_agent(stores, monkeypatch):
     def _make(identity: Identity, *, source="discord", front_office=False):
         from vaf.core.agent import Agent
-        a = Agent(register_signals=False, run_kind="chat",
-                  config_overrides={"provider": "deepseek", "api_key_deepseek": "sk-test"})
+        # The model: whichever `_Provider` the turn installs (`_turn`) answers it.
+        box = {}
+        backend = vaf.ScriptedBackend(
+            lambda request: box["provider"].round(request),
+            aside=lambda request: box["provider"].aside(request) if box else "no")
+        a = Agent(register_signals=False, run_kind="chat", backend=backend)
+        a._provider_box = box
         a.current_session_id = SESSION
         bind_identity(a, identity)
         a._current_chat_source = source
@@ -99,23 +104,27 @@ def _seed_question():
 
 
 class _Provider:
-    """Records every request, the main call (it carries tools) and every side call alike."""
+    """Records every request, the main call (a streamed round) and every side call alike."""
 
     def __init__(self, answer="Gut, ich sage den Termin bei der Praxis Weber ab."):
         self.answer, self.texts, self.main = answer, [], []
 
-    def __call__(self, messages=None, **kw):
-        self.texts.append(json.dumps(messages or [], ensure_ascii=False, default=str))
-        if kw.get("tools"):
-            self.main.append(messages or [])
-            yield self.answer
-            return
-        yield "no"
+    def _seen(self, request):
+        self.texts.append(json.dumps(request.messages, ensure_ascii=False, default=str))
+
+    def round(self, request):
+        self._seen(request)
+        self.main.append(request.messages)
+        return self.answer
+
+    def aside(self, request):
+        self._seen(request)
+        return "no"
 
 
 def _turn(agent, text):
     provider = _Provider()
-    agent.api_backend.chat_completion = provider
+    agent._provider_box["provider"] = provider
     agent.chat_step(user_input=text, raw_user_input=text, stream_callback=lambda t: None)
     return provider
 

@@ -32,6 +32,7 @@ from pathlib import Path
 import pytest
 import requests
 
+from vaf import ScriptedBackend
 from vaf.core.front_office_tools import FRONT_OFFICE_ALLOWED_TOOLS
 from vaf.core.platform import Platform
 
@@ -40,12 +41,23 @@ SCOPE = "6f9619ff-8b86-d011-b42d-00c04fc964ff"
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _make_agent(monkeypatch, tmp_path, provider):
+def _make_agent(monkeypatch, tmp_path, provider=None):
+    """The agent on a scripted model whose turns the `_Provider` that `_install` hands it
+    answers. ``provider`` names a real provider lane instead, for the one test whose subject
+    is that lane's own request shape."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
     from vaf.core.agent import Agent
-    a = Agent(register_signals=False, run_kind="chat",
-              config_overrides={"provider": provider, f"api_key_{provider}": "sk-test"})
+    if provider is None:
+        box = {}
+        backend = ScriptedBackend(
+            lambda request: box["provider"].round(request),
+            aside=lambda request: box["provider"].aside(request) if box else "ok")
+        a = Agent(register_signals=False, run_kind="chat", backend=backend)
+        a._scripted_box = box
+    else:
+        a = Agent(register_signals=False, run_kind="chat",
+                  config_overrides={"provider": provider, f"api_key_{provider}": "sk-test"})
     a.current_session_id = SESSION
     a._current_chat_source = "whatsapp"
     # The owner's identity, as on a contact's turn: an admin, with a scope.
@@ -64,7 +76,7 @@ def _front_office(agent):
 
 @pytest.fixture
 def agent(monkeypatch, tmp_path):
-    return _front_office(_make_agent(monkeypatch, tmp_path, "deepseek"))
+    return _front_office(_make_agent(monkeypatch, tmp_path))
 
 
 def _expected(agent):
@@ -73,8 +85,9 @@ def _expected(agent):
 
 class _Provider:
     """The provider. The router call is told apart by its prompt and answers what a contact's
-    own words would steer it to; the main call (the one carrying tools) answers from `script`,
-    one entry per round; every other side call gets a short plain answer."""
+    own words would steer it to; the main call (a streamed round on the scripted model, the
+    one carrying tools on a real lane) answers from `script`, one entry per round; every
+    other side call gets a short plain answer."""
 
     ROUTER_PICK = "get_contact, list_contacts, read_whatsapp_chat"
 
@@ -82,22 +95,40 @@ class _Provider:
         self.agent, self.script = agent, list(script)
         self.router_calls, self.requests = 0, []
 
-    def __call__(self, messages=None, **kw):
+    def _side(self, messages):
         prompt = str((messages or [{}])[0].get("content", ""))
         if prompt.startswith("You are a tool router"):
             self.router_calls += 1
-            yield self.ROUTER_PICK
-            return
-        if not kw.get("tools"):
-            yield "ok"
-            return
+            return self.ROUTER_PICK
+        return "ok"
+
+    def _main(self, messages, tools, tool_choice):
         self.requests.append({
-            "tools": [t["function"]["name"] for t in kw["tools"]],
-            "tool_choice": kw.get("tool_choice"),
+            "tools": list(tools),
+            "tool_choice": tool_choice,
             "scope": None if self.agent._active_tools is None else list(self.agent._active_tools),
             "text": json.dumps(messages or [], ensure_ascii=False, default=str),
         })
-        step = self.script.pop(0) if self.script else "Gern geschehen."
+        return self.script.pop(0) if self.script else "Gern geschehen."
+
+    # The scripted model's two seams.
+    def aside(self, request):
+        return self._side(request.messages)
+
+    def round(self, request):
+        step = self._main(request.messages, request.tools, None)
+        if isinstance(step, str):
+            return step
+        name, args = step
+        return ScriptedBackend.tool_call(name, args, text="Einen Moment.")
+
+    # A real provider lane's `chat_completion`, for `_make_agent(..., provider)`.
+    def __call__(self, messages=None, **kw):
+        if not kw.get("tools"):
+            yield self._side(messages)
+            return
+        step = self._main(messages, [t["function"]["name"] for t in kw["tools"]],
+                          kw.get("tool_choice"))
         if isinstance(step, str):
             yield step
             return
@@ -109,9 +140,20 @@ class _Provider:
         yield json.dumps({"finish_reason": "tool_calls"})
 
 
+def _install(agent, provider):
+    """Hand ``provider`` the agent's next turns."""
+    box = getattr(agent, "_scripted_box", None)
+    if box is not None:
+        box["provider"] = provider
+    else:
+        # The provider-named lane: its request shape (tool_choice, the resident array) is
+        # the subject, and a scripted model has no provider lane.
+        agent.api_backend.chat_completion = provider
+    return provider
+
+
 def _turn(agent, *script, text="Wer steht in deinem Adressbuch?"):
-    provider = _Provider(agent, *script)
-    agent.api_backend.chat_completion = provider
+    provider = _install(agent, _Provider(agent, *script))
     agent.chat_step(user_input=text, raw_user_input=text, stream_callback=lambda t: None)
     return provider
 
@@ -158,8 +200,7 @@ def test_the_owners_recent_tools_do_not_ride_into_a_contacts_turn(agent):
 def test_a_retry_step_offers_nothing_outside_the_set(agent):
     """The runner's correction re-run calls chat_step(skip_input=True) inside the contact's
     turn; a retry step's scope is None, which used to be every registered tool."""
-    provider = _Provider(agent)
-    agent.api_backend.chat_completion = provider
+    provider = _install(agent, _Provider(agent))
     agent.history.append({"role": "user", "content": "[SYSTEM CORRECTION] call the tool"})
     agent.chat_step(user_input="[SYSTEM CORRECTION] call the tool", skip_input=True,
                     disable_workflows=True, stream_callback=lambda t: None)
@@ -173,6 +214,9 @@ class _Sent(BaseException):
 def test_the_local_lanes_context_pressure_subset_stays_inside_the_set(monkeypatch, tmp_path):
     """The local server lane with a context still over its limit cuts the scope to a CORE
     subset that names memory_search and coding_agent. The set wins over it."""
+    # The local lane is the subject, and every post it makes is the stub below: the
+    # no-local-model switch a module on the scripted model runs with would refuse the lane.
+    monkeypatch.delenv("VAF_NO_LOCAL_INFERENCE", raising=False)
     agent = _front_office(_make_agent(monkeypatch, tmp_path, "openai"))
     agent.api_backend = None
     agent.use_server = True
@@ -260,8 +304,7 @@ def _thinking_done_turn(agent, monkeypatch, tmp_path, *, thinking):
     monkeypatch.setattr(mc, "send_to_main_messenger",
                         lambda scope, uname, msg, **kw: (sent.append(msg) or (True, "telegram")))
     monkeypatch.setattr(tm, "emit_message_to_web_ui", lambda *a, **kw: None)
-    provider = _Provider(agent, ("thinking_done", PROPOSAL), "Gern geschehen.")
-    agent.api_backend.chat_completion = provider
+    provider = _install(agent, _Provider(agent, ("thinking_done", PROPOSAL), "Gern geschehen."))
     agent.chat_step(user_input="Hallo", raw_user_input="Hallo", stream_callback=lambda t: None,
                     thinking_mode=thinking)
     return sent, tr.list_requests(SCOPE), _tool_results(agent, "thinking_done")
@@ -269,7 +312,7 @@ def _thinking_done_turn(agent, monkeypatch, tmp_path, *, thinking):
 
 def test_a_thinking_turn_still_delivers_its_thinking_done(monkeypatch, tmp_path):
     """Control: the inline delivery is the thinking run's own path and stays."""
-    agent = _make_agent(monkeypatch, tmp_path, "deepseek")
+    agent = _make_agent(monkeypatch, tmp_path)
     sent, requests, _ = _thinking_done_turn(agent, monkeypatch, tmp_path, thinking=True)
     assert requests and requests[0]["proposed_action"] == "delete_automation all"
 
@@ -280,7 +323,7 @@ def test_thinking_done_outside_its_lane_delivers_nothing(monkeypatch, tmp_path, 
     proposal to the owner's messenger and recorded it, and the owner's next "yes" would have
     carried it out with every tool the owner has. Not a thinking turn, or not inside the set:
     the call takes the normal path and is refused there."""
-    agent = _make_agent(monkeypatch, tmp_path, "deepseek")
+    agent = _make_agent(monkeypatch, tmp_path)
     if setup == "contact_turn":
         _front_office(agent)
     elif setup == "thinking_turn_outside_the_set":
@@ -336,7 +379,7 @@ def _wait_for_relearn():
 
 def test_a_failed_call_still_re_feeds_its_know_how(monkeypatch, tmp_path, ww_store):
     """Control: the reactive lane is the learning loop's own path and stays."""
-    agent = _make_agent(monkeypatch, tmp_path, "deepseek")
+    agent = _make_agent(monkeypatch, tmp_path)
     _seed_know_how(agent, monkeypatch)
     provider = _turn(agent, ("list_contacts", {}), "Ich schaue gleich nach.")
     _wait_for_relearn()

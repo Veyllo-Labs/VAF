@@ -73,7 +73,9 @@ def test_the_one_implementation_binds_the_local_admin():
 
 @pytest.fixture
 def fake_cli_agent(monkeypatch, tmp_path):
-    """`prompt_once` on a real Agent whose provider streams a think block and an answer."""
+    """`prompt_once` on a real Agent whose scripted model streams a think block and an
+    answer."""
+    from vaf import ScriptedBackend
     from vaf.core.agent import Agent
     from vaf.core.platform import Platform
 
@@ -84,17 +86,10 @@ def fake_cli_agent(monkeypatch, tmp_path):
     # import-time listener back after the test.
     monkeypatch.setattr(run_mod, "_cleanup_before_exit", lambda: None)
     a = Agent(register_signals=False, run_kind="chat",
-              config_overrides={"provider": "deepseek", "api_key_deepseek": "sk-test"})
+              backend=ScriptedBackend(lambda request: "<think>hm</think>Die Antwort ist 42.",
+                                      aside="ok"))
     monkeypatch.setattr(a, "_try_workflow", lambda *x, **k: None)
     monkeypatch.setattr(a, "_route_tools", lambda text: [])
-
-    def provider(messages=None, **kw):
-        if not kw.get("tools"):
-            yield "ok"
-            return
-        yield "<think>hm</think>"
-        yield "Die Antwort ist 42."
-    a.api_backend.chat_completion = provider
     monkeypatch.setattr(run_mod, "_make_cli_agent", lambda verbose=False, host_audio=False: a)
     return a
 

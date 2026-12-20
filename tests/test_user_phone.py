@@ -11,6 +11,7 @@ import pytest
 
 from app_link_client import link, paired_device
 from app_link_env import SCOPE_A, SCOPE_B, app_link_home  # noqa: F401  (fixture)
+from vaf import ScriptedBackend
 from vaf.core.app_link import bridge, devices, pairing, phone_tasks
 from vaf.tools.user_phone import UserPhoneTool
 
@@ -216,27 +217,15 @@ def test_the_repeat_window_ends(app_link_home, monkeypatch):
     assert phone_tasks.run_task(**kwargs) == phone_tasks.NOT_REACHABLE
 
 
-class _Model:
-    """The provider: every main call (the one carrying tools) calls `user_phone` with another
-    instruction; side calls get a short plain answer."""
-
-    def __init__(self):
-        self.main_calls = 0
-
-    def __call__(self, messages=None, **kw):
-        if not kw.get("tools"):
-            yield "ok"
-            return
-        self.main_calls += 1
-        if self.main_calls > 5:
-            yield "Ich gebe auf."
-            return
-        args = {"instruction": f"Termin {self.main_calls} eintragen"}
-        yield "Einen Moment."
-        yield json.dumps({"tool_calls": [{"index": 0, "id": f"c{self.main_calls}", "type": "function",
-                                          "function": {"name": "user_phone",
-                                                       "arguments": json.dumps(args)}}]})
-        yield json.dumps({"finish_reason": "tool_calls"})
+def _probe_every_round(request):
+    """The model: every round calls `user_phone` with another instruction (the request's
+    count of earlier calls numbers it); past five rounds it gives up. Side requests get a
+    short plain answer (`aside`)."""
+    n = 1 + sum(1 for m in request.messages if m.get("role") == "tool")
+    if n > 5:
+        return "Ich gebe auf."
+    return ScriptedBackend.tool_call("user_phone", {"instruction": f"Termin {n} eintragen"},
+                                     text="Einen Moment.")
 
 
 def test_a_second_probe_ends_the_turn(app_link_home, monkeypatch, tmp_path):
@@ -255,8 +244,8 @@ def test_a_second_probe_ends_the_turn(app_link_home, monkeypatch, tmp_path):
     paired_device(SCOPE_A)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
-    agent = Agent(register_signals=False, run_kind="chat",
-                  config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
+    backend = ScriptedBackend(_probe_every_round, aside="ok")
+    agent = Agent(register_signals=False, run_kind="chat", backend=backend)
     agent.current_session_id = "web_chat-1"
     agent._current_chat_source = "web"
     agent._current_user_scope_id = SCOPE_A
@@ -270,15 +259,14 @@ def test_a_second_probe_ends_the_turn(app_link_home, monkeypatch, tmp_path):
         return real_dispatch(**dict(kwargs, user_scope_id=SCOPE_A, username="alice",
                                     session_id="web_chat-1"))
     monkeypatch.setattr(agent.tools["user_phone"], "run", _run)
-    model = _Model()
-    agent.api_backend.chat_completion = model
     streamed = []
     out = agent.chat_step(user_input="Trag mir morgen 10 Uhr Zahnarzt ein",
                           stream_callback=streamed.append)
     closing = vocab.pick("app_task_unreachable", "de")
     assert closing.startswith("Deine Veyllo App ist gerade nicht verbunden")
     assert len(calls) == 2, calls
-    assert model.main_calls == 2, "no model call after the second probe"
+    assert len([r for r in backend.requests if r.streamed]) == 2, \
+        "no model call after the second probe"
     assert out == closing and agent.history[-1] == {"role": "assistant", "content": closing}
     assert agent._turn_closed_by_tool is True
     assert "".join(str(x) for x in streamed).rstrip().endswith(closing)

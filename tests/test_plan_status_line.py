@@ -19,10 +19,9 @@ MUTATION: compute the line once per turn again and the first test goes red; let 
 a placeholder plan as set and the placeholder test goes red; drop the gate-active check and
 the automation test goes red.
 """
-import json
-
 import pytest
 
+from vaf import ScriptedBackend
 from vaf.core.platform import Platform
 
 SESSION = "green123456"
@@ -45,9 +44,12 @@ def agent(monkeypatch, tmp_path):
     monkeypatch.setattr(Config, "get", staticmethod(
         lambda key, default=None: True if key == "plan_gate_enabled" else _get(key, default)))
     from vaf.core.agent import Agent
+    # The model: the `_Model` the turn hands the agent (`_turn`) answers its rounds.
+    box = {}
     a = Agent(register_signals=False, run_kind="chat",
-              config_overrides={"provider": "openai", "api_key_openai": "sk-test",
-                                "plan_gate_enabled": True})
+              config_overrides={"plan_gate_enabled": True},
+              backend=ScriptedBackend(lambda request: box["model"].round(request), aside="ok"))
+    a._model_box = box
     a._noninteractive = False
     a.current_session_id = SESSION
     a._current_chat_source = "web"
@@ -64,24 +66,16 @@ class _Model:
     def __init__(self, plan):
         self.plan, self.requests = plan, []
 
-    def __call__(self, messages=None, **kw):
-        if not kw.get("tools"):
-            yield "ok"
-            return
-        messages = messages or []
+    def round(self, request):
+        messages = request.messages
         answered = any(m.get("role") == "tool" and m.get("name") == "update_working_memory"
                        for m in messages)
         block = next((str(m.get("content")) for m in messages if m.get("role") == "user"
                       and str(m.get("content")).lstrip().startswith("<turn>")), "")
         self.requests.append((answered, block))
         if answered:
-            yield "Fertig."
-            return
-        call = {"index": 0, "id": "c1", "type": "function",
-                "function": {"name": "update_working_memory",
-                             "arguments": json.dumps({"plan": self.plan})}}
-        yield json.dumps({"tool_calls": [call]})
-        yield json.dumps({"finish_reason": "tool_calls"})
+            return "Fertig."
+        return ScriptedBackend.tool_call("update_working_memory", {"plan": self.plan})
 
     def before(self):
         return [b for answered, b in self.requests if not answered]
@@ -91,7 +85,7 @@ class _Model:
 
 
 def _turn(agent, model):
-    agent.api_backend.chat_completion = model
+    agent._model_box["model"] = model
     agent.chat_step(user_input=REQUEST, stream_callback=lambda t: None)
     return model
 

@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from vaf import ScriptedBackend
 from vaf.core.platform import Platform
 from vaf.core.project_context import find_project_context_file
 
@@ -43,7 +44,7 @@ def agent(monkeypatch, tmp_path):
     monkeypatch.setattr(Platform, "documents_dir", staticmethod(lambda: tmp_path / "docs"))
     from vaf.core.agent import Agent
     a = Agent(register_signals=False, run_kind="chat",
-              config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
+              backend=ScriptedBackend(lambda request: "Fertig.", aside="Fertig."))
     a.init_chat()
     return a
 
@@ -105,22 +106,10 @@ def test_a_session_switch_forgets_the_last_chats_folder(agent, tmp_path, monkeyp
     assert agent._chat_project_dir == ""
 
 
-class _Model:
-    def __init__(self):
-        self.prompts = []
-
-    def __call__(self, messages=None, **kw):
-        if kw.get("tools"):
-            self.prompts.append(str((messages or [{}])[0].get("content") or ""))
-        yield "Fertig."
-
-
 def test_the_next_chat_does_not_inherit_the_last_ones(agent, tmp_path):
     base = tmp_path / "docs" / "VAF_Projects" / "ab12cd34"
     alpha = _project(base / "chat-a", "ALPHA RULES")
     bravo = _project(base / "chat-b", "BRAVO RULES")
-    model = _Model()
-    agent.api_backend.chat_completion = model
     agent._current_chat_source = "web"
     agent._chat_project_dir = str(alpha)
     agent.chat_step(user_input="Hallo", stream_callback=lambda t: None)
@@ -129,7 +118,9 @@ def test_the_next_chat_does_not_inherit_the_last_ones(agent, tmp_path):
     agent.chat_step(user_input="Und jetzt?", stream_callback=lambda t: None)
     prompt = agent.history[0]["content"]
     assert "BRAVO RULES" in prompt and "ALPHA RULES" not in prompt
-    assert json.dumps(model.prompts[-1]).count("PROJECT CONTEXT") == 1
+    last_round = [r for r in agent.api_backend.requests if r.streamed][-1]
+    last_prompt = str((last_round.messages or [{}])[0].get("content") or "")
+    assert json.dumps(last_prompt).count("PROJECT CONTEXT") == 1
 
 
 def test_a_link_out_of_the_ceiling_is_not_read(tmp_path):

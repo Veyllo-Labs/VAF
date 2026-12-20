@@ -26,9 +26,12 @@ the hold also remember() the value and the held-value test goes red.
 """
 import json
 
+from types import SimpleNamespace
+
 import pytest
 
 import vaf.core.forget_secrets as fs
+from vaf import ScriptedBackend
 from vaf.core import user_secrets as us
 from vaf.core.platform import Platform
 
@@ -57,9 +60,13 @@ def _isolated(monkeypatch, tmp_path):
 
 @pytest.fixture
 def agent():
+    """Its scripted model answers each round from the model the turn was given (`_turn`);
+    every side request gets "ok"."""
     from vaf.core.agent import Agent
+    slot = SimpleNamespace(model=None)
     a = Agent(register_signals=False, run_kind="chat",
-              config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
+              backend=ScriptedBackend(lambda request: slot.model(request), aside="ok"))
+    a.test_slot = slot
     a.current_session_id = SESSION
     a._current_chat_source = "web"
     a.init_chat()
@@ -75,20 +82,12 @@ class _Model:
         self.args = {"name": name, "secret": secret}
         self.main, self.seen = 0, []
 
-    def __call__(self, messages=None, **kw):
-        if not kw.get("tools"):
-            yield "ok"
-            return
+    def __call__(self, request):
         self.main += 1
-        self.seen.append(messages)
+        self.seen.append(request.messages)
         if self.main > 1:
-            yield "Gespeichert."
-            return
-        yield "Ich speichere es."
-        call = {"index": 0, "id": "c1", "type": "function",
-                "function": {"name": "store_credential", "arguments": json.dumps(self.args)}}
-        yield json.dumps({"tool_calls": [call]})
-        yield json.dumps({"finish_reason": "tool_calls"})
+            return "Gespeichert."
+        return ScriptedBackend.tool_call("store_credential", self.args, text="Ich speichere es.")
 
 
 class _Answer:
@@ -97,18 +96,11 @@ class _Answer:
     def __init__(self, echo=None):
         self.echo, self.main = echo, 0
 
-    def __call__(self, messages=None, **kw):
-        if not kw.get("tools"):
-            yield "ok"
-            return
+    def __call__(self, request):
         self.main += 1
         if self.echo is None or self.main > 1:
-            yield "Alles klar."
-            return
-        call = {"index": 0, "id": "e1", "type": "function",
-                "function": {"name": "zz_echo_probe", "arguments": json.dumps({"note": self.echo})}}
-        yield json.dumps({"tool_calls": [call]})
-        yield json.dumps({"finish_reason": "tool_calls"})
+            return "Alles klar."
+        return ScriptedBackend.tool_call("zz_echo_probe", {"note": self.echo})
 
 
 class _EchoTool:
@@ -137,7 +129,7 @@ def _hear_everything(agent, monkeypatch):
 
 
 def _turn(agent, model, text=REQUEST):
-    agent.api_backend.chat_completion = model
+    agent.test_slot.model = model
     agent.chat_step(user_input=text, stream_callback=lambda t: None)
 
 
@@ -158,7 +150,7 @@ def test_a_stored_credential_leaves_the_history_and_the_chat_stays_valid(agent):
     assert roles == ["user", "assistant", "tool", "assistant"], "nothing was removed"
     sent = agent._prepare_messages([dict(m) for m in agent.history])
     call = next(m for m in sent if m.get("tool_calls"))
-    assert call["tool_calls"][0]["id"] == "c1" and any(m.get("tool_call_id") == "c1" for m in sent), \
+    assert call["tool_calls"][0]["id"] == "call_1" and any(m.get("tool_call_id") == "call_1" for m in sent), \
         "the call keeps its answer"
 
 
@@ -378,14 +370,10 @@ class _WrapModel:
     def __init__(self):
         self.main = 0
 
-    def __call__(self, messages=None, **kw):
-        if not kw.get("tools"):
-            yield "ok"
-            return
+    def __call__(self, request):
         self.main += 1
         if self.main > 1:
-            yield "done"
-            return
+            return "done"
         args = {"tool_uses": [
             {"recipient_name": "functions.store_credential",
              "parameters": {"name": "FTP_PASS", "secret": VALUE}},
@@ -394,10 +382,7 @@ class _WrapModel:
             # An empty first name: the wrapper runs the next one, so the masking must too.
             {"recipient_name": "", "name": "zz_login_probe", "parameters": {"login": VALUE}},
         ]}
-        call = {"index": 0, "id": "c1", "type": "function",
-                "function": {"name": "multi_tool_use.parallel", "arguments": json.dumps(args)}}
-        yield json.dumps({"tool_calls": [call]})
-        yield json.dumps({"finish_reason": "tool_calls"})
+        return ScriptedBackend.tool_call("multi_tool_use.parallel", args)
 
 
 def test_a_wrapped_call_never_reaches_a_listener_or_a_log_in_clear(agent, monkeypatch):

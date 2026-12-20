@@ -17,6 +17,7 @@ pin and the third goes red.
 """
 import pytest
 
+from vaf import ScriptedBackend
 from vaf.core.platform import Platform
 
 TEXT = "Setz einen lokalen Testserver auf und teste ihn."
@@ -30,14 +31,12 @@ def agent(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
     from vaf.core.agent import Agent
+    # Every round and every aside answers "Fertig." (`a.aside_text` for the asides).
     a = Agent(register_signals=False, run_kind="chat",
-              config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
+              backend=ScriptedBackend(lambda request: "Fertig.",
+                                      aside=lambda request: a.aside_text))
+    a.aside_text = "Fertig."
     a.current_session_id = "green123456"
-
-    def model(messages=None, **kw):
-        yield "Fertig."
-
-    a.api_backend.chat_completion = model
     return a
 
 
@@ -95,7 +94,7 @@ def test_the_measured_trigger(agent, monkeypatch):
     not. (Evidence for the fix above; the heuristics themselves are unchanged.)"""
     from vaf.core.agent import _build_workflow_suggestion_note
 
-    agent.api_backend.chat_completion = lambda messages=None, **kw: iter(())
+    agent.aside_text = ""
     note = _build_workflow_suggestion_note(WORKFLOW_HINT, TEXT)
     assert "coding_agent" in agent._route_tools(note + "\n" + TEXT)
     assert "coding_agent" not in agent._route_tools(TEXT)

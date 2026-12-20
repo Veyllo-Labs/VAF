@@ -4,7 +4,7 @@
 """A home of the test's own for the app link: configuration, ssl directory, device store,
 a fresh task queue, the security events captured in memory, and the Veyllo App lane on for
 two accounts. And the worlds a request of the app's agent runs in: the real runner with only
-the provider faked (``runner_world``, ``_run_app_turn``) and the real `Agent`
+the model scripted (``runner_world``, ``_run_app_turn``) and the real `Agent`
 (``agent_world``), shared by the tests of requests and of their confirmation cards."""
 import contextvars
 from dataclasses import dataclass, field
@@ -227,19 +227,13 @@ def _run_app_turn(monkeypatch, world, text, **meta):
     from vaf.core.agent import Agent
     from vaf.core.app_link import bridge as app_bridge
     from vaf.core.task_queue import AgentTask
-    agent = Agent(register_signals=False, run_kind="chat",
-                  config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
+    # Every request, rounds and asides, gets the same answer; `seen` is what each one sent.
+    backend = vaf.ScriptedBackend(lambda request: "Morgen ist frei.", aside="Morgen ist frei.")
+    agent = Agent(register_signals=False, run_kind="chat", backend=backend)
     monkeypatch.setattr(agent, "_try_workflow", lambda *a, **k: None)
     monkeypatch.setattr(agent, "_detect_ungrounded_result_claim", lambda text, res: (False, None))
     monkeypatch.setattr(agent, "collect_room_wake", lambda **k: None)
     agent.init_chat()
-    seen = []
-
-    def provider(messages=None, **kw):
-        seen.append([dict(m) for m in (messages or [])])
-        yield "Morgen ist frei."
-
-    agent.api_backend.chat_completion = provider
     sent = {"finished": []}
     monkeypatch.setattr(app_bridge, "turn_started", lambda m, **k: "rid")
     monkeypatch.setattr(app_bridge, "stream_round", lambda *a, **k: None)
@@ -252,6 +246,8 @@ def _run_app_turn(monkeypatch, world, text, **meta):
         "user_scope_id": RUNNER_SCOPE, "username": "bobq7", "origin_channel": "veyllo_app",
         "task_class": "interactive", "app_device_id": "dev-1", **meta})
     run_runner(monkeypatch, agent, [task])
+    seen = [request.messages for request in backend.requests]
+    assert any(request.streamed for request in backend.requests), "the turn reached no model"
     from vaf.core.session import SessionManager
     stored = SessionManager()._read_session_file(world.sessions / f"{RUNNER_CHAT}.json")
     return SimpleNamespace(stored=stored, seen=seen, sent=sent, recorded=recorded)

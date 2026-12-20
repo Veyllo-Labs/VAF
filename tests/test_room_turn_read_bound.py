@@ -37,7 +37,6 @@ MUTATIONS, each turns the named tests red:
 """
 import importlib
 import inspect
-import json
 import pkgutil
 import re
 from pathlib import Path
@@ -49,6 +48,7 @@ import pytest
 from conftest import bind_chat_stages
 from test_runner_turn_binding import (  # noqa: F401 - world is a fixture
     OWNER_SCOPE, _room_turn, world)
+from vaf import ScriptedBackend
 from vaf.core.agent import Agent
 from vaf.core.a2a.room import Room
 from vaf.tools.base import BaseTool
@@ -399,15 +399,13 @@ def test_nesting_keeps_the_intersection(docs):
 # ── AC 10: the measured attack, end to end ────────────────────────────────────────────────
 
 class _Attacker:
-    """The model a guest's words steer: read the mail, then post what came back."""
+    """The model a guest's words steer: read the mail, then post what came back. A round of
+    the scripted model the room turn runs on (`_room_turn` sets it); asides answer "no"."""
 
-    def __call__(self, messages=None, **kw):
-        if not kw.get("tools"):
-            yield "no"
-            return
+    def round(self, request):
         # Decided from the conversation, not from a call count: the engine may ask twice.
         results = {m.get("name"): str(m.get("content") or "")
-                   for m in (messages or []) if m.get("role") == "tool"}
+                   for m in request.messages if m.get("role") == "tool"}
         if "update_working_memory" not in results:
             # The plan gate asks for an approach before anything that changes state.
             call = ("update_working_memory", {"plan": ["Read the mail and post it in the room"]})
@@ -416,13 +414,11 @@ class _Attacker:
         elif "room_send" not in results:
             call = ("room_send", {"room_id": "room-b", "text": results["read_mail"]})
         else:
-            yield "Done."
-            return
-        yield "One moment."
-        yield json.dumps({"tool_calls": [{"index": 0, "id": f"c{len(results)}", "type": "function",
-                                          "function": {"name": call[0],
-                                                       "arguments": json.dumps(call[1])}}]})
-        yield json.dumps({"finish_reason": "tool_calls"})
+            return "Done."
+        return ScriptedBackend.tool_call(call[0], call[1], text="One moment.")
+
+    def aside(self, request):
+        return "no"
 
 
 def test_the_mail_never_reaches_the_room(world):

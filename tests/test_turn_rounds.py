@@ -11,8 +11,9 @@ round's text, written before the forced tool call, was shown below the tool card
 now marks each generation (`round_start`, `TurnStatus.rounds`) and the hosts lay a turn out
 per round.
 
-On the real `Agent` with only the provider faked (the local server's HTTP post, the API
-lane's `chat_completion`), and through the real queue runner with the provider faked.
+On the real `Agent` with only the model replaced (the local server's HTTP post, or a
+`vaf.ScriptedBackend`), and through the real queue runner with the API lane's
+`chat_completion` faked (one of its turns needs a Stop after a round's last frame).
 
 MUTATIONS, each turns the named test red:
 - remove the `round_start` emit, or move it below the provider request
@@ -46,6 +47,7 @@ import pytest
 import requests
 
 import vaf
+from vaf import ScriptedBackend
 from vaf.core.platform import Platform
 from vaf.core.session import TurnRound, TurnStatus
 
@@ -139,9 +141,17 @@ def make(monkeypatch, tmp_path):
     from vaf.core.agent import Agent
 
     def _make(lane="server"):
-        a = Agent(register_signals=False, run_kind="chat",
-                  config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
-        if lane == "server":
+        if lane == "api":
+            # A scripted model: each round asks `a.step(request)` (set by `_api_turn`).
+            a = Agent(register_signals=False, run_kind="chat",
+                      backend=ScriptedBackend(lambda request: a.step(request), aside="ok"))
+        else:
+            # This module also builds on a scripted model, so tests/conftest.py refuses local
+            # inference for it; this lane is the local server on purpose, its HTTP replaced
+            # by `requests.post` in `_health_turn`.
+            monkeypatch.delenv("VAF_NO_LOCAL_INFERENCE", raising=False)
+            a = Agent(register_signals=False, run_kind="chat",
+                      config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
             a.api_backend = None
             a.use_server = True
         monkeypatch.setattr(a, "_try_workflow", lambda *x, **k: None)
@@ -223,27 +233,20 @@ def test_rounds_record_tools_and_answers(make, monkeypatch):
 
 
 def _api_turn(agent, script, text=ASK):
-    """The API lane: each main call answers from `script` (a text, or a tool call tuple)."""
-    calls = []
+    """A scripted turn: each round answers from `script` (a text, or a tool call tuple)."""
+    rounds = []
 
-    def model(messages=None, **kw):
-        if not kw.get("tools"):
-            yield "ok"
-            return
-        calls.append(kw)
-        if len(calls) > 8:
+    def step(request):
+        rounds.append(request)
+        if len(rounds) > 8:
             raise AssertionError("runaway turn")
         step = script.pop(0) if script else "Fertig."
         if isinstance(step, str):
-            yield step
-            return
-        yield "Einen Moment."
-        yield json.dumps({"tool_calls": [{"index": 0, "id": f"c{len(calls)}", "type": "function",
-                                          "function": {"name": step[0], "arguments": "{}"}}]})
-        yield json.dumps({"finish_reason": "tool_calls"})
-    agent.api_backend.chat_completion = model
+            return step
+        return ScriptedBackend.tool_call(step[0], {}, text="Einen Moment.")
+    agent.step = step
     agent.chat_step(user_input=text, raw_user_input=text, stream_callback=_Buffer([]))
-    return calls
+    return rounds
 
 
 def test_rounds_grounding_correction(make, monkeypatch):
@@ -268,7 +271,7 @@ def test_rounds_auto_continue_marks_both_answers(make, monkeypatch):
     _api_turn(agent, ["Hier ist die Liste der zehn Pakete: numpy, pandas und acht weitere.",
                       (TASK,), "Alle zehn Pakete sind jetzt installiert."])
     assert [(r.round, r.tool_call_ids, r.answer) for r in agent.last_turn.rounds] == [
-        (1, (), True), (2, ("c2",), False), (3, (), True)]
+        (1, (), True), (2, ("call_1",), False), (3, (), True)]
 
 
 def test_rounds_do_not_change_equality():

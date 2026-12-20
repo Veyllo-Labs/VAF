@@ -393,9 +393,12 @@ def isolated(monkeypatch, tmp_path):
 
 
 def _make_agent(run_kind="chat"):
+    """Round 1 calls list_workflows (reads, no path: the account's file jail is not this
+    test's subject), round 2 answers."""
+    from vaf import ScriptedBackend as SB
     from vaf.core.agent import Agent
     a = Agent(register_signals=False, run_kind=run_kind,
-              config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
+              backend=SB([SB.tool_call("list_workflows", {}), "Fertig."], aside="ok"))
     a.current_session_id = SESSION
     a._current_chat_source = "web"
     a.init_chat()
@@ -403,30 +406,8 @@ def _make_agent(run_kind="chat"):
     return a
 
 
-class _Model:
-    """Round 1 calls list_workflows (reads, no path: the account's file jail is not this
-    test's subject), round 2 answers."""
-
-    def __init__(self):
-        self.main = 0
-
-    def __call__(self, messages=None, **kw):
-        if not kw.get("tools"):
-            yield "ok"
-            return
-        self.main += 1
-        if self.main > 1:
-            yield "Fertig."
-            return
-        call = {"index": 0, "id": "call-1", "type": "function",
-                "function": {"name": "list_workflows", "arguments": json.dumps({})}}
-        yield json.dumps({"tool_calls": [call]})
-        yield json.dumps({"finish_reason": "tool_calls"})
-
-
 def _turn(agent, turn_id="turn-1"):
     from vaf.core.subagent_ipc import set_current_turn_id
-    agent.api_backend.chat_completion = _Model()
 
     def run():
         set_current_turn_id(turn_id)
@@ -450,7 +431,7 @@ def test_a_chat_turn_is_stamped(isolated):
             assert event.run_kind == "chat" and event.background is False
     assert {e.user_scope_id for e in funnel} == {agent._current_user_scope_id}
     assert agent._current_user_scope_id, "the turn ran with an account"
-    assert [e.tool_call_id for e in funnel] == ["call-1", "call-1"]
+    assert [e.tool_call_id for e in funnel] == ["call_1", "call_1"]
 
 
 def test_a_turn_publishes_its_cards(isolated):
@@ -462,11 +443,11 @@ def test_a_turn_publishes_its_cards(isolated):
     cards = [e for e in heard if e.type == "tool_update"]
     assert [c.data["subType"] for c in cards] == ["start", "end"], cards[-1].data
     assert [list(c.data) for c in cards] == [["subType", "toolId", "name", "data"]] * 2
-    assert all(c.data["toolId"] == "call-1" and c.data["name"] == "list_workflows"
+    assert all(c.data["toolId"] == "call_1" and c.data["name"] == "list_workflows"
                for c in cards)
     assert json.loads(cards[0].data["data"]) == {}
     assert cards[1].data["data"], "the end card carries the result"
-    assert all(c.session_id == SESSION and c.tool_call_id == "call-1" for c in cards)
+    assert all(c.session_id == SESSION and c.tool_call_id == "call_1" for c in cards)
 
 
 def test_listeners_hear_the_slot_vocabulary(isolated):
@@ -479,8 +460,14 @@ def test_listeners_hear_the_slot_vocabulary(isolated):
     agent.set_event_sink(slot.append)
     agent.add_event_listener(heard.append)
     _turn(agent)
-    assert [e["type"] for e in slot] == ["round_start", "tool_start", "tool_end", "round_start"]
-    same = [e for e in heard if e.type in ("round_start", "tool_start", "tool_end")]
+    # The model calls' own pair (`llm_start` / `llm_end`, the routers' and the rounds')
+    # reaches the sink too, from the backend; the turn's vocabulary between them is fixed.
+    turn = [e["type"] for e in slot if e["type"] not in ("llm_start", "llm_end")]
+    assert turn == ["round_start", "tool_start", "tool_end", "round_start"]
+    assert [e["type"] for e in slot if e["type"].startswith("llm_")] \
+        == ["llm_start", "llm_end"] * ((len(slot) - len(turn)) // 2)
+    same = [e for e in heard
+            if e.type in ("round_start", "tool_start", "tool_end", "llm_start", "llm_end")]
     assert [(e.type, e.data) for e in same] == [
         (s["type"], {k: v for k, v in s.items() if k != "type"}) for s in slot]
     assert not [e for e in slot if e["type"] in UI_TYPES]

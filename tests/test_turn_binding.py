@@ -116,27 +116,17 @@ def _seed(session_id, *, scope, username=None, messages=(), metadata=None):
     SessionManager().save(session, sync_state=False)
 
 
-class _Provider:
-    """Records every request, the main call (it carries tools) and every side call alike."""
-
-    def __init__(self, answer="Gern."):
-        self.answer, self.texts, self.main, self.tools = answer, [], [], []
-
-    def __call__(self, messages=None, **kw):
-        self.texts.append(json.dumps(messages or [], ensure_ascii=False, default=str))
-        if kw.get("tools"):
-            self.main.append(messages or [])
-            self.tools.append(sorted(t["function"]["name"] for t in kw["tools"]))
-            yield self.answer
-            return
-        yield "no"
-
-
 def _turn(agent, text="Was steht heute an?"):
-    provider = _Provider()
-    agent.api_backend.chat_completion = provider
+    """One turn, and what its requests carried, read off the scripted model: ``texts`` every
+    request (the rounds and every side call alike), ``main`` and ``tools`` the rounds."""
+    before = len(agent.api_backend.requests)
     agent.chat_step(user_input=text, raw_user_input=text, stream_callback=lambda t: None)
-    return provider
+    requests = agent.api_backend.requests[before:]
+    rounds = [r for r in requests if r.streamed]
+    return SimpleNamespace(
+        texts=[json.dumps(r.messages, ensure_ascii=False, default=str) for r in requests],
+        main=[r.messages for r in rounds],
+        tools=[sorted(r.tools) for r in rounds])
 
 
 @pytest.fixture
@@ -173,7 +163,7 @@ def world(monkeypatch, tmp_path):
     def _make():
         from vaf.core.agent import Agent
         agent = Agent(register_signals=False, run_kind="chat",
-                      config_overrides={"provider": "deepseek", "api_key_deepseek": "sk-test"})
+                      backend=vaf.ScriptedBackend(lambda request: "Gern.", aside="no"))
         agent._current_chat_source = "web"
         monkeypatch.setattr(agent, "_try_workflow", lambda *args, **kw: None)
         agent.init_chat()

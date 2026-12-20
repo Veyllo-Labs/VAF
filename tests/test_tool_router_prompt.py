@@ -21,6 +21,7 @@ and the category test goes red.
 """
 import pytest
 
+from vaf import ScriptedBackend
 from vaf.core.agent import _TURN_RIDERS, _apply_tool_cap, _task_tools_first
 from vaf.core.platform import Platform
 
@@ -32,8 +33,9 @@ def agent(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
     from vaf.core.agent import Agent
+    # The router's call is not streamed: an aside, answered by `a.router(request)`.
     a = Agent(register_signals=False, run_kind="chat",
-              config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
+              backend=ScriptedBackend([], aside=lambda request: a.router(request)))
     a.current_session_id = "green123456"
     return a
 
@@ -42,13 +44,13 @@ def _router(agent, answer):
     """Point the router's LLM at a fixed answer; returns the list the prompts land in."""
     prompts = []
 
-    def backend(messages=None, **kw):
-        prompts.append(str(messages[0]["content"]))
+    def router(request):
+        prompts.append(str(request.messages[0]["content"]))
         if isinstance(answer, Exception):
             raise answer
-        yield answer
+        return answer
 
-    agent.api_backend.chat_completion = backend
+    agent.router = router
     return prompts
 
 

@@ -19,6 +19,7 @@ call load every tool and the fourth goes red.
 import pytest
 import requests
 
+from vaf import ScriptedBackend
 from vaf.core.agent import _apply_tool_cap
 from vaf.core.platform import Platform
 
@@ -30,11 +31,20 @@ TWELVE = ["web_search", "research_agent", "coding_agent", "git_status", "git_add
 
 @pytest.fixture
 def agent(monkeypatch, tmp_path):
+    """A real Agent on a scripted model: every round answers "Fertig." and calls
+    `a.on_round(request)` first; every aside calls `a.on_aside(request)`."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Platform, "data_dir", staticmethod(lambda: tmp_path / "data"))
     from vaf.core.agent import Agent
+
+    def round_(request):
+        a.on_round(request)
+        return "Fertig."
+
     a = Agent(register_signals=False, run_kind="chat",
-              config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
+              backend=ScriptedBackend(round_, aside=lambda request: a.on_aside(request)))
+    a.on_round = lambda request: None
+    a.on_aside = lambda request: ""
     a.current_session_id = "green123456"
     monkeypatch.setattr(a, "_try_workflow", lambda *args, **kw: None)
     return a
@@ -44,12 +54,11 @@ def _tools_the_model_sees(agent, text="Hallo"):
     """Run one turn and return the tool set of the first main-model call (None = ALL)."""
     seen = []
 
-    def model(messages=None, **kw):
+    def model(request):
         if not seen:
             seen.append(None if agent._active_tools is None else list(agent._active_tools))
-        yield "Fertig."
 
-    agent.api_backend.chat_completion = model
+    agent.on_round = model
     agent.chat_step(user_input=text, raw_user_input=text, stream_callback=lambda t: None)
     return seen[0]
 
@@ -77,6 +86,9 @@ class _Sent(BaseException):
 def test_the_context_pressure_subset_keeps_search_tools(agent, monkeypatch):
     """The local server lane, context still over its limit after compression: the tool set is
     cut to the CORE subset. `search_tools` must be in it."""
+    # This module builds on a scripted model, so tests/conftest.py refuses local inference for
+    # it; this turn takes the local server lane on purpose, its HTTP replaced by `post`.
+    monkeypatch.delenv("VAF_NO_LOCAL_INFERENCE", raising=False)
     agent.config["router_max_tools"] = 40
     agent.api_backend = None
     agent.use_server = True
@@ -104,17 +116,22 @@ def test_the_context_pressure_subset_keeps_search_tools(agent, monkeypatch):
 def test_a_failed_router_call_offers_discovery_not_every_tool(agent):
     """The router's own LLM call raises: the turn gets the discovery tools (plus the tools of
     the last turns, none in a fresh chat), not ALL tools."""
-    main = []
+    main, routed = [], []
 
-    def backend(messages=None, **kw):
-        prompt = str((messages or [{}])[0].get("content", ""))
+    def aside(request):
+        prompt = str((request.messages or [{}])[0].get("content", ""))
         if prompt.startswith("You are a tool router"):
+            routed.append(prompt)
             raise RuntimeError("provider down")
+        return ""
+
+    def model(request):
         if not main:
             main.append(None if agent._active_tools is None else list(agent._active_tools))
-        yield "Fertig."
 
-    agent.api_backend.chat_completion = backend
+    agent.on_aside = aside
+    agent.on_round = model
     agent.chat_step(user_input="Hallo", raw_user_input="Hallo", stream_callback=lambda t: None)
+    assert routed, "the router's own call never reached the model"
     assert main and main[0] is not None, "a failed router call loaded every tool"
     assert set(main[0]) == DISCOVERY

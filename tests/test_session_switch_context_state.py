@@ -49,6 +49,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from vaf import ScriptedBackend
 from vaf.core.front_office_tools import FRONT_OFFICE_ALLOWED_TOOLS
 from vaf.core.platform import Platform
 
@@ -120,26 +121,15 @@ def _carried(text, tag=OWNER_TAG):
     return [m for m in _markers(tag) if m in text]
 
 
-class _Provider:
-    """Records every request, the main call (it carries tools) and every side call alike."""
-
-    def __init__(self, answer="Gern."):
-        self.answer, self.texts, self.main = answer, [], []
-
-    def __call__(self, messages=None, **kw):
-        self.texts.append(json.dumps(messages or [], ensure_ascii=False, default=str))
-        if kw.get("tools"):
-            self.main.append(messages or [])
-            yield self.answer
-            return
-        yield "no"
-
-
 def _turn(agent, text="Was hatten wir zuletzt besprochen?"):
-    provider = _Provider()
-    agent.api_backend.chat_completion = provider
+    """One turn, and what its requests carried, read off the scripted model: ``texts`` every
+    request (the rounds and every side call alike), ``main`` the rounds."""
+    before = len(agent.api_backend.requests)
     agent.chat_step(user_input=text, raw_user_input=text, stream_callback=lambda t: None)
-    return provider
+    requests = agent.api_backend.requests[before:]
+    return SimpleNamespace(
+        texts=[json.dumps(r.messages, ensure_ascii=False, default=str) for r in requests],
+        main=[r.messages for r in requests if r.streamed])
 
 
 def _runner_save(agent, session_id, task=None):
@@ -183,7 +173,7 @@ def make_agent(monkeypatch, tmp_path):
     def _make():
         from vaf.core.agent import Agent
         agent = Agent(register_signals=False, run_kind="chat",
-                      config_overrides={"provider": "deepseek", "api_key_deepseek": "sk-test"})
+                      backend=ScriptedBackend(lambda request: "Gern.", aside="no"))
         agent._current_chat_source = "web"
         monkeypatch.setattr(agent, "_try_workflow", lambda *args, **kw: None)
         agent.init_chat()

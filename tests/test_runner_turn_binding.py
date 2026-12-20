@@ -4,7 +4,7 @@
 """The runner's three lanes bind their turns through one primitive (vaf/core/turn_binding.py).
 
 One agent per worker serves every chat and every account. MEASURED BEFORE THE FIX, through
-the real runner and with only the provider faked: an agent room's turn for another account's
+the real runner and with only the model scripted: an agent room's turn for another account's
 room carried the owner's chat history and five context markers, and the room's exchange stayed
 in the owner chat's in-memory history, so that chat's next request carried it; the room turn's
 tools resolved the last chat's session (its workspace, its sub-agent stamp); a user's chat had
@@ -94,19 +94,42 @@ def _seed(session_id, *, scope, username=None, messages=(), metadata=None, **fie
 
 
 class _Provider:
-    """Records every request; `probe(agent)` is read during the main call."""
+    """The model of the turns it is set for (`_use`): records every request, rounds and
+    asides; `probe(agent)` is read during each round, which answers `answer`; an aside
+    answers "no"."""
 
     def __init__(self, answer="Gern.", probe=None):
         self.answer, self.texts, self.probe, self.seen = answer, [], probe, []
 
-    def __call__(self, messages=None, **kw):
-        self.texts.append(json.dumps(messages or [], ensure_ascii=False, default=str))
-        if kw.get("tools"):
-            if self.probe:
-                self.seen.append(self.probe())
-            yield self.answer
-            return
-        yield "no"
+    def _record(self, request):
+        self.texts.append(json.dumps(request.messages, ensure_ascii=False, default=str))
+
+    def round(self, request):
+        self._record(request)
+        if self.probe:
+            self.seen.append(self.probe())
+        return self.answer
+
+    def aside(self, request):
+        self._record(request)
+        return "no"
+
+
+def _scripted_slot():
+    """One scripted model per agent whose answers come from the `_Provider` set last, so one
+    agent can serve several turns, each with its own recorder."""
+    from vaf import ScriptedBackend
+    slot = SimpleNamespace(current=None)
+
+    def _round(request):
+        assert slot.current is not None, "a turn ran with no model set for it"
+        return slot.current.round(request)
+    return slot, ScriptedBackend(
+        _round, aside=lambda request: slot.current.aside(request) if slot.current else "no")
+
+
+def _use(agent, provider):
+    agent.test_model.current = provider
 
 
 def _task(session_id, identity, text, source="web", **meta):
@@ -172,8 +195,9 @@ def world(monkeypatch, tmp_path):
 
     def _make():
         from vaf.core.agent import Agent
-        agent = Agent(register_signals=False, run_kind="chat",
-                      config_overrides={"provider": "deepseek", "api_key_deepseek": "sk-test"})
+        slot, backend = _scripted_slot()
+        agent = Agent(register_signals=False, run_kind="chat", backend=backend)
+        agent.test_model = slot
         agent._current_chat_source = "web"
         monkeypatch.setattr(agent, "_try_workflow", lambda *args, **kw: None)
         monkeypatch.setattr(agent, "_room_unattended_report", lambda *a, **k: None)
@@ -194,7 +218,7 @@ def _queue_turn(agent, task, provider=None):
     from vaf.core.session import SessionManager
     provider = provider or _Provider()
     bind_turn(agent, _task_turn_binding(task, SessionManager()))
-    agent.api_backend.chat_completion = provider
+    _use(agent, provider)
     try:
         agent.chat_step(user_input=task.input_text, raw_user_input=task.input_text,
                         stream_callback=lambda t: None)
@@ -213,7 +237,7 @@ def _room_turn(agent, scope, username, provider=None, during=None):
     try:
         if during:
             during(agent)
-        agent.api_backend.chat_completion = provider
+        _use(agent, provider)
         agent.chat_step(user_input=wake["prompt"], skip_input=False, disable_workflows=True,
                         disable_tools=False)
     finally:
@@ -419,7 +443,7 @@ def _run_loop(monkeypatch, agent, tasks, on_empty, provider, web=None, **runner)
     monkeypatch.setattr("vaf.memory.rag.turn_memory_context", lambda *a, **k: "")
     monkeypatch.setattr(ipc_mod, "_ipc_instance", None)
     monkeypatch.setattr(agent, "collect_room_wake", lambda **k: None)
-    agent.api_backend.chat_completion = provider
+    _use(agent, provider)
     queue = _Queue(tasks, on_empty)
 
     def _sleep(seconds):
@@ -736,7 +760,7 @@ def test_no_other_lane_takes_a_result_that_names_no_chat(world, monkeypatch):
     own = _finished(None, "OWN7QRESULT the report is written")
     automation._async_subagent_tasks[own] = {"agent_type": "coding_agent"}
     provider = _Provider()
-    automation.api_backend.chat_completion = provider
+    _use(automation, provider)
     automation.chat_step(user_input="Fasse den Tag zusammen", stream_callback=lambda t: None)
 
     requests = "\n".join(provider.texts)

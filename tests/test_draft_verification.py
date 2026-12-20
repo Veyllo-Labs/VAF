@@ -25,10 +25,10 @@ from `_route_tools` and the router test goes red; label the same chat "previous 
 and the prompt test goes red.
 """
 import inspect
-import json
 
 import pytest
 
+from vaf import ScriptedBackend
 from vaf.core import channel_message_store as store
 from vaf.core import outbound_hold
 from vaf.core.platform import Platform
@@ -52,8 +52,11 @@ def agent(monkeypatch, tmp_path):
     _get = Config.get
     monkeypatch.setattr(Config, "get", classmethod(
         lambda cls, key, default=None: False if key == "plan_gate_enabled" else _get(key, default)))
+    # The model: whichever `_Model` the test hands the agent (`_use`) answers its rounds.
+    box = {}
     a = Agent(register_signals=False,
-              config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
+              backend=ScriptedBackend(lambda request: box["model"].round(request), aside="ok"))
+    a._model_box = box
     a.current_session_id = SESSION
     a._current_chat_source = "web"
     a._current_username = USER
@@ -66,25 +69,23 @@ class _Model:
         self.script = list(script)
         self.main_calls = 0
 
-    def __call__(self, messages=None, **kw):
-        if not kw.get("tools"):
-            yield "ok"
-            return
+    def round(self, request):
         self.main_calls += 1
         step = self.script.pop(0) if self.script else "Fertig."
         if isinstance(step, str):
-            yield step
-            return
+            return step
         name, args = step
-        yield "Einen Moment."
-        yield json.dumps({"tool_calls": [{"index": 0, "id": f"c{self.main_calls}", "type": "function",
-                                          "function": {"name": name, "arguments": json.dumps(args)}}]})
-        yield json.dumps({"finish_reason": "tool_calls"})
+        return ScriptedBackend.tool_call(name, args, text="Einen Moment.")
+
+
+def _use(agent, model):
+    agent._model_box["model"] = model
+    return model
 
 
 def _sent_draft(agent):
     """A draft this chat wrote and the person sent, exactly as the card's Send leaves it."""
-    agent.api_backend.chat_completion = _Model(("send_whatsapp", {"to_phone": PHONE, "message": "Hallo Anna"}))
+    _use(agent, _Model(("send_whatsapp", {"to_phone": PHONE, "message": "Hallo Anna"})))
     agent.chat_step(user_input="Schreib Anna auf WhatsApp hallo", stream_callback=lambda t: None)
     ref = outbound_hold.created_refs(agent.history[-2]["content"])[0]
     kind, entry_id = outbound_hold.parse_ref(ref)
@@ -104,7 +105,7 @@ def _judged(agent, text, answer):
         return "</grounded>"
 
     agent._run_validation_llm = _judge
-    agent.api_backend.chat_completion = _Model(answer)
+    _use(agent, _Model(answer))
     agent.chat_step(user_input=text, stream_callback=lambda t: None)
     return prompts
 
@@ -195,7 +196,7 @@ def test_every_state_has_its_own_words(state, expected):
 
 
 def test_the_router_offers_the_lookup_when_a_draft_is_the_topic(agent):
-    agent.api_backend.chat_completion = _Model()
+    _use(agent, _Model())
     assert "list_drafts" in agent._route_tools(
         "✉ Draft sent: Anna\nDraft call:1 was SENT by the user (WhatsApp to Anna).")
     assert "list_drafts" in agent._route_tools("Ist mein Entwurf an Chuck rausgegangen?")

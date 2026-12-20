@@ -218,33 +218,16 @@ class _FileTool:
         return "announced"
 
 
-class _Model:
-    """Round 1 calls the probe tool, round 2 answers."""
-
-    def __init__(self, path):
-        self.path, self.main = path, 0
-
-    def __call__(self, messages=None, **kw):
-        if not kw.get("tools"):
-            yield "ok"
-            return
-        self.main += 1
-        if self.main > 1:
-            yield "Fertig."
-            return
-        call = {"index": 0, "id": "call-1", "type": "function",
-                "function": {"name": "zz_file_probe",
-                             "arguments": json.dumps({"path": self.path})}}
-        yield json.dumps({"tool_calls": [call]})
-        yield json.dumps({"finish_reason": "tool_calls"})
-
-
 def test_a_tool_call_announces_to_its_agent(isolated):
     """A file announced inside a chat turn's tool call: the agent's own listener hears it,
     and the process's, stamped with that agent's account, run kind and background."""
+    from vaf import ScriptedBackend as SB
     from vaf.core.agent import Agent
+    target = (isolated / "out.csv").as_posix()
+    # Round 1 calls the probe tool, round 2 answers.
     agent = Agent(register_signals=False, run_kind="chat",
-                  config_overrides={"provider": "openai", "api_key_openai": "sk-test"})
+                  backend=SB([SB.tool_call("zz_file_probe", {"path": target}), "Fertig."],
+                             aside="ok"))
     agent.current_session_id = SESSION
     agent._current_chat_source = "web"
     agent.init_chat()
@@ -252,8 +235,6 @@ def test_a_tool_call_announces_to_its_agent(isolated):
     agent.tools["zz_file_probe"] = _FileTool()
     mine, process = [], _hear()
     agent.add_event_listener(mine.append)
-    target = (isolated / "out.csv").as_posix()
-    agent.api_backend.chat_completion = _Model(target)
 
     def turn():
         agent._current_user_scope_id = SCOPE
@@ -266,8 +247,8 @@ def test_a_tool_call_announces_to_its_agent(isolated):
     assert [e for e in process if e.type == "file_created"] == [event]
     assert event.data["filePath"] == Path(target).resolve().as_posix()
     assert (event.session_id, event.user_scope_id, event.turn_id, event.tool_call_id) == (
-        SESSION, SCOPE, "turn-1", "call-1")
-    assert event.data["toolId"] == "call-1" and event.data["turnId"] == "turn-1"
+        SESSION, SCOPE, "turn-1", "call_1")
+    assert event.data["toolId"] == "call_1" and event.data["turnId"] == "turn-1"
     assert (event.room_id, event.run_kind, event.background) == (None, "chat", False)
 
 

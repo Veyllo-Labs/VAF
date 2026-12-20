@@ -87,6 +87,14 @@ function focusQuietly(el: HTMLElement) {
     el.focus({ preventScroll: true });
 }
 
+/** Focus `el` and say whether it took focus: an element still in the page can refuse it (a
+ *  button disabled after it was remembered, one hidden since). */
+function focusTaken(el: HTMLElement | null | undefined): boolean {
+    if (!el || !el.isConnected) return false;
+    focusQuietly(el);
+    return document.activeElement === el;
+}
+
 /** The elements Tab reaches inside a container, in document order: not disabled, not
  *  `tabindex="-1"`, rendered. */
 export function focusableIn(container: HTMLElement): HTMLElement[] {
@@ -183,8 +191,7 @@ function onFocusIn(e: FocusEvent) {
         return;
     }
     if (inAnotherDialog(target, own.el)) return;
-    const back = own.last && own.last.isConnected && own.el.contains(own.last) ? own.last : own.el;
-    focusQuietly(back);
+    if (!(own.last && own.el.contains(own.last) && focusTaken(own.last))) focusQuietly(own.el);
 }
 
 function bind() {
@@ -213,7 +220,16 @@ export function registerDialog(container: HTMLElement, options: DialogFocusOptio
         // the keyboard saw it; that dialog's place to come back to is rewound with it, since
         // the element inside this one goes when this one closes.
         opener = null;
-        if (held) {
+        // A dialog nested in this one registered first (this one mounted with it already open:
+        // a child's effect runs before its parent's) took the opener from outside. It belongs
+        // to this one, the outermost, so closing the inner one keeps focus in here and closing
+        // this one gives it back.
+        const nestedFirst = entries.find(other => other.el !== container && container.contains(other.el)
+            && other.opener && !container.contains(other.opener));
+        if (nestedFirst) {
+            opener = nestedFirst.opener;
+            nestedFirst.opener = null;
+        } else if (held) {
             opener = [...held.trail].reverse().find(el => el.isConnected && !container.contains(el)) ?? null;
             held.last = opener;
         }
@@ -243,7 +259,7 @@ export function registerDialog(container: HTMLElement, options: DialogFocusOptio
     // (an `autoFocus` field or the component's own focus effect wins).
     if (owner() === entry && !(active && container.contains(active))) {
         const initial = resolve(options.initialFocus);
-        focusQuietly(initial && initial.isConnected && container.contains(initial) ? initial : container);
+        if (!(initial && container.contains(initial) && focusTaken(initial))) focusQuietly(container);
     }
     let done = false;
     return () => {
@@ -256,13 +272,20 @@ export function registerDialog(container: HTMLElement, options: DialogFocusOptio
         const lost = !now || now === document.body || !now.isConnected || container.contains(now);
         // Focus the person put somewhere else outside stays where it is.
         if (!lost) return;
-        const back = resolve(options.returnFocus);
-        if (back && back.isConnected) focusQuietly(back);
-        else if (entry.opener && entry.opener.isConnected) focusQuietly(entry.opener);
-        else {
-            // Nothing to give it back to: hand it to the dialog that holds the keyboard now.
-            const next = owner();
-            if (next) focusQuietly(next.last && next.last.isConnected ? next.last : next.el);
+        // Focus has landed when it is somewhere in the page outside this dialog (a candidate
+        // that refuses it, or one pulled into the dialog holding the keyboard, ends the same).
+        const landed = () => {
+            const at = asElement(document.activeElement);
+            return !!at && at !== document.body && at.isConnected && !container.contains(at);
+        };
+        for (const candidate of [resolve(options.returnFocus), entry.opener]) {
+            if (candidate && candidate.isConnected) {
+                focusQuietly(candidate);
+                if (landed()) return;
+            }
         }
+        // Nothing took it: hand it to the dialog that holds the keyboard now.
+        const next = owner();
+        if (next && !focusTaken(next.last)) focusQuietly(next.el);
     };
 }

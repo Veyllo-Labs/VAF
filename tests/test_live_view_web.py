@@ -881,6 +881,22 @@ def test_an_artifact_save_goes_to_the_chat_it_was_made_in():
                        "inOpenChat": open_chat == chat}, (chat, open_chat, sock, got)
 
 
+def test_an_artifact_refusal_marks_the_chat_it_names():
+    """`artifactRefusalChat`: an `error` frame answering `artifact_edit` is about the chat it
+    names, else (a server that names none) the open chat. MUTATION: always the open chat -
+    red."""
+    out = _run(LIVE, """[
+        m.artifactRefusalChat('A', 'B'), m.artifactRefusalChat('B', 'B'),
+        m.artifactRefusalChat(undefined, 'B'), m.artifactRefusalChat('', 'B'),
+        m.artifactRefusalChat(7, 'B'), m.artifactRefusalChat('A', null),
+        m.artifactRefusalChat(undefined, null),
+    ]""")
+    assert out == [{"sessionId": "A", "inOpenChat": False}, {"sessionId": "B", "inOpenChat": True},
+                   {"sessionId": "B", "inOpenChat": True}, {"sessionId": "B", "inOpenChat": True},
+                   {"sessionId": "B", "inOpenChat": True}, {"sessionId": "A", "inOpenChat": False},
+                   {"sessionId": None, "inOpenChat": True}]
+
+
 def test_an_artifact_edit_splits_its_save_from_its_shield():
     """An artifact edit has two parts. Its save (`artifactPendingSaveRef`, with the chat it was
     made in) holds a protocol reload until it is sent or dropped, also across a chat switch, and
@@ -929,9 +945,11 @@ def test_the_artifact_word_follows_the_save():
     """The artifact editor's word is a token in the page's state and a catalogue word on the
     screen. A save's word goes into the window when its chat is open and into that chat's kept
     view otherwise (`markArtifactSave`); an `error` frame answering `artifact_edit` turns the
-    open chat's "saving" into "not_saved" and touches no other word. MUTATION: leave the kept
-    view untouched for a left chat - red; mark "not_saved" on any error frame - red; an
-    English status literal back in page.tsx - red; the window shown the token - red."""
+    chat it names (its window when open, else its kept view) from "saving" to "not_saved" and
+    touches no other word. MUTATION: leave the kept view untouched for a left chat - red; mark
+    "not_saved" on any error frame - red; mark the open chat whatever the frame names - red;
+    drop the frame at the session filter - red; an English status literal back in page.tsx -
+    red; the window shown the token - red."""
     src = _page()
     mark = _between(src, "const markArtifactSave = (target: ArtifactSaveOutcome) => {", "\n    };")
     assert "if (target.inOpenChat) {\n            setSubAgentState(prev => ({ ...prev, artifactStatus: target.state }));" in mark
@@ -939,8 +957,14 @@ def test_the_artifact_word_follows_the_save():
     assert "sessionSubAgentStates.current[target.sessionId] = { ...kept, artifactStatus: target.state };" in mark
     branch = _between(src, "else if (data.type === 'error') {", "if (code === 'room_rate') {")
     assert "if ((data.command as ClientFrameType | undefined) === 'artifact_edit') {" in branch
-    assert ("setSubAgentState(prev => prev.artifactStatus === 'saving'\n"
-            "                            ? { ...prev, artifactStatus: 'not_saved' } : prev);") in branch
+    assert "const failed = artifactRefusalChat(data.sessionId, currentSessionIdRef.current);" in branch
+    assert ("if (failed.inOpenChat) {\n                            setSubAgentState(prev => prev.artifactStatus === 'saving'\n"
+            "                                ? { ...prev, artifactStatus: 'not_saved' } : prev);") in branch
+    assert "if (failed.sessionId && kept?.artifactStatus === 'saving') {" in branch
+    assert "sessionSubAgentStates.current[failed.sessionId] = { ...kept, artifactStatus: 'not_saved' };" in branch
+    # The frame of a chat that is not open passes the page's session filter to get here.
+    gate = _between(src, "const crossSessionAllowed = (", ");")
+    assert "(data.type === 'error' && data.command === 'artifact_edit')" in gate
     assert "artifactStatus: ArtifactSaveState;" in src
     assert not re.search(r"artifactStatus: ['\"][A-Z]", src)
     word = _between(src, "const artifactStatusWord = (state: ArtifactSaveState): string => {", "\n    };")
@@ -1313,7 +1337,8 @@ def test_the_docs_name_the_artifact_answer():
     MUTATION: restore the old "only logged" sentence - red."""
     flow = " ".join((ROOT / "docs" / "web-ui" / "WEBUI_WEBSOCKET_FLOW.md").read_text(encoding="utf-8").split())
     line = _between(flow, "- `artifact_edit` (`{ sessionId?, file, code, source? }`)", "- `get_autosuggest`")
-    assert '"code":"failed","message":"The artifact could not be saved","command":"artifact_edit"}' in line
+    assert ('"code":"failed","message":"The artifact could not be saved","command":"artifact_edit",'
+            '"sessionId":"<the chat>"}') in line
     assert "only logged: no reply" not in line and "save is only logged" not in line
     assert "`refusalText` in `web/lib/wsRefusal.ts`" in flow
     assert "\"Not saved\" for a save that could not leave" in flow

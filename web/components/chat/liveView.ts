@@ -152,6 +152,17 @@ export function artifactSaveTarget(pending: PendingArtifactSave | null, openChat
 }
 
 /**
+ * The chat an `error` frame answering `artifact_edit` is about: the one it names
+ * (`sessionId`), else the open chat (a server that names none). A page saves for chats it has
+ * left, so a refusal of chat A must not mark chat B because B happens to be open.
+ */
+export function artifactRefusalChat(named: unknown, openChat: string | null):
+    { sessionId: string | null; inOpenChat: boolean } {
+    const sessionId = typeof named === 'string' && named ? named : openChat;
+    return { sessionId, inOpenChat: sessionId === openChat };
+}
+
+/**
  * Drop, in place, every kept per-chat entry whose chat is not in the server's `listed` rows,
  * except the open chat's (`keep`). A deleted chat's flag would otherwise stay forever: no
  * event of that chat can come to end it.

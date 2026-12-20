@@ -142,8 +142,9 @@ def test_the_skill_override_follows_the_blocked_code():
     """The security override is offered only for a `skill_error` coded `blocked`: the page
     keeps that as `skillScanBlocked` (set from the code through the registry type, reset on
     every skill success and on any other refusal), Settings passes it on, and the editor's
-    override block is gated on it. MUTATION: gate the block on `backendError` alone - red;
-    never reset on success - red."""
+    override block is gated on it; a tick the hidden block can no longer show is cleared.
+    MUTATION: gate the block on `backendError` alone - red; never reset on success - red; keep
+    the tick when the block hides - red."""
     src = PAGE.read_text(encoding="utf-8")
     assert "const [skillScanBlocked, setSkillScanBlocked]       = useState(false);" in src
     error = _branch(src, "skill_error")
@@ -159,6 +160,8 @@ def test_the_skill_override_follows_the_blocked_code():
     assert "scanBlocked = false," in editor
     gate = _between(editor, "{/* Security-scan override", "<label")
     assert "{backendError && scanBlocked && (" in gate
+    # A tick the hidden checkbox can no longer show is cleared, so neither save path sends it.
+    assert "useEffect(() => {\n    if (!scanBlocked) setOverride(false);\n  }, [scanBlocked]);" in editor
 
 
 def test_refusal_text_fuzz():

@@ -509,9 +509,10 @@ export default function SpreadsheetViewer({ filePath, title, variant, onClose, o
 
     const exitFullscreen = useCallback(() => setExpanded(false), []);
     useEscapeLayer({ active: expanded, level: 60, onEscape: exitFullscreen });
-    // Focus moves in, Tab stays inside (the grid's own Tab, which moves the selection, is left
-    // alone) and leaving gives focus to the toggle button: a new node once the full screen is
-    // gone, so the button that opened it cannot be the target.
+    // Focus moves in, Tab stays inside (the cell editor's Tab, which commits and moves, stops
+    // its own event and is left alone; the grid does not take Tab) and leaving gives focus to
+    // the toggle button: a new node once the full screen is gone, so the button that opened it
+    // cannot be the target.
     useDialogFocus(fullscreenRef, expanded, { returnFocus: toggleRef });
 
     const window_ = model?.sheet ?? null;

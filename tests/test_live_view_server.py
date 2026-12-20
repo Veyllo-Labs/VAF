@@ -776,11 +776,11 @@ def test_learn_cancel_says_what_was_wrong_and_tells_nothing_about_other_tasks(wo
 
 
 def test_a_failed_artifact_save_answers_failed(world, monkeypatch):
-    """A save that fails on the server is answered with ONE coded error naming its command,
-    and no echo; a save that works still echoes; another account's save is refused before
+    """A save that fails on the server is answered with ONE coded error naming its command
+    and the chat it was for (a page saves for chats it has left), and no echo; a save that works still echoes; another account's save is refused before
     anything is written. MUTATION: drop the new answer - red (no error frame); broadcast
     before the save - red (an echo of the failed code); answer `failed` before the ownership
-    check - red (Alice gets `failed`)."""
+    check - red (Alice gets `failed`); drop the chat from either answer - red."""
     server = world
     real_save = server.session_mgr.save
     saves = []
@@ -796,7 +796,7 @@ def test_a_failed_artifact_save_answers_failed(world, monkeypatch):
         frames = _until(ws, "error")
         assert [f for f in frames if f.get("type") == "error"] == [
             {"type": "error", "code": "failed", "message": "The artifact could not be saved",
-             "command": "artifact_edit"}]
+             "command": "artifact_edit", "sessionId": SID}]
         monkeypatch.setattr(server.session_mgr, "save", real_save)
         _send(ws, {"type": "artifact_edit", "sessionId": SID, "file": "a.py", "code": "kept",
                    "source": "web"})
@@ -815,5 +815,5 @@ def test_a_failed_artifact_save_answers_failed(world, monkeypatch):
         frames = _until(ws, "error")
         assert [f for f in frames if f.get("type") == "error"] == [
             {"type": "error", "code": "access_denied", "message": "Access denied",
-             "command": "artifact_edit"}]
+             "command": "artifact_edit", "sessionId": SID}]
     assert saves == ["broken"]

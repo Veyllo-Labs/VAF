@@ -123,6 +123,12 @@ export default function SkillsEditor({
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [override, setOverride] = useState(false);
+  // The override is offered only while the last refusal is the scan's; once another answer
+  // hides the checkbox, a tick nobody can see any more must not ride along on the next save
+  // or upload.
+  useEffect(() => {
+    if (!scanBlocked) setOverride(false);
+  }, [scanBlocked]);
   const [lastUpload, setLastUpload] = useState<{ filename: string; base64: string } | null>(null);
   // Visibility - the three states live in the shared UserVisibilityPicker, so a skill and a
   // custom tool are shared the same way and stay that way. A NEW skill starts as everyone,

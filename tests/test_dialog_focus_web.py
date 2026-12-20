@@ -267,6 +267,132 @@ def test_an_opener_that_left_the_page_is_passed_over(browser_page):
     _do(page, "offA()")
 
 
+def test_a_dialog_that_mounts_with_its_child_open_keeps_the_opener(browser_page):
+    """The outer dialog mounts with a child already open, so the child registers first and
+    records the opener outside: the opener moves to the outermost dialog. Closing the child
+    keeps focus inside the outer one, closing the outer one gives it back; also three deep.
+    MUTATION: leave the opener with the child - red."""
+    page = browser_page("<button id='opener'>o</button><div id='outer' role='dialog' tabindex='-1'>"
+                        "<button id='ob'>b</button><div id='child' role='dialog' tabindex='-1'>"
+                        "<button id='cb'>c</button><div id='grand' role='dialog' tabindex='-1'>"
+                        "<button id='gb'>g</button></div></div></div>")
+    _do(page, "$('opener').focus(); window.offGrand = df.registerDialog($('grand'));"
+              "window.offChild = df.registerDialog($('child')); window.offOuter = df.registerDialog($('outer'));")
+    assert page.evaluate("at()") == "grand"
+    _do(page, "$('grand').remove(); offGrand();")
+    assert page.evaluate("at()") == "child"
+    _do(page, "$('child').remove(); offChild();")
+    assert page.evaluate("at()") == "outer"
+    _do(page, "$('outer').remove(); offOuter();")
+    assert page.evaluate("at()") == "opener"
+
+
+def test_a_target_that_refuses_focus_falls_back(browser_page):
+    """A remembered place that was disabled since (the automation form's submit button while
+    it sends), a disabled `initialFocus` and a disabled `returnFocus` refuse focus while still in
+    the page: focus goes to the next candidate, never stays outside. MUTATIONS: trust a
+    connected place - red; trust a connected `initialFocus` - red; stop at a connected
+    `returnFocus` - red."""
+    page = browser_page("<div id='d' role='dialog' tabindex='-1'><input id='f'><button id='sub'>s</button></div>"
+                        "<textarea id='composer'></textarea>")
+    _do(page, "window.off = df.registerDialog($('d')); $('sub').focus(); $('sub').disabled = true;"
+              "$('composer').focus();")
+    assert page.evaluate("at()") == "d", "focus pulled back lands in the dialog, not on the composer"
+    _do(page, "off()")
+    page = browser_page("<button id='o'>o</button><div id='d' role='dialog' tabindex='-1'>"
+                        "<button id='x' disabled>x</button><button id='y'>y</button></div><button id='t' disabled>t</button>")
+    _do(page, "$('o').focus(); window.off = df.registerDialog($('d'), {initialFocus: $('x'), returnFocus: $('t')})")
+    assert page.evaluate("at()") == "d"
+    _do(page, "$('y').focus(); $('d').remove(); off();")
+    assert page.evaluate("at()") == "o"
+
+
+def test_a_confirmation_over_a_dialog_owns_the_keyboard(browser_page):
+    """A confirmation registered over a dialog beside it (the chat deletion over the
+    sub-agent palette; a confirmation in Settings over the MCP editor, with the stacking on
+    its wrapper) owns the keyboard because it registered last, whatever the z-index: it gets
+    the first focus, Tab stays in it, and closing it gives focus back into the dialog
+    underneath. An unregistered overlay would lose its focus to the dialog underneath, which
+    is why the chat deletion registers."""
+    page = browser_page("<div id='pal' role='dialog' tabindex='-1' style='position:fixed;z-index:85'>"
+                        "<button id='p1'>p</button></div><div id='wrap' style='position:fixed;z-index:90'></div>")
+    _do(page, "df.registerDialog($('pal')); $('p1').focus();"
+              "$('wrap').innerHTML = \"<div id='cf' role='dialog' tabindex='-1'><button id='keep'>k</button>"
+              "<button id='del'>d</button></div>\"; window.off = df.registerDialog($('cf'), {initialFocus: $('keep')});")
+    assert page.evaluate("at()") == "keep"
+    assert _keys(page, "Tab", "Tab", "Shift+Tab") == ["del", "keep", "del"]
+    _do(page, "$('cf').remove(); off();")
+    assert page.evaluate("at()") == "p1"
+    page = browser_page("<div id='pal' role='dialog' tabindex='-1'><button id='p1'>p</button></div>"
+                        "<div id='conf'><button id='keep'>k</button></div>")
+    _do(page, "df.registerDialog($('pal')); $('keep').focus();")
+    assert page.evaluate("at()") == "pal", "the control: an unregistered overlay loses its focus"
+
+
+_REACT_APP = r"""
+const h = React.createElement;
+function App() {
+  const [expanded, setExpanded] = React.useState(false);
+  const [editing, setEditing] = React.useState(false);
+  const [col, setCol] = React.useState(0);
+  const fs = React.useRef(null), toggle = React.useRef(null), grid = React.useRef(null);
+  useDialogFocus(fs, expanded, { returnFocus: toggle });
+  const btn = h('button', { id: expanded ? 'toggle-fs' : 'toggle-inline', ref: toggle, onClick: () => setExpanded(v => !v) }, 't');
+  if (!expanded) return h('div', null, btn);
+  // The viewer's two handlers, reduced: the grid takes the arrows and not Tab
+  // (gridKeyCommand); the cell editor stops its event and commits and moves on Tab
+  // (onEditKeyDown, editKeyCommand).
+  const onGrid = (e) => { if (e.key.startsWith('Arrow')) { e.preventDefault(); setCol(c => c + 1); } };
+  const onEdit = (e) => {
+    e.stopPropagation();
+    if (e.key === 'Tab') { e.preventDefault(); window.__commits += 1; setEditing(false); grid.current.focus(); setCol(c => c + 1); }
+  };
+  return h('div', null, ReactDOM.createPortal(
+    h('div', { id: 'fs', ref: fs, role: 'dialog', 'aria-modal': 'true', tabIndex: -1 },
+      btn, h('div', { id: 'grid', ref: grid, tabIndex: 0, onKeyDown: onGrid, 'data-col': col }, 'grid'),
+      editing ? h('textarea', { id: 'cell', onKeyDown: onEdit, autoFocus: true }) : null,
+      h('button', { id: 'edit', onClick: () => setEditing(true) }, 'e')), document.body));
+}
+window.__commits = 0;
+ReactDOM.createRoot(document.getElementById('root')).render(h(App));
+"""
+
+
+def test_the_spreadsheet_full_screen_keeps_its_keys_and_finds_the_new_toggle(browser_page):
+    """The real hook under the real React (the app's own copy) with the viewer's handlers
+    reduced to their key logic: in full screen the grid keeps its arrows and lets Tab move
+    focus, the cell editor's Tab commits and moves exactly once with focus back on the grid,
+    and leaving gives focus to the inline toggle, a node rendered anew (the hook reads
+    `returnFocus` when the dialog closes, after React attached it). MUTATION: read
+    `returnFocus` when the dialog opens - red."""
+    umd = WEB / "node_modules" / "react" / "umd" / "react.development.js"
+    if not umd.is_file():
+        pytest.skip("web/node_modules/react has no UMD build")
+    page = browser_page("<div id='root'></div>")
+    page.add_script_tag(path=str(umd))
+    page.add_script_tag(path=str(WEB / "node_modules" / "react-dom" / "umd" / "react-dom.development.js"))
+    page.evaluate("""(hook) => {
+        const m = {exports: {}};
+        new Function('module', 'exports', 'require', hook)(m, m.exports, (n) => n === 'react' ? window.React : window.df);
+        window.useDialogFocus = m.exports.useDialogFocus;
+    }""", _transpiled(HOOK))
+    page.add_script_tag(content=_REACT_APP)
+    col = lambda: page.evaluate("document.getElementById('grid').dataset.col")
+    page.click("#toggle-inline")
+    assert page.evaluate("at()") == "fs"
+    page.focus("#grid")
+    page.keyboard.press("ArrowRight")
+    assert (page.evaluate("at()"), col()) == ("grid", "1")
+    page.keyboard.press("Tab")
+    assert (page.evaluate("at()"), col()) == ("edit", "1")
+    page.click("#edit")
+    assert page.evaluate("at()") == "cell"
+    page.keyboard.press("Tab")
+    assert (page.evaluate("at()"), col(), page.evaluate("window.__commits")) == ("grid", "2", 1)
+    page.click("#toggle-fs")
+    assert page.evaluate("at()") == "toggle-inline"
+
+
 def test_listeners_exist_only_while_a_dialog_is_registered(browser_page):
     """With no dialog registered the document carries neither listener; two dialogs share
     one of each. MUTATION: never unbind - red."""
@@ -408,17 +534,23 @@ def test_every_dialog_holds_its_focus():
     `useDialogFocus`. Anywhere in web/, a file that claims `aria-modal="true"` calls the hook;
     none of the thirteen binds an Escape layer (Escape stayed as it was).
     MUTATIONS: remove `aria-modal` from one root - red; remove the hook call from one wizard -
-    red; a new component claiming aria-modal without the hook - red."""
+    red; a new component claiming aria-modal without the hook - red; the chat deletion without
+    its registration - red."""
     for rel in _THIRTEEN + _ALREADY_MODAL:
         src = (WEB / rel).read_text(encoding="utf-8")
         assert "import { useDialogFocus } from '@/hooks/useDialogFocus';" in src, rel
         sites = [m.start() for m in re.finditer(r'role="dialog"', src)]
-        assert len(sites) == 1, rel
-        tag = _opening_tag(src, sites[0])
-        assert 'aria-modal="true"' in tag and "tabIndex={-1}" in tag, (rel, tag)
-        ref = re.search(r"\bref=\{(\w+)\}", tag)
-        assert ref, (rel, tag)
-        assert re.search(r"useDialogFocus\(%s, " % ref.group(1), src), (rel, ref.group(1))
+        # page.tsx has two: the sub-agent palette and the chat deletion, which opens from a
+        # server answer and so can come up over the palette.
+        assert len(sites) == (2 if rel == "app/page.tsx" else 1), rel
+        for site in sites:
+            tag = _opening_tag(src, site)
+            assert 'aria-modal="true"' in tag and "tabIndex={-1}" in tag, (rel, tag)
+            ref = re.search(r"\bref=\{(\w+)\}", tag)
+            assert ref, (rel, tag)
+            assert re.search(r"useDialogFocus\(%s, " % ref.group(1), src), (rel, ref.group(1))
+    page = (WEB / "app" / "page.tsx").read_text(encoding="utf-8")
+    assert "useDialogFocus(chatDeleteRef, !!chatToDelete, { initialFocus: chatDeleteCancelRef });" in page
     for rel in _THIRTEEN:
         assert "useEscapeLayer" not in (WEB / rel).read_text(encoding="utf-8"), rel
     claims = []

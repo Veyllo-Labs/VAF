@@ -33,7 +33,7 @@ import { WS_PROTOCOL_VERSION, type ClientFrameType, type WsErrorCode } from '@/l
 import { refusalText } from '@/lib/wsRefusal';
 import type { DeclaredView } from '@/lib/wsProtocol';
 import { isStepListSource, stepLineParts } from '@/lib/stepLine';
-import { historyMessage, entryActivity, dropUnlisted, artifactSaveTarget, keepCachedOrphan, ComposerDrafts, LiveHistoryHold, planReplay, closesOwnWorkflow, dictationLanding, sameView, type ArtifactSaveOutcome, type ArtifactSaveState, type OpenView, type PendingArtifactSave } from '@/components/chat/liveView';
+import { historyMessage, entryActivity, dropUnlisted, artifactSaveTarget, artifactRefusalChat, keepCachedOrphan, ComposerDrafts, LiveHistoryHold, planReplay, closesOwnWorkflow, dictationLanding, sameView, type ArtifactSaveOutcome, type ArtifactSaveState, type OpenView, type PendingArtifactSave } from '@/components/chat/liveView';
 import { anchoredScrollTop, anchorKey, pickAnchor, resolveAnchor, type ChatAnchor, type ChatAnchorRow } from '@/components/chat/chatAnchor';
 import SettingsModal, { type SettingsModalProps } from '@/components/SettingsModal';
 import { AgentAvatar, SPECIALIST_SKIN, SUBAGENT_ACCENT, type AvatarMode, type SubAgentKind } from '@/components/AgentAvatar';
@@ -4348,6 +4348,12 @@ function VAFDashboardContent() {
         const t = setInterval(() => setDeleteArmedIn(n => (n <= 1 ? 0 : n - 1)), 1000);
         return () => clearInterval(t);
     }, [chatToDelete, roomToClose]);
+    // The chat deletion opens from a server answer, so it can come up over the sub-agent
+    // palette: registered, it owns the keyboard there instead of losing its focus to the
+    // palette's hold. Focus starts on the safe answer.
+    const chatDeleteRef = useRef<HTMLDivElement>(null);
+    const chatDeleteCancelRef = useRef<HTMLButtonElement>(null);
+    useDialogFocus(chatDeleteRef, !!chatToDelete, { initialFocus: chatDeleteCancelRef });
     const documentViewerState = currentSessionId
         ? (sessionViewerState[currentSessionId] ?? defaultViewerState)
         : defaultViewerState;
@@ -5783,7 +5789,10 @@ function VAFDashboardContent() {
                         data.type === 'document_preview_wait' ||
                         data.type === 'document_preview_busy' ||
                         // A refused document list ends that chat's indexing banner (the toast is gated).
-                        data.type === 'sidebar_documents_denied'
+                        data.type === 'sidebar_documents_denied' ||
+                        // A refused or failed artifact save names its chat; the error branch marks
+                        // that chat's word and changes nothing else for a chat that is not open.
+                        (data.type === 'error' && data.command === 'artifact_edit')
                     );
                     if (!crossSessionAllowed) {
                         console.log(`🔍 [FILTER] Rejecting ${data.type}: backend=${data.sessionId}, frontend=${activeSessionId}`);
@@ -7763,11 +7772,22 @@ function VAFDashboardContent() {
                     // Typed by the registry (web/lib/wsProtocol.ts): a code that leaves it fails
                     // the build here instead of never matching.
                     const code = data.code as WsErrorCode | undefined;
-                    // A refused or failed artifact save: the open chat's "Saving" becomes "Not
-                    // saved". The frame names no chat, so a chat that is not saving is left alone.
+                    // A refused or failed artifact save: its chat's "Saving" becomes "Not saved",
+                    // in the window when that chat is open, else in its kept view (and nothing
+                    // else of this branch runs for a chat that is not open). A word that is not
+                    // "Saving" is left alone.
                     if ((data.command as ClientFrameType | undefined) === 'artifact_edit') {
-                        setSubAgentState(prev => prev.artifactStatus === 'saving'
-                            ? { ...prev, artifactStatus: 'not_saved' } : prev);
+                        const failed = artifactRefusalChat(data.sessionId, currentSessionIdRef.current);
+                        if (failed.inOpenChat) {
+                            setSubAgentState(prev => prev.artifactStatus === 'saving'
+                                ? { ...prev, artifactStatus: 'not_saved' } : prev);
+                        } else {
+                            const kept = failed.sessionId ? sessionSubAgentStates.current[failed.sessionId] : undefined;
+                            if (failed.sessionId && kept?.artifactStatus === 'saving') {
+                                sessionSubAgentStates.current[failed.sessionId] = { ...kept, artifactStatus: 'not_saved' };
+                            }
+                            return;
+                        }
                     }
                     if (code === 'room_rate') {
                         // Only in the room it was written in: a refusal that arrives after a
@@ -14707,12 +14727,12 @@ function VAFDashboardContent() {
             {chatToDelete && (
                 <div className="fixed inset-0 z-[90] flex items-center justify-center p-4">
                     <div className="absolute inset-0 bg-black/60" onClick={() => setChatToDelete(null)} />
-                    <div className="relative bg-white dark:bg-[#181818] rounded-2xl shadow-2xl w-full max-w-md border border-gray-200 dark:border-[#2a2a2a] p-6">
+                    <div ref={chatDeleteRef} role="dialog" aria-labelledby="chat-delete-title" aria-modal="true" tabIndex={-1} className="relative bg-white dark:bg-[#181818] rounded-2xl shadow-2xl w-full max-w-md border border-gray-200 dark:border-[#2a2a2a] p-6 focus:outline-none">
                         <div className="flex items-center gap-3 mb-3">
                             <div className="w-9 h-9 rounded-xl bg-red-500/10 flex items-center justify-center shrink-0">
                                 <Trash2 className="w-5 h-5 text-red-500" />
                             </div>
-                            <div className="text-sm font-medium text-gray-900 dark:text-[#e6e6e6]">
+                            <div id="chat-delete-title" className="text-sm font-medium text-gray-900 dark:text-[#e6e6e6]">
                                 {tMain('chatDeleteTitle')}
                             </div>
                         </div>
@@ -14755,6 +14775,7 @@ function VAFDashboardContent() {
                         </label>
                         <div className="flex gap-2">
                             <button
+                                ref={chatDeleteCancelRef}
                                 onClick={() => setChatToDelete(null)}
                                 className="flex-1 px-4 py-2 rounded-lg border border-gray-200 dark:border-[#2a2a2a] text-sm text-gray-700 dark:text-[#c8c8c8] hover:bg-gray-50 dark:hover:bg-[#242424] transition-colors"
                             >

@@ -7237,7 +7237,10 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                     allowed, _ = _ws_session_owner_ok(websocket, session_id, allow_missing=True)
                     if not allowed:
                         log("API", f"Access denied: artifact_edit {session_id} not owned by {user_scope_id}")
-                        await websocket.send_json(error_frame("access_denied", "Access denied", command=type))
+                        # The chat the save was for (the id the client sent): a page saves for
+                        # chats it has left, and marks the answer on that chat alone.
+                        await websocket.send_json(error_frame("access_denied", "Access denied", command=type,
+                                                              sessionId=session_id))
                         continue
                     file = cmd.get("file", "")
                     code = cmd.get("code", "")
@@ -7257,7 +7260,8 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                         # Answered, not only logged: the page says "Saving" until a save is
                         # echoed or refused, so an unanswered failure would keep it there.
                         log("WebServer", f"Artifact update failed: {e}")
-                        await websocket.send_json(error_frame("failed", "The artifact could not be saved", command=type))
+                        await websocket.send_json(error_frame("failed", "The artifact could not be saved", command=type,
+                                                              sessionId=session_id))
                     else:
                         # The save happened; a failed echo is only logged (the next load
                         # sends the stored artifact).

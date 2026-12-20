@@ -397,16 +397,17 @@ name the snapshot's digest.
   `web/components/chat/liveView.ts`): "Saving…" while a sent save waits, "Saved" on its echo or
   on the stored artifact a load sends, "Not saved" for a save that could not leave (no open
   socket, no chat, the socket closing during its debounce) and for an `error` frame with
-  `command: "artifact_edit"` while the open chat says "Saving…" (that frame names no chat, so
-  it changes no other word); a save sent for a chat left meanwhile writes "Saving…" into that
-  chat's kept view, so a return never shows a stale "Editing". Markup a model wrote cannot pose
-  as any of this: the sanitizer of model HTML in the page's own document (`UNTRUSTED_FRAGMENT`
-  in `web/lib/sanitize.ts`) removes `role`, `aria-modal`, `<dialog>` and every `data-*`
-  attribute. Typed text in a field that is neither focused nor inside a dialog, and work no
-  component reports in one of these ways, is not seen. The waiting timer ends when the page
-  reloads, when a later socket's server asks for no reload, or with the socket. A reload for the
-  same account keeps the screen and the workflow panel; only a change of account hides the
-  screen and drops the panel first, and such a reload never waits.
+  `command: "artifact_edit"` naming a chat whose word is "Saving…" (that chat's alone, in its
+  window or its kept view; a frame that names none means the open chat); a save sent for a chat
+  left meanwhile writes "Saving…" into that chat's kept view, so a return never shows a stale
+  "Editing". Markup a model wrote cannot pose as any of this: the sanitizer of model HTML in
+  the page's own document (`UNTRUSTED_FRAGMENT` in `web/lib/sanitize.ts`) removes `role`,
+  `aria-modal`, `<dialog>` and every `data-*` attribute. Typed text in a field that is neither
+  focused nor inside a dialog, and work no component reports in one of these ways, is not seen.
+  The waiting timer ends when the page reloads, when a later socket's server asks for no
+  reload, or with the socket. A reload for the same account keeps the screen and the workflow
+  panel; only a change of account hides the screen and drops the panel first, and such a reload
+  never waits.
 - **The gate.** Every text frame passes `read_command` before the handler's if/elif chain: a
   frame that is not JSON, nests past the parser's limit or is not a JSON object is answered
   `bad_frame`; an object whose `type` is missing, not a string or not registered is answered
@@ -734,8 +735,11 @@ name the snapshot's digest.
   (`source` defaults to `"web"`) in `runtime_state["artifact"]` and sends `artifact_update` to
   every connection on that session (`broadcast_to_session`). A failed load or save (a chat with
   no file included) answers `{"type":"error","code":"failed","message":"The artifact could not
-  be saved","command":"artifact_edit"}` and sends no `artifact_update`; a failed echo after a
-  save that happened is only logged.
+  be saved","command":"artifact_edit","sessionId":"<the chat>"}` and sends no
+  `artifact_update`; a failed echo after a save that happened is only logged. Both answers name
+  the chat the save was for in `sessionId` (the id the client sent, or its default chat), since
+  a page saves for chats it has left; the page lets these two through its filter of other
+  chats' frames and marks only that chat.
 - `get_autosuggest` (`{ text }`): the inline completion of the chat input, suggested only from
   what this account has typed (`autosuggest_for`). Answered with `autosuggest_result`
   (`{ suggestion }`). An empty `text`, or a connection without an account, gets no reply.

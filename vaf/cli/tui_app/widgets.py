@@ -620,6 +620,8 @@ class TopBar(Horizontal):
     mic_on = reactive(False)
     # Attached and the service's connection ended (`vaf run --attach`): set once, for good.
     disconnected = reactive(False)
+    # Attached, a stop of the reply is under way (presence `stopping`).
+    stopping = reactive(False)
 
     def compose(self) -> ComposeResult:
         yield Static("", id="topbar-left")
@@ -643,6 +645,8 @@ class TopBar(Horizontal):
         dot_color = next(self._pulse) if self.working else WHITE
         if self.disconnected:
             state = "[$error]disconnected[/]"
+        elif self.stopping:
+            state = "[$warning]stopping[/]"
         elif self.working:
             state = "[$vaf-muted]working[/]"
         else:
@@ -685,6 +689,10 @@ class TopBar(Horizontal):
             self.refresh_line()
 
     def watch_disconnected(self, _: bool) -> None:
+        if self.is_mounted:
+            self.refresh_line()
+
+    def watch_stopping(self, _: bool) -> None:
         if self.is_mounted:
             self.refresh_line()
 

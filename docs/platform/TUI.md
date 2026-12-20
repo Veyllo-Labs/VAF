@@ -393,19 +393,27 @@ restarts, and the one the running agent holds as a snapshot (`persist_server`) s
 sent, or one it sees streaming there from a browser. With nothing running, `/interrupt` says
 "Nothing is running in this chat." and esc says nothing; neither sends anything, because the
 service sets the chat's stop flag whether or not a turn runs and the next turn's start
-consumes it, so a stop sent then would stop the next message. A second press before the
-service answers says "Already stopping the reply.". The service's answer
-(`generation_stopped`) is an acknowledgement, not the turn's end: it ends "busy" for the chat,
-also for the messages of this terminal the service dropped from its queue (the note then says
-so), and says "Stopped.". The stopped round's last text (with the stop notice) and its turn
-end still arrive; only what the round adds is shown, so nothing appears twice, and it continues
-below the two notes (a note mid-reply seals the bubble on screen, as every note does). No scope is sent, so a
-running sub-agent keeps running, as with the web Stop (the note says so). esc keeps every
+consumes it, so a stop sent then would stop the next message. A stop goes only to the chat
+the screen shows: when the terminal has already moved to another chat the screen does not
+show yet, nothing is sent and `/interrupt` says so. While the stop is under way the top bar
+says "stopping" instead of "working"; no note is drawn inside the reply, because a note seals
+the bubble on screen and the rest of the round would open a second one. The service's answer
+(`generation_stopped`) is an acknowledgement, not the turn's end: it ends "busy" for the
+turns this terminal had sent when it pressed stop (the running one and the queued ones the
+service dropped). A message sent after the stop reaches the service after the stop was
+handled, so the service keeps it and the terminal keeps counting it. The stopped round's last
+text (with the stop notice) and its turn end still arrive in the same bubble; only what the
+round adds is shown, so nothing appears twice. "Stopped." is said below the closed bubble,
+with "Your messages sent after it were dropped too." when queued messages of this terminal
+went with it and "Its sub-agents keep running." when a sub-agent runs (no scope is sent, as
+with the web Stop); when no round of the stopped turn was streaming, it is said at once.
+Until the stopped round has ended, the chat counts as stopping: a second press sends nothing
+(`/interrupt` says "Already stopping the reply." when no reply is open), since a second stop
+after the service cleared the flag would set it again for the next message. esc keeps every
 meaning it already has: it closes the completion menu, a modal screen and the focused
 sessions panel, and clears a text selection, and none of those presses stops the reply.
-Named boundaries: a stop that lands just after the turn ended still sets the flag and stops
-the next message, the same race the web Stop button has; a message sent between the stop and
-its answer is counted out of "busy" with the stopped ones.
+Named boundary: a stop that lands just after the turn ended still sets the flag and stops
+the next message, the same race the web Stop button has.
 
 **Named boundaries** (later parts of this lane): `model` and the engine and local-model
 switches (the picker, the Settings rows), `clear`, `undo`, `restore`, `context`, `export`,
@@ -756,8 +764,9 @@ What it can change is decided by where a key is READ, not by how it looks:
   the top of each round, never inside the stream, and nothing in this lane
   clears a flag, so a stop here would let the round on screen run on and could
   stop the next turn instead (`AgentBridge.stop_turn`). In the previous prompt
-  interface (`tui_mode` modern, `--web`) `interrupt` can only arrive while
-  nothing runs and says so, and Ctrl+C during a reply does not stop it either:
+  interface (`tui_mode` modern, `--web`) and in `vaf run --classic`,
+  `interrupt` can only arrive while nothing runs and says so (never as a
+  message to the model), and Ctrl+C during a reply does not stop it either:
   the agent's own SIGINT handler (`Agent.shutdown`) tears the agent down and
   then returns while the turn goes on, or ends the process when it stops a local
   model server. Quitting while an unattended turn runs gives the finalizer a five

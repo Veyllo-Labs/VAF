@@ -55,6 +55,19 @@ def test_interrupt_runs_off_the_lane():
     assert "interrupt" in bare_words() and not command.args
 
 
+def test_the_classic_lane_answers_interrupt_itself():
+    """`vaf run --classic` keeps its own word list, not the registry: without its own branch
+    a bare `interrupt` was sent to the model and `/interrupt` was an unknown command. Both
+    get the prompt lanes' one answer, before the unknown-command branch."""
+    src = open("vaf/cli/cmd/run.py", encoding="utf-8").read()
+    classic = src[src.find("def _run_classic"):]
+    branch = classic.find('single_cmd == "interrupt"')
+    assert branch > 0, "the classic lane does not handle `interrupt`"
+    assert branch < classic.find("Unknown command")
+    assert "UI.info(_NO_STOP_HERE)" in classic[branch:branch + 200]
+    assert src.count("tui.info(_NO_STOP_HERE)") == 1, "the modern lane says the same line"
+
+
 def test_destructive_commands_ask_first():
     for word in ("clear", "undo", "restart", "repair"):
         assert lookup(word).confirm, f"/{word} runs without asking"

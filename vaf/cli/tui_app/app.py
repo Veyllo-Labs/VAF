@@ -716,9 +716,12 @@ class VafApp(App):
             top.disconnected = True
             state = "error"
         self._presence_state = state
-        top.working = state in ("thinking", "working", "talking")
+        top.working = state in ("thinking", "working", "talking", "stopping")
+        # Attached, a stop the service has not finished (`ServiceBridge.stop_turn`): the bar
+        # says so instead of a transcript note, which would seal the live reply's bubble.
+        top.stopping = state == "stopping"
         if self._avatar_host is not None:
-            self._avatar_host.avatar.set_state(state)
+            self._avatar_host.avatar.set_state("waiting" if state == "stopping" else state)
 
     def set_context(self, used: int, total: int) -> None:
         self.query_one("#contextbar", ContextBar).set_usage(used, total)
@@ -929,7 +932,11 @@ class VafApp(App):
         # Read on the key's way in only: it comes back here forwarded, selection cleared.
         if (isinstance(event, events.Key) and event.key == "escape"
                 and not event.is_forwarded):
-            self._esc_had_selection = bool(getattr(self.screen, "selections", None))
+            try:
+                screen = self.screen
+            except Exception:                     # no screen at all (teardown)
+                screen = None
+            self._esc_had_selection = bool(getattr(screen, "selections", None))
         await super().on_event(event)
 
     def action_interrupt_turn(self) -> None:

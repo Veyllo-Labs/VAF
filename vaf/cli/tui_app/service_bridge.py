@@ -57,14 +57,21 @@ chat on screen, and only while a turn of it runs: one this terminal sent, or one
 running there (a browser's). The service's `vaf.stop_session` sets the chat's stop flag
 whether or not a turn runs, and the next turn's start consumes it (vaf/core/revocation.py,
 `request_stop`), so a stop sent while nothing runs would stop the person's next message.
-The service answers `generation_stopped`, an acknowledgement and not the turn's end: the
-runner sees the flag later, and the stopped turn's own frames (the round's text with the stop
-notice, then `message_complete`) still arrive and end its bubble. The acknowledgement ends
-"busy" for the chat, also for the messages the service dropped from its queue, which send no
-frame of their own. No `scope` is sent, so a running sub-agent keeps running, as with the web
-Stop. Named boundary: a stop that lands just after the turn ended still sets the flag and
-stops the next message, the same race the web Stop has; a message sent between the stop and
-its acknowledgement is counted out of "busy" with the stopped ones.
+While the stop waits the top bar says "stopping" (presence `stopping`); no transcript note
+is drawn inside the live round, since a note seals the bubble on screen and the round's rest
+would open a second one. The service answers `generation_stopped`, an acknowledgement and
+not the turn's end: the runner sees the flag later, and the stopped turn's own frames (the
+round's text with the stop notice, then `message_complete`) still arrive and end its bubble.
+The acknowledgement ends "busy" for the turns this terminal had sent when it pressed stop,
+the running one and those the service dropped from its queue (they send no frame of their
+own); a message sent after the stop reaches the service after the stop was handled, so the
+service keeps it, and so does the count. "Stopped." is said once the stopped round has
+ended (its `message_complete`, or at once when no round of it was seen running), and until
+then the chat counts as stopping, so a second press sends nothing: a stop after the runner
+cleared the flag would set it again for the next message. No `scope` is sent, so a running
+sub-agent keeps running, as with the web Stop. Named boundary: a stop that lands just after
+the turn ended still sets the flag and stops the next message, the same race the web Stop
+has.
 
 REFUSALS. Every `access_denied` the service sends names the client type it answers
 (`command`), and goes to the oldest outstanding request of that kind (`_on_denied`). A
@@ -101,12 +108,12 @@ SNAPSHOT_SAVED_NOTE = ("Saved. The running VAF service keeps the value it read u
 # lane's too (agent_bridge.py).
 NOTHING_RUNNING_NOTE = "Nothing is running in this chat."
 ALREADY_STOPPING_NOTE = "Already stopping the reply."
-TURN_STOPPING_NOTE = "Stopping the reply ..."
+STOP_CHAT_CHANGED_NOTE = "Another chat opened before the stop went out; nothing was stopped."
 STOPPED_NOTE = "Stopped."
 STOPPED_DROPPED_NOTE = " Your messages sent after it were dropped too."
 STOPPED_KEPT_NOTE = " Its sub-agents keep running."
 IN_PROCESS_STOP_NOTE = ("A reply in this terminal cannot be stopped yet; it ends on its own. "
-                        "Attached to the VAF service (vaf run --attach), esc stops it.")
+                        "With vaf run --attach, esc stops it.")
 
 # How long the boot waits for the service to open the chosen chat, in seconds.
 OPEN_TIMEOUT_S = 10.0
@@ -360,9 +367,14 @@ class ServiceBridge:
         # goes to the oldest of the kind its `command` names (`_on_denied`).
         self._asks: List[Dict[str, Any]] = []
         # Chats where a turn was seen running (this terminal's or a browser's), from its
-        # frames to its end; and the chats whose stop the service has not answered yet.
+        # frames to its end; the chats being stopped (from the press until the stopped round
+        # ended); per stop, this terminal's turns and message requests of the chat when it
+        # was pressed (what its acknowledgement ends); and the "Stopped." note of an
+        # acknowledged stop whose round still winds down (`stop_turn`, `_on_stopped`).
         self._running_seen: set = set()
         self._stop_sent: set = set()
+        self._stop_marks: Dict[str, Tuple[int, List[Dict[str, Any]]]] = {}
+        self._held_notes: Dict[str, str] = {}
         self._state_lock = threading.RLock()
         # (chat id, new name, lists seen) until the service's chat list shows the rename.
         self._renaming: Optional[List[Any]] = None
@@ -448,6 +460,8 @@ class ServiceBridge:
             self._pending.clear()
             self._running_seen.clear()
             self._stop_sent.clear()
+            self._stop_marks.clear()
+            self._held_notes.clear()
         if not self._stopping.is_set():
             self.events.system_note(CLOSED_NOTE)
             self.events.presence("disconnected", "")
@@ -513,8 +527,12 @@ class ServiceBridge:
             return
         if previous.id and previous.id != sid:
             with self._lock:
-                # Only the chat on screen streams here: a turn seen there is no longer seen.
+                # Only the chat on screen streams here: a turn seen there is no longer seen,
+                # and a stop waiting for its round's end is no longer waited for. Its
+                # acknowledgement, still to come, ends the turns it was pressed for.
                 self._running_seen.discard(str(previous.id))
+                self._stop_sent.discard(str(previous.id))
+                self._held_notes.pop(str(previous.id), None)
             self._remove_if_untouched(previous.id)
         entries = self.transcript_entries()
         _optional(self.events, "session_switched", sid, len(messages))
@@ -567,10 +585,19 @@ class ServiceBridge:
 
     def _on_error(self, frame: Dict[str, Any]) -> None:
         code = frame.get("code")
+        command = frame.get("command")
+        command = command if isinstance(command, str) and command else None
         if code == "access_denied":
-            command = frame.get("command")
-            self._on_denied(command if isinstance(command, str) and command else None)
+            self._on_denied(command)
             return
+        if command == "stop_generation":
+            # Any other error answering a stop ends it too (the oldest outstanding one, as a
+            # refusal would): no acknowledgement follows.
+            with self._state_lock:
+                entry = next((a for a in self._asks if a["kind"] == "stop"), None)
+                if entry is not None:
+                    self._asks.remove(entry)
+            self._stop_ended(entry["target"] if entry is not None else str(self.session.id))
         self.events.system_note(str(frame.get("message") or "the VAF service answered an "
                                                              "error"))
 
@@ -650,8 +677,7 @@ class ServiceBridge:
             self.events.event_note("Session", "the VAF service refused that message for "
                                               "this account", "error")
         elif kind == "stop":
-            with self._lock:
-                self._stop_sent.discard(target or str(self.session.id))
+            self._stop_ended(target or str(self.session.id))
             self.events.event_note("Session", "the VAF service refused to stop this chat for "
                                               "this account", "warning")
         elif kind == "gate":
@@ -670,13 +696,22 @@ class ServiceBridge:
             else:
                 self._running_seen.discard(sid)
 
+    def _presence(self, state: str, detail: str = "") -> None:
+        """A presence of the turn on screen; while it is being stopped, the bar keeps saying
+        so (`stopping`) whatever its winding-down frames would show."""
+        with self._lock:
+            stopping = str(self.session.id) in self._stop_sent
+        self.events.presence("stopping" if stopping else state, "" if stopping else detail)
+
     def _on_status(self, frame) -> None:
         status = frame.get("status")
         if status == "thinking":
             self._seen_running(frame)
-            self.events.presence("thinking", "")
+            self._presence("thinking")
         elif status == "idle":
             self._seen_running(frame, False)
+            # A turn's end: a stop that waited for it is over.
+            self._release_stop(str(frame.get("sessionId") or ""))
             if not self.busy:
                 self.events.presence("idle", "")
 
@@ -706,6 +741,11 @@ class ServiceBridge:
 
     def _on_turn_end(self, frame) -> None:
         self._seen_running(frame, False)
+        sid = str(self.session.id)
+        with self._lock:
+            # The end of a round a stop was acknowledged for: that stop already ended its
+            # count and requests, so this end takes nothing off a later message's.
+            stopped_round = sid in self._held_notes
         content = str(frame.get("content") or "")
         if not self._feed.any_bubble and content.strip():
             # Nothing of this turn was streamed (a delegation's acknowledgement, a reply the
@@ -728,35 +768,68 @@ class ServiceBridge:
         self._feed.reset()
         self._tools_ran = False
         self._streaming = False
-        self._turn_ended(str(self.session.id))
-        self._settle_ask("chat", str(self.session.id))
+        if not stopped_round:
+            self._turn_ended(sid)
+            self._settle_ask("chat", sid)
+        self._release_stop(sid)
         self.events.presence("idle", "")
 
     def _on_stopped(self, frame) -> None:
         """`generation_stopped`: the service's acknowledgement of a stop, never the turn's end
         (module docstring, STOPPING A TURN). Nothing of the reply ends here and the feed keeps
         what it fed: the stopped round's later frames add only what is new, and its
-        `message_complete` ends the turn once. (On screen the notes said here seal the bubble,
-        as every note mid-reply does, so the rest of the round continues below them.) What ends here is the waiting: the stop, the chat's count (the running turn and
-        the queued ones the service dropped, which send nothing) and their requests."""
+        `message_complete` ends the turn once. What ends here is the waiting for the turns
+        this terminal had sent when the stop was pressed: the running one and the queued
+        ones the service dropped, which send nothing. "Stopped." is said now when no round of
+        the chat is seen running, else held until that round ends (`_release_stop`), so no
+        note is drawn inside the live round."""
         sid = str(frame.get("sessionId") or "")
         self._settle_ask("stop", sid)
+        count, asks = self._stop_marks.pop(sid, (0, []))
+        on_screen = sid == str(self.session.id)
         with self._lock:
-            self._stop_sent.discard(sid)
-            self._running_seen.discard(sid)
-            count = self._pending.pop(sid, 0)
+            left = self._pending.get(sid, 0) - count
+            if left > 0:
+                self._pending[sid] = left
+            else:
+                self._pending.pop(sid, None)
+            winding = on_screen and sid in self._running_seen and sid in self._stop_sent
+            if not winding:
+                self._stop_sent.discard(sid)
         with self._state_lock:
-            self._asks[:] = [a for a in self._asks
-                             if not (a["kind"] == "chat" and a["target"] == sid)]
-        if sid != str(self.session.id):
+            self._asks[:] = [a for a in self._asks if not any(a is b for b in asks)]
+        if not on_screen:
             return
-        self.events.presence("idle", "")
         note = STOPPED_NOTE
         if count > 1:
             note += STOPPED_DROPPED_NOTE
         if frame.get("subagentsKept") is True:
             note += STOPPED_KEPT_NOTE
+        if winding:
+            with self._lock:
+                self._held_notes[sid] = note
+            return
+        self.events.presence("idle", "")
         self.events.system_note(note)
+
+    def _release_stop(self, sid: str) -> None:
+        """The stopped round ended: the chat is no longer stopping, and its held "Stopped."
+        is said, below the closed bubble."""
+        with self._lock:
+            note = self._held_notes.pop(sid, None)
+            if note is not None:
+                self._stop_sent.discard(sid)
+        if note is not None and sid == str(self.session.id):
+            self.events.system_note(note)
+
+    def _stop_ended(self, sid: str) -> None:
+        """A stop the service refused or failed: nothing waits for it any more."""
+        self._stop_marks.pop(sid, None)
+        with self._lock:
+            self._stop_sent.discard(sid)
+            self._held_notes.pop(sid, None)
+        if sid == str(self.session.id):
+            self.events.presence("thinking" if self.turn_running else "idle", "")
 
     def _on_tool(self, frame) -> None:
         sub = frame.get("subType")
@@ -774,7 +847,7 @@ class ServiceBridge:
             from vaf.cli.tui_app.agent_bridge import tool_args_preview
             self._tool_starts[str(frame.get("toolId") or name)] = str(frame.get("timestamp") or "")
             self.events.tool_start(name, tool_args_preview(args))
-            self.events.presence("working", name)
+            self._presence("working", name)
             return
         if sub not in ("end", "error"):
             return
@@ -786,7 +859,7 @@ class ServiceBridge:
         self.events.tool_end(name, sub == "end" and not frame.get("aborted"),
                              _duration(started, str(frame.get("timestamp") or "")),
                              output or "")
-        self.events.presence("thinking", "")
+        self._presence("thinking")
 
     def _on_gate(self, frame) -> None:
         from vaf.cli.tui_app.agent_bridge import show_gate_event
@@ -827,7 +900,9 @@ class ServiceBridge:
     @property
     def turn_running(self) -> bool:
         """A turn runs in the chat on screen: one this terminal sent, or one seen running."""
-        sid = str(self.session.id)
+        return self._turn_running_in(str(self.session.id))
+
+    def _turn_running_in(self, sid: str) -> bool:
         with self._lock:
             return self._pending.get(sid, 0) > 0 or sid in self._running_seen
 
@@ -835,28 +910,42 @@ class ServiceBridge:
         """Stop the reply being written in the chat on screen (esc, `interrupt`). Sent only
         while a turn runs there (module docstring, STOPPING A TURN); with nothing running
         the key says nothing, since esc is pressed for many reasons, and the command says
-        so. One stop at a time per chat, until the service answers it."""
+        so. One stop per chat until its round ended; the top bar says "stopping" meanwhile,
+        and no note is drawn inside the live round."""
         if self._closed:
             if not from_key:
                 self.events.system_note(CLOSED_NOTE)
             return
+        # The stop goes to the chat the person sees, or nowhere: the reader can take the
+        # bridge to another chat (a late switch's answer) before the screen shows it.
         sid = str(self.session.id)
-        if not self.turn_running:
+        if sid != self._shown_id:
+            if not from_key:
+                self.events.system_note(STOP_CHAT_CHANGED_NOTE)
+            return
+        if not self._turn_running_in(sid):
             if not from_key:
                 self.events.system_note(NOTHING_RUNNING_NOTE)
             return
         with self._lock:
             already = sid in self._stop_sent
-            self._stop_sent.add(sid)
+            if not already:
+                self._stop_sent.add(sid)
+                count = self._pending.get(sid, 0)
         if already:
-            self.events.system_note(ALREADY_STOPPING_NOTE)
+            if not from_key and not self._feed.any_bubble:
+                self.events.system_note(ALREADY_STOPPING_NOTE)
             return
-        # Recorded, and said, before the frame goes out: the reader may hold the answer
-        # before `send` returns.
+        with self._state_lock:
+            asks = [a for a in self._asks if a["kind"] == "chat" and a["target"] == sid]
+        # Recorded before the frame goes out: the reader may hold the answer before `send`
+        # returns. What the stop ends is what this terminal had sent when it was pressed.
+        self._stop_marks[sid] = (count, asks)
         ask = self._ask("stop", sid)
-        self.events.system_note(TURN_STOPPING_NOTE)
+        self.events.presence("stopping", "")
         if not self._send("stop_generation", sessionId=sid):
             self._drop_ask(ask)
+            self._stop_marks.pop(sid, None)
             with self._lock:
                 self._stop_sent.discard(sid)
 
@@ -921,7 +1010,7 @@ class ServiceBridge:
         session.messages.append(message)
         was_husk = sid in self._husks
         self._husks.discard(sid)
-        self.events.presence("thinking", "")
+        self._presence("thinking")
         if not self._send("chat", content=expanded, sessionId=sid):
             self._turn_ended(sid)
             self._drop_ask(ask)
@@ -1105,7 +1194,7 @@ class ServiceBridge:
     def note_streaming_started(self) -> None:
         if not self._streaming:
             self._streaming = True
-            self.events.presence("talking", "")
+            self._presence("talking")
 
     def begin_stopping(self) -> None:
         self._stopping.set()

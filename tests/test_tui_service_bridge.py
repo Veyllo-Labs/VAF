@@ -1223,7 +1223,6 @@ def test_refused_stop_and_gate_name_themselves(boot):
     """A refused stop says so and may be sent again; a refused `gate_response` says the gate
     note; neither ends the running message. MUTATION: drop the `stop` or the `gate` branch;
     keep the chat in the stops sent - red."""
-    from vaf.cli.tui_app.service_bridge import TURN_STOPPING_NOTE
     bridge, events = boot.run(CHAT)
     _start(bridge)
     bridge.submit_turn("hello")
@@ -1235,7 +1234,7 @@ def test_refused_stop_and_gate_name_themselves(boot):
     assert bridge.busy
     bridge.stop_turn()
     assert boot.service.sent_types().count("stop_generation") == 2
-    assert events.of("system_note").count((TURN_STOPPING_NOTE,)) == 2
+    assert events.of("presence").count(("stopping", "")) == 2
     assert _until(lambda: len(_session_notes(events, "refused to stop")) == 2)
     boot.service.push(_denied("gate_response"))
     assert _until(lambda: _session_notes(events, "refused that answer"))

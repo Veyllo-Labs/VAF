@@ -842,6 +842,13 @@ def _cleanup_stale_subagent_tasks() -> bool:
     return True
 
 
+# What `interrupt` says in the two prompt interfaces, which run a turn in the foreground: the
+# word can only arrive while nothing runs, and neither can stop a reply (the modern lane's
+# `interrupt` branch says why Ctrl+C is no stop either).
+_NO_STOP_HERE = ("Nothing is running. This interface cannot stop a reply while it is written; "
+                 "`vaf run --attach` can, with esc.")
+
+
 def _cleanup_before_exit():
     """Helper to clean up empty sessions on exit."""
     try:
@@ -2678,8 +2685,7 @@ Created: {current_session.created_at}
                     # handler (`Agent.shutdown`) tears the agent down and then either returns,
                     # with the turn going on, or ends the process when it stops a local model
                     # server.
-                    tui.info("Nothing is running. This interface cannot stop a reply while it "
-                             "is written; `vaf run --attach` can (esc).")
+                    tui.info(_NO_STOP_HERE)
                     continue
 
                 else:
@@ -3286,6 +3292,11 @@ def _run_classic(message: str, verbose: bool, session_id: str = None):
                     UI.success("🔇 Sprachausgabe gestoppt")
                 except Exception as e:
                     UI.error(f"Fehler beim Stoppen: {e}")
+                continue
+
+            elif single_cmd == "interrupt":
+                # A registry word (vaf/cli/commands.py): never a message to the model.
+                UI.info(_NO_STOP_HERE)
                 continue
 
             elif single_cmd == "install-gpu":

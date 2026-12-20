@@ -275,22 +275,25 @@ async def read_archived_chat(chat_id: str, request: Request) -> Dict[str, Any]:
         # from it is either absent or somebody else's, and the answer must not
         # let the caller tell those two apart.
         raise HTTPException(status_code=404, detail="Not found")
-    for ext in (".json", ".json.gz"):
-        path = mgr.archive_dir(scope) / f"{chat_id}{ext}"
-        if path.exists():
-            data = mgr._read_session_file(path)
-            return {
-                "id": data.get("id") or chat_id,
-                "name": data.get("name") or chat_id,
-                "updated_at": data.get("updated_at") or "",
-                "messages": [
-                    {"role": m.get("role"), "content": str(m.get("content") or ""),
-                     "timestamp": m.get("timestamp") or ""}
-                    for m in (data.get("messages") or [])
-                    if m.get("role") in ("user", "assistant")
-                ],
-            }
-    raise HTTPException(status_code=404, detail="Not found")
+    from vaf.core.session import InvalidSessionId, existing_session_files
+    try:
+        found = existing_session_files(mgr.archive_dir(scope), chat_id)
+    except InvalidSessionId:
+        raise HTTPException(status_code=404, detail="Not found") from None
+    if not found:
+        raise HTTPException(status_code=404, detail="Not found")
+    data = mgr._read_session_file(found[0])
+    return {
+        "id": data.get("id") or chat_id,
+        "name": data.get("name") or chat_id,
+        "updated_at": data.get("updated_at") or "",
+        "messages": [
+            {"role": m.get("role"), "content": str(m.get("content") or ""),
+             "timestamp": m.get("timestamp") or ""}
+            for m in (data.get("messages") or [])
+            if m.get("role") in ("user", "assistant")
+        ],
+    }
 
 
 @router.get("/usage/fx")

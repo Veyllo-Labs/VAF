@@ -1241,9 +1241,9 @@ def _open_chat(session_mgr, chat_id, user_scope_id):
     at once so the chat exists before its turn. Only a missing file creates
     (`SessionManager.load_or_new`); any other load failure raises and nothing is written, so
     a chat that cannot be read is never replaced by an empty one."""
-    from vaf.core.session import session_file_paths
+    from vaf.core.session import existing_session_files
     session = session_mgr.load_or_new(chat_id, user_scope_id=user_scope_id)
-    if not any(path.exists() for path in session_file_paths(session_mgr.storage_dir, session.id)):
+    if not existing_session_files(session_mgr.storage_dir, session.id):
         session_mgr.save(session)
     return session
 

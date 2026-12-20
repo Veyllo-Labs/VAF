@@ -224,6 +224,14 @@ def test_an_unknown_session_id_raises_valueerror_at_construction(tmp_home):
         vaf.Agent(session="nope123")
 
 
+def test_an_unknown_long_session_id_raises_valueerror_at_construction(tmp_home):
+    """The same promise at the id length limit: a missing chat whose id is 250 bytes long
+    (its legacy compressed file name could not exist on disk at all) is not found, not
+    an OSError."""
+    with pytest.raises(ValueError, match="not found"):
+        vaf.Agent(session="email_a_" + "x" * 242)
+
+
 def test_save_session_persists_to_the_documented_store_and_is_idempotent(
     tmp_home, monkeypatch
 ):

@@ -121,10 +121,12 @@ def read_channel_session(channel: str, chat_id: str, limit: int = 50) -> List[Di
 
 
 def _session_file(sid: str) -> Optional[Path]:
-    for cand in (_sessions_dir() / f"{sid}.json", _sessions_dir() / f"{sid}.json.gz"):
-        if cand.exists():
-            return cand
-    return None
+    from vaf.core.session import InvalidSessionId, existing_session_files
+    try:
+        found = existing_session_files(_sessions_dir(), sid)
+    except InvalidSessionId:
+        return None  # no session can live under it
+    return found[0] if found else None
 
 
 def _sync_one(sm, channel: str, chat_id: str, *, use_cache: bool) -> int:

@@ -5,6 +5,7 @@
 VAF Session Management - Save and restore conversations
 Provides persistent storage for chat sessions
 """
+import errno
 import json
 import re
 import uuid
@@ -730,7 +731,9 @@ SESSION_COLOURS = ("yellow", "red", "blue", "green", "purple", "cyan", "orange")
 #: address (up to 254 characters) folded to ASCII, so its id can pass 255 bytes and was
 #: never storable beyond this; a WhatsApp chat is at most "whatsapp_" + a 50-character
 #: account name at 4 bytes each + "_" + 20 digits = 230 bytes. The legacy ".json.gz" form
-#: is only rewritten for files that already exist, so their ids already fit.
+#: is only rewritten for files that already exist, so their ids already fit. That name is
+#: 3 bytes longer, so for an id of 248-250 bytes it cannot exist at all, and the readers
+#: (`existing_session_files`) count it as absent instead of failing on its stat.
 SESSION_ID_MAX_BYTES = 250
 
 _NEW_SESSION_ID = re.compile(r"(?:%s)[0-9]{6}" % "|".join(SESSION_COLOURS))
@@ -786,10 +789,39 @@ def check_session_id(session_id) -> str:
 def session_file_paths(storage_dir, session_id) -> Tuple[Path, Path]:
     """The two files a session can live in, ``<id>.json`` and the legacy ``<id>.json.gz``,
     inside ``storage_dir``. Raises `InvalidSessionId` for an id `check_session_id` refuses,
-    so no reader or writer that builds its path here can reach outside the store."""
+    so no reader or writer that builds its path here can reach outside the store. For an id
+    of 248-250 bytes the gz name passes the filesystem's name limit; a reader asks
+    `existing_session_files`, which counts such a name as absent."""
     sid = check_session_id(session_id)
     base = Path(storage_dir)
     return base / f"{sid}.json", base / f"{sid}.json.gz"
+
+
+def existing_session_files(storage_dir, session_id) -> List[Path]:
+    """The files of `session_file_paths` that exist, in its order (``<id>.json`` first).
+    Raises `InvalidSessionId` like `session_file_paths`.
+
+    A name the filesystem refuses for its length (``ENAMETOOLONG``) counts as absent: no
+    file can carry it. `Path.exists` re-raises that errno on POSIX (it swallows only
+    ENOENT, ENOTDIR, EBADF and ELOOP), and an id of 248-250 bytes, which
+    `check_session_id` accepts, makes the legacy gz name 256-258 bytes long, so without
+    this a missing chat of that length raised OSError instead of FileNotFoundError and was
+    never created. Only that errno: any other stat failure (EACCES, EIO) propagates,
+    because a chat that may exist but cannot be checked must never look missing to
+    `SessionManager.load_or_new`, which would build an empty chat over it.
+
+    NAMED BOUNDARY: engine-internal, not on the facade. Session file names are the store's
+    own business (embedders reach chats through `vaf.Agent` and the session functions of
+    `vaf`, which go through `SessionManager.load`); every caller is inside VAF."""
+    found: List[Path] = []
+    for path in session_file_paths(storage_dir, session_id):
+        try:
+            if path.exists():
+                found.append(path)
+        except OSError as exc:
+            if exc.errno != errno.ENAMETOOLONG:
+                raise
+    return found
 
 
 def default_session_id(user_scope_id: Optional[str]) -> str:
@@ -824,7 +856,7 @@ def _generate_session_id() -> str:
         digits = f"{random.randint(0, 999_999):06d}"
         sid = f"{color}{digits}"
         # Avoid collisions with existing session files
-        if not (sessions_dir / f"{sid}.json").exists() and not (sessions_dir / f"{sid}.json.gz").exists():
+        if not existing_session_files(sessions_dir, sid):
             return sid
 
     # Fallback (extremely unlikely)
@@ -1195,33 +1227,31 @@ class SessionManager:
             Loaded Session instance
         """
         try:
-            paths = session_file_paths(self.storage_dir, session_id)
+            found = existing_session_files(self.storage_dir, session_id)
         except InvalidSessionId:
             # No such session can exist, and nothing outside the store is looked at.
             raise FileNotFoundError(f"Session not found: {session_id!r}") from None
-        # Try both compressed and uncompressed
-        for filepath in paths:
-            if filepath.exists():
-                data = self._read_session_file(filepath)
+        if not found:
+            raise FileNotFoundError(f"Session not found: {session_id}")
+        # The plain file first, then the legacy compressed one.
+        data = self._read_session_file(found[0])
 
-                session = Session.from_dict(data)
-                if repoint:
-                    self._current = session
-                
-                # Restore state to registry if available
-                if restore_state and self.state_registry and self.state_registry.is_enabled():
-                    try:
-                        from vaf.core.session_state import StateSnapshot
-                        if session.runtime_state:
-                            snapshot = StateSnapshot.from_dict(session.runtime_state)
-                            self.state_registry.restore_snapshot(snapshot)
-                    except Exception as e:
-                        import logging
-                        logging.error(f"Failed to restore state after load: {e}")
-                
-                return session
-        
-        raise FileNotFoundError(f"Session not found: {session_id}")
+        session = Session.from_dict(data)
+        if repoint:
+            self._current = session
+
+        # Restore state to registry if available
+        if restore_state and self.state_registry and self.state_registry.is_enabled():
+            try:
+                from vaf.core.session_state import StateSnapshot
+                if session.runtime_state:
+                    snapshot = StateSnapshot.from_dict(session.runtime_state)
+                    self.state_registry.restore_snapshot(snapshot)
+            except Exception as e:
+                import logging
+                logging.error(f"Failed to restore state after load: {e}")
+
+        return session
     
     def list(self, limit: int = 50, user_scope_id: str = None,
              where: Optional[Callable[[str, Dict[str, Any]], bool]] = None) -> List[Dict]:
@@ -1368,14 +1398,12 @@ class SessionManager:
         too); the scope here decides which account's archive it lands in.
         """
         try:
-            paths = session_file_paths(self.storage_dir, session_id)
+            paths = existing_session_files(self.storage_dir, session_id)
         except InvalidSessionId:
             return False
         target_dir = self.archive_dir(user_scope_id)
         moved = False
         for src in paths:
-            if not src.exists():
-                continue
             try:
                 target_dir.mkdir(parents=True, exist_ok=True)
                 try:
@@ -1513,14 +1541,12 @@ class SessionManager:
         from vaf.core.cost import _scope_key
 
         try:
-            paths = session_file_paths(self.archive_dir(user_scope_id), session_id)
+            paths = existing_session_files(self.archive_dir(user_scope_id), session_id)
         except InvalidSessionId:
             return False
         want = _scope_key(user_scope_id)
         removed = False
         for path in paths:
-            if not path.exists():
-                continue
             try:
                 data = self._read_session_file(path)
                 if _scope_key((data.get("metadata") or {}).get("user_scope_id")) != want:
@@ -1548,7 +1574,7 @@ class SessionManager:
         back to the raw session-id folder name.
         """
         try:
-            paths = session_file_paths(self.storage_dir, session_id)
+            check_session_id(session_id)
         except InvalidSessionId:
             # Before the workspace steps: they derive a folder from the id by dropping
             # characters, so "../escape" would reach the workspace of a chat named "escape".
@@ -1558,10 +1584,9 @@ class SessionManager:
 
         deleted = False
 
-        for filepath in paths:
-            if filepath.exists():
-                filepath.unlink()
-                deleted = True
+        for filepath in existing_session_files(self.storage_dir, session_id):
+            filepath.unlink()
+            deleted = True
 
         if self._current and self._current.id == session_id:
             self._current = None
@@ -2114,7 +2139,7 @@ def session_access_allowed(
     except Exception:
         exists = True
         try:
-            exists = any(p.exists() for p in session_file_paths(manager.storage_dir, session_id))
+            exists = bool(existing_session_files(manager.storage_dir, session_id))
         except Exception:
             exists = True           # cannot tell -> treat as existing -> restrictive
         if exists:
@@ -2465,11 +2490,9 @@ def _preserve_workspace_title(manager, session_id: str) -> None:
         # load() always repoints manager._current at whatever it loads, and
         # deleting a background chat must not touch the active-session pointer.
         title = ""
-        for fp in session_file_paths(manager.storage_dir, session_id):
-            if fp.exists():
-                data = manager._read_session_file(fp)
-                title = str((data or {}).get("name") or "").strip()
-                break
+        for fp in existing_session_files(manager.storage_dir, session_id)[:1]:
+            data = manager._read_session_file(fp)
+            title = str((data or {}).get("name") or "").strip()
         if title:
             write_workspace_label(path, title)
     except Exception:

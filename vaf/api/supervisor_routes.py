@@ -63,8 +63,8 @@ def _owned_session_ids(user_scope_id: Optional[str], session_ids) -> Set[str]:
         return set()
     scope = str(user_scope_id)
     try:
-        from vaf.core.session import (SessionManager, session_access_allowed,
-                                      session_file_paths)
+        from vaf.core.session import (SessionManager, existing_session_files,
+                                      session_access_allowed)
         live = SessionManager()
         archive_dir = live.archive_dir(scope)
         # Only when it exists: a SessionManager creates its directory.
@@ -74,7 +74,7 @@ def _owned_session_ids(user_scope_id: Optional[str], session_ids) -> Set[str]:
     owned: Set[str] = set()
     for sid in {str(s) for s in session_ids if s}:
         try:
-            in_live = any(p.exists() for p in session_file_paths(live.storage_dir, sid))
+            in_live = bool(existing_session_files(live.storage_dir, sid))
             store = live if in_live or archive is None else archive
             allowed, _ = session_access_allowed(store, sid, user_scope_id=scope, is_admin=False)
         except Exception:

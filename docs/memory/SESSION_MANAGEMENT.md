@@ -323,7 +323,11 @@ rule reads the admin scope when it is asked.
 
 One file per session, `~/.vaf/sessions/<session_id>.json`, holding the JSON
 below. An id that is not a single plain file name is refused by every read and
-write of the store (`check_session_id`), never rewritten. **The file itself is encrypted at rest** (`VAFENC1:` ‖ 12-byte nonce ‖
+write of the store (`check_session_id`), never rewritten. An older chat can also sit
+in the legacy `<session_id>.json.gz`, whose name is 3 bytes longer; for an id of
+248-250 bytes no such file can exist, so every reader counts that name as absent
+(`existing_session_files`), and a missing chat of that length is created on its
+first message like any other. **The file itself is encrypted at rest** (`VAFENC1:` ‖ 12-byte nonce ‖
 AES-256-GCM, mode 0600), so `cat` shows ciphertext, not this structure - the
 shape is what `SessionManager.load()` hands back after decrypting. Reading
 tolerates both forms while the store is still mixed, so a plaintext file

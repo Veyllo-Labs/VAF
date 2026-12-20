@@ -20,6 +20,7 @@ plan, tasks and notes. Closed from both sides, because each side alone leaves a 
 import os
 import random
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -28,12 +29,14 @@ import vaf.core.config as cfg
 from vaf.core.main_persistence import MainPersistenceManager
 from vaf.core.session import (
     SESSION_COLOURS,
+    SESSION_ID_MAX_BYTES,
     InvalidSessionId,
     Session,
     SessionManager,
     _generate_session_id,
     check_session_id,
     default_session_id,
+    existing_session_files,
     session_access_allowed,
 )
 
@@ -485,3 +488,301 @@ def test_an_id_no_session_can_have_has_no_workspace(channel_store, documents):
     assert get_session_workspace_dir("red654321") == own
     assert get_session_workspace_dir(" red654321") is None
     assert get_session_workspace_dir("../red654321") is None
+
+
+# ── a chat at the length limit: missing is missing, not an OSError ─────────────────────────
+#
+# The legacy name "<id>.json.gz" is 3 bytes longer than "<id>.json", so for an id of 248-250
+# bytes, which `check_session_id` accepts, it passes the 255-byte name limit. `Path.exists`
+# re-raises ENAMETOOLONG on POSIX, and every reader probed that name: a missing chat of that
+# length (the mail chat of a correspondent with a long address) raised OSError 36 instead of
+# FileNotFoundError, so the lanes that create a chat on its first message failed, and
+# `delete` and `archive` raised after they had already done their work.
+
+_POSIX_ONLY = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the full path of a 250-byte name passes the 260 characters a Windows host "
+           "refuses without long-path support")
+
+
+def _long_id(n_bytes):
+    return "email_a_" + "x" * (n_bytes - len("email_a_"))
+
+
+_LONG_IDS = [_long_id(n) for n in (247, 248, 249, 250)] + ["email_a_" + "\u00e4" * 121]
+
+
+def test_the_long_ids_are_the_lengths_they_claim():
+    assert [len(s.encode("utf-8")) for s in _LONG_IDS] == [247, 248, 249, 250, 250]
+    for sid in _LONG_IDS:
+        assert check_session_id(sid) == sid
+
+
+@pytest.mark.parametrize("sid", _LONG_IDS, ids=lambda s: f"{len(s.encode())}b")
+def test_a_missing_chat_of_every_storable_length_is_missing_not_an_error(tmp_path, sid):
+    sm = SessionManager(storage_dir=str(tmp_path / "sessions"))
+    with pytest.raises(FileNotFoundError):
+        sm.load(sid)
+    assert existing_session_files(sm.storage_dir, sid) == []
+    fresh = sm.load_or_new(sid, user_scope_id=OWNER, repoint=False)
+    assert fresh.id == sid
+    assert fresh.metadata.get("user_scope_id") == OWNER
+    assert existing_session_files(sm.storage_dir, sid) == [], "load_or_new must not save"
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("sid", _LONG_IDS, ids=lambda s: f"{len(s.encode())}b")
+def test_a_missing_chat_at_the_length_limit_is_created_by_its_first_message(tmp_path, sid):
+    sm = SessionManager(storage_dir=str(tmp_path / "sessions"))
+    saved = sm.append_background_message(sid, "hi", create=True, user_scope_id=OWNER)
+    assert saved is not None and saved.id == sid
+    back = SessionManager(storage_dir=str(tmp_path / "sessions")).load(sid, repoint=False)
+    assert back.id == sid
+    assert back.metadata.get("user_scope_id") == OWNER
+    assert [m.content for m in back.messages] == ["hi"]
+
+
+def _read_archived(chat_id, scope):
+    import asyncio
+
+    from vaf.api import config_routes
+    return asyncio.run(config_routes.read_archived_chat(chat_id, _account("someone", scope)))
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("n_bytes", [248, 250])
+def test_a_stored_chat_at_the_length_limit_archives_and_deletes(channel_store, documents,
+                                                                n_bytes):
+    """`load` of a stored chat already worked (the plain file is found before the gz name
+    is probed), and so did the archive viewer: the `read_archived_chat` step is a
+    non-regression check of its conversion. `archive`, `delete_archived` and `delete`
+    raised OSError 36 after their move or unlink."""
+    sm, sid = channel_store, _long_id(n_bytes)
+    chat = Session(id=sid, name="long correspondent")
+    chat.metadata["user_scope_id"] = OWNER
+    chat.add_message("user", "LONG-CHAT-TEXT")
+    sm.save(chat)
+    assert sm.load(sid, repoint=False).id == sid
+
+    assert sm.archive(sid, user_scope_id=OWNER) is True
+    assert existing_session_files(sm.storage_dir, sid) == []
+    assert sid in [c["id"] for c in sm.list_archived(user_scope_id=OWNER)]
+    viewed = _read_archived(sid, OWNER)
+    assert viewed["id"] == sid and "LONG-CHAT-TEXT" in str(viewed["messages"])
+    assert sm.delete_archived(sid, user_scope_id=OWNER) is True
+    assert existing_session_files(sm.archive_dir(OWNER), sid) == []
+
+    sm.save(chat)
+    assert sm.delete(sid) is True
+    assert existing_session_files(sm.storage_dir, sid) == []
+    assert sorted(p.name for p in sm.storage_dir.iterdir()) == ["archive"]
+
+
+@_POSIX_ONLY
+def test_a_queued_task_opens_a_missing_chat_at_the_length_limit(channel_store):
+    """The terminal's task lane creates the chat and then checks whether it is on disk; that
+    check probed the gz name too and raised after the chat had been opened."""
+    from vaf.cli.cmd import run as run_mod
+    sid = _long_id(250)
+    chat = run_mod._open_chat(channel_store, sid, OWNER)
+    assert chat.id == sid and chat.metadata.get("user_scope_id") == OWNER
+    assert existing_session_files(channel_store.storage_dir, sid) == [
+        channel_store.storage_dir / f"{sid}.json"]
+
+
+@_POSIX_ONLY
+def test_the_unit_view_sees_a_long_chat_as_its_owners(channel_store):
+    """The sub-agent view asks the live store first and the account's archive only when the
+    live store has no file; for a chat archived while its unit runs, that probe raised on
+    the gz name, and the owner lost the view of the units running from that chat."""
+    from vaf.api import supervisor_routes as srv
+    live, archived = _long_id(250), _long_id(249)
+    _chat(channel_store, live, OWNER)
+    _chat(channel_store, archived, OWNER)
+    assert channel_store.archive(archived, user_scope_id=OWNER) is True
+    assert srv._owned_session_ids(OWNER, [live, archived]) == {live, archived}
+    assert srv._owned_session_ids(BOB, [live, archived]) == set()
+
+
+@_POSIX_ONLY
+def test_the_channel_mirror_finds_a_long_chat_file_or_none(channel_store):
+    from vaf.core import channel_history
+    sid = _long_id(250)
+    assert channel_history._session_file(sid) is None
+    _chat(channel_store, sid, OWNER)
+    assert channel_history._session_file(sid) == channel_store.storage_dir / f"{sid}.json"
+    assert channel_history._session_file("../escape") is None
+
+
+@pytest.mark.parametrize("sid", _LONG_IDS[1:4], ids=lambda s: f"{len(s.encode())}b")
+def test_the_gate_on_a_missing_long_id_is_unchanged(gate_store, sid):
+    """Non-regression: the gate failed closed on the OSError before (it treats a chat it
+    cannot prove absent as existing), so it answered these the same way. This pins that
+    the conversion keeps its answers."""
+    assert session_access_allowed(gate_store, sid, user_scope_id=BOB, is_admin=False,
+                                  allow_missing=True)[0] is False
+    assert session_access_allowed(gate_store, sid, user_scope_id=ADMIN, is_admin=True)[0] is True
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("n_bytes", [248, 250])
+def test_the_gate_on_a_stored_long_chat_answers_by_ownership(gate_store, n_bytes):
+    sid = _long_id(n_bytes)
+    chat = Session(id=sid, name="owner's long chat")
+    chat.metadata["user_scope_id"] = OWNER
+    gate_store.save(chat)
+    allowed, loaded = session_access_allowed(gate_store, sid, user_scope_id=OWNER,
+                                             is_admin=False)
+    assert allowed is True and loaded.id == sid
+    assert session_access_allowed(gate_store, sid, user_scope_id=BOB, is_admin=False,
+                                  allow_missing=True)[0] is False
+
+
+class _StatFails:
+    """A candidate path whose stat fails with one errno."""
+
+    def __init__(self, err):
+        self._err = err
+
+    def exists(self):
+        raise OSError(self._err, os.strerror(self._err))
+
+
+@pytest.mark.parametrize("which", [0, 1], ids=["json", "gz"])
+def test_only_a_name_too_long_counts_as_missing(tmp_path, monkeypatch, which):
+    """ENAMETOOLONG means no file can carry the name; any other stat failure means the
+    chat may exist and cannot be checked, and it must not be replaced by an empty one."""
+    import errno
+
+    import vaf.core.session as session_mod
+
+    sm = SessionManager(storage_dir=str(tmp_path / "sessions"))
+    real = session_mod.session_file_paths
+
+    def failing(err):
+        def paths(storage_dir, session_id):
+            pair = list(real(storage_dir, session_id))
+            pair[which] = _StatFails(err)
+            return tuple(pair)
+        return paths
+
+    monkeypatch.setattr(session_mod, "session_file_paths", failing(errno.ENAMETOOLONG))
+    with pytest.raises(FileNotFoundError):
+        sm.load("red654321")
+    assert sm.load_or_new("red654321", user_scope_id=OWNER, repoint=False).id == "red654321"
+
+    monkeypatch.setattr(session_mod, "session_file_paths", failing(errno.EACCES))
+    with pytest.raises(OSError) as refused:
+        sm.load("red654321")
+    assert refused.value.errno == errno.EACCES
+    with pytest.raises(OSError) as refused:
+        sm.load_or_new("red654321", user_scope_id=OWNER, repoint=False)
+    assert refused.value.errno == errno.EACCES
+    assert list(sm.storage_dir.iterdir()) == [], "a chat that could not be checked was created"
+
+
+# Every probe of the two files of one id goes through `existing_session_files`: a hand-written
+# pair, or a hand-written `.exists()` on `session_file_paths`, is the defect above a tenth time.
+_PAIR_SPELLED = re.compile(r"\}\.json\.gz|\(\s*['\"]\.json['\"]\s*,\s*['\"]\.json\.gz['\"]\s*\)"
+                           r"|\(\s*['\"]\.json\.gz['\"]\s*,\s*['\"]\.json['\"]\s*\)")
+_INLINE_PROBE = re.compile(r"\.exists\(\)\s+for\s+\w+\s+in\s+session_file_paths\(")
+_LOOP_HEAD = re.compile(r"for\s+(\w+)\s+in\s+session_file_paths\(")
+_PAIR_ALLOWED = {
+    # The one place the pair is spelled.
+    ("vaf/core/session.py", 'return base / f"{sid}.json", base / f"{sid}.json.gz"'),
+    # Parses a globbed file name back into its id; probes nothing.
+    ("vaf/core/channel_history.py", 'for suffix in (".json.gz", ".json"):'),
+}
+_PROBE_ALLOWED = {
+    # The helper itself.
+    ("vaf/core/session.py", "for path in session_file_paths(storage_dir, session_id):"),
+    # Catches every exception and answers "present" (a delete then asks for confirmation),
+    # so a name too long ends in that branch rather than in an error.
+    ("vaf/harness/web_server.py",
+     "return any(p.exists() for p in session_file_paths(session_mgr.storage_dir, session_id))"),
+}
+
+
+def _session_pair_offences():
+    found = []
+    for path in sorted((_REPO / "vaf").rglob("*.py")):
+        rel = path.relative_to(_REPO).as_posix()
+        lines = path.read_bytes().decode("utf-8").splitlines()
+        for i, line in enumerate(lines):
+            text = line.strip()
+            if _PAIR_SPELLED.search(line) and (rel, text) not in _PAIR_ALLOWED:
+                found.append(f"{rel}:{i + 1}: {text}")
+            if (rel, text) in _PROBE_ALLOWED:
+                continue
+            loop = _LOOP_HEAD.search(line)
+            if _INLINE_PROBE.search(line) or (loop and any(
+                    f"{loop.group(1)}.exists()" in nxt for nxt in lines[i + 1:i + 4])):
+                found.append(f"{rel}:{i + 1}: {text}")
+    return found
+
+
+def test_the_session_file_pair_is_spelled_in_one_place():
+    assert _session_pair_offences() == []
+
+
+def test_the_pair_guard_sees_each_hand_written_form():
+    """The guard proves itself on the forms the store's readers used before."""
+    forms = [
+        'for cand in (d / f"{sid}.json", d / f"{sid}.json.gz"):',
+        'for ext in (".json", ".json.gz"):',
+    ]
+    assert all(_PAIR_SPELLED.search(f) for f in forms)
+    assert _INLINE_PROBE.search("any(p.exists() for p in session_file_paths(d, sid))")
+    assert _LOOP_HEAD.search("        for fp in session_file_paths(d, sid):").group(1) == "fp"
+    for (rel, text) in _PAIR_ALLOWED | _PROBE_ALLOWED:
+        source = (_REPO / rel).read_bytes().decode("utf-8")
+        assert text in source, f"stale allowlist entry: {rel}: {text}"
+
+
+_FUZZ_ASCII = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+_FUZZ_ALPHABET = _FUZZ_ASCII + " " + "\u00e4\u20ac\U0001f600"
+
+
+def _fuzz_id(rng):
+    """An id of a byte length drawn uniformly from 1 to the limit; a space only inside."""
+    target = rng.randint(1, SESSION_ID_MAX_BYTES)
+    chars, size = [], 0
+    while size < target:
+        c = rng.choice(_FUZZ_ALPHABET)
+        if size + len(c.encode("utf-8")) > target:
+            c = rng.choice(_FUZZ_ASCII)
+        chars.append(c)
+        size += len(c.encode("utf-8"))
+    for end in (0, -1):
+        if chars[end] == " ":
+            chars[end] = "a"
+    return "".join(chars)
+
+
+def test_any_accepted_id_is_missing_or_stored_never_an_oserror(channel_store, documents):
+    """Seeded: VAF_FUZZ_SEED (704) and VAF_FUZZ_DRAWS (150; raise it outside the suite)."""
+    rng = random.Random(int(os.environ.get("VAF_FUZZ_SEED", "704")))
+    draws = int(os.environ.get("VAF_FUZZ_DRAWS", "150"))
+    sm = channel_store
+    mismatches, checked = [], 0
+    for _ in range(draws):
+        sid = _fuzz_id(rng)
+        try:
+            check_session_id(sid)
+        except InvalidSessionId:
+            continue
+        checked += 1
+        size = len(sid.encode("utf-8"))
+        try:
+            with pytest.raises(FileNotFoundError):
+                sm.load(sid, repoint=False)
+            assert sm.load_or_new(sid, user_scope_id=OWNER, repoint=False).id == sid
+            if sys.platform != "win32":
+                sm.save(Session(id=sid, name="fuzz"))
+                assert sm.load(sid, repoint=False).id == sid
+                assert sm.delete(sid) is True
+                assert list(sm.storage_dir.iterdir()) == []
+        except (Exception, pytest.fail.Exception) as exc:  # collected, reported below
+            mismatches.append((size, sid[:40], repr(exc)[:120]))
+    assert checked > draws // 2
+    assert mismatches == []

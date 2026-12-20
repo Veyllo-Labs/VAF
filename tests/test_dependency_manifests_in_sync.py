@@ -144,10 +144,15 @@ def _package_json_names(rel: str) -> set:
     return set(_package_json_ranges(rel))
 
 
+def _lock_packages(rel: str) -> dict:
+    """The ``packages`` map of an npm package-lock.json: install path -> entry."""
+    data = json.loads((ROOT / rel).read_text(encoding="utf-8"))
+    return data["packages"]
+
+
 def _web_lock_packages() -> dict:
     """The ``packages`` map of web/package-lock.json: install path -> entry."""
-    data = json.loads((ROOT / "web/package-lock.json").read_text(encoding="utf-8"))
-    return data["packages"]
+    return _lock_packages("web/package-lock.json")
 
 
 def _bootstrap_dependency_map_keys() -> list:
@@ -420,15 +425,20 @@ def test_next_is_at_or_past_the_november_advisory_floor():
 _CROSS_SPAWN_FLOOR = (7, 1, 0)
 
 
-def _cross_spawn_below_floor(packages: dict) -> dict:
-    """Install path -> version of every cross-spawn copy in a lock's ``packages`` map that
-    sits below the advisory floor, nested copies under another package included."""
+def _copies_below_floor(packages: dict, name: str, floor: tuple) -> dict:
+    """Install path -> version of every copy of ``name`` in a lock's ``packages`` map that
+    sits below ``floor``, nested copies under another package included."""
     return {
         path: entry.get("version", "")
         for path, entry in packages.items()
-        if (path == "node_modules/cross-spawn" or path.endswith("/node_modules/cross-spawn"))
-        and _npm_version(entry.get("version", "")) < _CROSS_SPAWN_FLOOR
+        if (path == f"node_modules/{name}" or path.endswith(f"/node_modules/{name}"))
+        and _npm_version(entry.get("version", "")) < floor
     }
+
+
+def _cross_spawn_below_floor(packages: dict) -> dict:
+    """Install path -> version of every cross-spawn copy below the advisory floor."""
+    return _copies_below_floor(packages, "cross-spawn", _CROSS_SPAWN_FLOOR)
 
 
 def test_cross_spawn_is_at_or_past_the_windows_batch_advisory_floor():
@@ -462,6 +472,77 @@ def test_cross_spawn_floor_sees_a_nested_copy():
     }
     assert _cross_spawn_below_floor(packages) == {
         "node_modules/eslint/node_modules/cross-spawn": "7.0.6"}
+
+
+_DOMPURIFY_FLOOR = (3, 5, 0)
+
+
+def test_dompurify_is_at_or_past_the_december_advisory_floor():
+    """DOMPurify 3.5.0 fixes GHSA-hrxw-jjj6-2g2j (a nested <form> slips markup past
+    SAFE_FOR_TEMPLATES) and 3.4.18 GHSA-qm7q-q8h9-jg8q (orphaned end tags, same mode). The
+    web lock and the range a fresh resolve starts from must stay at or above 3.5.0, so a
+    lock conflict resolved towards the older side, or a revert, cannot bring a vulnerable
+    copy back unseen. The ``$dompurify`` override is what forces monaco-editor's exact
+    ``3.4.8`` requirement (and the ranges of html2pdf.js and jspdf) onto that one root copy;
+    without it npm nests a 3.4.8 beside it. Every copy in the lock is checked.
+    MUTATION: the package.json range back to ^3.4.17; the lock's dompurify back to 3.4.17;
+    the override deleted - red. The endswith branch of _copies_below_floor dropped - red in
+    test_the_floor_sees_a_nested_dompurify_copy."""
+    declared = _package_json_ranges("web/package.json")["dompurify"]
+    assert _npm_range_floor(declared) >= _DOMPURIFY_FLOOR, (
+        f"web/package.json declares dompurify {declared}")
+    assert _package_json_overrides("web/package.json").get("dompurify") == "$dompurify", (
+        "web/package.json overrides must keep \"dompurify\": \"$dompurify\": monaco-editor "
+        "pins dompurify 3.4.8 exactly, and without the override npm nests that copy")
+    packages = _web_lock_packages()
+    assert "node_modules/dompurify" in packages, "web/package-lock.json holds no dompurify"
+    stale = _copies_below_floor(packages, "dompurify", _DOMPURIFY_FLOOR)
+    assert not stale, f"web/package-lock.json holds dompurify below 3.5.0: {stale}"
+
+
+def test_the_floor_sees_a_nested_dompurify_copy():
+    """A copy nested under one package (monaco-editor's exact pin, if the override ever
+    goes) is the one a top-level-only check misses; a package whose name only ends in
+    dompurify is not a copy. MUTATION: drop the endswith branch in _copies_below_floor - red."""
+    packages = {
+        "node_modules/dompurify": {"version": "3.5.1"},
+        "node_modules/monaco-editor/node_modules/dompurify": {"version": "3.4.8"},
+        "node_modules/isomorphic-dompurify": {"version": "1.0.0"},
+        "node_modules/@types/dompurify": {"version": "3.0.5"},
+    }
+    assert _copies_below_floor(packages, "dompurify", _DOMPURIFY_FLOOR) == {
+        "node_modules/monaco-editor/node_modules/dompurify": "3.4.8"}
+
+
+_BRIDGE_LOCK = "vaf/whatsapp_node/package-lock.json"
+_BRIDGE_FLOORS = {
+    "ws": (8, 23, 0),  # GHSA-37g9-w4hg-h9qr
+    "protobufjs": (7, 6, 6),  # GHSA-vr58-973w-rrxh, GHSA-85hq-9rm8-3w8q
+}
+
+
+def test_whatsapp_bridge_ws_and_protobufjs_are_at_or_past_the_advisory_floor():
+    """ws 8.23.0 fixes GHSA-37g9-w4hg-h9qr (memory exhaustion through unbounded automatic
+    pong replies); protobufjs 7.6.6 fixes GHSA-vr58-973w-rrxh (unbounded recursion in
+    Any.fromObject) and GHSA-85hq-9rm8-3w8q (malformed input decoded across field and message
+    boundaries). Both are transitive under Baileys, whose ranges still admit the old
+    releases, and the bridge lock has no CI stage of its own, so this is the only check that
+    sees a lock conflict resolved towards the older side. Each name must have at least one
+    copy: a lock without ws means the path or the parser broke, not that the floor holds.
+    Named boundary: minimatch and semver get no floor here. Each sits in several major lines
+    in one lock (minimatch 3.1.5, unaffected, beside an 11.x copy; semver 6.x and 7.x), where
+    one floor is wrong, and both are lint or build tooling only; the advisory feed stays
+    their alarm.
+    MUTATION: the bridge lock's ws back to 8.21.0, or protobufjs back to 7.6.5 - red;
+    _lock_packages pointed at the web lock, where ws is absent - red."""
+    packages = _lock_packages(_BRIDGE_LOCK)
+    for name, floor in _BRIDGE_FLOORS.items():
+        copies = [path for path in packages
+                  if path == f"node_modules/{name}" or path.endswith(f"/node_modules/{name}")]
+        assert copies, f"{_BRIDGE_LOCK} holds no {name}"
+        stale = _copies_below_floor(packages, name, floor)
+        assert not stale, (
+            f"{_BRIDGE_LOCK} holds {name} below {'.'.join(map(str, floor))}: {stale}")
 
 
 @pytest.mark.parametrize("rng, floor", [

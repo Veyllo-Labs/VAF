@@ -419,6 +419,16 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 - A Telegram message that fails to go out because of a network error no longer puts your bot
   token into the agent's answer or into VAF's logs. The same holds for a voice note or a file
   VAF could not download from Telegram.
+- **The web interface runs on DOMPurify 3.5.1, the WhatsApp bridge on ws 8.23.2 and
+  protobufjs 7.6.6.** DOMPurify up to 3.4.17 has two advisories in its `SAFE_FOR_TEMPLATES`
+  mode, ws up to 8.22.2 lets a server exhaust memory with pings, and protobufjs up to 7.6.5
+  can recurse without bound in `Any` conversion and decode malformed input across field
+  boundaries. None of them reached VAF: its sanitizer never uses that mode, the bridge's only
+  socket goes to WhatsApp's own server, and WhatsApp's messages contain no `Any` field. Lint
+  tooling gets minimatch 11.0.13 and semver 6.3.2 and 7.8.6 (a denial of service through
+  crafted patterns and version ranges). `vaf update` installs the web packages and rebuilds
+  the interface at the next start; the bridge installs its new packages by itself at its next
+  start.
 
 ## [0.1.0a38] - 2026-12-03
 

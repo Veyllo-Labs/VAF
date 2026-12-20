@@ -366,8 +366,9 @@ def _no_escape(tree: ast.AST, scope: ast.AST, var: str, receiver: str, anchor: s
     """The payload `var` is used only in ways the guard reads: a subscript, `.get(...)`, an
     in-place change `_writes` judges, `len()` or `dict()` of it, a check, or the first
     argument of `<receiver>.publish(...)`. An alias, a helper, a lambda or `dict.update(var,
-    ...)` hands it to code the guard does not follow, and fails. Named boundary: a write
-    reached without naming the variable (`self.__dict__["_doc_state"]`, `vars(self)`,
+    ...)` hands it to code the guard does not follow, and fails, and so does a method of it
+    read without being called on the spot (`change = payload.update`). Named boundary: a
+    write reached without naming the variable (`self.__dict__["_doc_state"]`, `vars(self)`,
     `setattr` or `getattr` with a computed name, `exec`) is not followed; no producer uses one,
     and each would be a deliberate evasion rather than a slip."""
     bad = []
@@ -376,9 +377,13 @@ def _no_escape(tree: ast.AST, scope: ast.AST, var: str, receiver: str, anchor: s
         grand = _parent_of(tree, parent)
         if isinstance(parent, ast.Subscript) and parent.value is node:
             continue
-        if isinstance(parent, ast.Attribute) and parent.value is node and (
-                parent.attr in _MUTATORS
-                or (parent.attr == "get" and isinstance(grand, ast.Call) and grand.func is parent)):
+        # A method of the payload counts only as the direct target of its call: then
+        # `_writes` judges a mutator by its arguments, and `.get(...)` is a read. The bound
+        # method read any other way (`change = payload.update`) would be called where the
+        # guard does not look.
+        if (isinstance(parent, ast.Attribute) and parent.value is node
+                and (parent.attr in _MUTATORS or parent.attr == "get")
+                and isinstance(grand, ast.Call) and grand.func is parent):
             continue
         if isinstance(parent, ast.Call) and node in parent.args and (
                 ast.unparse(parent.func) in ("len", "dict")
@@ -598,7 +603,8 @@ def test_every_producer_builds_exactly_the_declared_fields(kind: str) -> None:
     publish of the view sends it. MUTATIONS: add "elapsed": 0 to coder.py's payload - red;
     `payload["elapsed"] = 1` after it - red; delete "loop" from research_agent.py's payload -
     red; rename _build_browser_state - red, "anchor lost"; `publisher.publish(_x)` in
-    learn_job.py - red; a second `_coder_pub.publish({...})` - red."""
+    learn_job.py - red; a second `_coder_pub.publish({...})` - red; `change = payload.update;
+    change({...})` - red."""
     built = _PRODUCERS[kind][1]()
     declared = set(VAF_LIVE_VIEW_FIELDS[kind])
     assert built == declared, (

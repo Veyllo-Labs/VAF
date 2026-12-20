@@ -245,10 +245,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
-- The code editor (Code Viewer, the HTML Viewer's source view and the custom tool editor) no longer
-  loads Monaco from a public CDN when it opens. It is now built into the web interface from the
-  installed package, so it also works without internet access (VPN-only or offline installations),
-  and it runs the version VAF pins (0.56.0) instead of 0.55.1.
+- The code editor (Code Viewer, the HTML Viewer's source view and the custom tool editor) now
+  comes with VAF's web interface instead of being fetched from a public CDN each time it opens,
+  so it works on VPN-only and offline installations. The first open in a browser downloads a few
+  MB from your VAF server and says "Loading…" meanwhile; later opens load from the browser's
+  cache. If that download breaks off, the editor's place says so and asks for a reload.
 - A chat with a very long id (248 to 250 bytes), typically the mail chat of a correspondent
   with a very long email address, is now created on its first message instead of failing
   with "File name too long", and archiving or deleting such a chat no longer reports an error

@@ -15,7 +15,9 @@ Mutations that turn these tests red, one each:
 - deleting ``loader.config({ monaco })``, putting the old
   ``dynamic(() => import('@monaco-editor/react'))`` back into a viewer, or a
   ``require('monaco-editor')`` anywhere else;
+- moving ``loader.config({ monaco })`` into a function nobody calls;
 - importing MonacoEditorRuntime statically, or ``{ ssr: true }`` in the wrapper;
+- dropping the wrapper's ``loading`` line or its ``.catch`` for a failed download;
 - a viewer keeping ``next/dynamic`` or no longer rendering ``<MonacoEditor``;
 - deleting a worker branch (measured: without the editor worker the diff view stays empty and
   the console says "Failed to load worker script"), or misspelling a worker path;
@@ -106,12 +108,27 @@ def test_monaco_is_imported_in_one_module_and_handed_to_the_loader():
     runtime = _code(_read(RUNTIME))
     assert "import * as monaco from 'monaco-editor';" in runtime
     assert len(re.findall(r"\bloader\s*\.\s*config\s*\(", runtime)) == 1
-    assert len(re.findall(r"\bloader\s*\.\s*config\s*\(\s*\{\s*monaco\s*\}\s*\)", runtime)) == 1
+    # At module top level, column 0: the call has to run when the module loads, before the first
+    # mount. Inside a function nobody calls, the loader would fall back to the CDN.
+    assert len(re.findall(r"^loader\.config\(\{ monaco \}\);$", runtime, re.M)) == 1
     assert "export { default } from '@monaco-editor/react';" in runtime
 
     licenses = _read("web/lib/licenses_data.ts")
     assert ("{ name: 'Monaco Editor', license: 'MIT', "
             "url: 'https://github.com/microsoft/monaco-editor' }") in licenses
+
+
+# The wrapper's one dynamic import: the runtime module, optionally with a .catch, client side
+# only, with the loading line as its fallback.
+_DYNAMIC = re.compile(
+    r"\bdynamic\(\s*\(\)\s*=>\s*import\('\./MonacoEditorRuntime'\)(?P<rest>.*?)"
+    r",\s*\{\s*ssr:\s*false\s*,\s*loading:\s*EditorLoading\s*\}\s*,?\s*\)", re.S)
+
+
+def _function_body(code: str, name: str) -> str:
+    m = re.search(r"^function " + name + r"\(\)\s*\{\n(.*?)^\}", code, re.S | re.M)
+    assert m, f"the wrapper must define {name}"
+    return m.group(1)
 
 
 def test_the_runtime_module_sits_behind_the_dynamic_import():
@@ -120,9 +137,35 @@ def test_the_runtime_module_sits_behind_the_dynamic_import():
 
     wrapper = _code(_read(WRAPPER))
     assert wrapper.count("MonacoEditorRuntime") == 1
-    assert "dynamic(() => import('./MonacoEditorRuntime'), { ssr: false })" in wrapper
+    assert _DYNAMIC.search(wrapper), "the wrapper must load the runtime with dynamic(..., { ssr: false })"
     assert "import dynamic from 'next/dynamic';" in wrapper
     assert re.search(r"\bexport\s+default\s+MonacoEditor\s*;", wrapper)
+
+
+def test_the_editor_says_it_is_loading_and_when_it_could_not_load():
+    """The first open downloads megabytes (measured: 17 s at 250 KB/s before the editor
+    showed); the box says so meanwhile, filling the editor's place. A download that fails throws
+    out of dynamic() into no error boundary, and Next replaced the whole page with its error
+    screen (measured); the catch puts a line in the editor's box instead and keeps the page."""
+    wrapper = _code(_read(WRAPPER))
+    dyn = _DYNAMIC.search(wrapper)
+    assert dyn, "the wrapper must pass loading: EditorLoading"
+
+    loading = _function_body(wrapper, "EditorLoading")
+    assert "useTranslations('common')" in loading and "tc('loading')" in loading
+    assert "h-full w-full" in loading
+
+    assert re.fullmatch(
+        r"\.catch\(\(error: unknown\) => \{\s*console\.error\([^;]*\);\s*"
+        r"return \{ default: EditorUnavailable \};\s*\}\)", dyn.group("rest").strip()), (
+        "a failed download must resolve to EditorUnavailable, not throw")
+    unavailable = _function_body(wrapper, "EditorUnavailable")
+    assert "useTranslations('common')" in unavailable and "tc('editorLoadFailed')" in unavailable
+    assert "h-full w-full" in unavailable
+
+    for catalogue in sorted((WEB / "messages").glob("*.json")):
+        common = json.loads(catalogue.read_bytes().decode("utf-8"))["common"]
+        assert common.get("loading") and common.get("editorLoadFailed"), catalogue.name
 
 
 @pytest.mark.parametrize("rel", CALLERS)

@@ -858,6 +858,7 @@
     "reset": "Zurücksetzen",
     "refresh": "Aktualisieren",
     "loading": "Wird geladen…",
+    "editorLoadFailed": "Der Editor konnte nicht geladen werden. Prüfe die Verbindung zu VAF und lade dann die Seite neu.",
     "saving": "Wird gespeichert…",
     "saveChanges": "Änderungen speichern",
     "currentOption": "{value} (aktuell)",

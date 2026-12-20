@@ -858,6 +858,7 @@
     "reset": "Sıfırla",
     "refresh": "Yenile",
     "loading": "Yükleniyor…",
+    "editorLoadFailed": "Düzenleyici yüklenemedi. VAF bağlantısını kontrol et, sonra sayfayı yenile.",
     "saving": "Kaydediliyor…",
     "saveChanges": "Değişiklikleri kaydet",
     "currentOption": "{value} (geçerli)",

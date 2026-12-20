@@ -991,6 +991,20 @@ def test_mime_table_ignores_mimetypes(client, monkeypatch):
     assert "import mimetypes" not in source
 
 
+def test_the_code_editors_icon_font_is_served_as_a_font(client, bundle):
+    """The code editor's icons come from one TrueType font in the export
+    (`_next/static/media/codicon.*.ttf`), the only `.ttf` the web build writes. Without its row
+    it went out as application/octet-stream. MUTATION: drop the `.ttf` row - red."""
+    media = bundle / "_next" / "static" / "media"
+    media.mkdir(parents=True, exist_ok=True)
+    (media / "codicon.ab12cd34.ttf").write_bytes(b"\x00\x01\x00\x00" + b"\x00" * 60)
+    answer = client.get("/_next/static/media/codicon.ab12cd34.ttf")
+    assert answer.status_code == 200
+    assert answer.headers["content-type"] == "font/ttf"
+    assert {ui_bundle.CONTENT_TYPES[s] for s in (".ttf", ".woff", ".woff2")} == {
+        "font/ttf", "font/woff", "font/woff2"}
+
+
 # ── criterion 8: compression and caching ──────────────────────────────────────────
 
 def test_gzip_and_cache_headers(client, bundle):

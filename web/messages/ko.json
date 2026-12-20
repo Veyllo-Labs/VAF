@@ -858,6 +858,7 @@
     "reset": "초기화",
     "refresh": "새로 고침",
     "loading": "불러오는 중…",
+    "editorLoadFailed": "편집기를 불러올 수 없어요. VAF 연결을 확인한 다음 페이지를 새로 고쳐 주세요.",
     "saving": "저장하는 중…",
     "saveChanges": "변경 내용 저장",
     "currentOption": "{value} (현재)",

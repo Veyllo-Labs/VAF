@@ -237,6 +237,11 @@ VAF Web UI is itself licensed AGPL-3.0-or-later (per `web/package.json`).
 Note: the `dev:insecure` script calls `cross-env` (MIT), which `web/package.json` does not
 declare; it is not part of any install and is listed here only so the script's use is on record.
 
+Note: `monaco-editor` carries its own copies of DOMPurify (3.4.8 in monaco-editor 0.56.0) and
+marked (14.0.0) inside its build, and the code editor runs those, not the npm packages of the
+same name. The `dompurify` override in `web/package.json` therefore does not reach the editor;
+its copies change only with a monaco-editor update.
+
 ---
 
 ## WhatsApp bridge (Node) - `vaf/whatsapp_node/package.json`

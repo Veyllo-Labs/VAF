@@ -858,6 +858,7 @@
     "reset": "重置",
     "refresh": "刷新",
     "loading": "正在加载…",
+    "editorLoadFailed": "无法加载编辑器。请检查与 VAF 的连接，然后刷新页面。",
     "saving": "正在保存…",
     "saveChanges": "保存更改",
     "currentOption": "{value}（当前）",

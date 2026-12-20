@@ -286,31 +286,37 @@ the web server's startup run it once, idempotently. The chat lists no longer
 need it to stay correct: `list_conversations` gives an unscoped chat to the
 machine owner only (`is_session_owner`), and the gate admits no non-admin
 account to it. Unscoped chats are not only from before scoping. Among the lanes
-that still save them: `vaf run`'s prompt lane (`tui_mode` "modern", or
-`--web`), `vaf prompt --save-session`, `vaf chat`, a facade `vaf.Agent` built
-without `user_scope`, an outbound Telegram message into a chat that has no file
-yet, the document tools when they open a document into a chat that has no file
-yet, and the web's first message into a fresh chat that carries side context
-(an editor document, a selection, a marked region), which writes the file
-before the headless runner records the owner. The full-screen app stamps its
-owner when it creates a chat; the web's chats get theirs from the runner, which
-writes one only into a chat that has none. What the claim still changes is
-the data: the strict
-readers (`iter_owned_sessions`, `list_owned`, the Cross Chat Hint) see a chat
-only once it carries an owner, and plain `list()`, which keeps its lenient rule
-for its other callers, stops showing it to every account. Named boundary:
-before the first admin account exists, the machine owner's scope is the
-placeholder `LEGACY_LOCAL_ADMIN_SCOPE_ID`; a chat claimed then keeps it after
-the first admin is created, since nothing re-owns it, and leaves the owner's
-list. An unscoped chat does not, because the owner rule reads the admin scope
-when it is asked. Known gap, not closed by the claim: it takes every unscoped
-chat for the machine owner, which is right only for the machine owner's chats.
-A chat another account is about to own (the web's side-context first message
-before the runner has written the owner, or a prompt-lane fallback that can
-recreate another account's missing task chat with no owner) gets the admin
-scope if a claim runs in that window, and since the runner never relabels an
-owned chat, that account is refused its own chat from then on. The fix belongs
-in those lanes, which know the owner and must write it.
+that still save them (a list of examples, not a complete one): `vaf run`'s
+prompt lane (`tui_mode` "modern", or `--web`), `vaf prompt --save-session`,
+`vaf chat`, a facade `vaf.Agent` built without `user_scope`, an outbound
+Telegram message into a chat that has no file yet, the document tools when they
+open a document into a chat that has no file yet, the result chat of an
+automation task without an account, `append_background_message` with
+`create=True` and no scope, the web's report preview when the chat cannot be
+loaded, and the web's first message into a fresh chat that carries side context
+(an editor document, a code viewer file, the browser context, the image viewer
+context, a marked region, editor selections, sidebar documents), which writes
+the file before the headless runner records the owner. The full-screen app
+stamps its owner when it creates a chat; the web's chats get theirs from the
+runner, which writes one only into a chat that has none. What the claim still
+changes is the data: the strict readers (`iter_owned_sessions`, `list_owned`,
+the Cross Chat Hint) see a chat only once it carries an owner, and plain
+`list()`, which keeps its lenient rule for its other callers, stops showing it
+to every account. Named boundary: before the first admin account exists, the
+machine owner's scope is the placeholder `LEGACY_LOCAL_ADMIN_SCOPE_ID`; a chat
+claimed then keeps it after the first admin is created, since nothing re-owns
+it, and leaves the owner's list. An unscoped chat does not, because the owner
+rule reads the admin scope when it is asked. Known gap, not closed by the
+claim: it takes every unscoped chat for the machine owner, which is right only
+for the machine owner's chats. A chat another account is about to own (any lane
+above that writes a chat file for an account without stamping it, for example
+an outbound-first Telegram chat, which waits for its first inbound message, or
+the web's side-context first message before the runner has written the owner;
+also a prompt-lane fallback that can recreate another account's missing task
+chat with no owner) gets the admin scope if a claim runs in that window, and
+since the runner never relabels an owned chat, that account is refused its own
+chat from then on. The fix belongs in those lanes, which know the owner and
+must write it.
 
 ## Session Storage Format
 

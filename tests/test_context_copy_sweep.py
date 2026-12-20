@@ -106,7 +106,7 @@ def store(tmp_path, monkeypatch):
 
 def _chat(directory, session_id, runtime_state, *, scope=OWNER_SCOPE, encrypt=True):
     """A chat file as SessionManager writes it, encrypted unless told, dated in the past;
-    `scope=None` is a chat from before scope stamping."""
+    `scope=None` is a chat without an owner."""
     session = Session(id=session_id, name=session_id)
     if scope:
         session.metadata["user_scope_id"] = scope

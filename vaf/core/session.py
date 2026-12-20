@@ -1779,29 +1779,38 @@ class SessionManager:
         account while `list_ui` was built on that raw rule; it no longer is.
 
         They are not only from before scope stamping. Among the lanes that
-        still save them: `vaf run`'s prompt lane (`tui_mode` "modern", or
-        `--web`), `vaf prompt --save-session`, `vaf chat`, a `vaf.Agent` built
-        without `user_scope`, an outbound Telegram message into a chat that
-        has no file yet (`vaf/tools/send_telegram.py`), the document tools
-        when they open a document into a chat that has no file yet
-        (`vaf/tools/document_viewer.py`, `vaf/tools/cloud_storage.py`), and
-        the web's first message into a fresh chat that carries side context
-        (an editor document, a selection, a marked region), which writes the
-        file before the headless runner records the owner. The full-screen
-        app stamps its owner when it creates a chat; the web's chats get
-        theirs from the runner, which writes one only into a chat that has
-        none. The terminal app's boot and the web start call this, so such a
-        chat stays without an owner until the next one.
+        still save them (a list of examples, not a complete one): `vaf run`'s
+        prompt lane (`tui_mode` "modern", or `--web`),
+        `vaf prompt --save-session`, `vaf chat`, a `vaf.Agent` built without
+        `user_scope`, an outbound Telegram message into a chat that has no
+        file yet (`vaf/tools/send_telegram.py`), the document tools when they
+        open a document into a chat that has no file yet
+        (`vaf/tools/document_viewer.py`, `vaf/tools/cloud_storage.py`), the
+        result chat of an automation task without an account
+        (`vaf/core/automation.py`), `append_background_message` with
+        `create=True` and no scope, the web's report preview when the chat
+        cannot be loaded (`_open_report_in_viewer`), and the web's first
+        message into a fresh chat that carries side context (an editor
+        document, a code viewer file, the browser context, the image viewer
+        context, a marked region, editor selections, sidebar documents), which
+        writes the file before the headless runner records the owner. The
+        full-screen app stamps its owner when it creates a chat; the web's
+        chats get theirs from the runner, which writes one only into a chat
+        that has none. The terminal app's boot and the web start call this, so
+        such a chat stays without an owner until the next one.
 
         Known gap, not closed here: the claim takes every chat without an
         owner for the machine owner, which is right only for the machine
-        owner's chats. A chat another account is about to own (the web's
-        side-context first message before the runner has written the owner,
-        or a prompt-lane fallback that can recreate another account's missing
-        task chat with no owner) gets the admin scope if a claim runs in that window, and since
-        the runner never relabels an owned chat, that account is refused its
-        own chat from then on. The fix belongs in those lanes, which know the
-        owner and must write it.
+        owner's chats. A chat another account is about to own (any lane above
+        that writes a chat file for an account without stamping it, for
+        example an outbound-first Telegram chat, which waits for its first
+        inbound message, or the web's side-context first message before the
+        runner has written the owner; also a prompt-lane fallback that can
+        recreate another account's missing task chat with no owner) gets the
+        admin scope if a claim runs in that window, and since the runner never
+        relabels an owned chat, that account is refused its own chat from then
+        on. The fix belongs in those lanes, which know the owner and must
+        write it.
 
         NAMED BOUNDARY: before the first admin account exists, the machine
         owner's scope is the placeholder `LEGACY_LOCAL_ADMIN_SCOPE_ID`. A chat

@@ -123,7 +123,7 @@ def test_scopeless_session_is_denied_for_a_plain_user(monkeypatch, scopeless_ses
 
 
 def test_scopeless_session_stays_reachable_for_the_admin_role(monkeypatch, scopeless_session):
-    """Legacy/pre-isolation sessions belong to the local admin - the admin
+    """A chat without an owner belongs to the local admin - the admin
     must not be locked out by the tightened policy."""
     sess, chat_dir = scopeless_session
     monkeypatch.setattr(

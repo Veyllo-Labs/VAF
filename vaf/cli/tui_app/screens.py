@@ -1657,6 +1657,7 @@ class HelpScreen(ModalScreen[None]):
         ("enter / ctrl+j", "send / newline"),
         ("ctrl+p", "command palette"),
         ("ctrl+s", "sessions panel"),
+        ("esc", "stop the reply (vaf run --attach)"),
         ("ctrl+q", "quit"),
         ("@file", "inline a file into the message"),
         ("vaf run --classic", "the classic terminal lane"),

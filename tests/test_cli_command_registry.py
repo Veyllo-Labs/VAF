@@ -44,6 +44,17 @@ def test_speech_stop_runs_off_the_lane():
         assert lookup(alias).lane == "now"
 
 
+def test_interrupt_runs_off_the_lane():
+    """Stopping the reply acts WHILE a turn runs, so it never waits on the agent lane; it
+    asks nothing and has no alias (`stop` is speech, `cancel` a likely answer to the
+    agent's own question)."""
+    command = lookup("interrupt")
+    assert command is not None and command.word == "interrupt"
+    assert command.lane == "now"
+    assert not command.confirm and command.aliases == ()
+    assert "interrupt" in bare_words() and not command.args
+
+
 def test_destructive_commands_ask_first():
     for word in ("clear", "undo", "restart", "repair"):
         assert lookup(word).confirm, f"/{word} runs without asking"

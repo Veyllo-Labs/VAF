@@ -83,6 +83,9 @@ COMMANDS: Tuple[Command, ...] = (
     Command("listen", "Voice input", aliases=("l",)),
     Command("halt", "Stop the agent speaking", aliases=("stop", "quiet", "stfu"),
             lane="now"),
+    # No aliases on purpose: `stop` already stops speech, and `cancel` alone is a likely
+    # answer to the agent's own question, which a bare command word would swallow.
+    Command("interrupt", "Stop the reply being written", lane="now"),
     Command("restart", "Restart VAF in place", aliases=("reload", "r"),
             confirm="Restart VAF? The current session is saved first."),
     # "ui" lane on purpose: the handler returns at once and the repair runs on

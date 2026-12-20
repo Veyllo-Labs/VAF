@@ -1233,6 +1233,22 @@ class AgentBridge:
 
         threading.Thread(target=_run, daemon=True, name="vaf-tui-halt").start()
 
+    def stop_turn(self, *, from_key: bool = False) -> None:
+        """esc / `interrupt`: this lane says what it cannot do and changes nothing.
+
+        Named boundary: a reply in this process cannot be stopped yet. The agent loop
+        checks the stop flag only at the top of each round (`TaskQueue().should_stop` in
+        `chat_step`, vaf/core/agent.py), never inside the stream, and no code of this lane
+        clears a flag: `vaf.stop_session` here would let the round on screen run on and
+        could stop the person's next turn instead. A real stop needs a check in this lane's
+        stream callback and a flag cleared at each turn's start and end. Idle, the key says
+        nothing (esc is pressed for many reasons) and the command says nothing runs."""
+        from vaf.cli.tui_app.service_bridge import IN_PROCESS_STOP_NOTE, NOTHING_RUNNING_NOTE
+        if self._busy:
+            self.events.system_note(IN_PROCESS_STOP_NOTE)
+        elif not from_key:
+            self.events.system_note(NOTHING_RUNNING_NOTE)
+
     def repair_stack(self) -> None:
         """`repair`: check the Docker services and put a broken one back.
 

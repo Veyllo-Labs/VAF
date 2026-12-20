@@ -117,6 +117,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   the configuration file the service shares; a setting the running service already loaded
   applies when the service restarts. The model and engine switches, voice input, the tool
   list and a few commands are not available in this mode yet and say so.
+- The terminal app attached to the VAF service (`vaf run --attach`) can stop the reply being
+  written: press `esc` or type `interrupt`. As with Stop in the web interface, sub-agents keep
+  running and the messages you sent after the reply are dropped too. Plain `vaf run` says that a
+  reply there cannot be stopped yet. When the service refuses a request from the attached
+  app, the app now names the request it refused instead of guessing which one it was.
 - While the web interface waits to reload for a newer VAF because you are still typing,
   editing or waiting for a reply, a quiet line above the message box says that a newer
   version is ready.

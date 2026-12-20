@@ -361,8 +361,12 @@ for removal as untouched), and when nothing newer was asked for, the chat the se
 after all is shown with a note saying its title. A message goes only to the chat on screen:
 when the terminal has moved to another chat the screen does not show yet (a late answer), the
 message is not sent and comes back. One rename at a time, reported once the service's chat
-list shows the new name. A refusal (`access_denied`) names no request either: it goes to the
-oldest chat load, rename or delete still unanswered, and to a message only when none of those
+list shows the new name. A refusal (`access_denied`) names the client type it answers
+(`command`): it goes to the oldest request of that kind still unanswered (a chat load, a
+rename, a delete, a message, a stop), so a refused message ends that message's turn while a
+load still waits, and a refused confirmation answer says so. A service started before that
+field (one not restarted after an update) sends no `command`; its refusal goes to the oldest
+chat load, rename, delete or stop still unanswered, and to a message only when none of those
 waits. A load whose wait ran out drops out of that count: the service answers a load at once,
 also with a refusal, so a load it never answered was a chat it could not load. Named boundary:
 a service slower than the 10-second wait that then refuses that load gives the refusal to the
@@ -384,17 +388,37 @@ queued by the service, as in the browser. Settings opens and writes the configur
 the service shares; a setting the running service already loaded applies when the service
 restarts, and the one the running agent holds as a snapshot (`persist_server`) says so.
 
+**Stopping the reply.** esc on the main screen and `/interrupt` send the service's
+`stop_generation` for the chat on screen, and only while a turn runs there: one this terminal
+sent, or one it sees streaming there from a browser. With nothing running, `/interrupt` says
+"Nothing is running in this chat." and esc says nothing; neither sends anything, because the
+service sets the chat's stop flag whether or not a turn runs and the next turn's start
+consumes it, so a stop sent then would stop the next message. A second press before the
+service answers says "Already stopping the reply.". The service's answer
+(`generation_stopped`) is an acknowledgement, not the turn's end: it ends "busy" for the chat,
+also for the messages of this terminal the service dropped from its queue (the note then says
+so), and says "Stopped.". The stopped round's last text (with the stop notice) and its turn
+end still arrive; only what the round adds is shown, so nothing appears twice, and it continues
+below the two notes (a note mid-reply seals the bubble on screen, as every note does). No scope is sent, so a
+running sub-agent keeps running, as with the web Stop (the note says so). esc keeps every
+meaning it already has: it closes the completion menu, a modal screen and the focused
+sessions panel, and clears a text selection, and none of those presses stops the reply.
+Named boundaries: a stop that lands just after the turn ended still sets the flag and stops
+the next message, the same race the web Stop button has; a message sent between the stop and
+its answer is counted out of "busy" with the stopped ones.
+
 **Named boundaries** (later parts of this lane): `model` and the engine and local-model
 switches (the picker, the Settings rows), `clear`, `undo`, `restore`, `context`, `export`,
 `repair`, `tools`, voice input and `halt` have no wire equivalent yet and each answers "Not
 available while attached to the VAF service yet. `vaf run` without --attach runs it in this
 terminal." before anything else, a confirmation question included
-(`ServiceBridge.unavailable_commands`). The sub-agent tasks line stays empty, and a turn
-cannot be stopped from here. When the connection ends, the app says so, the top bar reads
-"disconnected", and nothing reconnects: a typed message is not shown as sent and goes back
-into the input box (also when the connection ends between that check and the send), and
-every later command answers with that note. A message refused while a chat load, a rename or
-a delete also waits is taken for that request's refusal (the oldest of them). A turn a browser starts
+(`ServiceBridge.unavailable_commands`). The sub-agent tasks line stays empty. When the
+connection ends, the app says so, the top bar reads "disconnected", and nothing reconnects: a
+typed message is not shown as sent and goes back into the input box (also when the connection
+ends between that check and the send), and every later command answers with that note. From
+a service started before refusals named their request, a message refused while a chat load,
+a rename, a delete or a stop also waits is taken for that request's refusal (the oldest of
+them). A turn a browser starts
 in the same chat streams here without the person's message above it until the chat is opened
 again. "Busy" (the note that a message is queued behind a running turn) counts the turns this
 terminal sent per chat and ends with each turn's end in that chat: the service's turn ends
@@ -424,7 +448,8 @@ which `vaf run --session <id>` needs and the panel can only truncate),
 `tools`, `context`, `clear`, `undo`, `restore`, `export <file>` (markdown, or
 json by extension; no argument is a usage line, never a surprise file),
 `room <id>` (an agent room as a group chat; bare it lists the rooms this
-machine has joined), `listen`, `halt`, `restart`, `repair` (check the Docker
+machine has joined), `listen`, `halt`, `interrupt` (stop the reply being written; esc does
+the same, see "Stopping the reply" above), `restart`, `repair` (check the Docker
 services and put a broken one back, on its own thread so a container engine
 that takes minutes never holds the agent lane), `exit` - each with its classic aliases (`s`,
 `c`, `t`, `h`, `l`, `?`, `q`, `stop`/`quiet`/`stfu`, `reload`/`r`). They work
@@ -471,7 +496,9 @@ and routinely outlives the turn that produced it. That stop is quiet; only
 
 Ctrl+P (palette), Ctrl+S (sessions), F1 (help) and Ctrl+Q (quit) reach the same
 places. Every overlay walks with arrow keys, activates with enter or space, and
-closes with esc.
+closes with esc. On the main screen, esc stops the reply being written (see
+"Stopping the reply"); an open completion menu, a focused sessions panel and a
+text selection take esc first.
 
 The help overlay is 76 columns wide and narrows with the terminal. Below 60 columns
 each command's description moves under its key, indented, because a narrower
@@ -723,7 +750,17 @@ What it can change is decided by where a key is READ, not by how it looks:
 - Two things a timer turn can do that the app cannot yet answer, both
   pre-existing and both worth knowing: a gated tool pushes the confirmation
   screen over whatever you are doing, and this lane has no way to stop a turn
-  in flight. Quitting while an unattended turn runs gives the finalizer a five
+  in flight: esc and `/interrupt` say "A reply in this terminal cannot be
+  stopped yet" and change nothing (idle, `/interrupt` says nothing runs and esc
+  says nothing). NAMED BOUNDARY: the agent loop checks the stop flag only at
+  the top of each round, never inside the stream, and nothing in this lane
+  clears a flag, so a stop here would let the round on screen run on and could
+  stop the next turn instead (`AgentBridge.stop_turn`). In the previous prompt
+  interface (`tui_mode` modern, `--web`) `interrupt` can only arrive while
+  nothing runs and says so, and Ctrl+C during a reply does not stop it either:
+  the agent's own SIGINT handler (`Agent.shutdown`) tears the agent down and
+  then returns while the turn goes on, or ends the process when it stops a local
+  model server. Quitting while an unattended turn runs gives the finalizer a five
   second budget to save the session, which was previously only reachable right
   after you had submitted something yourself.
 - Typing while a timer turn is running is allowed and your draft survives; the

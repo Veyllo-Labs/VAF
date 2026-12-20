@@ -1,0 +1,298 @@
+# SPDX-FileCopyrightText: 2026 Veyllo GmbH
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Additional permissions and terms under AGPL Section 7: see LICENSING.md
+"""Stopping the reply from the terminal app: esc and `interrupt`.
+
+Attached (`vaf run --attach`, vaf/cli/tui_app/service_bridge.py), the bridge sends the
+service's `stop_generation` for the chat on screen, only while a turn runs there, and takes
+`generation_stopped` as the acknowledgement it is: busy ends, the bubble stays open, and the
+stopped turn's own frames end it. In-process (`vaf run`) a reply cannot be stopped yet, and
+the bridge says so and changes nothing. `attach_harness.FakeService` plays the service; one
+test runs the real server. Each test names the mutation it catches.
+"""
+from types import SimpleNamespace
+
+from test_tui_service_bridge import (  # noqa: F401  (fixtures used by name)
+    CHAT, _notes, _run, _settle, _start, _until, attached_app, boot, live_service)
+
+
+def _stops(service):
+    return [f for f in service.sent if f["type"] == "stop_generation"]
+
+
+def _running(boot, bridge, events):
+    """A turn of the chat on screen that this terminal sent and the service has not ended."""
+    _start(bridge)
+    bridge.submit_turn("write me a long answer")
+    assert bridge.busy
+
+
+# ── sending the stop ────────────────────────────────────────────────────────────────
+
+def test_stop_sends_once_for_the_shown_chat(boot):
+    """One frame with exactly the chat's id, no `scope`; a second press before the answer
+    sends nothing and says so. MUTATION: drop the stops-sent check; send `scope: "all"` -
+    red."""
+    from vaf.cli.tui_app.service_bridge import ALREADY_STOPPING_NOTE, TURN_STOPPING_NOTE
+    bridge, events = boot.run(CHAT)
+    boot.service.silent.add("stop_generation")
+    _running(boot, bridge, events)
+    bridge.stop_turn()
+    assert _stops(boot.service) == [{"type": "stop_generation", "sessionId": CHAT}]
+    assert events.of("system_note") == [(TURN_STOPPING_NOTE,)]
+    bridge.stop_turn()
+    bridge.stop_turn(from_key=True)
+    assert len(_stops(boot.service)) == 1
+    assert events.of("system_note")[1:] == [(ALREADY_STOPPING_NOTE,)] * 2
+
+
+def test_stop_for_a_turn_a_browser_started(boot):
+    """No turn of this terminal's, but the chat on screen streams one: it can be stopped. Once
+    that turn ended, nothing is sent. MUTATION: ignore the turns seen running; keep a turn
+    seen after its end - red."""
+    from vaf.cli.tui_app.service_bridge import NOTHING_RUNNING_NOTE
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    boot.service.silent.add("stop_generation")
+    boot.service.push({"type": "status_update", "sessionId": CHAT, "status": "thinking"})
+    assert _until(lambda: bridge.turn_running)
+    assert not bridge.busy
+    bridge.stop_turn()
+    assert _stops(boot.service) == [{"type": "stop_generation", "sessionId": CHAT}]
+    boot.service.push({"type": "generation_stopped", "sessionId": CHAT, "subagentsKept": False})
+    boot.service.push({"type": "agent_message_update", "sessionId": CHAT, "round": 1,
+                       "role": "assistant", "content": "partial"})
+    assert _until(lambda: bridge.turn_running)
+    boot.service.push({"type": "message_complete", "sessionId": CHAT, "content": "partial"})
+    assert _until(lambda: not bridge.turn_running)
+    bridge.stop_turn()
+    assert len(_stops(boot.service)) == 1
+    assert (NOTHING_RUNNING_NOTE,) in events.of("system_note")
+
+
+def test_nothing_running_sends_nothing(boot):
+    """The command says nothing runs, the key says nothing; neither sends a frame (a stop
+    while nothing runs would stop the next message). MUTATION: send whenever asked; note on
+    the key too - red."""
+    from vaf.cli.tui_app.service_bridge import NOTHING_RUNNING_NOTE
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    bridge.stop_turn(from_key=True)
+    assert events.of("system_note") == []
+    bridge.stop_turn()
+    assert events.of("system_note") == [(NOTHING_RUNNING_NOTE,)]
+    assert _stops(boot.service) == []
+
+
+# ── the acknowledgement ─────────────────────────────────────────────────────────────
+
+def test_acknowledgement_is_not_the_end(boot):
+    """A running turn and a queued one; round 1 shows "Hello", the stop is acknowledged, the
+    round's last frame brings the stop notice and the turn ends. Busy ends with the
+    acknowledgement, with the dropped clause; the reply is shown once, in one bubble, ended
+    once. MUTATION: map `generation_stopped` back to the turn's end; reset the feed on the
+    acknowledgement; take one turn off the count instead of all - red."""
+    from vaf.cli.tui_app.service_bridge import STOPPED_DROPPED_NOTE, STOPPED_NOTE
+    bridge, events = boot.run(CHAT)
+    _running(boot, bridge, events)
+    bridge.submit_turn("and then this")
+    boot.service.push({"type": "agent_message_update", "sessionId": CHAT, "round": 1,
+                       "role": "assistant", "content": "Hello"})
+    assert _until(lambda: events.of("agent_chunk"))
+    bridge.stop_turn()
+    assert _until(lambda: (STOPPED_NOTE + STOPPED_DROPPED_NOTE,) in events.of("system_note"))
+    assert not bridge.busy
+    assert events.of("presence")[-1] == ("idle", "")
+    assert events.of("turn_finished") == [] and events.of("agent_message_done") == []
+    final = "Hello wor\n\n*[Generation stopped]*"
+    boot.service.push({"type": "agent_message_update", "sessionId": CHAT, "round": 1,
+                       "role": "assistant", "content": final})
+    boot.service.push({"type": "message_complete", "sessionId": CHAT, "content": final})
+    assert _until(lambda: events.of("turn_finished"))
+    assert "".join(c[0] for c in events.of("agent_chunk")) == final
+    assert len(events.of("agent_message_start")) == 1
+    assert len(events.of("agent_message_done")) == 1
+    assert events.of("turn_finished") == [(False,)]
+    assert not bridge.busy and not bridge.turn_running
+
+
+def test_subagents_kept_clause(boot):
+    """MUTATION: drop the sub-agent clause; say the dropped clause for one turn - red."""
+    from vaf.cli.tui_app.service_bridge import STOPPED_KEPT_NOTE, STOPPED_NOTE
+    bridge, events = boot.run(CHAT)
+    boot.service.subagents_kept = True
+    _running(boot, bridge, events)
+    bridge.stop_turn()
+    assert _until(lambda: (STOPPED_NOTE + STOPPED_KEPT_NOTE,) in events.of("system_note"))
+    assert not bridge.busy
+
+
+def test_ack_for_another_chat_draws_nothing(boot):
+    """Stop in A, open B, A's acknowledgement arrives: nothing is drawn, A's count and its
+    stop are cleared (back in A, a turn seen running can be stopped again). MUTATION: handle
+    it like the chat on screen; keep A's stop - red."""
+    from vaf.cli.tui_app.service_bridge import STOPPED_NOTE, TURN_STOPPING_NOTE
+    other = "web_chat-other-0002"
+    boot.service.chats[other] = []
+    bridge, events = boot.run(CHAT)
+    boot.service.silent.add("stop_generation")
+    _running(boot, bridge, events)
+    bridge.stop_turn()
+    bridge.load_session(other)
+    assert _until(lambda: bridge.session.id == other and bridge.send_refusal() == "")
+    seen = len(events.calls)
+    boot.service.push({"type": "generation_stopped", "sessionId": CHAT, "subagentsKept": False})
+    boot.service.push({"type": "status_update", "sessionId": other, "status": "idle"})
+    assert _until(lambda: ("idle", "") in events.of("presence")[-1:])
+    later = events.calls[seen:]
+    assert not any(c[0] == "system_note" and STOPPED_NOTE in c[1] for c in later)
+    bridge.load_session(CHAT)
+    assert _until(lambda: bridge.session.id == CHAT and bridge.send_refusal() == "")
+    assert not bridge.busy
+    boot.service.push({"type": "status_update", "sessionId": CHAT, "status": "thinking"})
+    assert _until(lambda: bridge.turn_running)
+    bridge.stop_turn()
+    assert len(_stops(boot.service)) == 2
+    assert events.of("system_note").count((TURN_STOPPING_NOTE,)) == 2
+
+
+# ── the keys in the app ─────────────────────────────────────────────────────────────
+
+def test_escape_stops_in_the_attached_app(attached_app):
+    """esc on the main screen, a turn running: one stop, and the note on screen. MUTATION:
+    drop the app's esc binding - red."""
+    from vaf.cli.tui_app.service_bridge import TURN_STOPPING_NOTE
+    app, bridge, service = attached_app.app, attached_app.bridge, attached_app.service
+    service.silent.add("stop_generation")
+
+    async def drive(pilot):
+        await pilot.pause()
+        bridge.submit_turn("go on")
+        await pilot.press("escape")
+        assert await _settle(pilot, lambda: _stops(service))
+        assert await _settle(pilot, lambda: any(TURN_STOPPING_NOTE in n for n in _notes(app)))
+        assert _stops(service) == [{"type": "stop_generation", "sessionId": CHAT}]
+    _run(app, drive)
+
+
+def test_escape_keeps_its_other_meanings(attached_app):
+    """With a turn running, esc closes the completion popup, a modal question and the focused
+    sessions panel, and clears a text selection, and sends no stop for any of them; then, on
+    the main screen, it does. MUTATION: bind esc with `priority=True`; remove the popup's
+    `event.stop()` in PromptBox; drop the selection check in `action_interrupt_turn` - red."""
+    from textual.selection import Selection
+    from vaf.cli.tui_app.screens import ConfirmScreen, SessionsPanel
+    from vaf.cli.tui_app.widgets import CompletionPopup, SystemNote
+    app, bridge, service = attached_app.app, attached_app.bridge, attached_app.service
+    service.silent.add("stop_generation")
+    answers = []
+
+    async def drive(pilot):
+        await pilot.pause()
+        bridge.submit_turn("go on")
+        popup = app.query_one("#completion", CompletionPopup)
+        await pilot.press("slash", "s", "e")
+        assert await _settle(pilot, lambda: popup.is_open)
+        await pilot.press("escape")
+        assert await _settle(pilot, lambda: not popup.is_open)
+        assert _stops(service) == []
+
+        app.push_screen(ConfirmScreen("Really?"), answers.append)
+        assert await _settle(pilot, lambda: isinstance(app.screen, ConfirmScreen))
+        await pilot.press("escape")
+        assert await _settle(pilot, lambda: not isinstance(app.screen, ConfirmScreen))
+        assert _stops(service) == []
+
+        panel = app.query_one("#sessions", SessionsPanel)
+        app.action_toggle_sessions()
+        assert await _settle(pilot, lambda: panel.has_class("visible")
+                             and panel.has_focus_within)
+        await pilot.press("escape")
+        assert await _settle(pilot, lambda: not panel.has_class("visible"))
+        assert _stops(service) == []
+
+        app.add_system_note("text to copy")
+        assert await _settle(pilot, lambda: bool(app.query(SystemNote)))
+        app.screen.selections = {app.query(SystemNote).last(): Selection(None, None)}
+        await pilot.press("escape")
+        assert await _settle(pilot, lambda: not app.screen.selections)
+        await pilot.pause()
+        assert _stops(service) == []
+
+        await pilot.press("escape")
+        assert await _settle(pilot, lambda: len(_stops(service)) == 1)
+    _run(app, drive)
+    assert answers and not answers[0]
+
+
+# ── the in-process lane ─────────────────────────────────────────────────────────────
+
+def test_in_process_stop_is_a_note(monkeypatch):
+    """`vaf run`: a running reply gets the note and nothing else (no stop flag, no
+    `stop_session`); idle, the command says nothing runs and the key says nothing.
+    MUTATION: call `vaf.stop_session` in-process; note on an idle esc - red."""
+    import vaf
+    import vaf.core.revocation as revocation
+    from vaf.cli.tui_app.agent_bridge import AgentBridge
+    from vaf.cli.tui_app.service_bridge import IN_PROCESS_STOP_NOTE, NOTHING_RUNNING_NOTE
+    from vaf.core.task_queue import TaskQueue
+    from attach_harness import Recorder
+
+    calls = []
+    monkeypatch.setattr(vaf, "stop_session", lambda *a, **k: calls.append(("vaf", a)))
+    monkeypatch.setattr(revocation, "stop_session", lambda *a, **k: calls.append(("rev", a)))
+    monkeypatch.setattr(TaskQueue, "request_stop", lambda self, *a: calls.append(("tq", a)))
+    events = Recorder()
+    bridge = AgentBridge(SimpleNamespace(), SimpleNamespace(id="sess-tui-test", messages=[]),
+                         None, events)
+    try:
+        bridge.stop_turn(from_key=True)
+        assert events.of("system_note") == []
+        bridge.stop_turn()
+        assert events.of("system_note") == [(NOTHING_RUNNING_NOTE,)]
+        bridge._busy = True
+        bridge.stop_turn(from_key=True)
+        bridge.stop_turn()
+        assert events.of("system_note")[1:] == [(IN_PROCESS_STOP_NOTE,)] * 2
+        assert calls == []
+    finally:
+        bridge._busy = False
+        bridge._queue.put(None)
+        bridge._worker.join(5)
+
+
+# ── the real server ─────────────────────────────────────────────────────────────────
+
+def test_stop_over_a_real_server(live_service):
+    """The real client and the real `/ws` handler: a message queued in the server's task queue
+    (no runner) makes the bridge busy; `interrupt` sends `stop_generation`, the service's
+    `vaf.stop_session` drops the queued turn and answers, busy ends with "Stopped.".
+    MUTATION: treat the acknowledgement as unknown - red. (The frame's `sessionId` is pinned
+    by `test_stop_sends_once_for_the_shown_chat`: without it this server stops the
+    connection's chat, which here is the same one.)"""
+    from attach_harness import Recorder
+    from vaf.cli.tui_app.service_bridge import STOPPED_NOTE, ServiceBridge
+    from vaf.core.task_queue import TaskQueue
+    from vaf.harness.ws_client import ServiceSocket
+    base, token = live_service
+    events = Recorder()
+    sock = ServiceSocket.connect(token, base=base, open_timeout=10)
+    bridge = ServiceBridge(sock, events)
+    sid = ""
+    try:
+        bridge.open_chat(None)
+        sid = str(bridge.session.id)
+        bridge.start()
+        bridge.submit_turn("hello")
+        assert _until(lambda: TaskQueue().has_queued(sid), 10), "the chat was not queued"
+        assert bridge.busy
+        bridge.stop_turn()
+        assert _until(lambda: (STOPPED_NOTE,) in events.of("system_note"), 10)
+        assert not bridge.busy
+        assert events.of("presence")[-1] == ("idle", "")
+        assert not TaskQueue().has_queued(sid)
+        assert TaskQueue().should_stop(sid)
+    finally:
+        if sid:
+            TaskQueue().clear_stop(sid)
+        bridge.shutdown()

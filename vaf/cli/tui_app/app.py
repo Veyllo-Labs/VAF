@@ -17,7 +17,7 @@ loop's words did.
 import threading
 import time
 
-from textual import on
+from textual import events, on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal
@@ -350,6 +350,9 @@ class VafApp(App):
         Binding("ctrl+p", "palette", "commands"),
         Binding("ctrl+s", "toggle_sessions", "sessions"),
         Binding("f1", "help", "help"),
+        # Not priority: a modal screen, the open completion popup and the focused sessions
+        # panel keep their own esc, since Textual asks the focused widget's chain first.
+        Binding("escape", "interrupt_turn", show=False),
     ]
 
     CSS = """
@@ -919,6 +922,24 @@ class VafApp(App):
     def action_help(self) -> None:
         self.push_screen(HelpScreen())
 
+    async def on_event(self, event) -> None:
+        # Read before the key goes on: the screen's own esc clears a mouse selection
+        # (`Screen._key_escape`) and lets the key reach the app's binding, so by the time
+        # `action_interrupt_turn` runs the selection is gone. That press was the selection's.
+        # Read on the key's way in only: it comes back here forwarded, selection cleared.
+        if (isinstance(event, events.Key) and event.key == "escape"
+                and not event.is_forwarded):
+            self._esc_had_selection = bool(getattr(self.screen, "selections", None))
+        await super().on_event(event)
+
+    def action_interrupt_turn(self) -> None:
+        """esc on the main screen: stop the reply being written, silently when none is. A
+        press that cleared a text selection only cleared it."""
+        if getattr(self, "_esc_had_selection", False):
+            self._esc_had_selection = False
+            return
+        self._bridge.stop_turn(from_key=True)
+
     def action_voice(self) -> None:
         """`l`: the classic listen flow - overlay up, capture on the bridge's
         listen thread, the transcript sent as a turn. Escape cancels the
@@ -1139,6 +1160,7 @@ class VafApp(App):
             "room": self._cmd_room,
             "listen": lambda a: self.action_voice(),
             "halt": lambda a: self._bridge.stop_speech(),
+            "interrupt": lambda a: self._bridge.stop_turn(),
             "restart": lambda a: self._request_restart(),
             "repair": lambda a: self._bridge.repair_stack(),
             "exit": lambda a: self.exit(),

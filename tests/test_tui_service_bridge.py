@@ -382,7 +382,7 @@ _IMPLEMENTED = {
     "describe_session", "drain_tick", "farewell", "history", "load_session", "new_session",
     "on_console_event", "queue_tick", "refresh_context", "rename_session",
     "request_session_list", "request_transcript_replay", "session", "shutdown",
-    "submit_turn", "tasks_snapshot", "unavailable",
+    "stop_turn", "submit_turn", "tasks_snapshot", "unavailable",
 }
 _UNPORTED = {
     "apply_provider_change": ("openai", "gpt"), "apply_engine": ("vllm",),
@@ -1167,6 +1167,101 @@ def test_a_refused_load_is_the_loads_not_the_messages(boot):
     assert bridge.busy and bridge.send_refusal() == ""
 
 
+def _denied(command=None):
+    frame = {"type": "error", "code": "access_denied", "message": "Access denied"}
+    if command is not None:
+        frame["command"] = command
+    return frame
+
+
+def _session_notes(events, text):
+    return [n for n in events.of("event_note") if text in n[1]]
+
+
+def test_refused_message_with_command_is_the_messages(boot):
+    """A message and a load wait; a refusal that names `chat` ends the message's turn and
+    leaves the load waiting, whatever else waits. MUTATION: ignore `command` (the oldest
+    load, rename or delete guess gives the message's refusal to the load) - red."""
+    from vaf.cli.tui_app.service_bridge import SWITCHING_NOTE
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    boot.service.silent.add("load_session")
+    bridge.submit_turn("hello")
+    bridge.load_session("web_chat-foreign-0008")
+    boot.service.push(_denied("chat"))
+    assert _until(lambda: _session_notes(events, "refused that message"))
+    assert not bridge.busy
+    assert bridge.send_refusal() == SWITCHING_NOTE
+    assert not _session_notes(events, "cannot open")
+
+
+def test_refused_load_with_command_is_the_oldest_load(boot):
+    """A message waits behind two deletes and a load: each refusal goes to the oldest request
+    of the kind it names, the message keeps running. MUTATION: take the newest of the kind
+    instead of the oldest - red."""
+    first, second = "web_chat-first-0011", "web_chat-second-0012"
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    boot.service.silent.add("load_session")
+    bridge.submit_turn("hello")
+    bridge.delete_session(first)
+    bridge.delete_session(second)
+    bridge.load_session("web_chat-foreign-0008")
+    boot.service.push(_denied("delete_session"))
+    assert _until(lambda: _session_notes(events, "cannot delete"))
+    assert _session_notes(events, "cannot delete") == [
+        ("Session", f"cannot delete {first[:12]}: this account may not delete it", "warning")]
+    boot.service.push(_denied("load_session"))
+    assert _until(lambda: _session_notes(events, "cannot open web_chat-for"))
+    boot.service.push(_denied("delete_session"))
+    assert _until(lambda: len(_session_notes(events, "cannot delete")) == 2)
+    assert _session_notes(events, "cannot delete")[1][1].startswith(f"cannot delete {second[:12]}")
+    assert bridge.busy and bridge.send_refusal() == ""
+
+
+def test_refused_stop_and_gate_name_themselves(boot):
+    """A refused stop says so and may be sent again; a refused `gate_response` says the gate
+    note; neither ends the running message. MUTATION: drop the `stop` or the `gate` branch;
+    keep the chat in the stops sent - red."""
+    from vaf.cli.tui_app.service_bridge import TURN_STOPPING_NOTE
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    bridge.submit_turn("hello")
+    boot.service.denied.add(CHAT)
+    bridge.stop_turn()
+    assert _until(lambda: _session_notes(events, "refused to stop this chat"))
+    assert _session_notes(events, "refused to stop") == [
+        ("Session", "the VAF service refused to stop this chat for this account", "warning")]
+    assert bridge.busy
+    bridge.stop_turn()
+    assert boot.service.sent_types().count("stop_generation") == 2
+    assert events.of("system_note").count((TURN_STOPPING_NOTE,)) == 2
+    assert _until(lambda: len(_session_notes(events, "refused to stop")) == 2)
+    boot.service.push(_denied("gate_response"))
+    assert _until(lambda: _session_notes(events, "refused that answer"))
+    assert _session_notes(events, "refused that answer") == [
+        ("Session", "the VAF service refused that answer for this account", "error")]
+    assert bridge.busy
+
+
+def test_unknown_command_consumes_nothing(boot):
+    """A refusal naming a type this bridge never sends takes no request: the message and the
+    delete still get their own refusals after it. MUTATION: consume an outstanding request
+    for an unknown `command` - red."""
+    bridge, events = boot.run(CHAT)
+    _start(bridge)
+    bridge.submit_turn("hello")
+    bridge.delete_session("web_chat-first-0011")
+    boot.service.push(_denied("set_sidebar_documents"))
+    assert _until(lambda: _session_notes(events, "refused that for this account"))
+    assert bridge.busy
+    boot.service.push(_denied("chat"))
+    assert _until(lambda: _session_notes(events, "refused that message"))
+    assert not bridge.busy
+    boot.service.push(_denied("delete_session"))
+    assert _until(lambda: _session_notes(events, "cannot delete web_chat-fir"))
+
+
 def test_a_send_that_fails_takes_the_message_back(attached_app):
     """The connection ends between the check and the send: no "You" bubble, the text back in
     the input box, said. MUTATION: ignore the result of `submit_turn` - red."""
@@ -1295,12 +1390,16 @@ def test_a_message_goes_only_to_the_chat_on_screen(boot, monkeypatch):
     assert not bridge.busy
 
 
-def test_an_expired_load_does_not_take_a_later_refusal(boot, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True], ids=["command", "no-command"])
+def test_an_expired_load_does_not_take_a_later_refusal(boot, monkeypatch, legacy):
     """A chat the service cannot load gets no answer; its wait runs out. A later load of a
-    chat this account may not open is refused: the refusal is that load's. MUTATION: keep
-    the expired load's ask - red."""
+    chat this account may not open is refused: the refusal is that load's, named by its
+    `command` or, from a service older than that field, by the oldest-request order.
+    MUTATION: keep the expired load's ask; delete the fallback for a frame without
+    `command` - red."""
     from vaf.cli.tui_app import service_bridge as sb
     monkeypatch.setattr(sb, "OPEN_TIMEOUT_S", 0.05)
+    boot.service.legacy = legacy
     bridge, events = boot.run(CHAT)
     _start(bridge)
     boot.service.silent.add("load_session")

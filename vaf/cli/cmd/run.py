@@ -2672,6 +2672,16 @@ Created: {current_session.created_at}
                         tui.error(f"Repair failed: {e}")
                     continue
 
+                elif cmd == "interrupt":
+                    # This lane runs a turn in the foreground, so the word arrives only while
+                    # nothing runs. Ctrl+C during a reply is no stop either: the agent's SIGINT
+                    # handler (`Agent.shutdown`) tears the agent down and then either returns,
+                    # with the turn going on, or ends the process when it stops a local model
+                    # server.
+                    tui.info("Nothing is running. This interface cannot stop a reply while it "
+                             "is written; `vaf run --attach` can (esc).")
+                    continue
+
                 else:
                     tui.warning(f"Unknown command: /{cmd}")
                     continue

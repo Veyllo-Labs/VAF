@@ -109,7 +109,13 @@ the terminal's door (`sessions.mint_terminal_token`, 12 hours) and carries the `
 claim, so a copy presented from another address is refused. It refuses a first frame that is
 not `auth_state` with `authenticated: true` and its own `protocolVersion`, ignores the
 auto-loaded chat (`autoLoad: true`) and sends `load_session` or `new_session` for the chat it
-shows. **Which refusal a client sees:** the handler closes with `4001`/`4003` BEFORE it accepts,
+shows. It sends `stop_generation` (no `scope`) for the chat it shows only while a turn runs
+there, since the stop flag is set whether or not one runs and the next turn would consume it,
+and it treats `generation_stopped` as the acknowledgement it is, not the turn's end: the
+stopped turn's own `message_complete` still follows. It matches an `access_denied` to its
+request by `command` (the oldest outstanding request of that type), and falls back to the
+oldest-request order only for a frame without one, from a server older than that field.
+**Which refusal a client sees:** the handler closes with `4001`/`4003` BEFORE it accepts,
 and a close before the accept reaches the client as an HTTP `403` at the handshake, as does
 the admission layer's refusal of an address it does not admit. So the terminal reports a
 refused sign-in from the `403` (measured against the real handler); the close codes reach a

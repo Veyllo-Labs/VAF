@@ -8022,34 +8022,25 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 _dc_content = _dc.get("content", "")
                                 log("WebServer", f"set_sidebar_documents: doc={_dc_name!r} content_len={len(_dc_content)} preview={repr(_dc_content[:120])}")
                             try:
-                                loaded = session_mgr.load(session_id)
+                                loaded = session_mgr.load_or_new(session_id, user_scope_id=user_scope_id,
+                                                                 name=f"Session {session_id}")
                             except Exception as _load_err:
-                                # Corrupted or 0-byte session file (pre-atomic-write crash).
-                                # Create a minimal in-memory session so sidebar_documents can be saved.
+                                # The chat's file exists but cannot be read (damaged, 0 bytes, a
+                                # key that no longer opens it). Writing the documents would replace
+                                # it with an empty chat, so nothing is written or indexed. The gate
+                                # above refuses this to an account before any work; an admin, whom
+                                # it lets through, is refused here. The `continue` is load-bearing:
+                                # `loaded` can still hold a chat from an earlier command on this
+                                # socket, and falling through would write into that one.
                                 log_attachment("SESSION_LOAD_FAILED", session=session_id, error=str(_load_err))
-                                log("WebServer", f"set_sidebar_documents: session load failed ({_load_err!r}), creating minimal session for {session_id}")
-                                # MEASURED REMAINING GAP, named rather than left to be found again.
-                                # WHAT GETS THROUGH: the ownership gate above runs with
-                                #   allow_missing=True, and _ws_session_owner_ok answers a LOAD
-                                #   FAILURE with (bool(allow_missing) or is_admin, None) - so a
-                                #   session that cannot be read passes the gate.
-                                # UNDER WHICH CONDITION: the session file is missing, corrupt or
-                                #   0 bytes - which is exactly the case this fallback exists for.
-                                # WHAT IT CAUSES: the minimal session created here is stamped with
-                                #   the CALLER's scope, so a stranger acquires the id. Takeover
-                                #   plus lock-out of the owner, delivered by the very gate added
-                                #   to prevent cross-user writes. Milder sibling: a not-yet-used
-                                #   id can be claimed in advance. Not a read leak - the file was
-                                #   already unreadable.
-                                # UNTESTED today, deliberately recorded as such.
-                                # Same family as _open_report_in_viewer: what is the authority
-                                # when the usual one is absent - there because no authenticated
-                                # user exists (tokenless loopback IPC), here because the session
-                                # cannot be loaded. The report viewer answers it by creating no
-                                # chat and leaving an unreadable one alone; this branch does not
-                                # yet.
-                                loaded = Session(id=session_id, name=f"Session {session_id}")
-                                loaded.metadata["user_scope_id"] = str(user_scope_id or "")
+                                log("WebServer", f"set_sidebar_documents: chat {session_id} cannot be read "
+                                                 f"({_load_err!r}); the documents are not stored")
+                                await websocket.send_json({
+                                    "type": "sidebar_documents_denied",
+                                    "sessionId": session_id,
+                                    "reason": "not_owned_or_unreadable",
+                                })
+                                continue
                             if not getattr(loaded, "runtime_state", None):
                                 loaded.runtime_state = {}
                             # Strip base64 data before persisting to session runtime_state.
@@ -8083,12 +8074,11 @@ async def websocket_endpoint(websocket: WebSocket, token: Optional[str] = Query(
                                 "sessionId": session_id
                             })
                     except FileNotFoundError:
-                        # Session file missing — still do RAG ops but do NOT write a new
-                        # empty session to disk. Creating Session(id=session_id, messages=[])
-                        # and saving it would overwrite a valid session that was being written
-                        # concurrently, destroying the user's chat history.
-                        # The session is always created by the WS connection handler; sidebar
-                        # state is transient and will be re-synced on the next attachment.
+                        # Reached by the clear path (`documents == []`) for a chat with no
+                        # file: there is nothing to clear in it, so no empty chat is written;
+                        # only the attachment index is cleared. The documents path does not
+                        # come here for a missing chat: `load_or_new` creates it, owned by the
+                        # connection's account, and the documents are saved into it.
                         if not documents:
                             if bool(Config.get("attachment_rag_enabled", False)):
                                 try:

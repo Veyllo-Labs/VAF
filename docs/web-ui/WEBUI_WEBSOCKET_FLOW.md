@@ -1278,7 +1278,11 @@ name the snapshot's digest.
   the Document Viewer's indexing banner and the learn button's ready state.
 - `sidebar_documents_denied` (`{ sessionId, reason: "not_owned_or_unreadable" }`): answers
   `set_sidebar_documents` on the asking socket when the ownership check fails (another
-  account's chat, or a session file that cannot be read). The page ends that chat's indexing
+  account's chat, or a session file that cannot be read). An admin, whom that check lets
+  through for a file that cannot be read, gets the same frame once the documents are about
+  to be stored: the chat is opened with `load_or_new`, which creates a missing chat for the
+  connection's account and raises for one it cannot read. Either way nothing is written or
+  indexed, and the file stays as it was. The page ends that chat's indexing
   banner (attaching set it before the send, and a refused list is never indexed, so no
   indexing event follows), also for a chat switched away from, and shows a passing notice in
   the neutral toast (`main.sidebarDocumentsDenied`) for the chat on screen.

@@ -165,7 +165,7 @@ def test_an_unreadable_session_is_denied_even_with_allow_missing():
     `allow_missing=True` is correct for a not-yet-created id - nobody owns it yet. It was also
     the answer for a session whose file EXISTS but cannot be read, and that is a different
     question: an existing session whose owner cannot be established. Letting it through reached
-    the fallback in set_sidebar_documents, which creates a minimal session stamped with the
+    the fallback in set_sidebar_documents, which created a minimal session stamped with the
     CALLER's scope - so whoever's file was corrupt or 0 bytes lost the id to a stranger.
 
     The check is ordered so that "exists" forces the restrictive answer: it and the load() are

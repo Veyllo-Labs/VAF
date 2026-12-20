@@ -11,8 +11,8 @@ queue) and permanently after a restart, because the runner never relabels an own
 MEASURED BEFORE THE FIX: the web's first message into a fresh chat with side context (seven
 branches), `send_telegram`'s outbound-first chat, `document_viewer` and `cloud_storage
 show_in_viewer` into a chat with no file, and the report viewer all wrote such files; the
-report viewer and `vaf run`'s prompt-lane fallback also replaced a chat that could not be read
-with an empty one.
+report viewer, `vaf run`'s prompt-lane fallback and, for the machine owner, the web's document
+panel also replaced a chat that could not be read with an empty one.
 
 `SessionManager.load_or_new(session_id, *, user_scope_id)` is the one way to open a chat that
 may have no file yet, with the owner a required keyword. The guard at the end refuses a new
@@ -430,6 +430,142 @@ def test_the_report_viewer_still_stores_into_an_existing_chat(store, report):
     assert _owner(store, "yellow012345") == ALICE
 
 
+# ── T5: the document panel, through the real /ws handler ─────────────────────────────────
+
+SENTINEL = "yellow012345"    # an id with no file; clearing it ends every read below
+
+
+@pytest.fixture
+def panel(web, monkeypatch):
+    """The web fixture with converted documents and a record of what gets indexed."""
+    _sidebar(monkeypatch)
+    indexed = []
+
+    async def _quiet(*args, **kwargs):
+        return None
+    monkeypatch.setattr(web.server, "_notify_attachment_index", _quiet)
+    import vaf.memory.attachment_rag as attachment_rag
+    monkeypatch.setattr(attachment_rag, "clear_session_attachments_async", _quiet)
+    monkeypatch.setattr(web.server, "_spawn_attachment_index",
+                        lambda manager, sid, scope, contents: indexed.append(sid))
+    web.indexed = indexed
+    return web
+
+
+def _attach(ws, sid, timeout=10.0):
+    """Send one document for `sid`, then a clear for SENTINEL, and return the document
+    panel's answers for `sid` up to the sentinel's answer. Commands on one socket are handled
+    in order, so whatever the first command answers (also a second frame after a refusal)
+    arrives before it."""
+    _drain(ws)
+    ws.send_text(json.dumps({"type": "set_sidebar_documents", "sessionId": sid,
+                             "documents": [{"name": "notes.txt", "data": "aGk=",
+                                            "mimeType": "text/plain"}]}))
+    ws.send_text(json.dumps({"type": "set_sidebar_documents", "sessionId": SENTINEL,
+                             "documents": []}))
+    seen = []
+
+    def read():
+        try:
+            while True:
+                msg = ws.receive_json()
+                seen.append(msg)
+                if msg.get("type") == "sidebar_documents_set" and msg.get("sessionId") == SENTINEL:
+                    return
+        except Exception:
+            return
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(timeout)
+    assert seen and seen[-1].get("sessionId") == SENTINEL, [m.get("type") for m in seen]
+    return [m for m in seen if m.get("sessionId") == sid
+            and str(m.get("type", "")).startswith("sidebar_documents")]
+
+
+def _empty_file(mgr, sid, owner) -> bytes:
+    """A stored chat whose file was then truncated to 0 bytes (a crash before atomic writes)."""
+    s = mgr.new(name="Truncated", user_scope_id=owner)
+    s.id = sid
+    s.add_message("user", "a line the truncation lost")
+    mgr.save(s, sync_state=False)
+    _file(mgr, sid).write_bytes(b"")
+    with pytest.raises(Exception) as err:
+        mgr.load(sid, restore_state=False, repoint=False)
+    assert not isinstance(err.value, FileNotFoundError)
+    return b""
+
+
+def _assert_refused(frames, sid):
+    kinds = [m.get("type") for m in frames]
+    assert kinds == ["sidebar_documents_denied"], kinds
+    assert frames[0]["reason"] == "not_owned_or_unreadable"
+
+
+@pytest.mark.parametrize("damage", ["damaged", "empty"])
+def test_the_document_panel_leaves_an_unreadable_chat_alone(panel, damage):
+    """The machine owner passes the ownership gate for a file that cannot be read (the gate
+    refuses only accounts), so the handler itself must refuse before it writes. Bob's file
+    is the case the decryption error calls intact and recoverable.
+    MUTATIONS: build `Session(id=session_id, ...)` with the caller's scope in the except - red
+    (the bytes change); drop the `continue` - red (a second answer, or a write into the chat
+    loaded earlier on the socket)."""
+    sid = "red654321"
+    raw = (_unreadable(panel.store, sid, owner=BOB) if damage == "damaged"
+           else _empty_file(panel.store, sid, owner=BOB))
+    with _connect(ADMIN, "owner") as ws:
+        frames = _attach(ws, sid)
+    assert _file(panel.store, sid).read_bytes() == raw, "the unreadable chat was overwritten"
+    _assert_refused(frames, sid)
+    assert sid not in panel.indexed, "a refused document was indexed"
+
+
+def test_an_account_is_refused_its_own_unreadable_chat(panel):
+    """The gate answers an account before any work.
+    MUTATION: drop the `send_json` of the gate's refusal - red (no frame)."""
+    sid = "red654321"
+    raw = _unreadable(panel.store, sid, owner=ALICE)
+    with _connect(ALICE, "alice") as ws:
+        frames = _attach(ws, sid)
+    assert _file(panel.store, sid).read_bytes() == raw
+    _assert_refused(frames, sid)
+    assert sid not in panel.indexed
+
+
+def test_the_document_panel_creates_a_missing_chat_for_its_account(panel):
+    """Attaching before the first message creates the chat; the chat turn then relies on the
+    stored documents.
+    MUTATIONS: `user_scope_id=None` in the handler's `load_or_new` - red; `load` instead of
+    `load_or_new` - red (a missing chat is refused)."""
+    with _connect(ALICE, "alice") as ws:
+        frames = _attach(ws, FRESH)
+    assert [m.get("type") for m in frames] == ["sidebar_documents_set"], frames
+    assert [d["name"] for d in frames[0]["contents"]] == ["notes.txt"]
+    stored = panel.store.load(FRESH, restore_state=False, repoint=False)
+    assert stored.name == f"Session {FRESH}"
+    assert stored.runtime_state["sidebar_documents"] == [{"name": "notes.txt",
+                                                          "content": "notes as text"}]
+    _assert_owned_by(panel.store, FRESH, ALICE)
+    assert FRESH in panel.indexed
+
+
+def test_the_document_panel_stores_into_an_existing_chat(panel):
+    """MUTATION: open the chat with `session_mgr.new(user_scope_id=...)` under the id - red
+    (the message is lost)."""
+    sid = "red654321"
+    s = panel.store.new(name="Alices", user_scope_id=ALICE)
+    s.id = sid
+    s.add_message("user", "keep me")
+    panel.store.save(s, sync_state=False)
+    with _connect(ALICE, "alice") as ws:
+        frames = _attach(ws, sid)
+    assert [m.get("type") for m in frames] == ["sidebar_documents_set"], frames
+    stored = panel.store.load(sid, restore_state=False, repoint=False)
+    assert [m.content for m in stored.messages] == ["keep me"]
+    assert stored.name == "Alices"
+    assert [d["name"] for d in stored.runtime_state["sidebar_documents"]] == ["notes.txt"]
+    assert _owner(panel.store, sid) == ALICE
+
+
 # ── T6: the guard ─────────────────────────────────────────────────────────────────────────
 
 SESSION_MODULE = "vaf.core.session"
@@ -453,8 +589,6 @@ ALLOWED_CONSTRUCTIONS = {
     ("vaf/core/session.py", "load_or_new"): (1, "the primitive: a chat under a given id"),
     ("vaf/core/headless_runner.py", "new_session_for_task"):
         (1, "stamps the task's owner, username and messenger id from the task"),
-    ("vaf/harness/web_server.py", "websocket_endpoint:type=set_sidebar_documents"):
-        (1, "an unreadable chat: stamps the caller's scope; the named gap in its comment"),
 }
 
 # Receivers whose `.new(...)` makes no chat.

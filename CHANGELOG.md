@@ -262,6 +262,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
   from the browser arrives for it; it shows an error and leaves the chat as it is.
 - A research report opened in the Document Viewer no longer overwrites a chat that cannot be
   read, and a report for a chat deleted in the meantime is shown without bringing the chat back.
+- Attaching a document to a chat whose file cannot be read (for example because its
+  encryption key is missing) no longer replaces that chat with an empty one when an admin
+  does it. The documents are not kept, the chat stays as it was, and the web interface says
+  why, as it already did for other accounts.
 - Pressing Stop when nothing was being answered in that chat (for example while only a helper
   was working, or right after the answer finished) no longer stops your next message at once.
   This holds for the Stop button in the web interface, cancelling in the Veyllo App, and

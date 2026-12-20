@@ -17,6 +17,7 @@ plan, tasks and notes. Closed from both sides, because each side alone leaves a 
   server hands out (`session_access_allowed`), so "telegram_<id>" or another account's
   default chat cannot be claimed before its first message.
 """
+import ast
 import os
 import random
 import re
@@ -639,10 +640,13 @@ def test_the_gate_on_a_stored_long_chat_answers_by_ownership(gate_store, n_bytes
 
 
 class _StatFails:
-    """A candidate path whose stat fails with one errno."""
+    """A candidate path whose stat fails with one errno; its name is the real one."""
 
-    def __init__(self, err):
-        self._err = err
+    def __init__(self, real, err):
+        self._real, self._err = real, err
+
+    def __fspath__(self):
+        return os.fspath(self._real)
 
     def exists(self):
         raise OSError(self._err, os.strerror(self._err))
@@ -650,43 +654,132 @@ class _StatFails:
 
 @pytest.mark.parametrize("which", [0, 1], ids=["json", "gz"])
 def test_only_a_name_too_long_counts_as_missing(tmp_path, monkeypatch, which):
-    """ENAMETOOLONG means no file can carry the name; any other stat failure means the
-    chat may exist and cannot be checked, and it must not be replaced by an empty one."""
+    """ENAMETOOLONG for a name longer than the filesystem holds means no file can carry it.
+    The same errno for a name that fits (the whole path is past the path limit) and any
+    other stat failure mean the chat may exist and cannot be checked: it must not be
+    replaced by an empty one, and the gate must not let a caller start it."""
     import errno
 
     import vaf.core.session as session_mod
 
+    sid = "green123456"            # a minted id: a non-admin may start it when it is missing
     sm = SessionManager(storage_dir=str(tmp_path / "sessions"))
     real = session_mod.session_file_paths
 
     def failing(err):
         def paths(storage_dir, session_id):
             pair = list(real(storage_dir, session_id))
-            pair[which] = _StatFails(err)
+            pair[which] = _StatFails(pair[which], err)
             return tuple(pair)
         return paths
 
+    # A filesystem whose names hold 8 units: this name is too long to exist.
     monkeypatch.setattr(session_mod, "session_file_paths", failing(errno.ENAMETOOLONG))
+    monkeypatch.setattr(session_mod, "_max_name_length", lambda directory: 8)
     with pytest.raises(FileNotFoundError):
-        sm.load("red654321")
-    assert sm.load_or_new("red654321", user_scope_id=OWNER, repoint=False).id == "red654321"
+        sm.load(sid)
+    assert sm.load_or_new(sid, user_scope_id=OWNER, repoint=False).id == sid
+    assert session_access_allowed(sm, sid, user_scope_id=BOB, is_admin=False,
+                                  allow_missing=True)[0] is True
 
-    monkeypatch.setattr(session_mod, "session_file_paths", failing(errno.EACCES))
+    # A filesystem without a name limit (-1): the errno cannot be about the name.
+    monkeypatch.setattr(session_mod, "_max_name_length", lambda directory: -1)
     with pytest.raises(OSError) as refused:
-        sm.load("red654321")
-    assert refused.value.errno == errno.EACCES
-    with pytest.raises(OSError) as refused:
-        sm.load_or_new("red654321", user_scope_id=OWNER, repoint=False)
-    assert refused.value.errno == errno.EACCES
-    assert list(sm.storage_dir.iterdir()) == [], "a chat that could not be checked was created"
+        sm.load(sid)
+    assert refused.value.errno == errno.ENAMETOOLONG
+
+    # The real limit: the name fits, so the errno is about the path, not the file.
+    monkeypatch.undo()
+    for err in (errno.ENAMETOOLONG, errno.EACCES):
+        monkeypatch.setattr(session_mod, "session_file_paths", failing(err))
+        with pytest.raises(OSError) as refused:
+            sm.load(sid)
+        assert refused.value.errno == err
+        with pytest.raises(OSError) as refused:
+            sm.load_or_new(sid, user_scope_id=OWNER, repoint=False)
+        assert refused.value.errno == err
+        assert session_access_allowed(sm, sid, user_scope_id=BOB, is_admin=False,
+                                      allow_missing=True)[0] is False
+        assert session_access_allowed(sm, sid, user_scope_id=ADMIN, is_admin=True)[0] is True
+        assert list(sm.storage_dir.iterdir()) == [], "a chat that could not be checked was created"
+        monkeypatch.undo()
 
 
-# Every probe of the two files of one id goes through `existing_session_files`: a hand-written
-# pair, or a hand-written `.exists()` on `session_file_paths`, is the defect above a tenth time.
+@pytest.mark.skipif(sys.platform == "win32" or os.mkdir not in os.supports_dir_fd,
+                    reason="builds the deep store relative to directory descriptors (POSIX)")
+def test_a_store_past_the_path_limit_is_not_read_as_empty(tmp_path):
+    """Measured on the real kernel: a store whose full path passes the system's path limit
+    answers ENAMETOOLONG for every name in it, a short one included. That says nothing
+    about the chat, so it must not read as missing: the gate kept refusing a non-admin
+    the minted id another account's chat already holds."""
+    import errno
+
+    names = ["d" * 200] * 24                 # 4824 bytes below tmp_path, past 4096 and 1024
+    fds = [os.open(str(tmp_path), os.O_RDONLY)]
+    try:
+        for name in names:
+            os.mkdir(name, dir_fd=fds[-1])
+            fds.append(os.open(name, os.O_RDONLY, dir_fd=fds[-1]))
+        os.close(os.open("green123456.json", os.O_CREAT | os.O_WRONLY, 0o600, dir_fd=fds[-1]))
+        deep = tmp_path.joinpath(*names)
+        with pytest.raises(OSError) as refused:
+            existing_session_files(deep, "green123456")
+        assert refused.value.errno == errno.ENAMETOOLONG
+        sm = SessionManager(storage_dir=str(tmp_path / "sessions"))
+        sm.storage_dir = deep
+        assert session_access_allowed(sm, "green123456", user_scope_id=BOB, is_admin=False,
+                                      allow_missing=True)[0] is False
+    finally:
+        # By descriptor: no call below may name the deep path itself.
+        if len(fds) == len(names) + 1:
+            try:
+                os.unlink("green123456.json", dir_fd=fds[-1])
+            except FileNotFoundError:
+                pass
+        for i in range(len(fds) - 1, 0, -1):
+            os.close(fds[i])
+            os.rmdir(names[i - 1], dir_fd=fds[i - 1])
+        os.close(fds[0])
+
+
+@_POSIX_ONLY
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0,
+                    reason="root enters a directory without permission")
+def test_a_plain_chat_opens_when_its_legacy_name_cannot_be_checked(channel_store, tmp_path):
+    """A reader that opens one file stops at the plain one, as the store's lookup always
+    did: a legacy gz name that cannot be checked (a link into a directory the process may
+    not enter) is never looked at. A caller that needs every file still fails closed."""
+    from vaf.api import supervisor_routes as srv
+    from vaf.cli.cmd import run as run_mod
+    from vaf.core import channel_history
+
+    sm, sid = channel_store, "red654321"
+    _chat(sm, sid, OWNER)
+    plain = sm.storage_dir / f"{sid}.json"
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    (locked / "chat").write_bytes(b"x")
+    (sm.storage_dir / f"{sid}.json.gz").symlink_to(locked / "chat")
+    locked.chmod(0)
+    try:
+        assert sm.load(sid, repoint=False).metadata.get("user_scope_id") == OWNER
+        assert existing_session_files(sm.storage_dir, sid, first=True) == [plain]
+        assert channel_history._session_file(sid) == plain
+        assert run_mod._open_chat(sm, sid, OWNER).id == sid
+        assert srv._owned_session_ids(OWNER, [sid]) == {sid}
+        assert session_access_allowed(sm, sid, user_scope_id=OWNER, is_admin=False)[0] is True
+        with pytest.raises(PermissionError):
+            existing_session_files(sm.storage_dir, sid)
+    finally:
+        locked.chmod(0o700)
+
+
+# Every probe of the two files of one id goes through `existing_session_files`. Two checks:
+# the pair is spelled in one place, and no function that builds the pair with
+# `session_file_paths` stats what it got, in whatever shape (inline, a loop, a variable).
 _PAIR_SPELLED = re.compile(r"\}\.json\.gz|\(\s*['\"]\.json['\"]\s*,\s*['\"]\.json\.gz['\"]\s*\)"
                            r"|\(\s*['\"]\.json\.gz['\"]\s*,\s*['\"]\.json['\"]\s*\)")
-_INLINE_PROBE = re.compile(r"\.exists\(\)\s+for\s+\w+\s+in\s+session_file_paths\(")
-_LOOP_HEAD = re.compile(r"for\s+(\w+)\s+in\s+session_file_paths\(")
+_STAT_CALLS = {"exists", "is_file", "isfile", "stat", "lstat", "lexists"}
 _PAIR_ALLOWED = {
     # The one place the pair is spelled.
     ("vaf/core/session.py", 'return base / f"{sid}.json", base / f"{sid}.json.gz"'),
@@ -695,29 +788,43 @@ _PAIR_ALLOWED = {
 }
 _PROBE_ALLOWED = {
     # The helper itself.
-    ("vaf/core/session.py", "for path in session_file_paths(storage_dir, session_id):"),
+    ("vaf/core/session.py", "existing_session_files"),
+    # Reads modification time and size of each candidate for a cache key; any OSError
+    # skips that candidate.
+    ("vaf/core/app_link/room.py", "_file_signature"),
     # Catches every exception and answers "present" (a delete then asks for confirmation),
     # so a name too long ends in that branch rather than in an error.
-    ("vaf/harness/web_server.py",
-     "return any(p.exists() for p in session_file_paths(session_mgr.storage_dir, session_id))"),
+    ("vaf/harness/web_server.py", "_session_record_exists"),
 }
+
+
+def _calls(node, name):
+    return any(isinstance(n, ast.Call) and (
+        getattr(n.func, "id", None) == name or getattr(n.func, "attr", None) == name)
+        for n in ast.walk(node))
+
+
+def _hand_probes(source):
+    """Names of the functions in ``source`` that call `session_file_paths` and stat."""
+    out = []
+    for fn in ast.walk(ast.parse(source)):
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and _calls(
+                fn, "session_file_paths") and any(_calls(fn, c) for c in _STAT_CALLS):
+            out.append(fn.name)
+    return out
 
 
 def _session_pair_offences():
     found = []
     for path in sorted((_REPO / "vaf").rglob("*.py")):
         rel = path.relative_to(_REPO).as_posix()
-        lines = path.read_bytes().decode("utf-8").splitlines()
-        for i, line in enumerate(lines):
-            text = line.strip()
-            if _PAIR_SPELLED.search(line) and (rel, text) not in _PAIR_ALLOWED:
-                found.append(f"{rel}:{i + 1}: {text}")
-            if (rel, text) in _PROBE_ALLOWED:
-                continue
-            loop = _LOOP_HEAD.search(line)
-            if _INLINE_PROBE.search(line) or (loop and any(
-                    f"{loop.group(1)}.exists()" in nxt for nxt in lines[i + 1:i + 4])):
-                found.append(f"{rel}:{i + 1}: {text}")
+        source = path.read_bytes().decode("utf-8")
+        for i, line in enumerate(source.splitlines()):
+            if _PAIR_SPELLED.search(line) and (rel, line.strip()) not in _PAIR_ALLOWED:
+                found.append(f"{rel}:{i + 1}: {line.strip()}")
+        if "session_file_paths" in source:
+            found += [f"{rel}: {name}()" for name in _hand_probes(source)
+                      if (rel, name) not in _PROBE_ALLOWED]
     return found
 
 
@@ -732,11 +839,22 @@ def test_the_pair_guard_sees_each_hand_written_form():
         'for ext in (".json", ".json.gz"):',
     ]
     assert all(_PAIR_SPELLED.search(f) for f in forms)
-    assert _INLINE_PROBE.search("any(p.exists() for p in session_file_paths(d, sid))")
-    assert _LOOP_HEAD.search("        for fp in session_file_paths(d, sid):").group(1) == "fp"
-    for (rel, text) in _PAIR_ALLOWED | _PROBE_ALLOWED:
-        source = (_REPO / rel).read_bytes().decode("utf-8")
-        assert text in source, f"stale allowlist entry: {rel}: {text}"
+    probes = {
+        "inline": "def f(d, sid):\n    return any(p.exists() for p in session_file_paths(d, sid))\n",
+        "loop": "def f(d, sid):\n    for p in session_file_paths(d, sid):\n        if p.exists():\n"
+                "            return p\n",
+        "variable": "def f(self, sid):\n    paths = session_file_paths(self.storage_dir, sid)\n"
+                    "    for p in paths:\n        if p.is_file():\n            return p\n",
+        "stat": "def f(d, sid):\n    return [p.stat() for p in vaf.core.session.session_file_paths(d, sid)]\n",
+    }
+    for form, source in probes.items():
+        assert _hand_probes(source) == ["f"], form
+    assert _hand_probes("def f(d, sid):\n    return existing_session_files(d, sid)\n") == []
+    for (rel, text) in _PAIR_ALLOWED:
+        assert text in (_REPO / rel).read_bytes().decode("utf-8"), f"stale entry: {rel}: {text}"
+    for (rel, name) in _PROBE_ALLOWED:
+        assert name in _hand_probes((_REPO / rel).read_bytes().decode("utf-8")), (
+            f"stale entry: {rel}: {name}")
 
 
 _FUZZ_ASCII = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"

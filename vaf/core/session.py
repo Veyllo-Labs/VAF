@@ -797,18 +797,26 @@ def session_file_paths(storage_dir, session_id) -> Tuple[Path, Path]:
     return base / f"{sid}.json", base / f"{sid}.json.gz"
 
 
-def existing_session_files(storage_dir, session_id) -> List[Path]:
+def existing_session_files(storage_dir, session_id, *, first: bool = False) -> List[Path]:
     """The files of `session_file_paths` that exist, in its order (``<id>.json`` first).
     Raises `InvalidSessionId` like `session_file_paths`.
+
+    ``first=True`` stops at the first file that exists, so a reader that opens one file
+    never looks at the other: a plain chat loads even when its legacy gz name cannot be
+    checked (a symlink into a directory it may not enter). A caller that acts on every
+    file (delete, archive) or must prove there is none (the ownership gate) asks for all.
 
     A name the filesystem refuses for its length (``ENAMETOOLONG``) counts as absent: no
     file can carry it. `Path.exists` re-raises that errno on POSIX (it swallows only
     ENOENT, ENOTDIR, EBADF and ELOOP), and an id of 248-250 bytes, which
     `check_session_id` accepts, makes the legacy gz name 256-258 bytes long, so without
     this a missing chat of that length raised OSError instead of FileNotFoundError and was
-    never created. Only that errno: any other stat failure (EACCES, EIO) propagates,
-    because a chat that may exist but cannot be checked must never look missing to
-    `SessionManager.load_or_new`, which would build an empty chat over it.
+    never created. Only when the NAME is what is too long (`_name_exceeds_limit`): the
+    same errno for a whole path past the system's path limit says nothing about the file,
+    and it propagates like any other stat failure (EACCES, EIO), because a chat that may
+    exist but cannot be checked must never look missing to `SessionManager.load_or_new`
+    (which would build an empty chat over it) or to the ownership gate (which would let a
+    caller start it).
 
     NAMED BOUNDARY: engine-internal, not on the facade. Session file names are the store's
     own business (embedders reach chats through `vaf.Agent` and the session functions of
@@ -818,10 +826,40 @@ def existing_session_files(storage_dir, session_id) -> List[Path]:
         try:
             if path.exists():
                 found.append(path)
+                if first:
+                    break
         except OSError as exc:
-            if exc.errno != errno.ENAMETOOLONG:
+            if exc.errno != errno.ENAMETOOLONG or not _name_exceeds_limit(path):
                 raise
     return found
+
+
+def _max_name_length(directory) -> int:
+    """The longest file name ``directory``'s filesystem holds (-1: no limit). Raises what
+    `os.pathconf` raises, ENAMETOOLONG for a directory path past the path limit among
+    them, so a store that cannot be checked is never read as empty. Without
+    `os.pathconf` (Windows): 255, the limit of NTFS, exFAT and FAT32 long names, which
+    count UTF-16 units there rather than bytes (`_name_exceeds_limit`). `Path.exists`
+    does not raise for a long name on Windows (False on 3.12+, an ignored error before),
+    so that branch answers only an error raised some other way."""
+    import os
+    if not hasattr(os, "pathconf"):
+        return 255
+    return os.pathconf(os.fspath(directory), "PC_NAME_MAX")
+
+
+def _name_exceeds_limit(path) -> bool:
+    """Is ``path``'s own name longer than its directory's filesystem can hold?"""
+    import os
+    path = Path(path)
+    limit = _max_name_length(path.parent)
+    if limit < 0:
+        return False
+    if hasattr(os, "pathconf"):
+        size = len(os.fsencode(path.name))
+    else:
+        size = len(path.name.encode("utf-16-le")) // 2
+    return size > limit
 
 
 def default_session_id(user_scope_id: Optional[str]) -> str:
@@ -856,7 +894,7 @@ def _generate_session_id() -> str:
         digits = f"{random.randint(0, 999_999):06d}"
         sid = f"{color}{digits}"
         # Avoid collisions with existing session files
-        if not existing_session_files(sessions_dir, sid):
+        if not existing_session_files(sessions_dir, sid, first=True):
             return sid
 
     # Fallback (extremely unlikely)
@@ -1227,7 +1265,7 @@ class SessionManager:
             Loaded Session instance
         """
         try:
-            found = existing_session_files(self.storage_dir, session_id)
+            found = existing_session_files(self.storage_dir, session_id, first=True)
         except InvalidSessionId:
             # No such session can exist, and nothing outside the store is looked at.
             raise FileNotFoundError(f"Session not found: {session_id!r}") from None
@@ -2490,7 +2528,7 @@ def _preserve_workspace_title(manager, session_id: str) -> None:
         # load() always repoints manager._current at whatever it loads, and
         # deleting a background chat must not touch the active-session pointer.
         title = ""
-        for fp in existing_session_files(manager.storage_dir, session_id)[:1]:
+        for fp in existing_session_files(manager.storage_dir, session_id, first=True):
             data = manager._read_session_file(fp)
             title = str((data or {}).get("name") or "").strip()
         if title:

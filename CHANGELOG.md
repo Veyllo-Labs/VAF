@@ -241,10 +241,10 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Fixed
 
-- A chat whose id is 248 to 250 bytes long, such as the mail chat of a correspondent with a
-  very long address, is now created on its first message instead of failing with "File name
-  too long", and archiving or deleting such a chat no longer reports an error after it has
-  already been done.
+- A chat with a very long id (248 to 250 bytes), typically the mail chat of a correspondent
+  with a very long email address, is now created on its first message instead of failing
+  with "File name too long", and archiving or deleting such a chat no longer reports an error
+  after it has already been done.
 - `vaf run --web` no longer replaces a chat it cannot read with an empty one when a message
   from the browser arrives for it; it shows an error and leaves the chat as it is.
 - A research report opened in the Document Viewer no longer overwrites a chat that cannot be

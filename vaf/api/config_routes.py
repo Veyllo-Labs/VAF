@@ -277,7 +277,7 @@ async def read_archived_chat(chat_id: str, request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail="Not found")
     from vaf.core.session import InvalidSessionId, existing_session_files
     try:
-        found = existing_session_files(mgr.archive_dir(scope), chat_id)
+        found = existing_session_files(mgr.archive_dir(scope), chat_id, first=True)
     except InvalidSessionId:
         raise HTTPException(status_code=404, detail="Not found") from None
     if not found:

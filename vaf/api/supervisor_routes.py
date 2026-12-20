@@ -74,7 +74,7 @@ def _owned_session_ids(user_scope_id: Optional[str], session_ids) -> Set[str]:
     owned: Set[str] = set()
     for sid in {str(s) for s in session_ids if s}:
         try:
-            in_live = bool(existing_session_files(live.storage_dir, sid))
+            in_live = bool(existing_session_files(live.storage_dir, sid, first=True))
             store = live if in_live or archive is None else archive
             allowed, _ = session_access_allowed(store, sid, user_scope_id=scope, is_admin=False)
         except Exception:

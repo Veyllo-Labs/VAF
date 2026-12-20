@@ -1243,7 +1243,7 @@ def _open_chat(session_mgr, chat_id, user_scope_id):
     a chat that cannot be read is never replaced by an empty one."""
     from vaf.core.session import existing_session_files
     session = session_mgr.load_or_new(chat_id, user_scope_id=user_scope_id)
-    if not existing_session_files(session_mgr.storage_dir, session.id):
+    if not existing_session_files(session_mgr.storage_dir, session.id, first=True):
         session_mgr.save(session)
     return session
 

@@ -28,6 +28,12 @@ The table, in one place:
   live step line. A line is a step line when its ``source`` CONTAINS one of the words. The
   words are no type and no field, so they are not part of the snapshot's digest; they reach
   the page through the generated TypeScript, which is compared byte for byte.
+* ``PAYLOAD_FIELDS``: the payload fields of the six live views a page rebuilds field by field
+  (``coder_state``, ``research_state``, ``document_state``, ``librarian_state``,
+  ``browser_state``, ``learn_state``). It IS the framework's ``VAF_LIVE_VIEW_FIELDS``
+  (vaf/core/progress.py), not a copy: the producers are the framework's tools. Generated into
+  the TypeScript, where the web UI's state types are checked against it, and recorded in the
+  snapshot, so a removed field is a break by the version rule and is reported as one.
 
 What ties the table to the code (tests/test_ws_protocol.py): ``CLIENT_TYPES`` equals what the
 snapshot's extractor reads off the handler's if/elif chain; ``SERVER_TYPES`` holds every type
@@ -41,8 +47,9 @@ measures, the test ties them. web/lib/wsProtocol.ts is generated from this modul
 (``scripts/wire_contract.py --write``); the protocol doc is the "Message Types" section of
 docs/web-ui/WEBUI_WEBSOCKET_FLOW.md.
 
-Named boundaries: the payload fields of each type are not declared here (the doc describes
-them), except the step-list speaker words of ``new_log``; the frames whose ``reason`` is
+Named boundaries: the payload fields of a type are declared only for the six live views a page
+rebuilds field by field (``PAYLOAD_FIELDS``) and, as speaker words, for ``new_log``; every
+other type's fields are described in the doc; the frames whose ``reason`` is
 already a token (``learn_denied``, ``regenerate_refused``, ``sidebar_documents_denied``,
 ``document_preview_busy``, ``tts_state``, and ``voice_turn_end``/``voice_call_started``,
 which refuse nothing) keep that token and carry no ``code``, because a second name for the
@@ -52,8 +59,8 @@ test's result, not a refusal; a type is registered once, not per direction of a 
 
 Harness, not framework: /ws is VAF's product wire. A stranger's own harness never speaks it;
 a stranger's own UI against VAF's server does, and reads this table through the doc and the
-generated TypeScript. Stdlib and the ``vaf`` facade only, so the generator's child can import
-it without the web server.
+generated TypeScript. Stdlib, the ``vaf`` facade and ``vaf.core.progress`` (stdlib-only at
+import) only, so the generator's child can import it without the web server.
 
 The step-list words are harness, not framework, for the same reason: the framework's speaker is
 free text (``vaf.core.narration``), its terminal printer and the terminal app show every
@@ -66,6 +73,7 @@ import json
 from typing import Any, Dict, Optional, Tuple
 
 from vaf import UI_EVENT_TYPES
+from vaf.core.progress import VAF_LIVE_VIEW_FIELDS
 
 PROTOCOL_VERSION = 1
 
@@ -152,6 +160,11 @@ SERVER_TYPES = PORT_FRAME_TYPES | SERVER_OWN_TYPES
 STEP_LIST_SOURCE_WORDS: Tuple[str, ...] = (
     "Agent", "Info", "Router", "Step", "System", "Whare Wananga",
 )
+
+# The payload fields of the live views a page rebuilds field by field: the framework's own
+# declaration, the same object. Generated into web/lib/wsProtocol.ts (`LIVE_VIEW_FIELDS`,
+# `DeclaredView`) and recorded in the snapshot's `payload_fields`.
+PAYLOAD_FIELDS = VAF_LIVE_VIEW_FIELDS
 
 # The `code` of an error frame and of an answer frame with an `error` text, and what it means.
 # A client decides by the code.

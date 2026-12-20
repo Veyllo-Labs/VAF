@@ -1241,7 +1241,10 @@ The `/ws` protocol between this UI and the server (its version, every message ty
 directions with its payload, the error codes and the answers to an unknown or malformed
 message) is documented in one place: [WEBUI_WEBSOCKET_FLOW.md](WEBUI_WEBSOCKET_FLOW.md#message-types).
 The table behind it is `vaf/harness/ws_protocol.py`, and this UI reads it as generated
-TypeScript (`web/lib/wsProtocol.ts`).
+TypeScript (`web/lib/wsProtocol.ts`). That file also carries the declared payload fields of the
+live views the page rebuilds field by field, and the Sub-Agent window's state types and the
+page's learn state are checked against them (`DeclaredView`): a field an agent sends that the
+page does not pass on fails the build.
 
 ## Configuration
 

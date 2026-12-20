@@ -127,7 +127,75 @@
   "unknown_account",
   "unknown_type"
  ],
- "note": "Characterisation snapshot of the /ws message types: the lists are measured from the code, protocol_version and error_codes are the versioned registry's (vaf/harness/ws_protocol.py). Regenerate with scripts/wire_contract.py --write and name the printed digest in CHANGELOG.md.",
+ "note": "Characterisation snapshot of the /ws message types: the lists are measured from the code, protocol_version, error_codes and payload_fields (the declared payload fields of the live views a page rebuilds field by field) are the versioned registry's (vaf/harness/ws_protocol.py). Regenerate with scripts/wire_contract.py --write and name the printed digest in CHANGELOG.md.",
+ "payload_fields": {
+  "browser_state": [
+   "actions",
+   "history",
+   "maxSteps",
+   "status",
+   "step",
+   "task",
+   "url",
+   "vision"
+  ],
+  "coder_state": [
+   "activity",
+   "diffs",
+   "fileTree",
+   "git",
+   "guards",
+   "linterOk",
+   "loop",
+   "phases",
+   "projectName",
+   "projectPath",
+   "taskProgress",
+   "tasks"
+  ],
+  "document_state": [
+   "docType",
+   "format",
+   "loop",
+   "placeholders",
+   "savePath",
+   "sections",
+   "sectionsHtml",
+   "stage",
+   "title",
+   "wordsTarget"
+  ],
+  "learn_state": [
+   "batch",
+   "batchesTotal",
+   "docName",
+   "docTag",
+   "phase"
+  ],
+  "librarian_state": [
+   "activity",
+   "currentFolder",
+   "drives",
+   "entries",
+   "readOnly",
+   "root",
+   "search",
+   "stage",
+   "topFolders",
+   "totalFiles",
+   "totalFolders",
+   "totalSize"
+  ],
+  "research_state": [
+   "loop",
+   "sections",
+   "sectionsHtml",
+   "sources",
+   "stage",
+   "topic",
+   "wordsTarget"
+  ]
+ },
  "protocol_version": 1,
  "server_to_client": {
   "handled_by_the_web_ui": [

@@ -118,6 +118,11 @@ To update an installed VAF, run `vaf update` (on Windows, from the install folde
 
 ### Changed
 
+- The web UI's live windows for the coding, research, document, librarian and browser agents,
+  and the document learning banner, now take their field lists from one declaration in the
+  framework. The /ws snapshot and the generated `web/lib/wsProtocol.ts` carry those fields, and
+  the web build fails when the page does not pass on a field the agent sends, so such a field
+  can no longer go missing silently (wire contract `2db31bd763ea`).
 - The web interface is now served by VAF's own server on its own address
   (`http://127.0.0.1:8001`, or `http://127.0.0.1:8005` for the desktop window while HTTPS is
   on). The separate Node.js web server and port 3000 are gone, which saves about 230 MB of

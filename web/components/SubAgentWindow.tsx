@@ -9,9 +9,14 @@ import { useTranslations } from 'next-intl';
 import { WindowAgentSeat, seatModeFor } from '@/components/AgentAvatar';
 import { cn } from '@/lib/utils';
 import { sanitizeUntrustedHtml } from '@/lib/sanitize';
+import { type DeclaredView } from '@/lib/wsProtocol';
+
+// The five view types below are written as DeclaredView against the payload fields the
+// framework declares (vaf/core/progress.py, VAF_LIVE_VIEW_FIELDS, generated into
+// web/lib/wsProtocol.ts): a field missing here, optional here or extra here fails the build.
 
 /** Live research state streamed by the research agent (`research_state` event). */
-export type ResearchViewState = {
+export type ResearchViewState = DeclaredView<'research_state', {
     topic: string;
     stage: string;
     sections: Array<{ title: string; status: string; words: number; targetWords: number }>;
@@ -19,10 +24,10 @@ export type ResearchViewState = {
     sources: Array<{ url: string; title: string; domain: string }>;
     wordsTarget: number;
     loop: number;
-};
+}>;
 
 /** Live document state streamed by the document agent (`document_state` event). */
-export type DocumentViewState = {
+export type DocumentViewState = DeclaredView<'document_state', {
     title: string;
     format: string;       // docx | pdf | md | txt
     docType: string;      // contract | report | letter | …
@@ -33,11 +38,11 @@ export type DocumentViewState = {
     wordsTarget: number;
     savePath: string;
     loop: number;
-};
+}>;
 
 /** Live read-only state streamed by the librarian agent (`librarian_state` event).
  *  The librarian only reads — file system, folder sizes, storage and Google Drive. */
-export type LibrarianViewState = {
+export type LibrarianViewState = DeclaredView<'librarian_state', {
     root: string;
     stage: string;            // scanning | done
     readOnly: boolean;
@@ -60,14 +65,14 @@ export type LibrarianViewState = {
         types: Array<{ type: string; count: number }>;
         entries: Array<{ name: string; type: string; isDir: boolean; sizeBytes: number; items?: number; modified: string; match?: boolean }>;
     } | null;
-};
+}>;
 
 /** Live project state streamed by the coding agent (`coder_state` event). */
-export type CoderViewState = {
+export type CoderViewState = DeclaredView<'coder_state', {
     fileTree: Array<{ name: string; size: number; status: string }>;
     git: { branch: string; dirty: number; commits: Array<{ sha: string; when: string; msg: string }> };
     /** Unified git diff per changed file (vs the run's start), for the red/green Diff view. */
-    diffs?: Record<string, string>;
+    diffs: Record<string, string>;
     tasks: Array<{ title: string; status: string }>;
     loop: number;
     taskProgress: string;
@@ -76,18 +81,18 @@ export type CoderViewState = {
     projectPath: string;
     /** Human-readable current action ("Loop 26", "Checking quality...") for the
      *  header's live activity signal in file-less phases (docs/verify). */
-    activity?: string;
+    activity: string;
     /** Deterministic-intervention feed: gates that blocked an action ('gate'),
      *  stuck/reset machinery that fired ('loop'), non-blocking hints ('note').
      *  Newest last; rendered in the bottom panel's Guards tab. */
-    guards?: Array<{ kind: string; label: string; detail?: string; loop?: number }>;
+    guards: Array<{ kind: string; label: string; detail?: string; loop?: number }>;
     /** Run lifecycle (plan/build/document/commit) for the stepper above Tasks. */
-    phases?: Array<{ name: string; status: string }>;
-};
+    phases: Array<{ name: string; status: string }>;
+}>;
 
 /** Live state streamed by the browser agent (`browser_state` event) for the browser
  *  window's dock; the screenshot itself arrives separately as browserFrame/browserUrl. */
-export type BrowserViewState = {
+export type BrowserViewState = DeclaredView<'browser_state', {
     task: string;
     url: string;
     status: string;          // running | done
@@ -96,7 +101,7 @@ export type BrowserViewState = {
     vision: string;          // aus | auto | aktiv
     actions: Array<{ verb: string; text: string; status: string }>;  // verb: nav|click|type|read|scroll
     history: string[];       // visited URLs, in order
-};
+}>;
 
 export type SubAgentWindowProps = {
     /** Chat session whose workspace the idle librarian may browse. */
@@ -152,6 +157,7 @@ export type SubAgentWindowProps = {
 const EMPTY_CODER: CoderViewState = {
     fileTree: [], git: { branch: '', dirty: 0, commits: [] }, tasks: [],
     loop: 0, taskProgress: '', linterOk: true, projectName: '', projectPath: '',
+    diffs: {}, activity: '', guards: [], phases: [],
 };
 const EMPTY_RESEARCH: ResearchViewState = {
     topic: '', stage: '', sections: [], sectionsHtml: [], sources: [], wordsTarget: 0, loop: 0,

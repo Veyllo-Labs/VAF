@@ -250,6 +250,16 @@ def test_own_and_port_types_are_disjoint():
     assert ws_protocol.PROTOCOL_VERSION == 1
 
 
+def test_payload_fields_are_the_frameworks():
+    """The registry's declared payload fields ARE the framework's declaration, the same object,
+    and name only types the server sends. MUTATION: set PAYLOAD_FIELDS =
+    dict(VAF_LIVE_VIEW_FIELDS) - red."""
+    from vaf.core.progress import VAF_LIVE_VIEW_FIELDS
+
+    assert ws_protocol.PAYLOAD_FIELDS is VAF_LIVE_VIEW_FIELDS
+    assert set(ws_protocol.PAYLOAD_FIELDS) <= SERVER_TYPES
+
+
 # ── error frames ────────────────────────────────────────────────────────────
 
 def _error_sites():

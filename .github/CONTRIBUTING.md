@@ -185,12 +185,16 @@ remove or change a route, a request or response model or a message type on purpo
    and gets a line in its direction's subsection of the protocol doc; the server answers an
    unregistered type with an error and never dispatches it. Raise `PROTOCOL_VERSION` only for a
    break (a type or a field a client reads removed or renamed, a field whose meaning changed).
+   A new field of a live view the page rebuilds field by field goes into
+   `VAF_LIVE_VIEW_FIELDS` (`vaf/core/progress.py`) and is forwarded by `web/app/page.tsx` in
+   the same change; the web build and `tests/test_live_view_wire_types.py` fail until it is.
 2. Run `venv/bin/python scripts/wire_contract.py --write`. It rewrites both files and
    `web/lib/wsProtocol.ts` (the registry as TypeScript; never edit it by hand) and prints what
    changed (`BREAKING:` first when something left the wire: a route, a schema, a message type
-   the handler dispatches on, a message the server no longer sends or an error code, and when
-   the protocol version changed), a 12-character digest and the marker to add. Review
-   `git diff tests/fixtures/wire_contract/` for the details of each change.
+   the handler dispatches on, a message the server no longer sends, an error code or a
+   declared payload field, and when the protocol version changed), a 12-character digest and
+   the marker to add. Review `git diff tests/fixtures/wire_contract/` for the details of each
+   change.
 3. Add a line under `CHANGELOG.md [Unreleased]` that says what changed and contains the
    marker, ``wire contract `<digest>` ``. A removal goes under `### Changed` and starts with
    "Breaking:".

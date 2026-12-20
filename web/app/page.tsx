@@ -29,6 +29,7 @@ import type { SheetDraft } from '@/lib/workbookEdit';
 import { cacheChat, purgeLegacySessionCache } from '@/lib/sessionCache';
 import { artifactUnconfirmed, connectAccount, documentWork, markMissingBaselineReload, markProtocolReload, MISSING_BASELINE_RELOAD_KEY, PROTOCOL_RELOAD_KEY, PROTOCOL_RELOAD_RETRY_MS, protocolReloadHold, protocolVerdict, reloadedVersions, warnProtocolOnce, type UnsavedWork } from '@/lib/socketAccount';
 import { WS_PROTOCOL_VERSION, type WsErrorCode } from '@/lib/wsProtocol';
+import type { DeclaredView } from '@/lib/wsProtocol';
 import { isStepListSource, stepLineParts } from '@/lib/stepLine';
 import { historyMessage, entryActivity, dropUnlisted, artifactSaveTarget, keepCachedOrphan, ComposerDrafts, LiveHistoryHold, planReplay, closesOwnWorkflow, dictationLanding, sameView, type OpenView, type PendingArtifactSave } from '@/components/chat/liveView';
 import { anchoredScrollTop, anchorKey, pickAnchor, resolveAnchor, type ChatAnchor, type ChatAnchorRow } from '@/components/chat/chatAnchor';
@@ -61,7 +62,7 @@ import NotificationsModal, { type NotificationItem } from '@/components/Notifica
 import AnnouncementModal from '@/components/AnnouncementModal';
 import { formatVersion } from '@/lib/version';
 import { decideAnnouncement, acknowledgedVersion, latestEntry, type AnnouncementKind } from '@/lib/changelog';
-import SubAgentWindow from '@/components/SubAgentWindow';
+import SubAgentWindow, { type BrowserViewState, type CoderViewState, type DocumentViewState, type LibrarianViewState, type ResearchViewState } from '@/components/SubAgentWindow';
 import DocumentEditor from '@/components/DocumentEditor';
 import DocumentViewer, { CHIP_BG_CLASSES, type InsertedSelectionRange } from '@/components/DocumentViewer';
 import CodeViewer, { isCodeFile, isTextFile } from '@/components/CodeViewer';
@@ -4208,80 +4209,15 @@ function VAFDashboardContent() {
         steps: any[];
         browserFrame: string;
         browserUrl: string;
-        // Coder VS-Code view: streamed by the coding agent as `coder_state`
-        coder: {
-            fileTree: Array<{ name: string; size: number; status: string }>;
-            git: { branch: string; dirty: number; commits: Array<{ sha: string; when: string; msg: string }> };
-            tasks: Array<{ title: string; status: string }>;
-            loop: number;
-            taskProgress: string;
-            linterOk: boolean;
-            projectName: string;
-            projectPath: string;
-            diffs?: Record<string, string>;
-            activity?: string;
-            /** Deterministic-intervention feed (gates blocking, stuck/reset loops, notes) for the Guards tab. */
-            guards?: Array<{ kind: string; label: string; detail?: string; loop?: number }>;
-            /** Run lifecycle (plan/build/document/commit) for the stepper above the Tasks section. */
-            phases?: Array<{ name: string; status: string }>;
-        } | null;
-        // Research view: streamed by the research agent as `research_state`
-        research: {
-            topic: string;
-            stage: string;
-            sections: Array<{ title: string; status: string; words: number; targetWords: number }>;
-            sectionsHtml: string[];
-            sources: Array<{ url: string; title: string; domain: string }>;
-            wordsTarget: number;
-            loop: number;
-        } | null;
-        // Document view: streamed by the document agent as `document_state`
-        document: {
-            title: string;
-            format: string;
-            docType: string;
-            stage: string;
-            sections: Array<{ title: string; status: string; words: number; targetWords: number }>;
-            sectionsHtml: string[];
-            placeholders: Array<{ name: string; value: string; source: string }>;
-            wordsTarget: number;
-            savePath: string;
-            loop: number;
-        } | null;
-        // Librarian read-only explorer view: streamed by the librarian agent as `librarian_state`
-        librarian: {
-            root: string;
-            stage: string;
-            readOnly: boolean;
-            totalSize: number;
-            totalFiles: number;
-            totalFolders: number;
-            entries: Array<{ name: string; type: string; sizeBytes: number; items?: number; gd?: boolean }>;
-            topFolders: Array<{ name: string; sizeBytes: number }>;
-            drives: Array<{ name: string; kind: 'disk' | 'home' | 'cloud'; usedBytes: number; totalBytes: number; connected?: boolean }>;
-            search: { query: string; hits?: number | null } | null;
-            activity: Array<{ cls: string; text: string }>;
-            currentFolder: {
-                path: string;
-                name: string;
-                fileCount: number;
-                folderCount: number;
-                totalSize: number;
-                types: Array<{ type: string; count: number }>;
-                entries: Array<{ name: string; type: string; isDir: boolean; sizeBytes: number; items?: number; modified: string; match?: boolean }>;
-            } | null;
-        } | null;
-        // Browser agent live window: streamed as `browser_state` (+ the browserFrame screenshot)
-        browser: {
-            task: string;
-            url: string;
-            status: string;
-            step: number;
-            maxSteps: number;
-            vision: string;
-            actions: Array<{ verb: string; text: string; status: string }>;
-            history: string[];
-        } | null;
+        // The five live views, typed by SubAgentWindow's DeclaredView types: their fields are
+        // the ones the framework declares for `coder_state`, `research_state`,
+        // `document_state`, `librarian_state` and `browser_state` (vaf/core/progress.py).
+        coder: CoderViewState | null;
+        research: ResearchViewState | null;
+        document: DocumentViewState | null;
+        librarian: LibrarianViewState | null;
+        // Browser agent live window: `browser_state` (+ the browserFrame screenshot)
+        browser: BrowserViewState | null;
         // Interactive browser: the person drives the sandbox Chromium by hand.
         // active=true carries the stream URL for the KasmVNC iframe; active=false
         // is a surfaced refusal (busy/error) shown in the window's empty state, or
@@ -4961,10 +4897,12 @@ function VAFDashboardContent() {
     const memoryLearningTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     // Batched document learning (learn_state frames): batch N of M for the banner
     // and the per-document button states. Keys are ints/strings by contract.
-    const [learnState, setLearnState] = useState<{
-        docName: string; docTag?: string; batch: number; batchesTotal: number;
+    // The fields are the ones the framework declares for `learn_state` (vaf/core/progress.py).
+    type LearnViewState = DeclaredView<'learn_state', {
+        docName: string; docTag: string | undefined; batch: number; batchesTotal: number;
         phase: 'learning' | 'done' | 'stopped' | 'capped' | 'failed' | 'refused' | string;
-    } | null>(null);
+    }>;
+    const [learnState, setLearnState] = useState<LearnViewState | null>(null);
     // Per-document button state (keyed by name) + the running job's taskId for Cancel.
     const [learnDocStates, setLearnDocStates] = useState<Record<string, 'learning' | 'learned' | 'error' | undefined>>({});
     const learnTaskIdRef = useRef<string | null>(null);
@@ -7171,6 +7109,8 @@ function VAFDashboardContent() {
                     if (!eventBelongsHere(data, activeSessionId, 'worker')) return;
                     // First custom data -> now the window may open (in its custom look)
                     if (!subAgentUserClosedRef.current) openSubAgentWindow(false);
+                    // The fields are declared in vaf/core/progress.py; one this rebuild does not
+                    // carry fails the web build and tests/test_live_view_wire_types.py.
                     setSubAgentState(prev => ({
                         ...prev,
                         coder: {
@@ -7182,16 +7122,9 @@ function VAFDashboardContent() {
                             linterOk: typeof data.linterOk === 'boolean' ? data.linterOk : (prev.coder?.linterOk ?? true),
                             projectName: data.projectName ?? prev.coder?.projectName ?? '',
                             projectPath: data.projectPath ?? prev.coder?.projectPath ?? '',
-                            // Per-file red/green diff for the editor's live "what is being edited" view.
-                            // Was dropped here (built field-by-field), so the diff never reached the window.
                             diffs: (data.diffs && typeof data.diffs === 'object') ? data.diffs : (prev.coder?.diffs ?? {}),
-                            // Live current action ("Loop 26", "Checking quality...") for the header's
-                            // liveness signal in file-less phases (docs/verify). Forward it too, else
-                            // the field-by-field rebuild drops it (same trap as diffs above).
                             activity: typeof data.activity === 'string' ? data.activity : (prev.coder?.activity ?? ''),
-                            // Gate/loop feed for the Guards tab - same field-by-field trap.
                             guards: Array.isArray(data.guards) ? data.guards : (prev.coder?.guards ?? []),
-                            // Lifecycle stepper - same trap again.
                             phases: Array.isArray(data.phases) ? data.phases : (prev.coder?.phases ?? []),
                         },
                     }));

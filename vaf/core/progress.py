@@ -33,7 +33,11 @@ THE WIRE IS THE CONTRACT AND IT IS TAKEN APART FIELD BY FIELD ON THE OTHER SIDE.
 added, renamed or not forwarded is not an error anywhere; it is absent. That has already
 happened twice in this repo, to ``diffs`` and to ``activity``. So this module builds no
 payload, renames no key, injects no field and normalises no value. It decides only WHETHER
-to send.
+to send. What it does declare is the field list of the six state views,
+``VAF_LIVE_VIEW_FIELDS``: the producers, the page's rebuild and the page's state types are
+pinned to it (tests/test_live_view_wire_types.py, and the ``DeclaredView`` types the web UI
+writes from the generated web/lib/wsProtocol.ts), so a field one side adds and the other
+does not forward fails a test and the web build instead of going missing.
 
 WHAT LOOKS LIKE A FREE FIELD IS A LOADED GUN. On the sub-agent bridge the payload is
 validated by ``web_server.SubAgentStreamUpdate``, which declares typed optional fields with
@@ -68,6 +72,9 @@ not earned is the EXPORT of the producer. Measured: no producer of a live view o
 ``vaf/core`` and ``vaf/tools``, zero embedders have asked, and the shipped Web UI has no
 handler for a type it does not know. The export is one lazy ``__getattr__`` branch on the
 day an embedder ships a view of their own.
+The field declaration is not on the facade either, for the same measured reason: its one
+importer is VAF's own /ws registry (``vaf.harness.ws_protocol``, from which the web UI's
+TypeScript is generated), and no importer outside VAF exists.
 
 THE SECOND HALF OF THIS MODULE ANSWERS A DIFFERENT QUESTION AND TAKES A DIFFERENT ROAD.
 ``set_run_progress`` / ``read_run_progress`` carry "how far along is this run" - two
@@ -97,10 +104,12 @@ from __future__ import annotations
 import json
 import os
 import time
-from typing import Optional
+from types import MappingProxyType
+from typing import Mapping, Optional
 
 __all__ = [
     "VAF_LIVE_VIEW_TYPES",
+    "VAF_LIVE_VIEW_FIELDS",
     "resolve_ui_session_id",
     "StatePublisher",
     "set_run_progress",
@@ -123,6 +132,42 @@ VAF_LIVE_VIEW_TYPES = frozenset({
     "browser_frame_update",
     "browser_step_update",
     "browser_interactive_state",   # interactive browser lease status (active/stopped/busy)
+})
+
+
+# The payload fields of the six live views the web UI rebuilds into a state object, key by
+# key: exactly the top-level keys each producer builds, no more and no fewer. The routing
+# fields the web interface stamps on (`sessionId`, `roomId`) are not part of it. A field
+# added here must be forwarded by web/app/page.tsx in the same change: the page's state types
+# are written as `DeclaredView` against this list (generated into web/lib/wsProtocol.ts by
+# scripts/wire_contract.py), so the web build fails until the page carries it, and
+# tests/test_live_view_wire_types.py fails without a build. A removed or renamed field is a
+# break of the /ws protocol (vaf/harness/ws_protocol.py, the version rule). The other four
+# live views (`subagent_update`, `browser_frame_update`, `browser_step_update`,
+# `browser_interactive_state`) declare no fields yet: they are not rebuilt into one state
+# object, and `subagent_update` has several producers that each send a different subset.
+VAF_LIVE_VIEW_FIELDS: Mapping[str, frozenset] = MappingProxyType({
+    "coder_state": frozenset({
+        "activity", "diffs", "fileTree", "git", "guards", "linterOk", "loop", "phases",
+        "projectName", "projectPath", "taskProgress", "tasks",
+    }),
+    "research_state": frozenset({
+        "loop", "sections", "sectionsHtml", "sources", "stage", "topic", "wordsTarget",
+    }),
+    "document_state": frozenset({
+        "docType", "format", "loop", "placeholders", "savePath", "sections", "sectionsHtml",
+        "stage", "title", "wordsTarget",
+    }),
+    "librarian_state": frozenset({
+        "activity", "currentFolder", "drives", "entries", "readOnly", "root", "search",
+        "stage", "topFolders", "totalFiles", "totalFolders", "totalSize",
+    }),
+    "browser_state": frozenset({
+        "actions", "history", "maxSteps", "status", "step", "task", "url", "vision",
+    }),
+    "learn_state": frozenset({
+        "batch", "batchesTotal", "docName", "docTag", "phase",
+    }),
 })
 
 

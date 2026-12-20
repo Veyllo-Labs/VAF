@@ -2115,7 +2115,10 @@ What to expect:
 - **Nothing of VAF draws on your terminal.** The coder publishes what it shows as
   `coder_output` events (below), the research agent and the librarian as their live views
   (`research_state`, `librarian_state`); VAF's terminal paints their panels as a listener
-  of those, and only on a terminal that is its own. Your UI can paint them the same way.
+  of those, and only on a terminal that is its own. Your UI can paint them the same way:
+  the research panel reads `topic`, `stage`, `sections` and `loop` of a `research_state`,
+  the librarian's header reads `stage` of a `librarian_state` (the fields of each view are
+  in the event table below).
 - **The product's async/windowed modes do not apply.** In the desktop/server
   product a sub-agent can open its own terminal window or a child process that
   streams back to the web server; those paths need that infrastructure (a
@@ -3355,14 +3358,14 @@ which the sink never receives. Their types are one set you can import and switch
 | `memory_learning` | `status` (`started` \| `completed` \| `error`), `session_id`, `memories_saved` (on `completed` and `error`), `message` | the chat of `session_id` is being learned from into the memory; published by the agent whose chat it is, so that agent's listeners hear it too |
 | `session_unread` | none | the chat of `session_id` has a new message its person has not seen (an automation result, a thinking question, a held draft) |
 | `outbound_held` | none | a message of the chat of `session_id` waits for the person instead of being sent; `session_id` is None for one held during a room turn or a scheduled run |
-| `coder_state` | the coding agent's own view state (file tree, git, tasks, phases, diffs): opaque, not a stable schema | the coding agent's project changed (a run started, a file written, a task done, the final commit) |
+| `coder_state` | `fileTree`, `git`, `diffs`, `tasks`, `loop`, `taskProgress`, `linterOk`, `projectName`, `projectPath`, `activity`, `guards`, `phases` | the coding agent's project changed (a run started, a file written, a task done, the final commit) |
 | `subagent_update` | `file`, `code` for the coding agent's live editor; the same type carries a sub-agent window's status line (`agentName`, `status`, `presence`, `provider`, `model`, `steps`) | the coding agent writes or reads a file, about three times a second at most; and VAF's chat runner shows the Sub-Agent window of the chat of `session_id`: a line per delivered result, then once a second the running tasks with their heartbeat, then completed and idle (those periodic lines name no account). The same window's lines also come from VAF's spawn in the parent of a piped sub-agent (running, completed, an exit with an error), from the research agent's progress, and from `vaf subagent run` (its completion and its error) |
 | `subagent_output` | `taskId`, `agentType`, `status` (`completed` \| `failed` \| `timeout`), `output` | VAF's chat runner delivered a finished sub-agent's result to the chat of `session_id`: its output (at most 8000 characters), the error, or a fixed line for a stop or a timeout |
-| `research_state` | the research agent's view state (outline, sections, sources): opaque | the research report grew or its step changed (the plan, a step, a section and its word count, a source, the end: `Completed`, or `Stopped` for a run that ended early) |
-| `document_state` | the document agent's view state (sections, placeholders): opaque | the document grew |
-| `librarian_state` | the librarian's view state (folders, storage, activity): opaque | a librarian task started or ended |
+| `research_state` | `topic`, `stage`, `sections`, `sectionsHtml`, `sources`, `wordsTarget`, `loop` | the research report grew or its step changed (the plan, a step, a section and its word count, a source, the end: `Completed`, or `Stopped` for a run that ended early) |
+| `document_state` | `title`, `format`, `docType`, `stage`, `sections`, `sectionsHtml`, `placeholders`, `wordsTarget`, `savePath`, `loop` | the document grew |
+| `librarian_state` | `root`, `stage`, `readOnly`, `totalSize`, `totalFiles`, `totalFolders`, `entries`, `topFolders`, `drives`, `search`, `activity`, `currentFolder` | a librarian task started or ended |
 | `learn_state` | `docName`, `docTag`, `batch`, `batchesTotal`, `phase` | a batch of a document being learned into the memory |
-| `browser_state` | the browser agent's dock state (task, step, plan, visited pages): opaque | with every screenshot of a browser run |
+| `browser_state` | `task`, `url`, `status`, `step`, `maxSteps`, `vision`, `actions`, `history` | with every screenshot of a browser run |
 | `browser_frame_update` | `frame` (a JPEG, base64), `url`, `timestamp` | a screenshot of the browser agent, about every 1.5 seconds |
 | `browser_step_update` | `line` | a log line of the browser agent's step |
 | `browser_interactive_state` | `status`, `reason`, `saving`, `streamPath`, `viewerConnected` | the hand-driven browser window's lease changed |
@@ -3395,8 +3398,14 @@ VAF's web interface adds routing
 (`sessionId`, `roomId`, on `tool_update` a `timestamp` and a `turnId`, and on
 `agent_message_update`, `agent_message_append` and `message_complete` the `turnId` of the
 event's stamp) and nothing else, so the frame your browser would get is these fields under this type. The ten live views
-(`vaf.core.progress.VAF_LIVE_VIEW_TYPES`) are VAF's own agents' windows; their `data` is
-whatever that view shows and may change with the view. The session view commands (the ten
+(`vaf.core.progress.VAF_LIVE_VIEW_TYPES`) are VAF's own agents' windows. For six of them
+(`coder_state`, `research_state`, `document_state`, `librarian_state`, `browser_state`,
+`learn_state`) the top-level fields in the table are declared
+(`vaf.core.progress.VAF_LIVE_VIEW_FIELDS`, an internal module like the type set) and
+versioned with the `/ws` protocol: a field removed or renamed is a break. What sits inside
+those fields is described in
+[WEBUI_WEBSOCKET_FLOW.md](web-ui/WEBUI_WEBSOCKET_FLOW.md#server--client) and may change with
+the view; the other four views' `data` is whatever that view shows. The session view commands (the ten
 rows from `workflow_start` on) are masked like every event, in the process that publishes
 them: a password the person typed in the chat arrives as `[redacted]` in a workflow line, in
 an attachment's extracted text (`content`) and in an edit's `newText`. An attachment's `data`,

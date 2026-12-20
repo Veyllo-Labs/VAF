@@ -28,9 +28,13 @@ on purpose to measure it.
 
 Named boundary: `unittest.mock.patch.object(vaf, name)` and `mock.patch("vaf.name")` are not
 refused, because they delete the attribute on exit when it was not in `vars(vaf)`. The guard
-matches the call's shape and does not follow values, so the facade reached as
-`sys.modules["vaf"]`, `importlib.import_module("vaf")`, or `setattr` with keyword arguments
-is not seen; a grep for each under tests/ came back empty.
+matches the call's shape and does not follow values, so these spellings are not seen: the
+facade reached as `sys.modules["vaf"]` or `importlib.import_module("vaf")`, a copy of the
+module under another name (`v = vaf`), the builtin `setattr(vaf, name, fake)`, a direct
+assignment `vaf.name = fake`, and `setattr` with its target passed as a keyword
+(`target=vaf`). The last three are not monkeypatch at all and have no undo to leak through,
+but they replace the name for the rest of the process all the same. A grep for each under
+tests/ came back empty.
 """
 import ast
 from pathlib import Path
@@ -42,14 +46,18 @@ _SAFE = 'monkeypatch.setitem(vars(vaf), "<name>", fake)'
 
 
 def _facade_aliases(tree):
-    """The names a file binds to the facade module itself: `import vaf` and
-    `import vaf as x`, at any level (a test may import it inside the function)."""
+    """The names a file binds to the facade module itself, at any level (a test may
+    import it inside the function): `import vaf`, `import vaf as x`, and a bare
+    `import vaf.core.trust`, which binds `vaf` to the facade too. `import vaf.core.trust
+    as t` binds the submodule, not the facade."""
     names = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name == "vaf":
                     names.add(alias.asname or "vaf")
+                elif alias.name.startswith("vaf.") and not alias.asname:
+                    names.add("vaf")
     return names
 
 
@@ -92,6 +100,7 @@ def test_no_test_patches_a_facade_name_with_setattr():
     ('def t(monkeypatch):\n    import vaf as v\n    monkeypatch.setattr(v, "x", f, raising=False)\n', 1),
     ('def t(mp):\n    mp.setattr("vaf.answer_confirmation", f)\n', 1),
     ('import vaf\ndef t(monkeypatch):\n    monkeypatch.setitem(vars(vaf), "stop_session", f)\n', 0),
+    ('import vaf.core.trust\ndef t(monkeypatch):\n    monkeypatch.setattr(vaf, "x", f)\n', 1),
     ('import vaf.core.trust as trust\ndef t(monkeypatch):\n    monkeypatch.setattr(trust, "x", f)\n', 0),
     ('def t(monkeypatch):\n    monkeypatch.setattr("vaf.core.trust.x", f)\n', 0),
     ('def t(monkeypatch, vaf):\n    monkeypatch.setattr(vaf, "x", f)\n', 0),
@@ -103,7 +112,12 @@ def test_the_scan_sees_each_shape(source, expected):
 def test_the_safe_spelling_leaves_the_facade_lazy():
     """The reason for the rule, measured: setattr's undo caches the value, setitem's does not."""
     import vaf
-    name = next(n for n in vaf.__all__ if n not in vars(vaf))
+    # Light names only: reading `Agent` through __getattr__ would import the whole engine
+    # (390 modules) into a process that may not have loaded it. Several candidates, so a
+    # different suite order cannot leave the probe without an uncached one.
+    light = ("strip_think_blocks", "pending_confirmation", "wait_for_confirmation")
+    name = next((n for n in light if n not in vars(vaf)), None)
+    assert name, f"every probe name is cached in vars(vaf), a facade patch leaked: {light}"
     mp = pytest.MonkeyPatch()
     try:
         mp.setitem(vars(vaf), name, object())
